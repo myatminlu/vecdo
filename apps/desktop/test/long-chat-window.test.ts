@@ -2,7 +2,7 @@
 import type { ChatEvent, Decision } from '@vecdo/protocol'
 import { act, createElement, createRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
+import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import { longChat } from '../../engine/test/long-chat.ts'
 import { MESSAGES } from '../src/renderer/state/feed.ts'
 import { KeepsPlace } from '../src/renderer/task/Earlier.tsx'
@@ -141,6 +141,19 @@ test('a question that was asked far above the last part waits for the user in it
   expect(engine.asked.filter(({ method }) => method === 'decision.answer').map(({ params }) => params)).toEqual([
     { id: 'far-up', answer: 'With tax' },
   ])
+})
+
+test('a main chat does not wait for a task of which nothing comes', async () => {
+  const tasks = [taskOf('main', 'main'), taskOf('one', 'one', {}, 'main'), taskOf('two', 'two', {}, 'main')]
+  const events = Object.fromEntries(['main', 'one', 'two'].map((id) => [id, longChat(id, 20)]))
+  const engine = engineOf({ tasks, events })
+  const read = engine.client.part.bind(engine.client)
+  engine.client.part = (chatId, ...rest) => (chatId === 'two' ? new Promise(() => {}) : read(chatId, ...rest))
+  const window = await openWindow(engine)
+  onTestFinished(window.close)
+  await window.open('main')
+  await vi.waitFor(() => expect(window.holder.textContent).toContain('Question 20'))
+  expect(window.messages().length).toBeGreaterThan(20)
 })
 
 test('an engine from before the parts gives the window all of a chat, and nothing says that there is more', async () => {

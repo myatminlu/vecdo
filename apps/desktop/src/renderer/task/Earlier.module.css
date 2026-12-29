@@ -5,7 +5,8 @@
   align-items: center;
   justify-content: center;
   gap: 10px;
-  min-height: 28px;
+  /* Its button and the room above it, also while the button is not there. */
+  min-height: 44px;
   padding: 14px 0 0;
   color: var(--text-soft);
   font-size: 12px;

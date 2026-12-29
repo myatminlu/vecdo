@@ -61,6 +61,7 @@ import { type EngineData, type EngineState, useChat, useLines } from '../state/e
 import { MESSAGES, NOT_READ, type Shows } from '../state/feed.ts'
 import { sameDeep, useMembers } from '../state/same.ts'
 import { addressedIn, withTasks } from './addressed.ts'
+import { useAllThere } from './all-there.ts'
 import { useProblemOf } from './answering.ts'
 import { useStaysAtEnd } from './at-end.ts'
 import { Conversation } from './Conversation.tsx'
@@ -269,10 +270,8 @@ export function TaskView({
       return familyLines(member, knownOf(rest), order, from)
     })
   }, [members, memberReads, questionKey])
-  // A main chat opens once what it shows of its tasks is there too, and is not drawn anew as each of them comes.
-  const complete = useRef<string | null>(null)
-  if ([read, ...memberReads.values()].every((one) => one.opened || one.problem !== null)) complete.current = chat.id
-  const isThere = members.length === 0 || complete.current === chat.id
+  const allThere = useAllThere(chat.id, [read, ...memberReads.values()])
+  const isThere = members.length === 0 || allThere
   const since = useMemo(
     () => (isThere ? readSince([{ start, events }, ...memberReads.values()]) : null),
     [isThere, start, events, memberReads],

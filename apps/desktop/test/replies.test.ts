@@ -383,7 +383,7 @@ test('"@2" before a reply sends it to that task, with the message of the other o
   const shop = project('shop')
   const main = task(shop, 'main', 'Build the shop')
   const [one, two] = [task(shop, 'c', 'Checkout', 'main'), task(shop, 'd', 'Emails', 'main')]
-  const { state, sent } = engine({ main: talk('main'), c: talk('c') })
+  const { state, sent } = engine({ main: talk('main'), c: talk('c'), d: [] })
   saveDraft('chat:main', '@2 Do it like this')
   const holder = await draw(viewOf(state, dataOf([main, one, two], [shop]), main))
   await click(button('Reply', holder.querySelector('[data-message^="member:1:"]') as HTMLElement))
