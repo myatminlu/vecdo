@@ -2,7 +2,7 @@ import { EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, MENU_MODELS, type
 import { useRef, useState } from 'react'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconRemove from '../assets/icon-close-12.svg'
-import { effortFor, type ModelChoice, modelChoices, shortcutOf } from '../composer/choice.ts'
+import { effortFor, listedModels, type ModelChoice, modelChoices, shortcutOf } from '../composer/choice.ts'
 import { rememberedEffort } from '../composer/efforts.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { Menu } from '../parts/Menu.tsx'
@@ -24,7 +24,11 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
   const [problem, setProblem] = useState<string | null>(null)
   const settings = data.settings as Settings
   const models = modelChoices(data.accounts, settings.modelOrder)
-  const chosen = settings.menuModels.flatMap((key) => models.find((model) => model.key === key) ?? [])
+  // Also those of an account that is signed out for now: the menu leaves them out, and here they keep their places.
+  const listed = listedModels(data.accounts, settings.modelOrder)
+  const chosen = settings.menuModels.flatMap(
+    (key) => models.find((model) => model.key === key) ?? listed.find((model) => model.key === key) ?? [],
+  )
   const full = chosen.length >= MENU_MODELS
   const save = (menuModels: string[]) => {
     setProblem(null)
@@ -60,12 +64,13 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
               )
             }
             const effort = effortFor(model.model, rememberedEffort(model.key))
+            const works = models.includes(model)
             return (
               <li
                 key={model.key}
                 {...sortable.item(model.key)}
                 {...sortable.handle(model.key)}
-                className={`${styles.card} ${sortable.isDragged(model.key) ? styles.dragged : ''}`}
+                className={`${styles.card} ${works ? '' : styles.off} ${sortable.isDragged(model.key) ? styles.dragged : ''}`}
                 title="Drag to change the order"
               >
                 <div className={styles.cardTop}>
@@ -86,9 +91,11 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                 <div className={styles.cardText}>
                   <span className={styles.cardName}>{model.model.name}</span>
                   <span className={styles.cardDetail}>
-                    {[effort ? EFFORT_NAMES[effort] : 'Automatic', shortcutOf(index, onMac)]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    {works
+                      ? [effort ? EFFORT_NAMES[effort] : 'Automatic', shortcutOf(index, onMac)]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : 'Account signed out'}
                   </span>
                 </div>
               </li>

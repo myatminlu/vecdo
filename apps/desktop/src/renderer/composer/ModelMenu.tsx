@@ -35,6 +35,7 @@ import {
   modelChoices,
   modelsOfAccount,
   pickModel,
+  reordered,
   shortcutOf,
 } from './choice.ts'
 import { rememberEffort, rememberedEffort } from './efforts.ts'
@@ -138,8 +139,17 @@ export function ModelMenu({
   const sortable = useSortable({
     axis: 'y',
     keys: main.map(({ key }) => key),
+    // Those of an account that is signed out for now are not among them, and keep their places.
     onMove: (order) =>
-      onOrder?.(chosenMenu ? order.filter((key) => settings.menuModels.includes(key)) : order, chosenMenu),
+      onOrder?.(
+        chosenMenu
+          ? reordered(
+              settings.menuModels,
+              order.filter((key) => settings.menuModels.includes(key)),
+            )
+          : reordered(settings.modelOrder, order),
+        chosenMenu,
+      ),
   })
   const wanted = words.trim().toLowerCase()
   const foundModels = wanted ? models.filter((m) => findsModel(m, wanted, FAMILY_NAMES[m.family])) : models

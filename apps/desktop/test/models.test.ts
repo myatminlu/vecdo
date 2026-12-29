@@ -9,15 +9,20 @@ import {
   findsModel,
   hasSelectableChoice,
   leftLabel,
+  listedModels,
   menuOf,
   modelChoices,
   modelForAccount,
   modelsOfAccount,
   moved,
+  noAccount,
   pickedOf,
   pickModel,
+  reordered,
   resolvePicked,
   shortcutOf,
+  shownModels,
+  signedOut,
   startChoice,
 } from '../src/renderer/composer/choice.ts'
 import { landingOf, placeOf, shiftsOf } from '../src/renderer/parts/sorting.ts'
@@ -116,6 +121,57 @@ test('the menu shows the models the user chose, with the one in use, else the fi
   const sonnetChoice = models.find(({ key }) => key === 'claude:sonnet')
   const inUse = menuOf(models, ['codex:gpt', 'gone:model'], sonnetChoice)
   expect(inUse.main.map(({ key }) => key)).toEqual(['codex:gpt', 'claude:sonnet'])
+})
+
+/** One whose CLI lists its models also while nobody is signed in, like that of Claude. */
+const notSignedIn = (label: string, family: Family, models: Model[], extra: Partial<Account> = {}) =>
+  account(label, family, models, 0, {
+    info: { signedIn: false, email: null, plan: null, models, limits: [] },
+    ...extra,
+  })
+
+test('the menu has only models that an account can run now, and keeps the place of the others', () => {
+  const begun = notSignedIn('Claude', 'claude', [opus, sonnet])
+  // The CLI of Claude lists its models while nobody is signed in: nothing could run them.
+  expect(modelChoices([begun, codex], []).map(({ key }) => key)).toEqual(['codex:gpt'])
+  expect(modelChoices([begun], [])).toEqual([])
+  expect(listedModels([begun, codex], []).map(({ key }) => key)).toEqual(['claude:opus', 'claude:sonnet', 'codex:gpt'])
+  // Paused, or with nothing left: the user can still choose it, so its models stay.
+  const paused = account('Paused', 'claude', [opus], 0, { pause: { from: 0, until: null } })
+  expect(modelChoices([paused, codex], []).map(({ key }) => key)).toEqual(['claude:opus', 'codex:gpt'])
+  // A key runs what the CLI says that its agent has, also where only a signed-out account has said so.
+  expect(modelChoices([begun, key], []).map(({ key: k }) => k)).toEqual(['claude:opus', 'claude:sonnet'])
+
+  // The default models of an account that is signed out for now come back with it, also after a drag meanwhile.
+  const settings = { modelOrder: [], menuModels: ['claude:sonnet', 'codex:gpt', 'claude:opus', 'codex:mini'] }
+  const both = account('Codex', 'codex', [gpt, model('mini', 'GPT Mini')], 50)
+  expect(shownModels([begun, both], settings).map(({ key }) => key)).toEqual(['codex:gpt', 'codex:mini'])
+  const dragged = reordered(settings.menuModels, ['codex:mini', 'codex:gpt'])
+  expect(dragged).toEqual(['claude:sonnet', 'codex:mini', 'claude:opus', 'codex:gpt'])
+  expect(shownModels([work, both], { ...settings, menuModels: dragged }).map(({ key }) => key)).toEqual(dragged)
+  // Nothing was kept yet, or something new is among them.
+  expect(reordered([], ['a', 'b'])).toEqual(['a', 'b'])
+  expect(reordered(['x', 'a'], ['b', 'a'])).toEqual(['x', 'b', 'a'])
+})
+
+test('no account is not the same as one that is signed out, paused or has nothing left', () => {
+  const begun = notSignedIn('Claude', 'claude', [opus])
+  const out = notSignedIn('Claude Work', 'claude', [opus], { email: 'first@example.com' })
+  const other = account('Terminal', 'claude', [opus], 90, {
+    email: 'first@example.com',
+    info: { signedIn: true, email: 'second@example.com', plan: 'Max', models: [opus], limits: [] },
+  })
+  expect(noAccount([])).toBe('none')
+  // A sign-in that was begun and cancelled leaves an account that nobody ever signed in to.
+  expect(noAccount([begun])).toBe('none')
+  expect(noAccount([{ ...work, removedAt: 5 }])).toBe('none')
+  expect(noAccount([begun, out])).toBe('out')
+  expect(noAccount([other])).toBe('out')
+  expect(signedOut([begun, out, other, { ...out, removedAt: 5 }, work])).toEqual([out, other])
+  expect(noAccount([out, account('Used up', 'claude', [opus], 0)])).toBeNull()
+  const paused = { from: 0, until: null }
+  expect(noAccount([account('Paused', 'claude', [opus], 50, { pause: paused })])).toBeNull()
+  expect(noAccount([key])).toBeNull()
 })
 
 test('the menu of accounts has every account, and one of another agent comes with its own model', () => {
