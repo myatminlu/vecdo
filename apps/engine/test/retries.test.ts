@@ -447,7 +447,7 @@ test('a turn in which nothing was done is never "Done", nor tried without end: i
     type: 'turn.failed',
     reason: 'other',
     message:
-      'The agent ended without saying or doing anything, also when Vecdo asked it again, so nothing more was done. Write what it should do next, or choose another model or account.',
+      'The agent ended without saying or doing anything, also when Vecdo asked again. Write what it should do next, or choose another model or account.',
   })
   expect(inputs).toHaveLength(1 + RETRIES_UNKNOWN)
   // Told once that it said nothing, not once more with each try.
