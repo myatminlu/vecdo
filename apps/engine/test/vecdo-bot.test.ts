@@ -7,7 +7,7 @@ import { Store } from '../src/store.ts'
 import { BOT_TOOLS, BOT_WRITES, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { pretendEyes } from './pretend-computer.ts'
-import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
+import { HOUR, MINUTE, PATIENTLY, type Script, settled, setup, tool, works } from './vecdo-bot-setup.ts'
 
 // Vecdo Bot (phase P1 of its design): one chat that starts, watches and tells, woken by the engine and never in a
 // loop, in a new session each time, with tools of its own and no others.
@@ -142,6 +142,23 @@ test('it starts a task without a question, on a ticked login, and the agent ther
   await woken(1)
   expect(wakesOf()[0]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'The API' }])
   expect((await get()).board).toMatchObject({ finished: [{ name: 'The API', led: true }], working: [] })
+})
+
+test('woken by Vecdo it may end without a word, but the user never gets an empty answer', async () => {
+  const { tell, plan, project, has, woken, chat } = await setup()
+  const silent: Script = async function* () {
+    yield { type: 'turn.finished' }
+  }
+  const tries = () => chat.events.filter(({ event }) => event.type === 'retry')
+  await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'One' }))
+  // There is nothing to do about the task that finished, so it ends its turn, as it is told to.
+  plan.bot.push(silent)
+  await has('One', 'finished')
+  await woken(1)
+  expect(chat.events.findLast(isEnd)?.event).toEqual({ type: 'turn.finished' })
+  expect(tries()).toEqual([])
+  expect(await tell('How is it going?', silent)).toBe('Nothing to do.')
+  expect(tries()).toHaveLength(1)
 })
 
 test('five tasks that finish within 30 seconds wake it once', async () => {

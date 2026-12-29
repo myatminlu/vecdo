@@ -164,7 +164,7 @@ test.each(['darwin', 'linux'] as const)(
     const id = await account('antigravity', 'one')
     expect((await client.request('account.check', { id })).home).toBeNull()
     guard.mockClear()
-    expect(await say(id, 'environment')).toMatchObject({ text: '' })
+    expect(await say(id, 'environment')).toMatchObject({ text: 'none' })
     const own = join(folder, 'data/antigravity', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
     const command = guard.mock.calls.find(([command]) => command.includes('acp'))?.[0]
     expect(command).toEqual([...fake('antigravity'), '--settings', expect.any(String), 'acp', '--gemini-dir', own])
@@ -643,7 +643,7 @@ test('antigravity: only its own folder is open, and no API key reaches it', asyn
   const { folder, guard, account, homeOf, workspace, project, say } = await setup()
   const id = await account('antigravity', 'one')
   // No key, only on Windows that agy keeps its login in a file.
-  expect((await say(id, 'environment')).text).toBe(process.platform === 'win32' ? FILE_STORE : '')
+  expect((await say(id, 'environment')).text).toBe(process.platform === 'win32' ? FILE_STORE : 'none')
   const [, writable] = guard.mock.lastCall ?? []
   const own = join(folder, 'data/antigravity', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
   const notes = realpathSync(join(workspace.path, '.context/task'))

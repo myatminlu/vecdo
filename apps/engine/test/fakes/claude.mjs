@@ -405,7 +405,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   say({ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() })
-  if (request.startsWith('ask ')) {
+  if (request === '/compact' || request === '/cost') {
+    // Commands of its own, for which it asks no model: what they did is in a line of its own or only in the result.
+    const content = '<local-command-stdout>Compacted </local-command-stdout>'
+    if (request === '/compact') say({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } })
+    end(request === '/cost' ? 'Estimated cost: $0.01' : '', false, 0)
+  } else if (request === 'nothing') {
+    // Ends without a word and without a step.
+    end('', false, 1)
+  } else if (request.startsWith('ask ')) {
     // "ask <question> | <option> | <option>", like a question of the model with its own options.
     const [question = '', ...labels] = request
       .slice(4)

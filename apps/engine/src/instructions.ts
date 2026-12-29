@@ -1242,6 +1242,16 @@ export function unreadIn(events: TurnEvent[]) {
   return events.filter((event) => event.type === 'message.added').filter(({ id }) => !read.has(id))
 }
 
+/**
+ * Whether an agent did something, however little: it said a word, began a step, used a skill or showed a page. Not what it
+ * only thinks, nor what its CLI says by itself, like how full the window is or that nothing runs in the background.
+ */
+export function isWork(event: TurnEvent): boolean {
+  if (event.type === 'text.delta') return event.text.trim() !== ''
+  if (event.type === 'jobs') return event.jobs.length > 0
+  return ['tool.started', 'tool.finished', 'skill.used', 'artifact'].includes(event.type)
+}
+
 /** Whether a CLI has taken up what a turn began with, so that it is in the conversation of its agent. */
 export const isTakenUp = (events: TurnEvent[]): boolean =>
   events.some(({ type }) => ['session.started', 'text.delta', 'thinking', 'tool.started', 'skill.used'].includes(type))
@@ -1961,6 +1971,24 @@ export const sameAgain = (why: string) =>
   note(
     `You were cut off because ${why}, before you answered. What follows is the same message once more, not a new one. When this conversation has it already, go on with it and do nothing twice.`,
   )
+
+/**
+ * For an agent that ended its turn without a word and without a step, which is no end: after Resume a task said "Done"
+ * and had done nothing, as the owner asked on 2026-12-25. This stands in front of the same message.
+ */
+export const SILENT_AGAIN = note(
+  'You ended without a word and without a step. The user sees nothing of that, so for them nothing happened. What follows is the same message once more, not a new one. Do what it says, and nothing twice that is done already. When nothing of it is left to do, say so in one sentence.',
+)
+
+/** The same for one that had worked in this turn before, like until it lost its connection. */
+export const goOnAfterSilence = (events: TurnEvent[]) =>
+  `You ended without a word and without a step. The user sees nothing of that. Go on exactly where you stopped. When nothing is left to do, say so in one sentence.${unknownResults(events)}`
+
+/** What the chat says of that, each time. */
+export const SILENT_END = 'The agent ended without saying or doing anything'
+
+/** And when it did so again each time that it was asked: what helps. */
+export const STAYED_SILENT = `${SILENT_END}, also when Vecdo asked it again, so nothing more was done. Write what it should do next, or choose another model or account.`
 
 /** Why an agent was cut off, in the words it is told when Vecdo tries again by itself. */
 export function cutOffBy(reason: FailureReason): string {

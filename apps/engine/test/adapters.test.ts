@@ -60,6 +60,36 @@ test.each([
   expect((await say(one, 'hub')).text).toBe(tools)
 })
 
+test.each(['claude', 'codex', 'antigravity'] as const)(
+  '%s: an end without a word and without a step is not the end, but the message comes once more',
+  async (family) => {
+    const { account, say } = await setup()
+    const id = await account(family, 'one')
+    await say(id, 'Hello')
+    const { text, end, events } = await say(id, 'nothing')
+    expect(end).toEqual({ type: 'turn.finished' })
+    expect(events.filter(({ event }) => event.type === 'retry')).toHaveLength(1)
+    // In the same conversation, with why.
+    expect(text).toMatch(/^Hello\|/)
+    expect(text).toContain('You ended without a word and without a step.')
+    expect(text).toMatch(/nothing$/)
+  },
+)
+
+test('claude: its own commands show what they did, and are not taken for a turn in which nothing was done', async () => {
+  const { account, say } = await setup()
+  const id = await account('claude', 'one')
+  await say(id, 'Hello')
+  for (const [command, words] of [
+    ['/cost', 'Estimated cost: $0.01'],
+    ['/compact', 'Compacted'],
+  ] as const) {
+    const { text, end, events } = await say(id, command)
+    expect([text, end]).toEqual([words, { type: 'turn.finished' }])
+    expect(events.some(({ event }) => event.type === 'retry')).toBe(false)
+  }
+})
+
 test('claude: an agent that checks a page while no app shows the browser hears what to use instead', async () => {
   const { account, say } = await setup()
   const one = await account('claude', 'one')
@@ -512,7 +542,7 @@ test('codex: the agents that it starts work like its chat, also when the login n
   const { account, folder, say } = await setup()
   const id = await account('codex', 'one')
   // By itself Codex gives them the model and effort of the chat, so nothing has to be said.
-  expect((await say(id, 'agents')).text).toBe('')
+  expect((await say(id, 'agents')).text).toBe('nothing of its own')
   const own = '[agents]\ndefault_subagent_model = "small"\ndefault_subagent_reasoning_effort = "low"\n'
   writeFileSync(join(folder, 'codex-one/config.toml'), own)
   expect((await say(id, 'agents')).text).toBe('agents.default_subagent_model="any"')
@@ -921,6 +951,40 @@ test.each([
     { type: 'result', subtype: 'success', is_error: true, result: message },
   ])
   expect(events.slice(1)).toEqual([{ type: 'turn.failed', reason, message }])
+})
+
+// As Claude Code 2.1.358 answers its own commands: it asks no model, so nothing of it is streamed.
+test.each<[string, object[], string | null]>([
+  ['/cost', [{ type: 'result', num_turns: 0, result: 'Estimated cost: $0.01\n' }], 'Estimated cost: $0.01'],
+  [
+    '/compact',
+    [
+      { type: 'user', message: { role: 'user', content: 'This session is being continued …' } },
+      { type: 'user', message: { role: 'user', content: '<local-command-stdout>Compacted </local-command-stdout>' } },
+      { type: 'result', num_turns: 0, result: '' },
+    ],
+    'Compacted',
+  ],
+  [
+    '/clear',
+    [
+      { type: 'conversation_reset', trigger: 'clear' },
+      { type: 'result', num_turns: 0, result: '' },
+    ],
+    'Cleared. The agent begins anew and does not know any more what was said here before.',
+  ],
+  ['/something', [{ type: 'result', num_turns: 0, result: '' }], 'Claude Code did this itself.'],
+  // Any other message: the engine sees that nothing was done.
+  ['Fix it', [{ type: 'result', num_turns: 0, result: '' }], null],
+  // A round of its own, for a command that was left in the background: not the end of the message.
+  ['/cost', [{ type: 'result', num_turns: 0, result: '', origin: { kind: 'task-notification' } }], null],
+  // An answer of the model has been shown already.
+  ['/review', [textStart, textDelta('Fine.'), { type: 'result', num_turns: 1, result: 'Fine.' }], 'Fine.'],
+])('claude: what a command of its own did shows in the chat: %s', (text, lines, shown) => {
+  expect(parseAll(claudeParser('/work', text), lines)).toEqual([
+    ...(shown === null ? [] : [{ type: 'text.delta', text: shown }]),
+    { type: 'turn.finished' },
+  ])
 })
 
 test('claude: lines that are not JSON are skipped', () => {

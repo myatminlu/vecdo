@@ -17,6 +17,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { stripVTControlCharacters } from 'node:util'
 import {
   type Account,
   type AccountInfo,
@@ -1164,7 +1165,7 @@ async function* follow(
 ): AsyncGenerator<AgentEvent> {
   const { process, isLost, fresh } = start()
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
-  const parse = claudeParser(input.cwd)
+  const parse = claudeParser(input.cwd, input.text)
   const costs = input.key && new CostMeter()
   const usage = new UsageMeter(fresh)
   const shell = new ShellFolder(input.cwd)
@@ -1481,9 +1482,29 @@ const printedIn = (content: unknown): string =>
       ? content.map((block) => (typeof block?.text === 'string' ? block.text : '')).join('\n')
       : ''
 
-/** Translates the output of `claude --output-format stream-json`. */
-export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
+/** What a command of Claude Code itself says that it did, like /compact, which has no words in its result (2.1.358). */
+const COMMAND_SAID = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/
+/** After /clear, which says nothing at all. */
+const CLEARED = 'Cleared. The agent begins anew and does not know any more what was said here before.'
+
+/**
+ * Translates the output of `claude --output-format stream-json`. `asked`: the message of the run, which may be a command
+ * of Claude Code itself.
+ */
+export function claudeParser(cwd: string, asked = ''): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
+  /** What such a command did, where its result does not say it. */
+  let did = ''
+  /**
+   * The words of a round that asked no model. A command of Claude Code itself, like /cost, gives them only in its result,
+   * so nothing of it was shown, and the task said "Done". Not a round that the CLI began by itself (`origin`).
+   */
+  const withoutModel = ({ num_turns, origin, result }: Json): AgentEvent[] => {
+    if (num_turns !== 0 || origin) return []
+    const text = String(result ?? '').trim() || did || (/^\/\w/.test(asked) ? 'Claude Code did this itself.' : '')
+    did = ''
+    return text ? [{ type: 'text.delta', text }] : []
+  }
   /** Questions, which the user sees themselves, so their results show nowhere either. */
   const hidden = new Set<string>()
   let session: string | undefined
@@ -1523,6 +1544,10 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         if (message.subtype !== 'init' || message.session_id === session) return []
         session = message.session_id
         return [{ type: 'session.started', nativeSessionId: message.session_id }]
+
+      case 'conversation_reset':
+        did = CLEARED
+        return []
 
       case 'stream_event': {
         const { event } = message
@@ -1564,6 +1589,10 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         ]
 
       case 'user':
+        if (typeof message.message.content === 'string') {
+          const [, said = ''] = COMMAND_SAID.exec(message.message.content) ?? []
+          did = stripVTControlCharacters(said).trim() || did
+        }
         if (!Array.isArray(message.message.content)) return []
         return message.message.content
           .filter((c: { type: string; tool_use_id: string }) => c.type === 'tool_result' && !hidden.has(c.tool_use_id))
@@ -1581,7 +1610,7 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         }
         const said = context()
         // "subtype" is "success" even when the account has reached its limit.
-        if (!message.is_error) return [...said, { type: 'turn.finished' }]
+        if (!message.is_error) return [...withoutModel(message), ...said, { type: 'turn.finished' }]
         if (message.subtype === 'error_max_budget_usd') {
           return [...said, { type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
         }

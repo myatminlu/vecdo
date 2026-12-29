@@ -105,11 +105,13 @@ import {
   gaveUp,
   gaveUpInAll,
   goOn,
+  goOnAfterSilence,
   HAS_ENDED,
   inReplyTo,
   instructions,
   isOwnQuestion,
   isTakenUp,
+  isWork,
   keptThen,
   leftOutWords,
   manySecrets,
@@ -131,6 +133,9 @@ import {
   reviewRequest,
   rulesChanged,
   SAME_WORDS,
+  SILENT_AGAIN,
+  SILENT_END,
+  STAYED_SILENT,
   STILL_THERE,
   sameAgain,
   secretsNotice,
@@ -3396,6 +3401,9 @@ export class Runner {
       let { end } = attempt
       worked ||= attempt.worked
       began ||= attempt.began
+      // Without a word and without a step nothing is done, whatever its CLI says: such an end is never shown as "Done".
+      const isSilent = end.type === 'turn.finished' && !attempt.worked && !this.#mayBeSilent(turn)
+      if (isSilent) end = { type: 'turn.failed', reason: 'other', message: SILENT_END }
       // It got somewhere: errors that pass are counted anew after that. Not those of no known kind, and not all of the
       // turn, or an error that comes back after every step would be tried without end.
       if (attempt.progressed) running.tries.row = 0
@@ -3465,11 +3473,12 @@ export class Runner {
       // by what the user does about it.
       if (attempt.final) return end
 
-      // An error that passes, and a little of one that nobody knows the kind of.
+      // An error that passes, and a little of one that nobody knows the kind of, like an agent that did nothing.
       if (end.type === 'turn.failed' && retriesOf(end.reason) > 0) {
         const go = await this.#tryAgain(turn, running, account, end, end.reason === 'other' ? 'unknown' : 'row')
-        if (go !== true) return go
-        again(cutOffBy(end.reason), {}, true)
+        if (go !== true) return isSilent && typeof go !== 'string' ? { ...end, message: STAYED_SILENT } : go
+        if (isSilent) input = this.#afterSilence(turn, plain, worked)
+        else again(cutOffBy(end.reason), {}, true)
         continue
       }
 
@@ -3619,6 +3628,24 @@ export class Runner {
     // The conversation has the files already, when the agent has worked.
     if (worked) return { ...input, session, text: goOn(why, this.#store.readTurn(turn.id)), attachments: [] }
     return began && session ? { ...input, session, text: sameAgain(why) + input.text } : { ...input, session }
+  }
+
+  /** The same turn once more for an agent that ended it without a word and without a step, which it is told. */
+  #afterSilence(turn: Turn, input: TurnInput, worked: boolean): TurnInput {
+    const session = this.#sessionOf(turn, input.account.family)
+    if (worked) return { ...input, session, text: goOnAfterSilence(this.#store.readTurn(turn.id)), attachments: [] }
+    return { ...input, session, text: session ? SILENT_AGAIN + input.text : input.text }
+  }
+
+  /**
+   * Whether the agent of a turn may end it without a word: only Vecdo Bot when Vecdo woke it, which is told to end its turn
+   * when there is nothing to do, and not once the user has written in it.
+   */
+  #mayBeSilent(turn: Turn): boolean {
+    if (!this.#isBot(turn.chatId)) return false
+    const events = this.#store.readTurn(turn.id)
+    const isWoken = events.some((event) => event.type === 'turn.started' && event.byVecdo)
+    return isWoken && !events.some(({ type }) => type === 'message.added')
   }
 
   /**
@@ -3779,12 +3806,15 @@ export class Runner {
             settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
         },
         ask: (question, inWords) => {
+          // Not every CLI says that it began a step for this, like Claude with its own tool for questions.
+          worked = true
           const asked = wait(input.ask(question, inWords))
           // The user is asked: a pause need not wait any longer.
           settled()
           return asked
         },
         permit: async (command, folder, about, shell, tool) => {
+          worked = true
           if (tool) asking.add(tool)
           else askingUnnamed++
           let permission: Permission
@@ -3853,8 +3883,7 @@ export class Runner {
           if (event.waiting && event.jobs.length > 0) busy.add(JOBS)
           else busy.delete(JOBS)
         }
-        if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
-          worked = true
+        worked ||= isWork(event)
         // A password or a key in what the agent writes is kept and hidden before it is stored, as the owner decided
         // on 2026-12-10 (5a). Words that wait for the end of their line go before anything else, so the order holds.
         if (event.type === 'text.delta') {
