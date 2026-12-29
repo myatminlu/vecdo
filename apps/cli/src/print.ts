@@ -494,9 +494,12 @@ export function botWords({ bot }: Pick<Decision, 'bot'>): string[] {
 }
 
 /** The risk of full permission, told before it takes effect and as long as it is on. `projects`: those without a guard. */
-export function describeRisk({ askBefore }: Pick<Settings, 'askBefore'>, projects: readonly Project[]): string[] {
-  const open = unguardedWords(projects)
-  const done = doneAnyway(askBefore)
+export function describeRisk(
+  { askBefore, fullAccess }: Pick<Settings, 'askBefore' | 'fullAccess'>,
+  projects: readonly Project[],
+): string[] {
+  const open = unguardedWords(projects, fullAccess)
+  const done = doneAnyway(askBefore, fullAccess)
   return [
     `${bold(FULL_PERMISSION_RISK.lead)} ${FULL_PERMISSION_RISK.text}`,
     `${STILL_GUARDED}${open ? ` ${bold(open)}` : ''}`,
@@ -506,8 +509,8 @@ export function describeRisk({ askBefore }: Pick<Settings, 'askBefore'>, project
 
 /** What the terminal says once, where it stands in for the app, after it turned full permission on after an update. */
 export function describeOnNow(settings: Settings, projects: readonly Project[]): string {
-  const done = doneAnyway(settings.askBefore)
-  const open = unguardedWords(projects)
+  const done = doneAnyway(settings.askBefore, settings.fullAccess)
+  const open = unguardedWords(projects, settings.fullAccess)
   const still = stillAsking(settings.fullPermissionBegan?.asks.length ?? 0)
   const { title, lead, notAsked, words, yours, nothingRan } = ON_NOW
   return [
@@ -526,7 +529,7 @@ export function describeOnNow(settings: Settings, projects: readonly Project[]):
 
 /** Whether agents work with full permission, with the projects that are not as the others. */
 function describePermission(
-  settings: Pick<Settings, 'fullPermission' | 'askBefore'>,
+  settings: Pick<Settings, 'fullPermission' | 'askBefore' | 'fullAccess'>,
   projects: readonly Project[],
 ): string[] {
   const on = settings.fullPermission === true

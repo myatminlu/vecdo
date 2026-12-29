@@ -154,13 +154,15 @@ const shown = (value: unknown): string => {
 }
 
 /** The risk of full permission, told before the user turns it on, in the words that the app says it in everywhere. */
-const riskOf = (store: Store): string =>
-  [
+const riskOf = (store: Store): string => {
+  const { askBefore, fullAccess } = store.getSettings()
+  return [
     `${FULL_PERMISSION_RISK.lead} ${FULL_PERMISSION_RISK.text}`,
-    ...[STILL_GUARDED, LEFT_OUT_THEN, doneAnyway(store.getSettings().askBefore), AT_ONCE],
+    ...[STILL_GUARDED, LEFT_OUT_THEN, doneAnyway(askBefore, fullAccess), AT_ONCE],
   ]
     .filter(Boolean)
     .join('\n')
+}
 
 /** How a switch is called after "From the terminal:", for the switches the user knows by name. */
 const SWITCHES: Record<string, [on: string, off: string]> = {

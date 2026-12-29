@@ -84,25 +84,49 @@ export function getsFullAccess(projects: readonly Named[]): string {
   return kept.length === 0 ? gets : `${gets} You left out ${named(kept)}.`
 }
 
-/** Where one of these stays theirs, in a sentence. `web`: the projects that have a web frontend, by their names. */
-export function staysIn(where: StaysYours, web: readonly string[]): string {
+/**
+ * Where one of these stays theirs, in a sentence. `web`: the projects that have a web frontend, by their names, or `null`
+ * where nobody has looked.
+ */
+export function staysIn(where: StaysYours, web: readonly string[] | null): string {
   if (where === 'nowhere') return 'Agents do it by themselves where they have Full access.'
   const says = `An agent does it there only when you ask for exactly that in your own words, each time.`
   if (where === 'all') return `In every project. ${says}`
+  if (web === null) return `In web frontends, as Vecdo finds them in the files of each project. ${says}`
   return web.length === 0
     ? `In web frontends, of which none of your projects has one now. ${says}`
     : `In web frontends: ${named(web)}. ${says}`
 }
 
-/** All that stays theirs, in one sentence. Empty for nothing. */
-export function staysWords(fullAccess: FullAccess, web: readonly string[]): string {
+/** All that stays theirs, and where, like "deploying in every project". Empty for nothing. `web`: as in `staysIn`. */
+export function staysList(fullAccess: FullAccess | undefined, web: readonly string[] | null): string {
+  if (!fullAccess) return ''
+  const frontends = web === null ? 'in web frontends' : `in web frontends (${named(web) || 'none now'})`
   const parts = (['merge', 'deploy', 'publish'] as const).flatMap((what) => {
     const where = fullAccess[what]
-    if (where === 'nowhere') return []
-    return [`${STAYS[what]} ${where === 'all' ? 'in every project' : `in web frontends (${named(web) || 'none now'})`}`]
+    return where === 'nowhere' ? [] : [`${STAYS[what]} ${where === 'all' ? 'in every project' : frontends}`]
   })
-  return parts.length === 0 ? '' : `Still yours, unless you ask for it in your own words each time: ${named(parts)}.`
+  return named(parts)
 }
+
+/** The same in one sentence. Empty for nothing. */
+export function staysWords(fullAccess: FullAccess | undefined, web: readonly string[] | null): string {
+  const all = staysList(fullAccess, web)
+  return all && `Still yours, unless you ask for it in your own words each time: ${all}.`
+}
+
+/**
+ * What the row of deploying says besides, where a merge may put something live that the user keeps for themselves only
+ * once it is there. Empty where merging stays theirs in at least the same places.
+ */
+export const mergeGoesLive = ({ merge, deploy }: FullAccess): string =>
+  moreOf(merge, deploy) === merge
+    ? ''
+    : 'A merge can go live by itself, like on Vercel: where that is so, keep merging for yourself too.'
+
+/** What stays theirs holds only for what Vecdo sees. */
+export const STAYS_SEEN =
+  'Vecdo goes by the command that an agent runs, the tool that it uses and the button that it presses. A merge or a deploy that a script does inside it, Vecdo does not see.'
 
 /** How it is now, all of it in words, for the chat of Vecdo Bot and the terminal. */
 export const fullAccessWords = (fullAccess: FullAccess, projects: readonly Named[], web: readonly string[]): string =>

@@ -2110,6 +2110,20 @@ export class Store {
     return before && everything.kept.includes(before.id) ? null : { until: everything.until }
   }
 
+  /**
+   * How freely agents work in a folder from the moment it becomes a project: with Full access where the user gave that to
+   * every project, but for one that comes back and that they had left out of it (`addProject`).
+   */
+  accessFrom(path: string): { access: ProjectAccess; isLeftOut: boolean } {
+    if (!this.fullAccess().all) return { access: 'guarded', isLeftOut: false }
+    const before = this.#db
+      .select({ keptGuarded: projects.keptGuarded })
+      .from(projects)
+      .where(and(eq(projects.path, path), isNotNull(projects.removedAt)))
+      .get()
+    return before?.keptGuarded ? { access: 'guarded', isLeftOut: true } : { access: 'full', isLeftOut: false }
+  }
+
   getProject(id: string): Project {
     return this.#provenProject(found('project', id, this.#projects(eq(projects.id, id)).get()))
   }

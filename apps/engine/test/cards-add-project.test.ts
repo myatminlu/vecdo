@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, FullAccess, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { Backups } from '../src/backups.ts'
 import { addProjectAt } from '../src/cards/add-project.ts'
@@ -258,6 +258,46 @@ test('one that was removed comes back with nothing that was set for it but its r
   expect(await press(asked)).toMatchObject({ state: 'done' })
   const again = (await client().request('project.list', {})).find(({ path }) => path === shop)
   expect(again).toMatchObject({ id, name: 'shop', access: 'guarded' })
+})
+
+test('where every project has Full access the card says that the new one has it too, and what stays theirs there', async () => {
+  const { folder, press, shown, client, paths } = await world()
+  const shop = folder('shop')
+  const give = (fullAccess: Partial<FullAccess>) => client().request('settings.set', { fullAccess })
+  const card = () => shown(`Add ${shop}`, shop)
+  const permissions = ({ words }: Asked) => words.rows.find(({ label }) => label === 'Permissions')?.will
+  const otherwise = {
+    state: 'changed',
+    said: expect.stringContaining('What agents may do in a new project is not as the card says any more.'),
+  }
+  const before = await paths()
+
+  // In the guard on the card, and with Full access when they press.
+  const plain = await card()
+  await give({ all: true })
+  expect(await press(plain)).toMatchObject(otherwise)
+  // More of it stayed theirs on the card than when they press.
+  await give({ merge: 'web' })
+  const kept = await card()
+  expect(permissions(kept)).toMatch(/^Full access, as you gave it to every project\. No data guard holds agents there/)
+  expect(permissions(kept)).toContain('Still yours, unless you ask for it in your own words each time: merging')
+  await give({ merge: 'nowhere' })
+  expect(await press(kept)).toMatchObject(otherwise)
+  expect(await paths()).toEqual(before)
+
+  const last = await card()
+  expect(permissions(last)).not.toContain('Still yours')
+  expect(await press(last)).toMatchObject({ state: 'done', said: '“shop” is a project now, with Full access.' })
+  const added = (await client().request('project.list', {})).find(({ path }) => path === shop)
+  expect(added?.access).toBe('full')
+
+  // One that they left out stays so when it comes back, and its card says why.
+  await client().request('project.access', { id: added?.id ?? '', access: 'guarded' })
+  await client().request('project.remove', { id: added?.id ?? '' })
+  const again = await card()
+  expect(permissions(again)).toContain('Not Full access, because you left this project out of it.')
+  expect(await press(again)).toMatchObject({ state: 'done', said: '“shop” is a project now.' })
+  expect((await client().request('project.list', {})).find(({ path }) => path === shop)?.access).toBe('guarded')
 })
 
 const LEADS = (end: string) =>

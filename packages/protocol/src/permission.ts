@@ -1,3 +1,4 @@
+import { type FullAccess, staysWords } from './full-access.ts'
 import type { PassedBy, Project, Settings } from './index.ts'
 
 // Full permission, as the owner decided on 2026-12-25: agents work until they are done, no permission holds them up, and
@@ -52,13 +53,17 @@ export function namesOf(projects: readonly Pick<Project, 'name'>[]): string {
 
 /**
  * The projects with Full access, by their names, for the notice of the risk: nothing guards their agents, and the user let
- * them push, merge, deploy and publish there already, which full permission does not take back. Empty when there are none.
+ * them push, merge, deploy and publish there already, which full permission does not take back, but for what they keep for
+ * themselves (`fullAccess`). Empty when there are none.
  */
-export function unguardedWords(projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[]): string {
+export function unguardedWords(
+  projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[],
+  fullAccess?: FullAccess,
+): string {
   const open = projects.filter(({ access, computer }) => access === 'full' && !computer)
-  return open.length === 0
-    ? ''
-    : `Projects with Full access have no data guard, and you let agents merge, deploy and publish there: ${namesOf(open)}.`
+  if (open.length === 0) return ''
+  const says = `Projects with Full access have no data guard, and you let agents merge, deploy and publish there: ${namesOf(open)}.`
+  return [says, staysWords(fullAccess, null)].filter(Boolean).join(' ')
 }
 
 /**
@@ -70,11 +75,17 @@ export const LEFT_OUT_THEN =
 
 /**
  * What of it is done all the same, because the user does not want to be asked about it either way, like before a deploy
- * (`Settings.askBefore`). Empty when they do.
+ * (`Settings.askBefore`), but for what they keep for themselves (`fullAccess`). Empty when they do.
  */
-export function doneAnyway({ push, publish }: Pick<Settings['askBefore'], 'push' | 'publish'>): string {
+export function doneAnyway(
+  { push, publish }: Pick<Settings['askBefore'], 'push' | 'publish'>,
+  fullAccess?: FullAccess,
+): string {
   const off = [push ? '' : 'pushing to main, merging and deploying', publish ? '' : 'publishing'].filter(Boolean)
-  return off.length === 0 ? '' : `You turned off being asked before ${off.join(' and before ')}, so agents do that too.`
+  const but = staysWords(fullAccess, null) ? ', but for what stays yours in Settings › When to ask' : ''
+  return off.length === 0
+    ? ''
+    : `You turned off being asked before ${off.join(' and before ')}, so agents do that too${but}.`
 }
 
 /**
