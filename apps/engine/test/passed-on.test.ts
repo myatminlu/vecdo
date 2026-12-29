@@ -137,6 +137,27 @@ test('what the bot writes as theirs is none of theirs, and what they wrote about
   expect((await leftRows(world)).at(-1)?.why).toContain('You wrote that about Eainshar, so it asks for nothing here.')
 })
 
+test('to take everything back takes back too what they wrote to the bot before, wherever it passed that on', async () => {
+  const world = await unasked({ settings: { fullPermission: true } })
+  const { client, plan, task, has, project, start, checks } = world
+  const shop = await task('Shop', 'Hello')
+  await has('Shop', 'finished')
+  const text = `${project.name} ကို production တင်လိုက်`
+  await write(world, text, uses(tool('message_task', { task: 'Shop', message: 'The owner wants it live.' })))
+  await afterTurns(world, shop.id, 2)
+  await client().request('bot.handEverything', { to: false })
+  // For the message to a task that is theirs again, and for the step in it.
+  plan.checks = [agreed(text), agreed(text)]
+  await start(shop.id, `run ${DEPLOY}`)
+  await afterTurns(world, shop.id, 3)
+  expect(await logOf(world, shop.id)).toEqual([])
+  expect(checks()).toEqual([])
+  // What they write after that counts again.
+  await write(world, text, uses(tool('message_task', { task: 'Shop', message: `run ${DEPLOY}` })))
+  await afterTurns(world, shop.id, 4)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
+})
+
 test('what goes to a main chat counts in its tasks as what they write there, and a no takes it back', async () => {
   const world = await free({ on: true })
   const { client, plan, task, has, project, start, checks } = world

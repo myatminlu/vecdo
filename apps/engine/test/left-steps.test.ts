@@ -5,7 +5,19 @@ import type { ChatEvent, LeftStep } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { DEPLOY, folderOf, free, logOf, ofType, outsideAgain, RELEASE, TOKEN } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
-import { afterTurns, agreed, leftRows, MINUTE, PATIENTLY, says, tool, unasked, uses, write } from './vecdo-bot-setup.ts'
+import {
+  afterTurns,
+  agreed,
+  HOUR,
+  leftRows,
+  MINUTE,
+  PATIENTLY,
+  says,
+  tool,
+  unasked,
+  uses,
+  write,
+} from './vecdo-bot-setup.ts'
 
 // What was left out Vecdo itself shows the user, as they asked on 2026-12-29: once, with the real command, the reason and
 // the one way that works, and one answer in the chat of Vecdo Bot is enough.
@@ -98,6 +110,28 @@ test('a yes in the chat of the bot to what Vecdo showed there lets exactly that 
   expect((await leftRows(world)).at(-1)?.why).toContain('a yes lets it run once')
   await client().request('backup.undo', { id: done?.backupId ?? '' })
   expect(read()).toBe('as it was')
+})
+
+test('a yes to what was shown counts by itself for a day, and after that only as the check reads it', async () => {
+  const world = await led()
+  const { plan, line, wants, goes, shown, did, answers, read, clock, checks } = world
+  const font = await wants('Font', ...outsideAgain(line))
+  const [told] = await shown()
+  // Its agent does something else first, and comes to the step more than a day later.
+  await answers('yes', told?.steps ?? [], 'echo busy')
+  await afterTurns(world, font.id, 3)
+  clock.ahead += 25 * HOUR
+  plan.checks = [says('unsure', 'That was a day ago.')]
+  await goes(font.id, 'Copy it now', ...outsideAgain(line))
+  expect(read()).toBeNull()
+  expect(checks()).toHaveLength(1)
+  const again = (await shown(2)).at(-1)
+  expect(again?.steps[0]?.why).toContain('That was a day ago.')
+  // A new yes is one to what stands there now, for a day again.
+  await answers('yes', again?.steps ?? [], ...outsideAgain(line))
+  await did()
+  expect(read()).toBe('of Font')
+  expect(checks()).toHaveLength(1)
 })
 
 test('"not yet" is no yes, and neither is what they wrote before Vecdo showed it', async () => {
