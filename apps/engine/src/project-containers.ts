@@ -85,16 +85,15 @@ function isOrdinary(path: string): boolean {
  * the user, like one for its data, and the clock: a list of what is harmless, never of what is not. A volume that is
  * another folder by its options is not found here. The filter of Docker lets no task make one.
  */
-function reachOf({ rights, sees }: ServiceContainer, own: readonly string[]): string | null {
+function reachOf({ rights, sees }: ServiceContainer, own: () => readonly string[]): string | null {
   if (rights !== null) return rights
   if (sees.some((path) => ENGINE_SOCKET.test(path))) {
     return 'a container with the socket of Docker, which reaches everything of this computer'
   }
-  const folders = own.map((folder) => realAsFar(resolve(folder)))
   const other = sees.find((path) => {
     // Where it leads: a link in the folder of a task can have changed since.
     const real = realAsFar(resolve(path))
-    return !CLOCK.includes(path) && !folders.some((folder) => isInside(folder, real)) && !isOrdinary(real)
+    return !CLOCK.includes(path) && !own().some((folder) => isInside(folder, real)) && !isOrdinary(real)
   })
   if (other === undefined) return null
   return `a container that sees ${other}, which is neither in its project nor in an ordinary folder of yours`
@@ -219,7 +218,12 @@ export function choose(
     .filter((one) => groups.has(groupOf(one)))
     .sort((a, b) => rank(a) - rank(b) || newest(a, b))
 
-  const inProject = folders.filter((of) => of.project === project).map(({ path }) => path)
+  let real: string[] | null = null
+  // A project can have hundreds of tasks, and most containers see no folder at all.
+  const inProject = () => {
+    real ??= folders.filter((of) => of.project === project).map(({ path }) => realAsFar(resolve(path)))
+    return real
+  }
   const holder = new Map(all.filter(runs).flatMap((one) => one.ports.map((port) => [port, one] as const)))
   const choice: Choice = { start: [], running: candidates.filter(runs), taken: [], left: [] }
   const add = (one: ServiceContainer, above: ReadonlySet<string>): void => {

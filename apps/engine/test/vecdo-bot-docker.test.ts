@@ -18,7 +18,11 @@ async function withDocker() {
   const world = await setup({ services: { hands: docker, now: () => docker.now, wait: docker.wait } })
   docker.containersNow = [
     container('shop-postgres', { ports: [55_432], folder: join(world.project.path, 'infra') }),
-    container('salon-postgres', { ports: [5433], folder: '/dev/salon', compose: { project: 'salon', service: 'db' } }),
+    container('bakery-postgres', {
+      ports: [5433],
+      folder: '/dev/bakery',
+      compose: { project: 'bakery', service: 'db' },
+    }),
   ]
   return { ...world, docker }
 }
@@ -61,7 +65,7 @@ test('for a task of the owner, a project or Docker alone it needs a word of thei
   docker.closes()
   expect(await tell('Docker ကို ဖွင့်ပေးပါ', opens())).toContain('Docker is ready.')
   expect(docker.done).toEqual(['open', 'start shop-postgres', 'open'])
-  expect(docker.of('salon-postgres').status).toBe('exited')
+  expect(docker.of('bakery-postgres').status).toBe('exited')
   expect(botInputs().at(-1)?.instructions).toContain('no fault of the code: call open_docker')
 })
 

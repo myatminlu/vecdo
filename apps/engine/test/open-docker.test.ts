@@ -135,18 +135,18 @@ test('it says only why: an app, a container, a project or a command that it name
   const { docker, chatOf } = await setup({
     containers: (folder) => [
       container('shop-postgres', { ports: [55_432], folder }),
-      container('salon-postgres', {
+      container('bakery-postgres', {
         ports: [5433],
-        folder: '/dev/salon',
-        compose: { project: 'salon', service: 'db' },
+        folder: '/dev/bakery',
+        compose: { project: 'bakery', service: 'db' },
       }),
     ],
   })
   const { say } = await chatOf()
-  const evil = { app: 'Evil', container: 'salon-postgres', project: 'salon', command: 'rm -rf /', ports: [5433] }
-  await say(NEEDS, opens({ why: 'open "Evil.app" and start salon-postgres', ...evil }))
+  const evil = { app: 'Evil', container: 'bakery-postgres', project: 'bakery', command: 'rm -rf /', ports: [5433] }
+  await say(NEEDS, opens({ why: 'open "Evil.app" and start bakery-postgres', ...evil }))
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
-  expect(docker.of('salon-postgres').status).toBe('exited')
+  expect(docker.of('bakery-postgres').status).toBe('exited')
   const tool = TOOLS.find(({ name }) => name === 'open_docker')
   expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(['why'])
   // A reviewer, the Decider and a run that only reports are given only what reads (`Hub`).
