@@ -15,6 +15,7 @@ import {
 } from '@vecdo/protocol'
 import { allows } from './aside.ts'
 import { openAsks, stillOpen } from './asks.ts'
+import { needsOf } from './check-services.ts'
 import { isOpen, managesOf } from './managing.ts'
 import { type AwayTime, type KnownPull, type KnownPulls, type StoppedByAgent, type Store, todoOfAsks } from './store.ts'
 import { count, inLine, upperFirst } from './vecdo-bot-lines.ts'
@@ -295,7 +296,7 @@ function troubleOf(
     const left = leaves && !isPassedOn(store, botId, task) ? leaves : null
     const is =
       status === 'finished'
-        ? notFine(events, at, pull, left)
+        ? notFine(events, at, pull, left, hasPassed(pull, turn.id))
         : status === 'stopped'
           ? stopOf(byAgent.get(chat.id), stops.get(chat.id), at)
           : endedAs(turn, events, at, now)
@@ -389,23 +390,32 @@ function isPassedOn(store: Store, botId: string, { turn, workspace: { leadChatId
   return row.status === 'sent' && Boolean(endedWell)
 }
 
+/** Whether every check on GitHub passed for exactly what a turn left, see `KnownPull.covers`. */
+export const hasPassed = (pull: KnownPull | undefined, turnId: string | undefined): boolean =>
+  pull?.passed === true && pull.covers !== undefined && pull.covers === turnId
+
 /**
  * What the engine knows that speaks against a turn which ended well, and what its answer leaves to the user (`left`).
- * `null` for nothing.
+ * `null` for nothing. `tested`: GitHub tested the same, so it does not matter that a check here lacked a service.
  */
 export function notFine(
   events: TurnEvent[],
   at: number,
   pull: KnownPull | undefined,
   left: ReturnType<typeof todoOfAsks>,
+  tested = false,
 ): Stands | null {
-  const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event.ok]] : [])))
+  const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event]] : [])))
+  const failed = [...checks.values()].filter(({ ok }) => !ok)
+  // One that lacked a service says nothing of the code (check-services.ts), only that nobody tested it.
+  const lacking = failed.flatMap(({ name, needs }) => (needs ? [{ name, needs }] : []))
   const reviews = new TurnReviews()
   for (const event of events) reviews.add(event)
   const isRed = pull?.state === 'red'
   const why = [
     isRed ? `the checks of its pull request #${pull.number} failed` : '',
-    [...checks.values()].includes(false) ? 'its last checks did not pass' : '',
+    failed.length > lacking.length ? 'its last checks did not pass' : '',
+    lacking.length > 0 && !tested ? needsOf(lacking, 'its') : '',
     REVIEWED[reviews.outcome?.review ?? 'fixed'],
   ].filter(Boolean)
   const leaves = left && `leaves ${left.count === 1 ? 'something' : `${left.count} things`} for you to decide`

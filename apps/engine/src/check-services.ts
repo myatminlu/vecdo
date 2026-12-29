@@ -16,10 +16,13 @@ export const ofTheCode = (failed: readonly FailedCheck[] | null): FailedCheck[] 
   failed?.filter(({ lack }) => lack === null) ?? []
 
 /** Which checks need what, like "the check test needs shop-postgres on port 5432, where nobody answers". */
-export function needWords(lacking: readonly FailedCheck[]): string {
-  const [checks, need] = lacking.length === 1 ? ['the check', 'needs'] : ['the checks', 'need']
-  const what = [...new Set(lacking.flatMap(({ lack }) => lack?.text ?? []))]
-  return `${checks} ${andList(lacking.map(({ name }) => name))} ${need} ${andList(what)}`
+export const needWords = (lacking: readonly FailedCheck[]): string =>
+  needsOf(lacking.map(({ name, lack }) => ({ name, needs: lack?.text ?? '' })))
+
+/** The same of what `check.finished` says of them (`needs`). `whose`: `its` for the checks of a task. */
+export function needsOf(checks: readonly { name: string; needs: string }[], whose: 'the' | 'its' = 'the'): string {
+  const [some, need] = checks.length === 1 ? ['check', 'needs'] : ['checks', 'need']
+  return `${whose} ${some} ${andList(checks.map(({ name }) => name))} ${need} ${andList([...new Set(checks.map(({ needs }) => needs))])}`
 }
 
 /** What the chat says of them. `why`: why Vecdo could not bring it up, in sentences. */

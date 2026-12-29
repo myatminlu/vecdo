@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ChatEvent, Check, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, Check, Turn, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { progress, soFar } from '../src/reports.ts'
 import {
   addAccount,
   collect,
@@ -182,6 +183,14 @@ test('without its service a check is no failure of the code: nobody fixes it, th
   expect(said).toContain('no agent changes it for this, and the work counts as not tested')
   const failed = events.flatMap(({ event }) => (event.type === 'check.finished' && !event.ok ? [event] : []))
   expect(failed[0]).toMatchObject({ needs: expect.stringContaining('port 55432'), output: expect.any(String) })
+  // Whoever reads later what this task did reads that too, and not that its test failed.
+  const own = events.map(({ event }) => event)
+  const how = 'not tested. It needs a service of the project on port 55432, where nobody answers'
+  expect(soFar(own)).toContain(`**Check test:** ${how}`)
+  const turn = { text: 'Write the code', createdAt: 0, status: 'finished', result: null } as Turn
+  expect(progress([{ turn, who: 'Writer', events: own, commits: [] }], { branch: 'main', changed: [] })).toContain(
+    `- lint: passed\n- test: ${how}`,
+  )
 })
 
 test('of two checks that fail the agent hears of the one that its code fails, and leaves the other one', async () => {

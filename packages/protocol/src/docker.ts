@@ -11,3 +11,6 @@ export const DockerSettings = z.object({ opens: z.boolean(), closes: z.boolean()
 export type DockerSettings = z.infer<typeof DockerSettings>
 
 export const DOCKER_DEFAULTS: DockerSettings = { opens: true, closes: false }
+
+/** What a check that lacked a service of its project says of that (`needs` of `check.finished`), the same everywhere. */
+export const lackWords = (needs: string): string => `It needs ${needs}. That is no failure of the code.`

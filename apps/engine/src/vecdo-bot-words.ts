@@ -65,7 +65,7 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
 - When a task asks often, or the same goes wrong again, find out why first.
 - Choose the login and the model of a task only when there is a reason, like that the owner named one, or a login that has much left. Without one, Vecdo takes the one with the most left.
 - All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.
-- A test that fails because Docker is closed, or because a database of the project does not run, says nothing of the code: never have code changed for it. Vecdo opens Docker and starts the containers of the project itself then, and open_docker does it for you.`,
+- A test without its database is no fault of the code: call open_docker.`,
     BY_ITSELF,
     ...[rules.unasked && UNASKED, rules.answers && answersText(rules.unasked === true)],
     THE_APP,

@@ -62,7 +62,7 @@ test('for a task of the owner, a project or Docker alone it needs a word of thei
   expect(await tell('Docker ကို ဖွင့်ပေးပါ', opens())).toContain('Docker is ready.')
   expect(docker.done).toEqual(['open', 'start shop-postgres', 'open'])
   expect(docker.of('salon-postgres').status).toBe('exited')
-  expect(botInputs().at(-1)?.instructions).toContain('open_docker does it for you')
+  expect(botInputs().at(-1)?.instructions).toContain('no fault of the code: call open_docker')
 })
 
 test('while the owner has stopped it, it opens nothing', async () => {
