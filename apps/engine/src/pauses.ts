@@ -54,6 +54,8 @@ export class Pauses {
   readonly #resuming = new Map<string, Promise<Resumed>>()
   /** Nothing is held any more: what waited for it may start now. */
   #released: () => void = () => {}
+  /** The user paused these chats by themselves, also where nothing works now. */
+  #paused: (chatIds: readonly string[]) => void = () => {}
   #presses = 0
   /** The last "Pause all", without the chats that the user left out, and the last press for each chat by itself. */
   #pressedAll: (Press & { except: readonly string[] }) | null = null
@@ -69,6 +71,11 @@ export class Pauses {
   /** What starts tasks by itself hears when the hold of "Pause all" has ended. */
   onReleased(released: () => void): void {
     this.#released = released
+  }
+
+  /** The same hears of each chat that the user pauses by itself, because one that waits for a limit works on nothing. */
+  onPaused(paused: (chatIds: readonly string[]) => void): void {
+    this.#paused = paused
   }
 
   state(): PauseState {
@@ -120,8 +127,10 @@ export class Pauses {
     const press = { n: ++this.#presses, at: now }
     if (chatIds === null) this.#pressedAll = { ...press, except }
     // Also one that does not work now: a resume that is about to start it leaves it.
-    for (const chatId of chatIds ?? []) if (!except.includes(chatId)) this.#pressed.set(chatId, press)
+    const meant = (chatIds ?? []).filter((chatId) => !except.includes(chatId))
+    for (const chatId of meant) this.#pressed.set(chatId, press)
     this.#begin(turns, 'user', chatIds === null ? now : null)
+    this.#paused(meant)
     return this.state()
   }
 

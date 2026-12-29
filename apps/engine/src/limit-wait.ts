@@ -1,6 +1,7 @@
 import {
   type Account,
   type ChatEvent,
+  isPaused,
   type LimitWindow,
   leftNow,
   percentLeft,
@@ -22,6 +23,7 @@ import { isOfAgent } from './wakes.ts'
 //   next one, and so does each reset that did not come when it was said. After more than a week of that nothing goes on by
 //   itself any more, and the chat says so.
 // - Of several logins that may go on, the one is waited for that worked last, although another one resets first.
+// - The user pauses a login while a chat waits for it. It never goes on by itself with that one, so it waits for another.
 
 const MINUTE_MS = 60_000
 const DAY_MS = 24 * 60 * MINUTE_MS
@@ -121,7 +123,8 @@ export class LimitWait {
 
   /**
    * With which login the chat goes on, its own or one that Vecdo may take in its place, and what it waits for until then:
-   * for the one that can go on first. `wait` is `null` once it may go on, by what is known of that login.
+   * for the one that can go on first. `wait` is `null` once it may go on, by what is known of that login. One that the
+   * user has paused by then only comes where there is no other.
    */
   stands(now = Date.now()): { turn: Turn; wait: Wait | null } {
     this.#putRight(now)
@@ -137,7 +140,8 @@ export class LimitWait {
     ]
     const time = ({ wait }: (typeof each)[number]) =>
       wait === null ? Number.NEGATIVE_INFINITY : (wait.until ?? Number.POSITIVE_INFINITY)
-    const [first] = each.toSorted((a, b) => (time(a) === time(b) ? 0 : time(a) - time(b)))
+    const free = each.filter(({ account, wait }) => !isPaused(account, wait?.until ?? now))
+    const [first] = (free.length > 0 ? free : each).toSorted((a, b) => (time(a) === time(b) ? 0 : time(a) - time(b)))
     if (!first) return { turn, wait: { accountId: own.id, until: null } }
     const { account, wait } = first
     const goesOn = { ...turn, accountId: account.id }

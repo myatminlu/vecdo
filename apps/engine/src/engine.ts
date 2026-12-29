@@ -531,11 +531,6 @@ export async function startEngine(
     check: (id) => runner.check(id),
     start: (params, byHand) => runner.start(params, 'vecdo', '', [], null, byHand),
     instead: (turn) => accountPauses.instead(turn),
-    pausedByUser: (chatId) => {
-      const at = pauses.pausedAt(chatId)
-      // What they paused with everything goes on when they resume everything.
-      return at === pauses.pausedAt(null) ? null : at
-    },
     pause: (turn) => void runner.pauseAtRest(turn, 'user'),
     ...{ retryMs: options.goOnRetryMs, tickMs: options.goOnTickMs },
     line: { crowded: options.checkQueue?.crowded, ...options.startLine },
@@ -1168,9 +1163,8 @@ export async function startEngine(
   store.onEvent((event) => moves.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
-    // At once, because only this engine knows that the user paused a chat that works on nothing, like at a limit.
-    if (change.kind === 'pause') goingOn.look()
   })
+  pauses.onPaused((chatIds) => goingOn.paused(chatIds))
   goingOn.begin()
   accountPauses.begin()
   // After "Resume all".

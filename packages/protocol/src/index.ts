@@ -1907,18 +1907,18 @@ export function waitsWords(
   }
 }
 
-const CLOCK = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-const WEEKDAY = new Intl.DateTimeFormat('en-US', { weekday: 'long' })
-const DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
-
 /** Like "at 3:01 pm", "tomorrow at 3:01 pm", "on Friday at 3:01 pm" or "on Jan 8 at 3:01 pm", where the user is. */
 export function atTime(at: number, now = Date.now()): string {
-  const time = `at ${CLOCK.format(at).toLowerCase()}`
-  const isDay = (day: number) => new Date(at).toDateString() === new Date(day).toDateString()
+  const date = new Date(at)
+  // Never with a format that is made once: it keeps the time zone of that moment, also after the user has travelled.
+  const says = (options: Intl.DateTimeFormatOptions) => date.toLocaleString('en-US', options)
+  const time = `at ${says({ hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase()}`
+  const isDay = (day: number) => date.toDateString() === new Date(day).toDateString()
   if (isDay(now)) return time
   if (isDay(now + DAY_MS)) return `tomorrow ${time}`
   // The name of a day says which one only within a week, and for one that is over it would mean the next.
-  return `on ${at > now && at - now < 6 * DAY_MS ? WEEKDAY.format(at) : DATE.format(at)} ${time}`
+  const isNear = at > now && at - now < 6 * DAY_MS
+  return `on ${says(isNear ? { weekday: 'long' } : { month: 'short', day: 'numeric' })} ${time}`
 }
 
 /** Like "This chat goes on by itself at 3:01 pm.", for a limit that resets at `until`. */

@@ -85,7 +85,6 @@ export class GoingOn {
   readonly #check: (accountId: string) => Promise<Account>
   readonly #start: (params: Params<'turn.start'>, byHand: boolean) => void
   readonly #instead: (turn: Turn) => Promise<string | null>
-  readonly #pausedByUser: (chatId: string) => number | null
   readonly #pause: (turn: Turn) => void
   readonly #awake: Awake
   readonly #retryMs: number
@@ -108,8 +107,7 @@ export class GoingOn {
     start: (params: Params<'turn.start'>, byHand: boolean) => void
     /** Goes on with another login in the place of a paused account, or gives why not (`AccountPauses.instead`). */
     instead: (turn: Turn) => Promise<string | null>
-    /** When the user paused a chat by itself, not with everything, as far as this engine knows, and what pauses it. */
-    pausedByUser?: ((chatId: string) => number | null) | undefined
+    /** Pauses a turn of which nothing works now, as the user pauses one (`paused`). */
     pause?: ((turn: Turn) => void) | undefined
     awake: Awake
     retryMs?: number | undefined
@@ -121,7 +119,6 @@ export class GoingOn {
     this.#check = parts.check
     this.#start = parts.start
     this.#instead = parts.instead
-    this.#pausedByUser = parts.pausedByUser ?? (() => null)
     this.#pause = parts.pause ?? (() => {})
     this.#awake = parts.awake
     this.#retryMs = parts.retryMs ?? RETRY_MS
@@ -179,7 +176,7 @@ export class GoingOn {
     if (last?.type === 'turn.waits') {
       const { type, ...told } = last
       this.#waits(failed, new LimitWait(this.#store, failed, this.#times), told)
-    } else if (!last && failed.failure?.reason === 'limit' && isRecent(failed)) {
+    } else if (last?.type !== 'notice' && failed.failure?.reason === 'limit' && isRecent(failed)) {
       // Nor where an older engine has said that it waits for the user.
       if (!events.some((event) => event.type === 'notice' && event.needsYou)) this.#stoppedAtLimit(failed)
     }
@@ -256,14 +253,28 @@ export class GoingOn {
     if (ended) this.#awake.release(turnId)
     // The user stopped or paused a task that waited for its turn: it does not go on.
     if (event.type === 'turn.stopped' || event.type === 'turn.paused') this.#cancel(chatId)
-    // Nor does it do again what they have just taken back.
+    // Nor does it do again what they have just taken back, also of an earlier turn. While it is found out until when it
+    // waits, `#limited` looks at that.
     if (event.type === 'turn.undone' && this.#waiting.has(chatId)) {
-      const turn = this.#store.findTurn(turnId)
-      if (turn) this.#waitsForYou(turn, `You took back what it changed ${WHILE_IT_WAITED}`, false)
+      const last = this.#store.findChat(chatId)?.lastTurn
+      if (last) this.#waitsForYou(last, TAKEN_BACK, false)
     }
     if (event.type === 'turn.failed' && event.reason === 'limit' && !this.#isBot(chatId)) {
       const turn = this.#store.findTurn(turnId)
       if (turn) this.#stoppedAtLimit(turn)
+    }
+  }
+
+  /**
+   * The user has paused these chats. Nothing works in one that waits for its limit, or of which it is found out until when
+   * it does, so `Pauses` finds nothing to pause there: it is paused like any other, and goes on only when they resume it.
+   */
+  paused(chatIds: readonly string[]): void {
+    for (const chatId of chatIds) {
+      const turn = this.#store.findChat(chatId)?.lastTurn
+      if (turn?.status !== 'failed' || !(this.#waiting.has(chatId) || this.#finding.has(chatId))) continue
+      this.#cancel(chatId)
+      this.#pause(turn)
     }
   }
 
@@ -330,6 +341,7 @@ export class GoingOn {
     if (why) return this.#waitsForYou(failed, why)
     const account = await this.#check(turn.accountId).catch(() => this.#store.getAccount(turn.accountId))
     if (this.#closed || !this.#isLast(failed)) return
+    if (this.#store.wasUndone(failed.chatId)) return this.#waitsForYou(failed, TAKEN_BACK, false)
     // Another login was chosen for it meanwhile.
     if (this.#store.goesOnAs(failed).accountId !== account.id) return this.#limited(turnId)
     const limit = new LimitWait(this.#store, failed, this.#times)
@@ -337,13 +349,17 @@ export class GoingOn {
     const { turn: goesOn, wait } = limit.stands()
     // One that was chosen for it since, and has something left, need not wait for a limit.
     const told = wait ?? { accountId: goesOn.accountId, until: Date.now() }
-    // A task never goes on with an account that the user has paused by then, so it does not wait for it either.
-    if (told.accountId === account.id && isPaused(account, told.until ?? Date.now())) {
-      const text = `${account.label} is paused when its limit resets, so the task waits for you. Choose another account to go on.`
-      return this.#waitsForYou(failed, text)
-    }
+    const paused = this.#pausedThen(told)
+    if (paused) return this.#waitsForYou(failed, paused)
     this.#store.append(failed, { type: 'turn.waits', ...told })
     this.#waits(failed, limit, told)
+  }
+
+  /** Why a chat does not wait for this: the user has paused that login by then, and with one that is it never goes on. */
+  #pausedThen({ accountId, until }: Wait): string | null {
+    const account = this.#store.getAccount(accountId)
+    if (!isPaused(account, until ?? Date.now())) return null
+    return `${account.label} is paused when its limit resets, so this chat waits for you. Choose another account, or press Continue after that to go on with it all the same.`
   }
 
   /** Why a chat at a limit does not go on by itself at all, and what the user does then. `null`: it does. */
@@ -419,12 +435,12 @@ export class GoingOn {
     // None of these is farther ahead than when it was set, or the clock was put back since.
     waiting.quietUntil = Math.min(waiting.quietUntil, now + this.#retryMs)
     waiting.asksAt = Math.min(waiting.asksAt, now + LOOK_MS)
-    if (now < waiting.quietUntil) return
     const { wait } = waiting.limit.stands(now)
     if (wait && now < waiting.asksAt) {
       this.#says(chatId, waiting, wait)
       return
     }
+    if (now < waiting.quietUntil) return
     waiting.isAsking = true
     void this.#ask(chatId, waiting)
       .catch((error) => console.error(`The chat ${chatId} could not go on after its limit`, error))
@@ -449,12 +465,6 @@ export class GoingOn {
       this.#waitsForYou(turn, `This task was archived ${WHILE_IT_WAITED}`, false)
       return false
     }
-    // Nothing worked there when they paused it, so `Pauses` found nothing to pause: it is paused like any other now.
-    if ((this.#pausedByUser(chatId) ?? 0) > (turn.endedAt ?? 0)) {
-      this.#cancel(chatId)
-      this.#pause(turn)
-      return false
-    }
     const goesOn = this.#store.goesOnAs(turn)
     const why = this.#whyNot(goesOn) ?? (limit.isHopeless() ? inVain(this.#store.getAccount(goesOn.accountId)) : null)
     if (why) {
@@ -465,14 +475,20 @@ export class GoingOn {
     return !this.#store.held(chatId)
   }
 
-  /** The chat says what it waits for now, when that is something else than it said. */
-  #says(chatId: string, waiting: Waiting, wait: Wait): void {
-    waiting.wait = wait
-    if (isSameWait(waiting.told, wait)) return
-    waiting.told = wait
+  /** The chat says what it waits for now, when that is something else than it said. Gives whether it does wait for it. */
+  #says(chatId: string, waiting: Waiting, wait: Wait): boolean {
     const turn = this.#store.findTurn(waiting.limit.turnId)
-    if (turn) this.#store.append(turn, { type: 'turn.waits', ...wait })
+    const paused = this.#pausedThen(wait)
+    if (!turn || paused) {
+      if (turn && paused) this.#waitsForYou(turn, paused)
+      return false
+    }
+    waiting.wait = wait
+    if (isSameWait(waiting.told, wait)) return true
+    waiting.told = wait
+    this.#store.append(turn, { type: 'turn.waits', ...wait })
     this.#plan(chatId, waiting)
+    return true
   }
 
   /** Asks the login for which a chat waits what it has left now. Then the chat goes on at its turn, or waits on. */
@@ -501,8 +517,8 @@ export class GoingOn {
       if (!this.#stillWaits(chatId, waiting)) return
       const { wait } = limit.stands(now)
       if (wait) {
-        this.#says(chatId, waiting, wait)
-        return this.#plan(chatId, waiting)
+        if (this.#says(chatId, waiting, wait)) this.#plan(chatId, waiting)
+        return
       }
       // The limit of a login resets for all that wait for it at once.
       return this.#afterLimit(chatId, waiting)
@@ -520,8 +536,7 @@ export class GoingOn {
         // It looks again whether it may: others that waited for the same went on before it.
         const { turn, wait } = limit.stands()
         if (wait) {
-          this.#says(chatId, waiting, wait)
-          this.#plan(chatId, waiting)
+          if (this.#says(chatId, waiting, wait)) this.#plan(chatId, waiting)
           return false
         }
         // One of them was refused a moment ago: what its login says now counts for this one too.
@@ -556,8 +571,8 @@ export class GoingOn {
       waiting.limit.chosen()
       // Taken back to one that is still at its limit, it waits for that again.
       const { turn, wait } = waiting.limit.stands()
-      this.#says(chatId, waiting, wait ?? { accountId: turn.accountId, until: Date.now() })
-      this.#plan(chatId, waiting)
+      if (this.#says(chatId, waiting, wait ?? { accountId: turn.accountId, until: Date.now() }))
+        this.#plan(chatId, waiting)
     }
   }
 
@@ -622,9 +637,14 @@ export class GoingOn {
       this.#waitsForYou(turn, text)
       return
     }
-    // The user let Vecdo go on with another account, and here one had something left before the one that worked last.
+    // The user let Vecdo go on with another account, and here one had something left before the one that worked last, or
+    // that one is not to be used any more.
     if (before !== accountId) {
-      const text = `${account.label} has something left before ${this.#store.getAccount(before).label}, so this chat goes on with it.`
+      const last = this.#store.getAccount(before)
+      const gone = last.removedAt !== null ? 'was removed' : isPaused(last) ? 'is paused' : null
+      const text = gone
+        ? `${last.label} ${gone}, so this chat goes on with ${account.label}.`
+        : `${account.label} has something left before ${last.label}, so this chat goes on with it.`
       this.#store.append({ id, chatId, accountId }, { type: 'notice', text })
     }
   }
@@ -647,6 +667,7 @@ export class GoingOn {
 
 /** The end of why a chat waits for the user after something that they did while it waited for its limit. */
 const WHILE_IT_WAITED = 'while it waited for its limit, so it does not go on by itself. Press Continue to go on.'
+const TAKEN_BACK = `You took back what it changed ${WHILE_IT_WAITED}`
 
 /** Why a chat waits for the user after a limit that does not reset. */
 const inVain = ({ label }: Account) =>

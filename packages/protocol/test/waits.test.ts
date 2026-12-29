@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { AFTER_RESET_MS, atTime, goesOnAt, waitsWords } from '../src/index.ts'
 
 // The one line of a chat that a limit stopped: for which login it waits, and when it goes on by itself, by the clock of
@@ -16,6 +16,20 @@ test('a time is told as the user says it: the day only when it is another one, w
   expect(atTime(at(13, 0, 14), now)).toMatch(/^on Dec 14 at 1:00\spm$/)
   expect(atTime(at(9, 0, 5), now)).toMatch(/^on Dec 5 at 9:00\sam$/)
   expect(atTime(at(12, 0, 2, 12), now)).toMatch(/^on Jan 2 at 12:00\spm$/)
+})
+
+test('it is the time of where the user is now, also after they have travelled', () => {
+  const noon = Date.UTC(2026, 11, 7, 12)
+  try {
+    vi.stubEnv('TZ', 'Asia/Yangon')
+    expect(atTime(noon, noon)).toMatch(/^at 6:30\spm$/)
+    expect(atTime(noon + 6 * 60 * 60_000, noon)).toMatch(/^tomorrow at 12:30\sam$/)
+    vi.stubEnv('TZ', 'America/New_York')
+    expect(atTime(noon, noon)).toMatch(/^at 7:00\sam$/)
+    expect(atTime(noon + 6 * 60 * 60_000, noon)).toMatch(/^at 1:00\spm$/)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 test('a chat at a limit says when it goes on, a moment after the reset', () => {

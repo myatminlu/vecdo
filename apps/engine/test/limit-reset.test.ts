@@ -660,19 +660,94 @@ test('of many chats that wait for the same reset none begins any more once it is
   expect(plan.told).toHaveLength(first + 3)
 })
 
-test('what the user paused, stopped or put away while it waited never starts by itself', async () => {
+test('what the user paused, stopped or put away while it waited never starts by itself, whatever the clock says', async () => {
   const now = Date.now()
-  const { task, client, plan, clock } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
+  const { task, client, plan, clock } = await world({ logins: { Saya: { windows: [session(100, now + 12 * HOUR)] } } })
+  // Far ahead when they met their limit, and put right before the user did anything.
+  clock.ahead = 10 * HOUR
   const [paused, away] = [await task('Paused'), await task('Away')]
   for (const { say, stands } of [paused, away]) {
     await say()
     await stands()
   }
+  clock.ahead = 0
   await client().request('pause.start', { id: randomUUID(), chatIds: [paused.id] })
+  await vi.waitFor(() => expect(paused.types().at(-1)).toBe('turn.paused'), PATIENTLY)
   await client().request('workspace.archive', { id: away.workspaceId })
-  clock.ahead += 3 * HOUR + MINUTE
+  clock.ahead = 12 * HOUR + MINUTE
   await settled()
   expect(plan.told).toHaveLength(2)
+})
+
+test('what the user took back or paused before it was known until when it waits never starts by itself either', async () => {
+  const now = Date.now()
+  const { task, client, plan, becomes, restart, file, clock } = await world({
+    logins: { Saya: { windows: [session(40, now + 3 * HOUR)] } },
+  })
+  // What git does then is tested in backups.test.ts.
+  vi.spyOn(Workspaces.prototype, 'undo').mockResolvedValue(undefined)
+  const [earlier, undone, paused] = [await task('Earlier'), await task('Undone'), await task('Paused')]
+  const before = await earlier.say('Build the first part')
+  await earlier.done()
+  becomes('Saya', { windows: [session(100, now + 3 * HOUR)] })
+  await earlier.say()
+  await earlier.stands()
+  // From here on its CLI takes its time.
+  let answers = () => {}
+  becomes('Saya', { checking: new Promise<void>((resolve) => (answers = resolve)) })
+  onTestFinished(() => answers())
+  const { id } = await undone.say()
+  await paused.say()
+  for (const { types } of [undone, paused])
+    await vi.waitFor(() => expect(types().at(-1)).toBe('turn.failed'), PATIENTLY)
+  await client().request('turn.undo', { id })
+  await client().request('pause.start', { id: randomUUID(), chatIds: [paused.id] })
+  // Also of a turn before the one that waits, which has changed nothing.
+  await client().request('turn.undo', { id: before.id })
+  answers()
+  const isTold = { text: expect.stringMatching(/^You took back.* Press Continue/), stays: true }
+  for (const { notes } of [earlier, undone])
+    await vi.waitFor(() => expect(notes().at(-1)).toMatchObject(isTold), PATIENTLY)
+  expect(undone.waits()).toEqual([])
+  expect(paused.types().at(-1)).toBe('turn.paused')
+  // One was cut off before it had said so.
+  await restart(() => {
+    clock.ahead += 3 * HOUR + MINUTE
+    const data = new Database(file)
+    const notes = data.prepare(`delete from event where chat_id = ? and event like '{"type":"notice"%'`)
+    expect(notes.run(undone.id).changes).toBe(1)
+    data.close()
+  })
+  await undone.follow()
+  await vi.waitFor(() => expect(undone.notes().at(-1)).toMatchObject(isTold), PATIENTLY)
+  await settled()
+  expect(plan.told).toHaveLength(4)
+})
+
+test('a login that the user pauses meanwhile is not waited for: another one is that they allow, or the chat says so', async () => {
+  const now = Date.now()
+  const { task, client, idOf, clock } = await world({
+    logins: { Saya: { windows: [session(100, now + 3 * HOUR)] }, YEC: { windows: [week(100, now + 2 * DAY)] } },
+    settings: { autoSwitch: true },
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  const pause = (until: number | null) =>
+    client().request('account.pause', { id: idOf('Saya'), pause: { from: Date.now(), until } })
+  // One that is over by the reset changes nothing.
+  await pause(now + HOUR)
+  await settled(300)
+  expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until: now + 3 * HOUR }])
+  await pause(null)
+  const other = { accountId: idOf('YEC'), until: now + 2 * DAY }
+  await vi.waitFor(() => expect(chat.waits().at(-1)).toMatchObject(other), PATIENTLY)
+  await client().request('settings.set', { autoSwitch: false })
+  await vi.waitFor(() => expect(chat.notes().at(-1)).toMatchObject({ needsYou: true, stays: true }), PATIENTLY)
+  expect(chat.notes().at(-1)?.text).toMatch(/^Saya is paused when its limit resets.* press Continue/)
+  clock.ahead += 2 * DAY + MINUTE
+  await settled()
+  expect(chat.started()).toHaveLength(1)
 })
 
 test('with another login allowed, it goes on with the one that resets first, and never with one that is not', async () => {

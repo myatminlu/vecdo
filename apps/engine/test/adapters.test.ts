@@ -942,7 +942,9 @@ test('claude: a limit says exactly when it resets, which the CLI tells apart fro
   for (const other of [reset('allowed_warning', 1_798_600_000), reset('rejected', 'soon'), reset('rejected', null)])
     expect(failed(other)).toEqual([{ type: 'turn.failed', reason: 'limit', message: words }])
   // Only the last counts, and an error of another kind has none.
-  expect(failed(reset('rejected', 1_798_600_000), reset('allowed', 1_798_700_000))[0]).not.toHaveProperty('resetsAt', 1)
+  expect(failed(reset('rejected', 1_798_600_000), reset('allowed', 1_798_700_000))).toEqual([
+    { type: 'turn.failed', reason: 'limit', message: words },
+  ])
   const [other] = parseAll(claudeParser('/work'), [
     reset('rejected', 1_798_600_000),
     assistant({ type: 'text', text: 'Overloaded' }, 'overloaded'),
