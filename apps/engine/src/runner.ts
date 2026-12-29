@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { setImmediate as nextRound, setTimeout as sleep } from 'node:timers/promises'
 import {
   type About,
   type Account,
@@ -1078,14 +1078,15 @@ export class Runner {
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     // A task that Vecdo Bot leads works in the minimum guard then, or in the data guard where there is no such one.
     const { unguarded, led } = accessOf(this.#store, task.projectId, params.chatId)
-    // What git has before a turn in the guard, to keep after it what the guard leaves open to git (turn-git.ts).
-    const gitBefore =
-      readOnly || unguarded
-        ? []
-        : [{ path: cwd, branch }, ...repositories].flatMap(
-            ({ path, branch }) => gitAtStart(path, [branch, ...made(path)]) ?? [],
-          )
-    if (!readOnly && !copy) this.#ownBranches.begins(turn)
+    // What git has before a turn in the guard, to keep after it what the guard leaves open to git (turn-git.ts). The
+    // agent waits for it, and nobody else: it begins once whoever wrote has their answer.
+    const kept = readOnly || unguarded ? [] : [{ path: cwd, branch }, ...repositories]
+    const gitIsRead = nextRound().then(() =>
+      Promise.all([
+        Promise.all(kept.map(({ path, branch }) => gitAtStart(path, [branch, ...made(path)]))),
+        readOnly || copy ? null : this.#ownBranches.begins(turn),
+      ]),
+    )
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
       ...{ led, onlyHub: bot, docker: readOnly ? null : this.#dockerOf(turn) },
@@ -1149,7 +1150,7 @@ export class Runner {
       looked ??= this.#decisions
         .settleEnv(turn)
         .catch((error) => console.error(`What became of the env files after turn ${turn.id} could not be told`, error))
-        .then(() => this.#gitAfter(turn, workspaceId, gitBefore))
+        .then(async () => this.#gitAfter(turn, workspaceId, (await gitIsRead)[0]))
         .then(() => this.#ownBranches.ended(turn.id))
         .catch((error) => console.error(`Which branch turn ${turn.id} made could not be told`, error))
       return looked
@@ -1167,7 +1168,7 @@ export class Runner {
       this.#tellEnded()
     }
     const inLine = !byHand && (by === 'bot' || by === 'task' || typeof by === 'object')
-    const work = () => this.#work(turn, running, turnInput)
+    const work = () => gitIsRead.then(() => this.#work(turn, running, turnInput))
     running.done = (inLine ? this.#untilRoom(turn, running).then(work) : work())
       .catch((error) => {
         console.error(`Turn ${turn.id} could not be finished`, error)
@@ -1245,8 +1246,9 @@ export class Runner {
    * After a turn in the guard: what `afterTurn` keeps, told in the chat, and the branches that the task made, for the
    * next guard.
    */
-  async #gitAfter(turn: Turn, workspaceId: string, before: GitAtStart[]): Promise<void> {
+  async #gitAfter(turn: Turn, workspaceId: string, before: (GitAtStart | null)[]): Promise<void> {
     for (const start of before) {
+      if (!start) continue
       try {
         const done = await afterTurn(start)
         this.#store.keepMadeBranches(workspaceId, start.folder, done.made)
