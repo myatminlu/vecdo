@@ -610,6 +610,7 @@ export async function startEngine(
   const services = options.services
     ? new ProjectServices({
         ...{ ...options.services, store, folders: () => workspaces.foldersOfProjects() },
+        usesDocker: (workspaceId) => docker?.isUsedBy(workspaceId) === true,
         ports: async (projectId) => {
           const { path, repositories } = store.getProject(projectId)
           return (await Promise.all([path, ...repositories].map((folder) => servicePorts(folder)))).flat()

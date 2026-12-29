@@ -102,6 +102,10 @@ function placesOf({ task, project, folder }: ServiceContainer, folders: readonly
   return folders.filter(({ path }) => path === inside)
 }
 
+/** The projects that these containers are of. */
+export const projectsOf = (all: readonly ServiceContainer[], folders: readonly ProjectFolder[]): Set<string> =>
+  new Set(all.flatMap((one) => placesOf(one, folders)).map(({ project }) => project))
+
 const RUNS = new Set(['running', 'restarting', 'paused'])
 export const runs = ({ status }: Pick<ServiceContainer, 'status'>): boolean => RUNS.has(status)
 

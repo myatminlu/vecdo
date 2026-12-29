@@ -1,7 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Turn } from '@vecdo/protocol'
 import { Unreached } from './missing-service.ts'
-import { type Choice, choose, type ProjectFolder, runs, type ServiceContainer } from './project-containers.ts'
+import {
+  type Choice,
+  choose,
+  type ProjectFolder,
+  projectsOf,
+  runs,
+  type ServiceContainer,
+} from './project-containers.ts'
 import type { Store } from './store.ts'
 
 // Docker for the work of tasks, as the owner asked on 2026-12-29: when a check or a task needs it and it is closed, Vecdo
@@ -152,12 +159,15 @@ const NOBODY = 'Nothing needs Docker any more.'
 const waitsText = (app: string) =>
   `${app} is open, but Docker does not get ready in it. It may wait for you, for its terms, a sign-in or a password, which only you give: look at its window. Vecdo goes on with the next check or task that needs it, once Docker is ready.`
 
+type Kept = Pick<Store, 'getSettings' | 'getDockerKept' | 'keepDocker' | 'findTurn' | 'pass' | 'workingTasks'>
+
 export class ProjectServices {
   readonly #hands: DockerHands
-  readonly #store: Pick<Store, 'getSettings' | 'getDockerKept' | 'keepDocker' | 'findTurn' | 'pass'>
+  readonly #store: Kept
   readonly #folders: () => ProjectFolder[]
   /** The ports that the files of a project give to its services, for when no container of them is seen. */
   readonly #ports: (project: string) => Promise<number[]>
+  readonly #usesDocker: (task: string) => boolean
   readonly #now: () => number
   readonly #wait: (ms: number) => Promise<unknown>
   readonly #times: ServiceTimes
@@ -177,9 +187,11 @@ export class ProjectServices {
 
   constructor(parts: {
     hands: DockerHands
-    store: Pick<Store, 'getSettings' | 'getDockerKept' | 'keepDocker' | 'findTurn' | 'pass'>
+    store: Kept
     folders: () => ProjectFolder[]
     ports: (project: string) => Promise<number[]>
+    /** Whether a task worked with Docker itself, through the filter of its guard (docker-filter.ts). */
+    usesDocker?: ((task: string) => boolean) | undefined
     now?: (() => number) | undefined
     wait?: ((ms: number) => Promise<unknown>) | undefined
     times?: Partial<ServiceTimes> | undefined
@@ -188,6 +200,7 @@ export class ProjectServices {
     this.#store = parts.store
     this.#folders = parts.folders
     this.#ports = parts.ports
+    this.#usesDocker = parts.usesDocker ?? (() => false)
     this.#now = parts.now ?? Date.now
     this.#wait = parts.wait ?? ((ms) => sleep(ms))
     this.#times = { ...SERVICE_TIMES, ...parts.times }
@@ -384,6 +397,17 @@ export class ProjectServices {
 
   #isUsed({ turns }: Opened): boolean {
     return turns.some((id) => this.#store.findTurn(id)?.status === 'running')
+  }
+
+  /** Whether a task works that may use Docker any time without a word to Vecdo, because it found it there. */
+  #isWorkedWith(running: readonly ServiceContainer[]): boolean {
+    const works = this.#store.workingTasks()
+    const folders = this.#folders()
+    const projects = projectsOf(running, folders)
+    return (
+      [...works].some((task) => this.#usesDocker(task)) ||
+      folders.some(({ project, task }) => task !== null && works.has(task) && projects.has(project))
+    )
   }
 
   /** Opens the app for those who wait for it. */
@@ -608,9 +632,9 @@ export class ProjectServices {
 
   /**
    * Looks after the app that Vecdo opened: whether the user closed it or opened it anew, which makes it theirs, and, when
-   * they want that, whether it can be closed again. That is so once no turn that used it works any more, nothing needed it
-   * for a while, and nothing runs in it but what came with it and what Vecdo started, to which nobody is connected. All
-   * else keeps it open, also what Vecdo cannot tell.
+   * they want that, whether it can be closed again. That is so once no turn that used it works any more, nor a task of a
+   * project that has something in it, nothing needed it for a while, and nothing runs in it but what came with it and
+   * what Vecdo started, to which nobody is connected. All else keeps it open, also what Vecdo cannot tell.
    */
   async lookAfter(): Promise<void> {
     const { opened } = this.#kept
@@ -630,7 +654,7 @@ export class ProjectServices {
     if (this.#now() - Math.max(opened.usedAt, this.#neededAt) < this.#times.idleMs) return
     const running = (await this.#hands.containers())?.filter(runs)
     const own = new Set([...opened.came, ...opened.started])
-    if (!running?.every(({ id }) => own.has(id))) return
+    if (!running?.every(({ id }) => own.has(id)) || this.#isWorkedWith(running)) return
     if ((await this.#hands.used(running.flatMap(({ ports }) => ports))) !== false || busy()) return
     const turn = this.#store.findTurn(opened.turns.at(-1) ?? '')
     const detail = `Vecdo had opened ${opened.app} itself, and nothing has needed it for a while.`

@@ -225,6 +225,11 @@ export class DockerFilter {
     }
   }
 
+  /** Whether a task asked Docker something, now or earlier. */
+  isUsedBy(workspaceId: string): boolean {
+    return existsSync(this.#usedPath(workspaceId))
+  }
+
   /**
    * Notes that a task asks Docker something, before Docker hears of it: only then can it leave containers and folders as
    * volumes behind, which `leave` looks for. In the folder of the filter, where nothing in the guard writes, so that it

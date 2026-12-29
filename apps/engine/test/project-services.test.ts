@@ -51,10 +51,12 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
     const ends = (of = turn) => store.append(of, { type: 'turn.finished', usage: null } as never)
     return { projectId, workspaceId: id, chatId, turn, begin, told, stop, need, ends }
   }
+  /** The tasks that work with Docker itself. */
+  const inDocker = new Set<string>()
   const make = () => {
     const services = new ProjectServices({
       ...{ hands: docker, store, folders: () => folders, ports: async (project) => ports.get(project) ?? [] },
-      ...{ now: () => docker.now, wait: docker.wait },
+      ...{ now: () => docker.now, wait: docker.wait, usesDocker: (id) => inDocker.has(id) },
     })
     onTestFinished(() => services.end())
     return services
@@ -62,7 +64,7 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
   const log = () => store.listPassed({}).passed.toReversed()
   const says = (chatId: string) =>
     store.readEvents(chatId, 0, 1_000).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
-  return { docker, store, task, make, services: make(), log, says, ports, folders }
+  return { docker, store, task, make, services: make(), log, says, ports, folders, inDocker }
 }
 
 test('it opens Docker, waits until it is ready, starts the containers of the project, and says so once in the log', async () => {
@@ -515,6 +517,33 @@ test('it never closes what somebody uses, nor what the user opened', async () =>
       await docker.wait(MINUTE)
     }),
   ).toBe(false)
+})
+
+test('it stays open for every task that works with what runs in it, also for one that never had to ask', async () => {
+  const { docker, services, task, store, inDocker } = setup()
+  store.changeSettings({ docker: { closes: true } } as never)
+  docker.byItself = ['blog-db']
+  const { need, ends } = task('shop')
+  await services.bringUp(need())
+  ends()
+  await docker.wait(HOUR)
+  const isClosed = async () => {
+    await services.lookAfter()
+    return docker.done.includes('close')
+  }
+  // The database runs already, so this one found it there.
+  const second = task('shop')
+  expect(await isClosed()).toBe(false)
+  second.ends()
+  const blog = task('blog')
+  expect(await isClosed()).toBe(false)
+  blog.ends()
+  const builds = task('site')
+  inDocker.add(builds.workspaceId)
+  expect(await isClosed()).toBe(false)
+  // One that has nothing in it and does not use it is not asked for it.
+  inDocker.clear()
+  expect(await isClosed()).toBe(true)
 })
 
 test('a container that the user started stays theirs when Docker starts again in the same app', async () => {
