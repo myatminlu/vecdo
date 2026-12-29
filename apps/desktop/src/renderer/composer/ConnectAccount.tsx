@@ -1,0 +1,409 @@
+import type { EngineClient } from '@vecdo/client'
+import { type Account, AGENT_NAMES, type Agent, FAMILY_NAMES, type Family, loginChanged } from '@vecdo/protocol'
+import {
+  createContext,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from 'react'
+import {
+  AGENTS,
+  type AgentFamily,
+  connectAccount,
+  connectAgain,
+  dropConnect,
+  takesOwnLogin,
+  useConnect,
+} from '../accounts/connecting.ts'
+import { SigningIn, Since } from '../accounts/SigningIn.tsx'
+import { cancelSignIn, NEEDS, signInTo, useSignIns } from '../accounts/sign-ins.ts'
+import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconRemove from '../assets/icon-close-12.svg'
+import iconDone from '../assets/icon-done-12.svg'
+import iconKey from '../assets/icon-key.svg'
+import { bridge } from '../engine.ts'
+import { INSTALL_PAGES } from '../first-launch/plan.ts'
+import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
+import { Button, Icon, logoColour, Tile } from '../parts/parts.tsx'
+import { useMeant } from '../parts/useMeant.ts'
+import styles from './ConnectAccount.module.css'
+import { noAccount, signedOut } from './choice.ts'
+import { MODEL_LOGOS } from './ModelMenu.tsx'
+
+/** What every message box of the window connects an account with. */
+export interface ConnectWith {
+  client: EngineClient
+  accounts: Account[]
+  /** Opens Accounts, with Add an account for `adding`, like for an API key. What is written stays. */
+  openAccounts: (adding: boolean) => void
+}
+
+/** `null` where the screens around a box connect none, like in a test of one. */
+export const Connecting = createContext<ConnectWith | null>(null)
+
+/** Why a box has no account to choose, see `noAccount`. */
+type Missing = 'none' | 'out'
+
+/**
+ * Connects an account in the message box itself, as the owner asked on 2026-12-28: who has none yet sees no models that
+ * nobody can run, but the agents that they can sign in to, and what they wrote waits meanwhile and is never sent by
+ * itself. An account that is only paused or has nothing left is there, and so is the menu of models then.
+ */
+export function useConnectHere({
+  asks,
+  written,
+  focus,
+  onConnected,
+}: {
+  /** The box shows an account and has none now. */
+  asks: boolean
+  /** There are words in the box. */
+  written: boolean
+  /** Gives the keys back to the words. */
+  focus: () => void
+  /** The account that was connected here can be used, and the screen has not chosen it by itself, like in a task. */
+  onConnected: (account: Account) => void
+}): {
+  /** Whether an account has to be connected before anybody can work on the words. */
+  missing: boolean
+  /** Opens the menu, like "/model". */
+  open: () => void
+  /** Send, while none is there: opens the menu, or says that the message waits for the sign-in that runs. */
+  send: () => void
+  /** In the place of the account and the model. */
+  button: ReactNode
+  /** Over the controls: how far it is. */
+  strip: ReactNode
+} {
+  const connecting = useContext(Connecting)
+  const missing = asks && connecting ? noAccount(connecting.accounts) : null
+  const connect = useConnect(connecting?.client ?? null)
+  const signIns = useSignIns(connecting?.client ?? null)
+  const button = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  const [nudges, setNudges] = useState(0)
+  /** The connect that was begun or tried again in this box, by its id. */
+  const began = useRef<string | null>(null)
+  const onBegin = (id: string) => {
+    began.current = id
+    setNudges(0)
+  }
+
+  useEffect(() => {
+    if (missing) return
+    setOpen(false)
+    setNudges(0)
+  }, [missing])
+
+  const connected = useEffectEvent(() => {
+    if (connect?.step !== 'done' || connect.id !== began.current) return
+    const account = connecting?.accounts.find(({ id }) => id === connect.account)
+    if (!account || noAccount([account])) return
+    began.current = null
+    if (asks) onConnected(account)
+  })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once it is done and the window has the account, in any order
+  useEffect(() => connected(), [connect, connecting?.accounts])
+
+  // The buttons and the field of the line go with it: the keys must not be lost then.
+  const done = connect?.step === 'done'
+  const gone = useEffectEvent(() => {
+    if (!document.activeElement || document.activeElement === document.body) focus()
+  })
+  useEffect(() => {
+    if (done) gone()
+  }, [done])
+
+  const waits = (connect !== null && connect.step !== 'failed' && !done) || (!connect && signIns.length > 0)
+  return {
+    missing: missing !== null,
+    open: () => setOpen(true),
+    send: () => (waits ? setNudges(nudges + 1) : setOpen(true)),
+    button: missing && (
+      <>
+        <ConnectButton ref={button} missing={missing} open={open} onClick={() => setOpen(!open)} />
+        {open && (
+          <ConnectMenu
+            anchor={button}
+            missing={missing}
+            written={written}
+            onBegin={onBegin}
+            onClose={() => {
+              setOpen(false)
+              focus()
+            }}
+          />
+        )}
+      </>
+    ),
+    // It is there before it says something, so that a screen reader hears what comes into it.
+    strip: connecting && (missing || (done && !asks)) && (
+      <div className={styles.strip} role="status">
+        <Steps {...{ connecting, missing: missing !== null, written, nudges, onBegin, onFree: focus }} />
+      </div>
+    ),
+  }
+}
+
+const Logo = ({ family }: { family: Family }) => (
+  <Icon src={MODEL_LOGOS[family] ?? ''} size={14} colour={logoColour(family)} />
+)
+
+/** That there is no account, with the agents that one can be connected of, or whose account is signed out. */
+function ConnectButton({
+  ref,
+  missing,
+  open,
+  onClick,
+}: {
+  ref: Ref<HTMLButtonElement>
+  missing: Missing
+  open: boolean
+  onClick: () => void
+}) {
+  const out = signedOut(useContext(Connecting)?.accounts ?? [])
+  const [first] = out
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className={styles.button}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={onClick}
+    >
+      {missing === 'out' && first ? (
+        <>
+          <Tile name={first.label} family={first.family} />
+          <span className={styles.name}>{out.length === 1 ? first.label : `${out.length} accounts`}</span>
+          <span className={styles.out}>Signed out</span>
+        </>
+      ) : (
+        <>
+          <span className={styles.logos}>
+            {AGENTS.map((family) => (
+              <Logo key={family} family={family} />
+            ))}
+          </span>
+          <span className={styles.name}>Connect an account</span>
+        </>
+      )}
+      <Icon src={iconChevronDown} size={12} />
+    </button>
+  )
+}
+
+/**
+ * In the place of the menu of models: the accounts that are signed out, and the agents that one can be connected of, each
+ * with what its account has to be. The sign-in is the one of its CLI, in the browser, and `Steps` says how far it is.
+ */
+function ConnectMenu({
+  anchor,
+  missing,
+  written,
+  onBegin,
+  onClose,
+}: {
+  anchor: RefObject<HTMLElement | null>
+  missing: Missing
+  written: boolean
+  /** An account is connected from here, by the id of the connect. */
+  onBegin: (id: string) => void
+  onClose: () => void
+}) {
+  const connecting = useContext(Connecting)
+  const client = connecting?.client
+  /** The CLIs of this computer and who is signed in there, `null` until they answered. */
+  const [agents, setAgents] = useState<Agent[] | null>(null)
+  useEffect(() => {
+    let gone = false
+    client?.request('agent.list', {}).then(
+      (found) => !gone && setAgents(found),
+      () => {}, // the rows say what the account has to be, and the sign-in itself what is wrong
+    )
+    return () => {
+      gone = true
+    }
+  }, [client])
+  if (!connecting) return null
+  const { accounts, openAccounts } = connecting
+  const connect = (family: AgentFamily, again?: Account) =>
+    onBegin(connectAccount(connecting.client, accounts, family, again))
+
+  const outRow = (account: Account): MenuRow => {
+    const other = loginChanged(account)
+    return {
+      key: account.id,
+      lead: <Tile name={account.label} family={account.family} />,
+      name: account.label,
+      // Whether to go on with that one is a question that Accounts asks.
+      note: other ? `Signed in as ${other} now. Open Accounts to choose` : (account.email ?? undefined),
+      onPick: () => (other ? openAccounts(false) : connect(account.family as AgentFamily, account)),
+    }
+  }
+  const agentRow = (family: AgentFamily): MenuRow => {
+    const agent = agents?.find((one) => one.family === family)
+    const login = takesOwnLogin(accounts, family) ? agent?.defaultLogin : null
+    return {
+      key: family,
+      icon: MODEL_LOGOS[family],
+      iconColour: logoColour(family),
+      name: FAMILY_NAMES[family],
+      note: login?.signedIn
+        ? `Signed in on this computer${login.plan ? `, ${login.plan} plan` : ''}. One click, and it is ready`
+        : [NEEDS[family], agent && !agent.path && `Vecdo installs ${AGENT_NAMES[family]} first`]
+            .filter(Boolean)
+            .join('. '),
+      onPick: () => connect(family),
+    }
+  }
+  const out = missing === 'out' ? signedOut(accounts) : []
+  // Antigravity has one login for the whole computer, so there is never another one beside it.
+  const offered = AGENTS.filter((family) => family !== 'antigravity' || !out.some((a) => a.family === family))
+  const sections: MenuSection[] = [
+    ...(out.length > 0 ? [{ key: 'out', heading: 'Sign in again', searched: false, rows: out.map(outRow) }] : []),
+    {
+      key: 'agents',
+      heading:
+        out.length > 0
+          ? 'Or connect another account'
+          : written
+            ? 'Connect an account to send your message. It stays in the box.'
+            : 'Connect an account that you have. One is enough.',
+      searched: false,
+      rows: offered.map(agentRow),
+    },
+    {
+      key: 'key',
+      searched: false,
+      rows: [{ key: 'key', icon: iconKey, name: 'Use an API key…', onPick: () => openAccounts(true) }],
+    },
+  ]
+  return <Menu anchor={anchor} width={340} sections={sections} onClose={onClose} />
+}
+
+/**
+ * How far the account is that the boxes of this window connect, with the way out at every step, and that what is written
+ * stays. A sign-in that was begun on another screen, like in the setup, stands here too.
+ */
+function Steps({
+  connecting: { client, accounts },
+  missing,
+  written,
+  nudges,
+  onBegin,
+  onFree,
+}: {
+  connecting: ConnectWith
+  missing: boolean
+  written: boolean
+  /** So often Send was pressed meanwhile: the line jumps and says that nothing was sent. */
+  nudges: number
+  /** It was tried again here, so this box gets the account. */
+  onBegin: (id: string) => void
+  /** What was pressed here goes with the line: the keys go back to the words. */
+  onFree: () => void
+}) {
+  const connect = useConnect(client)
+  const signIns = useSignIns(client)
+  // The second press of a double click on "Try again" does not cancel what the first one began.
+  const meant = useMeant(`${connect?.step} ${connect?.since}`)
+  const signIn = connect ? signIns.find(({ id }) => id === connect.id) : signIns.at(-1)
+  // One of another screen: the engine says which account it has, which can be another one than its own id.
+  const account = accounts.find(({ id }) => id === (signIn?.answer?.accountId ?? signIn?.id))
+  const family = connect?.family ?? account?.family
+  if (!family) return null
+  const name = connect?.name ?? account?.label ?? FAMILY_NAMES[family]
+  const again = () => {
+    if (connect) {
+      connectAgain(client, accounts)
+      onBegin(connect.id)
+    } else if (signIn && account && signIn.method === 'account.login') {
+      // From then on it is one of this box, which says what goes wrong with it.
+      cancelSignIn(client, signIn.id)
+      onBegin(connectAccount(client, accounts, family as AgentFamily, account))
+    } else if (signIn) void signInTo(client, signIn.id, signIn.method).catch(() => {})
+  }
+  const drop = () => {
+    if (connect) dropConnect(client)
+    else if (signIn) cancelSignIn(client, signIn.id)
+    onFree()
+  }
+  const step = connect?.step ?? 'waits'
+  if (step === 'done')
+    return (
+      <div className={styles.line}>
+        <Icon src={iconDone} size={12} colour="var(--status-done)" />
+        <p className={styles.words}>
+          <strong className={styles.strong}>{name} is connected.</strong> {written && 'Your message is ready to send.'}
+        </p>
+      </div>
+    )
+  // An account is there meanwhile, like one of another window.
+  if (!missing) return null
+  const page = connect?.missing ? INSTALL_PAGES[family] : undefined
+  return (
+    <div className={styles.line} data-nudged={nudges > 0 ? nudges % 2 : undefined}>
+      <span className={styles.logo}>
+        <Logo family={family} />
+      </span>
+      <div className={styles.words}>
+        {step === 'waits' && signIn ? (
+          <SigningIn client={client} signIn={signIn} family={family} onAgain={again} onCancel={drop} />
+        ) : (
+          <div className={styles.row}>
+            {step === 'failed' ? (
+              <p className={styles.text} role="alert">
+                <strong className={styles.strong}>{name} is not connected.</strong> {connect?.problem}
+              </p>
+            ) : step === 'installs' ? (
+              <p className={styles.text}>
+                <strong className={styles.strong}>
+                  Installing {AGENT_NAMES[family]}, <Since at={connect?.since ?? 0} />.
+                </strong>{' '}
+                It can take a few minutes. Then your browser opens for the sign-in.
+              </p>
+            ) : (
+              <p className={styles.text}>
+                <strong className={styles.strong}>Connecting {name}…</strong>
+              </p>
+            )}
+            <span ref={meant} className={styles.buttons}>
+              {step === 'failed' && page && (
+                <Button look="ghost" onClick={() => void bridge?.open(page)}>
+                  Installation help
+                </Button>
+              )}
+              {step === 'failed' ? (
+                <>
+                  <Button look="secondary" onClick={again}>
+                    Try again
+                  </Button>
+                  <button type="button" className={styles.close} aria-label="Close" onClick={drop}>
+                    <Icon src={iconRemove} size={12} />
+                  </button>
+                </>
+              ) : (
+                <Button look="secondary" onClick={drop}>
+                  Cancel
+                </Button>
+              )}
+            </span>
+          </div>
+        )}
+        {written && (
+          <p className={styles.stays}>
+            {nudges > 0
+              ? `Not sent yet. Your message waits here until ${name} is connected.`
+              : 'Your message stays here.'}
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}

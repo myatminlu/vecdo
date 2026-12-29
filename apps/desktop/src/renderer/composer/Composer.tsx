@@ -44,6 +44,7 @@ import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
 import { ChipPeek } from './ChipPeek.tsx'
 import styles from './Composer.module.css'
+import { useConnectHere } from './ConnectAccount.tsx'
 import {
   type Chip,
   chipsIn,
@@ -57,6 +58,7 @@ import {
   keptFolder,
   nameOf,
   oneLineBreak,
+  outgoing,
   type Part,
   partsOf,
   REF_SAYS,
@@ -66,7 +68,8 @@ import {
   withoutSigns,
   wordOf,
 } from './chips.ts'
-import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
+import { type Choice, choiceForAccount, hasSelectableChoice, modelChoices, pickModel, shownModels } from './choice.ts'
+import { ownCommand } from './commands.ts'
 import { readDraft, saveDraft } from './drafts.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
@@ -348,6 +351,17 @@ export function Composer({
   const list = useRef<HTMLDivElement>(null)
   // "/" and "@" are looked for in the words with each chip as one letter, where the cursor counts too.
   const flat = flatOf(text)
+  const here = useConnectHere({
+    asks: !instead && !account,
+    written: flat.trim() !== '',
+    focus: () => editor.current?.focus(),
+    onConnected: (connected) => {
+      if (!picker || picker.own) return
+      const models = modelChoices(picker.accounts, picker.settings.modelOrder)
+      const next = choiceForAccount(connected, models, undefined, null, picker.settings, rememberedEffort)
+      if (next) picker.onChoose(next)
+    },
+  })
   const typed = mentions ? typedAt(flat, Math.min(cursor, flat.length), mentions.spaces) : null
   const typedKey = typed ? `${typed.sign}${typed.start}:${typed.words}` : ''
   // What the window knows itself is there with the key, so that Enter never picks a row of the words before.
@@ -394,7 +408,8 @@ export function Composer({
     if (row.kind === 'command' && row.name === 'model') {
       editor.current?.insert([], word)
       setAsked([])
-      if (picker) setMenuOpen(true)
+      if (here.missing) here.open()
+      else if (picker) setMenuOpen(true)
       return
     }
     const chip = chipParts(flat, typed, row)
@@ -470,7 +485,12 @@ export function Composer({
   })
   const talk = useTalk(section, { off: sendless })
   /** Send, but while the user speaks it only finishes that: what was heard is never sent before they saw it. */
-  const send = () => (dictate?.on ? dictate.finish() : onSend())
+  const send = () => {
+    if (dictate?.on) return dictate.finish()
+    // Nobody can work on it yet, so the box connects an account first. What Vecdo does itself, like "/mcp", needs none.
+    if (here.missing && !sendless && flat.trim() && !ownCommand(outgoing(text).words)) return here.send()
+    onSend()
+  }
 
   const pathOfFile = (file: File) => {
     try {
@@ -1026,6 +1046,7 @@ export function Composer({
         />
       )}
       {dictate?.strip}
+      {here.strip}
       <div className={styles.controls}>
         <button
           ref={addButton}
@@ -1103,7 +1124,9 @@ export function Composer({
             event.target.value = '' // the same file again
           }}
         />
-        {instead ? null : account || canPick ? (
+        {instead ? null : here.missing ? (
+          here.button
+        ) : account || canPick ? (
           <button
             ref={accountButton}
             type="button"

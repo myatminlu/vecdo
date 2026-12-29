@@ -57,6 +57,7 @@ import {
 import { PreparedCards, preparedCards } from '../bot/prepared.ts'
 import { Switching } from '../bot/switching.ts'
 import { uploadsOf } from '../composer/attachments.ts'
+import { Connecting } from '../composer/ConnectAccount.tsx'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
@@ -1256,6 +1257,12 @@ export function Shell({ client }: { client: EngineClient }) {
   const onAddAccount = useStable(() => go({ kind: 'accounts', adding: true }))
   const onOpenAccounts = useStable(() => go({ kind: 'accounts', adding: false }))
   const onCommand = useStable(command)
+  // Every message box connects an account itself while there is none. The same object while the accounts are the same.
+  const { accounts } = lists.start
+  const connecting = useMemo(
+    () => ({ client, accounts, openAccounts: (adding: boolean) => (adding ? onAddAccount() : onOpenAccounts()) }),
+    [client, accounts, onAddAccount, onOpenAccounts],
+  )
 
   const screen = (
     <EditModels value={editModels}>
@@ -1678,7 +1685,9 @@ export function Shell({ client }: { client: EngineClient }) {
                     <Switching value={switching}>
                       <AppAsked value={appAsked}>
                         <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                          <VoiceContext value={voice}>{screen}</VoiceContext>
+                          <VoiceContext value={voice}>
+                            <Connecting value={connecting}>{screen}</Connecting>
+                          </VoiceContext>
                         </BotMood>
                       </AppAsked>
                     </Switching>
