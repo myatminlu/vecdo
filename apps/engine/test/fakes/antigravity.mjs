@@ -185,11 +185,11 @@ async function acp() {
       if (isAllowed) text('it ran') // after a refusal it ends without a word
     } else if (request === 'limit') {
       text('\n⚠ Individual quota reached. Resets in 126h59m49s.\n')
-    } else if (request === 'nothing') {
-      return 'end_turn'
     } else if (request === 'warn') {
       text('\n⚠ This is dangerous.\n')
       text('But it is done.')
+    } else if (request === 'nothing') {
+      return 'end_turn'
     } else if (request === 'wait') {
       text('waiting')
       return new Promise((resolve) => (endPrompt = () => resolve('cancelled')))

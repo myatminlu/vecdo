@@ -3476,12 +3476,19 @@ export class Runner {
       // by what the user does about it.
       if (attempt.final) return end
 
-      // An error that passes, and a little of one that nobody knows the kind of, like an agent that did nothing.
+      // It did nothing: it is asked again, as seldom as after an error that nobody knows the kind of.
+      if (isSilent && end.type === 'turn.failed') {
+        const go = await this.#tryAgain(turn, running, account, end, 'unknown')
+        if (go !== true) return typeof go === 'string' ? go : { ...end, message: STAYED_SILENT }
+        input = this.#afterSilence(turn, plain, worked)
+        continue
+      }
+
+      // An error that passes, and a little of one that nobody knows the kind of.
       if (end.type === 'turn.failed' && retriesOf(end.reason) > 0) {
         const go = await this.#tryAgain(turn, running, account, end, end.reason === 'other' ? 'unknown' : 'row')
-        if (go !== true) return isSilent && typeof go !== 'string' ? { ...end, message: STAYED_SILENT } : go
-        if (isSilent) input = this.#afterSilence(turn, plain, worked)
-        else again(cutOffBy(end.reason), {}, true)
+        if (go !== true) return go
+        again(cutOffBy(end.reason), {}, true)
         continue
       }
 

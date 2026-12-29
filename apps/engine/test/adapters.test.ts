@@ -953,6 +953,10 @@ test.each([
   expect(events.slice(1)).toEqual([{ type: 'turn.failed', reason, message }])
 })
 
+test('claude: lines that are not JSON are skipped', () => {
+  expect(claudeParser('/work')('[claude-code:unrecognized_model] {"model":')).toEqual([])
+})
+
 // As Claude Code 2.1.358 answers its own commands: it asks no model, so nothing of it is streamed.
 test.each<[string, object[], string | null]>([
   ['/cost', [{ type: 'result', num_turns: 0, result: 'Estimated cost: $0.01\n' }], 'Estimated cost: $0.01'],
@@ -985,10 +989,6 @@ test.each<[string, object[], string | null]>([
     ...(shown === null ? [] : [{ type: 'text.delta', text: shown }]),
     { type: 'turn.finished' },
   ])
-})
-
-test('claude: lines that are not JSON are skipped', () => {
-  expect(claudeParser('/work')('[claude-code:unrecognized_model] {"model":')).toEqual([])
 })
 
 test('codex: tools, text and the end of a turn', () => {
