@@ -66,6 +66,8 @@ interface Says {
 
 /** All that they may keep for themselves. */
 export const EVERY = Object.keys(STAYS) as Stays[]
+/** Whether they keep anything for themselves at all. */
+export const keepsAny = (store: Store): boolean => EVERY.some((kind) => store.fullAccess()[kind] !== 'nowhere')
 const frontends = new WebFrontends()
 
 /**

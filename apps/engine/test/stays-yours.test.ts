@@ -6,6 +6,7 @@ import { type FullAccess, PERMISSION, type Stays } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { judge } from '../src/authority.ts'
 import type { Critical } from '../src/full-permission.ts'
+import { moreIn } from '../src/full-permission-lines.ts'
 import { concernsOf } from '../src/policy.ts'
 import { ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs, staysTold } from '../src/stays-yours.ts'
 import { DEPLOY, free, logOf, MERGE, outsideAgain, RELEASE, TO_MAIN } from './full-permission-setup.ts'
@@ -186,10 +187,12 @@ test('Full access for all, and merges of web frontends stay theirs: every other 
   const own = await task('Shop', together(...lines, ...outsideAgain('gh pr merge 4 --squash')))
   await has('Shop', 'finished')
   const why = `${YOU_KEEP} in web frontends, and “Shop” is one: package.json names next.`
+  // Of a merge it is told too that GitHub does not show what is in it.
+  const unseen = `${why} Vecdo cannot tell what this merges, so maybe it changes what agents may do.`
   expect(await leftRows(world)).toMatchObject([
-    { detail: MERGE, why },
+    { detail: MERGE, why: unseen },
     { detail: TO_MAIN, why: `Vecdo cannot tell that it stays off the main branch and what goes live. ${why}` },
-    { detail: 'gh pr merge 4 --squash', why },
+    { detail: 'gh pr merge 4 --squash', why: unseen },
   ])
   const said = await wordsOf(world, own.id)
   expect(times(said, RAN)).toBe(2)
@@ -258,6 +261,47 @@ test('while agents ask, it is asked each time, whatever they allowed before and 
   }
   const said = await wordsOf(world, own.id)
   expect(times(said, RAN)).toBe(2)
+  expect((await chats()).find(({ id }) => id === own.id)?.lastTurn?.status).toBe('finished')
+})
+
+/** Ways to deploy or publish that nobody is asked about while agents ask, because policy.ts does not know them. */
+const OTHER_WAYS: Record<string, Stays[]> = {
+  ...{ 'npx wrangler pages deploy dist': ['deploy'], 'surge dist': ['deploy'], './deploy.sh': ['deploy'] },
+  ...{ 'npx sst deploy --stage production': ['deploy'], 'k apply -f x.yml': ['deploy'] },
+  'npx changeset publish': ['publish'],
+  'docker buildx build --push -t me/shop .': ['publish'],
+}
+
+test('what they keep is looked for in more places than what agents ask about anyway', () => {
+  const cwd = temporaryRepository()
+  for (const [line, kinds] of Object.entries(OTHER_WAYS)) {
+    const more = moreIn(line, { folders: cwd, held: false })
+    expect([...new Set(more.flatMap((one) => staysOfConcern(one, false, line)))], line).toEqual(kinds)
+  }
+})
+
+test('while agents ask, another way to deploy or publish is asked too once they keep that, and else nothing more', async () => {
+  const world = await free({
+    repository: web(),
+    settings: { fullPermission: false, ...ALL({ deploy: 'web', publish: 'all' }) },
+  })
+  const { task, start, asked, answer, chats } = world
+  const [first = '', ...rest] = ['npx wrangler pages deploy dist', './deploy.sh', 'npx changeset publish']
+  const own = await task('Shop', `run ${first}`)
+  for (const [n, line] of [first, ...rest].entries()) {
+    if (n > 0) await start(own.id, `run ${line}`)
+    const [card] = await asked()
+    const what = line.endsWith('publish') ? 'publishing' : 'deploying'
+    expect(card, line).toMatchObject({ detail: line, consequence: expect.stringContaining(`You keep ${what}`) })
+    await answer(PERMISSION.no)
+    await afterTurns(world, own.id, n + 1)
+  }
+  expect(times(await wordsOf(world, own.id), RAN)).toBe(0)
+  // Where they keep nothing, such a line is like any other script of the project, as before.
+  await set(world, { deploy: 'nowhere', publish: 'nowhere' })
+  await start(own.id, `run ${first}`)
+  await afterTurns(world, own.id, 4)
+  expect(times(await wordsOf(world, own.id), RAN)).toBe(1)
   expect((await chats()).find(({ id }) => id === own.id)?.lastTurn?.status).toBe('finished')
 })
 

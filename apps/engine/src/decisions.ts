@@ -88,7 +88,7 @@ import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import type { StandingOrder } from './standing-order.ts'
-import { ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs } from './stays-yours.ts'
+import { keepsAny, ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs } from './stays-yours.ts'
 import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirMerges } from './their-merges.ts'
@@ -1122,7 +1122,8 @@ export class Decisions {
 
   /**
    * With full permission nobody sees what a line does, so what the policy does not know, like a tool of a service, is
-   * looked for as well (full-permission-lines.ts).
+   * looked for as well (full-permission-lines.ts). While agents ask, only what the user keeps for themselves is: that has
+   * to hold in every way to do it.
    */
   #more(
     turn: Turn,
@@ -1132,16 +1133,22 @@ export class Decisions {
     shell: Dialect,
     { unguarded, judged, starts }: { unguarded: boolean; judged: readonly Concern[]; starts: readonly string[] },
   ): Concern[] {
-    if (!this.#store.fullPermissionIn(turn.chatId)) return []
+    const isFull = this.#store.fullPermissionIn(turn.chatId)
+    if (!isFull && !keepsAny(this.#store)) return []
     const { access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const held = access !== 'full' && !unguarded
+    const says = { text: withoutShell(command), folder: placeIn(folders, folder) }
+    const isKept = (concern: Concern) =>
+      staysTheirs(this.#store, turn.chatId, staysOfConcern(concern, held, says.text), says) !== null
     const asked = judged.filter(({ told }) => !told)
     // The same command counts once: a rule of the user about `fly deploy` is about all that it does.
     const theirs = asked.filter((concern) => theirsOf(fateOf(concern, held)))
     const isAsked = ({ title, category, rule = '' }: Concern) =>
       asked.some((one) => one.title === title) ||
       theirs.some((one) => one.category === category && one.rule && `${rule} `.startsWith(`${one.rule} `))
-    return moreIn(command, { folders, folder, held, starts }, shell).filter((concern) => !isAsked(concern))
+    return moreIn(command, { folders, folder, held, starts }, shell).filter(
+      (concern) => !isAsked(concern) && (isFull || isKept(concern)),
+    )
   }
 
   /** What the policy reads in a command line of a chat, with the databases that it takes and whether it wants files of Vecdo. */
