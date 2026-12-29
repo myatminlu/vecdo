@@ -11,6 +11,7 @@ import {
 } from './databases.ts'
 import { type DatabaseAt, takenByTool } from './databases-taken.ts'
 import { PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
+import { composePortsIn } from './missing-service.ts'
 import { isInside, program, systemProgram } from './platform.ts'
 import { execFile } from './processes.ts'
 
@@ -219,6 +220,8 @@ const HIDDEN = /^\.(env\w*|devcontainer|docker|config|secrets?)$/i
 const SEEDS =
   /^(\w*[._-])?(seed(s|er|ers|ing)?|DatabaseSeeder|fixtures?)([._-]\w+)*\.(ts|mts|js|mjs|cjs|py|rb|php|sql|json|ya?ml)$/i
 const SEED_FOLDERS = /(^|\/)(seeds?|seeders?|fixtures?)\//i
+/** A file of compose, like docker-compose.yml or compose.test.yaml. */
+const COMPOSE = /^(docker-)?compose([._-][\w.-]+)?\.ya?ml$/i
 /** How far the list looks into a project, and how far Vecdo does before it removes a database by itself. */
 const FIRST = { folders: 400, depth: 3 }
 const EVERY = { folders: 5_000, depth: 40 }
@@ -238,6 +241,34 @@ export async function setupFiles(root: string): Promise<SetupFiles> {
   }
 }
 
+/** The ports of databases whose address says none, by its scheme. */
+const USUAL_PORTS: [scheme: RegExp, port: number][] = [
+  [/^postgres/i, 5432],
+  [/^(mysql|mariadb)/i, 3306],
+  [/^(redis|valkey)/i, 6379],
+  [/^mongodb/i, 27_017],
+]
+
+/**
+ * The ports of this computer that the files of a project give to its services: its compose files, and the addresses of
+ * databases in its env files, of which nothing but the port leaves this module.
+ */
+export async function servicePorts(root: string): Promise<number[]> {
+  const { every, compose } = await filesOf(root, FIRST)
+  const env = every.filter((file) => ENV.test(basename(file)) && !NOT_HERE.test(basename(file)))
+  const ofDatabases = env.flatMap((file) =>
+    settingsOf(readSmall(join(root, file)) ?? '').flatMap(([, value]) => {
+      const address = OF_DATABASE.test(value) ? plainAddress(value) : ''
+      const here = /^[\w+]+:\/\/(?:[^@/]*@)?(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?(?:[/?]|$)/i.exec(address)
+      const usual = USUAL_PORTS.find(([scheme]) => scheme.test(address))?.[1]
+      const port = here && (here[1] ? Number(here[1]) : usual)
+      return port ? [port] : []
+    }),
+  )
+  const ofCompose = compose.flatMap((file) => composePortsIn(readSmall(join(root, file)) ?? ''))
+  return [...new Set([...ofDatabases, ...ofCompose])]
+}
+
 /**
  * Whether an env file in a folder has the name of a database in it, in an address or as a setting of its own, like
  * DB_NAME=shop: any env file, also an example or one of another place, and in whatever folder but what an install or a
@@ -252,19 +283,23 @@ export async function envSays(root: string, name: string): Promise<boolean> {
 }
 
 /**
- * The files of a folder that may be env files, and those that plant data, by their paths in it. `all`: whether there
- * was nothing more to look through, and nothing that could not be read.
+ * The files of a folder that may be env files, those that plant data and those of compose, by their paths in it. `all`:
+ * whether there was nothing more to look through, and nothing that could not be read.
  */
-async function filesOf(root: string, far: typeof FIRST): Promise<{ every: string[]; seeds: string[]; all: boolean }> {
+async function filesOf(
+  root: string,
+  far: typeof FIRST,
+): Promise<{ every: string[]; seeds: string[]; compose: string[]; all: boolean }> {
   const every: string[] = []
   const seeds: string[] = []
+  const compose: string[] = []
   let folders = [root]
   let looked = 0
   let readable = true
   for (let depth = 0; depth <= far.depth && folders.length > 0; depth++) {
     const next: string[] = []
     for (const folder of folders) {
-      if (++looked > far.folders) return { every, seeds, all: false }
+      if (++looked > far.folders) return { every, seeds, compose, all: false }
       const entries = await readdir(folder, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         // One inside that went just now has nothing in it any more.
         if (folder === root || error.code !== 'ENOENT') readable = false
@@ -282,12 +317,13 @@ async function filesOf(root: string, far: typeof FIRST): Promise<{ every: string
           // A link to the env file of another folder is one too.
         } else if (!entry.isFile() && !entry.isSymbolicLink()) continue
         else if (ofEnv) every.push(inside)
+        else if (COMPOSE.test(entry.name)) compose.push(inside)
         else if (SEEDS.test(entry.name) || (SEED_FOLDERS.test(inside) && /\.\w+$/.test(entry.name))) seeds.push(inside)
       }
     }
     folders = next
   }
-  return { every, seeds, all: readable && folders.length === 0 }
+  return { every, seeds, compose, all: readable && folders.length === 0 }
 }
 
 /** The settings in the text of an env file, without their quotes and without what a # says behind them. */

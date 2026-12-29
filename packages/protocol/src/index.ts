@@ -4,6 +4,7 @@ import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
+import { DockerSettings } from './docker.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
@@ -1172,6 +1173,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
     seconds: z.number(),
     /** The end of what it printed, when it failed. */
     output: z.string(),
+    /**
+     * It failed because a service that it needs was not there, like Docker or the database of the project, as the engine
+     * found itself: what was missing, in words after "it needs". That says nothing of the code, and is no failure of it.
+     */
+    needs: z.string().optional(),
   }),
 ])
 export type TurnEvent = z.infer<typeof TurnEvent>
@@ -2756,6 +2762,8 @@ export const Settings = z.object({
   vecdoBot: BotSettings.optional(),
   /** Speaking to Vecdo. Older engines cannot listen and do not say it. */
   voice: VoiceSettings.optional(),
+  /** Whether Vecdo opens Docker by itself, and closes it again. Older engines do neither and do not say it. */
+  docker: DockerSettings.optional(),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -4555,6 +4563,7 @@ export const methods = {
         decider: DeciderSettings.partial().optional(),
         vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
         voice: VoiceSettings.partial().optional(),
+        docker: DockerSettings.partial().optional(),
       }),
     result: Settings,
   },
@@ -5729,6 +5738,7 @@ export * from './clean-up.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
+export * from './docker.ts'
 export * from './goals.ts'
 export * from './holding.ts'
 export * from './leading.ts'

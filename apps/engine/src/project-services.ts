@@ -1,0 +1,648 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { Turn } from '@vecdo/protocol'
+import { Unreached } from './missing-service.ts'
+import { type Choice, choose, type ProjectFolder, runs, type ServiceContainer } from './project-containers.ts'
+import type { Store } from './store.ts'
+
+// Docker for the work of tasks, as the owner asked on 2026-12-29: when a check or a task needs it and it is closed, Vecdo
+// opens the app that brings it, waits until it is ready, starts the stopped containers of this one project, and goes on
+// without a question. What it does to the computer is in `docker-hands.ts` and is all of this: open one app of a fixed
+// list, start a container that is there, and close again what it opened itself. A task gets none of it, only words: no
+// socket, no name of an app that it could choose, and nothing that makes, changes, stops or removes a container.
+
+/** How Docker is now. `other`: it is on another computer, or not one of the apps that Vecdo opens. */
+export type DockerNow = { is: 'ready' } | { is: 'none' } | { is: 'other' } | { is: 'closed' | 'starting'; app: string }
+
+/** What Vecdo sees and does on the computer, which the tests pretend. */
+export interface DockerHands {
+  look(): Promise<DockerNow>
+  /** The program of its app by its id, 0 when none runs, and `null` when nobody can tell. This never wakes Docker. */
+  program(): Promise<number | null>
+  open(): Promise<void>
+  close(): Promise<void>
+  /** `null`: Docker did not say it. */
+  containers(): Promise<ServiceContainer[] | null>
+  start(id: string): Promise<void>
+  /** Whether somebody answers on a port of this computer. */
+  answers(port: number): Promise<boolean>
+  /** Whether a program of this computer is connected to one of these ports. `null`: nobody can tell. */
+  used(ports: number[]): Promise<boolean | null>
+  /** Whether the computer has room for it now: what is short otherwise. */
+  room(): Promise<'free' | 'memory' | 'battery'>
+  /** Since when the computer runs. */
+  upSince(): number
+}
+
+export interface ServiceTimes {
+  /** How often it looks again while it waits. */
+  pollMs: number
+  /** How long an app gets until Docker is ready, and the containers until they answer. */
+  readyMs: number
+  healthyMs: number
+  /** How long a container that says nothing of its health gets after its start, once it answers. */
+  settleMs: number
+  /** How long it waits for memory or power. */
+  roomMs: number
+  /** How long an app may take until its program is seen at all, and gets again when it waited for the user before. */
+  showsMs: number
+  /** How long an app stays closed that the user closed while work needed it. */
+  leftMs: number
+  /** How long an app that did not open is not tried again. */
+  againMs: number
+  /** How long nothing needs Docker before Vecdo closes what it opened, and how often it looks at that. */
+  idleMs: number
+  tickMs: number
+}
+
+const MINUTE = 60_000
+export const SERVICE_TIMES: ServiceTimes = {
+  ...{ pollMs: 2_000, readyMs: 5 * MINUTE, healthyMs: 2 * MINUTE, settleMs: 4_000, roomMs: 10 * MINUTE },
+  ...{ showsMs: 20_000, leftMs: 480 * MINUTE, againMs: 10 * MINUTE, idleMs: 10 * MINUTE, tickMs: MINUTE },
+}
+
+/** An app that Vecdo opened itself, until it is closed. */
+interface Opened {
+  app: string
+  at: number
+  /** Its program, once it was seen. Another one is one that the user opened. */
+  program: number | null
+  /** The turns that used it, and when the last one began to. */
+  turns: string[]
+  usedAt: number
+  /** The containers that Docker started with it by itself, and those that Vecdo did. */
+  came: string[]
+  started: string[]
+}
+
+/** What stays over a restart of the engine. */
+interface DockerKept {
+  opened: Opened | null
+  /** When the user closed what Vecdo had opened, while no work needed it. */
+  closedAt: number
+  /** Until when it stays closed, because they did so while work needed it, or did it again. */
+  leftUntil: number
+  /** The app is open and waits for the user, like for its terms or a password. They were told. */
+  waits: boolean
+  /** When an app did not open. */
+  failedAt: number
+}
+const NOTHING: DockerKept = { opened: null, closedAt: 0, leftUntil: 0, waits: false, failedAt: 0 }
+/** So many turns and containers are remembered of one opening. */
+const MOST_KEPT = 200
+
+/** Who needs services, and why, and how their chat hears of it. */
+export interface Need {
+  turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>
+  project: string
+  task: string | null
+  /** The ports that a check could not reach. `null`: all services of the project. */
+  ports: readonly number[] | null
+  /** Nothing but Docker itself is needed, like for a container of the CI. */
+  onlyDocker?: boolean
+  /** Like "the check test needs the database of the project". */
+  why: string
+  /** The user asked for Docker themselves just now, so it counts no more that they closed it before. */
+  asked?: boolean
+  signal: AbortSignal
+  /** Tells the chat something. `needsYou`: only the user can do what comes next. */
+  tell(text: string, needsYou?: boolean): void
+}
+
+export interface Brought {
+  /** Whether all that was needed is there now. */
+  ok: boolean
+  /** What was done and what was not, in sentences. */
+  text: string
+}
+
+/** What a failed check needs and has not got. */
+export interface Lack {
+  /** In words after "it needs". */
+  text: string
+  ports: number[]
+  /** Whether Vecdo can bring it. */
+  helps: boolean
+  /** It is there again by now, so that the check only has to run once more. */
+  back: boolean
+}
+
+/** What a check said that failed: what it could not reach, by all that it printed, and the end of that. */
+export interface Failed {
+  project: string
+  task: string | null
+  unreached: Unreached
+  output: string
+  /** It ran in a guard that keeps Docker closed for it, so that no Docker that runs helps it. */
+  closed: boolean
+}
+
+const list = (all: readonly (string | number)[]) =>
+  all.length < 2 ? String(all[0] ?? '') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`
+const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+const portsOf = ({ name, ports }: ServiceContainer) =>
+  ports.length === 0 ? name : `${name} (localhost:${ports.join(', localhost:')})`
+const firstLine = (error: unknown) => (error as Error).message.split('\n')[0]?.slice(0, 300) ?? ''
+
+const NONE = 'Docker is not installed on this computer, and only you install it.'
+const OTHER =
+  'The Docker of this computer does not answer, and it is not one that Vecdo opens: it opens only Docker Desktop, OrbStack and Rancher Desktop, and never a Docker of another computer.'
+const OFF = 'You turned off in Settings that Vecdo opens Docker and starts the containers of a project'
+const NOBODY = 'Nothing needs Docker any more.'
+/** What only the user can do, once an app is open and Docker does not get ready. */
+const waitsText = (app: string) =>
+  `${app} is open, but Docker does not get ready in it. It may wait for you, for its terms, a sign-in or a password, which only you give: look at its window. Vecdo goes on with the next check or task that needs it, once Docker is ready.`
+
+export class ProjectServices {
+  readonly #hands: DockerHands
+  readonly #store: Pick<Store, 'getSettings' | 'getDockerKept' | 'keepDocker' | 'findTurn' | 'pass'>
+  readonly #folders: () => ProjectFolder[]
+  /** The ports that the files of a project give to its services, for when no container of them is seen. */
+  readonly #ports: (project: string) => Promise<number[]>
+  readonly #now: () => number
+  readonly #wait: (ms: number) => Promise<unknown>
+  readonly #times: ServiceTimes
+  /** The one opening that runs, for all that wait for it: why Docker is not there, `null` when it is ready. */
+  #opening: Promise<string | null> | null = null
+  /** Who waits for it. */
+  readonly #waiting = new Set<Need>()
+  /** Its closing, which whoever needs it next waits for. */
+  #closing: Promise<void> | null = null
+  /** The starts of containers, one after the other: two tasks of a project start each of them once. */
+  #starting: Promise<unknown> = Promise.resolve()
+  /** How many need something right now, so that nothing is closed under them, and when the last one did. */
+  #needing = 0
+  #neededAt = 0
+  #timer: NodeJS.Timeout | null = null
+  #ended = false
+
+  constructor(parts: {
+    hands: DockerHands
+    store: Pick<Store, 'getSettings' | 'getDockerKept' | 'keepDocker' | 'findTurn' | 'pass'>
+    folders: () => ProjectFolder[]
+    ports: (project: string) => Promise<number[]>
+    now?: (() => number) | undefined
+    wait?: ((ms: number) => Promise<unknown>) | undefined
+    times?: Partial<ServiceTimes> | undefined
+  }) {
+    this.#hands = parts.hands
+    this.#store = parts.store
+    this.#folders = parts.folders
+    this.#ports = parts.ports
+    this.#now = parts.now ?? Date.now
+    this.#wait = parts.wait ?? ((ms) => sleep(ms))
+    this.#times = { ...SERVICE_TIMES, ...parts.times }
+    // What Vecdo opened before a restart, it still looks after.
+    if (this.#kept.opened) this.#watch()
+  }
+
+  /** Nothing is opened, started or closed any more, and nobody waits any longer. */
+  end(): void {
+    this.#ended = true
+    if (this.#timer) clearInterval(this.#timer)
+    this.#timer = null
+  }
+
+  /** Whether Vecdo opens Docker by itself, as the user set it. */
+  get opens(): boolean {
+    return this.#store.getSettings().docker?.opens !== false
+  }
+
+  get #kept(): DockerKept {
+    return { ...NOTHING, ...(this.#store.getDockerKept() as Partial<DockerKept> | null) }
+  }
+
+  #keep(changes: Partial<DockerKept>): void {
+    const now = { ...this.#kept, ...changes }
+    const nothing = !now.opened && !now.waits && now.closedAt + now.leftUntil + now.failedAt === 0
+    this.#store.keepDocker(nothing ? null : now)
+  }
+
+  #keepOpened(changes: Partial<Opened>): void {
+    const { opened } = this.#kept
+    if (opened) this.#keep({ opened: { ...opened, ...changes } })
+  }
+
+  /**
+   * What a check needed and did not find, by what it printed. The engine looks itself: a port counts only when nobody
+   * answers there now and a service of the project has it, by its containers or by the files in the user's own folder. So
+   * neither a test that only talks about a refused connection nor a server of the code that did not start is ever taken
+   * for a missing service. `null`: what failed is the code, as far as Vecdo can tell.
+   */
+  async lacking({ project, task, unreached, output, closed }: Failed): Promise<Lack | null> {
+    if (!unreached.any) return null
+    const ready = (await this.#hands.look()).is === 'ready'
+    if (unreached.ports.size > 0) {
+      const ports = [...unreached.ports]
+      const containers = ready ? ((await this.#hands.containers()) ?? []) : []
+      const own = choose(containers, this.#folders(), { project, task, ports })
+      const services = [...own.start, ...own.running]
+      const has = (port: number) => services.filter((one) => one.ports.includes(port))
+      const files = new Set(await this.#ports(project))
+      const missing: number[] = []
+      const back: number[] = []
+      for (const port of ports) {
+        const taken = own.taken.some((one) => one.port === port)
+        if (has(port).length === 0 && !taken && !files.has(port)) continue
+        if (!(await this.#hands.answers(port))) missing.push(port)
+        // Only one of this project: another one of the same number is the database of somebody else.
+        else if (has(port).some(runs)) back.push(port)
+      }
+      const wanted = missing.length > 0 ? missing : back
+      if (wanted.length > 0) {
+        const names = [...new Set(wanted.flatMap(has).map(({ name }) => name))]
+        const what = `${names.length > 0 ? list(names) : 'a service of the project'} on port ${list(wanted)}`
+        const now = missing.length === 0 ? '' : `, where nobody answers${ready ? '' : ', and Docker is closed'}`
+        return { text: `${what}${now}`, ports: wanted, helps: true, back: missing.length === 0 }
+      }
+    }
+    if (closed) {
+      // To run it again never helps, so this counts only where it stands among the reasons at the end.
+      const end = new Unreached()
+      end.add(output)
+      const text = 'Docker itself, which stays closed for the checks of this task'
+      return end.docker || end.closed ? { text, ports: [], helps: false, back: false } : null
+    }
+    if (ready || !(unreached.docker || unreached.closed)) return null
+    return { text: 'Docker, which is closed', ports: [], helps: true, back: false }
+  }
+
+  /**
+   * Opens Docker where it is closed, and starts the stopped services of the project. It waits no longer than the times
+   * say, ends when `signal` does, and never throws: what could not be done is in its words.
+   */
+  async bringUp(need: Need): Promise<Brought> {
+    this.#needing++
+    try {
+      await this.#closing
+      const why = await this.#ready(need)
+      if (why !== null) return { ok: false, text: why }
+      if (need.onlyDocker) return { ok: true, text: 'Docker is ready.' }
+      return await this.#start(need)
+    } catch (error) {
+      console.error('Docker was not brought up', error)
+      return { ok: false, text: `Vecdo could not look after Docker: ${firstLine(error)}.` }
+    } finally {
+      this.#needing--
+      this.#neededAt = this.#now()
+    }
+  }
+
+  // Opening the app.
+
+  /** Waits until Docker is ready, and opens it when it is closed and nothing speaks against it. `null`: it is ready. */
+  async #ready(need: Need): Promise<string | null> {
+    const now = await this.#hands.look()
+    if (now.is === 'ready') {
+      this.#uses(need)
+      return null
+    }
+    if (now.is === 'none') return NONE
+    if (now.is === 'other') return OTHER
+    if (!this.opens) return `Docker is closed. ${OFF}.`
+    if (this.#opening) {
+      need.tell(`Vecdo opens ${now.app} already, and this task waits for it too, because ${need.why}.`)
+    } else if (now.is === 'starting') {
+      // Somebody opened it a moment ago, the user or Vecdo before it started again, or it still waits for the user.
+      need.tell(`Vecdo waits until Docker is ready in ${now.app}, because ${need.why}.`)
+      this.#opening = this.#shared(this.#untilReady(now.app))
+    } else {
+      this.#wasClosed()
+      if (need.asked) this.#keep({ closedAt: 0, leftUntil: 0, failedAt: 0 })
+      const why = this.#staysClosed(now.app)
+      if (why !== null) return why
+      this.#opening = this.#shared(this.#open(now.app))
+    }
+    return this.#join(need)
+  }
+
+  #shared(opening: Promise<string | null>): Promise<string | null> {
+    return opening
+      .catch((error) => {
+        console.error('Docker was not opened', error)
+        return `Vecdo could not look after Docker: ${firstLine(error)}.`
+      })
+      .finally(() => {
+        this.#opening = null
+      })
+  }
+
+  /** Waits for the opening that runs, but not longer than the turn that needs it. */
+  async #join(need: Need): Promise<string | null> {
+    const { signal } = need
+    const stopped = 'The task was stopped while it waited for Docker.'
+    if (signal.aborted) return stopped
+    let stop = () => {}
+    const aborted = new Promise<string>((done) => {
+      stop = () => done(stopped)
+      signal.addEventListener('abort', stop, { once: true })
+    })
+    this.#waiting.add(need)
+    try {
+      const why = await Promise.race([this.#opening ?? Promise.resolve(null), aborted])
+      if (why === null) this.#uses(need)
+      return why
+    } finally {
+      this.#waiting.delete(need)
+      signal.removeEventListener('abort', stop)
+    }
+  }
+
+  /** Notes that a turn uses Docker now. It runs, so nothing of before stands in its way any more, whoever opened it. */
+  #uses({ turn }: Need): void {
+    if (this.#store.getDockerKept() === null) return
+    const { opened, closedAt } = this.#kept
+    const turns = [...new Set([...(opened?.turns ?? []), turn.id])].slice(-MOST_KEPT)
+    if (opened) this.#keep({ ...NOTHING, closedAt, opened: { ...opened, turns, usedAt: this.#now() } })
+    else this.#keep(NOTHING)
+  }
+
+  /** Why an app that is closed stays so, `null` when Vecdo may open it. */
+  #staysClosed(app: string): string | null {
+    const { leftUntil, failedAt } = this.#kept
+    const now = this.#now()
+    if (leftUntil > now) {
+      return `${app} was closed after Vecdo had opened it, so Vecdo leaves it closed until ${clock(leftUntil)}, or until you open it yourself.`
+    }
+    const failed = failedAt > 0 && now >= failedAt && now - failedAt < this.#times.againMs
+    return failed ? `${app} did not open a moment ago, so Vecdo does not try it again yet.` : null
+  }
+
+  /**
+   * An app that Vecdo had opened is closed, and it was not Vecdo that closed it. While a turn that used it still works,
+   * the user did not want it open for that work, so it stays closed. After the work it may open once more when something
+   * needs it, and stays closed too when they close it again. One that ended with the computer nobody closed.
+   */
+  #wasClosed(): void {
+    const { opened, closedAt } = this.#kept
+    if (!opened) return
+    const now = this.#now()
+    if (opened.at < this.#hands.upSince()) this.#keep({ opened: null })
+    else if (this.#isUsed(opened) || (closedAt > 0 && now - closedAt < this.#times.leftMs)) {
+      this.#keep({ opened: null, closedAt: now, leftUntil: now + this.#times.leftMs })
+    } else this.#keep({ opened: null, closedAt: now })
+  }
+
+  #isUsed({ turns }: Opened): boolean {
+    return turns.some((id) => this.#store.findTurn(id)?.status === 'running')
+  }
+
+  /** Opens the app for those who wait for it. */
+  async #open(app: string): Promise<string | null> {
+    const short = await this.#untilRoom(app)
+    if (short !== null) return short
+    // While it waited for room, the user may have opened it, turned this off or stopped the task.
+    const now = await this.#hands.look()
+    if (now.is === 'ready') return null
+    if (now.is === 'closed') {
+      if (!this.opens) return `Docker is closed. ${OFF}.`
+      const [need] = this.#waiting
+      if (!need || this.#ended) return NOBODY
+      // The one line of the log: when, for which task and why. It is written before it is done.
+      const text = `Vecdo opens ${app}, because ${need.why}.`
+      const detail = `${app} was closed, and ${need.why}.`
+      const what = { category: 'tool' as const, title: `Open ${app}?`, detail, by: 'settings' as const }
+      this.#store.pass(need.turn, what, { type: 'notice', text })
+      const at = this.#now()
+      this.#keep({
+        opened: { app, at, program: null, turns: [need.turn.id], usedAt: at, came: [], started: [] },
+        ...{ leftUntil: 0, waits: false, failedAt: 0 },
+      })
+      try {
+        await this.#hands.open()
+      } catch (error) {
+        this.#keep({ opened: null, failedAt: at })
+        return `${firstLine(error)}.`
+      }
+      this.#watch()
+    }
+    return this.#untilReady(app)
+  }
+
+  /** Waits while the computer has too little memory or power for it, and gives up after a while. */
+  async #untilRoom(app: string): Promise<string | null> {
+    const until = this.#now() + this.#times.roomMs
+    const told = new Set<Need>()
+    for (;;) {
+      const room = await this.#hands.room()
+      if (room === 'free') return null
+      const short =
+        room === 'memory' ? 'this computer has too little free memory' : 'this computer runs on a battery that is low'
+      if (this.#ended || this.#now() >= until) return `Vecdo did not open ${app}, because ${short}.`
+      if (this.#waiting.size === 0) return NOBODY
+      for (const need of this.#waiting) {
+        if (!told.has(need)) need.tell(`Vecdo waits before it opens ${app}, because ${short}.`)
+        told.add(need)
+      }
+      await this.#wait(this.#times.pollMs)
+      // Somebody opened it meanwhile, who knows whether there is room.
+      if ((await this.#hands.look()).is !== 'closed') return null
+    }
+  }
+
+  async #untilReady(app: string): Promise<string | null> {
+    const from = this.#now()
+    // One that waits for the user already gets only as long as it takes to see whether they were there meanwhile.
+    const known = this.#kept.waits
+    const patience = known ? Math.min(this.#times.showsMs, this.#times.readyMs) : this.#times.readyMs
+    let shown = false
+    for (;;) {
+      const now = await this.#hands.look()
+      if (now.is === 'ready') {
+        await this.#isReady()
+        return null
+      }
+      if (this.#ended) return 'Vecdo stopped while it waited for Docker.'
+      shown ||= now.is === 'starting'
+      const waited = this.#now() - from
+      if (now.is !== 'starting' && (shown || waited >= this.#times.showsMs)) {
+        // The user closed it, like when they do not accept its terms, or it ended by itself. Neither is tried again.
+        this.#keep({ opened: null, waits: false, leftUntil: this.#now() + this.#times.leftMs })
+        return `${app} closed again before Docker was ready, so Vecdo leaves it closed until you open it yourself.`
+      }
+      if (waited >= patience) {
+        this.#keep({ waits: true })
+        const [need] = this.#waiting
+        if (known) return `${app} is open, but Docker is not ready in it: it may still wait for you.`
+        need?.tell(waitsText(app), true)
+        return `Docker was not ready in ${app} after ${Math.max(1, Math.round(waited / MINUTE))} minutes: it may wait for you.`
+      }
+      await this.#wait(this.#times.pollMs)
+    }
+  }
+
+  /** Remembers how the app is that Vecdo opened, at the moment in which Docker is ready in it. */
+  async #isReady(): Promise<void> {
+    if (this.#kept.opened?.program === null) {
+      // What runs at once Docker started by itself, as it does whenever the user opens it.
+      const came = ((await this.#hands.containers()) ?? []).filter(runs).map(({ id }) => id)
+      this.#keepOpened({ came: came.slice(-MOST_KEPT), program: (await this.#hands.program()) || null })
+    }
+    this.#keep({ waits: false })
+  }
+
+  // The containers of the project.
+
+  async #start(need: Need): Promise<Brought> {
+    // Which ones start is chosen and done by one after the other. Each then waits for its own.
+    const mine = this.#starting.then(() => this.#startStopped(need))
+    this.#starting = mine.catch(() => {})
+    const done = await mine
+    if (!done) return { ok: false, text: 'Docker did not say which containers there are.' }
+    const { choice, started, wrong } = done
+    const asked = choice.running.filter((one) => need.ports?.some((port) => one.ports.includes(port)) ?? true)
+    for (const [id, why] of await this.#untilHealthy([...asked, ...started], started, need.signal)) wrong.set(id, why)
+    return this.#told(choice, started, wrong, need.ports)
+  }
+
+  async #startStopped({ project, task, ports, signal, why, tell }: Need): Promise<{
+    choice: Choice
+    started: ServiceContainer[]
+    /** What is wrong with a container, by its id. */
+    wrong: Map<string, string>
+  } | null> {
+    const all = await this.#hands.containers()
+    if (all === null) return null
+    const choice = choose(all, this.#folders(), { project, task, ports })
+    const wrong = new Map<string, string>()
+    const started: ServiceContainer[] = []
+    for (const one of choice.start) {
+      if (signal.aborted || this.#ended) wrong.set(one.id, `${one.name} was not started, because the task was stopped`)
+      else if (!this.opens) wrong.set(one.id, `${one.name} is stopped. ${OFF}`)
+      else {
+        try {
+          await this.#hands.start(one.id)
+          started.push(one)
+        } catch (error) {
+          // Like a port that a program outside Docker has. Vecdo ends nobody for it.
+          wrong.set(one.id, `${one.name} did not start: ${firstLine(error)}`)
+        }
+      }
+    }
+    if (started.length > 0) {
+      const ids = [...(this.#kept.opened?.started ?? []), ...started.map(({ id }) => id)]
+      this.#keepOpened({ started: [...new Set(ids)].slice(-MOST_KEPT) })
+      tell(`Vecdo started ${list(started.map(({ name }) => name))} of this project, because ${why}.`)
+    }
+    return { choice, started, wrong }
+  }
+
+  /** Waits until these containers run and answer, or are healthy where they say it. Gives what is wrong with the others. */
+  async #untilHealthy(
+    wanted: ServiceContainer[],
+    started: ServiceContainer[],
+    signal: AbortSignal,
+  ): Promise<Map<string, string>> {
+    const until = this.#now() + this.#times.healthyMs
+    let settled = !started.some(({ health }) => health === null)
+    for (;;) {
+      const all = await this.#hands.containers()
+      const wrong = new Map<string, string>()
+      let waits = all === null
+      for (const { id, name } of wanted) {
+        const now = all?.find((one) => one.id === id)
+        if (!now) wrong.set(id, all ? `${name} is not there any more` : `Docker does not say how ${name} is`)
+        else if (now.status === 'paused') wrong.set(id, `${name} is paused`)
+        else if (!runs(now)) wrong.set(id, `${name} ended again with the code ${now.exitCode}`)
+        else {
+          const answers = await Promise.all(now.ports.map((port) => this.#hands.answers(port)))
+          if (now.health === 'healthy' || (now.health !== 'starting' && !answers.includes(false))) continue
+          waits = true
+          wrong.set(id, `${name} runs and does not answer yet`)
+        }
+      }
+      if (!waits && !settled) {
+        // A port answers a moment before what is behind it does, and one without a check of its own does not say when.
+        settled = true
+        await this.#wait(this.#times.settleMs)
+        continue
+      }
+      if (!waits || signal.aborted || this.#ended || this.#now() >= until) return wrong
+      await this.#wait(this.#times.pollMs)
+    }
+  }
+
+  #told(
+    { running, start, taken }: Choice,
+    started: ServiceContainer[],
+    wrong: ReadonlyMap<string, string>,
+    ports: readonly number[] | null,
+  ): Brought {
+    const up = [...running, ...started].filter(({ id }) => !wrong.has(id))
+    const said: string[] = []
+    if (up.length > 0) said.push(`Of this project run now: ${list(up.map(portsOf))}.`)
+    if (started.length > 0) said.push(`Vecdo started ${list(started.map(({ name }) => name))}.`)
+    // Never stopped for it: they are somebody else's.
+    for (const { name, port, by } of taken) {
+      said.push(`${name} was not started, because the container ${by}, which is not of this project, has port ${port}.`)
+    }
+    for (const why of wrong.values()) said.push(`${why}.`)
+    if (running.length + start.length + taken.length === 0) {
+      const which = ports === null ? '' : ` with port ${list(ports)}`
+      said.push(
+        `Docker is ready, but this project has no container${which} that is there already. Vecdo starts only those, and makes none.`,
+      )
+    }
+    const ok =
+      ports === null
+        ? wrong.size + taken.length === 0 && up.length > 0
+        : ports.every((port) => up.some((one) => one.ports.includes(port)))
+    return { ok, text: said.join(' ') }
+  }
+
+  // What Vecdo opened, until it is closed.
+
+  #watch(): void {
+    if (this.#timer || this.#ended) return
+    let looks = false
+    this.#timer = setInterval(() => {
+      if (looks) return
+      looks = true
+      this.lookAfter()
+        .catch((error) => console.error('Vecdo could not look after Docker', error))
+        .finally(() => {
+          looks = false
+        })
+    }, this.#times.tickMs)
+    this.#timer.unref()
+  }
+
+  /**
+   * Looks after the app that Vecdo opened: whether the user closed it or opened it anew, which makes it theirs, and, when
+   * they want that, whether it can be closed again. That is so once no turn that used it works any more, nothing needed it
+   * for a while, and nothing runs in it but what came with it and what Vecdo started, to which nobody is connected. All
+   * else keeps it open, also what Vecdo cannot tell.
+   */
+  async lookAfter(): Promise<void> {
+    const { opened } = this.#kept
+    if (!opened) {
+      if (this.#timer) clearInterval(this.#timer)
+      this.#timer = null
+      return
+    }
+    const busy = () => this.#opening !== null || this.#needing > 0 || this.#closing !== null || this.#ended
+    if (busy()) return
+    const program = await this.#hands.program()
+    if (program === null || busy()) return
+    if (program === 0) return this.#wasClosed()
+    if (opened.program === null) this.#keepOpened({ program })
+    else if (opened.program !== program) return this.#keep({ opened: null })
+    if (this.#store.getSettings().docker?.closes !== true || this.#isUsed(opened)) return
+    if (this.#now() - Math.max(opened.usedAt, this.#neededAt) < this.#times.idleMs) return
+    const running = (await this.#hands.containers())?.filter(runs)
+    const own = new Set([...opened.came, ...opened.started])
+    if (!running?.every(({ id }) => own.has(id))) return
+    if ((await this.#hands.used(running.flatMap(({ ports }) => ports))) !== false || busy()) return
+    const turn = this.#store.findTurn(opened.turns.at(-1) ?? '')
+    const detail = `Vecdo had opened ${opened.app} itself, and nothing has needed it for a while.`
+    const what = { category: 'tool' as const, title: `Close ${opened.app}?`, detail, by: 'settings' as const }
+    if (turn) this.#store.pass(turn, what, null)
+    this.#keep({ opened: null })
+    this.#closing = this.#hands
+      .close()
+      .catch((error) => console.error(`${opened.app} was not closed again`, error))
+      .finally(() => {
+        this.#closing = null
+      })
+    await this.#closing
+  }
+}

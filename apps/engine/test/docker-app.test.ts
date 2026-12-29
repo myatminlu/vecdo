@@ -60,8 +60,8 @@ test('the list has only the three apps, each with the signature of its maker', (
 })
 
 test('nobody can name an app: there is no word that opens one', () => {
-  // The functions take an app of the list and the computer, and nothing that a task could give them.
-  expect(appHere.length).toBe(0)
+  // The functions take an app of the list, what runs and the computer, and nothing that a task could give them.
+  expect(appHere.length).toBe(1)
   expect(setTo.length).toBe(0)
   expect(openApp.length).toBe(1)
 })
@@ -84,17 +84,25 @@ test.each([
   ['colima, which is no app', { config: { currentContext: 'colima' } }],
   ['a socket of something else', { links: { '/var/run/docker.sock': '/Users/me/.colima/default/docker.sock' } }],
 ])('it opens nothing where docker is set to %s', (_what, made: Made) => {
-  expect(appHere(computer({ files: MAC, ...made }).here)).toBeNull()
+  expect(appHere([], computer({ files: MAC, ...made }).here)).toBeNull()
 })
 
 test('without a word of the user it is the first that is installed, and settings that cannot be read say nothing', () => {
-  expect(appHere(computer({ files: MAC }).here)).toBe(desktop)
-  expect(appHere(computer({ files: { '/Applications/OrbStack.app': 501 }, config: '{' }).here)).toBe(orbstack)
-  expect(appHere(computer({ files: { '/Users/me/Applications/Docker.app': 501 } }).here)).toBe(desktop)
-  expect(appHere(computer().here)).toBeNull()
+  expect(appHere([], computer({ files: MAC }).here)).toBe(desktop)
+  expect(appHere([], computer({ files: { '/Applications/OrbStack.app': 501 }, config: '{' }).here)).toBe(orbstack)
+  expect(appHere([], computer({ files: { '/Users/me/Applications/Docker.app': 501 } }).here)).toBe(desktop)
+  expect(appHere([], computer().here)).toBeNull()
   // Set to one that is not there: another one would have other containers.
   const set = { files: MAC, config: { currentContext: 'rancher-desktop' } }
-  expect(appHere(computer(set).here)).toBeNull()
+  expect(appHere([], computer(set).here)).toBeNull()
+})
+
+test('of two that are installed it is the one that runs already, unless docker is set to the other one', () => {
+  const runs = [{ file: '/Applications/OrbStack.app/Contents/MacOS/OrbStack' }]
+  expect(appHere(runs, computer({ files: MAC }).here)).toBe(orbstack)
+  expect(appHere(runs, computer({ files: MAC, config: { currentContext: 'desktop-linux' } }).here)).toBe(desktop)
+  // One that runs from elsewhere is none of the list.
+  expect(appHere(runs, computer({ files: { '/Applications/Docker.app': 501 } }).here)).toBe(desktop)
 })
 
 test('on a Mac it checks who signed the app before it opens it, behind the other windows', async () => {
@@ -128,11 +136,11 @@ test('a link in the place of an app is not followed', async () => {
 test('on Windows it is only the app in the folder of the programs of all users', async () => {
   const place = 'C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe'
   const { here, ran } = computer({ system: 'win32', files: { [place]: 0 }, fails: ['explorer.exe'] })
-  expect(appHere(here)).toBe(desktop)
+  expect(appHere([], here)).toBe(desktop)
   await openApp(desktop, here) // the Explorer always says that it failed
   expect(ran).toEqual([['explorer.exe', place]])
   const ofUser = { 'C:\\Users\\me\\AppData\\Local\\Programs\\Rancher Desktop\\Rancher Desktop.exe': 0 }
-  expect(appHere(computer({ system: 'win32', files: ofUser }).here)).toBeNull()
+  expect(appHere([], computer({ system: 'win32', files: ofUser }).here)).toBeNull()
   // There is no OrbStack for Windows.
   expect(placeOf(orbstack, here)).toBeNull()
 })
@@ -140,15 +148,15 @@ test('on Windows it is only the app in the folder of the programs of all users',
 test('on Linux it is Docker Desktop by its unit of the system, never one of the user, and never what needs a password', async () => {
   const unit = '/usr/lib/systemd/user/docker-desktop.service'
   const { here, ran } = computer({ system: 'linux', files: { [unit]: 0 } })
-  expect(appHere(here)).toBe(desktop)
+  expect(appHere([], here)).toBe(desktop)
   await openApp(desktop, here)
   await closeApp(desktop, here)
   expect(ran).toEqual([
     ['systemctl', '--user', 'start', 'docker-desktop'],
     ['systemctl', '--user', 'stop', 'docker-desktop'],
   ])
-  expect(appHere(computer({ system: 'linux', files: { [unit]: 1000 } }).here)).toBeNull()
-  expect(appHere(computer({ system: 'linux' }).here)).toBeNull()
+  expect(appHere([], computer({ system: 'linux', files: { [unit]: 1000 } }).here)).toBeNull()
+  expect(appHere([], computer({ system: 'linux' }).here)).toBeNull()
 })
 
 test('it is closed only with its own command, and says so when it has none', async () => {

@@ -1,0 +1,631 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { expect, onTestFinished, test } from 'vitest'
+import { Unreached } from '../src/missing-service.ts'
+import type { ProjectFolder } from '../src/project-containers.ts'
+import { type Need, ProjectServices, SERVICE_TIMES } from '../src/project-services.ts'
+import { Store } from '../src/store.ts'
+import { temporaryFolder } from './helpers.ts'
+import { container, PretendDocker } from './pretend-docker.ts'
+
+// Docker for the work of tasks, as the owner asked on 2026-12-29: Vecdo opens it when a check or a task needs it, and
+// starts the containers of that project alone. Each thing that the owner wanted argued against has its test here, with a
+// Docker that is made up and a clock that only its waits move.
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+
+const postgres = () => container('shop-postgres', { ports: [55432], health: 'healthy', needs: [] })
+const mail = () => container('shop-mail', { ports: [51025] })
+const blog = (more: Parameters<typeof container>[1] = {}) =>
+  container('blog-db', { ports: [5433], folder: '/dev/blog', compose: { project: 'blog', service: 'db' }, ...more })
+
+function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
+  const store = new Store(join(temporaryFolder(), 'vecdo.db'))
+  onTestFinished(() => store.close())
+  const { id: accountId } = store.addAccount({
+    ...{ id: randomUUID(), family: 'claude', label: 'Saya', home: '/tmp/saya' },
+  } as never)
+  const folders: ProjectFolder[] = []
+  const ports = new Map<string, number[]>()
+  const task = (name: string, folder = `/dev/${name}`) => {
+    const known = store.listProjects().find(({ path }) => path === folder)
+    const project = { id: randomUUID(), name, path: folder, git: true, branch: 'main', computer: false }
+    const projectId = known?.id ?? store.addProject(project as never).id
+    if (!known) folders.push({ project: projectId, task: null, path: folder })
+    const id = randomUUID()
+    const place = { id, projectId, name, branch: `vecdo/${id}`, path: `/work/${id}`, base: null, copy: false }
+    store.addWorkspace({ ...place, leadChatId: null })
+    folders.push({ project: projectId, task: id, path: place.path })
+    const chatId = store.createChat({ id: randomUUID(), workspaceId: id, title: name }).id
+    const begin = () => store.startTurn({ id: randomUUID(), chatId, accountId, model: 'opus', text: 'Do it' } as never)
+    const turn = begin()
+    const told: string[] = []
+    const stop = new AbortController()
+    const need = (more: Partial<Need> = {}): Need => ({
+      ...{ turn, project: projectId, task: id, ports: null, why: `the check test needs the services of ${name}` },
+      signal: stop.signal,
+      tell: (text, needsYou = false) => void told.push(needsYou ? `YOU: ${text}` : text),
+      ...more,
+    })
+    const ends = (of = turn) => store.append(of, { type: 'turn.finished', usage: null } as never)
+    return { projectId, workspaceId: id, chatId, turn, begin, told, stop, need, ends }
+  }
+  const make = () => {
+    const services = new ProjectServices({
+      ...{ hands: docker, store, folders: () => folders, ports: async (project) => ports.get(project) ?? [] },
+      ...{ now: () => docker.now, wait: docker.wait },
+    })
+    onTestFinished(() => services.end())
+    return services
+  }
+  const log = () => store.listPassed({}).passed.toReversed()
+  const says = (chatId: string) =>
+    store.readEvents(chatId, 0, 1_000).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  return { docker, store, task, make, services: make(), log, says, ports, folders }
+}
+
+test('it opens Docker, waits until it is ready, starts the containers of the project, and says so once in the log', async () => {
+  const { docker, services, task, log, says } = setup()
+  const { need, told, projectId, workspaceId, chatId, turn } = task('shop')
+  const { ok, text } = await services.bringUp(need())
+  expect(ok).toBe(true)
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-mail'])
+  expect(text).toBe(
+    'Of this project run now: shop-postgres (localhost:55432) and shop-mail (localhost:51025). Vecdo started shop-postgres and shop-mail.',
+  )
+  expect(told).toEqual([
+    'Vecdo started shop-postgres and shop-mail of this project, because the check test needs the services of shop.',
+  ])
+  // When, why, and for which task, in one line.
+  expect(log()).toEqual([
+    expect.objectContaining({
+      ...{ projectId, workspaceId, chatId, turnId: turn.id, category: 'tool', by: 'settings' },
+      ...{ title: 'Open Docker Desktop?', at: expect.any(Number) },
+      detail: 'Docker Desktop was closed, and the check test needs the services of shop.',
+    }),
+  ])
+  expect(says(chatId)).toEqual(['Vecdo opens Docker Desktop, because the check test needs the services of shop.'])
+})
+
+test('what runs already is not opened or started again, and nothing is written down of it', async () => {
+  const { docker, services, task, log, store } = setup()
+  docker.opens()
+  await docker.wait(HOUR)
+  docker.of('shop-postgres').status = 'running'
+  const { need } = task('shop')
+  await services.bringUp(need({ ports: [55432] }))
+  // Its group belongs together.
+  expect(docker.done).toEqual(['start shop-mail'])
+  docker.done.length = 0
+  expect((await services.bringUp(need())).ok).toBe(true)
+  expect(docker.done).toEqual([])
+  expect(log()).toEqual([])
+  // It is the Docker of the user, so nothing of it is remembered.
+  expect(store.getDockerKept()).toBeNull()
+})
+
+test('two tasks that need it at once open it once, and each gets its own containers', async () => {
+  const { docker, services, task, log } = setup()
+  const [shop, second, other] = [task('shop'), task('shop'), task('blog')]
+  const all = await Promise.all([shop, second, other].map(({ need }) => services.bringUp(need())))
+  expect(all.map(({ ok }) => ok)).toEqual([true, true, true])
+  expect(docker.done.filter((one) => one === 'open')).toEqual(['open'])
+  expect(docker.done.toSorted()).toEqual(['open', 'start blog-db', 'start shop-mail', 'start shop-postgres'])
+  expect(log()).toHaveLength(1)
+  for (const { told } of [second, other]) expect(told[0]).toMatch(/^Vecdo opens Docker Desktop already, and this task/)
+})
+
+test('containers of another project are neither started, stopped nor changed, also when they have the port', async () => {
+  const docker = new PretendDocker([postgres(), mail(), blog({ ports: [55432], status: 'exited' })])
+  const { services, task } = setup(docker)
+  docker.byItself = ['blog-db']
+  const { ok, text } = await services.bringUp(task('shop').need({ ports: [55432] }))
+  expect(ok).toBe(false)
+  expect(text).toContain(
+    'shop-postgres was not started, because the container blog-db, which is not of this project, has port 55432.',
+  )
+  expect(docker.done).toEqual(['open', 'start shop-mail'])
+  expect(docker.of('blog-db').status).toBe('running')
+})
+
+test('a program outside Docker that has the port is left alone too', async () => {
+  const { docker, services, task } = setup(new PretendDocker([postgres()]))
+  docker.outside.add(55432)
+  const { ok, text } = await services.bringUp(task('shop').need())
+  expect(ok).toBe(false)
+  expect(text).toContain('shop-postgres did not start: Bind for 0.0.0.0:55432 failed: port is already allocated.')
+})
+
+test('a project without containers gets none made, and is told so', async () => {
+  const { docker, services, task } = setup(new PretendDocker([blog()]))
+  const { ok, text } = await services.bringUp(task('shop').need())
+  expect(ok).toBe(false)
+  expect(text).toBe(
+    'Docker is ready, but this project has no container that is there already. Vecdo starts only those, and makes none.',
+  )
+  expect(docker.done).toEqual(['open'])
+})
+
+test('with the switch off nothing is opened and nothing is started', async () => {
+  const { docker, services, task, store, log } = setup()
+  store.changeSettings({ docker: { opens: false } } as never)
+  const { need } = task('shop')
+  expect(await services.bringUp(need())).toEqual({
+    ok: false,
+    text: 'Docker is closed. You turned off in Settings that Vecdo opens Docker and starts the containers of a project.',
+  })
+  // Nor does anybody wait for one that the user opens.
+  docker.opens()
+  const from = docker.now
+  expect((await services.bringUp(need())).ok).toBe(false)
+  expect(docker.now).toBe(from)
+  await docker.wait(MINUTE)
+  expect((await services.bringUp(need())).text).toContain('shop-postgres is stopped. You turned off in Settings')
+  expect(docker.done).toEqual([])
+  expect(log()).toEqual([])
+})
+
+test('turned off while it waits, it does not open either', async () => {
+  const { docker, services, task, store } = setup()
+  docker.short = 'memory'
+  docker.after(MINUTE, () => {
+    store.changeSettings({ docker: { opens: false } } as never)
+    docker.short = 'free'
+  })
+  expect((await services.bringUp(task('shop').need())).ok).toBe(false)
+  expect(docker.done).toEqual([])
+})
+
+test('an app that the user closed while work went on stays closed, until they open it or hours have passed', async () => {
+  const { docker, services, task, log } = setup()
+  const { need, ends, begin } = task('shop')
+  await services.bringUp(need())
+  docker.done.length = 0
+  // The task still works, and the user closes the app.
+  docker.closes()
+  for (let n = 0; n < 3; n++) {
+    const { ok, text } = await services.bringUp(need())
+    expect(ok).toBe(false)
+    expect(text).toMatch(/^Docker Desktop was closed after Vecdo had opened it, so Vecdo leaves it closed until \d/)
+    await docker.wait(MINUTE)
+  }
+  // Nor for the next turn, or another task.
+  ends()
+  expect((await services.bringUp(need({ turn: begin() }))).ok).toBe(false)
+  expect((await services.bringUp(task('blog').need())).ok).toBe(false)
+  expect(docker.done).toEqual([])
+  expect(log()).toHaveLength(1)
+  // The user opened it themselves, and closed it again hours later: then it counts as any closed one.
+  docker.opens()
+  await docker.wait(MINUTE)
+  expect((await services.bringUp(need())).ok).toBe(true)
+  docker.closes()
+  expect((await services.bringUp(need())).ok).toBe(true)
+  expect(docker.done).toContain('open')
+})
+
+test('it opens again by itself once those hours are over', async () => {
+  const { docker, services, task } = setup()
+  const { need } = task('shop')
+  await services.bringUp(need())
+  docker.closes()
+  expect((await services.bringUp(need())).ok).toBe(false)
+  await docker.wait(SERVICE_TIMES.leftMs + MINUTE)
+  expect((await services.bringUp(need())).ok).toBe(true)
+  expect(docker.done.filter((one) => one === 'open')).toHaveLength(2)
+})
+
+test('one that was closed after the work opens once more, and then no more when it is closed again', async () => {
+  const { docker, services, task } = setup()
+  const { need, ends, begin } = task('shop')
+  await services.bringUp(need())
+  ends()
+  docker.closes()
+  await services.lookAfter()
+  await docker.wait(20 * MINUTE)
+  const second = begin()
+  expect((await services.bringUp(need({ turn: second }))).ok).toBe(true)
+  ends(second)
+  docker.closes()
+  await services.lookAfter()
+  expect((await services.bringUp(need({ turn: begin() }))).ok).toBe(false)
+  expect(docker.done.filter((one) => one === 'open')).toHaveLength(2)
+})
+
+test('the user can ask for it themselves right after they closed it', async () => {
+  const { docker, services, task } = setup()
+  const { need } = task('shop')
+  await services.bringUp(need())
+  docker.closes()
+  expect((await services.bringUp(need())).ok).toBe(false)
+  expect((await services.bringUp(need({ asked: true }))).ok).toBe(true)
+})
+
+test('one that ended with the computer nobody closed', async () => {
+  const { docker, services, task } = setup()
+  const { need } = task('shop')
+  await services.bringUp(need())
+  docker.closes()
+  await docker.wait(MINUTE)
+  docker.startedUp = docker.now
+  await docker.wait(MINUTE)
+  expect((await services.bringUp(need())).ok).toBe(true)
+})
+
+test('terms, a sign-in or a password stop it after a while, and the user is told once', async () => {
+  const { docker, services, task, make } = setup()
+  docker.readyAfterMs = Number.POSITIVE_INFINITY
+  const { need, told } = task('shop')
+  const from = docker.now
+  const { ok, text } = await services.bringUp(need())
+  expect(ok).toBe(false)
+  expect(text).toBe('Docker was not ready in Docker Desktop after 5 minutes: it may wait for you.')
+  expect(docker.now - from).toBeLessThan(6 * MINUTE)
+  const you = () => told.filter((one) => one.startsWith('YOU: '))
+  expect(you()).toEqual([expect.stringContaining('its terms, a sign-in or a password, which only you give')])
+  // Not once more for the next ones, also after a restart, which do not wait as long either.
+  const second = task('blog')
+  for (const each of [services, make()]) {
+    const began = docker.now
+    expect((await each.bringUp(second.need())).text).toContain('it may still wait for you')
+    expect((await each.bringUp(need())).ok).toBe(false)
+    expect(docker.now - began).toBeLessThan(MINUTE)
+  }
+  expect([...you(), ...second.told.filter((one) => one.startsWith('YOU: '))]).toHaveLength(1)
+  expect(docker.done).toEqual(['open'])
+  // Once the user has done it, it goes on, and says it anew when it happens again.
+  docker.readyAfterMs = 0
+  expect((await services.bringUp(need())).ok).toBe(true)
+})
+
+test('too little memory or a low battery waits, and goes on once there is room', async () => {
+  for (const [short, words] of [
+    ['memory', 'this computer has too little free memory'],
+    ['battery', 'this computer runs on a battery that is low'],
+  ] as const) {
+    const { docker, services, task } = setup()
+    docker.short = short
+    docker.after(3 * MINUTE, () => {
+      expect(docker.done).toEqual([])
+      docker.short = 'free'
+    })
+    const { need, told } = task('shop')
+    expect((await services.bringUp(need())).ok).toBe(true)
+    expect(told[0]).toBe(`Vecdo waits before it opens Docker Desktop, because ${words}.`)
+    expect(told.filter((one) => one.includes('waits before'))).toHaveLength(1)
+  }
+})
+
+test('without room it gives up after a while and opens nothing', async () => {
+  const { docker, services, task, log } = setup()
+  docker.short = 'memory'
+  const from = docker.now
+  const { ok, text } = await services.bringUp(task('shop').need())
+  expect({ ok, text }).toEqual({
+    ok: false,
+    text: 'Vecdo did not open Docker Desktop, because this computer has too little free memory.',
+  })
+  expect(docker.now - from).toBeLessThan(11 * MINUTE)
+  expect(docker.done).toEqual([])
+  expect(log()).toEqual([])
+})
+
+test('a task that is stopped waits no longer, and nothing opens when nobody else needs it', async () => {
+  const { docker, services, task, log } = setup()
+  docker.short = 'memory'
+  const { need, stop } = task('shop')
+  docker.after(MINUTE, () => stop.abort())
+  docker.after(2 * MINUTE, () => {
+    docker.short = 'free'
+  })
+  expect((await services.bringUp(need())).text).toBe('The task was stopped while it waited for Docker.')
+  let looked = 0
+  docker.room = async () => {
+    looked++
+    return docker.short
+  }
+  await docker.wait(30_000)
+  await docker.wait(5 * MINUTE)
+  expect(looked).toBeLessThan(2)
+  expect(docker.done).toEqual([])
+  expect(log()).toEqual([])
+})
+
+test('a stop of one task leaves the other one what it waits for, and the log names that one', async () => {
+  const { docker, services, task, log } = setup()
+  docker.short = 'memory'
+  const [first, second] = [task('shop'), task('blog')]
+  docker.after(MINUTE, () => first.stop.abort())
+  docker.after(2 * MINUTE, () => {
+    docker.short = 'free'
+  })
+  const [one, two] = await Promise.all([services.bringUp(first.need()), services.bringUp(second.need())])
+  expect([one.ok, two.ok]).toEqual([false, true])
+  expect(docker.done).toEqual(['open', 'start blog-db'])
+  expect(log()).toEqual([expect.objectContaining({ workspaceId: second.workspaceId })])
+})
+
+test('after a restart of Vecdo it goes on waiting for the app that it had opened, and opens it no second time', async () => {
+  const { docker, services, task, make, log } = setup()
+  docker.readyAfterMs = 2 * MINUTE
+  const { need } = task('shop')
+  docker.after(MINUTE, () => services.end())
+  expect((await services.bringUp(need())).text).toBe('Vecdo stopped while it waited for Docker.')
+  const { ok } = await make().bringUp(need())
+  expect(ok).toBe(true)
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-mail'])
+  expect(log()).toHaveLength(1)
+})
+
+test('an app that does not open is not tried again at once', async () => {
+  const { docker, services, task, make } = setup()
+  docker.refuses = '/Applications/Docker.app does not have the signature of the maker of Docker Desktop'
+  const { need } = task('shop')
+  expect(await services.bringUp(need())).toEqual({ ok: false, text: `${docker.refuses}.` })
+  for (const each of [services, make()]) {
+    expect((await each.bringUp(need())).text).toContain('did not open a moment ago')
+  }
+  expect(docker.done).toEqual(['open'])
+  docker.refuses = null
+  await docker.wait(SERVICE_TIMES.againMs + MINUTE)
+  expect((await services.bringUp(need())).ok).toBe(true)
+})
+
+test('an app that closes again before Docker is ready, like when nobody accepts its terms, stays closed', async () => {
+  const { docker, services, task } = setup()
+  docker.readyAfterMs = Number.POSITIVE_INFINITY
+  docker.after(30_000, () => docker.closes())
+  const { need } = task('shop')
+  expect((await services.bringUp(need())).text).toContain('Docker Desktop closed again before Docker was ready')
+  expect((await services.bringUp(need())).ok).toBe(false)
+  expect(docker.done).toEqual(['open'])
+})
+
+test('an app whose program never shows is not waited for long', async () => {
+  const { docker, services, task } = setup()
+  docker.opens = () => {}
+  const from = docker.now
+  expect((await services.bringUp(task('shop').need())).ok).toBe(false)
+  expect(docker.now - from).toBeLessThan(MINUTE)
+})
+
+test('it opens no Docker that is not installed or not on its list', async () => {
+  const { docker, services, task } = setup()
+  const { need } = task('shop')
+  docker.app = 'none'
+  expect((await services.bringUp(need())).text).toBe(
+    'Docker is not installed on this computer, and only you install it.',
+  )
+  docker.app = 'other'
+  expect((await services.bringUp(need())).text).toContain('never a Docker of another computer')
+  expect(docker.done).toEqual([])
+})
+
+test('a container that ends again or does not answer is said, after a while at most', async () => {
+  const { docker, services, task } = setup()
+  docker.breaks['shop-postgres'] = 3
+  docker.answersAfterMs['shop-mail'] = Number.POSITIVE_INFINITY
+  const from = docker.now
+  const { ok, text } = await services.bringUp(task('shop').need())
+  expect(ok).toBe(false)
+  expect(text).toContain('shop-postgres ended again with the code 3.')
+  expect(text).toContain('shop-mail runs and does not answer yet.')
+  expect(docker.now - from).toBeLessThan(4 * MINUTE)
+  // Each was started once.
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-mail'])
+})
+
+test('for the port that a check needs it does not matter that another container is not well', async () => {
+  const { docker, services, task } = setup()
+  docker.answersAfterMs['shop-mail'] = Number.POSITIVE_INFINITY
+  expect((await services.bringUp(task('shop').need({ ports: [55432] }))).ok).toBe(true)
+})
+
+test('one that says nothing of its health gets a moment after its port answers', async () => {
+  const { docker, services, task } = setup()
+  docker.opens()
+  await docker.wait(MINUTE)
+  const from = docker.now
+  await services.bringUp(task('shop').need())
+  expect(docker.now - from).toBeGreaterThan(SERVICE_TIMES.settleMs)
+  // One that says it waits only for that.
+  const second = setup(new PretendDocker([postgres()]))
+  second.docker.opens()
+  await second.docker.wait(MINUTE)
+  const began = second.docker.now
+  await second.services.bringUp(second.task('shop').need())
+  expect(second.docker.now - began).toBeLessThan(SERVICE_TIMES.settleMs)
+})
+
+test('where only Docker is needed, no container starts', async () => {
+  const { docker, services, task } = setup()
+  expect(await services.bringUp(task('shop').need({ onlyDocker: true }))).toEqual({
+    ok: true,
+    text: 'Docker is ready.',
+  })
+  expect(docker.done).toEqual(['open'])
+})
+
+test('what Vecdo opened stays open unless the user wants it closed again', async () => {
+  const { docker, services, task } = setup()
+  const { need, ends } = task('shop')
+  await services.bringUp(need())
+  ends()
+  await docker.wait(5 * HOUR)
+  await services.lookAfter()
+  expect(docker.done).not.toContain('close')
+})
+
+test('it closes what it opened once the work is over and nobody uses it, and writes that down', async () => {
+  const { docker, services, task, store, log, make } = setup()
+  store.changeSettings({ docker: { closes: true } } as never)
+  // Docker itself starts some with it, which nobody asked for.
+  docker.byItself = ['blog-db']
+  const { need, ends, workspaceId } = task('shop')
+  await services.bringUp(need())
+  await docker.wait(HOUR)
+  await services.lookAfter()
+  // A turn that used it still works.
+  expect(docker.done).not.toContain('close')
+  ends()
+  await services.bringUp(need())
+  await docker.wait(5 * MINUTE)
+  await services.lookAfter()
+  expect(docker.done).not.toContain('close')
+  // Also a Vecdo that started again meanwhile knows that it was not the user.
+  await docker.wait(10 * MINUTE)
+  await make().lookAfter()
+  expect(docker.done.at(-1)).toBe('close')
+  expect(log().at(-1)).toMatchObject({ title: 'Close Docker Desktop?', by: 'settings', workspaceId })
+  // That was Vecdo, not the user: the next work opens it.
+  expect((await services.bringUp(need())).ok).toBe(true)
+  expect(docker.done.filter((one) => one === 'open')).toHaveLength(2)
+})
+
+test('it never closes what somebody uses, nor what the user opened', async () => {
+  const closing = async (before: (docker: PretendDocker) => unknown, byUser = false) => {
+    const { docker, services, task, store } = setup()
+    store.changeSettings({ docker: { closes: true } } as never)
+    if (byUser) {
+      docker.opens()
+      await docker.wait(MINUTE)
+    }
+    const { need, ends } = task('shop')
+    await services.bringUp(need())
+    ends()
+    await docker.wait(HOUR)
+    await before(docker)
+    await services.lookAfter()
+    return docker.done.includes('close')
+  }
+  expect(await closing(() => {})).toBe(true)
+  expect(await closing(() => {}, true)).toBe(false)
+  // Somebody started another container in it.
+  expect(await closing((docker) => (docker.of('blog-db').status = 'running'))).toBe(false)
+  // A program is connected to the database, or nobody can tell whether one is.
+  expect(await closing((docker) => docker.connected.add(55432))).toBe(false)
+  expect(await closing((docker) => (docker.used = async () => null))).toBe(false)
+  expect(await closing((docker) => (docker.containers = async () => null))).toBe(false)
+  // The user closed it and opened it again, so it is theirs.
+  expect(
+    await closing(async (docker) => {
+      docker.closes()
+      docker.opens()
+      await docker.wait(MINUTE)
+    }),
+  ).toBe(false)
+})
+
+test('a container that the user started stays theirs when Docker starts again in the same app', async () => {
+  const { docker, services, task, store } = setup()
+  store.changeSettings({ docker: { closes: true } } as never)
+  const { need, ends } = task('shop')
+  await services.bringUp(need())
+  docker.of('blog-db').status = 'running'
+  // Like with new settings of the app: for a minute more it is not ready.
+  docker.readyAfterMs = 2 * MINUTE
+  expect((await docker.look()).is).toBe('starting')
+  expect((await services.bringUp(need())).ok).toBe(true)
+  ends()
+  await docker.wait(HOUR)
+  await services.lookAfter()
+  expect(docker.done).not.toContain('close')
+})
+
+test('whoever needs it while it closes waits for that and gets it opened again', async () => {
+  const { docker, services, task, store } = setup()
+  store.changeSettings({ docker: { closes: true } } as never)
+  const { need, ends } = task('shop')
+  await services.bringUp(need())
+  ends()
+  await docker.wait(HOUR)
+  let closed = () => {}
+  docker.close = async () => {
+    docker.done.push('close')
+    await new Promise<void>((done) => {
+      closed = done
+    })
+    docker.closes()
+  }
+  const closing = services.lookAfter()
+  while (!docker.done.includes('close')) await docker.wait(1)
+  const again = services.bringUp(need())
+  await docker.wait(1)
+  closed()
+  await closing
+  expect((await again).ok).toBe(true)
+  expect(docker.done.filter((one) => one === 'open')).toHaveLength(2)
+})
+
+/** What a check printed, for `lacking`. */
+const failed = (of: { projectId: string; workspaceId: string }, output: string, closed = false) => {
+  const unreached = new Unreached()
+  unreached.add(output)
+  return { project: of.projectId, task: of.workspaceId, unreached, output, closed }
+}
+const REFUSED = 'Error: connect ECONNREFUSED 127.0.0.1:55432'
+
+test('a check that could not reach a service of the project lacks that service, open or closed', async () => {
+  const { docker, services, task, ports } = setup()
+  const shop = task('shop')
+  // With Docker closed only the files say which ports the project gives to its services.
+  expect(await services.lacking(failed(shop, REFUSED))).toBeNull()
+  ports.set(shop.projectId, [55432])
+  expect(await services.lacking(failed(shop, REFUSED))).toEqual({
+    text: 'a service of the project on port 55432, where nobody answers, and Docker is closed',
+    ...{ ports: [55432], helps: true, back: false },
+  })
+  ports.clear()
+  docker.opens()
+  await docker.wait(MINUTE)
+  expect(await services.lacking(failed(shop, REFUSED))).toMatchObject({
+    text: 'shop-postgres on port 55432, where nobody answers',
+    ports: [55432],
+  })
+})
+
+test('words of a check never make a failure of the code a missing service', async () => {
+  const { docker, services, task, ports } = setup()
+  const shop = task('shop')
+  ports.set(shop.projectId, [55432])
+  docker.opens()
+  await docker.wait(MINUTE)
+  const lacks = (text: string) => services.lacking(failed(shop, text))
+  expect(await lacks('AssertionError: expected 1 to be 2')).toBeNull()
+  // A server of the code that did not start, and the port of another project.
+  expect(await lacks('connect ECONNREFUSED 127.0.0.1:3000')).toBeNull()
+  expect(await lacks('connect ECONNREFUSED 127.0.0.1:5433')).toBeNull()
+  // Docker runs, so what it says of Docker is not what is missing.
+  expect(await lacks('Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?')).toBeNull()
+  // Something that is no container of this project answers there: the code talks to it in a wrong way.
+  docker.outside.add(55432)
+  expect(await lacks(REFUSED)).toBeNull()
+})
+
+test('a service that came back meanwhile only needs the check to run once more', async () => {
+  const { docker, services, task } = setup()
+  docker.opens()
+  docker.of('shop-postgres').status = 'running'
+  await docker.wait(MINUTE)
+  expect(await services.lacking(failed(task('shop'), REFUSED))).toEqual({
+    text: 'shop-postgres on port 55432',
+    ...{ ports: [55432], helps: true, back: true },
+  })
+})
+
+test('a check that needs Docker itself gets it opened, but not where its guard keeps it closed', async () => {
+  const { docker, services, task } = setup()
+  const shop = task('shop')
+  const gone = 'Cannot connect to the Docker daemon at unix:///x/docker.sock. Is the docker daemon running?'
+  expect(await services.lacking(failed(shop, gone))).toMatchObject({ text: 'Docker, which is closed', helps: true })
+  const itself = { text: 'Docker itself, which stays closed for the checks of this task', helps: false }
+  expect(await services.lacking(failed(shop, gone, true))).toMatchObject(itself)
+  docker.opens()
+  await docker.wait(MINUTE)
+  const refused = 'permission denied while trying to connect to the docker API at unix:///x/docker.sock'
+  expect(await services.lacking(failed(shop, refused, true))).toMatchObject(itself)
+  // Said in passing, long before what failed: then the failure is something else.
+  const { unreached, ...rest } = failed(shop, refused, true)
+  expect(await services.lacking({ ...rest, unreached, output: 'AssertionError: expected 1 to be 2' })).toBeNull()
+})

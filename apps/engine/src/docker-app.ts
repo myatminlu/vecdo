@@ -136,17 +136,20 @@ export function setTo(here: Here = HERE): DockerApp | 'any' | 'other' {
   return usual === null ? 'any' : (bySocket(usual) ?? 'other')
 }
 
-/** The app that Vecdo would open: the one that docker is set to, else the first of the list that is installed. */
-export function appHere(here: Here = HERE): DockerApp | null {
-  const set = setTo(here)
-  if (set === 'other') return null
-  if (set !== 'any') return placeOf(set, here) === null ? null : set
-  return DOCKER_APPS.find((app) => placeOf(app, here) !== null) ?? null
-}
-
-/** Whether one of the apps runs, also while it still starts or waits for the user. */
+/** Whether an app runs, also while it still starts or waits for the user. */
 export const appRuns = (all: readonly Pick<Running, 'file'>[], app: DockerApp): boolean =>
   all.some(({ file }) => app.runs.test(file))
+
+/**
+ * The app that brings Docker here: the one that the docker command is set to, and where that is not said, one that runs
+ * already, or else the first of the list that is installed. `null`: none that Vecdo opens.
+ */
+export function appHere(running: readonly Pick<Running, 'file'>[], here: Here = HERE): DockerApp | null {
+  const set = setTo(here)
+  if (set === 'other') return null
+  const installed = DOCKER_APPS.filter((app) => (set === 'any' || app === set) && placeOf(app, here) !== null)
+  return installed.find((app) => appRuns(running, app)) ?? installed[0] ?? null
+}
 
 /** Why an app was not opened or closed, in words for the user. */
 export class NotOpened extends Error {}
