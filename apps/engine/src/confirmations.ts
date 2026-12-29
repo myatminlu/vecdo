@@ -3,12 +3,18 @@ import {
   AT_ONCE,
   type Confirmation,
   doneAnyway,
+  FULL_ACCESS_KEEPS,
+  FULL_ACCESS_MEANS,
   FULL_PERMISSION_RISK,
+  type FullAccess,
+  getsFullAccess,
   isProven,
   LEFT_OUT_THEN,
   type Proof,
   RequestError,
+  STAYS,
   STILL_GUARDED,
+  type Stays,
 } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -216,6 +222,17 @@ export function settingInWords(key: string, value: unknown): string[] {
       return `set ${part} of Vecdo Bot to ${JSON.stringify(each)}`
     })
   }
+  if (key === 'fullAccess' && value && typeof value === 'object') {
+    return Object.entries(value as Partial<FullAccess>).map(([part, each]) => {
+      if (part === 'all')
+        return each
+          ? 'give every project Full access, also those that you add later'
+          : 'take back Full access for every project'
+      const what = STAYS[part as Stays]
+      if (each === 'nowhere') return `let agents do this by themselves where they have Full access: ${what}`
+      return `keep ${what} yours ${each === 'web' ? 'in web frontends' : 'in every project'}`
+    })
+  }
   if (key === 'askBefore' && value && typeof value === 'object') {
     return Object.entries(value).map(([part, each]) => {
       const words = SWITCHES[`askBefore.${part}`]
@@ -270,10 +287,12 @@ export function describe(store: Store, method: string, params: unknown): { title
         const changed = Object.entries(value).filter(([part, each]) => differs(each, was[part]))
         return changed.length > 0 ? settingInWords(key, Object.fromEntries(changed)) : []
       })
-    const risks = given.fullPermission === true && now.fullPermission !== true
+    const risks = given.fullPermission === true && now.fullPermission !== true ? [riskOf(store)] : []
+    if ((given.fullAccess as Partial<FullAccess> | undefined)?.all && !store.fullAccess().all)
+      risks.push(getsFullAccess(store.listProjects()), FULL_ACCESS_MEANS, FULL_ACCESS_KEEPS)
     return {
       title: words.join(', ') || 'keep the settings as they are',
-      detail: risks ? `${riskOf(store)}\n${detail}` : detail,
+      detail: [...risks, detail].join('\n'),
     }
   }
   if (method === 'project.fullPermission') {

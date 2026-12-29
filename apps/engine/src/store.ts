@@ -47,6 +47,8 @@ import {
   type Family,
   type FollowUp,
   type FoundChat,
+  FULL_ACCESS_DEFAULTS,
+  type FullAccess,
   followReset,
   fullPermissionSubject,
   handedEverythingSubject,
@@ -66,6 +68,7 @@ import {
   leadsProject,
   ledTasks,
   lentSubject,
+  moreOf,
   type NetworkHost,
   type News,
   OLD_BRAKES,
@@ -86,6 +89,8 @@ import {
   Settings,
   type SharedFolder,
   type StatusKind,
+  type Stays,
+  StaysYours,
   type StepNow,
   type Subject,
   searchWords,
@@ -326,6 +331,16 @@ interface Handed {
 /** Whether something is handed over and its time, when it has one, is still to come. */
 const isUnderWay = ({ handedAt, handedUntil }: Omit<Handed, 'id'>, now: number): boolean =>
   !!handedAt && (handedUntil == null || handedUntil > now)
+
+/**
+ * What is stored of Full access for every project, with what Vecdo starts with where it says nothing. A place that this
+ * version does not know, like one of a newer one, is every project: it takes more away from agents, never less.
+ */
+function fullAccessIn(stored: unknown): FullAccess {
+  const { all, ...rest } = (stored ?? {}) as Partial<Record<keyof FullAccess, unknown>>
+  const stays = (part: Stays) => (rest[part] === undefined ? 'nowhere' : StaysYours.catch('all').parse(rest[part]))
+  return { all: all === true, merge: stays('merge'), deploy: stays('deploy'), publish: stays('publish') }
+}
 
 /** How something stands that was set aside for the user (`Aside`): `open` is what is on their list. */
 const ASIDE_STATE = sql<Aside['state']>`${decisions.aside} ->> '$.state'`
@@ -757,6 +772,7 @@ export class Store {
       cliAutoUpdate: true,
       cliSetupDone: false,
       askBefore: ASK_BEFORE,
+      fullAccess: FULL_ACCESS_DEFAULTS,
       answerAfter: null,
       lastUsed: {},
       modelOrder: [],
@@ -778,7 +794,34 @@ export class Store {
     // A limit of wake-ups that was saved before 2026-12-23 counts no more, nor one that an older window sends.
     const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined), wakesADay: null }
     const voice = { ...VOICE_DEFAULTS, ...(stored.voice as object | undefined) }
-    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice })
+    const fullAccess = proven ? this.#provenFullAccess(all.fullAccess) : fullAccessIn(all.fullAccess)
+    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice, fullAccess })
+  }
+
+  /**
+   * Full access for every project, and what stays the user's own, as `getSettings` has it. By itself, because each look at
+   * a project asks it.
+   */
+  fullAccess(): FullAccess {
+    const row = this.#db.select({ value: settings.value }).from(settings).where(eq(settings.key, 'fullAccess')).get()
+    return this.#provenFullAccess(row?.value)
+  }
+
+  /**
+   * On counts only as a device of the user granted it. What stays theirs takes something away from agents, so it counts as
+   * it is stored, and never less than what a device said last: to take that back grants something.
+   */
+  #provenFullAccess(stored: unknown): FullAccess {
+    const now = fullAccessIn(stored)
+    const signed = (part: Stays): StaysYours => {
+      const what = `setting fullAccess.${part}`
+      const said = this.findGranted(what)?.value
+      const last = StaysYours.options.find((each) => canonical(each) === said)
+      return last && this.isGranted({ what, value: canonical(last) }) ? last : 'nowhere'
+    }
+    const stays = (part: Stays) => moreOf(now[part], signed(part))
+    const all = now.all && settingSubjects('fullAccess', { all: true }).every((subject) => this.isGranted(subject))
+    return { all, merge: stays('merge'), deploy: stays('deploy'), publish: stays('publish') }
   }
 
   /** For how many seconds the microphone was open, on the last day that it was. */
@@ -1476,7 +1519,7 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, vecdoBot, voice, startsOn, cliPaths = {} } = changes
+    const { reviewer, decider, vecdoBot, voice, startsOn, fullAccess, cliPaths = {} } = changes
     // A key would be charged for every review, every decision and every new task, which the user did not choose to pay
     // for, and for everything that Vecdo Bot does.
     const chosen = [startsOn, ...(vecdoBot?.logins ?? [])].flatMap((accountId) => (accountId ? [{ accountId }] : []))
@@ -1506,6 +1549,7 @@ export class Store {
         ? { vecdoBot: { ...BOT_DEFAULTS, ...set.vecdoBot, ...vecdoBot, on: set.vecdoBot?.on ?? false } }
         : {}),
       ...(voice ? { voice: { ...VOICE_DEFAULTS, ...set.voice, ...voice } } : {}),
+      ...(fullAccess ? { fullAccess: { ...FULL_ACCESS_DEFAULTS, ...set.fullAccess, ...fullAccess } } : {}),
       // A client that does not know a question of "When to ask" leaves it as the user set it.
       ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),
     }
@@ -1531,8 +1575,13 @@ export class Store {
       const [off] = settingSubjects('fullPermission', false)
       if (off && !this.isGranted(off)) this.removeGranted(off.what)
     }
+    // The same for Full access in every project. What each of them has then its own row says again, to clients too.
+    const [off] = fullAccess?.all === false ? settingSubjects('fullAccess', { all: false }) : []
+    if (off && !this.isGranted(off)) this.removeGranted(off.what)
     const now = this.getSettings()
     this.#changed({ kind: 'settings', settings: now })
+    if (fullAccess?.all !== undefined)
+      for (const project of this.listProjects()) if (!project.computer) this.#changed({ kind: 'project', project })
     return now
   }
 
@@ -1994,8 +2043,8 @@ export class Store {
    * Adds a folder once: adding it again returns the project it already is. One that Vecdo had forgotten comes back
    * without its tasks and as a new one: nothing that the user had set for it counts any more, like Full access, commands
    * that are always allowed, checks, linked repositories or what the Decider and Vecdo Bot learned there. Only its rules
-   * and its memory do, which are files that stay (`context.ts`). One that was hidden shows again, since the user asked
-   * for it.
+   * and its memory do, which are files that stay (`context.ts`), and that they left it out of Full access for every
+   * project. One that was hidden shows again, since the user asked for it.
    */
   addProject(
     project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
@@ -2066,27 +2115,27 @@ export class Store {
   }
 
   listProjects(): Project[] {
+    const { all } = this.fullAccess()
     return this.#projects()
       .orderBy(asc(projects.createdAt))
       .all()
-      .map((project) => this.#provenProject(project))
+      .map((project) => this.#provenProject(project, Date.now(), all))
   }
 
   /**
-   * Full access counts only as a device of the user granted it: else the project is in the guard. The same for one that
-   * is handed to Vecdo Bot, until its time is over, and for full permission.
+   * Full access counts only as a device of the user granted it, to this project or to every one but This computer and
+   * those that they left out: else the project is in the guard. The same for one that is handed to Vecdo Bot, until its
+   * time is over, and for full permission.
    */
-  #provenProject(project: Project, now = Date.now()): Project {
-    const isOpen = project.access !== 'full' || this.isGranted(accessSubject(project.id))
+  #provenProject(project: Project, now = Date.now(), all = this.fullAccess().all): Project {
+    const isOpen =
+      (all && !project.computer && !project.keptGuarded) ||
+      (project.access === 'full' && this.isGranted(accessSubject(project.id)))
+    const access: ProjectAccess = isOpen ? 'full' : 'guarded'
     const isHanded = !project.handedAt || this.#isProjectHanded(project, now)
     const fullPermission = this.#provenPermission(project)
-    if (isOpen && isHanded && fullPermission === project.fullPermission) return project
-    return {
-      ...project,
-      ...(isOpen ? {} : { access: 'guarded' as const }),
-      ...(isHanded ? {} : { handedAt: null, handedUntil: null }),
-      fullPermission,
-    }
+    if (access === project.access && isHanded && fullPermission === project.fullPermission) return project
+    return { ...project, access, ...(isHanded ? {} : { handedAt: null, handedUntil: null }), fullPermission }
   }
 
   /**
@@ -2118,20 +2167,21 @@ export class Store {
   /** The projects Vecdo knows, without those it has forgotten. */
   #projects(where?: SQL) {
     const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer } = projects
-    const { handedAt, handedUntil, fullPermission } = projects
+    const { handedAt, handedUntil, fullPermission, keptGuarded } = projects
     return this.#db
       .select({
         ...{ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer },
-        ...{ handedAt, handedUntil, fullPermission },
+        ...{ handedAt, handedUntil, fullPermission, keptGuarded },
       })
       .from(projects)
       .where(and(isNull(projects.removedAt), where))
   }
 
-  /** How freely the agents of a project work. */
+  /** How freely the agents of a project work. The guard counts more than Full access for every project (`fullAccess`). */
   setProjectAccess(id: string, access: ProjectAccess): Project {
     this.getProject(id)
-    this.#db.update(projects).set({ access }).where(eq(projects.id, id)).run()
+    const row = { access, keptGuarded: access !== 'full' }
+    this.#db.update(projects).set(row).where(eq(projects.id, id)).run()
     // What granted Full access before grants nothing once it was taken back.
     if (access !== 'full') this.removeGranted(accessSubject(id).what)
     return this.#projectChanged(id)

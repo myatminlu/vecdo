@@ -1,4 +1,4 @@
-import { isGoverning, type Level, type Method, type Params } from '@vecdo/protocol'
+import { canonical, isGoverning, type Level, type Method, type Params } from '@vecdo/protocol'
 
 // What a connection has to have proved for each request (`devices.ts`), as the owner decided on 2026-12-19. Every
 // request is here, so that a new one cannot be forgotten: a request that is missing does not compile.
@@ -9,6 +9,10 @@ import { isGoverning, type Level, type Method, type Params } from '@vecdo/protoc
  * terminal after a yes in an app. `app`: only an app itself, like a shell of the user or its own devices.
  */
 export type Need = 'read' | 'work' | 'authority' | 'app'
+
+/** A setting that only takes something away from agents, so that nobody has to have signed it. */
+const onlyTakes = (key: string, value: unknown): boolean =>
+  (key === 'fullPermission' && value === false) || (key === 'fullAccess' && canonical(value) === '{"all":false}')
 
 const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   hello: 'read',
@@ -33,11 +37,10 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'service.get': 'read',
   'service.set': 'authority',
   // How the app looks, like the order of the model menu, says nothing about what agents may do. Turning full permission
-  // off grants nothing either, so that a terminal can always do it, also while no app is open.
+  // off, or Full access for every project, grants nothing either, so that a terminal can always do it, also while no app
+  // is open.
   'settings.set': (params) =>
-    Object.entries(params).some(([key, value]) => isGoverning(key) && !(key === 'fullPermission' && value === false))
-      ? 'authority'
-      : 'work',
+    Object.entries(params).some(([key, value]) => isGoverning(key) && !onlyTakes(key, value)) ? 'authority' : 'work',
   // Only the window that tells the user of it in the same moment, or a terminal where there is no app: it asks nobody.
   'permission.begin': 'app',
   'permission.told': 'app',

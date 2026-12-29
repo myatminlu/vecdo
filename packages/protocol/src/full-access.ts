@@ -31,6 +31,10 @@ export const FULL_ACCESS_DEFAULTS: FullAccess = {
   publish: 'nowhere',
 }
 
+/** Of two places where something stays theirs the one with more in it. */
+export const moreOf = (one: StaysYours, other: StaysYours): StaysYours =>
+  StaysYours.options.indexOf(one) >= StaysYours.options.indexOf(other) ? one : other
+
 /** What can stay theirs, and how it is called in a sentence. */
 export const STAYS = {
   merge: 'merging into the main branch',
@@ -47,7 +51,7 @@ export const FULL_ACCESS_MEANS =
 export const FULL_ACCESS_KEEPS =
   'Deleting what Vecdo cannot keep first, passwords, sign-ins and money stay yours. This computer has it only when you turn it on there. Tasks that Vecdo Bot leads still work in Vecdo’s minimum guard, where this computer can make it.'
 
-type Named = Pick<Project, 'id' | 'name' | 'access' | 'computer'>
+type Named = Pick<Project, 'id' | 'name' | 'access' | 'computer' | 'keptGuarded'>
 
 const named = (names: readonly string[], most = 6): string => {
   const shown = names.slice(0, names.length > most ? most - 1 : most)
@@ -68,12 +72,16 @@ export function whoHasFullAccess(projects: readonly Named[], all: boolean): stri
   return `${open.length} of ${those.length} projects ${open.length === 1 ? 'has' : 'have'} it: ${names(open)}. In the others agents work in the data guard.`
 }
 
-/** What changes with it, for the question before: which projects get it by this, by their names. */
+/** What changes with it, for the question before: which projects get it by this, by their names, and which do not. */
 export function getsFullAccess(projects: readonly Named[]): string {
-  const more = projects.filter(({ computer, access }) => !computer && access !== 'full').map(({ name }) => name)
-  return more.length === 0
-    ? 'Each project that you add later has it from its first task.'
-    : `${named(more)} ${more.length === 1 ? 'gets' : 'get'} it too, and so does each project that you add later.`
+  const held = projects.filter(({ computer, access }) => !computer && access !== 'full')
+  const more = held.filter(({ keptGuarded }) => !keptGuarded).map(({ name }) => name)
+  const kept = held.filter(({ keptGuarded }) => keptGuarded).map(({ name }) => name)
+  const gets =
+    more.length === 0
+      ? 'Each project that you add later has it from its first task.'
+      : `${named(more)} ${more.length === 1 ? 'gets' : 'get'} it too, and so does each project that you add later.`
+  return kept.length === 0 ? gets : `${gets} You left out ${named(kept)}.`
 }
 
 /** Where one of these stays theirs, in a sentence. `web`: the projects that have a web frontend, by their names. */

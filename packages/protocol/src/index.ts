@@ -4,6 +4,7 @@ import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
+import { FullAccess } from './full-access.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
@@ -2691,6 +2692,11 @@ export const Settings = z.object({
     .object({ at: z.number(), told: z.boolean(), asks: z.array(Id), time: z.boolean().optional() })
     .nullable()
     .optional(),
+  /**
+   * Full access for every project at once, and what stays the user's own however freely agents work (full-access.ts), as
+   * the owner asked on 2026-12-29. `all` counts only with the signature of an app. Older engines do not say it.
+   */
+  fullAccess: FullAccess.optional(),
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
   /** After a turn that changed more than documentation and passed the checks, an agent in a clean session reviews it. */
@@ -2815,8 +2821,13 @@ export const Project = z.object({
   repositories: z.array(z.string()),
   /** Since when the sidebar leaves it out (`project.hide`). Its tasks go on, and their questions still come. */
   hiddenAt: z.int().nullable(),
-  /** How freely its agents work, see `ProjectAccess`. `guarded` at first. */
+  /** How freely its agents work, see `ProjectAccess`: by itself, or because every project has it (`FullAccess.all`). */
   access: ProjectAccess,
+  /**
+   * The user chose the data guard for it themselves, so it is left out when every project gets Full access. Older engines
+   * do not say it.
+   */
+  keptGuarded: z.boolean().optional(),
   /**
    * Full permission in this project alone (`project.fullPermission`). `null`: as in the settings
    * (`Settings.fullPermission`), but off in This computer. Older engines do not say it.
@@ -4579,8 +4590,8 @@ export const methods = {
     result: z.object({ supported: z.boolean(), on: z.boolean() }),
   },
   /**
-   * Only what changes. Of the Decider and Vecdo Bot too, so that one choice leaves the others as they are. Vecdo Bot is
-   * turned on and off with `bot.switch`, never here.
+   * Only what changes. Of the Decider, Vecdo Bot and Full access for every project too, so that one choice leaves the
+   * others as they are. Vecdo Bot is turned on and off with `bot.switch`, never here.
    */
   'settings.set': {
     params: Settings.omit({ fullPermissionBegan: true })
@@ -4589,6 +4600,7 @@ export const methods = {
         decider: DeciderSettings.partial().optional(),
         vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
         voice: VoiceSettings.partial().optional(),
+        fullAccess: FullAccess.partial().optional(),
       }),
     result: Settings,
   },
@@ -5763,6 +5775,7 @@ export * from './clean-up.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
+export * from './full-access.ts'
 export * from './goals.ts'
 export * from './holding.ts'
 export * from './leading.ts'
