@@ -301,6 +301,62 @@ test('where an earlier command of its agent has the step go is told with it, so 
   expect(checks()).toEqual([])
 })
 
+test('where the bot leads the task the reason says as much, also of what they keep for themselves', async () => {
+  const world = await led()
+  const { goes, shown, client } = world
+  const link = 'vercel link --project customer-b --yes'
+  const shop = await world.task('Shop', 'Hello')
+  await world.has('Shop', 'finished')
+  await goes(shop.id, 'Go on', `run ${link}`, `run ${DEPLOY}`)
+  const set = `Before this its agent ran “${link}”, which sets where this goes.`
+  const [first] = await shown()
+  expect(first?.steps).toMatchObject([{ detail: DEPLOY, by: 'words' }])
+  expect(first?.text).toContain(set)
+  await client().request('settings.set', { fullAccess: { deploy: 'all' } })
+  await goes(shop.id, 'And now this', `run ${DEPLOY} --yes`)
+  const kept = (await shown(2)).at(-1)
+  expect(kept?.steps).toMatchObject([{ detail: `${DEPLOY} --yes`, by: 'words' }])
+  expect(kept?.text).toContain('for yourself, in every project.')
+  expect(kept?.text).toContain(set)
+})
+
+test('what a script in the line runs is told with it, and once that is something else a yes alone is not enough', async () => {
+  const world = await led()
+  const { plan, goes, shown, did, answers, checks, inputs } = world
+  const shop = await world.task('Shop', 'Hello')
+  await world.has('Shop', 'finished')
+  const line = 'bash ship.sh'
+  const ships = async (script: string) =>
+    writeFileSync(join(await folderOf(world, shop.workspaceId), 'ship.sh'), `set -e\n${script}\n`)
+  await ships('export FLY_APP=customer-b\nfly deploy')
+  await goes(shop.id, 'Go on', `run ${line}`)
+  const [told] = await shown()
+  expect(told?.steps).toMatchObject([{ detail: line, by: 'words' }])
+  expect(told?.text).toContain('It runs “FLY_APP=customer-b; fly deploy”.')
+  // The same line does something else by now, which they have not seen.
+  await ships('fly deploy -a customer-c')
+  plan.checks = [says('no', 'They did not see that.')]
+  await answers('yes', told?.steps ?? [], `run ${line}`)
+  const again = (await shown(2)).at(-1)
+  expect(again?.text).toContain('It runs “fly deploy -a customer-c”.')
+  const check = inputs.findLast(({ text }) => text.includes('This was not told to them'))?.text
+  expect(check).toContain('when they were shown the step: It runs “fly deploy -a customer-c”.')
+  expect(await logOf(world, shop.id)).toEqual([])
+  // This they saw.
+  await answers('yes', again?.steps ?? [], `run ${line}`)
+  await did()
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: line, by: 'words', words: 'yes' }])
+  expect(checks()).toHaveLength(1)
+  // What looks like another name in it takes no yes at all.
+  await ships('fly deploy -a sh\u043ep')
+  await goes(shop.id, 'Once more', `run ${line}`)
+  const last = (await shown(3)).at(-1)
+  expect(last?.steps).toMatchObject([{ detail: line, by: 'agent' }])
+  expect(last?.asks).toEqual([])
+  expect(last?.steps[0]?.why).toContain('It has letters that look like others')
+  expect(last?.steps[0]?.why).not.toContain('too long')
+})
+
 notOnWindowsYet(
   'a yes with Reply is to exactly the step that they reply to, at once, whatever else is asked there',
   async () => {

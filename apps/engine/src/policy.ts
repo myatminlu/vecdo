@@ -100,6 +100,11 @@ export interface Concern {
   /** The shell puts something in its words when it runs, so that its `rule` does not say all of what it does. */
   varies?: true
   /**
+   * The command that it is about, with all of its words, and the texts in which that stands: the line, and in it a script
+   * or another line that it runs, and so on. Who reads only the line does not see these (`ranIn` in step-names.ts).
+   */
+  itself?: { command: string; texts: readonly string[] }
+  /**
    * What the command takes away, exactly as its own words name it, so that the engine can keep it first
    * (`Backups.keep`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
    */
@@ -758,7 +763,7 @@ function lineConcerns(
 /** Takes out what stands there already, as a call was judged for more than one place. */
 function keepOnce(found: Concern[]): void {
   const known = new Set<string>()
-  const each = found.filter(({ notAlone: _, ...concern }) => {
+  const each = found.filter(({ notAlone: _, itself: __, ...concern }) => {
     const said = JSON.stringify(concern)
     return !known.has(said) && known.add(said)
   })
@@ -1936,12 +1941,18 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
   const [only, another] = [...deleting, ...changing]
   const keeps = only && !another && (only.where === 'here' || only.taken?.at?.engine === 'sqlite') ? only : undefined
   const asked = (title: string): Concern => {
-    if (keeps?.taken?.at) return { ...data(title), goes: { kind: 'database', at: keeps.taken.at } }
+    const itself = (concern: Concern, those: readonly { client: { call: Call } }[]) =>
+      withItself(
+        concern,
+        those.map(({ client }) => client.call),
+        command,
+      )
+    if (keeps?.taken?.at) return itself({ ...data(title), goes: { kind: 'database', at: keeps.taken.at } }, [keeps])
     const far = [...deleting, ...changing].filter(({ where }) => where !== 'here')
     const [place] = far
-    if (!place) return data(title)
+    if (!place) return itself(data(title), [...deleting, ...changing])
     const where = far.some((each) => each.where === 'unknown') ? 'unknown' : 'elsewhere'
-    return { ...data(title), never: NOT_LOCAL[where] }
+    return itself({ ...data(title), never: NOT_LOCAL[where] }, far)
   }
   if (deleting.some(away)) concerns.push(asked('Delete database data?'))
   if (changing.some(away)) {
@@ -2302,10 +2313,18 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
           )
         : []
     const own = concernsOfCallItself(call, at, depth, dialect)
-    return hidden.length > 0 ? [...hidden, ...own] : own
+    return (hidden.length > 0 ? [...hidden, ...own] : own).map((concern) => withItself(concern, [call], at.line))
   } finally {
     passed = outer
   }
+}
+
+/** A concern with the calls that it is about and the text in which they stand, around what these run themselves. */
+function withItself(concern: Concern, calls: readonly Call[], text: string | undefined): Concern {
+  const command = calls.map(({ words }) => wordsShown(words)).join('; ')
+  const { itself = { command, texts: [] } } = concern
+  const texts = text === undefined || itself.texts[0] === text ? itself.texts : [text, ...itself.texts]
+  return { ...concern, itself: { ...itself, texts } }
 }
 
 /**

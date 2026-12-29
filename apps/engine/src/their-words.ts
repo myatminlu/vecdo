@@ -119,6 +119,8 @@ export interface TheirStep {
   title: string
   /** What speaks against it, which they have to have read before a "yes" alone is one to all of it. */
   warns?: readonly string[]
+  /** The commands that it runs from a script, or behind another program, as the engine read them there (`ranIn`). */
+  runs?: readonly string[]
   /** Where a command runs, from the folder of the task. `null`: in that folder. */
   folder?: string | null
   /** What else the engine knows, like why it did not merge itself, or that nothing takes it back. */
@@ -474,7 +476,7 @@ export class TheirWords {
       namesOnly: ({ chatId: of, own, chips }) =>
         of === chatId || namesIt({ text: own, chips }, { ...target, projectId: null, project: null }),
       speaks: (text) => speaksOf(text, step),
-      places: beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own),
+      places: beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs),
       exactly: beyond === 'exactly' ? step.line : null,
       runs: beyond === 'exactly' ? 'this command' : (beyond?.runs ?? null),
       about: (one) => this.#aboutAnother(one, target),

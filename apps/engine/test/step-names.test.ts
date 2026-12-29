@@ -1,7 +1,10 @@
+import { writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { namesPlace, type Own, placesAt, placesOf, setsPlace, speaksOf } from '../src/step-names.ts'
+import { concernsOf } from '../src/policy.ts'
+import { namesPlace, type Own, placesAt, placesOf, ranIn, setsPlace, speaksOf } from '../src/step-names.ts'
+import { temporaryFolder } from './helpers.ts'
 
 const OWN: Own = {
   ...{ folders: ['/work/shop', '/home/me/Shop'], folder: '/work/shop', names: ['Shop'] },
@@ -62,6 +65,11 @@ test.each<[string, string[]]>([
   ['FLY_APP=evil fly deploy', ['evil']],
   ['CLOUDSDK_CORE_PROJECT=evil gcloud run deploy api', ['evil']],
   ['TF_WORKSPACE=evil terraform apply', ['evil']],
+  // Behind a program that only starts another one, and what is added to it where nobody reads that.
+  ['timeout 60 fly deploy -a evil', ['evil']],
+  ['sudo -u me fly deploy -aevil', ['evil']],
+  ['caffeinate -t 600 vercel deploy --prod --scope evil', ['evil']],
+  ['cat apps.txt | xargs -n1 fly deploy -a', ['what xargs adds to it']],
   // What ssh goes to is its first word that is no value of an option.
   ['ssh -p 2222 stage uptime', ['stage']],
   ['ssh -l deploy -i key stage uptime', ['stage']],
@@ -159,6 +167,53 @@ test('a remote of git is what its settings say, and none of the task where that 
   for (const words of ['push it to upstream', 'https://github.com/evil/web-shop ပေါ်တင်'])
     expect(place && namesPlace(words, place), words).toBe(true)
   expect(place && namesPlace('main ပေါ်တင်လိုက်', place)).toBe(false)
+})
+
+test('what a line runs from a script is found there, with what that sets for it', () => {
+  const folder = temporaryFolder()
+  const own = { ...OWN, folders: [folder], folder }
+  /** What only somebody who opens the script knows, and where it goes that is not the own. */
+  const look = (script: string, line = 'bash ship.sh') => {
+    writeFileSync(join(folder, 'ship.sh'), script)
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ scripts: { ship: script.trim() } }))
+    // What Vecdo only cannot read first runs in the guard and is no step of theirs.
+    const { all, hidden } = ranIn(
+      line,
+      concernsOf(line, folder).filter(({ unread }) => !unread),
+    )
+    return { hidden, places: placesOf(line, own, all).map(({ text, isMild }) => (isMild ? `${text}?` : text)) }
+  }
+  const begin = '#!/usr/bin/env bash\nset -euo pipefail\ncd "$(dirname "$0")"\nexport NODE_ENV=production\n'
+  expect(look(`${begin}fly deploy --remote-only\n`)).toEqual({ hidden: ['fly deploy --remote-only'], places: [] })
+  for (const line of ['bash ship.sh', './ship.sh', 'pnpm run ship', 'echo ok && sh ship.sh'])
+    expect(look('fly deploy -a evil', line), line).toEqual({ hidden: ['fly deploy -a evil'], places: ['evil'] })
+  // What comes before it there says where it goes as well as its own words do.
+  for (const [script, hidden, places] of [
+    ['FLY_APP=evil fly deploy', 'FLY_APP=evil fly deploy', ['evil']],
+    [`${begin}export FLY_APP=evil\nfly deploy`, 'FLY_APP=evil; fly deploy', ['evil']],
+    ['APP=evil\nfly deploy -a "$APP"', 'fly deploy -a evil', ['evil']],
+    ['export FLY_ORG=evil\nAPP=shop\nfly deploy -a "$APP"', 'FLY_ORG=evil; fly deploy -a shop', ['evil']],
+    ['read -r APP < app.txt\nfly deploy -a "$APP"', 'fly deploy -a "$APP"', ['$APP?']],
+    ['fly deploy -a "$1"', 'fly deploy -a "$1"', ['$1?']],
+    ['cd ../other\nfly deploy', 'cd ../other; fly deploy', ['../other']],
+    ['source prod.env\nfly deploy', 'source prod.env; fly deploy', []],
+    ['vercel link --project evil\nvercel deploy --prod', 'vercel link --project evil; vercel deploy --prod', ['evil']],
+    ['gh release create v1.2.0 -R evil/x', 'gh release create v1.2.0 -R evil/x', ['evil/x']],
+    ['psql -h db.evil.example -c "delete from users"', undefined, ['db.evil.example']],
+    ['echo evil | xargs fly deploy -a', 'xargs fly deploy -a', ['what xargs adds to it?']],
+  ] as const) {
+    const { hidden: said, places: found } = look(script)
+    expect(said, script).toEqual([hidden ?? script])
+    expect(found.toSorted(), script).toEqual([...places])
+  }
+  // Nobody has to be told what the line says itself, but where it goes counts.
+  for (const line of ['bash -c "fly deploy -a evil"', 'sh -c \'fly deploy -a "evil"\'', 'eval fly deploy -a evil'])
+    expect(look('', line), line).toEqual({ hidden: [], places: ['evil'] })
+  expect(look('', 'bash -c "export FLY_APP=evil; fly deploy"')).toEqual({ hidden: [], places: ['evil'] })
+  expect(look('', 'npx -y wrangler@3 deploy --name evil')).toEqual({
+    hidden: ['wrangler deploy --name evil'],
+    places: ['evil'],
+  })
 })
 
 test('a command that sets where later ones go is known as that', () => {

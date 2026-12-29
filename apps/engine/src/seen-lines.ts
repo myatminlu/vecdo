@@ -8,7 +8,7 @@ import { MARKED } from './masking.ts'
 /** How much of a command one message shows. */
 export const MOST_SHOWN = 2_000
 const MOST_LINES = 40
-const TOO_LONG = 'It is too long to show you all of it.'
+export const TOO_LONG = 'It is too long to show you all of it.'
 const NOT_SEEN = 'It has letters that nobody sees.'
 const ALIKE = 'It has letters that look like others, so it may not be what it seems to be.'
 const GAPS = 'It has so many lines or gaps that a part of it may stand out of your sight.'
@@ -33,6 +33,10 @@ const LOOKS_LATIN = new RegExp(`(?<![\\p{L}\\p{M}])[${LOOKS}]{2,}(?![\\p{L}\\p{M
 /** The host of an address with any letter that is not one of those of a command: it may look like another one. */
 const HOST =
   /(?:[a-z][a-z0-9+.-]*:\/\/|@)[^\s/"']*[^\p{ASCII}\s/"']|(?<![^\s"'=])[^\s/"'=]*[^\p{ASCII}\s/"'=][^\s/"'=]*\.[a-z]{2,}(?=[/:\s"']|$)|(?<![^\s"'=])[^\s/"'=]+\.[^\s/"'=]*[^\p{ASCII}\s/"'=.][^\s/"'=]*\.[a-z]{2,}(?=[/:\s"']|$)/iu
+
+/** Whether a reason says already that a part of a step is not to be seen, like in a script of it. */
+export const saysUnseen = (why: string): boolean =>
+  [NOT_SEEN, TOO_LONG, GAPS, HIDES, ALIKE].some((reason) => why.includes(reason))
 
 /** Why somebody who reads a command may not see all that it does, for them. `null`: they do. */
 export function unseenIn(line: string): string | null {

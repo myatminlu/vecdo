@@ -130,7 +130,7 @@ export interface Where {
 
 /** A category of a later version, in a database that an older one opens, has no class. */
 function classOf(part: Part): Judged {
-  if (part.stays) return N(part.stays)
+  if (part.stays) return N(part.why ?? part.stays)
   const judged = CLASSES[part.category]?.(part) ?? UNKNOWN
   return judged.class === 'C' && part.why ? C(part.why) : judged
 }

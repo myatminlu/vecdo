@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
+import { wordsShown } from './databases.ts'
 import type { Critical } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
 import { isInside } from './platform.ts'
+import { type Concern, runs } from './policy.ts'
 import { repositoryNamed } from './remotes.ts'
 import { ASSIGNMENT, callsIn, HOME_WORD, programOf } from './shell.ts'
 
@@ -53,6 +55,12 @@ const AT = /^[\w.+-]+@([\w.-]+?)(?::(.*))?$/s
 const BARE = /^([^/:]+)(?::\d+)?(\/.*)?$/s
 /** Programs that take every such word as an address. To others it may be a file or a unit, like shop.service. */
 const ONLINE = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'telnet', 'ftp'])
+/** Programs that give another one words which stand nowhere in the line. */
+const FEEDS = /^(?:xargs|parallel)$/
+/** Of a script what puts its commands into another folder, or reads somewhere else what they go by. */
+const MOVES = /^(?:cd|pushd|source|\.)$/
+/** How a script finds its own folder, which says nothing of where it goes. */
+const OWN_PLACE = /\b(?:dirname|BASH_SOURCE|rev-parse)\b|\$0\b|\$\{?PWD\b/
 /** Programs whose words are files, also one like fonts.new/a.ttf. */
 const LOCAL = new Set('cp mv rm ln ls cd cat mkdir rmdir touch tar zip unzip ditto install chmod chown'.split(' '))
 /** What stands before the program of a call, with the variables that it sets for it. */
@@ -202,12 +210,18 @@ function valuesIn(line: string): Value[] | null {
       const [first = '', ...args] = words.slice(start)
       const program = programOf(first)
       if (first.includes('/')) values.push({ key: null, value: first, program, isProgram: true })
-      return [...values, ...argumentsIn(args, program)]
+      if (words.some((word) => FEEDS.test(word))) values.push({ key: null, value: FED, program, isUnread: true })
+      // And of what only starts it, like timeout 60 fly deploy, the program itself.
+      const { path, args: given } = runs(words)
+      const itself = path === '' || path === first ? [] : argumentsIn(given, programOf(path))
+      return [...values, ...argumentsIn(args, program), ...itself]
     })
   } catch {
     return null
   }
 }
+
+const FED = 'what xargs adds to it'
 
 /** What a program is given, each value with its option. */
 function argumentsIn(args: readonly string[], program: string): Value[] {
@@ -305,6 +319,70 @@ function ofSsh(key: string, value: string, program: string): Value[] {
 
 /** Whether a command sets where later ones go, like `vercel link` for a deploy. */
 export const setsPlace = (line: string): boolean => SETS.test(line)
+
+/**
+ * What a text sets for a command in it that says where that goes: another folder, a variable like FLY_APP, or one that the
+ * command has in its words, and what `setsPlace`.
+ */
+function setIn(text: string, command: string): string[] {
+  try {
+    return callsIn(text).flatMap(({ words }) => {
+      const said = words.join(' ')
+      const start = words.findIndex((word) => !ASSIGNMENT.test(word) && !BEFORE.has(programOf(word)))
+      if (start < 0)
+        return words.filter((word) => {
+          const [, key = ''] = ASSIGNMENT.exec(word) ?? []
+          if (key === '') return false
+          // Without export only what the shell itself puts into the command gets there, or a name that is there already.
+          const isGiven = words.some((one) => BEFORE.has(one)) || SERVICE.test(key.toLowerCase().replaceAll('_', ''))
+          return (isGiven && saysWhere(key, '')) || new RegExp(`\\$\\{?${key}\\b`).test(command)
+        })
+      const isMove = MOVES.test(words[start] ?? '') && !OWN_PLACE.test(said)
+      return isMove || (setsPlace(said) && wordsShown(words) !== command) ? [wordsShown(words)] : []
+    })
+  } catch {
+    return []
+  }
+}
+
+/** A text as somebody reads it, whatever quotes stand around it. */
+const read = (text: string) =>
+  text
+    .replace(/["'\\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+/** Whether a command is another one with the values of its variables, which the engine reads besides as far as it can. */
+const isWithValues = (command: string, other: string) =>
+  command.includes('$') &&
+  command !== other &&
+  new RegExp(
+    `^${command
+      .split(/"?\$\{?\w+\}?"?/)
+      .map(escaped)
+      .join('[^$]*')}$`,
+    's',
+  ).test(other)
+
+/**
+ * What a line runs that stands in a script, or behind another program, with all that these set for it: `all`, and of these
+ * what nobody knows of who reads only the line (`hidden`).
+ */
+export function ranIn(line: string, open: readonly Concern[]): { all: string[]; hidden: string[] } {
+  const inner = open.flatMap(({ itself }) => (itself && itself.texts.length > 1 ? [itself] : []))
+  const withValues = inner.map(({ command }) => inner.find((other) => isWithValues(command, other.command)))
+  const ran = inner.flatMap((one, n) => {
+    if (withValues.includes(one)) return []
+    const {
+      texts: [, ...texts],
+    } = one
+    const command = withValues[n]?.command ?? one.command
+    const text = [...new Set([...texts.flatMap((each) => setIn(each, command)), command])].join('; ')
+    return [{ text, isSeen: texts.every((each) => read(line).includes(read(each))) }]
+  })
+  const each = (those: typeof ran) => [...new Set(those.map(({ text }) => text))]
+  return { all: each(ran), hidden: each(ran.filter(({ isSeen }) => !isSeen)) }
+}
 
 /** The folders in which what Vecdo or a program puts away for a moment lies. */
 const passing = () => [tmpdir(), '/tmp', '/private/tmp', '/var/tmp']
@@ -483,12 +561,24 @@ function repositoryIn(value: string): string | null {
 
 const UNREAD: Place = { text: 'a line that Vecdo cannot read', ways: [] }
 
-/** All places, accounts and people that a line names and that are not the task's own, each once. */
-export function placesOf(line: string, own: Own): Place[] {
+/**
+ * All places, accounts and people that a line names and that are not the task's own, each once, also in what it runs from a
+ * script (`ranIn`). What a variable is there nobody can write out, so of that only the check is told.
+ */
+export function placesOf(line: string, own: Own, ran: readonly string[] = []): Place[] {
   const values = valuesIn(line)
   if (values === null) return [UNREAD]
-  const within = [...new Set(values.map(({ value }) => basename(value)).filter((name) => /^[^.~$]/.test(name)))]
-  const places = new Map(values.flatMap((value) => placesIn(value, own)).map((place) => [place.text, place]))
+  const inside = ran.flatMap((one) => valuesIn(one) ?? [])
+  const names = [...values, ...inside].map(({ value }) => basename(value))
+  const within = [...new Set(names.filter((name) => /^[^.~$]/.test(name)))]
+  const places = new Map(
+    [
+      ...inside
+        .flatMap((value) => placesIn(value, own))
+        .map((place) => (place.ways.length === 0 ? { ...place, isMild: true as const } : place)),
+      ...values.flatMap((value) => placesIn(value, own)),
+    ].map((place) => [place.text, place]),
+  )
   return [...places.values()].map((place) => ({ ...place, within }))
 }
 

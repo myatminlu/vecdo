@@ -168,7 +168,7 @@ notOnWindowsYet('a place from where something would run later stays closed', () 
 })
 
 notOnWindowsYet('says when something of it may be run', () => {
-  const { task, copies } = places()
+  const { home, task, copies } = places()
   for (const name of ['tool.sh', 'index.js', 'Makefile', 'package.json', 'x.plist'])
     writeFileSync(join(task, name), 'x')
   writeFileSync(join(task, 'plain'), 'x')
@@ -180,6 +180,25 @@ notOnWindowsYet('says when something of it may be run', () => {
   mkdirSync(join(task, 'My.app', 'Contents'), { recursive: true })
   writeFileSync(join(task, 'My.app', 'Contents', 'data'), 'x')
   expect(copies('cp -R My.app ~/Library/').runs).toBe('My.app')
+  // By the name that it gets there, and by a file that may be run there already, which keeps its rights.
+  chmodSync(join(task, 'plain'), 0o644)
+  expect(copies('cp plain ~/Library/tool.sh').runs).toBe('plain')
+  writeFileSync(join(home, 'Library', 'tool'), 'x', { mode: 0o755 })
+  expect(copies('cp plain ~/Library/tool').runs).toBe('plain')
+  // And by what is in it, whatever it is called: a script, or a program of any system.
+  for (const [name, begins] of [
+    ['notes.txt', '#!/bin/sh\nexit 0\n'],
+    ['linux', '\x7fELF\x02\x01'],
+    ['windows.dat', 'MZ\x90\x00'],
+    ['mac', Buffer.from('cffaedfe07000001', 'hex')],
+    ['both', Buffer.from('cafebabe00000002', 'hex')],
+  ] as const) {
+    writeFileSync(join(task, name), begins)
+    expect(copies(`cp ${name} ~/Library/`).runs, name).toBe(name)
+  }
+  writeFileSync(join(task, 'empty'), '')
+  writeFileSync(join(task, 'My notes.md'), '# Not a script\n')
+  expect(copies('cp empty "My notes.md" ~/Library/').runs).toBeNull()
 })
 
 notOnWindowsYet('says why it is no copy that Vecdo can read', () => {

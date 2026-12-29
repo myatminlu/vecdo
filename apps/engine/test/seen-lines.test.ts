@@ -59,7 +59,7 @@ test('what is hidden of a line is values alone, or no words let it go on', () =>
   for (const line of [
     key('; fly deploy -a other; echo '),
     key(''),
-    'curl https://me:hunter2;fly${IFS}deploy@example.com/a',
+    `curl https://me:hunter2;fly\${IFS}deploy@example.com/a`,
   ]) {
     const hidden = withoutSecrets(line)
     expect(hidden, line).not.toBe(line)

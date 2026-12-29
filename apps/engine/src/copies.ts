@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync, type Stats } from 'node:fs'
+import { closeSync, constants, lstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { closedAnyway } from './guard.ts'
@@ -217,7 +217,8 @@ function readCopies(
     if (source.isSymbolicLink()) throw new Unfit(`${called(from)} is a link, which leads elsewhere.`)
     mayWrite(to)
     const there = kindAt(to)
-    if (!isOwn(to) && (RUNS.test(basename(from)) || (source.isFile() && isRun(from, source)))) runs ??= basename(from)
+    if (!isOwn(to) && mayRun({ from, source, to, over: there === null ? undefined : lookAt(to) }))
+      runs ??= basename(from)
     if (source.isDirectory()) {
       if (!isAll) throw new Unfit(`${called(from)} is a folder, which cp copies only with -R.`)
       if (there === 'file') throw new Unfit(`${called(to)} is a file, and no folder.`)
@@ -305,7 +306,31 @@ function readCopies(
   return { files, over: [...over], made, goes: [...goes], takes: [...takes], runs }
 }
 
-const isRun = (path: string, { mode }: Stats): boolean => (mode & 0o111) !== 0 || RUN_FILE.test(path)
+/**
+ * Whether what is copied may be run where it goes: by its name, there or here, by the rights that it has, or that a file
+ * has which it is written over, or because it begins like a script or a program, whatever it is called.
+ */
+function mayRun({ from, source, to, over }: { from: string; source: Stats; to: string; over: Stats | undefined }) {
+  if ([from, to].some((path) => RUNS.test(basename(path)))) return true
+  if (!source.isFile()) return false
+  const hasRights = [source, over].some((one) => one?.isFile() && (one.mode & 0o111) !== 0)
+  return hasRights || [from, to].some((path) => RUN_FILE.test(path)) || PROGRAM.test(beginOf(from))
+}
+
+/** How scripts and programs begin, of Linux, Windows and macOS, there for one kind of processor or for several. */
+const PROGRAM =
+  /^(?:#!|\x7fELF|MZ|\xfe\xed\xfa[\xce\xcf]|[\xce\xcf]\xfa\xed\xfe|\xca\xfe\xba[\xbe\xbf]|[\xbe\xbf]\xba\xfe\xca)/
+
+/** The first letters of a file. One that Vecdo may not read cp cannot either. */
+function beginOf(path: string): string {
+  const file = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const begin = Buffer.alloc(4)
+    return begin.toString('latin1', 0, readSync(file, begin, 0, begin.length, 0))
+  } finally {
+    closeSync(file)
+  }
+}
 
 /** How many files are named one by one. */
 const NAMED = 12

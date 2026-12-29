@@ -8,7 +8,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { endOfPassed } from './log-lines.ts'
-import { MOST_SHOWN, unseenIn } from './seen-lines.ts'
+import { MOST_SHOWN, saysUnseen, TOO_LONG, unseenIn } from './seen-lines.ts'
 import type { ShownStep, Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
@@ -36,8 +36,6 @@ import { isOwners, saidLast } from './whose-words.ts'
 const SHOWN_MS = 7 * 24 * 60 * 60_000
 /** How many steps one message shows at most, the newest. The others the log has. */
 const MOST = 8
-/** Of a tool whose arguments were too long for its question. */
-const CUT = 'It is too long to show you all of it.'
 
 /** With these an agent works no more in a turn. */
 const ENDS: ReadonlySet<ChatEvent['event']['type']> = new Set([
@@ -164,12 +162,15 @@ export class LeftSteps {
   }
 
   #stepOf({ id, chatId, title, detail, also, aside, bot, doneBy }: Decision): LeftStep {
-    // All of it has to be seen by who says yes to it.
+    const reason = aside?.why ?? bot?.left ?? ''
+    // All of it has to be seen by who says yes to it, also the arguments of a tool and what a script in it runs.
     const isCut = this.#store.teachesOf(id)?.cut === true
-    const unseen = unseenIn([title, aside?.folder, detail].filter(Boolean).join('\n')) ?? (isCut ? CUT : null)
+    const unseen =
+      unseenIn([title, aside?.folder, detail].filter(Boolean).join('\n')) ??
+      (isCut ? (saysUnseen(reason) ? '' : TOO_LONG) : null)
     const takesNoYes = doneBy === 'words' && unseen !== null
     const more = also.map((one) => `“${inLine(one.title.replace(/\?$/, ''), 120)}”`).join(', ')
-    const why = [aside?.why ?? bot?.left ?? '', more && `The same line does more: ${more}.`, takesNoYes && unseen]
+    const why = [reason, more && `The same line does more: ${more}.`, takesNoYes && unseen]
     const isLong = (detail?.length ?? 0) > MOST_SHOWN
     return {
       ...{ id, chatId, ...this.#whose(chatId), title: inLine(title, 200) },

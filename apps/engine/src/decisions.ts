@@ -85,16 +85,19 @@ import {
 } from './policy.ts'
 import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
+import { MOST_SHOWN, unseenIn } from './seen-lines.ts'
 import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import type { StandingOrder } from './standing-order.ts'
 import { keepsAny, ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs } from './stays-yours.ts'
+import { ranIn } from './step-names.ts'
 import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirMerges } from './their-merges.ts'
 import { hasRefused } from './their-no.ts'
 import { mayGo, type TheirStep, type TheirWords } from './their-words.ts'
 import { bytesInWords, TRASH, totalOf, trashLines } from './trash.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
 import { CHANGES_RIGHTS, NAMED, type Widens } from './widens.ts'
 import { worktreeRemoval } from './worktree-removal.ts'
@@ -776,8 +779,11 @@ export class Decisions {
     // What could be kept, but was not, is the user's too. Why it was not stands beside it, in `backup`.
     const itsFate = fate && (theirsOf(fate) ?? critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE))
     let theirs = itsFate && withReason(itsFate, first, line.stays, unmerged)
+    const itsWhy = theirs?.why ?? ''
+    const ran = theirs && ranOf(command, open)
+    if (theirs && ran) theirs = withWarns(theirs, ran.told)
     // What only they decide is done when they asked for it in their own words, and nobody presses anything for it.
-    const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup, stays })
+    const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup, stays, ran })
     // What stands in a variable neither the check nor the log can say: written out, their words may ask for it.
     if (step && theirs && !isWrittenOut(detail)) theirs = { ...theirs, way: 'plain' }
     if (theirs) theirs = { ...theirs, by: doneByOf(theirs, step, open) }
@@ -805,6 +811,7 @@ export class Decisions {
         const more = [...(merge?.facts ?? []), ...(covers?.facts ?? []), ...(rights ? [rights] : [])]
         // They have to have read it before a "yes" alone is one to this step, so what is left out says all of it.
         const warns = [
+          ...(step.warns ?? []),
           ...(unmerged !== null && unmerged !== stays ? [unmerged] : []),
           ...(merge?.warns ?? []),
           ...(rights ? [withoutNamed(rights)] : []),
@@ -820,7 +827,12 @@ export class Decisions {
           },
         })
         const isAsked = asked !== null && 'words' in asked
-        const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes())) : null
+        const isOther = async () =>
+          runsScript(found) &&
+          !isSameRun(found, (await this.#concernsOf(turn, command, workspace, folder, shell)).concerns)
+            ? CHANGED_SCRIPT
+            : null
+        const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes()) ?? (await isOther())) : null
         if (changed) asked = { why: changed }
         // They may have stopped it, or taken it back, while it was looked at.
         const still = covers && this.#order?.forTask(turn.chatId)
@@ -856,10 +868,11 @@ export class Decisions {
       const part = { category, own, apart, kept, script: look?.shown, stays: line.stays.get(concern) }
       const why = line.stays.get(concern) ?? (MERGES.has(title) ? unmerged : null)
       if (!theirs) return { ...part, way: wayOf(concern, open.length), ...(why !== null && { why }) }
-      const its = theirsOf(fateOf(concern, guarded)) ?? { ...theirs, way: rest.length > 0 ? 'alone' : undefined }
-      const itself = step && theirs.way === 'plain' ? { ...its, way: theirs.way } : its
-      const unsaid = asked && 'why' in asked && concern === first ? ` ${asked.why}` : ''
-      return { ...part, way: itself.way, why: `${why ?? itself.why}${itself === theirs ? '' : unsaid}` }
+      const others = rest.length > 0 ? ('alone' as const) : undefined
+      const itself = theirsOf(fateOf(concern, guarded)) ?? { ...theirs, why: itsWhy, way: others }
+      // Whichever of them is told, with all that they have to know of the line before they say yes to it.
+      const told = `${why ?? itself.why}${addedTo(itsWhy, theirs)}`
+      return { ...part, way: step && theirs.way === 'plain' ? theirs.way : itself.way, why: told }
     })
     // A database of this computer that the line takes besides is not asked, but who answers for the user has to know
     // of it: it would go on without a proof.
@@ -867,6 +880,7 @@ export class Decisions {
     try {
       const permission = await this.#ask(turn, { ...decision, backup }, rules, {
         ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped, stays: stays !== null },
+        ...(ran?.isUnseen ? { cut: true } : {}),
       })
       // Whoever answered for the user may have had it kept already (`keepFor`).
       const proven = await this.#provenOf(id)
@@ -1302,6 +1316,9 @@ export class Decisions {
       if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: ran.used }
       theirs = ran
     }
+    const itsWhy = theirs?.why ?? ''
+    const ran = theirs && ranOf(command, line.open)
+    if (theirs && ran) theirs = withWarns(theirs, ran.told)
     // What the user asked for in their own words is done there too, unless no guard at all would hold it.
     if (theirs) {
       const about = { theirs, unmerged, taken, reached }
@@ -1343,7 +1360,7 @@ export class Decisions {
           category: concern.category,
           own: concern.own,
           way,
-          why: why ?? theirs?.why,
+          why: why && theirs ? `${why}${addedTo(itsWhy, theirs)}` : (why ?? theirs?.why),
           stays: kept,
         }
       }),
@@ -1460,9 +1477,18 @@ export class Decisions {
     command: string,
     workspace: readonly string[],
     line: Line,
-    about: { theirs: IsTheirs; unmerged: string | null; taken: Taken[]; reached: Reached[] },
+    {
+      theirs,
+      unmerged,
+      taken,
+      reached,
+    }: {
+      theirs: IsTheirs
+      unmerged: string | null
+      taken: Taken[]
+      reached: Reached[]
+    },
   ): Promise<Outside | { why: string; instead?: true; by: DoneBy } | null> {
-    const { theirs, unmerged, taken, reached } = about
     const { detail, open, fate } = line
     const [words, backups] = [this.#words, this.#backups]
     if (!words || !backups || !this.#minimum() || !PASSES_HERE) return null
@@ -1475,7 +1501,8 @@ export class Decisions {
     const takes = fate?.does === 'kept' && onlyTakes(command, workspace) !== null
     const why = read ? COPIES_OUT : theirs.why
     const stays = keptIn(line)
-    const step = stepOf(open, false, { ...theirs, why }, { line: detail, folder: null, unmerged, backup: null, stays })
+    const about = { line: detail, folder: null, unmerged, backup: null, stays, ran: ranOf(command, open) }
+    const step = stepOf(open, false, { ...theirs, why }, about)
     if (!step) return { why: '', by: doneByOf(theirs, null, open) }
     const beyond = read ?? (takes ? { goes: [], takes: [], runs: null } : ('exactly' as const))
     const kinds: Critical[] = [...step.kinds.filter((kind) => !takes || kind !== 'unkept'), 'outside']
@@ -2040,9 +2067,10 @@ function stepOf(
     unmerged: string | null
     backup: Decision['backup']
     stays: string | null
+    ran: ReturnType<typeof ranOf> | null
   },
 ): TheirStep | null {
-  const { line, folder, unmerged, backup, stays } = about
+  const { line, folder, unmerged, backup, stays, ran } = about
   if ((way && way !== 'own') || open.some(({ varies }) => varies)) return null
   if (open.some(({ title }) => MERGES.has(title)) && /\s--?(?:admin|auto)\b/.test(line)) return null
   // What Vecdo would keep first, and could not, is nothing that an Undo brings back.
@@ -2058,8 +2086,35 @@ function stepOf(
     backup ? `${backup.kept ? 'Vecdo keeps it first.' : 'Vecdo keeps nothing of it first.'} ${backup.text}` : '',
   ]
   const titles = open.map(({ title }) => title)
-  return { line, folder, kinds, titles, title: titles[0] ?? '', facts: [...new Set(facts.filter(Boolean))] }
+  return {
+    ...{ line, folder, kinds, titles, title: titles[0] ?? '', facts: [...new Set(facts.filter(Boolean))] },
+    ...(ran && ran.all.length > 0 ? { runs: ran.all, warns: ran.told } : {}),
+  }
 }
+
+/**
+ * What a line runs that only they decide where that stands in a script, or behind another program, and does not stand in
+ * the line itself (`ranIn`). `told`: that in a sentence, for them and for the check. `isUnseen`: they cannot see all of it
+ * there either, so that no "yes" is one to it.
+ */
+function ranOf(command: string, open: readonly Concern[]): { all: string[]; told: string[]; isUnseen: boolean } {
+  const { all, hidden } = ranIn(command, open)
+  if (hidden.length === 0) return { all, told: [], isUnseen: false }
+  const unseen = unseenIn(hidden.join('\n'))
+  const runs = inWords(hidden.map((one) => `“${inLine(one, MOST_SHOWN)}”`))
+  return { all, told: [`It runs ${runs}.${unseen === null ? '' : ` ${unseen}`}`], isUnseen: unseen !== null }
+}
+
+/** Whether something of a line stands in a script, or in another line that it runs, which may be written over meanwhile. */
+const runsScript = (found: readonly Concern[]) => found.some(({ itself }) => (itself?.texts.length ?? 0) > 1)
+/** Whether it still runs the same, to the last letter of what it runs from. */
+const isSameRun = (before: readonly Concern[], now: readonly Concern[]) => {
+  const [was, is] = [before, now].map((found) =>
+    JSON.stringify(found.map(({ title, rule, itself }) => [title, rule ?? null, itself?.texts ?? []])),
+  )
+  return was === is
+}
+const CHANGED_SCRIPT = 'What it runs changed while Vecdo looked at it.'
 
 /**
  * What gets something done that only they decide, by all that it does: their words, unless a part of it needs a person, or
@@ -2099,6 +2154,9 @@ const withWarns = (theirs: IsTheirs, warns: readonly string[]): IsTheirs => ({
   ...theirs,
   why: [theirs.why, ...warns.filter((one) => !theirs.why.includes(one))].join(' '),
 })
+
+/** What a reason says since it was only this, like what speaks against the step. */
+const addedTo = (before: string, { why }: IsTheirs): string => (why.startsWith(before) ? why.slice(before.length) : '')
 
 /** What a merge changes for agents, without what only words that they write have to do (`NAMED`). */
 const withoutNamed = (rights: string): string => rights.replace(NAMED, '').trim()
