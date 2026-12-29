@@ -249,11 +249,16 @@ const USUAL_PORTS: [scheme: RegExp, port: number][] = [
   [/^mongodb/i, 27_017],
 ]
 
-/**
- * The ports of this computer that the files of a project give to its services: its compose files, and the addresses of
- * databases in its env files, of which nothing but the port leaves this module.
- */
-export async function servicePorts(root: string): Promise<number[]> {
+/** What the files of a project say of its services on this computer. */
+export interface ServiceFiles {
+  /** The ports in its compose files, and in the addresses of databases in its env files. */
+  ports: number[]
+  /** It has a compose file, so what is missing can be in Docker. */
+  compose: boolean
+}
+
+/** Looks through the first folders of a project for its services. Of its env files nothing but ports leaves this module. */
+export async function serviceFiles(root: string): Promise<ServiceFiles> {
   const { every, compose } = await filesOf(root, FIRST)
   const env = every.filter((file) => ENV.test(basename(file)) && !NOT_HERE.test(basename(file)))
   const ofDatabases = env.flatMap((file) =>
@@ -266,7 +271,7 @@ export async function servicePorts(root: string): Promise<number[]> {
     }),
   )
   const ofCompose = compose.flatMap((file) => composePortsIn(readSmall(join(root, file)) ?? ''))
-  return [...new Set([...ofDatabases, ...ofCompose])]
+  return { ports: [...new Set([...ofDatabases, ...ofCompose])], compose: compose.length > 0 }
 }
 
 /**

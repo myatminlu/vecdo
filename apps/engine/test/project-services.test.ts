@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
+import type { ServiceFiles } from '../src/local-look.ts'
 import { Unreached } from '../src/missing-service.ts'
 import type { ProjectFolder } from '../src/project-containers.ts'
 import { type Need, ProjectServices, SERVICE_TIMES } from '../src/project-services.ts'
@@ -27,7 +28,8 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
     ...{ id: randomUUID(), family: 'claude', label: 'Saya', home: '/tmp/saya' },
   } as never)
   const folders: ProjectFolder[] = []
-  const ports = new Map<string, number[]>()
+  /** What the files of a project say of its services, by its id. */
+  const files = new Map<string, ServiceFiles>()
   const task = (name: string, folder = `/dev/${name}`) => {
     const known = store.listProjects().find(({ path }) => path === folder)
     const project = { id: randomUUID(), name, path: folder, git: true, branch: 'main', computer: false }
@@ -55,7 +57,8 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
   const inDocker = new Set<string>()
   const make = () => {
     const services = new ProjectServices({
-      ...{ hands: docker, store, folders: () => folders, ports: async (project) => ports.get(project) ?? [] },
+      ...{ hands: docker, store, folders: () => folders },
+      files: async (project) => files.get(project) ?? { ports: [], compose: false },
       ...{ now: () => docker.now, wait: docker.wait, usesDocker: (id) => inDocker.has(id) },
     })
     onTestFinished(() => services.end())
@@ -64,7 +67,7 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
   const log = () => store.listPassed({}).passed.toReversed()
   const says = (chatId: string) =>
     store.readEvents(chatId, 0, 1_000).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
-  return { docker, store, task, make, services: make(), log, says, ports, folders, inDocker }
+  return { docker, store, task, make, services: make(), log, says, files, folders, inDocker }
 }
 
 test('it opens Docker, waits until it is ready, starts the containers of the project, and says so once in the log', async () => {
@@ -679,16 +682,16 @@ const failed = (of: { projectId: string; workspaceId: string }, output: string, 
 const REFUSED = 'Error: connect ECONNREFUSED 127.0.0.1:55432'
 
 test('a check that could not reach a service of the project lacks that service, open or closed', async () => {
-  const { docker, services, task, ports } = setup()
+  const { docker, services, task, files } = setup()
   const shop = task('shop')
   // With Docker closed only the files say which ports the project gives to its services.
   expect(await services.lacking(failed(shop, REFUSED))).toBeNull()
-  ports.set(shop.projectId, [55432])
+  files.set(shop.projectId, { ports: [55432], compose: true })
   expect(await services.lacking(failed(shop, REFUSED))).toEqual({
     text: 'a service of the project on port 55432, where nobody answers, and Docker is closed',
     ...{ ports: [55432], helps: true, back: false },
   })
-  ports.clear()
+  files.clear()
   docker.opens()
   await docker.wait(MINUTE)
   expect(await services.lacking(failed(shop, REFUSED))).toMatchObject({
@@ -697,10 +700,26 @@ test('a check that could not reach a service of the project lacks that service, 
   })
 })
 
-test('words of a check never make a failure of the code a missing service', async () => {
-  const { docker, services, task, ports } = setup()
+test('for a database that runs without Docker, by the files of the project, none is opened', async () => {
+  const { docker, services, task, files, inDocker } = setup()
   const shop = task('shop')
-  ports.set(shop.projectId, [55432])
+  files.set(shop.projectId, { ports: [55432], compose: false })
+  const missing = { text: 'a service of the project on port 55432, where nobody answers', ports: [55432], back: false }
+  expect(await services.lacking(failed(shop, REFUSED))).toEqual({ ...missing, helps: false })
+  // But where the task made something in Docker itself, that may be what is missing.
+  inDocker.add(shop.workspaceId)
+  expect(await services.lacking(failed(shop, REFUSED))).toMatchObject({ helps: true })
+  inDocker.clear()
+  // Or where Docker, which is open, has a container for it.
+  docker.opens()
+  await docker.wait(MINUTE)
+  expect(await services.lacking(failed(shop, REFUSED))).toMatchObject({ helps: true })
+})
+
+test('words of a check never make a failure of the code a missing service', async () => {
+  const { docker, services, task, files } = setup()
+  const shop = task('shop')
+  files.set(shop.projectId, { ports: [55432], compose: true })
   docker.opens()
   await docker.wait(MINUTE)
   const lacks = (text: string) => services.lacking(failed(shop, text))

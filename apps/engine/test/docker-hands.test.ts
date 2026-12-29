@@ -6,7 +6,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import type { Running } from '../src/computer-look.ts'
 import type { Here } from '../src/docker-app.ts'
 import { answersOn, connectedIn, dockerHands, type HandsParts, reasonOf, roomOf } from '../src/docker-hands.ts'
-import { servicePorts } from '../src/local-look.ts'
+import { serviceFiles } from '../src/local-look.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What Vecdo sees and does on the computer when work needs Docker, with a docker command that is made up. Nothing here
@@ -225,6 +225,14 @@ test('the files of a project say which ports its services have, and nothing of a
     ].join('\n'),
   )
   writeFileSync(join(root, '.env.example'), 'DATABASE_URL=postgres://localhost:1234/x')
-  expect((await servicePorts(root)).toSorted((a, b) => a - b)).toEqual([6379, 7000, 27017, 55432, 55433])
-  expect(await servicePorts(join(root, 'nothing'))).toEqual([])
+  const { ports, compose: inDocker } = await serviceFiles(root)
+  expect(ports.toSorted((a, b) => a - b)).toEqual([6379, 7000, 27017, 55432, 55433])
+  expect(inDocker).toBe(true)
+  expect(await serviceFiles(join(root, 'nothing'))).toEqual({ ports: [], compose: false })
+  // A database that runs without Docker. The compose file of a package says nothing of the project.
+  const other = temporaryFolder()
+  mkdirSync(join(other, 'node_modules', 'other'), { recursive: true })
+  writeFileSync(join(other, 'node_modules', 'other', 'compose.yml'), compose('7001'))
+  writeFileSync(join(other, '.env'), 'REDIS_URL=redis://localhost')
+  expect(await serviceFiles(other)).toEqual({ ports: [6379], compose: false })
 })

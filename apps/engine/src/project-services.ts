@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Turn } from '@vecdo/protocol'
+import type { ServiceFiles } from './local-look.ts'
 import { Unreached } from './missing-service.ts'
 import {
   type Choice,
@@ -177,8 +178,8 @@ export class ProjectServices {
   readonly #hands: DockerHands
   readonly #store: Kept
   readonly #folders: () => ProjectFolder[]
-  /** The ports that the files of a project give to its services, for when no container of them is seen. */
-  readonly #ports: (project: string) => Promise<number[]>
+  /** What the files of a project say of its services, for when no container of them is seen. */
+  readonly #files: (project: string) => Promise<ServiceFiles>
   readonly #usesDocker: (task: string) => boolean
   readonly #now: () => number
   readonly #wait: (ms: number) => Promise<unknown>
@@ -203,7 +204,7 @@ export class ProjectServices {
     hands: DockerHands
     store: Kept
     folders: () => ProjectFolder[]
-    ports: (project: string) => Promise<number[]>
+    files: (project: string) => Promise<ServiceFiles>
     /** Whether a task worked with Docker itself, through the filter of its guard (docker-filter.ts). */
     usesDocker?: ((task: string) => boolean) | undefined
     now?: (() => number) | undefined
@@ -213,7 +214,7 @@ export class ProjectServices {
     this.#hands = parts.hands
     this.#store = parts.store
     this.#folders = parts.folders
-    this.#ports = parts.ports
+    this.#files = parts.files
     this.#usesDocker = parts.usesDocker ?? (() => false)
     this.#now = parts.now ?? Date.now
     this.#wait = parts.wait ?? ((ms) => sleep(ms))
@@ -264,12 +265,12 @@ export class ProjectServices {
       const own = choose(containers, this.#folders(), { project, task, ports })
       const services = [...own.start, ...own.running, ...own.left]
       const has = (port: number) => services.filter((one) => one.ports.includes(port))
-      const files = new Set(await this.#ports(project))
+      const files = await this.#files(project)
       const missing: number[] = []
       const back: number[] = []
       for (const port of ports) {
         const taken = own.taken.some((one) => one.port === port)
-        if (has(port).length === 0 && !taken && !files.has(port)) continue
+        if (has(port).length === 0 && !taken && !files.ports.includes(port)) continue
         if (!(await this.#hands.answers(port))) missing.push(port)
         // Only one of this project: another one of the same number is the database of somebody else.
         else if (has(port).some(runs)) back.push(port)
@@ -278,8 +279,12 @@ export class ProjectServices {
       if (wanted.length > 0) {
         const names = [...new Set(wanted.flatMap(has).map(({ name }) => name))]
         const what = `${names.length > 0 ? list(names) : 'a service of the project'} on port ${list(wanted)}`
-        const now = missing.length === 0 ? '' : `, where nobody answers${ready ? '' : ', and Docker is closed'}`
-        return { text: `${what}${now}`, ports: wanted, helps: true, back: missing.length === 0 }
+        // A database that runs without Docker, like one that the user installed, no Docker brings back.
+        const inDocker =
+          files.compose || names.length + own.taken.length > 0 || (task !== null && this.#usesDocker(task))
+        const now =
+          missing.length === 0 ? '' : `, where nobody answers${inDocker && !ready ? ', and Docker is closed' : ''}`
+        return { text: `${what}${now}`, ports: wanted, helps: inDocker, back: missing.length === 0 }
       }
     }
     if (closed) {

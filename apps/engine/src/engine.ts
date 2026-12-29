@@ -65,7 +65,7 @@ import { InTheirPlace } from './in-their-place.ts'
 import { type CliFamily, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
-import { type LocalEyes, servicePorts } from './local-look.ts'
+import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
@@ -611,9 +611,10 @@ export async function startEngine(
     ? new ProjectServices({
         ...{ ...options.services, store, folders: () => workspaces.foldersOfProjects() },
         usesDocker: (workspaceId) => docker?.isUsedBy(workspaceId) === true,
-        ports: async (projectId) => {
+        files: async (projectId) => {
           const { path, repositories } = store.getProject(projectId)
-          return (await Promise.all([path, ...repositories].map((folder) => servicePorts(folder)))).flat()
+          const all = await Promise.all([path, ...repositories].map((folder) => serviceFiles(folder)))
+          return { ports: all.flatMap(({ ports }) => ports), compose: all.some(({ compose }) => compose) }
         },
       })
     : null

@@ -61,8 +61,8 @@ async function setup({
   write: (turn: number) => string | null
   /** Whether the container of the database is one of the project, and not of another one. */
   own?: boolean
-  /** Whether a compose file of the project names its port. */
-  named?: boolean
+  /** Whether a file of the project names its port: one of compose, or only its env file, as an address. */
+  named?: boolean | 'env'
   /** How it waits, instead of the clock of the made up Docker. */
   wait?: () => Promise<unknown>
 }) {
@@ -84,7 +84,8 @@ async function setup({
   }
   const folder = temporaryFolder()
   const repository = withServer(temporaryRepository())
-  if (named) {
+  if (named === 'env') writeFileSync(join(repository, '.env'), `REDIS_URL=redis://localhost:${PORT}`)
+  else if (named) {
     mkdirSync(join(repository, 'infra'))
     writeFileSync(
       join(repository, 'infra', 'docker-compose.yml'),
@@ -227,6 +228,18 @@ test('a port that no file of the project names opens no Docker', async () => {
   expect(told[1]?.text).toContain('ECONNREFUSED')
   expect(docker.done).toEqual([])
   expect(checksIn(events)).not.toContain('test needs')
+})
+
+test('for a database that runs without Docker none is opened, and its check is not tested', async () => {
+  const { docker, told, events, say } = await setup({ named: 'env', write: () => 'right' })
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual([])
+  expect(told).toHaveLength(1)
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs'])
+  expect(noticesIn(events).at(-1)).toBe(
+    `The check test needs a service of the project on port ${PORT}, where nobody answers. That is no failure of the code, so no agent changes it for this, and the work counts as not tested.`,
+  )
 })
 
 test('files that the user changes while Docker opens are seen by all checks', async () => {
