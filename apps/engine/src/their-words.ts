@@ -5,7 +5,7 @@ import type { Checker } from './checker.ts'
 import type { Critical } from './full-permission.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
-import { namePattern, namesPlace, type Place, placesOf, speaksOf } from './step-names.ts'
+import { namePattern, namesPlace, type Place, placesAt, placesOf, speaksOf } from './step-names.ts'
 import { endOf } from './steps.ts'
 import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
@@ -103,10 +103,11 @@ export interface TheirStep {
   order?: Order | null
   /**
    * It would run outside the data guard, where their words were never looked at before the owner asked for that on
-   * 2026-12-28. `copies`: all that it does is to copy what the line names, which Vecdo reads whole and takes back
-   * (copies.ts). Of all else, whose harm nobody can tell, only words that have the very command count.
+   * 2026-12-28. Of what Vecdo reads whole and takes back, like a copy (copies.ts), all paths that it reads or changes,
+   * and the name of what may be run there later (`runs`). `exactly`: nobody can tell what it changes there, so only
+   * words that have the very command count, once.
    */
-  outside?: { copies: boolean } | undefined
+  outside?: { paths: readonly string[]; runs: string | null } | 'exactly' | undefined
 }
 
 /** The words that ask for it. */
@@ -150,6 +151,8 @@ interface Counts {
   places: readonly Place[]
   /** The line itself, of a step outside the guard of which only words count that have it. */
   exactly: string | null
+  /** What the agent may have changed since they wrote, that this step runs, or puts where something else runs it. */
+  runs: string | null
   /** The project that words are about instead of the one of the task, by its name. */
   about: (one: Said) => string | null
   /** The same without its project, which other tasks have too. In the chat of the task itself nothing has to be named. */
@@ -272,7 +275,7 @@ export class TheirWords {
       this.#own(turn),
     )
     const asks = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
-    const missing = asks ? whyNot(asks) : null
+    const missing = asks ? (whyNot(asks) ?? this.#wasDone(step, asks, done)) : null
     if (asks && missing === null) return { words: asks.text.trim(), at: asks.at }
     const why = asks
       ? (missing ?? '')
@@ -283,6 +286,16 @@ export class TheirWords {
     return { why }
   }
 
+  /**
+   * Of a command of which nobody can tell what it changes, their words let it run once, however it ended, and not again
+   * until they write that again: whether once is enough the check would only guess there.
+   */
+  #wasDone({ outside, line }: TheirStep, asks: Said, done: readonly Passed[]): string | null {
+    if (outside !== 'exactly') return null
+    const before = done.find(({ detail, at }) => at >= asks.at && isKept(detail, line))
+    return before ? `It ran at ${clock(before.at)} by what you wrote, and your words let it run once.` : null
+  }
+
   /** From when on their words count for a step of a task. */
   #from(chatId: string, step: TheirStep): Counts {
     // What goes out by their order the engine found itself, on the main branch, so no text that was read chose it.
@@ -291,20 +304,22 @@ export class TheirWords {
     const { projectId } = workspace
     const project = this.#store.getProject(projectId)
     const target = { projectId, project: project.name, tasks: [chatId, workspace.id], line: step.line }
-    const { named } = step
+    const { named, outside: beyond } = step
     const names = (one: Said) => namesIt({ text: namedIn(one), chips: one.chips }, target)
     const folders = [workspace.path, ...workspace.repositories.map(({ path }) => path)]
+    const own = {
+      folders: [...folders, project.path],
+      folder: resolve(workspace.path, step.folder ?? '.'),
+      names: [project.name],
+    }
     return {
       names,
       namesOnly: ({ chatId: of, own, chips }) =>
         of === chatId || namesIt({ text: own, chips }, { ...target, projectId: null, project: null }),
       speaks: (text) => speaksOf(text, step),
-      places: placesOf(step.line, {
-        folders: [...folders, project.path],
-        folder: resolve(workspace.path, step.folder ?? '.'),
-        names: [project.name],
-      }),
-      exactly: step.outside && !step.outside.copies ? step.line : null,
+      places: beyond && beyond !== 'exactly' ? placesAt(beyond.paths, own) : placesOf(step.line, own),
+      exactly: beyond === 'exactly' ? step.line : null,
+      runs: beyond === 'exactly' ? 'this command' : (beyond?.runs ?? null),
       about: (one) => this.#aboutAnother(one, target),
       // One that is over is no wider than while it stood: without a name it never asks for a step by itself.
       orders: { all: this.#store.getBot().ordered, covers: step.order?.messageId ?? null },
@@ -702,7 +717,7 @@ function isKeptOf(kept: string, text: string): boolean {
  * refused again.
  */
 function whyItCounts(one: Said, counts: Counts): string | null {
-  const { no, outside, only, names, namesOnly, orders, speaks, places, exactly, about } = counts
+  const { no, outside, only, names, namesOnly, orders, speaks, places, exactly, runs, about } = counts
   // Whether a no came after it was looked at with the order itself, in every chat of the task.
   if (one.id === orders.covers) return null
   if (one.at <= no(one.chatId))
@@ -711,8 +726,9 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   const read = outside
     ? `Its agent read text from outside after you wrote that (${inLine(outside.what, 120)}), which`
     : ''
-  // The code that such a line runs may be another one by now.
+  // The code that such a line runs, or brings there, may be another one by now.
   if (exactly !== null && isOlder) return `${read} may have changed what this command does.`
+  if (runs !== null && isOlder) return `${read} may have changed ${runs}, which can be run where it goes.`
   // They saw the line itself, with all that it names.
   if (one.isShown) return null
   const other = about(one)

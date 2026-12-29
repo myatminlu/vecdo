@@ -31,7 +31,7 @@ import { type Fate, OF_VECDO } from './full-permission.ts'
 import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
 import { giveWay, givingWay } from './give-way.ts'
 import { goesOnFrom } from './going-on.ts'
-import { fullAccessGuard, withoutHooks } from './guard.ts'
+import { fullAccessGuard, type Guard, hostGuard, withoutHooks } from './guard.ts'
 import {
   HELD_THERE,
   handedArtifacts,
@@ -522,6 +522,8 @@ export class TaskTools {
   readonly #bot: Brakes
   #gate: Pick<Authority, 'spreads'> | null = null
   readonly #trashCan: Trash
+  /** The data guard, in which a copy to the user's own folders runs with only what it writes open besides. */
+  readonly #guard: Guard
   #openHere: OpenHere | null = null
 
   constructor(parts: {
@@ -540,6 +542,7 @@ export class TaskTools {
     bot: Brakes
     preferences: Preferences
     network?: Network | undefined
+    guard?: Guard | undefined
   }) {
     this.#network = parts.network ?? null
     this.tools = this.#network ? TOOLS : TOOLS.filter(({ name }) => name !== 'forward')
@@ -557,6 +560,7 @@ export class TaskTools {
     this.#wakes = parts.wakes
     this.#bot = parts.bot
     this.#trashCan = parts.trash ?? hostTrash()
+    this.#guard = parts.guard ?? hostGuard()
   }
 
   /** What a task reads of another one, or is told by it, carries what that one read from outside (authority.ts). */
@@ -1214,7 +1218,9 @@ export class TaskTools {
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
       used = answer.used
-      if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      const { opens } = answer
+      if (opens) within = (line) => this.#guard(line, [...withTheirGit(folders), ...opens])
+      else if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
       noHooks = answer.noHooks
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')

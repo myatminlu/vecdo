@@ -646,7 +646,7 @@ export async function startEngine(
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
-    ...{ trash: options.trash, network: options.network, bot: vecdoBot },
+    ...{ trash: options.trash, network: options.network, bot: vecdoBot, guard },
   })
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({

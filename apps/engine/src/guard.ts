@@ -929,6 +929,33 @@ export function keepKnown(folders: () => string[]): void {
   known = folders
 }
 
+/**
+ * Why nothing in the data guard writes at a path also when one line has it open, like a copy that the user asked for
+ * (copies.ts), so that Vecdo can say it before it is tried: `vecdo` for Vecdo's own files, `starts` for a place from
+ * where something would be run or followed later, and what git and the CLIs take for theirs (`UNMADE`). `null`: it may.
+ * The profile of `macGuard` closes nearly all of it by itself, and this only says why.
+ */
+export function closedAnyway(home = homedir()): (path: string) => 'vecdo' | 'starts' | null {
+  const at = (places: Iterable<string>, below = '(/|$)') =>
+    [...new Set([...places].flatMap((place) => [place, real(place)]))].map(
+      (place) => new RegExp(`^${place.split('*').map(escaped).join('[^/]*')}${below}`, 'i'),
+    )
+  const own = at([...DATA, ...PROGRAMS, join(home, APP_DATA)])
+  const starts = at([
+    ...AUTORUN.map((place) => join(home, place)),
+    ...[...SYSTEM_AUTORUN, ...CLOSED, ...OUT, ...LOGINS, ...containerEngines().sockets],
+  ])
+  const programs = new Set([...programFolders()].map((folder) => folder.toLowerCase()))
+  const names = [new RegExp(unmadePattern(), 'i'), new RegExp(`${IN_GIT}(/|$)`), /^\/[^/]*$/]
+  // What starts with a dot there is of a program, which often reads it when it starts.
+  const dots = at([home], '/\\.[^/]+(/|$)')
+  return (path) => {
+    if (own.some((place) => place.test(path))) return 'vecdo'
+    const isProgram = programs.has(dirname(path).toLowerCase()) || programs.has(path.toLowerCase())
+    return isProgram || [...starts, ...names, ...dots].some((place) => place.test(path)) ? 'starts' : null
+  }
+}
+
 /** The pattern of a profile for a path that is, or lies below, a name of `UNMADE` right after `start`. */
 function unmadePattern(start = ''): string {
   const folders = [...UNMADE].filter((name) => name.endsWith('/')).map((name) => escaped(name.slice(0, -1)))

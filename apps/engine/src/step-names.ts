@@ -201,6 +201,9 @@ export function placesOf(line: string, own: Own): Place[] {
   return [...places.values()]
 }
 
+/** The same of whole paths that Vecdo found itself, like those of a copy (copies.ts). */
+export const placesAt = (paths: readonly string[], own: Own): Place[] => paths.flatMap((path) => pathOf(path, own))
+
 /** A folder deeper than this from the top of the computer, or from the home folder, says itself which one it is. */
 const DEEP = 2
 

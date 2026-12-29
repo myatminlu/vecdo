@@ -133,14 +133,16 @@ export interface Still {
 }
 
 /**
- * What a command takes away, as the engine keeps it before the command runs. `files`: these paths. `branches`: the
+ * What a command takes away, as the engine keeps it before the command runs. `files`: these paths, with what it makes
+ * besides, so that an Undo takes that away again (`made`), and `anywhere` on this computer, where the user asked for it
+ * in their own words (copies.ts), and else only in the folders of the project. `branches`: the
  * commits of `names`, which are deleted or put elsewhere, with `renamed`, which only loses its name. `stash`: entries
  * of the stash. `worktree`: the folder of a worktree. `push`: what `branches` are on the server `remote`, which a forced
  * push replaces or `deletes` removes; `null` for the remote or the branch that git itself takes for the branch it is on.
  * `database`: one database of this computer.
  */
 export type Goes =
-  | { kind: 'files'; paths: string[] }
+  | { kind: 'files'; paths: string[]; made?: string[]; anywhere?: true }
   | { kind: 'branches'; folder: string; names: string[]; renamed?: string }
   | { kind: 'stash'; folder: string; entries: number[] | 'all' }
   | { kind: 'worktree'; folder: string; path: string }
@@ -9069,7 +9071,7 @@ const GIT_KNOWN =
   /^(|rev-list|ls-remote|remote|merge-base|name-rev|for-each-ref|show-ref|diff-tree|diff-index|count-objects|cherry|reflog|init)$/
 
 /** The names of files that some program runs, also those of SQL. */
-const RUN_FILE =
+export const RUN_FILE =
   /\.([cm]?[jt]sx?|py[cz]?|rb|pl|php|lua|tcl|(ba|z|k|da|fi|c)?sh|command|sql|awk|sed|jl|jar|class|java|go|rs|swift|kts?|scala|groovy|exs?|erl|hs|clj|el|exp|bats|applescript|scpt|ps1|bat|cmd|nix|dart|wasm|so|dylib|node|mk)$/i
 /** What Node and the tools of its projects put after a name without an ending, like ./test/setup. */
 const ENDINGS = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.tsx', '.jsx']

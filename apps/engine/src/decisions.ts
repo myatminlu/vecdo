@@ -31,6 +31,7 @@ import { allows, isUndecided, noOf, ownAnswer, recommendedIn, refusedByBot } fro
 import { type Authority, type Judged, type Part, SITE_ACTS } from './authority.ts'
 import type { Backups, Taking } from './backups.ts'
 import { type Look, scriptOf, theirsNow } from './bot-scripts.ts'
+import { copiesInWords, copiesOf, sameCopies } from './copies.ts'
 import { keyOfDatabase, type Reached, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
 import {
@@ -1256,6 +1257,12 @@ export class Decisions {
       if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: [] }
       theirs = ran
     }
+    // What the user asked for in their own words is done there too, unless no guard at all would hold it.
+    if (theirs && !unguarded && !closed) {
+      const asked = await this.#outsideByWords(turn, command, workspace, line, { theirs, unmerged, taken, reached })
+      if (asked && 'told' in asked) return asked
+      if (asked) theirs = { ...theirs, why: asked.instead ? asked.why : `${theirs.why} ${asked.why}` }
+    }
     // For their list, where the reason does not say it already: the minimum guard is only for what nobody let run.
     const letThen = !full || closed || unguarded ? '' : ` ${WITHOUT_GUARD}`
     if (theirs) theirs = { ...theirs, why: theirs.why + letThen }
@@ -1357,7 +1364,7 @@ export class Decisions {
     command: string,
     workspace: readonly string[],
     line: Line,
-    { taken, reached }: { taken: Taken[]; reached: Reached[] },
+    { taken, reached, words }: { taken: Taken[]; reached: Reached[]; words?: string },
   ): Promise<{ told: string[]; folder: string } | IsTheirs> {
     const goes = line.open[0]?.goes
     const backups = this.#backups
@@ -1378,9 +1385,78 @@ export class Decisions {
     this.#mustRun(turn)
     // One row for the whole line, of the question that it would have been: where it runs.
     const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'fullPermission', unread: undefined }
-    const about = { asked: false, folder: null, backup: kept ?? databases.first }
+    const about = { asked: false, folder: null, backup: kept ?? databases.first, words }
     this.#passed(turn, { ...line, open: [], passes: [outside] }, about)
     return { told: databases.tell(toldOf(line.passes)), folder }
+  }
+
+  /**
+   * What the user asked for in their own words runs outside the data guard too, as they asked on 2026-12-28, also when
+   * its agent read text from outside: exactly that, and never what no guard would hold. A line that only copies
+   * (copies.ts) runs in the data guard with nothing more open than what it writes, once Vecdo has kept what it writes
+   * over; one that only takes away what Vecdo keeps runs as it does without such a text; and of all else only words that
+   * have the very command count, because nobody can tell what it changes there. `why`: it is not done, for them, and
+   * `instead` when that says more than why it is asked at all. `null`: their words have no say here.
+   */
+  async #outsideByWords(
+    turn: Turn,
+    command: string,
+    workspace: readonly string[],
+    line: Line,
+    about: { theirs: IsTheirs; unmerged: string | null; taken: Taken[]; reached: Reached[] },
+  ): Promise<Outside | { why: string; instead?: true } | null> {
+    const { theirs, unmerged, taken, reached } = about
+    const { detail, open, fate } = line
+    const [words, backups] = [this.#words, this.#backups]
+    if (!words || !backups || !this.#minimum() || !PASSES_HERE || !isWrittenOut(detail)) return null
+    const look = () => copiesOf(detail, { folder: workspace[0] ?? '', own: workspace })
+    const read = look()
+    if (read && 'why' in read) return { why: read.why, instead: true }
+    // What Vecdo cannot read nobody can ask for by the words of its line.
+    if (!read && open.some(({ unread, still, later }) => unread || still || later)) return null
+    const takes = fate?.does === 'kept' && onlyTakes(command, workspace) !== null
+    const why = read ? COPIES_OUT : theirs.why
+    const step = stepOf(open, false, { ...theirs, why }, { line: detail, folder: null, unmerged, backup: null })
+    if (!step) return null
+    const asked = await words.ask(turn, {
+      ...step,
+      kinds: [...step.kinds.filter((kind) => !takes || kind !== 'unkept'), 'outside'],
+      titles: [...step.titles, read ? 'Copy files out of the folder of the task' : OUTSIDE],
+      facts: [...(step.facts ?? []), read ? copiesInWords(read) : takes ? KEPT_FIRST : ONLY_MINIMUM],
+      outside: read ? { paths: read.places, runs: read.runs } : takes ? { paths: [], runs: null } : 'exactly',
+    })
+    if (!asked) return read ? { why, instead: true } : null
+    if ('why' in asked) return read ? { why: `${why} ${asked.why}`, instead: true } : asked
+    if (takes) {
+      const ran = await this.#runsOutside(turn, command, workspace, line, { taken, reached, words: asked.words })
+      return 'told' in ran ? { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: [] } : ran
+    }
+    const taking = this.#taking(turn, null, detail)
+    const goes: Goes | undefined = read
+      ? { kind: 'files', paths: [...read.over], made: [...read.made], anywhere: true }
+      : open.length === 1
+        ? open[0]?.goes
+        : undefined
+    const made = goes ? await backups.keep(goes, taking) : null
+    if (made && !('backup' in made) && !('nothing' in made))
+      return { why: `Vecdo could not keep first what it writes over: ${sentence(made.why)}.`, instead: true }
+    const kept = made && 'backup' in made ? made : null
+    // Once more, because all of this takes a while, in which another file or a link may have come there.
+    const now = read && look()
+    if (read && !(now && 'files' in now && sameCopies(read, now))) {
+      if (kept && !kept.again) await backups.drop(kept.backup.id)
+      return { why: 'What is there changed while Vecdo looked at it, so nothing was copied.', instead: true }
+    }
+    this.#mustRun(turn)
+    if (kept) this.#kept(turn, kept.backup, false)
+    await this.#local?.before(turn.chatId, reached, taken)
+    const databases = await this.#keepDatabases(turn, detail, taken, goes)
+    this.#mustRun(turn)
+    const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'words', unread: undefined }
+    const row = { asked: false, folder: null, backup: kept?.backup ?? databases.first, words: asked.words }
+    this.#passed(turn, { ...line, open: [], passes: [outside] }, row)
+    const opens = read ? [...read.over, ...read.made] : undefined
+    return { ran: 'once', minimum: true, told: databases.tell(toldOf(line.passes)), used: [], opens }
   }
 
   /** A turn that ended while something was made ready, like after Stop, does nothing any more. */
@@ -1412,13 +1488,23 @@ export class Decisions {
     const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
     const detail = trashLines(largestFirst, home)
     const full = this.#store.fullPermissionIn(turn.chatId)
-    const theirs = full ? theirsOf(trashFate(this.#store.outsideOf(turn.chatId)?.what ?? null)) : null
-    if (full && !theirs) {
+    let theirs = full ? theirsOf(trashFate(this.#store.outsideOf(turn.chatId)?.what ?? null)) : null
+    const paths = items.map(({ path }) => path)
+    const asked =
+      theirs &&
+      (await this.#words?.ask(turn, {
+        ...{ line: detail, titles: [title], facts: [`They go to the ${TRASH}, from where they can be put back.`] },
+        ...{ kinds: ['outside'], outside: { paths, runs: null } },
+      }))
+    const words = asked && 'words' in asked ? asked.words : undefined
+    if (full && (!theirs || words !== undefined)) {
       // Measuring takes a while, and what the user stopped meanwhile moves nothing.
       this.#mustRun(turn)
-      this.#store.pass(turn, { category: 'data', title, detail, by: 'fullPermission' }, 'passed')
-      return { chosen: items.map(({ path }) => path) }
+      const by = words === undefined ? 'fullPermission' : 'words'
+      this.#store.pass(turn, { category: 'data', title, detail, by, words }, 'passed')
+      return { chosen: paths }
     }
+    if (theirs && asked && 'why' in asked) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
     const decision = { category: 'data' as const, title, detail, about: aboutOf(why), trash: largestFirst }
     const id = randomUUID()
     const parts: Part[] = [{ category: 'data', why: theirs?.why }]
@@ -1836,6 +1922,12 @@ type Gate = Pick<Authority, 'judge' | 'begins' | 'touched' | 'teaches' | 'answer
 /** The question about a command that the data guard blocked. */
 const OUTSIDE = 'Run outside the data guard'
 
+/** Why a copy that Vecdo reads whole is the user's, and what it knows of a line outside the guard, for the check. */
+const COPIES_OUT = 'It writes outside the folders of its task, which only your word lets it.'
+const KEPT_FIRST = 'It only takes away what Vecdo keeps first, and an Undo brings that back.'
+const ONLY_MINIMUM =
+  'Vecdo cannot tell which files outside the folders of the task it changes, and keeps nothing of them first. It runs where the files of Vecdo and what starts programs stay closed, and nothing else.'
+
 /** How a command runs that the user lets run outside the data guard from their list. */
 const WITHOUT_GUARD = 'Once you let it, it runs as you, without a guard.'
 
@@ -1897,7 +1989,8 @@ interface Pass {
 
 /**
  * How a line runs outside the data guard: `once`, or without that guard from now on. `minimum`: in the minimum guard.
- * `noHooks`: without the hooks of a git that works in this folder, as nobody let one of them run.
+ * `noHooks`: without the hooks of a git that works in this folder, as nobody let one of them run. `opens`: in the data
+ * guard all the same, which has only these paths open besides, for a copy that the user asked for.
  */
 interface Outside {
   ran: 'once' | 'full'
@@ -1905,6 +1998,7 @@ interface Outside {
   used: string[]
   minimum: boolean
   noHooks?: string
+  opens?: string[] | undefined
 }
 
 /** What a line does, as `#judge` says it. */
