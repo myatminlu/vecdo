@@ -1,7 +1,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { namesPlace, type Own, placesOf, speaksOf } from '../src/step-names.ts'
+import { namesPlace, type Own, placesAt, placesOf, speaksOf } from '../src/step-names.ts'
 
 const OWN: Own = { folders: ['/work/shop', '/home/me/Shop'], folder: '/work/shop', names: ['Shop'] }
 const placed = (line: string, own = OWN) => placesOf(line, own).map(({ text }) => text)
@@ -68,9 +68,26 @@ test('words name a place as it is, or the folder that it lies in, and nothing th
   const fonts = `cp dist/a.ttf ${join(homedir(), 'Library/Fonts')}/`
   for (const words of ['~/Library/Fonts ထဲထည့်', 'into Library/Fonts please', '$HOME/Library/Fonts', '~/Library'])
     expect(unnamed(words, fonts), words).toEqual([])
-  expect(unnamed('as ~/Library/Fonts/Vector.ttf', fonts)).toEqual([])
+  expect(unnamed('as ~/Library/Fonts/a.ttf', fonts)).toEqual([])
   for (const words of ['~/Library/FontsOld', '~/Library/Fonts/old/', 'the fonts folder', '~/', '/Users', '/'])
     expect(unnamed(words, fonts), words).toHaveLength(1)
+  // Another file in the same folder is not the one that goes there, nor the folder with all that is in it.
+  expect(unnamed('as ~/Library/Fonts/Vector.ttf', fonts)).toHaveLength(1)
+  expect(unnamed('~/Old/a.txt ကို ဖျက်', `rm -rf ${join(homedir(), 'Old')}`)).toHaveLength(1)
+})
+
+test('of whole paths, as Vecdo found them, only the ones that words name are meant', () => {
+  const [one, other] = [join(homedir(), 'Fonts', 'one.ttf'), join(homedir(), 'Fonts', 'other.ttf')]
+  const unnamedOf = (words: string, paths: { goes?: string[]; takes?: string[] }) =>
+    placesAt({ goes: [], takes: [], ...paths }, OWN)
+      .filter((place) => !namesPlace(words, place))
+      .map(({ text, isTaken }) => (isTaken ? `takes ${text}` : text))
+  expect(unnamedOf(`${one} ကို ဖျက်ပေး`, { takes: [one, other] })).toEqual([`takes ${other}`])
+  expect(unnamedOf('~/Fonts/one.ttf', { goes: [one, other] })).toEqual([other])
+  expect(unnamedOf('~/Fonts ထဲကို', { goes: [one, other] })).toEqual([])
+  // A folder is not named by one file in it.
+  expect(unnamedOf('~/Fonts/one.ttf', { takes: [join(homedir(), 'Fonts')] })).toHaveLength(1)
+  expect(unnamedOf('anything', { goes: ['/work/shop/a.ttf'] })).toEqual([])
 })
 
 test('only words that speak of the step may still mean it, and none that would fit everything', () => {

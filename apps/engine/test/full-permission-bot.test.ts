@@ -157,7 +157,7 @@ test('what it may decide it decides first, yes or no, and what it leaves is left
   const third = await led('Third', note)
   await has('Third', 'finished')
   expect(await leftRows(world)).toMatchObject([
-    { chatId: third.id, category: 'tool', why: 'Vecdo Bot left it to you.' },
+    { chatId: third.id, category: 'tool', why: 'It changes a database, and Vecdo cannot keep first what goes.' },
   ])
   expect(await world.decisions()).toEqual([])
 })
@@ -252,7 +252,12 @@ test('taken back while the bot looks at something, it does not wait for the user
   await hands(world).hand(shop.workspaceId, false)
   await has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
-  expect(await leftRows(world)).toMatchObject([{ chatId: shop.id, why: 'Vecdo Bot does not lead this task any more.' }])
+  expect(await leftRows(world)).toMatchObject([
+    {
+      chatId: shop.id,
+      why: expect.stringMatching(/^Vecdo Bot does not lead this task any more\. It changes a database/),
+    },
+  ])
   await free()
   expect(await world.decisions()).toEqual([])
 })

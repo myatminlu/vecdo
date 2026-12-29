@@ -1478,9 +1478,10 @@ export const Decision = z.object({
   suggestion: z.object({ answer: z.string(), why: z.string(), at: z.int() }).nullable().optional(),
   /**
    * What Vecdo Bot may do about it, with why, as the engine told it from the command itself when it was asked. `null`:
-   * nothing, because nobody told it, so it is the user's. Older engines do not say it.
+   * nothing, because nobody told it, so it is the user's. Older engines do not say it. `theirs`: with full permission, why
+   * it is not done without anybody, like what the user's own words do not say, where Vecdo Bot may allow it.
    */
-  authority: z.object({ class: AuthorityClass, why: z.string() }).nullable().optional(),
+  authority: z.object({ class: AuthorityClass, why: z.string(), theirs: z.string().optional() }).nullable().optional(),
   /** Answered by Vecdo Bot. Never counted as an answer of the user, for nothing that Vecdo learns or allows. */
   byBot: z.boolean().optional(),
   /** What Vecdo Bot did with it, in a task that it leads while it may answer. Older engines do not say it. */

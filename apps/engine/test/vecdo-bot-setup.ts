@@ -23,6 +23,7 @@ import { startEngine } from '../src/engine.ts'
 import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
+import type { Trash } from '../src/trash.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
 import {
   ASKED_INSTRUCTIONS,
@@ -217,6 +218,8 @@ export async function setup({
   merging = undefined as { pollMs: number; waitMs: number; noChecksMs: number } | undefined,
   /** The folder with the skills of the user for every project, where a test adds one. */
   userSkills = undefined as string | undefined,
+  /** Where what goes to the Trash goes. That of the computer, unless a test wants its own. */
+  trash = undefined as Trash | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
@@ -331,6 +334,7 @@ export async function setup({
         ...(roomMs === undefined ? {} : { roomMs }),
         ...(merging ? { merging } : {}),
         ...(userSkills ? { userSkills } : {}),
+        ...(trash ? { trash } : {}),
       },
     )
   let engine = await open()

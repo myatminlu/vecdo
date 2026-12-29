@@ -103,11 +103,11 @@ export interface TheirStep {
   order?: Order | null
   /**
    * It would run outside the data guard, where their words were never looked at before the owner asked for that on
-   * 2026-12-28. Of what Vecdo reads whole and takes back, like a copy (copies.ts), all paths that it reads or changes,
-   * and the name of what may be run there later (`runs`). `exactly`: nobody can tell what it changes there, so only
-   * words that have the very command count, once.
+   * 2026-12-28. Of what Vecdo reads whole and takes back, like a copy (copies.ts), all paths to which it goes and that
+   * it takes from there, or away, and the name of what may be run there later (`runs`). `exactly`: nobody can tell what
+   * it changes there, so only words that have the very command count, once.
    */
-  outside?: { paths: readonly string[]; runs: string | null } | 'exactly' | undefined
+  outside?: { goes: readonly string[]; takes: readonly string[]; runs: string | null } | 'exactly' | undefined
 }
 
 /** The words that ask for it. */
@@ -317,7 +317,7 @@ export class TheirWords {
       namesOnly: ({ chatId: of, own, chips }) =>
         of === chatId || namesIt({ text: own, chips }, { ...target, projectId: null, project: null }),
       speaks: (text) => speaksOf(text, step),
-      places: beyond && beyond !== 'exactly' ? placesAt(beyond.paths, own) : placesOf(step.line, own),
+      places: beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own),
       exactly: beyond === 'exactly' ? step.line : null,
       runs: beyond === 'exactly' ? 'this command' : (beyond?.runs ?? null),
       about: (one) => this.#aboutAnother(one, target),
@@ -749,9 +749,9 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   // Of a "yes" they have to have seen where it goes, however new it is.
   const unnamed = isOlder || !speaks(one.typed) ? places.find((place) => !namesPlace(said, place)) : undefined
   if (!unnamed) return null
-  return unnamed.ways.length === 0
-    ? `Vecdo cannot read a part of it (${inLine(unnamed.text, 120)}), so nobody can tell whether you meant that.`
-    : `It goes to “${inLine(unnamed.text, 120)}”, which your words do not name.`
+  if (unnamed.ways.length === 0)
+    return `Vecdo cannot read a part of it (${inLine(unnamed.text, 120)}), so nobody can tell whether you meant that.`
+  return `It ${unnamed.isTaken ? 'takes' : 'goes to'} “${inLine(unnamed.text, 200)}”, which your words do not name.`
 }
 
 /** Whether words have a command itself, as they would write it down: with other gaps, but with every word of it. */

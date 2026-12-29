@@ -1263,9 +1263,6 @@ export class Decisions {
       if (asked && 'told' in asked) return asked
       if (asked) theirs = { ...theirs, why: asked.instead ? asked.why : `${theirs.why} ${asked.why}` }
     }
-    // For their list, where the reason does not say it already: the minimum guard is only for what nobody let run.
-    const letThen = !full || closed || unguarded ? '' : ` ${WITHOUT_GUARD}`
-    if (theirs) theirs = { ...theirs, why: theirs.why + letThen }
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const fullAccess = {
       label: FULL_ACCESS,
@@ -1296,7 +1293,7 @@ export class Decisions {
           category: concern.category,
           own: concern.own,
           way,
-          why: why === undefined ? theirs?.why : why + letThen,
+          why: why ?? theirs?.why,
         }
       }),
     ]
@@ -1384,7 +1381,8 @@ export class Decisions {
     const databases = await this.#keepDatabases(turn, line.detail, taken, goes)
     this.#mustRun(turn)
     // One row for the whole line, of the question that it would have been: where it runs.
-    const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'fullPermission', unread: undefined }
+    const by = words === undefined ? 'fullPermission' : 'words'
+    const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by, unread: undefined }
     const about = { asked: false, folder: null, backup: kept ?? databases.first, words }
     this.#passed(turn, { ...line, open: [], passes: [outside] }, about)
     return { told: databases.tell(toldOf(line.passes)), folder }
@@ -1423,7 +1421,7 @@ export class Decisions {
       kinds: [...step.kinds.filter((kind) => !takes || kind !== 'unkept'), 'outside'],
       titles: [...step.titles, read ? 'Copy files out of the folder of the task' : OUTSIDE],
       facts: [...(step.facts ?? []), read ? copiesInWords(read) : takes ? KEPT_FIRST : ONLY_MINIMUM],
-      outside: read ? { paths: read.places, runs: read.runs } : takes ? { paths: [], runs: null } : 'exactly',
+      outside: read ?? (takes ? { goes: [], takes: [], runs: null } : 'exactly'),
     })
     if (!asked) return read ? { why, instead: true } : null
     if ('why' in asked) return read ? { why: `${why} ${asked.why}`, instead: true } : asked
@@ -1494,7 +1492,7 @@ export class Decisions {
       theirs &&
       (await this.#words?.ask(turn, {
         ...{ line: detail, titles: [title], facts: [`They go to the ${TRASH}, from where they can be put back.`] },
-        ...{ kinds: ['outside'], outside: { paths, runs: null } },
+        ...{ kinds: ['outside'], outside: { goes: [], takes: paths, runs: null } },
       }))
     const words = asked && 'words' in asked ? asked.words : undefined
     if (full && (!theirs || words !== undefined)) {
@@ -1927,9 +1925,6 @@ const COPIES_OUT = 'It writes outside the folders of its task, which only your w
 const KEPT_FIRST = 'It only takes away what Vecdo keeps first, and an Undo brings that back.'
 const ONLY_MINIMUM =
   'Vecdo cannot tell which files outside the folders of the task it changes, and keeps nothing of them first. It runs where the files of Vecdo and what starts programs stay closed, and nothing else.'
-
-/** How a command runs that the user lets run outside the data guard from their list. */
-const WITHOUT_GUARD = 'Once you let it, it runs as you, without a guard.'
 
 /** Why something stays the user's with full permission, `null` for what does not. */
 const theirsOf = (fate: Fate): IsTheirs | null => (fate.does === 'critical' ? fate : null)

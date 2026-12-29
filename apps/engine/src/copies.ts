@@ -30,10 +30,11 @@ export interface Copies {
   /** What it makes: files that are not there yet, and of a new folder only that. */
   made: readonly string[]
   /**
-   * From where it comes, unless that is a folder of the task, and where it goes, as the line says it, and as the system
-   * finds it where that is another place.
+   * Where each of what the line names goes, and from where that comes unless it is a folder of the task: as the line says
+   * it, and as the system finds it where that is another place.
    */
-  places: readonly string[]
+  goes: readonly string[]
+  takes: readonly string[]
   /** The name of a file among them that may be run, or that says what is run. `null`: there is none. */
   runs: string | null
 }
@@ -150,7 +151,9 @@ function readCopies(
   const files: { from: string; to: string }[] = []
   const over = new Set<string>()
   const made: string[] = []
-  const places = new Set<string>()
+  const folders = new Set<string>()
+  const goes = new Set<string>()
+  const takes = new Set<string>()
   let runs: string | null = null
   let count = 0
   const closed = closedAnyway(home)
@@ -193,7 +196,9 @@ function readCopies(
   const make = (path: string, kind: Kind): void => {
     mayWrite(path)
     if (kindAt(dirname(path)) !== 'folder')
-      throw new Unfit(`The folder ${called(dirname(path))} is not there. Make it first in the same line, with mkdir -p.`)
+      throw new Unfit(
+        `The folder ${called(dirname(path))} is not there. Make it first in the same line, with mkdir -p.`,
+      )
     kinds.set(path, kind)
     if (!isOwn(path) && !made.some((top) => isInside(top, path))) made.push(path)
   }
@@ -240,11 +245,24 @@ function readCopies(
       continue
     }
     const words = given[0] === '--' ? given.slice(1) : given
-    const options = words.slice(0, Math.max(words.findIndex((word) => !word.startsWith('-')), 0))
+    const options = words.slice(
+      0,
+      Math.max(
+        words.findIndex((word) => !word.startsWith('-')),
+        0,
+      ),
+    )
     const paths = words.slice(options.length)
-    if (!options.every((option) => OPTIONS[name]?.test(option)) || paths.some((path) => path.startsWith('-'))) return null
+    if (!options.every((option) => OPTIONS[name]?.test(option)) || paths.some((path) => path.startsWith('-')))
+      return null
     if (name === 'mkdir') {
-      for (const path of paths) makeFolders(found(whole(path)))
+      for (const path of paths) {
+        const real = found(whole(path))
+        makeFolders(real)
+        if (isOwn(real)) continue
+        folders.add(whole(path))
+        if (called(real) !== called(whole(path))) folders.add(called(real))
+      }
       continue
     }
     const to = paths.pop()
@@ -263,17 +281,27 @@ function readCopies(
       // With a / at its end cp of macOS takes what is in a folder, and not the folder.
       if (/(?:^|\/)\.?$/.test(path)) throw new Unfit(`Name “${path}” without what stands at its end.`)
       const from = whole(path)
-      copy(from, isInto ? join(target, basename(from)) : target, options.some((option) => /[Rra]/.test(option)))
+      const [there, shown] = [target, named].map((folder) => (isInto ? join(folder, basename(from)) : folder)) as [
+        string,
+        string,
+      ]
+      copy(
+        from,
+        there,
+        options.some((option) => /[Rra]/.test(option)),
+      )
+      if (isOwn(target)) continue
+      goes.add(shown)
+      if (called(there) !== called(shown)) goes.add(called(there))
       const real = found(from)
-      if (isOwn(target) || isOwn(real)) continue
-      places.add(from)
-      if (called(real) !== called(from)) places.add(called(real))
+      if (isOwn(real)) continue
+      takes.add(from)
+      if (called(real) !== called(from)) takes.add(called(real))
     }
-    if (isOwn(target)) continue
-    places.add(named)
-    if (called(target) !== called(named)) places.add(called(target))
   }
-  return { files, over: [...over], made, places: [...places], runs }
+  // Who names what goes into a new folder names that folder too.
+  for (const one of folders) if (![...goes].some((path) => isInside(one, path))) goes.add(one)
+  return { files, over: [...over], made, goes: [...goes], takes: [...takes], runs }
 }
 
 const isRun = (path: string, { mode }: Stats): boolean => (mode & 0o111) !== 0 || RUN_FILE.test(path)

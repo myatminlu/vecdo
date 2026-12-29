@@ -48,6 +48,8 @@ import { botHalted } from './vecdo-bot-words.ts'
 export interface Judged {
   class: AuthorityClass
   why: string
+  /** With full permission: why it is not done without anybody, where the bot may allow it (`Decision.authority`). */
+  theirs?: string | undefined
 }
 
 const judgedAs =
@@ -154,9 +156,10 @@ export function judge(parts: readonly Part[], { computer, minimum, outside }: Wh
     return C('The line does more than what Vecdo would keep first.')
   if (computer && parts.some(({ category }) => category !== 'question'))
     return C('It changes this computer, outside every project.')
-  if (parts.some(({ category }) => category === 'guard')) {
+  const guard = parts.find(({ category }) => category === 'guard')
+  if (guard) {
     if (!minimum) return C('This computer has no minimum guard, in which alone the bot lets something run outside.')
-    if (outside) return C(readFromOutside(outside))
+    if (outside) return C(guard.why ?? readFromOutside(outside))
   }
   if (outside && !AFTER_OUTSIDE_TEXT && parts.some(({ script }) => script)) return C(readFromOutside(outside))
   return worst
@@ -349,7 +352,9 @@ export class Authority {
   judge(chatId: string, parts: readonly Part[]): Judged {
     const { computer } = this.#store.getProject(this.#store.projectOf(chatId))
     const outside = this.#store.outsideOf(chatId)?.what ?? null
-    return judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
+    const judged = judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
+    const theirs = parts.find(({ why }) => why)?.why
+    return theirs && (judged.class === 'A' || judged.class === 'B') ? { ...judged, theirs } : judged
   }
 
   /**
@@ -406,11 +411,11 @@ export class Authority {
     const { class: name, why } = this.#judgedNow(decision)
     // Whether it answers now makes no difference to what it may never allow.
     if (name === 'N' || (name === 'C' && !this.#ruleFor(decision))) return why
-    const answersNot = this.#whyNot(chatId)
-    if (answersNot) return answersNot
-    if (this.#unguarded(turnId)) return NO_GUARD
-    if ('problem' in botWorker(this.#store, { now: this.#now() })) return NO_LOGIN
-    return null
+    const nobody =
+      this.#whyNot(chatId) ??
+      (this.#unguarded(turnId) ? NO_GUARD : null) ??
+      ('problem' in botWorker(this.#store, { now: this.#now() }) ? NO_LOGIN : null)
+    return nobody && notDecided(decision, nobody)
   }
 
   /**
@@ -930,13 +935,13 @@ export class Authority {
       const { id, bot } = decision
       if (bot?.did !== 'looks' || this.#busy.has(id) || !when(bot.at, decision)) continue
       if (this.#unasked(decision)) {
-        this.#without(decision, left)
+        this.#without(decision, notDecided(decision, left))
         continue
       }
       // The user leads its task again, and with full permission nothing about a permission waits for them there either.
       if (decision.category !== 'question' && this.#store.setsAside(decision.chatId)) {
         const { class: name, why } = this.#judgedNow(decision)
-        this.#decisions.setAsideNow(id, name === 'A' || name === 'B' ? left : why)
+        this.#decisions.setAsideNow(id, name === 'A' || name === 'B' ? notDecided(decision, left) : why)
         continue
       }
       if (!this.#store.setBotAnswer(id, { ...bot, did: 'left', left }, this.#row('left', decision, null))) continue
@@ -1103,6 +1108,16 @@ const atMost = (most: (typeof CARRIED_SURE)[number], carried: Kept): Kept =>
 /** Whether the bot answered this already, and it is the user's all the same. */
 export const triedBefore = ({ bot }: Pick<Decision, 'bot'>) =>
   bot?.did === 'prepared' || (bot?.did === 'left' && bot.answer !== null)
+
+/**
+ * Why something is not done that the bot may allow and did not decide: with what the engine found itself, like what the
+ * user's own words do not say, because that is what they can change.
+ */
+const notDecided = ({ authority }: Pick<Decision, 'authority'>, left: string): string => {
+  const theirs = authority?.theirs
+  if (!theirs) return left
+  return left === LEFT ? theirs : `${left} ${theirs}`
+}
 
 const GONE = 'It was answered or dropped meanwhile, so there is nothing to answer any more.'
 const LEFT = 'Vecdo Bot left it to you.'

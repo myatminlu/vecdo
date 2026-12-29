@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Critical } from './full-permission.ts'
 import { isInside } from './platform.ts'
 import { ASSIGNMENT, callsIn, HOME_WORD, programOf } from './shell.ts'
@@ -16,6 +16,10 @@ export interface Place {
   text: string
   /** Empty for one that the line does not say, like a variable: no words name that. */
   ways: readonly string[]
+  /** The names of what else stands in the line: with one of these after it, a folder is named too, because that goes there. */
+  within?: readonly string[]
+  /** It is what the step takes from there, or away, and not where it goes. */
+  isTaken?: true
 }
 
 /** What belongs to a task, so that nobody has to name it. */
@@ -197,23 +201,32 @@ const UNREAD: Place = { text: 'a line that Vecdo cannot read', ways: [] }
 export function placesOf(line: string, own: Own): Place[] {
   const values = valuesIn(line)
   if (values === null) return [UNREAD]
+  const within = [...new Set(values.map(({ value }) => basename(value)).filter((name) => /^[^.~$]/.test(name)))]
   const places = new Map(values.flatMap((value) => placesIn(value, own)).map((place) => [place.text, place]))
-  return [...places.values()]
+  return [...places.values()].map((place) => ({ ...place, within }))
 }
 
-/** The same of whole paths that Vecdo found itself, like those of a copy (copies.ts). */
-export const placesAt = (paths: readonly string[], own: Own): Place[] => paths.flatMap((path) => pathOf(path, own))
+/** The same of whole paths that Vecdo found itself, like those of a copy (copies.ts): where it goes, and what it takes. */
+export const placesAt = ({ goes, takes }: { goes: readonly string[]; takes: readonly string[] }, own: Own): Place[] => [
+  ...takes.flatMap((path) => pathOf(path, own).map((place) => ({ ...place, isTaken: true as const }))),
+  ...goes.flatMap((path) => pathOf(path, own)),
+]
 
 /** A folder deeper than this from the top of the computer, or from the home folder, says itself which one it is. */
 const DEEP = 2
 
-/** Whether words name a place: as it is, or the folder in which it lies. */
-export function namesPlace(text: string, { ways }: Place): boolean {
+/**
+ * Whether words name a place: as it is, or the folder in which it lies. Who names another file of that folder names
+ * neither.
+ */
+export function namesPlace(text: string, { ways, within = [] }: Place): boolean {
   return ways.some((way) => {
     if (!/[/\\]/.test(way)) return standsIn(text, way)
     const home = /^(?:~|\$HOME|\$\{HOME\})\//.exec(way)?.[0] ?? null
     const isWhole = home !== null || way.startsWith('/')
-    for (let up = way.replace(/[/\\]+$/, ''); ; up = dirname(up)) {
+    const itself = way.replace(/[/\\]+$/, '')
+    if (within.some((name) => standsIn(text, `${itself}/${name}`, true))) return true
+    for (let up = itself; ; up = dirname(up)) {
       const parts = (home === null ? up : up.slice(home.length)).split('/').filter(Boolean)
       if (parts.length < (home !== null || isInHome(up) ? 1 : DEEP) || up === home?.slice(0, -1)) return false
       if (standsIn(text, up, true)) return true
@@ -228,8 +241,7 @@ const isInHome = (path: string) => path !== homedir() && isInside(homedir(), pat
 /** Whether a text has this by itself, and not as a part of something longer, like db.example.com in db.example.com.evil. */
 function standsIn(text: string, what: string, isPath = false): boolean {
   const before = isPath ? '(?<![\\w.~/$}-])' : '(?<![\\w-]|\\w\\.)'
-  // After a folder may stand the name of a file in it, which is the one that they mean.
-  const after = isPath ? '(?:/[^/\\s]*\\.\\w+|/?)(?![\\w/-]|\\.\\w)' : '(?![\\w-]|\\.\\w)'
+  const after = isPath ? '/?(?![\\w/-]|\\.\\w)' : '(?![\\w-]|\\.\\w)'
   return new RegExp(`${before}${escaped(what)}${after}`, 'i').test(text)
 }
 
@@ -251,7 +263,7 @@ const SAID: Partial<Record<Critical, RegExp>> = {
   main: /merge|\bmain\b|\bmaster\b|\bpush|ပေါင်း/i,
   unkept: /delet|remov|drop|clear|clean|eras|empty|reset|ဖျက်|ရှင်း|ဖယ်|ဖြုတ်/i,
   send: /send|mail|post|messag|comment|repl(?:y|ies)|invit|notif|ပို့|တင်|ရေး|ဖိတ်/i,
-  outside: /cop(?:y|ies)|install|move|\bput\b|\brun\b|guard|ကူး|ထည့်|သွင်း|ရွှေ့|တင်/i,
+  outside: /cop(?:y|ies)|install|move|\bput\b|\brun\b|guard|trash|delet|clean|ကူး|ထည့်|သွင်း|ရွှေ့|တင်|ဖျက်|ရှင်း|ဖယ်/i,
 }
 
 /** Words that stand in every line and every message, and say nothing of which step is meant. */

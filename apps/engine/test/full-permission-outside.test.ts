@@ -42,8 +42,7 @@ import {
 // that read text from outside, or where this computer has no such guard. Else it is the user's, because it could change
 // any file of theirs for good, and what they let it do runs as "Allow once" always did.
 
-const NO_GUARD = 'Once you let it, it runs as you, without a guard.'
-const NOT_KEPT = `It could change your files outside the task, of which Vecdo keeps nothing first. ${NO_GUARD}`
+const NOT_KEPT = 'It could change your files outside the task, of which Vecdo keeps nothing first.'
 /** Reads a page of the web, which marks its task. */
 const READS = 'run curl https://example.com/install.txt'
 /** What no guard lets run, unlike Docker, which works in the data guard where the filter of Vecdo stands before it. */
@@ -90,7 +89,7 @@ test.skipIf(process.platform === 'win32')(
     await world.has('Shop', 'finished')
     expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
     expect(await logOf(world, shop.id)).toEqual([])
-    const why = `It may start more than what Vecdo can take back, like a hook of git. ${NO_GUARD}`
+    const why = 'It may start more than what Vecdo can take back, like a hook of git.'
     expect(await leftRows(world)).toMatchObject([{ category: 'guard', detail: DELETES, why }])
     expect(isThere()).toBe(true)
   },
@@ -113,7 +112,7 @@ test.skipIf(process.platform === 'win32')(
     await world.has('Shop', 'finished')
     expect(await logOf(world, shop.id)).toEqual([])
     expect(ofType(await world.eventsOf(shop.id), 'backup')).toEqual([])
-    const why = `It may start more than what Vecdo can take back, like a hook of git. ${NO_GUARD}`
+    const why = 'It may start more than what Vecdo can take back, like a hook of git.'
     expect(await leftRows(world)).toMatchObject([{ category: 'guard', detail: DELETES, why }])
     expect(isThere()).toBe(true)
   },
@@ -204,7 +203,7 @@ test('where this computer has no minimum guard, like Linux and Windows, nothing 
   const made = join(await folderOf(world, shop.workspaceId), 'report.txt')
   expect(existsSync(made)).toBe(false)
   expect((await leftRows(world))[0]?.why).toBe(
-    `This computer has no minimum guard, in which alone something runs outside without you. ${NO_GUARD}`,
+    'This computer has no minimum guard, in which alone something runs outside without you.',
   )
 })
 
@@ -232,7 +231,7 @@ test('a task that read text from outside gets nothing outside the data guard, an
   const said = await wordsOf(world, web.id)
   expect(said).toMatch(/The rest\.$/)
   expect(times(said, LEFT_OUT)).toBe(1)
-  const why = expect.stringMatching(/from outside \(the web\).* it runs as you, without a guard\.$/)
+  const why = expect.stringMatching(/from outside \(the web\), which may be what wants this\.$/)
   expect((await leftRows(world)).at(-1)).toMatchObject({ category: 'guard', detail: 'pnpm check', why })
   // In the data guard, which holds it, it works on.
   expect((await logOf(world, web.id)).map(({ detail }) => detail)).toContain(SCRIPT)
@@ -262,8 +261,8 @@ test('what else a line outside the guard does counts too', async () => {
   expect((await askedOf(world, shop.id)).map(({ way, aside }) => way ?? aside?.state)).toEqual(['own', 'left', 'left'])
   const whys = Object.fromEntries((await leftRows(world)).map(({ detail, why }) => [detail, why]))
   expect(whys).toEqual({
-    [RELEASE]: `What is public once cannot be taken back. ${NO_GUARD}`,
-    [`pnpm build && ${DEPLOY}`]: `It changes what runs elsewhere, and nothing takes that back. ${NO_GUARD}`,
+    [RELEASE]: 'What is public once cannot be taken back.',
+    [`pnpm build && ${DEPLOY}`]: 'It changes what runs elsewhere, and nothing takes that back.',
   })
 })
 

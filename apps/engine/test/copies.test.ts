@@ -37,11 +37,11 @@ test('one file into a folder of theirs, new or over the one that is there', () =
   const first = copies(`cp Vector.ttf ${fonts}/`)
   expect(first).toEqual({
     files: [{ from: join(task, 'Vector.ttf'), to }],
-    ...{ over: [], made: [to], places: [fonts], runs: null },
+    ...{ over: [], made: [to], goes: [to], takes: [], runs: null },
   })
   writeFileSync(to, 'old')
   const again = copies(`/bin/cp -pf ./Vector.ttf ${to}`)
-  expect(again).toMatchObject({ over: [to], made: [], places: [to] })
+  expect(again).toMatchObject({ over: [to], made: [], goes: [to] })
   expect(copiesInWords(again)).toContain(`${to.replace(/^\/private/, '')}, which is there already`)
   expect(sameCopies(first, copies(`cp Vector.ttf ${fonts}/`))).toBe(false)
   expect(goesInto(first)).toBe(fonts.replace(/^\/private(?=\/var)/, ''))
@@ -59,7 +59,14 @@ test('names with gaps, the home folder and more than one step of the same line',
     join(own, 'Vector.ttf'),
     join(fonts, 'Vector.ttf'),
   ])
-  expect(read.places).toEqual([own, fonts])
+  expect(read.goes).toEqual(read.files.map(({ to }) => to))
+  // A new folder is named by what goes into it, and by itself where nothing does.
+  const [one, other] = [join(home, 'Documents', 'One'), join(home, 'Documents', 'Other')]
+  const both = 'mkdir -p ~/Documents/One ~/Documents/Other && cp Vector.ttf ~/Documents/One/'
+  expect(copies(both).goes).toEqual([join(one, 'Vector.ttf'), other])
+  // What comes from elsewhere is said too, unless it is of the task.
+  writeFileSync(join(home, 'notes.txt'), 'theirs')
+  expect(copies('cp ~/notes.txt Vector.ttf ~/Library/Fonts/').takes).toEqual([join(home, 'notes.txt')])
 })
 
 test('a folder with all that is in it, also into one that is there', () => {
@@ -117,7 +124,9 @@ test('a way through a link or .. is never hidden', () => {
   symlinkSync(hidden, join(home, 'Desk'))
   const read = copies('cp Vector.ttf ~/Desk/')
   expect(read.made).toEqual([join(hidden, 'Vector.ttf')])
-  expect(read.places).toEqual([join(home, 'Desk'), hidden.replace(/^\/private/, '')])
+  expect(read.goes).toEqual(
+    [join(home, 'Desk'), hidden.replace(/^\/private/, '')].map((one) => join(one, 'Vector.ttf')),
+  )
   // Through a link in the place of a file another file would be written.
   writeFileSync(join(home, 'secret.txt'), 'theirs')
   symlinkSync(join(home, 'secret.txt'), join(fonts, 'Vector.ttf'))
