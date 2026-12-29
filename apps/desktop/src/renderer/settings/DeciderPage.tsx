@@ -156,7 +156,7 @@ export function DeciderPage({
           />
           <SettingsRow
             name="Who thinks"
-            detail="Better when it is not the agent that works on the task. With your logins, never an API key."
+            detail="Better when it is not the agent that works on the task. With your accounts, never an API key."
             control={
               <Choice
                 ref={thinkerChoice}

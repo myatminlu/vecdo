@@ -364,7 +364,7 @@ function AccountRow({
                 disabled={busy !== null}
                 title={
                   starts
-                    ? 'New tasks start on the login of your last message again'
+                    ? 'New tasks start on the account of your last message again'
                     : 'New tasks start on it, also after a message on another one'
                 }
                 onClick={() =>
