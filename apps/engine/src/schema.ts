@@ -141,6 +141,11 @@ export const projects = sqliteTable('project', {
   access: text({ enum: ['guarded', 'full'] })
     .notNull()
     .default('guarded'),
+  /**
+   * The user left it out of Full access for every project (`Settings.fullAccess`): they chose the guard for it, and that
+   * counts more, also after they turn that off and on again.
+   */
+  keptGuarded: integer('kept_guarded', { mode: 'boolean' }).notNull().default(false),
   /** Full permission in this project alone, which counts only with the signature of an app. `null`: as in the settings. */
   fullPermission: integer('full_permission', { mode: 'boolean' }),
   /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
@@ -476,6 +481,8 @@ export const passed = sqliteTable(
     backupId: text('backup_id'),
     /** The words of the user that asked for it. */
     words: text(),
+    /** How it ended, of what ran outside the guard: the engine ran it itself, and the chat does not say it. */
+    ended: text({ enum: ['well', 'failed'] }),
   },
   (t) => [
     index('passed_at').on(t.at),

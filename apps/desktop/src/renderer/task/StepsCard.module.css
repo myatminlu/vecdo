@@ -1,0 +1,116 @@
+/* What was left out, as Vecdo shows it once: a card like that of a question, with nothing in it that waits for a press. */
+.card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.title {
+  composes: uiStrong main from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chip {
+  composes: meta from "../type.module.css";
+  flex: none;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  color: var(--text-quiet);
+}
+
+.chip[data-look="waits"] {
+  background: color-mix(in srgb, var(--status-waiting) 15%, transparent);
+  color: var(--status-waiting);
+}
+
+.chip[data-look="well"] {
+  background: color-mix(in srgb, var(--status-done) 15%, transparent);
+  color: var(--status-done);
+}
+
+.chip[data-look="bad"] {
+  background: color-mix(in srgb, var(--status-danger) 15%, transparent);
+  color: var(--status-danger);
+}
+
+.task {
+  composes: ui quiet from "../type.module.css";
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-decoration-color: var(--line-focus);
+  text-underline-offset: 3px;
+}
+
+.task:hover {
+  color: var(--text-main);
+}
+
+.task:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.step + .step {
+  padding-top: 10px;
+  border-top: 1px solid var(--line-card);
+}
+
+/* All of it stands there: who says yes to it has to see it to its end. */
+.command {
+  composes: code soft from "../type.module.css";
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--bg-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.words {
+  composes: ui soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+}
+
+.beside {
+  composes: meta quiet from "../type.module.css";
+  flex: 1 1 200px;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+}

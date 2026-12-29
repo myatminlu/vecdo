@@ -4,11 +4,11 @@ import { answerSubject, wordsSubject, writerOf } from '@vecdo/protocol'
 import type { Checker } from './checker.ts'
 import { type Critical, DONE_BY } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
+import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { plainYes } from './plain-yes.ts'
 import { namePattern, namesPlace, type Place, placesAt, placesOf, speaksOf } from './step-names.ts'
-import { endOf } from './steps.ts'
 import type { ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
@@ -144,6 +144,8 @@ interface Said extends Whose {
    * them. `others`: it was not. `tooSoon`: they cannot have read it by then.
    */
   yesTo?: 'this' | 'others' | 'tooSoon' | undefined
+  /** With Reply, to what Vecdo had shown them: to this step, maybe among others, or only to `others`. */
+  repliesTo?: 'this' | 'others' | undefined
 }
 
 /** From when on the words of the user count for a step. */
@@ -321,7 +323,7 @@ export class TheirWords {
     // Words that ask for it by themselves too may ask for it again and again, as the check reads them.
     const isYes = asks.yesTo === 'this' || (asks.isShown && whyItCounts({ ...asks, isShown: false }, counts) !== null)
     if (!isYes) return null
-    const ran = before.find((one) => this.#endOf(one, done) !== 'failed')
+    const ran = before.find((one) => endOfPassed(this.#store, one, done) !== 'failed')
     return ran ? `It ran at ${clock(ran.at)} because you said yes to it, and a yes lets it run once.` : null
   }
 
@@ -487,14 +489,18 @@ export class TheirWords {
   #afterShown(
     { chatId, seq, at, text }: { chatId: string; seq: number; at: number; text: string },
     shown: readonly ShownStep[],
-  ): Pick<Said, 'isShown' | 'yesTo'> {
+  ): Pick<Said, 'isShown' | 'yesTo' | 'repliesTo'> {
     const before = shown.filter((step) => step.chatId === chatId && step.seq < seq)
-    const isShown = before.some((step) => at - step.at >= READ_MS)
+    const replied = this.#store.quoteAt(chatId, seq)?.steps
+    // What they reply to they had before them, however short a time it stood there.
+    const isRead = ({ id, at: shownAt }: ShownStep) => replied?.includes(id) === true || at - shownAt >= READ_MS
+    const repliesTo = replied && (before.some(({ id }) => replied.includes(id)) ? 'this' : 'others')
+    const isShown = repliesTo === undefined ? before.some(isRead) : repliesTo === 'this'
     const steps = plainYes(text) === null ? [] : yesTo(answersTo(this.#store, { chatId, seq, at }), text)
-    if (steps.length === 0) return { isShown }
+    if (steps.length === 0) return { isShown, repliesTo }
     const those = before.filter(({ id }) => steps.includes(id))
-    if (those.length === 0) return { isShown, yesTo: 'others' }
-    return { isShown, yesTo: those.some((step) => at - step.at >= READ_MS) ? 'this' : 'tooSoon' }
+    if (those.length === 0) return { isShown, repliesTo, yesTo: 'others' }
+    return { isShown, repliesTo, yesTo: those.some(isRead) ? 'this' : 'tooSoon' }
   }
 
   /** The words of agents in a message, which never change, told apart (whose-words.ts). */
@@ -637,7 +643,19 @@ export class TheirWords {
   #shownFacts(chatId: string, written: Said[], step: TheirStep): string[] {
     const after = written.filter(({ isShown }) => isShown)
     const last = this.#shownTo(chatId, step).at(-1)
-    if (after.length === 0 || !last) return []
+    const times = (to: Said['repliesTo']) =>
+      written.flatMap(({ repliesTo, at }) => (repliesTo === to ? [clock(at)] : [])).join(', ')
+    const replies = [
+      ...(times('this')
+        ? [`These messages are replies to exactly what Vecdo, the app, had shown them of this step: ${times('this')}.`]
+        : []),
+      ...(times('others')
+        ? [
+            `These messages are replies to other steps that Vecdo, the app, had shown them, so a "yes" in them, or "this", is about those alone: ${times('others')}.`,
+          ]
+        : []),
+    ]
+    if (after.length === 0 || !last) return replies
     const pull = pullOf(step.line)
     const all = this.#store.shownSteps({ shownIn: last.chatId }, this.#now() - STANDS_MS).filter(({ asks }) => asks)
     const together = all.filter(({ seq, id }) => seq === last.seq && id !== last.id).length
@@ -655,6 +673,7 @@ export class TheirWords {
             `After it Vecdo showed them ${later === 1 ? 'another step' : `${later} other steps`} there that waited for their yes, before their newest words. A yes that says nothing more is about what was shown last, and not about this one.`,
           ]
         : []),
+      ...replies,
     ]
   }
 
@@ -695,33 +714,12 @@ export class TheirWords {
       .map((step) => {
         const { at, chatId: of, detail, title } = step
         const line = `(${clock(at)}) “${inLine(withoutSecrets(detail ?? title), 200)}”`
-        const ended = ENDED[this.#endOf(step, done)]
+        const ended = ENDED[endOfPassed(this.#store, step, done)]
         if (of === chatId) return `${line}, ${ended}`
         const { name, projectId } = this.#store.getWorkspace(this.#store.getChat(of).workspaceId)
         return `${line} in the task ${named(name)} of the project ${named(this.#store.getProject(projectId).name)}, ${ended}`
       })
       .join('; ')
-  }
-
-  /**
-   * How a step ended, as the CLI said it and never as an agent says it: the log has a step before it runs, so one that
-   * failed stands there too. Of the same line more than once in a turn one that went well counts for all of them, and
-   * where not each of them has ended, its words hide how (`endOf`), or Vecdo does not find it again, like a tool, it is
-   * not known.
-   */
-  #endOf({ turnId, detail }: Passed, done: Passed[]): keyof typeof ENDED {
-    if (detail === null) return 'unknown'
-    const events = this.#store.readTurn(turnId)
-    const ends = new Map(events.flatMap((event) => (event.type === 'tool.finished' ? [[event.id, event]] : [])))
-    const ended = events.flatMap((event) => {
-      if (event.type !== 'tool.started' || event.kind !== 'command' || !isKept(detail, event.title)) return []
-      const end = ends.get(event.id)
-      return end && !end.instead ? [endOf(event.title, end.ok)] : []
-    })
-    if (ended.includes('well')) return 'well'
-    const times = done.filter((one) => one.turnId === turnId && one.detail === detail).length
-    const allFailed = ended.length > 0 && ended.length >= times && ended.every((end) => end === 'failed')
-    return allFailed ? 'failed' : 'unknown'
   }
 
   /** What the agent of the task was given to do in this turn, where the user did not write it. */
@@ -772,15 +770,6 @@ const ENDED = {
   unknown: 'of which Vecdo does not know how it ended',
 } as const
 
-/** Whether a command is the one that the log has, which has it without passwords and keys. */
-const isKept = (kept: string | null, line: string): boolean => kept !== null && isKeptOf(kept, withoutSecrets(line))
-
-/** Whether this is what the log has as `kept`, like the words of the user or a command: of a long one only the beginning. */
-function isKeptOf(kept: string, text: string): boolean {
-  const begins = kept.replace(/… \([\d,]+ more letters\)$/, '')
-  return begins === kept ? text === kept : text.startsWith(begins)
-}
-
 /**
  * Why words of theirs cannot ask for a step, for them. `null`: they may. It says only what is so: how they get it done
  * all the same, Vecdo tells them once beside the step itself (left-steps.ts), so that no sentence is promised here that is
@@ -806,6 +795,8 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   if (one.yesTo === 'others') return 'You said yes to what Vecdo had shown you last, and this was not among that.'
   if (one.yesTo === 'tooSoon')
     return 'You said yes in the moment in which Vecdo showed you this, so that may have been to something else.'
+  if (one.repliesTo === 'others' && !names({ ...one, text: one.typed, about: [] }) && !speaks(one.typed))
+    return 'You wrote that as a reply to other steps, so it counts for those alone.'
   // They saw the line itself, with all that it names.
   if (one.isShown) return null
   if (only && !only.names(one)) return `It is not of this task, and your words do not name ${only.what}.`

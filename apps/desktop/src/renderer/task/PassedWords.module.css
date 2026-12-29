@@ -1,0 +1,12 @@
+/* The own words of the user, beside what Vecdo Bot made of them. */
+.passed {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.what {
+  composes: meta quiet from "../type.module.css";
+}

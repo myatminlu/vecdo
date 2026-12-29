@@ -1,4 +1,4 @@
-import type { About, BotSettings, Manages, Quote, Reference, VecdoBot } from '@vecdo/protocol'
+import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, VecdoBot } from '@vecdo/protocol'
 import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
@@ -468,7 +468,7 @@ function BotChat({
     id: string,
     message: ReturnType<typeof outgoing>,
     about: About | null = null,
-    replies: Quote | null = null,
+    replyTo: ReplyTo | null = null,
     typed = false,
   ) => {
     const { accountId, model } = bot.next ??
@@ -479,7 +479,7 @@ function BotChat({
       attachments: uploadsOf(message.files),
       ...(message.folders.length > 0 ? { folders: message.folders } : {}),
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
-      ...(replies ? { replyTo: replyToOf(replies, chatId) } : {}),
+      ...(replyTo ? { replyTo } : {}),
     }
     await (typed ? client.write(params) : client.request('turn.start', params))
     following.current = true
@@ -496,7 +496,7 @@ function BotChat({
     try {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(turnId.current, message, null, reply, true)
+      await say(turnId.current, message, null, reply && replyToOf(reply, chatId), true)
       turnId.current = null
       setText('')
       setReply(null)
@@ -670,6 +670,12 @@ function BotChat({
             agent="Vecdo Bot"
             onReplyTo={bot.on ? beginReply : undefined}
             onQuote={readQuote}
+            // As a reply to exactly what Vecdo showed.
+            onYes={
+              bot.on
+                ? ({ words, to }, id) => say(id, { words, files: [], folders: [], chips: [] }, null, to, true)
+                : undefined
+            }
             onJump={() => {
               following.current = false
             }}

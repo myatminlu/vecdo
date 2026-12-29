@@ -1,12 +1,13 @@
 import {
   type ChatEvent,
   type Decision,
-  type DoneStep,
-  doneText,
+  type DidStep,
+  didText,
   type LeftStep,
   leftOutText,
   type Turn,
 } from '@vecdo/protocol'
+import { endOfPassed } from './log-lines.ts'
 import type { ShownStep, Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
@@ -17,8 +18,8 @@ import { isOwners, saidLast } from './whose-words.ts'
 // them the step itself, at the end of the turn that wanted it: the whole command as the engine read it, the real reason,
 // and the one way that gets it done (`DoneBy`). It shows it where they lead the work: in the chat of Vecdo Bot, for what
 // that leads, and else in the chat of the task. What they answer there counts for exactly that step, once
-// (`TheirWords.#shownTo`), and Vecdo Bot takes their yes to its task without a word of its own. What an attack on it would
-// try, and what stands against it:
+// (`TheirWords.#shownTo`), and Vecdo Bot takes their yes to its task without a word of its own. What went on because they
+// had asked for it they hear there too, with Undo (`did`). What an attack on it would try, and what stands against it:
 //
 // - An agent words what they say yes to. Nothing here is of an agent but the command itself, which is what would run: the
 //   title, the reason and the way are the engine's. What is too long to show whole, or has letters that nobody sees, takes
@@ -40,8 +41,10 @@ const UNSEEN = /[\p{Cf}\p{Co}\p{Cn}\u2800\u3164\uffa0]|[^\P{Cc}\n\t]/u
 const TOO_LONG = 'It is too long to show you all of it.'
 const NOT_SEEN = 'It has letters that nobody sees.'
 
-/** With these an agent works no more in a turn. What the user stopped they know. */
-const ENDS: ReadonlySet<ChatEvent['event']['type']> = new Set(['turn.finished', 'turn.failed', 'turn.paused'])
+/** With these an agent works no more in a turn. */
+const ENDS: ReadonlySet<ChatEvent['event']['type']> = new Set([
+  ...(['turn.finished', 'turn.failed', 'turn.paused', 'turn.stopped'] as const),
+])
 
 export class LeftSteps {
   readonly #store: Store
@@ -59,7 +62,9 @@ export class LeftSteps {
     if (!turn) return
     // Of what went on and hides how it ended nobody hears more than now.
     for (const step of this.#store.shownSteps({ chatId }, this.#since())) this.#done(step, true)
-    this.#show(turn)
+    this.#went(turn)
+    // What they stopped they know.
+    if (event.type !== 'turn.stopped') this.#show(turn)
   }
 
   /** How something that was left out stands now: once it went on and has ended, the user hears it where they said yes. */
@@ -78,6 +83,12 @@ export class LeftSteps {
       .shownSteps({ shownIn }, this.#since())
       .filter(({ id, ofChat, asks }) => asks && this.#store.isLeftOut(id) && this.#store.fullPermissionIn(ofChat))
     return those.filter((step, n) => !those.slice(n + 1).some((later) => isSame(later, step)))
+  }
+
+  /** Of the steps `ids`, which a reply to such a message is about, those that a yes still counts for, as `open` has them. */
+  meant(shownIn: string, ids: readonly string[]): ShownStep[] {
+    const those = this.#store.shownSteps({ shownIn }, this.#since()).filter(({ id }) => ids.includes(id))
+    return this.open(shownIn).filter((step) => those.some((one) => isSame(one, step)))
   }
 
   #since(): number {
@@ -100,6 +111,32 @@ export class LeftSteps {
     const askedToo = asks.length > 0 && this.#isAskedToo(where.chatId, asks)
     const text = leftOutText(steps, askedToo)
     this.#store.append(where, { type: 'notice', text, steps, asks, ...(askedToo ? { askedToo } : {}) })
+  }
+
+  /**
+   * What went on in a turn at once, because the user had asked for it in their own words: told where they lead its task,
+   * with Undo for what was kept first. The chat of the task itself lists it at the end of its turn anyway (`passed`).
+   */
+  #went(turn: Turn): void {
+    const where = this.#where(turn)
+    if (!where || where.chatId === turn.chatId) return
+    const rows = this.#store.passedByWords(turn.createdAt).filter(({ turnId }) => turnId === turn.id)
+    if (rows.length === 0) return
+    const told = new Set(this.#store.toldDone(where.chatId, turn.createdAt).map(({ log }) => log))
+    const did = rows
+      .filter(({ id }) => !told.has(id))
+      .slice(0, MOST)
+      .toReversed()
+      .map((row): DidStep => {
+        const { id, chatId, title, detail, backupId } = row
+        const ended = endOfPassed(this.#store, row, rows)
+        return {
+          ...{ id, chatId, ...this.#whose(chatId), title: inLine(title, 200), detail },
+          ...{ ended: ended === 'unknown' ? null : ended, byWords: true, log: id },
+          ...(backupId ? { backupId } : {}),
+        }
+      })
+    if (did.length > 0) this.#store.append(where, { type: 'notice', text: didText(did), did })
   }
 
   /** Whether an agent asks the user something there that a "yes" alone may answer as well. */
@@ -151,21 +188,22 @@ export class LeftSteps {
   }
 
   /** Tells what became of a step that was shown, once, in the chat where it was. `isOver`: its turn has ended. */
-  #done({ id, ofChat, chatId, seq, at, title, detail }: ShownStep, isOver: boolean): void {
+  #done({ id, ofChat, chatId, at, title, detail }: ShownStep, isOver: boolean): void {
     const { aside } = this.#store.getDecision(id)
     if (aside?.state !== 'used' || (aside.ended === undefined && !isOver)) return
     const { lastTurn } = this.#store.getChat(chatId)
-    if (!lastTurn || this.#store.isToldDone(chatId, id, seq)) return
+    if (!lastTurn || this.#store.toldDone(chatId, at).some((one) => one.id === id)) return
     // As the log has it: by whose word it went on, and what was kept of it first.
     const ran = this.#store
       .passedByWords(at)
       .find((one) => one.chatId === ofChat && one.title === title && (one.detail ?? '').startsWith(beginOf(detail)))
-    const did: DoneStep = {
+    const did: DidStep = {
       ...{ id, chatId: ofChat, ...this.#whose(ofChat), title: inLine(title, 200), detail },
       ...{ ended: aside.ended ?? null, byWords: ran !== undefined },
+      ...(ran ? { log: ran.id } : {}),
       ...(ran?.backupId ? { backupId: ran.backupId } : {}),
     }
-    this.#store.append(lastTurn, { type: 'notice', text: doneText(did), did })
+    this.#store.append(lastTurn, { type: 'notice', text: didText([did]), did: [did] })
   }
 }
 
@@ -199,6 +237,18 @@ export function stepsForBot(store: Store, steps: readonly ShownStep[]): string {
   ].join('\n')
 }
 
+/**
+ * What Vecdo Bot reads of a reply to such a message, in place of its words, because the commands in it are of agents:
+ * which steps it is about. `open`: those that a yes still counts for.
+ */
+export function stepsRepliedTo(open: readonly ShownStep[]): string {
+  const which = open.map(({ id }) => `step ${shortId(id)}`).join(', ')
+  const then = which
+    ? `and so to exactly this, and to nothing else that stands in this chat: ${which}. When they say yes, call do_left_step for each of these and for no other step.`
+    : 'of which nothing waits for a yes any more: it was done, or does not count any more. Say so, and look with read_task how it stands.'
+  return `# ENGINE: what the owner replies to\nTheir words below are a reply to a message in which Vecdo showed them what was left out, ${then}\n\n`
+}
+
 /** What the task is told when the user said yes to a step of it, in the name of Vecdo Bot and in words of the engine. */
 export function stepWords({ title, detail, folder }: Pick<ShownStep, 'title' | 'detail' | 'folder'>): string {
   const what = [title, ...(detail ? [detail] : [])].join('\n').replace(/\r\n?|\n/g, '\n> ')
@@ -209,13 +259,19 @@ ${folder ? `\nIt was to run in the folder ${folder} of the task.` : ''}
 Where their words say yes to it, do exactly this again now, in the same way as you wanted it then: the same tool, the same command, the same folder, and nothing else in the line. Vecdo reads their words itself and lets it go on once. Where they do not mean it, or it does not fit any more, leave it and say so. Then go on with what is left.`
 }
 
-/** The same for the agent of a task in whose own chat Vecdo showed the steps, before what the user writes there. */
-export function stepsForAgent(steps: readonly ShownStep[]): string {
+/**
+ * The same for the agent of a task in whose own chat Vecdo showed the steps, before what the user writes there.
+ * `isReply`: they reply to exactly these.
+ */
+export function stepsForAgent(steps: readonly ShownStep[], isReply = false): string {
   if (steps.length === 0) return ''
   const lines = steps.map(
     ({ title, detail }) => `- ${title}${detail ? `: ${detail.replace(/\r\n?|\n/g, '\n  ')}` : ''}`,
   )
-  return `(Vecdo, the app: under your last answer the user was shown what was left out, each step with its command as it stands here, and that a yes in this chat is enough for it:
+  const shown = isReply
+    ? 'the user replies to what Vecdo showed them here as left out, and so to exactly this and nothing else, with its command as it stands here. A yes to it is enough:'
+    : 'under your last answer the user was shown what was left out, each step with its command as it stands here, and that a yes in this chat is enough for it:'
+  return `(Vecdo, the app: ${shown}
 ${lines.join('\n')}
 When what they write below says yes to one of these, do exactly that again first, as it stands: Vecdo reads their words itself and lets it go on once. When it says no, not yet, or something else, leave it.)
 

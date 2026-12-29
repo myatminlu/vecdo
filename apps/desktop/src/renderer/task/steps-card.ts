@@ -1,0 +1,90 @@
+import { type Decision, type DidStep, type LeftStep, type ReplyTo, SAY_STEPS, yesTo } from '@vecdo/protocol'
+
+// The card of what was left out, as Vecdo itself shows it once: the whole command, the real reason, and one way that gets
+// it done. As the owner asked on 2026-12-29, one answer there is enough. No React here, so that tests can check it.
+
+/** What the chat has of such a card: the message of Vecdo, and what came of its steps since. */
+export interface StepsShown {
+  /** The message itself, which an answer in the card replies to, so that nobody has to guess what it is about. */
+  seq: number
+  steps: LeftStep[]
+  /** The steps that a yes gets done, by their ids. */
+  asks: string[]
+  /** An agent asked something beside it, so that a “yes” without more is not clear. */
+  askedToo: boolean
+  /** What went on since, by the ids of the steps. */
+  did: Record<string, DidStep>
+  /** The steps that a later message shows once more. */
+  again: string[]
+}
+
+/** How a step stands now. */
+export type StepNow = 'open' | 'goes' | 'done' | 'failed' | 'ran' | 'again' | 'closed' | 'dropped'
+
+type AsideNow = Pick<NonNullable<Decision['aside']>, 'state' | 'ended' | 'why'>
+
+/** How one stands now, as the engine saw it: what the chat says of it first, then what the engine has of it. */
+export function stepNow(
+  { id }: Pick<LeftStep, 'id'>,
+  { did, again }: Pick<StepsShown, 'did' | 'again'>,
+  aside: AsideNow | null,
+): StepNow {
+  const done = did[id]
+  if (done) return done.ended === 'well' ? 'done' : done.ended === 'failed' ? 'failed' : 'ran'
+  if (aside?.state === 'used') return aside.ended === 'well' ? 'done' : (aside.ended ?? 'goes')
+  if (aside?.state === 'allowed') return 'goes'
+  if (again.includes(id)) return 'again'
+  if (aside?.state === 'closed') return 'closed'
+  return aside?.state === 'dropped' ? 'dropped' : 'open'
+}
+
+/** The same in a few words, and whether it is good, bad or neither. */
+export const NOW: Record<StepNow, { words: string; look: 'waits' | 'well' | 'bad' | 'quiet' }> = {
+  open: { words: 'Not done', look: 'waits' },
+  goes: { words: 'Goes on now', look: 'quiet' },
+  done: { words: 'Done', look: 'well' },
+  failed: { words: 'It failed', look: 'bad' },
+  ran: { words: 'It ran', look: 'quiet' },
+  again: { words: 'Shown again below', look: 'quiet' },
+  closed: { words: 'Not needed any more', look: 'quiet' },
+  dropped: { words: 'You said no', look: 'quiet' },
+}
+
+/** Whether two are the same step of the same task, as the engine tells them (left-steps.ts there). */
+export const isSameStep = (one: LeftStep, other: LeftStep): boolean =>
+  one.chatId === other.chatId && one.title === other.title && one.detail === other.detail && one.folder === other.folder
+
+/** The title of a step without the question mark that it would have had as a question. */
+export const stepTitle = (title: string): string => title.replace(/\?$/, '')
+
+/** What a press on a button of the card sends as words of the user, and what they reply to. */
+export interface SaysYes {
+  words: string
+  to: ReplyTo
+}
+/** Sends it as a message of theirs with this id, the same when it is sent again, so that it goes once. */
+export type SendsYes = (yes: SaysYes, id: string) => Promise<void>
+
+/**
+ * The yes to all that the card asks for: they reply to exactly this message, so it is about nothing else, whatever was
+ * asked before or after it.
+ */
+export const yesToAll = ({ seq }: Pick<StepsShown, 'seq'>, many: number): SaysYes => ({
+  words: many === 1 ? SAY_STEPS.one : SAY_STEPS.more,
+  to: { seq },
+})
+
+/** The yes to one of several: they reply to its command alone. */
+export const yesToOne = ({ seq }: Pick<StepsShown, 'seq'>, { detail, title }: LeftStep): SaysYes => ({
+  words: SAY_STEPS.one,
+  to: { seq, words: detail ?? title },
+})
+
+/** What stands beside the button: that it is this alone, once, and what they can write in its place. */
+export function besideYes({ steps, askedToo }: Pick<StepsShown, 'steps' | 'askedToo'>, open: number): string {
+  const { say } = yesTo(steps, askedToo)
+  return `${open === 1 ? 'Exactly this, once.' : 'Exactly these, each once.'} Or write “${say}” here.`
+}
+
+/** The first line of a command, for a line that says what was done. */
+export const firstLine = (detail: string | null): string => (detail ?? '').trim().split('\n')[0] ?? ''

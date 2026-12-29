@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatEvent, LeftStep } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { DEPLOY, folderOf, free, logOf, ofType, outsideAgain, TOKEN } from './full-permission-setup.ts'
+import { DEPLOY, folderOf, free, logOf, ofType, outsideAgain, RELEASE, TOKEN } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 import { afterTurns, agreed, leftRows, MINUTE, PATIENTLY, says, tool, unasked, uses, write } from './vecdo-bot-setup.ts'
 
@@ -15,7 +15,7 @@ const shownIn = (events: ChatEvent[]) => {
   const notices = ofType(events, 'notice')
   return {
     shown: notices.flatMap(({ steps, asks, text }) => (steps ? [{ steps, asks: asks ?? [], text }] : [])),
-    did: notices.flatMap(({ did }) => (did ? [did] : [])),
+    did: notices.flatMap(({ did }) => did ?? []),
   }
 }
 
@@ -53,6 +53,10 @@ async function led(options: Parameters<typeof unasked>[0] = {}) {
       expect(said).toHaveLength(times)
       return said
     }, PATIENTLY)
+  /** The message of Vecdo with these steps, for a reply to it. */
+  const placeOf = (steps: readonly LeftStep[] = []) =>
+    world.chat.events.findLast(({ event }) => event.type === 'notice' && event.steps?.[0]?.id === steps[0]?.id)?.seq ??
+    0
   /** The owner answers in the chat of the bot, which takes that to these tasks, whose agents then do these lines. */
   const answers = async (text: string, steps: readonly LeftStep[], ...lines: string[]) => {
     world.plan.tasks.set('This step of yours was left out', uses(...lines))
@@ -64,7 +68,7 @@ async function led(options: Parameters<typeof unasked>[0] = {}) {
     const path = join(fonts, name)
     return existsSync(path) ? readFileSync(path, 'utf8') : null
   }
-  return { ...world, fonts, line, wants, goes, shown, did, answers, read }
+  return { ...world, fonts, line, wants, goes, shown, did, placeOf, answers, read }
 }
 
 test('a yes in the chat of the bot to what Vecdo showed there lets exactly that run, once, with Undo', async () => {
@@ -233,4 +237,96 @@ test('in a chat of their own task they are shown it there, and a yes there is en
   await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And now' })
   await afterTurns(world, shop.id, 3)
   expect(inputs.at(-1)?.text).not.toContain('under your last answer the user was shown')
+})
+
+test('a yes with Reply is to exactly the step that they reply to, at once, whatever else is asked there', async () => {
+  const world = await led()
+  const { plan, line, fonts, wants, shown, did, read, placeOf, inputs } = world
+  const other = `cp Vector.ttf ${fonts}/Other.ttf`
+  const font = await wants('Font', ...outsideAgain(line), ...outsideAgain(other))
+  const [told] = await shown()
+  const steps = told?.steps ?? []
+  expect(steps.map(({ detail }) => detail)).toEqual([line, other])
+  const seq = placeOf(steps)
+  // Only these words of it, and never all of it because they are not there.
+  await expect(write(world, { text: 'yes', replyTo: { seq, words: 'rm -rf everything' } }, 'Fine.')).rejects.toThrow(
+    'is not in this chat',
+  )
+  // Both are wanted again, right after it was shown, and the bot had asked them something else before.
+  plan.tasks.set('This step of yours was left out', uses(...outsideAgain(line), ...outsideAgain(other)))
+  const id = steps[1]?.id ?? ''
+  const does = uses(tool('do_left_step', { step: id.slice(0, 8) }))
+  await write(world, { text: 'yes to this step', replyTo: { seq, words: other } }, does)
+  expect(await did()).toMatchObject([{ detail: other, ended: 'well', byWords: true }])
+  await afterTurns(world, font.id, 3)
+  expect(read('Other.ttf')).toBe('of Font')
+  expect(read()).toBeNull()
+  expect((await leftRows(world)).at(-1)).toMatchObject({
+    detail: line,
+    why: expect.stringContaining('this was not among that'),
+  })
+  // The bot reads which step it is, and no word of the agent that wanted it.
+  const given = inputs.findLast(({ text }) => text.endsWith('yes to this step'))?.text ?? ''
+  expect(given).toContain(`and to nothing else that stands in this chat: step ${id.slice(0, 8)}. When they say yes`)
+  expect(given).not.toContain(other)
+})
+
+test('what they write with Reply to one step asks for no other one, and a part of a command is no step', async () => {
+  const world = await free()
+  const { plan, task, has, client, inputs, idOf, eventsOf } = world
+  plan.tasks.set('Put it out', uses(`run ${DEPLOY}`, `run ${RELEASE}`))
+  const shop = await task('Shop', 'Put it out')
+  await has('Shop', 'finished')
+  const events = await eventsOf(shop.id)
+  const [told] = shownIn(events).shown
+  expect(told?.steps.map(({ detail }) => detail)).toEqual([DEPLOY, RELEASE])
+  const seq = events.find(({ event }) => event.type === 'notice' && event.steps)?.seq ?? 0
+  const reply = async (text: string, words: string, turns: number) => {
+    // Its agent reads what they reply to before their words.
+    for (const begins of [text, '(The user replies to']) plan.tasks.set(begins, uses(`run ${DEPLOY}`, `run ${RELEASE}`))
+    const replyTo = { seq, words }
+    const said = { id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text, replyTo }
+    await client().write(said)
+    await afterTurns(world, shop.id, turns)
+  }
+  const log = async () => (await logOf(world, shop.id)).map(({ detail }) => detail)
+  // More than a yes, to the first one: the other one is not looked at for it.
+  plan.checks = [agreed('yes, quickly please')]
+  await reply('yes, quickly please', DEPLOY, 2)
+  expect(await log()).toEqual([DEPLOY])
+  const check = inputs.findLast(({ text }) => text.includes('are replies to exactly what Vecdo'))
+  expect(check?.text).toContain('yes, quickly please')
+  const left = shownIn(await eventsOf(shop.id)).shown.at(-1)
+  expect(left?.steps.map(({ detail, why }) => [detail, why])).toEqual([
+    [RELEASE, expect.stringContaining('as a reply to other steps')],
+  ])
+  // Nobody can tell from half of a command which one they mean, so their "yes" is no plain one: the check looks at it.
+  world.clock.ahead += MINUTE
+  plan.checks = [says('no', 'It is not clear.'), says('no', 'It is not clear.')]
+  await reply('yes', RELEASE.slice(0, 10), 3)
+  expect(plan.checks).toEqual([])
+  expect(await log()).toEqual([DEPLOY])
+})
+
+test('what went on at once because they had asked for it is told once where they lead it, with Undo', async () => {
+  const world = await led()
+  const { plan, line, fonts, wants, did, read, client, chat } = world
+  writeFileSync(join(fonts, 'Vector.ttf'), 'as it was')
+  const font = await wants('Font')
+  const words = `Copy Vector.ttf of Font to ${fonts}/`
+  plan.checks = [agreed(words)]
+  plan.tasks.set('Do that', uses(...outsideAgain(line), `run ${DEPLOY}`))
+  await write(world, words, uses(tool('message_task', { task: font.id, message: 'Do that' })))
+  const [done] = await did()
+  expect(done).toMatchObject({ chatId: font.id, task: 'Font', detail: line, ended: 'well', byWords: true })
+  const [row] = await logOf(world, font.id)
+  expect(done?.log).toBe(row?.id)
+  expect(read()).toBe('of Font')
+  // Before what the same turn left out, which is asked about below it.
+  const said = ofType(chat.events, 'notice').flatMap(({ did, steps }) => [did?.[0]?.detail, steps?.[0]?.detail])
+  expect(said.filter(Boolean)).toEqual([line, DEPLOY])
+  await client().request('backup.undo', { id: done?.backupId ?? '' })
+  expect(read()).toBe('as it was')
+  await world.goes(font.id, 'Go on once more')
+  await did()
 })

@@ -6,6 +6,7 @@ import {
   type ChatEvent,
   checksWaitFor,
   type DeciderMerge,
+  type DidStep,
   type Effort,
   type FailureReason,
   findStatus,
@@ -15,6 +16,7 @@ import {
   lastStatusJson,
   type News,
   OLD_LEFT,
+  type PassedOn,
   pausedDetail,
   problemsIn,
   type Quote,
@@ -38,6 +40,7 @@ import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
 import { type PageBeside, PagesShown } from './shown.ts'
+import { isSameStep, type StepsShown } from './steps-card.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -120,6 +123,8 @@ export type Block =
       by?: Quote['who']
       /** The message that it replies to. */
       quote?: Quote
+      /** What the user wrote in the chat of Vecdo Bot, which that passed on with this message of its own. */
+      passes?: PassedOn[]
       /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
       woke?: Woke
       /** Vecdo told the task what the user lets it do from their list, for its agent. The user wrote none of it. */
@@ -210,6 +215,10 @@ export type Block =
   | { type: 'unread'; key: string; ran: { command: string; guarded: boolean }[] }
   /** At the end of a turn with full permission: all that it did without asking the user, each as the log has it. */
   | { type: 'done'; key: string; steps: DoneStep[] }
+  /** What was left out, as Vecdo shows it once, with what became of each step since. `text`: all of it in words. */
+  | ({ type: 'steps'; key: string; at: number; text: string } & StepsShown)
+  /** What went on because the user had asked for it, in a task that they lead from this chat. */
+  | { type: 'did'; key: string; steps: DidStep[] }
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
   /** In the chat of Vecdo Bot: how a goal goes on, and what came out of it. How it stands now is on its card. */
@@ -319,7 +328,11 @@ const filesOf = ({
 /** What a message replies to, and who wrote it in the place of the user. */
 const repliesOf = (event: Extract<ChatEvent['event'], { type: 'turn.started' | 'message.added' }>) => {
   const by = writerOf(event)
-  return { ...(by === 'user' ? {} : { by }), ...(event.quote ? { quote: event.quote } : {}) }
+  return {
+    ...(by === 'user' ? {} : { by }),
+    ...(event.quote ? { quote: event.quote } : {}),
+    ...(event.passes?.length ? { passes: event.passes } : {}),
+  }
 }
 
 /** The blocks of a chat, from its events in the order of `seq`. */
@@ -595,7 +608,23 @@ export function transcript(events: ChatEvent[]): Block[] {
         })
         break
       case 'notice':
-        if (forUser(event)) {
+        if (event.steps?.length) {
+          const { steps, asks = [], text } = event
+          for (const block of blocks) {
+            if (block.type !== 'steps') continue
+            // The same step once more: how it stands is on the newest card.
+            const again = block.steps.filter((step) => steps.some((one) => isSameStep(one, step)))
+            block.again.push(...again.map(({ id }) => id))
+          }
+          const shown = { seq, steps, asks, askedToo: event.askedToo === true, did: {}, again: [] }
+          blocks.push({ type: 'steps', key, at, text, ...shown })
+        } else if (event.did?.length) {
+          const steps = event.did
+          for (const block of blocks) {
+            if (block.type === 'steps') for (const step of steps) block.did[step.id] = step
+          }
+          blocks.push({ type: 'did', key, steps })
+        } else if (forUser(event)) {
           const id = `${chatId}:${seq}`
           blocks.push({
             ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },

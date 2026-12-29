@@ -31,16 +31,19 @@ export const LeftStep = z.object({
 export type LeftStep = z.infer<typeof LeftStep>
 
 /**
- * A step that Vecdo had shown as left out, once it went on, for the chat where it was shown. `ended`: how, as the engine
- * saw it itself, `null` where it cannot tell. `backupId`: what Vecdo kept of it first, which Undo puts back.
+ * A step that went on because the user had asked for it, for the chat where they lead its task: one that Vecdo had shown
+ * them there as left out, by the `id` that it had then, or one that went on at once, by its `log`. `ended`: how, as the
+ * engine saw it itself, `null` where it cannot tell. `backupId`: what Vecdo kept of it first, which Undo puts back.
  */
-export const DoneStep = LeftStep.omit({ why: true, by: true, folder: true }).extend({
+export const DidStep = LeftStep.omit({ why: true, by: true, folder: true }).extend({
   ended: z.enum(['well', 'failed']).nullable(),
-  /** It went on because the user had said yes to it. */
+  /** It went on because the user had asked for it, or said yes to it. */
   byWords: z.boolean(),
   backupId: z.uuid().optional(),
+  /** Its row in the log of what went on without a question (`Passed`). */
+  log: z.uuid().optional(),
 })
-export type DoneStep = z.infer<typeof DoneStep>
+export type DidStep = z.infer<typeof DidStep>
 
 const HOW: Record<Exclude<DoneBy, 'words'>, string> = {
   agent:
@@ -88,14 +91,16 @@ const ENDED = {
 } as const
 
 /** How a step went on, in a line. */
-export const doneTitle = ({ ended, byWords }: DoneStep): string =>
-  `${ended === 'well' ? 'Done' : ended === 'failed' ? 'Tried' : 'It ran'}${byWords ? ', because you said yes' : ''}`
+export const didTitle = ({ ended, byWords }: DidStep): string =>
+  `${ended === 'well' ? 'Done' : ended === 'failed' ? 'Tried' : 'It ran'}${byWords ? ', because you asked for it' : ''}`
 
-/** All of it in words, as `leftOutText`. */
-export function doneText(step: DoneStep): string {
+/** All of them in words, as `leftOutText`. */
+export const didText = (steps: readonly DidStep[]): string => steps.map(wentOn).join('\n\n')
+
+function wentOn(step: DidStep): string {
   const { task, project, title, detail, ended, backupId } = step
   return [
-    `${doneTitle(step)}, in “${task}” of ${project}:`,
+    `${didTitle(step)}, in “${task}” of ${project}:`,
     `  ${indented(detail ?? title, '  ')}`,
     `${ENDED[ended ?? 'unknown']}${backupId ? ' Vecdo kept first what it wrote over or took away, and Undo puts that back.' : ''}`,
   ].join('\n')

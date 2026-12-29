@@ -7,7 +7,7 @@ import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } fro
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
-import { DoneBy, DoneStep, LeftStep } from './left-out.ts'
+import { DidStep, DoneBy, LeftStep } from './left-out.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 import { VoiceEvent, VoiceHere, VoiceKeyState, VoiceKind, VoiceSettings } from './voice.ts'
@@ -86,6 +86,11 @@ export const Quote = z.object({
   part: z.boolean().optional(),
   /** It was longer than `MOST_QUOTED`. */
   cut: z.boolean().optional(),
+  /**
+   * It is what Vecdo showed the user there as left out (left-out.ts), or one step of it: those that a yes to it gets
+   * done, by their ids. Not there where nobody can tell which of them the selected words are.
+   */
+  steps: z.array(Id).optional(),
 })
 export type Quote = z.infer<typeof Quote>
 
@@ -363,8 +368,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // before it did. It is said once, and the task then waits for the user. `steps`: what was left out with full permission,
   // each with its real command, why, and what gets it done (`LeftStep`). `asks`: those of them that a yes of the user in
   // this chat lets go on, by the ids of their questions: what they answer here counts for exactly these. `askedToo`: an
-  // agent asks them something beside it, so a "yes" has to say what it is for (`yesTo`). `did`: one of them went on since,
-  // as the engine saw it itself (`DoneStep`).
+  // agent asks them something beside it, so a "yes" has to say what it is for (`yesTo`). `did`: what went on because they
+  // asked for it, as the engine saw it itself (`DidStep`).
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -375,7 +380,7 @@ export const AgentEvent = z.discriminatedUnion('type', [
     steps: z.array(LeftStep).optional().catch(undefined),
     asks: z.array(Id).optional().catch(undefined),
     askedToo: z.literal(true).optional().catch(undefined),
-    did: DoneStep.optional().catch(undefined),
+    did: z.array(DidStep).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -1591,6 +1596,8 @@ export const Passed = z.object({
   backupId: Id.nullable(),
   /** The words of the user that asked for it, of `words`. */
   words: z.string().optional(),
+  /** How it ended, of what ran outside the guard, which the engine saw itself. */
+  ended: z.enum(['well', 'failed']).optional(),
 })
 export type Passed = z.infer<typeof Passed>
 

@@ -150,7 +150,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
-import { type LeftSteps, stepsForAgent } from './left-steps.ts'
+import { type LeftSteps, stepsForAgent, stepsRepliedTo } from './left-steps.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
@@ -521,7 +521,7 @@ export class Runner {
   readonly signIns: SignIns
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
-  #steps: Pick<LeftSteps, 'open'> | null = null
+  #steps: Pick<LeftSteps, 'open' | 'meant'> | null = null
   #authority: Pick<Authority, 'spreads'> | null = null
   #local: Pick<LocalSetup, 'after' | 'tell'> | null = null
   /** The turns that run now without any guard. */
@@ -972,7 +972,8 @@ export class Runner {
     // Words of another task that they quote carry what that one read from outside, once the message is taken and before
     // an agent does anything with it: one that is refused brings nothing here.
     const carries = () => {
-      if (quote) {
+      // What Vecdo showed as left out the bot reads without a word of the agent that wanted it (`stepsRepliedTo`).
+      if (quote && !(bot && quote.steps)) {
         const said = quote.who === 'user' ? null : this.#store.eventAt(quote.chatId, quote.seq)?.turnId
         this.#authority?.spreads(quote.chatId, params.chatId, said, true)
       }
@@ -1280,18 +1281,23 @@ export class Runner {
     const words = askedAbout({ text, about })
     if (by !== 'user') return words
     const added = filesText(files, folders, (id) => this.#attachments.read(id))
-    return added + (quote ? ownerRepliesTo(quote) : '') + OWNER_WRITES + words
+    return added + (quote ? this.#repliedInBot(quote) : '') + OWNER_WRITES + words
+  }
+
+  #repliedInBot(quote: Quote): string {
+    return quote.steps ? stepsRepliedTo(this.#steps?.meant(quote.chatId, quote.steps) ?? []) : ownerRepliesTo(quote)
   }
 
   /** A message as the agent of a task reads it: who writes, what it replies to, and what it names and brings. */
   #toAgent(chatId: string, { text, about = null, quote, files, folders, by, passes }: Said): string {
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const meant = quote?.steps ? stepsForAgent(this.#steps?.meant(chatId, quote.steps) ?? [], true) : ''
     return (
       this.#asidesNote(chatId, by) +
-      (by === 'user' ? this.#stepsNote(chatId) : '') +
+      (meant || (by === 'user' ? this.#stepsNote(chatId) : '')) +
       whoWrites(by) +
       passedText(this.#store, by === 'bot' ? passes : []) +
-      (quote ? repliesTo(quote) : '') +
+      (quote && !meant ? repliesTo(quote) : '') +
       askedAbout({ text, about }) +
       this.#mentions(text, cwd, by) +
       attachedFiles(files) +
@@ -1469,7 +1475,7 @@ export class Runner {
   }
 
   /** What was left out and shown to the user in the chat of a task, to which they may say yes there (left-steps.ts). */
-  useSteps(steps: Pick<LeftSteps, 'open'>): void {
+  useSteps(steps: Pick<LeftSteps, 'open' | 'meant'>): void {
     this.#steps = steps
   }
 

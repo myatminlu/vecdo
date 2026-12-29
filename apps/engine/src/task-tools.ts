@@ -1245,6 +1245,7 @@ export class TaskTools {
     )
     const isWell = code === 0 && !stopped
     this.#store.endAside(used, endOf(command, isWell))
+    this.#store.endPassed(caller.turn, command, endOf(command, isWell))
     if (isWell) {
       for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
       // Done now, so it waits for the user no more, should it stand on their list.
@@ -1289,6 +1290,7 @@ export class TaskTools {
     const failed = await move(answer.chosen)
     this.#store.endAside(answer.used ?? [], failed.length === 0 ? 'well' : 'failed')
     const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
+    this.#store.endPassed(caller.turn, trashLines(largestFirst, home), failed.length === 0 ? 'well' : 'failed')
     const moved = largestFirst.filter(
       ({ path }) => answer.chosen.includes(path) && !failed.some((one) => one.path === path),
     )

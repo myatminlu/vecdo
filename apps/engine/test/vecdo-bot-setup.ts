@@ -10,6 +10,7 @@ import {
   type Decision,
   PERMISSION,
   type Project,
+  type ReplyTo,
   type Settings,
   type Turn,
 } from '@vecdo/protocol'
@@ -544,8 +545,13 @@ export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, wh
  * message. That is one of its own, or one in which Vecdo had just woken the bot, which takes the message in and does this
  * there: so they never write it twice, and nothing depends on which of the two was first.
  */
-export async function write(world: World, text: string, ...does: (string | Script)[]): Promise<string> {
+export async function write(
+  world: World,
+  said: string | { text: string; replyTo: ReplyTo },
+  ...does: (string | Script)[]
+): Promise<string> {
   const { client, plan, chat, idOf } = world
+  const words = typeof said === 'string' ? { text: said } : said
   await vi.waitFor(() => {
     const begun = chat.events.filter(({ event }) => event.type === 'turn.started')
     expect(chat.events.filter(isEnd)).toHaveLength(begun.length)
@@ -554,7 +560,7 @@ export async function write(world: World, text: string, ...does: (string | Scrip
   const [first, ...later] = does
   plan.signed = first === undefined ? [] : [first]
   plan.bot.unshift(...later)
-  await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', ...words })
   const isOurs = ({ turnId, event }: ChatEvent) => turnId === id || (event.type === 'message.added' && event.id === id)
   const own = () => {
     const turnId = chat.events.find(isOurs)?.turnId

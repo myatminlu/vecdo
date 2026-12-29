@@ -148,6 +148,8 @@ export function answersTo(
   { chatId, seq, at }: { chatId: string; seq: number; at: number },
 ): (SaidLast & { chatId: string }) | null {
   const quote = store.quoteAt(chatId, seq)
+  // To what Vecdo showed them as left out, or to one step of it, and so to nothing else that stands there.
+  if (quote?.steps) return { text: undefined, shown: { steps: quote.steps, isNew: true, isClear: true }, chatId }
   if (quote) return { text: quote.text, chatId: quote.chatId }
   const said = saidLast(store.wroteBefore(chatId, seq))
   return said && !store.waitedAt(chatId, at) ? { ...said, chatId } : null

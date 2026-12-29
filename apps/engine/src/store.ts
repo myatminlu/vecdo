@@ -42,6 +42,7 @@ import {
   type DeciderTopicState,
   type Decision,
   type Device,
+  type DidStep,
   type Effort,
   type Family,
   type FollowUp,
@@ -138,6 +139,7 @@ import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import { isLeftToAgent } from './instructions.ts'
+import { isKept } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { notTheirs } from './reports.ts'
@@ -3404,7 +3406,24 @@ export class Store {
       .where(and(gte(passed.at, from), eq(passed.by, 'words')))
       .orderBy(desc(passed.at), desc(sql`rowid`))
       .all()
-      .map(({ unread, words, ...row }) => ({ ...row, ...(unread ? { unread } : {}), ...(words ? { words } : {}) }))
+      .map(passedOf)
+  }
+
+  /**
+   * How a step of the log ended that runs outside the guard, which the engine saw itself: the newest of this line in this
+   * turn. `undefined`: it cannot tell, and then nothing is written down.
+   */
+  endPassed({ id: turnId, chatId }: Pick<Turn, 'id' | 'chatId'>, line: string, ended: Aside['ended']): void {
+    if (ended === undefined) return
+    const said = this.hides(chatId, line)
+    const row = this.#db
+      .select({ id: passed.id, detail: passed.detail })
+      .from(passed)
+      .where(and(eq(passed.turnId, turnId), isNull(passed.ended)))
+      .orderBy(desc(passed.at), desc(sql`rowid`))
+      .all()
+      .find(({ detail }) => isKept(detail, said))
+    if (row) this.#db.update(passed).set({ ended }).where(eq(passed.id, row.id)).run()
   }
 
   /** What went on without a question between two times, only whose it was and what Undo puts back. */
@@ -3441,12 +3460,7 @@ export class Store {
     const end = first.length < limit ? undefined : first.at(-1)?.at
     const page = end === undefined ? first : rows(gte(passed.at, end)).all()
     const more = end !== undefined && rows(lt(passed.at, end)).limit(1).all().length > 0
-    const shown = page.map(({ unread, words, ...row }) => ({
-      ...row,
-      ...(unread ? { unread } : {}),
-      ...(words ? { words } : {}),
-    }))
-    return { passed: shown, more }
+    return { passed: page.map(passedOf), more }
   }
 
   /**
@@ -4245,22 +4259,21 @@ export class Store {
     })
   }
 
-  /** Whether a chat says already that a step which it showed went on since (`did` of a notice). `after`: since this event. */
-  isToldDone(chatId: string, id: string, after: number): boolean {
-    const row = this.#db
-      .select({ seq: events.seq })
+  /** What a chat says already that went on because the user had asked for it (`did` of a notice), since a time. */
+  toldDone(chatId: string, since: number): DidStep[] {
+    return this.#db
+      .select({ event: events.event })
       .from(events)
       .where(
         and(
           eq(events.chatId, chatId),
-          gt(events.seq, after),
+          gte(events.at, since),
           sql`${events.event} like ${'{"type":"notice"%'}`,
-          sql`${events.event} ->> '$.did.id' = ${id}`,
+          sql`json_extract(${events.event}, '$.did') is not null`,
         ),
       )
-      .limit(1)
-      .get()
-    return row !== undefined
+      .all()
+      .flatMap(({ event }) => (event.type === 'notice' ? (event.did ?? []) : []))
   }
 
   /** While the Decider thinks about a question that waits. */
@@ -5578,6 +5591,13 @@ export class Store {
     for (const listener of this.#listeners) listener(event)
   }
 }
+
+const passedOf = ({ unread, words, ended, ...row }: typeof passed.$inferSelect): Passed => ({
+  ...row,
+  ...(unread ? { unread } : {}),
+  ...(words ? { words } : {}),
+  ...(ended ? { ended } : {}),
+})
 
 /** What the agent said after the last thing it did. */
 /** The size of the context window of a model, from the chat that used it last. `null` when no chat knows it. */

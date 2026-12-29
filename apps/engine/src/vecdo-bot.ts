@@ -1961,7 +1961,7 @@ export class VecdoBot implements BotWakes {
         ...(answer ? [`YOU: ${indented(answer)}`] : []),
       ].join('\n')
       used += tokensOf(part)
-      const byBot = Boolean(answer) || words.some(({ quote }) => quote && quote.who !== 'user')
+      const byBot = Boolean(answer) || words.some(({ quote }) => quote && quote.who !== 'user' && !quote.steps)
       const its = { turnId: turn.id, byOwner: words.length > 0, byBot }
       if (used > tokens) {
         // The newest exchange is never left out, only cut.
