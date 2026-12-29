@@ -104,6 +104,9 @@ export async function answersOn(port: number): Promise<boolean> {
   return (await Promise.all(['127.0.0.1', '::1'].map(on))).includes(true)
 }
 
+/** The docker command, which runs as long as somebody is in a container with it, or builds an image. No port shows that. */
+const COMMAND = /(^|\/)(docker(-compose|-buildx)?|com\.docker\.cli)$/
+
 /** What of the computer the tests make up. */
 export interface HandsParts {
   eyes?: Pick<ComputerEyes, 'programs' | 'memory' | 'battery'>
@@ -190,6 +193,9 @@ export function dockerHands({
     answers: answersOn,
     openPort: () => openDockerPort(ports?.()),
     async used(asked) {
+      const all = await programs()
+      if (!all) return null
+      if (all.some(({ file }) => COMMAND.test(file))) return true
       if (asked.length === 0) return false
       const now = await connected().catch(() => null)
       return now && asked.some((port) => now.has(port))

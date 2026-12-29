@@ -36,7 +36,7 @@ export interface DockerHands {
   answers(port: number): Promise<boolean>
   /** A port of this computer on which Docker itself answers to everyone, which a container reaches. `null`: none. */
   openPort(): Promise<number | null>
-  /** Whether a program of this computer is connected to one of these ports. `null`: nobody can tell. */
+  /** Whether a docker command runs right now, or a program is connected to one of these ports. `null`: nobody can tell. */
   used(ports: number[]): Promise<boolean | null>
   /** Whether the computer has room for it now: what is short otherwise. */
   room(): Promise<'free' | 'memory' | 'battery'>

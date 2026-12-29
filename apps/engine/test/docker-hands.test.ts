@@ -172,6 +172,17 @@ test('a port answers only when somebody stays there, and not when only the proxy
   expect(await Promise.all([stays, ends, nobody].map(answersOn))).toEqual([true, false, false])
 })
 
+test('somebody uses Docker also with a command that no port shows, like a shell in a container or a build', async () => {
+  const used = (programs: Running[] | null) => hands({ programs }).hands.used([])
+  const app = [running(10, 1, BACKEND), running(11, 10, '/Applications/Docker.app/x/docker-agent')]
+  expect(await used(app)).toBe(false)
+  const commands = ['docker', '/usr/local/bin/docker', '/Users/me/.docker/cli-plugins/docker-buildx', 'docker-compose']
+  for (const file of [...commands, 'com.docker.cli']) {
+    expect(await used([...app, running(12, 1, file)]), file).toBe(true)
+  }
+  expect(await used(null)).toBeNull()
+})
+
 test('it reads on each system to which ports somebody is connected', () => {
   const ports = (out: string, system: NodeJS.Platform) => [...(connectedIn(out, system) ?? ['nobody knows'])]
   const mac = 'p10\nn*:5000\nn127.0.0.1:55432\nn127.0.0.1:61234->127.0.0.1:55432\nn[::1]:6379->[::1]:61000\n'
