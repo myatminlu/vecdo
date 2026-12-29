@@ -65,20 +65,36 @@ export interface SaysYes {
 /** Sends it as a message of theirs with this id, the same when it is sent again, so that it goes once. */
 export type SendsYes = (yes: SaysYes, id: string) => Promise<void>
 
-/**
- * The yes to all that the card asks for: they reply to exactly this message, so it is about nothing else, whatever was
- * asked before or after it.
- */
-export const yesToAll = ({ seq }: Pick<StepsShown, 'seq'>, many: number): SaysYes => ({
-  words: many === 1 ? SAY_STEPS.one : SAY_STEPS.more,
-  to: { seq },
-})
-
 /** The yes to one of several: they reply to its command alone. */
 export const yesToOne = ({ seq }: Pick<StepsShown, 'seq'>, { detail, title }: LeftStep): SaysYes => ({
   words: SAY_STEPS.one,
   to: { seq, words: detail ?? title },
 })
+
+/**
+ * The yes to all of these: they reply to exactly this message, so it is about nothing else, whatever was asked before or
+ * after it. The last one that is left of several is named by its command.
+ */
+export function yesToAll(shown: Pick<StepsShown, 'seq' | 'steps'>, these: readonly LeftStep[]): SaysYes {
+  const [only] = these
+  if (these.length === 1 && only && shown.steps.length > 1) return yesToOne(shown, only)
+  return { words: these.length === 1 ? SAY_STEPS.one : SAY_STEPS.more, to: { seq: shown.seq } }
+}
+
+/** What the button for that says: which steps these are, by their numbers, where the card has others too. */
+export function yesSays(steps: readonly LeftStep[], these: readonly LeftStep[]): string {
+  if (steps.length === 1) return 'Yes, do it'
+  if (steps.length === these.length) return `Yes to all ${steps.length}`
+  const numbers = steps.flatMap((step, n) => (these.includes(step) ? [n + 1] : []))
+  if (numbers.length === 1) return `Yes to step ${numbers[0]}`
+  return `Yes to steps ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`
+}
+
+/** How many of them are not done. */
+export function notDone(open: number, steps: number): string {
+  if (open === steps) return `${open} steps are not done`
+  return `${open} of ${steps} steps ${open === 1 ? 'is' : 'are'} not done`
+}
 
 /** What stands beside the button: that it is this alone, once, and what they can write in its place. */
 export function besideYes({ steps, askedToo }: Pick<StepsShown, 'steps' | 'askedToo'>, open: number): string {

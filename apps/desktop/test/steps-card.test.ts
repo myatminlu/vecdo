@@ -123,7 +123,7 @@ test('of several each has its own yes, and one that no yes gets done has none', 
   const other = step('b', { folder: 'app', chatId: 'site', task: 'Site' })
   const blocks = transcript(events(left([step('a'), other, secret], { askedToo: true })))
   const { text, names, press } = drawn(blocks, { onYes: async (yes) => void sent.push(yes) })
-  expect(text()).toContain('3 of 3 steps are not done')
+  expect(text()).toContain('3 steps are not done')
   expect(text()).toContain('It runs in the folder app.')
   expect(text()).toContain('No agent gets to see a password')
   // Something else was asked beside it, so a "yes" alone would not say to what.
@@ -131,12 +131,36 @@ test('of several each has its own yes, and one that no yes gets done has none', 
   expect(names().filter((name) => name?.startsWith('Yes'))).toEqual([
     'Yes to this one',
     'Yes to this one',
-    'Yes to all 2',
+    'Yes to steps 1 and 2',
   ])
   await press('Yes to this one')
   expect(sent).toEqual([{ words: 'yes to this step', to: { seq: 1, words: 'cp a.ttf ~/Library/Fonts/' } }])
-  await press('Yes, do it')
-  expect(sent[1]).toEqual({ words: 'yes to this step', to: { seq: 1 } })
+  // The last one is named too, so that the yes is about nothing of which they said it before.
+  await press('Yes to step 2')
+  expect(sent[1]).toEqual({ words: 'yes to this step', to: { seq: 1, words: 'cp b.ttf ~/Library/Fonts/' } })
+})
+
+test('all of a card is one press, and what did not go is tried again as it was, never as more', async () => {
+  const sent: unknown[] = []
+  let fails = true
+  const onYes = async (yes: unknown) => {
+    sent.push(yes)
+    if (fails) throw new Error('No connection.')
+  }
+  const blocks = transcript(events(left([step('a'), step('b')])))
+  const { names, press } = drawn(blocks, { onYes })
+  const yeses = () => names().filter((name) => name?.startsWith('Yes') || name === 'Try again')
+  await press('Yes to this one')
+  // The button for all of them still says that it is for all of them.
+  expect(yeses()).toEqual(['Try again', 'Yes to this one', 'Yes to all 2'])
+  fails = false
+  await press('Try again')
+  expect(sent[1]).toEqual(sent[0])
+  expect(yeses()).toEqual(['Yes to step 2'])
+
+  const both = drawn(blocks, { onYes })
+  await both.press('Yes to all 2')
+  expect(sent.at(-1)).toEqual({ words: 'yes to these steps', to: { seq: 1 } })
 })
 
 test('what went on since stands on the card and in a line, and what is shown again is asked only there', () => {

@@ -11,17 +11,20 @@ import {
   besideYes,
   firstLine,
   NOW,
+  notDone,
   type SaysYes,
   type SendsYes,
   type StepNow,
   type StepsShown,
   stepNow,
   stepTitle,
+  yesSays,
   yesToAll,
   yesToOne,
 } from './steps-card.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const nameOf = (yes: SaysYes) => JSON.stringify(yes)
 
 /** Whose step it is, which opens its task. */
 function TaskOf({
@@ -68,7 +71,8 @@ export function StepsCard({
   /** What they said yes to here, until the engine says how it goes on: the steps, by their ids. */
   const [said, setSaid] = useState<readonly string[]>([])
   const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
+  /** Why the last one did not go, and which that was. */
+  const [problem, setProblem] = useState<{ of: string; why: string } | null>(null)
   /** What did not go yet, with its id. */
   const trying = useRef<{ what: string; id: string } | null>(null)
   const { steps, asks } = shown
@@ -83,16 +87,20 @@ export function StepsCard({
     if (!onYes || busy) return
     setBusy(true)
     setProblem(null)
-    const what = JSON.stringify(yes)
+    const what = nameOf(yes)
     if (trying.current?.what !== what) trying.current = { what, id: crypto.randomUUID() }
     onYes(yes, trying.current.id)
       .then(() => {
         trying.current = null
         setSaid((now) => [...now, ...ids])
       })
-      .catch((error: unknown) => setProblem(messageOf(error)))
+      .catch((error: unknown) => setProblem({ of: what, why: messageOf(error) }))
       .finally(() => setBusy(false))
   }
+  /** Only the button of what did not go tries that again, so that nobody says yes to more than they pressed for. */
+  const saysOf = (yes: SaysYes, says: string) => (problem?.of === nameOf(yes) ? 'Try again' : says)
+  const these = waits.map(({ step }) => step)
+  const toAll = yesToAll(shown, these)
   // Nothing of it is open any more: what became of each, on a line of its own.
   if (open.length === 0)
     return (
@@ -111,9 +119,7 @@ export function StepsCard({
     <section ref={box} className={styles.card} aria-label="What was left out">
       <div className={styles.head}>
         <Chip now="open" />
-        <span className={styles.title}>
-          {only ? stepTitle(only.step.title) : `${open.length} of ${steps.length} steps are not done`}
-        </span>
+        <span className={styles.title}>{only ? stepTitle(only.step.title) : notDone(open.length, steps.length)}</span>
         {isOfOne && <TaskOf step={first} />}
       </div>
       {all.map(({ step, now }, n) => (
@@ -137,7 +143,7 @@ export function StepsCard({
               {onYes && waits.length > 1 && waits.some((one) => one.step.id === step.id) && (
                 <div className={styles.foot} data-copy="skip">
                   <Button look="ghost" disabled={busy} onClick={() => say(yesToOne(shown, step), [step.id])}>
-                    Yes to this one
+                    {saysOf(yesToOne(shown, step), 'Yes to this one')}
                   </Button>
                 </div>
               )}
@@ -154,19 +160,19 @@ export function StepsCard({
               disabled={busy}
               onClick={() =>
                 say(
-                  yesToAll(shown, waits.length),
-                  waits.map(({ step }) => step.id),
+                  toAll,
+                  these.map(({ id }) => id),
                 )
               }
             >
-              {problem ? 'Try again' : waits.length === 1 ? 'Yes, do it' : `Yes to all ${waits.length}`}
+              {saysOf(toAll, yesSays(steps, these))}
             </Button>
           )}
         </div>
       )}
       {problem && (
         <p role="alert" className={styles.problem} data-copy="skip">
-          {problem}
+          {problem.why}
         </p>
       )}
     </section>
