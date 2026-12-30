@@ -36,6 +36,10 @@ A Mac needs macOS 13 or newer. What Windows needs is under [Limits](#limits). Ve
 - **Linux is not ready.** The engine and the command line start there, but there is no sandbox. Without one, agents work in projects that have Full access, and that is given in the app, which Linux does not have yet.
 - **It is an early project of one person.** Expect bugs and changes. The [release notes](https://github.com/myatminlu/vecdo/releases) say what was not tried yet.
 
+[What the sandbox blocks, and what it does not](docs/sandbox.md) says more, with a test for each thing that it blocks.
+
+Found a security problem? [Report it privately](SECURITY.md).
+
 ## Getting started
 
 You need git and a login for Claude Code, Codex or Antigravity. On a Mac, `xcode-select --install` brings git. On Windows, Vecdo gets it when it is missing.
