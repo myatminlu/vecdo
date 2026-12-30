@@ -521,7 +521,8 @@ test('what may ask for a step and what may only take it back are told apart, how
     setup({ words: { [BOT]: [merge, other, ...chatter] }, passes: [7], says, names: (given) => given[0]?.id ?? null })
   const own = world()
   expect(await own.ask(main(null))).toMatchObject({ words: 'merge လုပ်ပါ' })
-  // All since the first of them is there, also what would else be too far back.
+  // It named the oldest, so it looked once more with all since then, also with what is too far back else.
+  expect(own.asked).toHaveBeenCalledTimes(2)
   const told = own.told()?.words as (Word & { mayAsk: boolean })[]
   expect(told).toHaveLength(16)
   expect(told.filter(({ mayAsk }) => mayAsk).map(({ text }) => text)).toEqual(['[to Vecdo Bot] merge လုပ်ပါ'])
@@ -533,16 +534,53 @@ test('what may ask for a step and what may only take it back are told apart, how
   expect(await long.ask()).toMatchObject({ words: 'Deploy it.' })
   expect(long.told()?.words.at(-1)).toMatchObject({ mayAsk: false, text: expect.stringMatching(/^\[without .*ခဏရပ်$/) })
   expect(long.told()?.facts.join('\n')).toContain('what they wrote before it asks for nothing any more')
-  // Whatever they write in the chat of the task after the bot passed their order on, a "wait" there is never too far back.
-  const after = Array.from({ length: 14 }, (_, n) => word(`How far? ${n}`, NOW - 20 + n, { seq: 20 + n }))
-  const waits = word('ခဏရပ်', NOW - 30, { seq: 19 })
-  const here = setup({ words: { [BOT]: [merge], [CHAT]: [waits, ...after] }, passes: [7] })
-  await here.ask(main(null))
-  expect(here.told()?.words.map(({ text }) => text)).toContain('ခဏရပ်')
   // That of another task stays that of the other task, although they named it to the bot.
   const theirs = world()
   expect(await theirs.ask(main({ repo: null, number: 12 } as never))).toHaveProperty('why')
   expect(theirs.asked).not.toHaveBeenCalled()
+})
+
+test('nothing goes on by words after which they wrote something that the check did not read', async () => {
+  const order = word('Deploy it.', NOW - 40, { seq: 3 })
+  const many = (text: string, from: number, seq: number) =>
+    Array.from({ length: 14 }, (_, n) => word(`${text} ${n}`, from + n, { seq: seq + n }))
+  const later = many('How far?', NOW - 20, 40)
+  const waits = word('ခဏရပ်', NOW - 30, { seq: 30 })
+  const names = (given: { id: string }[]) => given[0]?.id ?? null
+  const yes = ({ id }: Word) => ({ says: 'yes' as const, why: '', from: id })
+  // They ask for it in one chat, wait in the one of the task, and then write there more than the check is given of it.
+  const worlds: Parameters<typeof setup>[0][] = [
+    { words: { [BOT]: [order], [CHAT]: [waits, ...later] }, led: true },
+    { words: { [BOT]: [order], [CHAT]: [waits, ...later] }, passes: [3] },
+    { words: { [MAIN]: [order], [CHAT]: [waits, ...later] } },
+    // Or they wait in the chat of the bot, before the first that it passed on to this task.
+    { words: { [CHAT]: [order], [BOT]: [waits, word('Look at it.', NOW - 5, { seq: 60 })] }, passes: [60] },
+  ]
+  for (const world of worlds) {
+    const { ask, asked } = setup({ ...world, names })
+    asked
+      .mockResolvedValueOnce(yes(order))
+      .mockResolvedValueOnce({ says: 'no', why: 'They wrote to wait.', from: null })
+    expect(await ask()).toEqual({ why: expect.stringContaining('They wrote to wait.') })
+    const given = asked.mock.calls.map(([, told]) => told.words.some(({ text }) => text.endsWith('ခဏရပ်')))
+    expect(given).toEqual([false, true])
+    // Where it finds nothing against it there, the words count.
+    const goes = setup({ ...world, names })
+    expect(await goes.ask()).toMatchObject({ words: 'Deploy it.' })
+    expect(goes.asked).toHaveBeenCalledTimes(2)
+  }
+  // When it names still older words then, there is more again that it did not read.
+  const [first, second] = [word('Deploy it now.', NOW - 60, { seq: 1 }), word('Deploy it then.', NOW - 25, { seq: 2 })]
+  const here = [word('ခဏရပ်', NOW - 58, { seq: 3 }), ...many('And now?', NOW - 50, 4), ...later]
+  const twice = setup({ words: { [BOT]: [first, second], [CHAT]: here }, led: true })
+  twice.asked.mockResolvedValueOnce(yes(second)).mockResolvedValueOnce(yes(first))
+  expect(await twice.ask()).toEqual({ why: expect.stringContaining('more since then than a check reads') })
+  expect(twice.asked).toHaveBeenCalledTimes(2)
+  // An answer to a question that no app of theirs signed, like from a terminal, is read too and asks for nothing.
+  const card = answered('Shall I go on?', 'ခဏရပ်', { fromTerminal: true, answeredAt: NOW - 2 })
+  const typed = setup({ words: { [CHAT]: [order] }, answered: { [CHAT]: [card] }, names })
+  await typed.ask()
+  expect(typed.told()?.words.at(-1)).toMatchObject({ mayAsk: false, text: expect.stringMatching(/^\[without .*ခဏရပ်$/) })
 })
 
 test('a no is looked at anew once the bot passes on what they wrote, and once what it goes by is otherwise', async () => {
@@ -557,6 +595,16 @@ test('a no is looked at anew once the bot passes on what they wrote, and once wh
   expect(await later.ask(run)).toMatchObject({ words: 'Deploy it now.' })
   expect(later.asked).toHaveBeenCalledTimes(before + 1)
   expect(later.told()?.facts.join('\n')).not.toContain('Since their newest words that agent asked for')
+  // In which order it passes them on makes no difference.
+  const late = [9]
+  const older = [word('Deploy it now.', NOW - 9, { seq: 7 }), word('Look at the shop.', NOW - 5, { seq: 9 })]
+  const other = setup({ words: { [BOT]: older }, passes: late, names: (given) => given[0]?.id ?? null })
+  other.asked.mockResolvedValueOnce({ says: 'no', why: 'Nothing asks for it.', from: null })
+  for (let n = 0; n < 2; n++) expect(await other.ask(run)).toHaveProperty('why')
+  expect(other.asked).toHaveBeenCalledTimes(1)
+  late.push(7)
+  expect(await other.ask(run)).toMatchObject({ words: 'Deploy it now.' })
+  expect(other.told()?.facts.join('\n')).not.toContain('Since their newest words that agent asked for')
   const no = setup({ words: { [CHAT]: [word('Deploy it when the checks pass.')] }, says: 'no' })
   const stands = (fact: string) => no.ask(step('deploy', { facts: [fact] }))
   for (const fact of ['A check still runs.', 'A check still runs.', 'All checks passed.']) await stands(fact)

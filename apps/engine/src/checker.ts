@@ -45,7 +45,7 @@ const LETTERS = 8_000
  * ask for a step, what may only take it back and what they said have so much each (`asked`).
  */
 const LETTERS_SINCE = 24_000
-const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
+export const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
 /** Who gives a task its work, for the check, and how many tokens of each message it reads. */
 const GAVE: Partial<Record<ReturnType<typeof writerOf>, string>> = {
   user: 'The owner',

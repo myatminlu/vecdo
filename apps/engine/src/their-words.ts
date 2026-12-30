@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import type { Passed, TextChip, Turn } from '@vecdo/protocol'
 import { answerSubject, CONTINUE, wordsSubject, writerOf } from '@vecdo/protocol'
-import type { Checker } from './checker.ts'
+import { type Checker, TOO_MUCH } from './checker.ts'
 import { type Critical, DONE_BY } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
 import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
@@ -322,7 +322,11 @@ export class TheirWords {
     return !this.#store.ledByBot(chatId) || (stopped === null && halted === null)
   }
 
-  async #look(turn: Turn, step: TheirStep, said: Said[]): Promise<TheyAsked | { why: string } | null> {
+  /**
+   * `said`: what the check is given. Nothing goes on by words after which they wrote something that it did not read, like
+   * "wait": then it looks once more, with all since the words that it named (`isAgain`).
+   */
+  async #look(turn: Turn, step: TheirStep, said: Said[], isAgain = false): Promise<TheyAsked | { why: string } | null> {
     const { chatId } = turn
     // What the bot did not pass on, or no app of theirs signed, asks for nothing here, but may take back what does.
     const read = said.filter(({ byVoice }) => !byVoice)
@@ -346,10 +350,12 @@ export class TheirWords {
       if (isFirst && this.#sinceSeen(chatId, step, newest.saw).length === 0) return { ...saidSo(newest), at: newest.at }
     }
     const { outside } = counts
-    // Looked at anew once they write, once the bot passes on what they wrote before, and once what it goes by is otherwise,
-    // like the checks of a merge that they tied to these.
-    const newestOf = [newest.id, said.at(-1)?.id, outside?.last ?? 0]
-    const key = JSON.stringify([chatId, step.line, step.folder ?? null, ...newestOf, step.facts ?? []])
+    // Looked at anew once the check would be given anything else: what they wrote, what the bot passed on of it in whatever
+    // order, or what the step goes by, like the checks of a merge that they tied to these.
+    const given = said.map(({ id, onlyBack }) => [id, onlyBack ?? null])
+    const goesBy = [step.line, step.folder ?? null, step.facts ?? [], outside?.last ?? 0, done.length]
+    const key = JSON.stringify([chatId, given, goesBy])
+    const of = written.map(({ id }) => id).join()
     const before = this.#refused.get(key)
     if (before && this.#now() - before.at < NO_MS) return { why: before.why }
     // Nobody lets go on what nobody sees.
@@ -376,7 +382,7 @@ export class TheirWords {
         what: `A step of a task: ${step.titles.map((title) => title.replace(/\?$/, '')).join(', ')}`,
         exact,
         facts: [
-          ...this.#facts(turn, step, { counts, written, done, newest: newest.at, of: newest.id }),
+          ...this.#facts(turn, step, { counts, written, done, newest: newest.at, of }),
           ...(read.length > written.length ? [MAY_TAKE_BACK] : []),
           ...(came === null ? [] : [came]),
           ...answered.facts,
@@ -387,14 +393,18 @@ export class TheirWords {
     )
     const asks = check.says === 'yes' ? read.find(({ id }) => id === check.from) : undefined
     const missing = asks ? (whyNot(asks) ?? this.#wasDone(chatId, step, asks, { counts, done })) : null
-    if (asks && missing === null) return { ...saidSo(asks), at: asks.at }
+    if (asks && missing === null) {
+      const read = new Set(said.map(({ id }) => id))
+      const since = this.#said(chatId, step, asks.at)
+      if (since.every(({ id }) => read.has(id))) return { ...saidSo(asks), at: asks.at }
+      return isAgain ? { why: TOO_MUCH } : await this.#look(turn, step, since, true)
+    }
     const why = asks
       ? (missing ?? '')
       : `Vecdo did not find in your words that you want exactly this${check.why ? `: ${inLine(check.why, 300)}` : '.'}`
     if (this.#refused.size > 200) this.#refused.clear()
     // Not what only could not be looked at, like without a login: that may be another answer in a moment.
-    if (check.says === 'no' || asks)
-      this.#refused.set(key, { at: this.#now(), why, chatId, line: step.line, of: newest.id })
+    if (check.says === 'no' || asks) this.#refused.set(key, { at: this.#now(), why, chatId, line: step.line, of })
     return { why }
   }
 
@@ -600,9 +610,14 @@ export class TheirWords {
   /**
    * What the user wrote themselves, and what they said, where this task hears of it, the oldest first, with what they
    * answered to questions of its agents. What no app of theirs signed may only take back (`onlyBack`). Of an `order` that covers
-   * the step, all that they wrote to the bot since then, however long ago that was.
+   * the step, all that they wrote to the bot since then, however long ago that was. Else the newest of each chat, and `from`:
+   * all that they wrote since then as well.
    */
-  #said(chatId: string, step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named'>): Said[] {
+  #said(
+    chatId: string,
+    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named'>,
+    from = Number.POSITIVE_INFINITY,
+  ): Said[] {
     const { order } = step
     const isNow = ({ at }: { at: number }) => this.#now() - at < STANDS_MS || (order && at >= order.at)
     const { chatId: bot } = this.#store.getBot()
@@ -612,12 +627,11 @@ export class TheirWords {
     const isLed = this.#store.ledByBot(chatId)
     const first = Math.min(...passed.keys())
     const isBeside = (id: string, seq: number) => id === bot && !isLed && !passed.has(seq)
-    const isHeard = (id: string, seq: number) => !isBeside(id, seq) || seq > first
-    // All since the first that it passed on is there, in each of these chats, or a "wait" could be too far back to be read.
-    const since = bot === null || passed.size === 0 ? undefined : this.#store.ownerWordAt(bot, first)?.at
+    const isHeard = (id: string, { seq, at }: { seq: number; at: number }) =>
+      !isBeside(id, seq) || seq > first || at >= from
+    const since = Math.min(from, order?.at ?? from)
     const wordsIn = (id: string) => {
-      const from = since === undefined ? order?.at : Math.min(since, order?.at ?? since)
-      const newest = this.#store.ownerWords(id, WORDS, from)
+      const newest = this.#store.ownerWords(id, WORDS, Number.isFinite(since) ? since : null)
       const known = new Set(newest.map(({ seq }) => seq))
       const older = id === bot ? [...passed.keys()].filter((seq) => !known.has(seq)) : []
       return [...older.flatMap((seq) => this.#store.ownerWordAt(id, seq) ?? []), ...newest]
@@ -625,7 +639,7 @@ export class TheirWords {
     return this.#hears(chatId)
       .flatMap((id): Said[] => [
         ...wordsIn(id)
-          .filter((one) => isNow(one) && isHeard(id, one.seq))
+          .filter((one) => isNow(one) && isHeard(id, one))
           .map((one) => ({ one, isSigned: one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text)) }))
           // That it goes on says nothing of what: the app writes it at a press of a button.
           .filter(({ one, isSigned }) => isSigned || one.text !== CONTINUE)
@@ -647,7 +661,7 @@ export class TheirWords {
                 ? this.#afterShown({ ...one, chatId: id }, shown)
                 : { onlyBack: 'notSigned' as const }),
           })),
-        ...this.#answersIn(id)
+        ...this.#answersIn(id, from)
           .filter(isNow)
           .map((one) => ({ ...one, isHere: id === chatId })),
       ])
@@ -741,13 +755,13 @@ export class TheirWords {
    * What they answered themselves to questions that waited in a chat, in an app of theirs, as they answer one in a
    * message: what the question plainly asks, and they agreed to, they ask for.
    */
-  #answersIn(chatId: string): Omit<Said, 'isHere'>[] {
+  #answersIn(chatId: string, from: number): Omit<Said, 'isHere'>[] {
     return this.#store
       .listDecisions({ status: 'answered', chatId })
       .flatMap((decision) => {
         const { id, category, title, detail, options, answer, answeredAt: at, byBot, byDecider, byVecdo } = decision
         if (category !== 'question' || !answer || at === null || byBot || byDecider || byVecdo) return []
-        if (decision.fromTerminal || !this.#store.isGranted(answerSubject(id, answer))) return []
+        const isSigned = !decision.fromTerminal && this.#store.isGranted(answerSubject(id, answer))
         const asked = asShown([title, detail ?? ''].join(' ').trim())
         // What they picked the agent wrote, or the Decider.
         const offered = options.map((one) => ({ label: one.label, means: one.description ?? '' }))
@@ -760,9 +774,11 @@ export class TheirWords {
           shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
           ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
         }
-        return [{ id, at, text: `${title} — ${answer}`, ...whose, byVoice: false, chatId, isToAnother: false }]
+        const only = isSigned ? {} : { onlyBack: 'notSigned' as const }
+        return [{ id, at, text: `${title} — ${answer}`, ...whose, ...only, byVoice: false, chatId, isToAnother: false }]
       })
-      .slice(-WORDS)
+      .toSorted((a, b) => a.at - b.at)
+      .filter(({ at }, n, all) => n >= all.length - WORDS || at >= from)
   }
 
   /** To whom they wrote it, for the check, where that was not to the agent of the task itself. */
