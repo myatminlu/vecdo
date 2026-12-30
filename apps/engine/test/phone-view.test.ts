@@ -16,7 +16,7 @@ import { phoneCards, phoneEvent, phoneTasks } from '../src/phone-view.ts'
 import type { Store } from '../src/store.ts'
 import { TO_MAIN } from './full-permission-setup.ts'
 import { temporaryRepository, withoutBudget } from './helpers.ts'
-import { answerOf, botWithPhone, kindsOf, looksAndAnswers, sees } from './phone-setup.ts'
+import { answerOf, botWithPhone, kindsOf, looksAndAnswers, sees, tells } from './phone-setup.ts'
 import { atLimit, HOUR, hands, listOf, PATIENTLY, rests, settled, tool, uses, works } from './vecdo-bot-setup.ts'
 
 // What a phone of the user is told of the engine beside the chat (`phone-view.ts`): what waits for them, how the tasks
@@ -208,8 +208,8 @@ test('no login, limit, folder, setting or word of the engine for the bot reaches
   await sees(line, { bot: { stuck: true } })
   await settled()
 
-  const told = line.frames.join('\n')
-  expect(told).toContain('Finish it')
+  const told = (what: string) => tells(line.frames, what)
+  expect(told('Finish it')).toBe(true)
   const secrets = {
     ...{ secret, token: engine().token, url: engine().url, data, bot: '# ENGINE', owner: '# OWNER' },
     ...{ saya: 'Saya', yec: 'YEC', sayaId: idOf('Saya'), yecId: idOf('YEC') },
@@ -221,7 +221,7 @@ test('no login, limit, folder, setting or word of the engine for the bot reaches
       said: 'hit your limit',
     },
   }
-  for (const [what, value] of Object.entries(secrets)) expect([what, told.includes(value)]).toEqual([what, false])
+  for (const [what, value] of Object.entries(secrets)) expect([what, told(value)]).toEqual([what, false])
   // While the computer has it all, so that this test would see it.
   const known = JSON.stringify(chat.events)
   expect(known).toContain('hit your limit')
@@ -354,9 +354,8 @@ test('a login, a key, money or a folder in a question of the engine is told on t
     ),
   })
 
-  const told = line.frames.join('\n')
   const secrets = ['Saya', 'YEC', 'Firm key', '$', 'nothing left', 'Sonnet', data, 'workspaces', dirname(project.path)]
-  expect(secrets.filter((secret) => told.includes(secret))).toEqual([])
+  expect(secrets.filter((secret) => tells(line.frames, secret))).toEqual([])
   // Many turns one after the other: a busy computer needs more than the 60 s of a test.
 }, 180_000)
 

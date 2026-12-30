@@ -119,6 +119,9 @@ export async function withPhone<W extends World>(world: W) {
 }
 
 export const kindsOf = (news: { event: PhoneNews }[]) => news.map(({ event }) => event.type)
+const slashed = (text: string) => text.replace(/\\+/g, '/')
+/** Whether frames name something, also a path of Windows, in which JSON writes two \ in the place of each. */
+export const tells = (frames: readonly string[], what: string) => slashed(frames.join('\n')).includes(slashed(what))
 /** All that the bot said on this line since the chat began. */
 export const answerOf = (line: PhoneCall) =>
   line
