@@ -41,6 +41,31 @@ const GOES_IN: [text: string, options: string[], numbers: number[]][] = [
     [12],
   ],
   ['Merge လုပ်မလား?', ['လုပ်ပါ', 'မလုပ်သေးပါနဲ့'], []],
+  // What stands behind its number is its title, and what is told besides asks nothing.
+  ['Merge #12 (it adds a paid plan at $10 (or $12 a month))?', ['Yes', 'No'], [12]],
+  ['PR #12 is ready and touches only the docs. Merge it into main?', [], [12]],
+  ['Can I merge #12? The tests of the basket passed, and nothing else changes.', [], [12]],
+  [
+    'PR #12 (ဈေးစာရင်း၊ ဖိုင် ၂၀) ကို dev ထဲ ထည့်မလား။ CI စိမ်းပြီး #13 က ဒါကို စောင့်နေပါတယ်။ ကျွန်တော်ကတော့ သီးသန့် review မလုပ်ထားပါ',
+    ['ထည့်မယ်', 'အရင် ကိုယ်တိုင် ကြည့်မယ်'],
+    [12],
+  ],
+  ['PR #12 ကို dev ထဲ ပေါင်းမလား? main (production) ကို မထိပါ၊ revert နဲ့ ပြန်ဖြုတ်လို့ ရပါတယ်။', [], [12]],
+  // A choice that is no yes is over too, and so is what had to be done before.
+  ['Merge #12?', ['Merge', 'Keep the price at $10', 'Once the basket is tested'], [12]],
+  ['Which way should I merge #12?', ['Squash', 'Merge commit'], [12]],
+  // Where it is answered, as whom it is done, and one after the other.
+  [
+    'GitHub မှာ PR #12 ကို ဖွင့်ပြီး "Merge pull request" ကို နှိပ်ပေးပါ၊ ဒါမှမဟုတ် ဒီ chat မှာ "PR #12 ကို merge လုပ်ပါ" လို့ ရိုက်ပို့ပေးပါ',
+    [],
+    [12],
+  ],
+  ['Website PR #12 ကို shop-owner account နဲ့ ဘယ်အချိန် merge လုပ်မလဲ?', ['အခု merge လုပ်မယ်', '#11 ပြီးမှ လုပ်မယ်'], [12]],
+  [
+    'PR #12 (က) ကို main ထဲ အခု merge လုပ်ပြီး၊ PR #13 (ခ) ကို CI အောင်တာနဲ့ ဆက် merge လုပ်မလား?',
+    ['နှစ်ခုလုံး merge လုပ်ပါ', '#12 ကိုပဲ merge လုပ်ပါ'],
+    [12, 13],
+  ],
 ]
 
 /** What asks something else, or something besides: whatever becomes of the pull request, it stays. */
@@ -66,26 +91,72 @@ const STAYS: [text: string, options: string[]][] = [
   ['#12 နဲ့ ပါလာတဲ့ ဆုံးဖြတ်ချက်ကို ဒီအတိုင်း ထားမလား?', []],
   ['main ကို ဒီ branch ထဲ merge လုပ်မလား?', []],
   ['Settings ထဲ ခလုတ်အသစ် ထည့်မလား?', []],
+  // "It" can be anything that was told of before.
+  ['#12 was merged. The issue is still open. Shall I close it?', []],
+  ['The old server is still running on port 3000. Shall I close it?', []],
+  ['The dialog is open after a click on Save. Should it close?', []],
+  ['Shall I close this chat?', []],
+  ['The two customers are the same person. Merge them?', []],
+  ['There is a conflict in prices.ts: both sides changed the tax. Merge it by hand?', []],
+  ['Should the tests go in the build?', []],
+  ['Server အဟောင်း အလုပ်လုပ်နေသေးတယ်။ ပိတ်မလား?', []],
+  ['#12 ဝင်ပြီးပါပြီ။ Issue က ဖွင့်ထားသေးတယ်။ ပိတ်မလား?', ['ပိတ်ပါ', 'ထားပါ']],
+  ['ဖောက်သည် နှစ်ယောက်က လူတစ်ယောက်တည်း ဖြစ်နေတယ်။ ပေါင်းမလား?', []],
+  // Several, of which it says no number.
+  ['Shall I merge all open pull requests?', []],
+  ['Both pull requests are green. Shall I merge them?', []],
+  ['Merge both?', []],
+  ['Merge both, #12 first?', []],
+  ['PR #12 shows that the two customers are the same person. Merge them?', []],
+  // What is decided besides, in brackets, by a choice or by the way.
+  ['Merge #12? (Or do you want it to cost $10 a month first?)', []],
+  ['Merge #12 now (and pay the $20 for the domain)?', []],
+  ['Merge #12?', ['Merge with the old price', 'Merge with the new price']],
+  ['Merge #12?', ['Yes — turn on the payments', 'No']],
+  ['Merge #12? Which price it has then is up to you.', []],
+  ['PR #12 ကို main ထဲ merge လုပ်မလား? ဈေးနှုန်းကိုတော့ သင် ရွေးပေးပါ။', []],
+  ['PR #12 ကို merge လုပ်မလား?', ['Merge လုပ်ပြီး server ပေါ် တင်ပါ', 'မလုပ်သေးပါနဲ့']],
 ]
 
 test.each(GOES_IN)('only asks whether a pull request goes in: %s', (text, options, numbers) => {
-  expect(pullsAskedFor({ text, options }, REPO)).toEqual(numbers)
+  expect(numbersOf(text, options)).toEqual(numbers)
 })
 
 test.each(STAYS)('asks something else: %s', (text, options) => {
-  expect(pullsAskedFor({ text, options }, REPO)).toBeNull()
+  expect(pullsAskedFor({ text, options }, [REPO])).toBeNull()
 })
 
 test('a sign-in is never about a pull request, and letters that nobody sees hide nothing', () => {
-  expect(pullsAskedFor({ text: 'Merge #12?', options: [], signIn: 'GitHub' }, REPO)).toBeNull()
-  expect(pullsAskedFor({ text: 'Merge\u200b #12? \u202eIt costs $10.', options: [] }, REPO)).toBeNull()
+  expect(pullsAskedFor({ text: 'Merge #12?', options: [], signIn: 'GitHub' }, [REPO])).toBeNull()
+  expect(pullsAskedFor({ text: 'Merge\u200b #12? \u202eIt costs $10.', options: [] }, [REPO])).toBeNull()
 })
 
-function setup() {
+test('a question says in which repository its pull request is, and into which branch it goes', () => {
+  const both = [REPO, 'me/backend']
+  const asked = (text: string) => pullsAskedFor({ text, options: [] }, both)
+  expect(asked('Merge me/backend#7 and https://github.com/me/shop/pull/12?')?.pulls).toEqual([
+    { number: 7, repo: 'me/backend' },
+    { number: 12, repo: REPO },
+  ])
+  expect(asked('Merge #7?')?.pulls).toEqual([{ number: 7, repo: null }])
+  // The same number in two repositories, and a repository in which the task has nothing.
+  expect(asked('Merge me/backend#7 and me/shop#7?')).toBeNull()
+  expect(asked('Merge me/other#7?')).toBeNull()
+  const into = (text: string) => [...(asked(text)?.into ?? ['nothing'])]
+  expect(into('Merge #7 into main?')).toEqual(['main'])
+  expect(into('PR #7 ကို develop ထဲ ထည့်မလား? main ကို မထိပါ')).toEqual(['dev'])
+  expect(into('Merge #7 now?')).toEqual([])
+})
+
+/** The numbers of which a question asks. `null`: it asks something else, or something besides. */
+const numbersOf = (text: string, options: string[]) =>
+  pullsAskedFor({ text, options }, [REPO])?.pulls.map(({ number }) => number) ?? null
+
+function setup({ repositories = [REPO] } = {}) {
   const made = world()
   const { store, github, clock } = made
   /** What GitHub says of a pull request that is none of its tasks. */
-  const others = new Map<number, Pick<PullRequest, 'state' | 'endedAt'>>()
+  const others = new Map<number, Pick<PullRequest, 'state' | 'endedAt'> & { baseRefName?: string }>()
   const calls: number[] = []
   const settled = new SettledAsks({
     store,
@@ -93,10 +164,11 @@ function setup() {
       pullRequestOf: async (_, which) => {
         calls.push(Number(which))
         if (github.silent !== null) throw new Error('No internet')
-        return (others.get(Number(which)) ?? null) as PullRequest | null
+        const found = others.get(Number(which))
+        return (found ? { baseRefName: 'main', ...found } : null) as PullRequest | null
       },
     },
-    origin: async () => `https://github.com/${REPO}.git`,
+    repositoriesOf: async () => repositories,
     pullsOf: (id) => github.list.filter(({ workspaceId }) => workspaceId === id),
   })
   const log = () => standing(store, clock.now)
@@ -211,11 +283,56 @@ test('"this one" is the pull request of the task that ended last, once none of t
   const two = did('Two', ask, FINISHED)
   pull(two.workspaceId, 7, 'merged', { endedAt: clock.now + MINUTE })
   pull(two.workspaceId, 8, 'green')
+  // It went in while its agent worked, which then asked about something else.
+  const meanwhile = did('Meanwhile', ask, FINISHED)
+  pull(meanwhile.workspaceId, 10, 'merged', { endedAt: clock.now - MINUTE / 2 })
   const one = did('One', ask, FINISHED)
   pull(one.workspaceId, 9, 'merged', { endedAt: clock.now + MINUTE })
   clock.now += HOUR
   await look()
-  expect([none, before, two, one].map(({ chatId }) => left(chatId).length)).toEqual([1, 1, 1, 0])
+  expect([none, before, two, meanwhile, one].map(({ chatId }) => left(chatId).length)).toEqual([1, 1, 1, 1, 0])
+})
+
+test('"it" after a pull request that was told of is that one only when it ended after the question', async () => {
+  const { clock, did, look, left, pull } = setup()
+  const next = did('Next', says([asks('#12 is merged. Shall I merge it now?')]), FINISHED)
+  pull(next.workspaceId, 12, 'merged', { endedAt: clock.now - MINUTE / 2 })
+  const ready = did('Ready', says([asks('PR #13 is green and touches only the docs. Merge it?')]), FINISHED)
+  pull(ready.workspaceId, 13, 'merged', { endedAt: clock.now + MINUTE })
+  clock.now += HOUR
+  await look()
+  expect([left(next.chatId).length, left(ready.chatId).length]).toEqual([1, 0])
+})
+
+test('one that went into another branch than the question says settles nothing', async () => {
+  const { clock, did, look, left, pull, others } = setup()
+  const dev = did('Dev', says([asks('Merge #12 into main?')]), FINISHED)
+  pull(dev.workspaceId, 12, 'merged', { base: 'dev' })
+  const known = did('Known', says([asks('PR #13 ကို dev ထဲ merge လုပ်မလား?')]), FINISHED)
+  pull(known.workspaceId, 13, 'merged', { base: 'develop' })
+  const main = did('Main', says([asks('Merge #14 into main?')]), FINISHED)
+  others.set(14, { state: 'MERGED', endedAt: clock.now + MINUTE, baseRefName: 'dev' })
+  const old = did('Old', says([asks('Merge #15 into main?')]), FINISHED)
+  others.set(15, { state: 'MERGED', endedAt: clock.now + MINUTE, baseRefName: 'master' })
+  clock.now += HOUR
+  await look()
+  expect([dev, known, main, old].map(({ chatId }) => left(chatId).length)).toEqual([1, 0, 1, 0])
+})
+
+test('with several repositories a number alone is the one that the task has itself, and else nobody can tell', async () => {
+  const { clock, did, look, left, notices, pull, others } = setup({ repositories: [REPO, 'me/backend'] })
+  const at = { endedAt: clock.now + 10 * MINUTE }
+  const own = did('Own', says([asks('Merge #7 into main?')]), FINISHED)
+  pull(own.workspaceId, 7, 'merged', { ...at, repo: 'me/backend', beside: 'backend' })
+  const none = did('None', says([asks('Merge #8 into main?')]), FINISHED)
+  others.set(8, { state: 'MERGED', ...at })
+  const named = did('Named', says([asks('Merge me/backend#9?')]), FINISHED)
+  others.set(9, { state: 'MERGED', ...at })
+  clock.now += HOUR
+  await look()
+  expect([own, none, named].map(({ chatId }) => left(chatId).length)).toEqual([0, 1, 0])
+  expect(notices(own.chatId)[0]).toMatch(/^backend#7 was merged at /)
+  expect(notices(named.chatId)[0]).toMatch(/^backend#9 was merged at /)
 })
 
 test('what Vecdo Bot had left to the user goes too, and what the user wrote meanwhile counts more', async () => {

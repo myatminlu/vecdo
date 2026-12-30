@@ -41,7 +41,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
-import { type Answered, asksSinceBack, asksText, dropLeft, handedBack, noteAsks, openAsks } from './asks.ts'
+import { type Answered, asksSinceBack, asksText, dropLeft, handedBack, noteAsks, openAsks, STANDS } from './asks.ts'
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
 import { BotGoals, type GoalsKnown } from './bot-goals.ts'
@@ -327,7 +327,7 @@ export class VecdoBot implements BotWakes {
     const now = this.#now()
     this.#last = now
     this.#awakeSince = now
-    this.#store.forgetBotLog(now - LOG_MS)
+    this.#store.forgetBotLog(now - LOG_MS, STANDS)
     this.#store.forgetWords(now - WORDS_MS)
     this.#store.onChange((change) => this.#heardChange(change))
     this.#lists = this.#store.listAside(1).length > 0

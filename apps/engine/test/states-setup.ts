@@ -79,7 +79,8 @@ export function setup() {
   /** The pull request of a task is so since now. */
   const pull = (workspaceId: string, number: number, state: KnownPull['state'], more: Partial<KnownPull> = {}) => {
     const isOver = state === 'merged' || state === 'closed'
-    const it = { number, title: 'It', url: `https://github.com/${REPO}/pull/${number}`, sha: 'a', repo: REPO }
+    const url = `https://github.com/${REPO}/pull/${number}`
+    const it = { number, title: 'It', url, sha: 'a', repo: REPO, base: 'main' }
     const times = { at: clock.now, since: clock.now, ...(isOver ? { endedAt: clock.now } : {}) }
     const known: KnownPull = { workspaceId, project: 'shop', ...it, state, ...times, ...more }
     github.list = [...github.list.filter((one) => one.number !== number), known]

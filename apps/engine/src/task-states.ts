@@ -20,7 +20,7 @@ import {
 import { asksLeft, isLooked, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
-import { type BotPulls, isOver } from './vecdo-bot-pulls.ts'
+import { type BotPulls, isOver, nameOf } from './vecdo-bot-pulls.ts'
 import { against, endedAs, readBy, WAITS_AT_LIMIT } from './while-away.ts'
 
 // How each task stands (`TaskState` in the protocol), in one place for all that shows it, as the owner asked on
@@ -40,6 +40,11 @@ const LATE_MS = 10 * 60_000
 const ASKS_GITHUB_MS = 2 * 60_000
 /** What GitHub said longer ago than this is told with when it said so. */
 const OLD_MS = 60 * 60_000
+/**
+ * What was to be looked at again and has to wait for something first, like an account with something left, has so long for
+ * it: a limit of a week resets by then.
+ */
+const WAITS_MS = 8 * 24 * 60 * 60_000
 /** What a task could not look at again is told for so long. */
 const LOST_MS = 14 * 24 * 60 * 60_000
 /** After so long without a look the computer slept. */
@@ -122,7 +127,9 @@ export class TaskStates {
   }
 
   #asks(chatId: string): void {
-    void this.#parts.pulls.lookAt(chatId, this.#now()).then(() => this.lookSoon())
+    const looks = this.#parts.pulls.lookAt(chatId, this.#now()).then(() => this.lookSoon())
+    // It is asked again at the next round, so nothing ends because it could not be written down now.
+    looks.catch((error) => console.error('The pull requests of a task', error))
   }
 
   /** A chat as clients get it: with how its task stands, and with the pull requests of that. */
@@ -413,10 +420,7 @@ class Look {
     const detail = (stays?.type === 'notice' && stays.text) || (ended?.detail ?? null)
     if (is === 'needs' && turn.failure?.reason === 'limit' && this.#facts.goesOn(chat.id) === 'finding')
       return this.#is('watches', at, 'Finds out when its limit resets', { waitsFor: 'limit' })
-    if (is === 'watches' && this.#store.held(chat.id)) {
-      const all = this.#store.getPause().all !== null
-      return this.#is('paused', at, `${all ? 'You paused everything' : 'You stopped Vecdo Bot'}, until you resume it`)
-    }
+    if (is === 'watches' && this.#store.held(chat.id)) return this.#is('paused', at, this.#whyHeld())
     const waits = is === 'needs' ? { waitsFor: 'you' as const } : is === 'watches' ? { waitsFor: 'limit' as const } : {}
     // Beside the time when it goes on, few words say why it waits.
     const why = until && what === WAITS_AT_LIMIT ? 'At its limit' : what
@@ -424,6 +428,12 @@ class Look {
     // What it asked before stands also when its turn did not end well.
     const asks = is === 'paused' ? null : this.#asks(chat)
     return asks?.is === 'needs' ? { ...asks, what: `${what}, and asks you something` } : state
+  }
+
+  /** Why nothing here goes on by itself now. */
+  #whyHeld(): string {
+    const all = this.#store.getPause().all !== null
+    return `${all ? 'You paused everything' : 'You stopped Vecdo Bot'}, until you resume it`
   }
 
   #finished(chat: Chat, turn: Turn, at: number): TaskState {
@@ -443,14 +453,14 @@ class Look {
     const { pulls, silent } = this.#github()
     const pull = pulls.get(workspaceId)
     const open = pull && !isOver(pull) ? pull : undefined
-    // Who let it in after that saw what spoke against it.
-    const isLetIn = pull && !open && (pull.endedAt ?? pull.since) >= turn.createdAt
+    // Who let it in after the turn had ended saw what spoke against it, and who did that before could not.
+    const isLetIn = pull && !open && (pull.endedAt ?? pull.since) >= at
     const wrong = isLetIn ? [] : against(this.#ends()(chat), pull)
     const [first] = wrong.filter(({ isOpen }) => isOpen)
     const said = { ...(open ? asOf(open, silent, this.#facts.now) : {}), ...more }
-    if (open?.state === 'red') return this.#is('problem', open.since, `Checks failed on #${open.number}`, said)
+    if (open?.state === 'red') return this.#is('problem', open.since, `Checks failed on ${nameOf(open)}`, said)
     if (first) return this.#is('problem', at, upperFirst(first.what), said)
-    if (open?.conflicts) return this.#is('problem', open.since, `#${open.number} has conflicts`, said)
+    if (open?.conflicts) return this.#is('problem', open.since, `${nameOf(open)} has conflicts`, said)
     const planned = this.#planned(chat, turn, more)
     if (planned?.is === 'problem') return planned
     const below = this.#below(chat, at, more)
@@ -481,9 +491,12 @@ class Look {
     if (next) {
       const { title, reason, createdAt, dueAt } = next
       const time = { waitsFor: 'time' as const, detail: title, until: dueAt, ...more }
-      if (reason || Math.max(dueAt, awakeSince) + LATE_MS > now)
+      if (dueAt <= now && this.#store.held(id))
+        return this.#said(id, this.#is('paused', createdAt, this.#whyHeld(), { detail: title, ...more }))
+      if (Math.max(dueAt, awakeSince) + LATE_MS > now || (reason && dueAt + WAITS_MS > now))
         return this.#said(id, this.#is('watches', createdAt, reason ?? 'Looks again later', time))
-      return this.#said(id, this.#is('problem', dueAt, 'Should have looked again by now', time))
+      const late = { ...time, detail: reason ? `${title}: ${reason}` : title }
+      return this.#said(id, this.#is('problem', dueAt, 'Should have looked again by now', late))
     }
     const wake = this.#wakes().get(id)?.[0]
     return wake ? this.#is('watches', wake.createdAt, 'Hears soon how its tasks went', { waitsFor: 'tasks' }) : null
@@ -540,7 +553,9 @@ class Look {
     if (main === 'passed') return main
     if (this.#facts.now - at > LOOKS_MS || this.#isHeld()) return null
     const [run] = this.#store.listDeciderRuns({ chatId: id, limit: 1 })
-    if (run?.turnId === turnId && run.kind === 'next' && run.status === 'thinking') return 'decider'
+    // While it only learns it answers nothing, so the user is asked as without it.
+    if (run?.turnId === turnId && run.kind === 'next' && run.status === 'thinking' && run.mode === 'on')
+      return 'decider'
     if (main) return 'main'
     return !stopped && this.#led().has(id) && isLooked(this.#store, turnId) ? 'bot' : null
   }
@@ -574,12 +589,14 @@ function asOf(pull: KnownPull, silent: number | null, now: number): Pick<TaskPul
 }
 
 /** What is told of a pull request, by what GitHub says of it. */
-function pullWords({ number, state, draft }: KnownPull): string {
-  if (state === 'merged') return `#${number} was merged`
-  if (state === 'closed') return `#${number} was closed without being merged`
-  if (state === 'running') return `Checks run on #${number}`
-  if (draft) return `#${number} is a draft`
-  return state === 'green' ? `#${number} is green, not merged yet` : `#${number} is open, without checks`
+function pullWords(pull: KnownPull): string {
+  const { state, draft } = pull
+  const name = nameOf(pull)
+  if (state === 'merged') return `${name} was merged`
+  if (state === 'closed') return `${name} was closed without being merged`
+  if (state === 'running') return `Checks run on ${name}`
+  if (draft) return `${name} is a draft`
+  return state === 'green' ? `${name} is green, not merged yet` : `${name} is open, without checks`
 }
 
 function byChat<T extends { chatId: string }>(rows: readonly T[]): Map<string, T[]> {

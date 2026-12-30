@@ -573,12 +573,12 @@ export async function startEngine(
   // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
   // is settled. The clock of Vecdo Bot looks at them, also while it is off.
   const pulls = new BotPulls({
-    ...{ store, github, origin: (id) => workspaces.origin(id) },
+    ...{ store, github, origin: (id, repository) => workspaces.origin(id, repository) },
     isAllIn: (id, commit) => workspaces.isAllIn(id, commit),
     ended: (pull, chatId) => vecdoBot.pullEnded(pull, chatId),
   })
   const settledAsks = new SettledAsks({
-    ...{ store, github, origin: (id) => pulls.origin(id), pullsOf: (id) => pulls.of(id) },
+    ...{ store, github, repositoriesOf: (id) => pulls.repositories(id), pullsOf: (id) => pulls.of(id) },
   })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({

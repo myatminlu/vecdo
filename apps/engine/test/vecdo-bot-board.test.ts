@@ -316,16 +316,23 @@ test('what the checks of a commit come to', () => {
 function pullOfOne() {
   const workspace = {
     ...{ id: 'w', projectId: 'p', path: '/w', branch: 'vecdo/a', archivedAt: null as number | null, copy: false },
+    /** Its folders of other repositories. */
+    repositories: [] as { repository: string; branch: string }[],
   }
   /** The branches that the engine saw the task make itself. */
   const made: { path: string; branch: string; since: number }[] = []
   const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: { id: 't1', status: 'finished' } }
-  /** What the folder of the task has: the commit that it is on, how often it was read, and how long git takes for that. */
-  const folder = { commit: 'one', read: 0, takes: Promise.resolve() }
+  /** Another task, whose folder has no server. */
+  const other = { id: 'd', workspaceId: 'v', updatedAt: 500, lastTurn: { id: 'u1', status: 'finished' } }
+  /**
+   * What the folder of the task has: the commit that it is on, how often it was read, and how long git takes for that. How
+   * often git was asked where a folder is on a server, and how long it takes for that of the other task.
+   */
+  const folder = { commit: 'one', read: 0, takes: Promise.resolve(), asked: 0, otherTakes: Promise.resolve() }
   let kept: KnownPulls = { list: [], silent: null }
   const store = {
-    findChat: () => chat,
-    findWorkspace: () => workspace,
+    findChat: (id: string) => (id === 'd' ? other : chat),
+    findWorkspace: (id: string) => (id === 'v' ? { ...workspace, id: 'v', repositories: [] } : workspace),
     getProject: () => ({ name: 'cafe-app' }),
     ownBranches: () => made,
     getPulls: () => kept,
@@ -346,12 +353,20 @@ function pullOfOne() {
     hasFirst: true,
     /** Those of other branches, by their name. */
     others: {} as Record<string, { number: number; [more: string]: unknown }>,
+    /** Those in other repositories, by the name of the repository and that of their branch. */
+    beside: {} as Record<string, Record<string, { number: number; [more: string]: unknown }>>,
+    /** The repositories that the user cannot reach. */
+    closed: [] as string[],
   }
   const heard: string[] = []
   const open = () =>
     new BotPulls({
       store,
-      origin: async () => `https://github.com/owner/${github.repo}.git`,
+      origin: async (id: string, repository: string | null) => {
+        folder.asked++
+        if (id === 'v') await folder.otherTakes
+        return id === 'v' ? null : `https://github.com/owner/${repository ?? github.repo}.git`
+      },
       isAllIn: async (_workspaceId: string, commit: string) => {
         folder.read++
         await folder.takes
@@ -359,9 +374,15 @@ function pullOfOne() {
       },
       ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
       github: {
-        pullRequestOf: async (_repo: string, which: string | number) => {
+        pullRequestOf: async (repo: string, which: string | number) => {
           github.asked++
-          if (github.fails) throw new Error('No internet')
+          const place = repo.replace('owner/', '')
+          if (github.fails || github.closed.includes(place)) throw new Error('No internet')
+          if (place !== github.repo) {
+            const there = Object.values(github.beside[place] ?? {})
+            return (there.find((one) => (typeof which === 'number' ? one.number : one.headRefName) === which) ??
+              null) as never
+          }
           const { state, sha: headRefOid, mergeable, isDraft } = github
           const is = { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft }
           const first = { ...is, headRefName: workspace.branch, isCrossRepository: false }
@@ -370,11 +391,12 @@ function pullOfOne() {
           const found = typeof which === 'number' ? all.find(({ number }) => number === which) : others[which]
           return (found ?? null) as never
         },
-        ci: async () => [{ name: 'test', state: github.checks }] as never,
+        ci: async (_repo: string, commit: string) =>
+          [{ name: 'test', state: commit.startsWith('red') ? 'failed' : github.checks }] as never,
         filesOf: async () => ({ count: 1, paths: ['src/app.ts'] }),
       },
     })
-  return { workspace, chat, folder, github, heard, made, open }
+  return { workspace, chat, other, folder, github, heard, made, open }
 }
 
 test('a pull request wakes the bot once for each commit whose checks end, and GitHub is asked less after it failed', async () => {
@@ -448,9 +470,45 @@ test('the engine ends only once no git reads the folder of a task any more, and 
   expect(ended).toBe(false)
   reads.open()
   await closing
+  const { asked } = folder
   await pulls.look(['c'], 3_000)
   await pulls.lookAt('c', 4_000)
-  expect([folder.read, await pulls.origin('w')]).toEqual([1, null])
+  await pulls.finds('c')
+  expect([folder.read, folder.asked, await pulls.repositories('w')]).toEqual([1, asked, []])
+})
+
+test('that GitHub gives no answer is told, also while another task has nothing there to ask for', async () => {
+  const { github, open } = pullOfOne()
+  const pulls = open()
+  await pulls.look(['d'], 1_000)
+  expect([github.asked, pulls.askedAt('v'), pulls.isOnGitHub('v'), pulls.known().silent]).toEqual([
+    0,
+    1_000,
+    false,
+    null,
+  ])
+  github.fails = true
+  await pulls.look(['c', 'd'], 9_000)
+  expect(pulls.known().silent).toBe(9_000)
+  github.fails = false
+  await pulls.look(['c', 'd'], 10_000)
+  await pulls.look(['c', 'd'], 11_000)
+  expect([pulls.known().silent, pulls.isOnGitHub('w')]).toEqual([null, true])
+})
+
+test('when GitHub was asked never goes back, also when a round that began before ends after it', async () => {
+  const { chat, other, folder, open } = pullOfOne()
+  const waits = gate()
+  Object.assign(folder, { otherTakes: waits.opened })
+  other.updatedAt = chat.updatedAt + 1
+  const pulls = open()
+  const round = pulls.look(['c', 'd'], 2_000)
+  // The turn of the task ends meanwhile, and GitHub is asked at once.
+  await pulls.lookAt('c', 5_000)
+  expect(pulls.askedAt('w')).toBe(5_000)
+  waits.open()
+  await round
+  expect([pulls.askedAt('w'), pulls.askedAt('v')]).toEqual([5_000, 2_000])
 })
 
 test('one in conflict is told so, also while GitHub finds out, and one of an old task is looked at now and then', async () => {
@@ -622,6 +680,57 @@ test('of pull requests that are open at once each is told, and none hides behind
   pull(10, 'c', { state: 'CLOSED' })
   expect(await look()).toEqual(['10 closed'])
   expect(heard).toEqual(['c sha-8 merged', 'c sha-10 closed'])
+})
+
+test('of several that are open the one that holds the task up most is shown, and never a green one before it', async () => {
+  const { look, makes, pull } = pullsOfOne(false)
+  pull(8, 'a')
+  pull(9, 'b')
+  pull(10, 'c', { headRefOid: 'red' })
+  makes('a', 'b', 'c')
+  expect(await look()).toEqual(['10 red'])
+  pull(10, 'c')
+  pull(9, 'b', { mergeable: 'CONFLICTING' })
+  expect(await look()).toEqual(['9 green'])
+  pull(9, 'b')
+  expect(await look()).toEqual(['8 green'])
+})
+
+test('those in the other repositories of a task count like its own, and one that cannot be reached holds none back', async () => {
+  const { workspace, github, heard, open } = pullOfOne()
+  Object.assign(github, { checks: 'pass' })
+  workspace.repositories.push({ repository: 'backend', branch: 'vecdo/a' }, { repository: 'docs', branch: 'vecdo/a' })
+  const beside = (state: string, headRefOid: string) => {
+    const is = { number: 7, title: 'B', url: 'https://y/7', state, headRefOid, mergeable: 'MERGEABLE' }
+    github.beside.backend = { 'vecdo/a': { ...is, headRefName: 'vecdo/a', isCrossRepository: false } }
+  }
+  beside('OPEN', 'red-1')
+  let at = 2_000
+  const pulls = open()
+  const look = async () => {
+    await pulls.look(['c'], at++)
+    return pulls.of('w').map(({ number, state, beside }) => `${beside ?? 'its own'} ${number} ${state}`)
+  }
+  expect(await look()).toEqual(['backend 7 red', 'its own 7 green'])
+  expect(heard.splice(0)).toEqual(['c one green', 'c red-1 red'])
+  expect(await pulls.repositories('w')).toEqual(['owner/cafe-app', 'owner/backend', 'owner/docs'])
+  // A client gets the one that is shown, without what only the engine needs.
+  expect(pulls.list(0)).toMatchObject([{ number: 7, url: 'https://y/7', state: 'red' }])
+  expect(pulls.list(0)[0]).not.toHaveProperty('beside')
+
+  // Its own is merged: the task is not done with it.
+  github.state = 'MERGED'
+  beside('OPEN', 'two')
+  expect(await look()).toEqual(['backend 7 green', 'its own 7 merged'])
+  expect(heard.splice(0)).toEqual(['c one merged', 'c two green'])
+  // The other repository cannot be reached: what was known there stays, and GitHub answers all the same.
+  github.closed = ['backend']
+  expect(await look()).toEqual(['backend 7 green', 'its own 7 merged'])
+  expect([heard, pulls.known().silent]).toEqual([[], null])
+  github.closed = []
+  beside('MERGED', 'two')
+  expect((await look()).toSorted()).toEqual(['backend 7 merged', 'its own 7 merged'])
+  expect(heard).toEqual(['c two merged'])
 })
 
 test('in another repository a number is another pull request, and what was merged there before is no news', async () => {

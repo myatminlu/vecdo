@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   type Ask,
   asksIn,
+  type BotAction,
   type BotBoard,
   type BotLeft,
   type Chat,
@@ -28,10 +29,14 @@ import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 // is asked by itself, like money, a password, production or a release, by the gate in authority.ts.
 
 /**
- * So far back the log of the bot says what its messages left open. What the last answer of a task asks itself is open until
- * somebody answers it, however long ago that was.
+ * So far back the log of the bot is read each time. Of what is older only its last word about each chat counts, which is
+ * read once a day: what it left to the user is open until somebody answers it, however long ago that was, like what the
+ * last answer of a task asks itself.
  */
 const LISTED_MS = 14 * 24 * 60 * 60_000
+const OLDER_AGAIN_MS = 24 * 60 * 60_000
+/** The kinds in the log of the bot of what it left to the user, that this was settled, and what they dropped. */
+export const STANDS = ['stays', 'settled', 'passed']
 /** How long the bot may take to look at something, before it stands on the list although it did not. */
 export const LOOKS_MS = 30 * 60_000
 const ASK_LETTERS = 600
@@ -275,10 +280,35 @@ export interface Standing {
   dropped: Logged[]
 }
 
+/** What is older than that in the log of a store, the newest first, and from when on the log is read itself. */
+interface Older {
+  from: number
+  rows: BotAction[]
+}
+const older = new WeakMap<Store, Older>()
+
+function olderOf(store: Store, from: number): Older {
+  const known = older.get(store)
+  if (known && from >= known.from && from - known.from < OLDER_AGAIN_MS) return known
+  /** The last word about each chat, and none where the user wrote since: neither changes any more. */
+  const last = new Map<string, number | null>()
+  const rows = store.listBotLog(MOST_STAYS, { kinds: STANDS, to: from - 1 }).filter(({ chatId, at }) => {
+    if (!chatId) return false
+    if (!last.has(chatId)) last.set(chatId, store.userWroteSince(chatId, at) ? null : at)
+    return last.get(chatId) === at
+  })
+  const found = { from, rows }
+  older.set(store, found)
+  return found
+}
+
 /** What the log of the bot says of what chats ask, until the user wrote there, which answers it. By chat, or of one. */
 export function standing(store: Store, now: number, chatId?: string): Map<string, Standing> {
-  const kinds = ['stays', 'settled', 'passed']
-  const rows = store.listBotLog(MOST_STAYS, { kinds, from: now - LISTED_MS, ...(chatId ? { chatId } : {}) })
+  const { from, rows: before } = olderOf(store, now - LISTED_MS)
+  const rows = [
+    ...store.listBotLog(MOST_STAYS, { kinds: STANDS, from, ...(chatId ? { chatId } : {}) }),
+    ...before.filter((row) => !chatId || row.chatId === chatId),
+  ]
   const newest = new Map<string, number>()
   const all = new Map<string, Standing>()
   for (const { chatId, kind, text, at } of rows) {

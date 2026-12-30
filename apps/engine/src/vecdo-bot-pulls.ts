@@ -42,9 +42,19 @@ export function stateOf(checks: CiCheck[]): 'green' | 'red' | 'running' | 'none'
 /** Nothing changes in it any more. */
 export const isOver = ({ state }: Pick<BotPull, 'state'>): boolean => state === 'merged' || state === 'closed'
 
-/** Those of a task as they count for it: the open ones, the oldest first, and then the others, the last one that ended first. */
+/** How it is named in words: with its repository, where that is another one than the task's own folder has. */
+export const nameOf = ({ number, beside }: Pick<KnownPull, 'number' | 'beside'>): string => `${beside ?? ''}#${number}`
+
+/** How much an open one holds up its task, the most first: its checks failed, it has conflicts, they still run, or none. */
+const holdsUp = ({ state, conflicts }: BotPull): number =>
+  state === 'red' ? 0 : conflicts ? 1 : state === 'running' ? 2 : 3
+
+/**
+ * Those of a task as they count for it: the open ones, first what holds it up most and then the oldest, so that one that is
+ * green never hides one that failed, and then the others, the last one that ended first.
+ */
 function inOrder(pulls: readonly KnownPull[]): KnownPull[] {
-  const open = pulls.filter((pull) => !isOver(pull)).toSorted((a, b) => a.number - b.number)
+  const open = pulls.filter((pull) => !isOver(pull)).toSorted((a, b) => holdsUp(a) - holdsUp(b) || a.number - b.number)
   const over = pulls.filter(isOver).toSorted((a, b) => b.since - a.since || b.number - a.number)
   return [...open, ...over]
 }
@@ -56,10 +66,21 @@ const shownOf = (pulls: readonly KnownPull[] = []): KnownPull | undefined => inO
 const isAsBefore = (pull: Pick<BotPull, 'sha' | 'state'>, before: KnownPull | undefined) =>
   before?.sha === pull.sha && before.state === pull.state
 
+/** Whether a task has no folder with a server: a copy of a folder without git, and no other repository. */
+const isElsewhere = ({ copy, repositories }: Workspace): boolean => copy && repositories.length === 0
+
+/** A repository on GitHub in which a task has a folder, with the branches there that are its own. */
+interface Place {
+  repo: string
+  /** Its name, where it is another one than the task's own folder has. */
+  beside?: string
+  branches: string[]
+}
+
 export class BotPulls {
   readonly #store: Store
   readonly #github: Pick<GitHub, 'pullRequestOf' | 'ci' | 'filesOf'>
-  readonly #origin: (workspaceId: string) => Promise<string | null>
+  readonly #origin: (workspaceId: string, repository: string | null) => Promise<string | null>
   /** Whether a commit is all that a task has done in its folders. */
   readonly #isAllIn: (workspaceId: string, commit: string) => Promise<boolean>
   /** The checks of a pull request have ended, or it was merged or closed. */
@@ -71,6 +92,8 @@ export class BotPulls {
   readonly #known = new Map<string, KnownPull[]>()
   /** When GitHub was last asked for the pull request of a task, also where there is none. */
   readonly #asked = new Map<string, number>()
+  /** In which repositories it was asked for those of a task since the engine runs. */
+  readonly #askedIn = new Map<string, Set<string>>()
   /** The turn and the commit for which the folders of a task had more than a pull request, so that it is read once. */
   readonly #more = new Map<string, string>()
   /** Since when GitHub gives no answer. */
@@ -78,9 +101,9 @@ export class BotPulls {
   /** When each of the others was looked at, by its workspace. */
   readonly #lookedAt = new Map<string, number>()
   /** The looks at one task that run now, by its workspace, so that nothing is told twice. */
-  readonly #lookingAt = new Map<string, Promise<void>>()
-  /** Whether the repository of a task is on GitHub, by its workspace. */
-  readonly #onGitHub = new Map<string, boolean>()
+  readonly #lookingAt = new Map<string, Promise<unknown>>()
+  /** The repositories on GitHub in which a task has a folder, its own first, by its workspace. */
+  readonly #repositories = new Map<string, readonly string[]>()
   /** What git reads now in the folders of tasks. */
   readonly #reading = new Set<Promise<unknown>>()
   #looking: Promise<void> | null = null
@@ -91,7 +114,8 @@ export class BotPulls {
   constructor(parts: {
     store: Store
     github: Pick<GitHub, 'pullRequestOf' | 'ci' | 'filesOf'>
-    origin: (workspaceId: string) => Promise<string | null>
+    /** Where origin of the task's own folder is, or of its folder of another repository. */
+    origin: (workspaceId: string, repository: string | null) => Promise<string | null>
     isAllIn: (workspaceId: string, commit: string) => Promise<boolean>
     ended: (pull: KnownPull, chatId: string) => void
   }) {
@@ -115,9 +139,14 @@ export class BotPulls {
     await Promise.allSettled(this.#reading)
   }
 
-  /** Where origin of a task is. `null`: it has none, or the engine ends. */
-  origin(workspaceId: string): Promise<string | null> {
-    return this.#read(() => this.#origin(workspaceId))
+  /**
+   * The repositories on GitHub in which a task has a folder, its own first, as they were at the last look. None once the
+   * engine ends.
+   */
+  async repositories(workspaceId: string): Promise<readonly string[]> {
+    const workspace = this.#store.findWorkspace(workspaceId)
+    if (this.#closed || !workspace) return []
+    return this.#repositories.get(workspaceId) ?? (await this.#placesOf(workspace)).map(({ repo }) => repo)
   }
 
   async #read<T>(read: () => Promise<T>): Promise<T | null> {
@@ -149,6 +178,7 @@ export class BotPulls {
           passed: _passed,
           covers: _covers,
           repo: _repo,
+          beside: _beside,
           branch: _branch,
           files: _files,
           endedAt: _endedAt,
@@ -174,22 +204,23 @@ export class BotPulls {
     return this.#asked.get(workspaceId) ?? null
   }
 
-  /** Whether the repository of a task is on GitHub. `null`: nobody has looked yet. */
+  /** Whether a repository of a task is on GitHub. `null`: nobody has looked yet. */
   isOnGitHub(workspaceId: string): boolean | null {
-    return this.#onGitHub.get(workspaceId) ?? null
+    const known = this.#repositories.get(workspaceId)
+    return known ? known.length > 0 : null
   }
 
-  /** Finds out where the repository of a task is, which asks GitHub nothing. */
+  /** Finds out where the repositories of a task are, which asks GitHub nothing. */
   async finds(chatId: string): Promise<void> {
     const id = this.#store.findChat(chatId)?.workspaceId
-    if (id && !this.#onGitHub.has(id)) await this.#repositoryOf(id).catch(() => null)
+    if (id && !this.#repositories.has(id)) await this.repositories(id).catch(() => [])
   }
 
   /** Looks at the pull requests of one task at once, like when its turn has ended. Nothing while GitHub gives no answer. */
   async lookAt(chatId: string, now: number): Promise<void> {
     const chat = this.#store.findChat(chatId)
     const workspace = chat && this.#store.findWorkspace(chat.workspaceId)
-    if (this.#silent !== null || !workspace || workspace.archivedAt !== null || workspace.copy) return
+    if (this.#silent !== null || !workspace || workspace.archivedAt !== null || isElsewhere(workspace)) return
     // One that began before that may have asked too soon.
     await this.#lookingAt.get(workspace.id)?.catch(() => {})
     if (this.#closed || this.#lookingAt.has(workspace.id)) return
@@ -201,11 +232,29 @@ export class BotPulls {
     if (isDone && !this.#closed) this.#keep()
   }
 
-  async #repositoryOf(workspaceId: string): Promise<string | null> {
-    const origin = await this.origin(workspaceId)
-    const repository = origin && repositoryOf(origin)
-    this.#onGitHub.set(workspaceId, Boolean(repository))
-    return repository || null
+  /**
+   * Where the folders of a task are on GitHub, its own first: each repository once, with the branch that Vecdo made for it
+   * there, and in its own also with those that the engine saw it make itself (own-branches.ts).
+   */
+  async #placesOf({ id, path, branch, copy, repositories }: Workspace): Promise<Place[]> {
+    const made = this.#store
+      .ownBranches(id)
+      .filter((one) => one.path === path)
+      .toSorted((a, b) => b.since - a.since)
+      .slice(0, MOST_BRANCHES)
+    const own = { repository: null, branches: [branch, ...made.map((one) => one.branch)] }
+    const others = repositories.map((other) => ({ repository: other.repository, branches: [other.branch] }))
+    const places = new Map<string, Place>()
+    for (const { repository, branches } of copy ? others : [own, ...others]) {
+      const origin = await this.#read(() => this.#origin(id, repository))
+      const repo = origin && repositoryOf(origin)
+      if (!repo) continue
+      const beside = repository === null ? {} : { beside: repo.slice(repo.indexOf('/') + 1) }
+      const known = places.get(repo)
+      places.set(repo, known ? { ...known, branches: [...known.branches, ...branches] } : { repo, ...beside, branches })
+    }
+    if (!this.#closed) this.#repositories.set(id, [...places.keys()])
+    return [...places.values()]
   }
 
   /** Looks at the pull requests of the tasks with these chats. A round that still runs is the one that is meant. */
@@ -225,7 +274,7 @@ export class BotPulls {
       .flatMap((chatId) => {
         const chat = this.#store.findChat(chatId)
         const workspace = chat && this.#store.findWorkspace(chat.workspaceId)
-        if (!workspace || workspace.archivedAt !== null || workspace.copy || !chat.lastTurn) return []
+        if (!workspace || workspace.archivedAt !== null || isElsewhere(workspace) || !chat.lastTurn) return []
         const known = shownOf(this.#known.get(workspace.id))
         // One that ended is looked at again only when its task went on after it, maybe with another one.
         if (known && isOver(known) && chat.updatedAt <= known.at) return []
@@ -255,8 +304,8 @@ export class BotPulls {
       this.#lookedAt.set(workspace.id, now)
       if (this.#lookingAt.has(workspace.id)) continue
       try {
-        await this.#lookAt(chat, workspace, now)
-        worked++
+        // One that has nothing on GitHub says nothing of whether GitHub answers.
+        if (await this.#lookAt(chat, workspace, now)) worked++
       } catch {
         // No `gh`, not signed in to it, or no internet: the board shows what was known, and it looks again later.
         failed++
@@ -273,6 +322,7 @@ export class BotPulls {
       if (shown && this.#store.findWorkspace(id) && !(isOver(shown) && now - shown.at > ENDED_MS)) continue
       this.#known.delete(id)
       this.#asked.delete(id)
+      this.#askedIn.delete(id)
     }
     this.#keep()
   }
@@ -307,80 +357,102 @@ export class BotPulls {
     return isAll === true && ended() === turnId ? turnId : undefined
   }
 
-  #lookAt(chat: Chat, workspace: Workspace, now: number): Promise<void> {
+  #lookAt(chat: Chat, workspace: Workspace, now: number): Promise<boolean> {
     const { id } = workspace
     const looking = this.#ask(chat, workspace, now).finally(() => this.#lookingAt.delete(id))
     this.#lookingAt.set(id, looking)
     return looking
   }
 
-  /** Asks GitHub for the pull requests of a task, and tells of each what has ended since the last look. */
-  async #ask(chat: Chat, workspace: Workspace, now: number): Promise<void> {
+  /**
+   * Asks GitHub for the pull requests of a task in all of its repositories, and tells of each what has ended since the last
+   * look. Gives whether it was asked: not where none of them is there.
+   */
+  async #ask(chat: Chat, workspace: Workspace, now: number): Promise<boolean> {
     const { id } = workspace
-    const repository = await this.#repositoryOf(id)
-    if (!repository) return void this.#asked.set(id, now)
+    const places = await this.#placesOf(workspace)
     const all = this.#known.get(id) ?? []
-    // In another repository the same number is another one, like when the project got a new server.
-    const known = all.filter(({ repo = repository }) => repo === repository)
-    const found = await this.#find(repository, workspace, known)
-    const looks: { pull: KnownPull; before: KnownPull | undefined }[] = []
-    for (const one of found) {
-      const before = known.find(({ number }) => number === one.number)
-      const is = await this.#one(repository, workspace, one, before, now)
-      const isSame = isAsBefore(is, before) && (before?.conflicts ?? false) === (is.conflicts ?? false)
-      // One of a task of which none was known yet may be so for long: not later than its task last did something.
-      const since = isSame && before ? before.since : known.length > 0 ? now : Math.min(now, chat.updatedAt)
-      const covers = is.passed ? await this.#covers(chat.id, is, before) : undefined
-      looks.push({ pull: { ...is, since, ...(covers ? { covers } : {}) }, before })
+    const pulls: KnownPull[] = []
+    const looks: { pull: KnownPull; before: KnownPull | undefined; isFirst: boolean }[] = []
+    const askedIn = new Set(this.#askedIn.get(id))
+    const failed: unknown[] = []
+    for (const place of places) {
+      // In another repository the same number is another one, like when the project got a new server.
+      const known = all.filter(({ repo = places[0]?.repo }) => repo === place.repo)
+      try {
+        const found = await this.#find(place, known)
+        const isFirst = known.length === 0 && !askedIn.has(place.repo)
+        const there: typeof looks = []
+        for (const one of found) {
+          const before = known.find(({ number }) => number === one.number)
+          there.push({ pull: await this.#one(place, chat, workspace, one, { before, known, now }), before, isFirst })
+        }
+        looks.push(...there)
+        // Nothing changes any more in one that ended, also when its branch is gone here. An open one that is not there is gone.
+        pulls.push(...known.filter((one) => isOver(one) && !found.some(({ number }) => number === one.number)))
+        askedIn.add(place.repo)
+      } catch (error) {
+        // One repository that the user cannot reach says nothing of the others.
+        pulls.push(...known)
+        failed.push(error)
+      }
     }
-    if (this.#closed) return
-    // Those that ended before Vecdo looked at this task for the first time are no news, but for the one that is shown.
-    const isFirst = known.length === 0 && (all.length > 0 || !this.#asked.has(id))
-    this.#asked.set(id, now)
-    // Nothing changes any more in one that ended, also when its branch is gone here. An open one that is not there is gone.
-    const ended = known.filter((one) => isOver(one) && !found.some(({ number }) => number === one.number))
-    const pulls = [...ended, ...looks.map(({ pull }) => pull)]
+    if (this.#closed) return true
+    if (failed.length > 0 && failed.length === places.length) throw failed[0]
+    // A look that began before another one and ends after it does not say that nobody has asked since.
+    this.#asked.set(id, Math.max(now, this.#asked.get(id) ?? 0))
+    if (places.length === 0) return false
+    this.#askedIn.set(id, askedIn)
+    pulls.push(...looks.map(({ pull }) => pull))
     if (pulls.length > 0) this.#known.set(id, pulls)
     else this.#known.delete(id)
     const shown = shownOf(pulls)
-    for (const { pull, before } of looks) {
+    for (const { pull, before, isFirst } of looks) {
       if (isAsBefore(pull, before) || pull.state === 'running' || pull.state === 'none') continue
+      // Those that ended before Vecdo looked there for the first time are no news, but for the one that is shown.
       if (!isFirst || !isOver(pull) || pull === shown) this.#ended(pull, chat.id)
     }
+    return true
   }
 
   /**
-   * The pull requests of a task as GitHub has them now, the oldest first: those of the branch that Vecdo made for it and
-   * of the branches that the engine saw it make itself (own-branches.ts), and by their numbers the one that is shown and
-   * those that were open at the last look, also when their branches are gone here. They are only shown and told by this:
-   * whether one is the task's own, a merge looks at itself (merging.ts).
+   * The pull requests of a task in one repository as GitHub has them now, the oldest first: those of its branches there,
+   * and by their numbers the one that is shown and those that were open at the last look, also when their branches are gone
+   * here. They are only shown and told by this: whether one is the task's own, a merge looks at itself (merging.ts).
    */
-  async #find(
-    repository: string,
-    { id, path, branch }: Workspace,
-    known: readonly KnownPull[],
-  ): Promise<PullRequest[]> {
+  async #find({ repo, branches }: Place, known: readonly KnownPull[]): Promise<PullRequest[]> {
     const found = new Map<number, PullRequest>()
     const ask = async (which: string | number) => {
-      const pull = await this.#github.pullRequestOf(repository, which)
+      const pull = await this.#github.pullRequestOf(repo, which)
       // One from a fork only has a branch with the same name, and a name like "12" is a number to gh.
       if (!pull || pull.isCrossRepository || (typeof which === 'string' && pull.headRefName !== which)) return
       found.set(pull.number, pull)
     }
-    const made = this.#store
-      .ownBranches(id)
-      .filter((one) => one.path === path)
-      .toSorted((a, b) => b.since - a.since)
-      .slice(0, MOST_BRANCHES)
-    for (const name of new Set([branch, ...made.map((one) => one.branch)])) await ask(name)
+    for (const name of new Set(branches)) await ask(name)
     const shown = shownOf(known)
     for (const one of known) if (!found.has(one.number) && (one === shown || !isOver(one))) await ask(one.number)
     return [...found.values()].toSorted((a, b) => a.number - b.number)
   }
 
-  /** What is told of a pull request. `before`: how it was at the last look. */
+  /** One as it is kept: how GitHub has it now, and since when. */
   async #one(
-    repository: string,
+    place: Place,
+    chat: Chat,
+    workspace: Workspace,
+    found: PullRequest,
+    { before, known, now }: { before: KnownPull | undefined; known: readonly KnownPull[]; now: number },
+  ): Promise<KnownPull> {
+    const is = await this.#isNow(place, workspace, found, before, now)
+    const isSame = isAsBefore(is, before) && (before?.conflicts ?? false) === (is.conflicts ?? false)
+    // One of a task of which none was known yet may be so for long: not later than its task last did something.
+    const since = isSame && before ? before.since : known.length > 0 ? now : Math.min(now, chat.updatedAt)
+    const covers = is.passed ? await this.#covers(chat.id, is, before) : undefined
+    return { ...is, since, ...(covers ? { covers } : {}) }
+  }
+
+  /** What is told of a pull request. `before`: how it was at the last look. */
+  async #isNow(
+    { repo, beside }: Place,
     { id: workspaceId, projectId }: Workspace,
     found: PullRequest,
     before: KnownPull | undefined,
@@ -391,22 +463,22 @@ export class BotPulls {
         ? 'merged'
         : found.state === 'CLOSED'
           ? 'closed'
-          : stateOf(await this.#github.ci(repository, found.headRefOid))
+          : stateOf(await this.#github.ci(repo, found.headRefOid))
     const { number, title, url, headRefOid: sha, isDraft: draft, mergeable, baseRefName: base } = found
     // Merged before Vecdo saw that its checks passed: that is asked, and not known when GitHub does not say it.
     const wasGreen = before?.sha === sha && (before.state === 'green' || before.passed === true)
     const isUnseen = state === 'merged' && !wasGreen
-    const checks = isUnseen ? await this.#github.ci(repository, sha).catch(() => []) : []
+    const checks = isUnseen ? await this.#github.ci(repo, sha).catch(() => []) : []
     const passed = state === 'green' || (state === 'merged' && (wasGreen || stateOf(checks) === 'green'))
     // GitHub finds it out only when somebody asks, and says so meanwhile: until then it is as it was for this commit.
     const conflicts =
       mergeable === 'UNKNOWN' ? before?.sha === sha && before.conflicts === true : mergeable === 'CONFLICTING'
     const { name: project } = this.#store.getProject(projectId)
     const is = isOver({ state }) ? {} : { ...(conflicts ? { conflicts } : {}), ...(draft ? { draft } : {}) }
-    const files = isOver({ state }) ? undefined : await this.#files(repository, found, before)
+    const files = isOver({ state }) ? undefined : await this.#files(repo, found, before)
     return {
       ...{ workspaceId, project, number, title, url, state, ...is, sha, at: now, passed },
-      ...{ repo: repository, base, branch: found.headRefName, ...(files ? { files } : {}) },
+      ...{ repo, ...(beside ? { beside } : {}), base, branch: found.headRefName, ...(files ? { files } : {}) },
       ...(found.endedAt === undefined ? {} : { endedAt: found.endedAt }),
     }
   }

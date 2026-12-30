@@ -19,6 +19,7 @@ import { openAsks, stillOpen } from './asks.ts'
 import { isOpen, managesOf } from './managing.ts'
 import { type AwayTime, type KnownPull, type KnownPulls, type StoppedByAgent, type Store, todoOfAsks } from './store.ts'
 import { count, inLine, upperFirst } from './vecdo-bot-lines.ts'
+import { nameOf } from './vecdo-bot-pulls.ts'
 
 // What the user is told when they come back after they handed over everything and were not asked, as the owner decided on
 // 2026-12-24: the card "While you were away", and one summary a day (vecdo-bot.ts). All of it is counted from the
@@ -405,15 +406,17 @@ type Read = 'looks' | 'passed' | null
 export function readBy(store: Store, leadChatId: string): (turnId: string) => Read {
   const chat = store.findChat(leadChatId)
   const workspace = chat && store.findWorkspace(chat.workspaceId)
-  if (!chat || !workspace || managesOf(store, { chat, workspace }) !== 'main') return () => null
+  if (!chat || !workspace) return () => null
+  const isMain = managesOf(store, { chat, workspace }) === 'main'
   // Every end that a main chat is to hear of has its row. Without one it managed the task only later.
   const rows = store.listWakes({ chatId: chat.id }).filter(({ kind }) => kind === 'task.finished')
   return (turnId) => {
     const row = rows.find(({ about }) => about.turnId === turnId)
     if (!row || row.status === 'dropped') return null
-    // Told in a turn that ended well it was passed on, whatever that chat does now.
+    // Told in a turn that ended well it was passed on, whatever that chat does now and whoever manages its tasks since.
     const isTold = row.status === 'sent'
     if (isTold && row.turnId && store.findTurn(row.turnId)?.status === 'finished') return 'passed'
+    if (!isMain) return null
     if (isOpen(chat)) return 'looks'
     return isTold && chat.status === 'finished' ? 'passed' : null
   }
@@ -425,14 +428,14 @@ export function readBy(store: Store, leadChatId: string): (turnId: string) => Re
  */
 export function against(
   events: TurnEvent[],
-  pull: Pick<KnownPull, 'state' | 'number'> | undefined,
+  pull: Pick<KnownPull, 'state' | 'number' | 'beside'> | undefined,
 ): { what: string; isOpen: boolean }[] {
   const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event.ok]] : [])))
   const reviews = new TurnReviews()
   for (const event of events) reviews.add(event)
   const review = reviews.outcome?.review ?? 'fixed'
   return [
-    ...(pull?.state === 'red' ? [{ what: `the checks of its pull request #${pull.number} failed`, isOpen: true }] : []),
+    ...(pull?.state === 'red' ? [{ what: `the checks of its pull request ${nameOf(pull)} failed`, isOpen: true }] : []),
     ...([...checks.values()].includes(false) ? [{ what: 'its last checks did not pass', isOpen: true }] : []),
     ...(REVIEWED[review] ? [{ what: REVIEWED[review], isOpen: review === 'open' }] : []),
   ]

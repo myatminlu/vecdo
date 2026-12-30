@@ -76,6 +76,8 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     if (!before) return
     const { show, close } = changesOf(before, now, prefs)
     for (const id of close) bridge.unnotify(id)
+    // One that is over before it was shown, like a question that the Decider looks at first after all, is not shown then.
+    pending.current = pending.current.filter(({ id }) => !close.includes(id))
     queue(show)
   }, [data, prefs, queue])
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   type Account,
   type Chat,
+  FAMILY_NAMES,
   type FollowUp,
   isPaused,
   leftNow,
@@ -95,7 +96,7 @@ export class FollowUps {
     // Said now, while somebody can do something about it.
     const { lastTurn } = this.#store.getChat(chatId)
     const family = lastTurn && this.#store.getAccount(lastTurn.accountId).family
-    if (!this.#store.listAccounts().some((account) => account.kind === 'login' && account.family === family)) {
+    if (!this.#hasLogin(family)) {
       throw invalid('Follow-ups work with logins, never with an API key, and this agent has no login here.')
     }
     return at
@@ -166,6 +167,12 @@ export class FollowUps {
       if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of Vecdo Bot work as you allow.')
       const atLimit = chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit'
       const by = this.#login(chat)
+      const family = chat.lastTurn && this.#store.getAccount(chat.lastTurn.accountId).family
+      // Waiting for one would never end, and nobody would hear of it.
+      if (!by && family && !this.#hasLogin(family)) {
+        const reason = `No account of ${FAMILY_NAMES[family]} is left that it may use. Add one, and start it again.`
+        return this.#store.changeFollowUp(id, { status: 'failed', reason })
+      }
       if (!by || (atLimit && this.#store.getSettings().goOnAtReset))
         return waits('It waits for an account with something left.')
       // Often done with and put away by then: it comes back, with its branch and all it had.
@@ -184,6 +191,11 @@ export class FollowUps {
     } finally {
       this.#starting.delete(id)
     }
+  }
+
+  /** Whether an agent has an account left here that a follow-up may use, which is never an API key. */
+  #hasLogin(family: Account['family'] | null | undefined): boolean {
+    return this.#store.listAccounts().some((account) => account.kind === 'login' && account.family === family)
   }
 
   /**

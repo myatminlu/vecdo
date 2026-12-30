@@ -225,6 +225,17 @@ test('a paused account gives way to nobody of another agent, and a chat waits fo
   expect((await list()).every(({ status }) => status === 'waiting')).toBe(true)
 })
 
+test('one whose agent has no account left any more says so, and does not wait for good', async () => {
+  const { client, clock, accountId, list, followUp } = await setup()
+  await followUp()
+  await client.request('account.remove', { id: accountId })
+  clock.now += 7 * DAY
+  await vi.waitFor(async () => expect((await list())[0]?.status).toBe('failed'), PATIENTLY)
+  expect((await list())[0]?.reason).toMatch(
+    /^No account of .* is left that it may use\. Add one, and start it again\.$/,
+  )
+})
+
 test('times are those of this computer, and a day without an hour is nine in the morning', () => {
   expect(timeOf('2026-12-23')).toBe(new Date(2026, 11, 23, 9).getTime())
   expect(timeOf('2026-12-23 14:30')).toBe(new Date(2026, 11, 23, 14, 30).getTime())

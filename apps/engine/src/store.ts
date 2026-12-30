@@ -399,8 +399,9 @@ const awaySince = (from: number, since = from, between: AwayTime['between'] = []
  * A pull request as GitHub said it at the last look, and since when it is so. `passed`: its checks were green on this
  * commit, which its state does not say any more once it is merged. `covers`: the last turn of its task, when the folders
  * of the task then had exactly this commit and nothing besides, so that the word of GitHub is about all that it did.
- * `repo` and `branch`: where it is and from what branch. `files`: what it changes (bot-pull-line.ts). `endedAt`: when it
- * was merged or closed, as GitHub says.
+ * `repo` and `branch`: where it is and from what branch. `beside`: the name of its repository, where that is another one
+ * than the task's own folder has. `files`: what it changes (bot-pull-line.ts). `endedAt`: when it was merged or closed, as
+ * GitHub says.
  */
 export type KnownPull = BotPull & {
   since: number
@@ -408,6 +409,7 @@ export type KnownPull = BotPull & {
   passed?: boolean
   covers?: string
   repo?: string
+  beside?: string
   branch?: string
   files?: { count: number; paths: string[] }
 }
@@ -933,9 +935,18 @@ export class Store {
     return this.#db.select({ id: botLog.id }).from(botLog).where(eq(botLog.id, id)).get() !== undefined
   }
 
-  /** Forgets what Vecdo Bot did before a time. */
-  forgetBotLog(before: number): void {
-    this.#db.delete(botLog).where(lt(botLog.at, before)).run()
+  /** Forgets what Vecdo Bot did before a time, but for its last word of these kinds about each chat (`keeps`). */
+  forgetBotLog(before: number, keeps: string[]): void {
+    const last = this.#db
+      .select({ chatId: botLog.chatId, at: max(botLog.at) })
+      .from(botLog)
+      .where(inArray(botLog.kind, keeps))
+      .groupBy(botLog.chatId)
+    const isOver = or(notInArray(botLog.kind, keeps), sql`(${botLog.chatId}, ${botLog.at}) not in ${last}`)
+    this.#db
+      .delete(botLog)
+      .where(and(lt(botLog.at, before), isOver))
+      .run()
   }
 
   /**
@@ -5053,9 +5064,15 @@ export class Store {
     return first?.event.type === 'turn.started' ? first.event : null
   }
 
-  /** Forgets what was sent or dropped before a time. */
+  /**
+   * Forgets what was sent or dropped before a time, but not that a main chat heard of the last turn of a task: only that
+   * says that what the task asks was passed on (`readBy` in while-away.ts).
+   */
   forgetWakes(before: number): void {
-    const done = and(inArray(wakes.status, ['sent', 'dropped']), lt(wakes.endedAt, before))
+    const last = this.listChats().flatMap(({ lastTurn }) => lastTurn?.id ?? [])
+    const about = sql`json_extract(${wakes.about}, '$.turnId')`
+    const isOver = or(eq(wakes.status, 'dropped'), ne(wakes.kind, 'task.finished'), notInArray(about, last))
+    const done = and(inArray(wakes.status, ['sent', 'dropped']), lt(wakes.endedAt, before), isOver)
     this.#db.delete(wakes).where(done).run()
   }
 

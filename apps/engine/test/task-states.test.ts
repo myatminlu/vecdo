@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Chat, stateLine, type TaskState, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { dropLeft, leftToThem, noteAsks, openAsks } from '../src/asks.ts'
+import { dropLeft, leftToThem, noteAsks, openAsks, STANDS } from '../src/asks.ts'
 import { shop as shopWith } from './merges-setup.ts'
 import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, says, setup, type World } from './states-setup.ts'
 import { setup as engineWith, hands, PATIENTLY, works } from './vecdo-bot-setup.ts'
@@ -114,6 +114,32 @@ test('what nobody answered for weeks needs the user still, and stands on the lis
   expect(listed.map(({ name, asks: open }) => [name, open.map(({ text }) => text)])).toEqual([
     ['Shop', ['Which runner?']],
   ])
+})
+
+test('what the messages of Vecdo Bot left to the user needs them for as long, until they write there or put it away', () => {
+  const { store, clock, chat, turn, did, stands } = setup()
+  /** A message of the bot closed in the chat what its task asked, and left that to the user. */
+  const left = (name: string) => {
+    const { chatId } = did(name, says([RUNNER]), FINISHED)
+    noteAsks(store, chatId, { asks: openAsks(store, chat(chatId))?.asks ?? [], answered: new Set() }, clock.now)
+    turn(chatId, { type: 'text.delta', text: 'I went on with the rest.' }, FINISHED)
+    return chatId
+  }
+  const [still, wrote, put] = [left('Still'), left('Wrote'), left('Put away')]
+  const how = () => [still, wrote, put].map((chatId) => stands(chatId).is)
+  expect(how()).toEqual(['needs', 'needs', 'needs'])
+  clock.now += DAY
+  expect(dropLeft(store, chat(put), clock.now, clock.now)).toBe(true)
+  turn(wrote, { type: 'text.delta', text: 'Vitest it is.' }, FINISHED)
+  expect(how()).toEqual(['needs', 'done', 'done'])
+  clock.now += 20 * DAY
+  expect(how()).toEqual(['needs', 'done', 'done'])
+  // The log of the bot keeps its last word about each chat, also when it forgets the rest.
+  clock.now += 100 * DAY
+  store.forgetBotLog(clock.now - 90 * DAY, STANDS)
+  expect(how()).toEqual(['needs', 'done', 'done'])
+  turn(still, FINISHED)
+  expect(how()).toEqual(['done', 'done', 'done'])
 })
 
 test('what the user put away waits for them no more, on every device, and the history of its task says so', () => {
@@ -252,6 +278,16 @@ test('one that failed, was cut off or did not pass is never done, nor does it lo
   clock.now += MINUTE
   pull(merged.workspaceId, 12, 'merged')
   expect(line(world, merged.chatId)).toBe('done: #12 was merged')
+  // What went in before its turn had ended hides nothing of what the end says.
+  const early = did('Early', check('test', false), FINISHED)
+  pull(early.workspaceId, 13, 'merged', { endedAt: clock.now - MINUTE / 2 })
+  expect(line(world, early.chatId)).toBe('problem: Its last checks did not pass')
+  // One in another repository of the task is told with the name of that.
+  const beside = did('Beside', FINISHED)
+  pull(beside.workspaceId, 7, 'red', { repo: 'me/backend', beside: 'backend' })
+  expect(line(world, beside.chatId)).toBe('problem: Checks failed on backend#7')
+  pull(beside.workspaceId, 7, 'merged', { repo: 'me/backend', beside: 'backend' })
+  expect(line(world, beside.chatId)).toBe('done: backend#7 was merged')
 })
 
 test('one that asked something and then failed shows both', () => {
@@ -372,6 +408,19 @@ test('what an agent looks at again later is watched, and is a problem when it co
     ...{ is: 'problem', what: 'Did not look again, as planned' },
     detail: 'Look at the deploy: Its account is gone',
   })
+  // Why it waits counts for a while: a limit of a week resets by then.
+  const reason = 'It waits for an account with something left.'
+  store.changeFollowUp(id, { status: 'waiting', reason })
+  clock.now = dueAt + 7 * DAY
+  expect(stands(chatId)).toMatchObject({ is: 'watches', what: reason })
+  clock.now = dueAt + 9 * DAY
+  expect(stands(chatId)).toMatchObject({
+    ...{ is: 'problem', what: 'Should have looked again by now' },
+    detail: `Look at the deploy: ${reason}`,
+  })
+  store.setPause({ all: clock.now, pausing: {} })
+  expect(stands(chatId)).toMatchObject({ is: 'paused', what: 'You paused everything, until you resume it' })
+  store.setPause({ all: null, pausing: {} })
   store.changeFollowUp(id, { status: 'cancelled', reason: null })
   expect(stands(chatId).is).toBe('done')
 })
@@ -431,6 +480,40 @@ test('what a task asks its main chat reads first and passes on, and it stays pas
   clock.now += DAY
   turn(main.chatId)
   expect(stands(part.chatId)).toMatchObject({ is: 'done', notes: 1 })
+})
+
+test('what a main chat passed on stays so after a month, and also when somebody else manages its tasks since', () => {
+  const { store, clock, task, turn, stands } = setup()
+  const main = task('Main')
+  turn(main.chatId, FINISHED)
+  const part = task('Part', { leadChatId: main.chatId })
+  const { id: turnId } = turn(part.chatId, says([RUNNER]), FINISHED)
+  const row = { chatId: main.chatId, kind: 'task.finished', dueAt: 0 }
+  store.addWake({ ...row, id: 'end', about: { chatId: part.chatId, turnId } } as never)
+  store.addWake({ ...row, id: 'before', about: { chatId: part.chatId, turnId: randomUUID() } } as never)
+  const heard = turn(main.chatId, FINISHED)
+  store.changeWakes(['end', 'before'], { status: 'sent', turnId: heard.id, endedAt: clock.now })
+  clock.now += 40 * DAY
+  store.forgetWakes(clock.now - 30 * DAY)
+  expect(store.listWakes().map(({ id }) => id)).toEqual(['end'])
+  expect(stands(part.chatId)).toMatchObject({ is: 'done', notes: 1 })
+  store.archiveWorkspace(main.workspaceId, clock.now)
+  expect(stands(part.chatId)).toMatchObject({ is: 'done', notes: 1 })
+})
+
+test('a question waits for the Decider only while that answers, and never while it only learns', () => {
+  const { store, clock, accountId, did, stands } = setup()
+  const shop = did('Shop', says([RUNNER]), FINISHED)
+  const none = { topic: null, answer: null, confidence: null, reason: null, leftToUser: null, trace: null, items: null }
+  const by = { council: null, merge: null, userAnswer: null, agreed: null, accountId, model: 'opus', decidedAt: null }
+  const thinks = (mode: 'learn' | 'on') => {
+    clock.now += 1
+    const of = { id: randomUUID(), chatId: shop.chatId, turnId: shop.turn.id, kind: 'next', decisionId: null } as const
+    store.addDeciderRun({ ...of, mode, status: 'thinking', ...none, ...by })
+    return stands(shop.chatId)
+  }
+  expect(thinks('learn')).toMatchObject({ is: 'needs', detail: 'Which runner?' })
+  expect(thinks('on')).toMatchObject({ is: 'watches', waitsFor: 'decider' })
 })
 
 test('tasks that belong to each other in a circle wait for nobody', () => {
