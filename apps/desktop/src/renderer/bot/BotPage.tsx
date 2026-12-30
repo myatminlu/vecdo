@@ -72,7 +72,6 @@ import {
 } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
-import { lastReportOf, useReportBegins } from './useReport.ts'
 import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -457,7 +456,6 @@ function BotChat({
   )
   const card = useRef<HTMLElement>(null)
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
-  useReportBegins(scroller, following, lastReportOf(blocks), happened.away !== null && !happened.folded)
   const nothing = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
   const empty = nothing && !listed && !happened.away && goals.length === 0
 

@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useId,
   useRef,
   useState,
 } from 'react'
@@ -78,6 +79,22 @@ export interface SideMenu {
 /** How long the pointer rests on a row before its menu opens, so that passing over it on the way opens nothing. */
 const HOVER_MS = 120
 
+/** In the place of the row that is lit: the first that the search found, whatever comes and goes meanwhile. */
+const FOUND = -2
+
+/**
+ * What Enter means after a search: the first row that it found, or else one under them that can be done instead, like
+ * "Add a folder…". Never one above them that always stays, like "All projects", which nobody searched for.
+ */
+function firstFound(sections: readonly MenuSection[], shown: readonly MenuSection[]): MenuRow | undefined {
+  const first = sections.findIndex(({ searched }) => searched)
+  const below = new Set(sections.slice(first + 1).map(({ key }) => key))
+  return (
+    shown.find(({ searched, rows }) => searched && rows.length > 0)?.rows[0] ??
+    shown.find(({ key, searched, rows }) => !searched && below.has(key) && rows.length > 0)?.rows[0]
+  )
+}
+
 /**
  * A menu next to a button, like the folders and branches under the composer: a search field, then sections of rows with
  * a line between them. It opens below the button, or above it at the bottom of the window. A row with a chevron opens a
@@ -112,7 +129,8 @@ export function Menu({
   pinLast?: boolean
   /** Its button is in a dialog, over which it opens. */
   overDialog?: boolean
-  onClose: () => void
+  /** `keys`: with Escape, after which the keys belong to the button that opened it again. */
+  onClose: (by?: 'keys') => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
   const sideBox = useRef<HTMLDivElement>(null)
@@ -174,7 +192,7 @@ export function Menu({
         openers={openers.current}
         onOpen={open}
         onRest={rest}
-        onEscape={() => (side ? setSide(null) : onClose())}
+        onEscape={() => (side ? setSide(null) : onClose('keys'))}
         onClose={onClose}
       />
       {opened?.opens && (
@@ -287,8 +305,11 @@ function Panel({
   onClose: () => void
 }) {
   const [words, setWords] = useState('')
+  const field = useRef<HTMLInputElement>(null)
+  /** For the ids of its rows: the keys stay in the search or on the menu, and screen readers are told which row is lit. */
+  const id = useId()
   const all = sections.flatMap((section) => section.rows)
-  /** The row under the pointer or chosen with the keys. None at first, like in the design; a search picks its first row. */
+  /** The row under the pointer or chosen with the keys. None at first, like in the design; a search lights what it found. */
   const [highlighted, setHighlighted] = useState(() => {
     if (!focusFirst) return -1
     const chosen = all.findIndex((row) => row.selected && !row.disabled)
@@ -312,13 +333,23 @@ function Panel({
     .filter((section) => section.rows.length > 0 || (section.note && !wanted))
   const nothing = wanted !== '' && !shown.some((section) => section.searched && section.rows.length > 0)
   const rows = shown.flatMap((section) => section.rows)
-  const at = Math.min(highlighted, rows.length - 1)
+  const at =
+    highlighted === FOUND
+      ? rows.indexOf(firstFound(sections, shown) as MenuRow)
+      : Math.min(highlighted, rows.length - 1)
+  const rowId = (index: number) => `${id}-${index}`
 
-  const pick = (row: MenuRow | undefined, keys = false) => {
+  /** `pointed`: with the pointer, which takes the keys away from the search. */
+  const pick = (row: MenuRow | undefined, { keys = false, pointed = false } = {}) => {
     if (!row || row.disabled) return
     if (row.opens) return onOpen?.(row.key, keys)
     row.onPick?.()
-    if (!row.toggles && !row.stays) onClose()
+    if (!row.toggles && !row.stays) return onClose()
+    if (!row.toggles) return
+    // What is typed next is a new search, so that several things are found one after the other. A row that was reached
+    // with Tab keeps the keys: in Chromium, "select" would take them too.
+    if (pointed) field.current?.focus()
+    if (document.activeElement === field.current) field.current?.select()
   }
 
   /** The next row that can be chosen, down or up from `from`, round the ends. */
@@ -350,7 +381,7 @@ function Panel({
       onBack()
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      pick(rows[at === -1 && wanted ? next(-1, 1) : at], true)
+      pick(rows[at], { keys: true })
     } else if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -373,11 +404,20 @@ function Panel({
         const index = rows.indexOf(row)
         const lit = index === at || opened === row.key
         const lines = row.under !== undefined ? styles.tall : row.note ? styles.noted : ''
-        const className = `${styles.row} ${lines} ${lit && !row.disabled ? styles.highlighted : ''}`
-        const enter = () => {
-          if (row.disabled) return
-          setHighlighted(index)
-          onRest?.(row.opens ? row.key : null)
+        const common = {
+          id: rowId(index),
+          title: row.title,
+          className: `${styles.row} ${lines} ${lit && !row.disabled ? styles.highlighted : ''}`,
+          'data-row': index,
+          disabled: row.disabled,
+          onMouseEnter: () => {
+            if (row.disabled) return
+            setHighlighted(index)
+            onRest?.(row.opens ? row.key : null)
+          },
+          // Reached with Tab, it is the one that Enter means.
+          onFocus: () => setHighlighted(index),
+          onClick: ({ detail }: React.MouseEvent) => pick(row, { pointed: detail > 0 }),
         }
         const inside = (
           <>
@@ -409,44 +449,17 @@ function Panel({
               role="menuitem"
               aria-haspopup="menu"
               aria-expanded={opened === row.key}
-              title={row.title}
-              className={className}
-              data-row={index}
-              disabled={row.disabled}
-              onMouseEnter={enter}
-              onClick={() => pick(row)}
+              {...common}
             >
               {inside}
             </button>
           )
         return row.toggles ? (
-          <button
-            key={row.key}
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={Boolean(row.selected)}
-            title={row.title}
-            className={className}
-            data-row={index}
-            disabled={row.disabled}
-            onMouseEnter={enter}
-            onClick={() => pick(row)}
-          >
+          <button key={row.key} type="button" role="menuitemcheckbox" aria-checked={Boolean(row.selected)} {...common}>
             {inside}
           </button>
         ) : (
-          <button
-            key={row.key}
-            type="button"
-            role="menuitem"
-            aria-current={row.selected || undefined}
-            title={row.title}
-            className={className}
-            data-row={index}
-            disabled={row.disabled}
-            onMouseEnter={enter}
-            onClick={() => pick(row)}
-          >
+          <button key={row.key} type="button" role="menuitem" aria-current={row.selected || undefined} {...common}>
             {inside}
           </button>
         )
@@ -461,6 +474,7 @@ function Panel({
       {...place}
       style={{ ...place.style, width }}
       role="menu"
+      aria-activedescendant={search === undefined && at >= 0 ? rowId(at) : undefined}
       tabIndex={-1}
       onKeyDown={keys}
       onMouseEnter={onEnter}
@@ -469,21 +483,24 @@ function Panel({
         <label className={`${styles.search} ${searchEnd ? styles.searchWithEnd : ''}`}>
           <Icon src={iconSearch} size={14} />
           <input
+            ref={field}
             className={styles.searchInput}
             placeholder={search}
+            aria-controls={`${id}-rows`}
+            aria-activedescendant={at >= 0 ? rowId(at) : undefined}
             value={words}
             // biome-ignore lint/a11y/noAutofocus: a menu that opens is where the keys go
             autoFocus={autoFocus}
             onChange={(event) => {
               setWords(event.target.value)
-              setHighlighted(event.target.value.trim() ? 0 : -1)
+              setHighlighted(event.target.value.trim() ? FOUND : -1)
             }}
           />
           {searchEnd}
         </label>
       )}
       {status}
-      <div className={styles.rows}>
+      <div id={`${id}-rows`} className={styles.rows}>
         {nothing && <p className={styles.note}>Nothing is called like that</p>}
         {(pinned ? shown.slice(0, -1) : shown).map(drawSection)}
       </div>

@@ -1,9 +1,11 @@
 import type { Account, LimitCheck, LimitWindow, UsageAmount } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  addedUp,
   amountOf,
   chargedOf,
   columnLabels,
+  columnOptions,
   columnTitle,
   dollarsApart,
   dollarsText,
@@ -104,6 +106,30 @@ test('time, dollars and what a row says', () => {
   expect(timeText(amount({ seconds: { antigravity: 600 }, turns: 1 }))).toBe('10 min · 1 turn')
   expect(amountOf(row, 'time', 'claude')).toBe(36_000)
   expect(amountOf(row, 'cost')).toBeCloseTo(192.4)
+})
+
+test('several days are added up, and those in which something was done can be picked, the newest first', () => {
+  const tokens = { input: 1, cacheRead: 2, cacheWrite: 3, output: 4 }
+  const first = amount({ seconds: { claude: 3600, codex: 60 }, dollars: { claude: 2 }, turns: 2, tokens })
+  const third = amount({ seconds: { claude: 1800 }, dollars: { key: 1.5 }, turns: 1, tokens })
+  expect(addedUp([first, third])).toEqual({
+    seconds: { claude: 5400, codex: 60 },
+    // An estimate and what a key was charged stay apart here too.
+    dollars: { claude: 2, key: 1.5 },
+    turns: 3,
+    tokens: { input: 2, cacheRead: 4, cacheWrite: 6, output: 8 },
+  })
+  expect(addedUp([first])).toEqual(first)
+  expect(addedUp([])).toEqual(amount())
+  const december = periodOf('days', NOW)
+  expect(columnOptions(december, [first, amount(), third])).toEqual([
+    { id: '2', name: 'Thursday 3 December', detail: '30 min' },
+    { id: '0', name: 'Tuesday 1 December', detail: '1.0 h' },
+  ])
+  // A day on which only a key was charged can be picked too.
+  expect(columnOptions(periodOf('months', NOW), [amount({ dollars: { key: 3 } })])).toEqual([
+    { id: '0', name: 'January 2026', detail: '0 h' },
+  ])
 })
 
 test('the lines across a chart fall on round numbers above the highest bar', () => {

@@ -8,6 +8,7 @@ import {
   type UsageGroup,
 } from '@vecdo/protocol'
 import { tokens as shortTokens } from '../composer/limits.ts'
+import type { FilterOption } from '../parts/filtering.ts'
 
 // What Settings › Usage shows, without React, so that tests can check it.
 
@@ -111,6 +112,40 @@ export function amountOf(amount: UsageAmount, metric: Metric, group?: UsageGroup
   const record = metric === 'time' ? amount.seconds : amount.dollars
   return group ? (record[group] ?? 0) : sumOf(record)
 }
+
+/** Several columns as one, like two days that the user picked. */
+export function addedUp(columns: readonly UsageAmount[]): UsageAmount {
+  const sum = (of: (column: UsageAmount) => number | undefined) =>
+    columns.reduce((total, column) => total + (of(column) ?? 0), 0)
+  const byGroup = (of: (column: UsageAmount) => UsageAmount['seconds']) =>
+    Object.fromEntries(
+      GROUPS.map((group) => [group, sum((column) => of(column)[group])] as const).filter(([, value]) => value > 0),
+    )
+  return {
+    seconds: byGroup(({ seconds }) => seconds),
+    dollars: byGroup(({ dollars }) => dollars),
+    turns: sum(({ turns }) => turns),
+    tokens: {
+      input: sum(({ tokens }) => tokens.input),
+      cacheRead: sum(({ tokens }) => tokens.cacheRead),
+      cacheWrite: sum(({ tokens }) => tokens.cacheWrite),
+      output: sum(({ tokens }) => tokens.output),
+    },
+  }
+}
+
+/** Whether anything was done in a column, so that it can be picked. */
+export const hasWork = (column: UsageAmount) => sumOf(column.seconds) > 0 || sumOf(column.dollars) > 0
+
+/** The days or months that can be picked, by their places: those in which something was done, the newest first. */
+export const columnOptions = (period: Period, columns: readonly UsageAmount[]): FilterOption[] =>
+  columns
+    .flatMap((column, index) =>
+      hasWork(column)
+        ? [{ id: String(index), name: columnTitle(period, index), detail: hoursText(sumOf(column.seconds)) }]
+        : [],
+    )
+    .toReversed()
 
 /** Like "38.4 h", "42 min" or "0 h". */
 export function hoursText(seconds: number): string {

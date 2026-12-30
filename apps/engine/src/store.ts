@@ -1777,7 +1777,7 @@ export class Store {
   }
 
   /** What agents did between the edges, see `usage.get`. */
-  usage({ edges, accountId }: Params<'usage.get'>, now = Date.now()): Usage {
+  usage({ edges, accountId, columns }: Params<'usage.get'>, now = Date.now()): Usage {
     const from = edges[0] ?? 0
     const to = edges.at(-1) ?? 0
     const place = { workspaceId: workspaces.id, projectId: workspaces.projectId }
@@ -1878,7 +1878,7 @@ export class Store {
       titles.set(chat.workspaceId, chat.title) // the oldest chat of a task comes last and stays
     }
     return countUsage({
-      ...{ edges, now, tasks: titles, turns: [...byTurn.values()], decider, said, charged },
+      ...{ edges, columns, now, tasks: titles, turns: [...byTurn.values()], decider, said, charged },
       accounts: new Map(
         known.map(({ id, label, family, kind }): [string, UsageAccount] => [id, { id, label, family, kind }]),
       ),
@@ -3446,7 +3446,7 @@ export class Store {
   }
 
   /** What went on without a question, the newest first. A page never ends between two of the same moment. */
-  listPassed({ projectId, chatId, before, search = '', limit = 100 }: Params<'passed.list'>): {
+  listPassed({ projectId, projectIds, chatId, before, search = '', limit = 100 }: Params<'passed.list'>): {
     passed: Passed[]
     more: boolean
   } {
@@ -3457,6 +3457,7 @@ export class Store {
     }
     const wanted = [
       projectId === undefined ? undefined : eq(passed.projectId, projectId),
+      projectIds === undefined ? undefined : inArray(passed.projectId, projectIds),
       chatId === undefined ? undefined : eq(passed.chatId, chatId),
       ...searchWords(search).map(has),
     ]
