@@ -7,7 +7,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { findGit, type Installing, install } from '../src/install.ts'
+import { findGit, type Installing, install, installsNow } from '../src/install.ts'
 import { GIT_BY_HAND, type GitRelease, gitProgress, gitRelease, isOldGit, ownGit, tidyOwnGits } from '../src/own-git.ts'
 import { findPrograms, foundProgram, gitProgram } from '../src/platform.ts'
 import type { Adapters } from '../src/runner.ts'
@@ -103,7 +103,9 @@ test('a computer without git gets the one of its maker, and everything finds it 
   const { get, asked } = await servers(whole())
   // Two that need it at the same time wait for the same one.
   const options = { adapters, dataDir, retryMs, git: release(), get }
-  const [one, two] = await Promise.all([install({ what: 'git' }, options), install({ what: 'git' }, options)])
+  const both = Promise.all([install({ what: 'git' }, options), install({ what: 'git' }, options)])
+  expect(installsNow(dataDir)).toEqual([{ what: 'git', update: false }])
+  const [one, two] = await both
   expect(one.ok).toBe(true)
   expect(two).toEqual(one)
   expect(asked).toEqual([ADDRESS, STORED])
@@ -265,7 +267,10 @@ test('a newer Vecdo gets the newer git, which counts from the next start, and th
   // One that broke off half way counts as nothing.
   mkdirSync(join(dataDir, 'git', '2.0.0.3-half', 'PortableGit', 'cmd'), { recursive: true })
 
-  expect((await install({ what: 'git', update: true }, { adapters, dataDir, retryMs, git: newer, get })).ok).toBe(true)
+  const update = install({ what: 'git', update: true }, { adapters, dataDir, retryMs, git: newer, get })
+  // Nobody is asked about it before a restart: the next start gets it by itself.
+  expect(installsNow(dataDir)).toEqual([])
+  expect((await update).ok).toBe(true)
   expect(findGit(dataDir).path).toBe(old) // agents may use it now
   tidyOwnGits(dataDir)
   await vi.waitFor(() => expect(readdirSync(join(dataDir, 'git'))).toEqual([expect.stringMatching(/^2\.0\.0\.2-/)]))

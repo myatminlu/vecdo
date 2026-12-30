@@ -22,6 +22,7 @@ import { isOfAgent } from './wakes.ts'
 // - A reset that is always a moment away, or lies in the past. Each start that is refused at once waits longer before the
 //   next one, and so does each reset that did not come when it was said. After more than a week of that nothing goes on by
 //   itself any more, and the chat says so.
+// - One login that is waited for in vain holds up another one, whose limit resets meanwhile. So each waits by itself.
 // - Of several logins that may go on, the one is waited for that worked last, although another one resets first.
 // - The user pauses a login while a chat waits for it. It never goes on by itself with that one, so it waits for another.
 
@@ -36,7 +37,7 @@ const NEARLY_ALL = 99
 /** No limit lasts longer than a month, so what is said to reset later than this is a mistake. */
 const FARTHEST_MS = 35 * DAY_MS
 /**
- * How long a chat waits after so many times in a row that it was refused at once, or that a reset did not come when it was
+ * How long a login waits after so many times in a row that it refused at once, or that its reset did not come when it was
  * said, as parts of the time after which a CLI is asked again: 5 minutes, 15, 30, an hour, 2, 4, and from then on 6 hours.
  */
 const IN_VAIN = [1 / 6, 1 / 2, 1, 2, 4, 8, 12]
@@ -53,7 +54,7 @@ export interface WaitTimes {
   afterMs: number
 }
 
-/** A login that refused a turn. */
+/** A login that refused a turn, or of which its CLI has said since that nothing is left. */
 interface Refusal {
   /** How many percent it had left then, as its CLI said. */
   left: number
@@ -63,16 +64,23 @@ interface Refusal {
   over: number
 }
 
+/** How often in a row a chat waited for a login in vain, since when, and when the last time was (`at`). */
+interface InVain {
+  times: number
+  since: number
+  at: number
+}
+
 /** What a limit means for one chat, from the moment at which it stopped the last turn there. */
 export class LimitWait {
   readonly #store: Store
   readonly #times: WaitTimes
   readonly #failed: Turn
   readonly #refused = new Map<string, Refusal>()
-  /** Before this it goes on with no login. */
+  /** Before this it goes on with no login. For one that it waited for in vain, `#notBeforeOf` is later. */
   #notBefore: number
   /** How often in a row it waited in vain, for a start that was refused at once or a reset that did not come, since when. */
-  readonly #inVain: { times: number; since: number }
+  readonly #inVain: Map<string, InVain> // by login
 
   get turnId(): string {
     return this.#failed.id
@@ -85,7 +93,7 @@ export class LimitWait {
     this.#failed = failed
     const stoppedAt = failed.endedAt ?? Date.now()
     this.#inVain = refusedInARow(store, failed)
-    this.#notBefore = stoppedAt + this.#longer()
+    this.#notBefore = stoppedAt + times.afterMs
     const events = store.readTurn(failed.id)
     // When a limit resets, as it was said of each login: with the refusal itself, and by the chat since.
     const said = new Map<string, number>()
@@ -93,12 +101,9 @@ export class LimitWait {
       if (event.type === 'turn.failed' && event.resetsAt) said.set(failed.accountId, event.resetsAt)
       if (event.type === 'turn.waits' && event.until !== null && !event.waitsFor) said.set(event.accountId, event.until)
     }
-    const tried = events.flatMap((event) =>
-      event.type === 'turn.started' ? [event.accountId] : event.type === 'account.switched' ? [event.to] : [],
-    )
     // With less than is kept for the user its agent did not begin, so that login refused nothing.
     const kept = events.some((event) => event.type === 'turn.failed' && event.kept === true)
-    for (const id of new Set(tried)) {
+    for (const id of triedIn(events)) {
       if (kept && id === failed.accountId) continue
       const account = store.getAccount(id)
       const at = account.info?.limitsAt ?? account.checkedAt ?? stoppedAt
@@ -108,17 +113,17 @@ export class LimitWait {
     }
   }
 
-  /** Whether it waited in vain so often and for so long that it is no limit that resets. */
+  /** Whether it waited in vain for its own login so often and for so long that it is no limit that resets. */
   isHopeless(now = Date.now()): boolean {
-    const { times, since } = this.#inVain
+    const { times = 0, since = now } = this.#inVain.get(this.#store.goesOnAs(this.#failed).accountId) ?? {}
     return times >= HOPELESS.times && now - since >= HOPELESS.afterMs
   }
 
-  /** How long it waits now at least: a moment, and longer each time that it was in vain. */
-  #longer(): number {
+  /** Before this it does not go on with a login that it waited for in vain, whatever its CLI says: longer each time. */
+  #notBeforeOf(id: string): number {
     const { retryMs, afterMs } = this.#times
-    const { times } = this.#inVain
-    return times === 0 ? afterMs : Math.max(afterMs, (IN_VAIN[Math.min(times, IN_VAIN.length) - 1] ?? 0) * retryMs)
+    const { times, at } = this.#inVain.get(id) ?? { times: 0, at: 0 }
+    return times === 0 ? 0 : at + Math.max(afterMs, (IN_VAIN[Math.min(times, IN_VAIN.length) - 1] ?? 0) * retryMs)
   }
 
   /**
@@ -137,7 +142,7 @@ export class LimitWait {
         const wait = this.#waitForOther(account, turn, now)
         return wait === undefined ? [] : [{ account, wait }]
       }),
-    ]
+    ].map(({ account, wait }) => ({ account, wait: this.#afterVain(account, wait, now) }))
     const time = ({ wait }: (typeof each)[number]) =>
       wait === null ? Number.NEGATIVE_INFINITY : (wait.until ?? Number.POSITIVE_INFINITY)
     const free = each.filter(({ account, wait }) => !isPaused(account, wait?.until ?? now))
@@ -153,7 +158,8 @@ export class LimitWait {
 
   /** A clock that was ahead when the limit stopped the chat, and is right again, makes it wait no longer than it would. */
   #putRight(now: number): void {
-    this.#notBefore = Math.min(this.#notBefore, now + this.#longer())
+    this.#notBefore = Math.min(this.#notBefore, now + this.#times.afterMs)
+    for (const inVain of this.#inVain.values()) inVain.at = Math.min(inVain.at, now)
     for (const refusal of this.#refused.values()) {
       if (refusal.until === null) refusal.over = Math.min(refusal.over, now + this.#times.retryMs)
     }
@@ -161,21 +167,23 @@ export class LimitWait {
 
   /** The CLI of a login has just said how it stands, which counts more than what was known when it refused. */
   asked(account: Account, now = Date.now()): void {
-    const refusal = this.#refused.get(account.id)
+    const { id } = account
     const until = resetOf(account, this.#store.goesOnAs(this.#failed).model, now)
-    if (!refusal || until === null) return
+    if (until === null) return
+    const refusal = this.#refused.get(id)
     // It was to go on by now.
-    if (now >= Math.max(refusal.over, this.#notBefore)) {
-      this.#inVain.times++
-      this.#notBefore = now + this.#longer()
+    if (refusal && now >= Math.max(refusal.over, this.#notBefore, this.#notBeforeOf(id))) {
+      const { times, since } = this.#inVain.get(id) ?? { times: 0, since: this.#failed.createdAt }
+      this.#inVain.set(id, { times: times + 1, since, at: now })
     }
-    this.#refused.set(account.id, { left: 0, until, over: until + this.#times.afterMs })
+    this.#refused.set(id, { left: 0, until, over: until + this.#times.afterMs })
   }
 
   /** The user chose with what it goes on: what refused it before does not count for that, and it goes on in a moment. */
   chosen(now = Date.now()): void {
     this.#refused.clear()
     this.#notBefore = now + this.#times.afterMs
+    for (const inVain of this.#inVain.values()) inVain.at = 0
   }
 
   /** What is in the way of its own login now. */
@@ -202,6 +210,13 @@ export class LimitWait {
     if (percentLeft(limits, turn.model, at) >= WORTH_IT) return null
     const until = tightestLimit(limits, turn.model, at)?.resetsAt ?? null
     return until === null ? undefined : { accountId: account.id, until }
+  }
+
+  /** The same, and longer for a login that it waited for in vain, which holds up no other one. */
+  #afterVain({ id }: Account, wait: Wait | null, now: number): Wait | null {
+    const notBefore = this.#notBeforeOf(id)
+    if (now >= notBefore || wait?.until === null) return wait
+    return { ...wait, accountId: id, until: Math.max(wait?.until ?? 0, notBefore - this.#times.afterMs) }
   }
 
   /**
@@ -246,21 +261,31 @@ function resetAfterRefusal(account: Account, model: string, at: number, said: nu
 
 const saneReset = (said: number | null, now: number) => (said !== null && said - now < FARTHEST_MS ? said : null)
 
+/** The logins that a turn tried. */
+const triedIn = (events: ChatEvent['event'][]): Set<string> =>
+  new Set(
+    events.flatMap((event) =>
+      event.type === 'turn.started' ? [event.accountId] : event.type === 'account.switched' ? [event.to] : [],
+    ),
+  )
+
 /**
  * How often in a row Vecdo went on in a chat only to be refused by a limit before its agent did anything, up to the turn
- * that a limit stopped now.
+ * that a limit stopped now, for each login that refused.
  */
-function refusedInARow(store: Store, last: Turn): { times: number; since: number } {
+function refusedInARow(store: Store, last: Turn): Map<string, InVain> {
   const { workspaceId } = store.getChat(last.chatId)
   const turns = store.listTurns(workspaceId).filter(({ chatId }) => chatId === last.chatId)
-  let [times, since] = [0, last.createdAt]
+  const inVain = new Map<string, InVain>()
   for (const turn of turns.toReversed()) {
     if (turn.status !== 'failed' || turn.failure?.reason !== 'limit') break
     const events = store.readTurn(turn.id)
     const [started] = events
     if (started?.type !== 'turn.started' || !started.byVecdo || events.some(isOfAgent)) break
-    times++
-    since = turn.createdAt
+    for (const id of triedIn(events)) {
+      const { times, at } = inVain.get(id) ?? { times: 0, at: turn.endedAt ?? turn.createdAt }
+      inVain.set(id, { times: times + 1, since: turn.createdAt, at })
+    }
   }
-  return { times, since }
+  return inVain
 }

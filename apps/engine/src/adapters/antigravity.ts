@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { connect as connectTo } from 'node:net'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import {
@@ -161,6 +162,10 @@ const SETTINGS = {
     ask: ['command(*)'], // also when the project allows them
   },
 }
+
+/** Whether a file is a script, by how it begins, however big it is. */
+const isScript = (file: string): boolean =>
+  readItself(file, { limit: Number.MAX_SAFE_INTEGER, most: 2 })?.toString() === '#!'
 
 /**
  * Antigravity through `agy acp`, the way Google offers for other apps. Its login is in the keychain of the computer, so
@@ -375,11 +380,32 @@ export class AntigravityAdapter implements AgentAdapter {
       : { address: 'https://antigravity.google/cli/install.sh', hosts, interpreter: 'bash' as const }
   }
 
+  /** Where that installer puts agy, `null` on a Windows that does not say where the programs of its user are. */
+  #place(): string | null {
+    if (!isWindows) return join(homedir(), '.local', 'bin', 'agy')
+    return WINDOWS_PLACES[0] ? join(WINDOWS_PLACES[0], 'agy.exe') : null
+  }
+
+  /**
+   * The installer of Google copies agy straight to its place, and does nothing once a file is there, as read in both of
+   * its scripts on 2026-12-30: the half of one, as a cancel, a restart, a full disk or a power cut leaves it, would count
+   * as installed for ever. A script there is none of it: agy is a program, so somebody wrote that one themselves.
+   */
+  async removeHalf(): Promise<void> {
+    const place = this.#place()
+    if (!place || !lstatSync(place, { throwIfNoEntry: false })?.isFile() || isScript(place)) return
+    const starts = await detectCli('agy', place).then(
+      (found) => found !== null,
+      () => false,
+    )
+    // On Windows the file can be held for a moment after what wrote it has ended.
+    if (!starts) await rm(place, { force: true, maxRetries: 5, retryDelay: 200 })
+  }
+
   canUpdateCli(path: string): boolean {
-    const folder = isWindows ? WINDOWS_PLACES[0] : join(homedir(), '.local', 'bin')
-    if (!folder) return false
-    const name = isWindows ? 'agy.exe' : 'agy'
-    return samePath(path, join(folder, name)) && samePath(realPath(path), join(realPath(folder), name))
+    const place = this.#place()
+    if (!place) return false
+    return samePath(path, place) && samePath(realPath(path), join(realPath(dirname(place)), basename(place)))
   }
 
   updateCli(path: string): string[] {

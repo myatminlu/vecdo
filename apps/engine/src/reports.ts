@@ -1,5 +1,5 @@
 import type { Aside, Decision, Quote, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
-import { answeredItself, CONTINUE, problemsIn } from '@vecdo/protocol'
+import { answeredItself, CONTINUE, lackWords, problemsIn } from '@vecdo/protocol'
 import { atOnce } from './in-pieces.ts'
 import { aboutLines, inReplyTo, isLeftToAgent } from './instructions.ts'
 import { GOES_ON_ITSELF } from './managing.ts'
@@ -192,7 +192,7 @@ function saidIn(events: TurnEvent[]): string[] {
         `**User, while it worked:** ${cut(said({ ...event, about: event.about ?? null }, event.quote), LONG)}`,
       )
     }
-    if (event.type === 'check.finished') add('other', `**Check ${event.name}:** ${event.ok ? 'passed' : 'failed'}`)
+    if (event.type === 'check.finished') add('other', `**Check ${event.name}:** ${checkEnded(event)}`)
     if (event.type === 'review.finished') add('other', `**Review in a clean session:** ${reviewed(event)}`)
     if (event.type === 'turn.failed') add('other', `Failed: ${event.message}`)
   }
@@ -248,11 +248,15 @@ function commandsIn(events: TurnEvent[]): string[] {
     .map(({ id, title }) => `${results.get(id) ?? 'not finished'}: ${cut(oneLine(title), 200)}`)
 }
 
+/** How a check ended. One that lacked a service of the project says nothing of the code, so that nobody changes it for that. */
+const checkEnded = ({ ok, needs }: Extract<TurnEvent, { type: 'check.finished' }>): string =>
+  ok ? 'passed' : needs ? `not tested. ${lackWords(needs)}` : 'failed'
+
 /** The checks of the quality gate, the last round of each. */
 function checksIn(events: TurnEvent[]): string[] {
-  const last = new Map<string, boolean>()
-  for (const event of events) if (event.type === 'check.finished') last.set(event.name, event.ok)
-  return [...last].map(([name, ok]) => `${name}: ${ok ? 'passed' : 'failed'}`)
+  const last = new Map<string, string>()
+  for (const event of events) if (event.type === 'check.finished') last.set(event.name, checkEnded(event))
+  return [...last].map(([name, how]) => `${name}: ${how}`)
 }
 
 /** What the user did since with what was set aside for them. */

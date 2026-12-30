@@ -2,7 +2,6 @@ import type { EngineClient } from '@vecdo/client'
 import { type Account, AGENT_NAMES, FAMILY_NAMES, type Family } from '@vecdo/protocol'
 import { useWindowList, WindowList } from '../state/window-list.ts'
 import { connectLogin } from './connect.ts'
-import { runInstall } from './installs.ts'
 import { cancelSignIn, runSignIn } from './sign-ins.ts'
 
 // An account that a message box connects, as the owner asked on 2026-12-28, so that nobody has to leave what they write
@@ -29,6 +28,7 @@ export interface Connect {
    * runs. `waits`: for the browser of the user. `failed`, with why, and `done` stay for the user to see.
    */
   readonly step: 'looks' | 'installs' | 'waits' | 'failed' | 'done'
+  /** Why, but not of its sign-in: that the window keeps for every screen (`FailedSignIn`), and here it is `null`. */
   readonly problem: string | null
   /** Its agent is not on this computer and did not install, so the page of its maker helps. */
   readonly missing: boolean
@@ -39,6 +39,8 @@ interface Running extends Connect {
   readonly tried: symbol
   /** The account that was made for it, which goes again when nobody signs in to it. */
   readonly made: string | null
+  /** The installer that runs is its own, which ends with it: one that another screen began goes on without it. */
+  readonly installs: boolean
 }
 
 /** So long the box says that an account is connected. */
@@ -64,7 +66,9 @@ export function connectAccount(
   again?: Account,
 ): string {
   const [before] = connects.of(client)
-  if (before && before.step !== 'done' && before.family === family && before.again === (again?.id ?? null)) {
+  // Also with the account that it made, like after a try of that one in Accounts: a new connect would take it away.
+  const isSame = (one: Running) => one.again === (again?.id ?? null) || (again !== undefined && one.made === again.id)
+  if (before && before.step !== 'done' && before.family === family && isSame(before)) {
     void run(client, before, accounts)
     return before.id
   }
@@ -72,7 +76,7 @@ export function connectAccount(
   const id = again?.id ?? crypto.randomUUID()
   void run(
     client,
-    { id, family, again: again?.id ?? null, name: again?.label ?? FAMILY_NAMES[family], made: null },
+    { id, family, again: again?.id ?? null, name: again?.label ?? FAMILY_NAMES[family], made: null, installs: false },
     accounts,
   )
   return id
@@ -105,22 +109,25 @@ export const takesOwnLogin = (accounts: Account[], family: AgentFamily) => modeO
 
 /**
  * Cancels what the boxes connect, or puts away how it ended. The box is free with the same click, whatever the browser
- * and the program of the agent still do, and an account that nobody signed in to does not stay.
+ * and the program of the agent still do. An installer that it began ends too, and an account that nobody signed in to
+ * does not stay.
  */
 export function dropConnect(client: EngineClient): void {
   const [one] = connects.of(client)
   if (!one) return
   connects.remove(client, () => true)
   cancelSignIn(client, one.id)
+  if (one.installs) leaves(client, client.request('agent.cancelUpdate', { what: one.family }))
   if (one.made && one.step !== 'done') leave(client, one.made)
 }
 
-/** The accounts that go again now, for which the next one waits, so that it does not take up one of them. */
+/** The installers that end and the accounts that go again now, for which the next one waits, so that it takes up none. */
 const leaving = new WeakMap<EngineClient, Promise<unknown>>()
 
-function leave(client: EngineClient, id: string): void {
-  leaving.set(client, Promise.all([leaving.get(client), forget(client, id)]))
-}
+const leaves = (client: EngineClient, what: Promise<unknown>): void =>
+  void leaving.set(client, Promise.all([leaving.get(client), what.catch(() => {})]))
+
+const leave = (client: EngineClient, id: string): void => leaves(client, forget(client, id))
 
 async function forget(client: EngineClient, id: string): Promise<void> {
   const accounts = await client.request('account.list', {}).catch(() => [])
@@ -133,24 +140,25 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 async function run(
   client: EngineClient,
-  { id, family, again, name, made }: Pick<Running, 'id' | 'family' | 'again' | 'name' | 'made'>,
+  { id, family, again, name, made, installs }: Pick<Running, 'id' | 'family' | 'again' | 'name' | 'made' | 'installs'>,
   accounts: Account[],
 ): Promise<void> {
   const tried = Symbol(name)
   connects.remove(client, () => true)
   connects.add(client, {
-    ...{ id, family, again, name, made, tried, account: again, since: Date.now() },
+    ...{ id, family, again, name, made, installs, tried, account: again, since: Date.now() },
     ...{ step: 'looks', problem: null, missing: false },
   })
   /** Not once the user cancelled it, began it anew or picked another one. */
   const still = () => connects.of(client).some((one) => one.tried === tried)
-  const set = (change: Partial<Connect>) =>
+  const set = (change: Partial<Running>) =>
     connects.change(
       client,
       (one) => one.tried === tried,
       (one) => ({ ...one, ...change }),
     )
-  const fail = (problem: string) => set({ step: 'failed', problem })
+  const fail = (problem: string) => set({ step: 'failed', problem, installs: false })
+  const drop = () => connects.remove(client, (one) => one.tried === tried)
   const hear = (step: 'made' | 'browser', { id: account }: Account) => {
     if (step === 'browser') return set({ account, step: 'waits', since: Date.now() })
     // Cancelled while it was made: nobody signs in to it any more. Begun anew meanwhile, the new try has it.
@@ -165,24 +173,25 @@ async function run(
     await leaving.get(client)
     const agents = await client.request('agent.list', { programsOnly: true })
     if (!still()) return
-    if (agents.some((agent) => agent.family === family && !agent.path)) {
-      set({ step: 'installs', since: Date.now(), missing: true })
-      const { ok, output, help } = await runInstall(client, family)
+    const agent = agents.find((one) => one.family === family)
+    if (agent && !agent.path) {
+      set({ step: 'installs', since: Date.now(), missing: true, installs: installs || !agent.maintenance })
+      const { ok, cancelled, output, help } = await client.request('agent.install', { what: family })
       if (!still()) return
+      if (cancelled) return drop() // on another screen, like Accounts: there is nothing to say of it here
       // The last line of its installer, and what the user can do then.
       const last = output.split('\n').filter(Boolean).at(-1)
       if (!ok) return fail([`${AGENT_NAMES[family]} did not install.`, last, help].filter(Boolean).join(' '))
-      set({ step: 'looks', since: Date.now(), missing: false })
+      set({ step: 'looks', since: Date.now(), missing: false, installs: false })
     }
     const account = await runSignIn(client, id, 'account.login', (signal) =>
       connectLogin(client, id, family, '', modeOf(accounts, family, again), signal, hear),
-    )
+    ).catch(() => undefined)
     if (!still()) return
-    // Cancelled on another screen, like Accounts, where the account stands: there is nothing to say of it here.
-    if (!account) return connects.remove(client, (one) => one.tried === tried)
-    if (!account.info?.signedIn) return fail(`The sign-in ended, but ${name} is not signed in yet.`)
+    if (account === undefined) return set({ step: 'failed' })
+    if (!account) return drop() // cancelled there too, where the account stands
     set({ step: 'done', name: account.label, account: account.id })
-    setTimeout(() => connects.remove(client, (one) => one.tried === tried), DONE_MS)
+    setTimeout(drop, DONE_MS)
   } catch (error) {
     if (still()) fail(messageOf(error))
   }

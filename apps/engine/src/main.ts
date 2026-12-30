@@ -11,6 +11,7 @@ import { computerIsCrowded } from './check-queue.ts'
 import { closesInTime, ENDS_WITHIN_MS } from './closing.ts'
 import { computerEyes } from './computer-look.ts'
 import { dataDir } from './data-dir.ts'
+import { dockerHands } from './docker-hands.ts'
 import { openInBrowser, startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
 import { localEyes } from './local-look.ts'
@@ -80,6 +81,7 @@ const engine = await startEngine(dataDir, adapters, {
   watchLimits: true,
   local: localEyes,
   computer: computerEyes(),
+  services: { hands: dockerHands() },
   maintainClis: true,
   ownGit: { git: gitRelease() },
   service,

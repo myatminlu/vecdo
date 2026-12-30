@@ -68,6 +68,7 @@ import {
 } from './own-files.ts'
 import { isInside, isWindows, realPath, sameIn, samePath, serverEnv, whatGitSaid } from './platform.ts'
 import { endingIn, execFile, goingOn, spawn } from './processes.ts'
+import type { ProjectFolder } from './project-containers.ts'
 import type { Store } from './store.ts'
 import { vecdoChanges } from './turn-git.ts'
 import { type Holder, holdersOf } from './windows-helper.ts'
@@ -1178,6 +1179,18 @@ export class Workspaces {
     if (!project || project.computer) return []
     const tasks = this.#store.listWorkspaces(projectId).flatMap(taskFoldersOf)
     return [project.path, ...project.repositories, ...tasks]
+  }
+
+  /** The folders of every project, its own and those of its tasks, also of archived ones: for whose containers they are. */
+  foldersOfProjects(): ProjectFolder[] {
+    return this.#store.listProjects().flatMap(({ id: project, path, repositories, computer }) => {
+      if (computer) return []
+      const own = [path, ...repositories].map((folder) => ({ project, task: null, path: folder }))
+      const tasks = this.#store
+        .listWorkspaces(project)
+        .flatMap((task) => taskFoldersOf(task).map((folder) => ({ project, task: task.id, path: folder })))
+      return [...own, ...tasks]
+    })
   }
 
   /** The folders of all tasks. */

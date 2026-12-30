@@ -12,7 +12,6 @@ import { OwnWordRow } from '../permission/OwnWordRow.tsx'
 import { beganWords, knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { pageVersion, updateRow } from '../shell/update-plan.ts'
-import { useCuts } from '../shell/use-cuts.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import { setKeepKeyboard, useKeepKeyboard } from './keyboard.ts'
 import page from './page.module.css'
@@ -78,7 +77,7 @@ export function GeneralPage({
   /** Only a Mac lets an app that an agent started take the keyboard this way. */
   const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
   const keepsKeyboard = useKeepKeyboard()
-  const { reviewer } = settings
+  const { reviewer, docker } = settings
   const sections: MenuSection[] = [
     {
       key: 'same',
@@ -210,6 +209,40 @@ export function GeneralPage({
           )}
         </SettingsList>
         {serviceProblem && <p className={page.problem}>{serviceProblem}</p>}
+        {/* As the owner asked on 2026-12-29. An engine from before that does not say it. */}
+        {docker && (
+          <>
+            <SettingsHeading title="Docker" />
+            <SettingsList>
+              <SettingsRow
+                wrap
+                name="Open Docker when work needs it"
+                detail="Vecdo opens it and starts the project's own containers, like its database. It installs and removes nothing."
+                control={
+                  <Toggle
+                    on={docker.opens}
+                    label="Open Docker when work needs it"
+                    onChange={(opens) => change({ docker: { ...docker, opens } })}
+                  />
+                }
+              />
+              {docker.opens && (
+                <SettingsRow
+                  wrap
+                  name="Close it again after the work"
+                  detail="Only when Vecdo opened it, nothing of yours runs in it, and nobody used it for 10 minutes."
+                  control={
+                    <Toggle
+                      on={docker.closes}
+                      label="Close Docker again after the work"
+                      onChange={(closes) => change({ docker: { ...docker, closes } })}
+                    />
+                  }
+                />
+              )}
+            </SettingsList>
+          </>
+        )}
         <SettingsHeading title="Changes" />
         <SettingsList>
           <SettingsRow
@@ -365,7 +398,7 @@ const CHECKING_MS = 700
 
 /** Updates: the version of Vecdo, a new one that is ready, and whether Vecdo looks for them by itself. Only in the app. */
 function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; goOnAfterRestart: boolean }) {
-  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart, useCuts(client))
+  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart, client)
   const refreshed = useRef(false)
   useEffect(() => {
     if (refreshed.current) return
@@ -429,7 +462,9 @@ function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; go
                 <Button
                   look="secondary"
                   disabled={button.disabled}
-                  onClick={() => (button.does === 'check' ? check() : restart(status.waitingFor ? 'now' : 'ask'))}
+                  onClick={() =>
+                    button.does === 'check' ? check() : restart(status.waitingFor === null ? 'ask' : 'now')
+                  }
                 >
                   {button.label}
                 </Button>

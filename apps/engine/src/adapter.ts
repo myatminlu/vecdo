@@ -204,6 +204,12 @@ export interface AgentAdapter {
    * installs in its own way.
    */
   installScript?(): { address: string; hosts: string[]; interpreter?: 'sh' | 'bash' } | null
+  /**
+   * Takes away the half of a program that this installer left when it was cut off, where the installer itself would take
+   * it for an installed one and do nothing. Only what does not start, and nothing else there. Without it, the installer
+   * puts a whole one in the place of a half one by itself.
+   */
+  removeHalf?(): Promise<void>
   /** Whether the native installer owns this particular binary. Custom and package-manager paths are left alone. */
   canUpdateCli?(path: string): boolean
   /** The native updater when it is a CLI command. Otherwise use the native installation script again. */

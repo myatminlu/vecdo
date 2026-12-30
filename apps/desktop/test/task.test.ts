@@ -19,6 +19,7 @@ import {
   activityLine,
   answerWords,
   type Block,
+  checksLook,
   checksWaitLine,
   currentThought,
   doingLine,
@@ -218,6 +219,63 @@ test('the line of an activity says what is still going on, and what failed', () 
   expect(doingLine(editing, nameOf)).toBe('Editing order-summary.tsx')
   expect(list(['a'])).toBe('a')
   expect(list(['a', 'b', 'c'])).toBe('a, b and c')
+})
+
+test('a check that lacked a service is not told as failed, and no more once it ran again', () => {
+  const needs = 'shop-postgres on port 55432, where nobody answers, and Docker is closed'
+  const run = (name: string, ok: boolean, more: { needs?: string } = {}): TurnEvent[] => [
+    { type: 'check.started', name, command: `npm run ${name}` },
+    { type: 'check.finished', name, ok, seconds: 9, output: ok ? '' : 'connect ECONNREFUSED', ...more },
+  ]
+  const activity = (...list: TurnEvent[]) => {
+    const [block] = transcript(events(...list))
+    if (block?.type !== 'activity') throw new Error('An activity expected')
+    return { line: activityLine(block, nameOf), look: checksLook(block), checks: block.checks }
+  }
+  const lacks = activity(...run('lint', true), ...run('test', false, { needs }))
+  expect(lacks).toMatchObject({ line: 'Test lacks a service', look: 'lacks' })
+  expect(lacks.checks[1]).toMatchObject({ ok: false, needs, output: 'connect ECONNREFUSED' })
+  const both = activity(...run('lint', false), ...run('test', false, { needs }), ...run('e2e', false, { needs }))
+  expect(both).toMatchObject({ line: 'Lint fails, and test and e2e lack a service', look: 'fails' })
+  // Vecdo brought it up and ran the check once more: only that counts, and the panel shows only that.
+  const again = [...run('lint', true), ...run('test', false, { needs }), ...run('test', true)]
+  expect(activity(...again)).toMatchObject({ line: 'Lint and test pass', look: null })
+  expect(lastChecks(transcript(events(...again))).map(({ name, ok }) => [name, ok])).toEqual([
+    ['lint', true],
+    ['test', true],
+  ])
+  const fails = activity(...run('test', false, { needs }), ...run('test', false))
+  expect(fails).toMatchObject({ line: 'Test fails', look: 'fails' })
+  // One that failed beside it, because it had not reached something here either, is told of right after that: it lacks the
+  // same, as far as Vecdo can tell. It did not run for that, and what it printed stays.
+  const same = 'what the check test lacks, as far as Vecdo can tell'
+  const beside: TurnEvent = { type: 'check.finished', name: 'e2e', ok: false, seconds: 0, output: '', needs: same }
+  const [first, then] = [
+    [...run('e2e', false), ...run('test', false, { needs }), beside],
+    [...run('e2e', true), ...run('test', true)],
+  ]
+  const told = activity(...first)
+  expect(told).toMatchObject({ line: 'E2e and test lack a service', look: 'lacks' })
+  expect(told.checks.map((check) => [check.name, check.needs, check.output])).toEqual([
+    ['e2e', same, 'connect ECONNREFUSED'],
+    ['test', needs, 'connect ECONNREFUSED'],
+  ])
+  expect(activity(...first, ...then)).toMatchObject({ line: 'E2e and test pass', look: null })
+  const panel = (...list: TurnEvent[]) => lastChecks(transcript(events(...list))).map(({ name, ok }) => `${name} ${ok}`)
+  expect(panel(...first, ...then)).toEqual(['e2e true', 'test true'])
+  const started: TurnEvent = { type: 'notice', text: 'Vecdo started shop-postgres of this project.' }
+  expect(panel(...run('lint', true), ...first, started, ...then)).toEqual(['lint true', 'e2e true', 'test true'])
+  // Between these the agent worked, so what failed before that stands there too, but for what lacked a service.
+  const fixes: TurnEvent = { type: 'tool.started', id: 'e', kind: 'edit', title: 'cart.ts' }
+  const [untidy, tidy] = [run('lint', false), run('lint', true)]
+  expect(panel(...untidy, ...first, started, fixes, ...tidy, ...then)).toEqual([
+    ...['lint false', 'lint true', 'e2e true', 'test true'],
+  ])
+  // A run stays one, where it began, whatever Vecdo said since.
+  const [begins, ends] = run('e2e', false) as [TurnEvent, TurnEvent]
+  const blocks = transcript(events(begins, started, ends, started, beside))
+  expect(blocks.map(({ type }) => type)).toEqual(['activity', 'note', 'note'])
+  expect(lastChecks(blocks)).toMatchObject([{ name: 'e2e', ok: false, needs: same, output: 'connect ECONNREFUSED' }])
 })
 
 test('stops, failures and undoing are notes, and a finished turn says how long it worked', () => {

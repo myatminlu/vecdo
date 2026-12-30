@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { Account, Family } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
-import { finishedLogin, runLogin } from '../src/agent-process.ts'
+import { didNotFinish, finishedLogin, runLogin } from '../src/agent-process.ts'
 import { SignIns } from '../src/sign-ins.ts'
 import { fake, setup } from './adapters-setup.ts'
 import { connect, isAlive, temporaryFolder, timeLeft } from './helpers.ts'
@@ -139,13 +139,48 @@ test('one that fails at once says why without the address, and one that waits do
   const fails = await add('codex')
   const failed = await client.request('account.login', { id: fails.id }).catch((error: Error) => error.message)
   expect(failed).toBe(
-    'The sign-in of Codex did not finish: Login failed: 403 from https://claude.ai/…. Try again, and finish it in the browser.',
+    'The sign-in of Codex did not finish: Login failed: 403 from https://claude.ai/… Try again, and finish it in the browser.',
   )
   browser('')
   expect((await client.request('account.login', { id: fails.id })).info?.signedIn).toBe(true)
   expect(pids.every(isAlive)).toBe(true)
   await client.request('account.stopLogin', { id: waits.id })
   await answer
+})
+
+test('what a CLI said is one short line of plain text, and the next step fits what is in the way', () => {
+  const why = (said: string) => didNotFinish('Codex', said)
+  // Colours of a terminal, a letter that turns the others around, and one that nobody sees.
+  expect(why('Opening…\n\u001b[31mLogin failed:\u001b[0m \u202ethis\u200b account  has no plan.')).toBe(
+    'The sign-in of Codex did not finish: Login failed: this account has no plan. Try again, and finish it in the browser.',
+  )
+  const long = why(`Login failed: ${'not a word '.repeat(500)}`)
+  expect(long.length).toBeLessThan(350)
+  expect(long).toMatch(/… Try again, and finish it in the browser\.$/)
+  // Two that Vecdo knows are said in plain words, without those of the program.
+  const offline = 'Codex could not reach its server. Check the internet connection, then try again.'
+  expect(why('Error: getaddrinfo ENOTFOUND auth.openai.com')).toBe(offline)
+  expect(why('dial tcp: lookup auth.openai.com: no such host')).toBe(offline)
+  const full = 'The disk is full, so the sign-in of Codex did not finish. Make room, then try again.'
+  expect(why('Error: ENOSPC: no space left on device, write')).toBe(full)
+  expect(why('There is not enough space on the disk. (os error 112)')).toBe(full)
+  // A server that has nothing to do with it, like one for statistics that the user blocks, is not why.
+  expect(why('Error: getaddrinfo ENOTFOUND statistics.example\nLogin failed: this account has no plan')).toBe(
+    'The sign-in of Codex did not finish: Login failed: this account has no plan. Try again, and finish it in the browser.',
+  )
+  // A program on Node.js that broke off ends with where in its code that was, and with its version.
+  const brokeOff = [
+    ...['/usr/lib/codex.js:7', "throw new Error('No browser was found')", '^', ''],
+    ...[
+      'Error: No browser was found',
+      '    at Object.<anonymous> (/usr/lib/codex.js:7:7)',
+      '    at node:internal:33:47 {',
+    ],
+    ...["  code: 'ENOBROWSER'", '}', '', 'Node.js v26.7.0'],
+  ].join('\n')
+  expect(why(brokeOff)).toBe(
+    'The sign-in of Codex did not finish: Error: No browser was found. Try again, and finish it in the browser.',
+  )
 })
 
 test('two accounts of Claude sign in side by side', async () => {

@@ -17,6 +17,11 @@
   background: transparent;
 }
 
+/* How a sign-in in it ended, after its name. */
+.tab > :last-child {
+  margin-right: 0;
+}
+
 .tabSelected {
   composes: tab;
   border-bottom-color: var(--action-fill);
@@ -250,6 +255,11 @@
 .signingIn {
   padding: 10px 0;
   border-top: 1px solid var(--line-card);
+}
+
+/* The same in a row that is closed: why the last one did not work. */
+.failed {
+  padding: 0 16px 14px 54px;
 }
 
 /* Settings / Detail */

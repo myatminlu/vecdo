@@ -24,6 +24,13 @@ const ENDS_WORDS = new Set<TurnEvent['type']>([
   ...(['turn.failed', 'turn.stopped', 'turn.paused'] as const),
 ])
 
+/**
+ * Nor is it said of a note about the Docker that work waits for: one line has all of them and changes in its place, so
+ * that the words of an agent may go on after one.
+ */
+const endsWords = ({ event }: ChatEvent): boolean =>
+  ENDS_WORDS.has(event.type) && !(event.type === 'notice' && event.service)
+
 /** Each of these is a line of a task in its main chat, or ends the answer that is one. */
 const LINES = new Set<TurnEvent['type']>([
   ...(['turn.started', 'message.added', 'decision.asked', 'decision.answered', 'artifact', 'file.shown'] as const),
@@ -59,7 +66,7 @@ export class PartStart {
       return null
     }
     this.#events++
-    if (!ENDS_WORDS.has(type)) return null
+    if (!endsWords(event)) return null
     const words = this.#words
     this.#words = null
     if (words) {

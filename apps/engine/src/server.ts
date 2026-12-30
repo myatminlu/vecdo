@@ -10,6 +10,7 @@ import {
   covers,
   type Decision,
   excerpt,
+  type InstallNow,
   isProven,
   type Level,
   MESSAGE_ATTACHMENT_BYTES,
@@ -127,8 +128,10 @@ interface Parts {
   /** Installs a CLI, or git on Windows, with the installer of its maker (install.ts). */
   install(params: Params<'agent.install'>): Promise<Result<'agent.install'>>
   findGit(): Result<'git.find'>
-  /** Takes back an update of a CLI that waits for its agents. */
-  cancelUpdate(params: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'>
+  /** Takes back an update of a CLI that waits for its agents, and ends an installation or an update that runs. */
+  cancelUpdate(params: Params<'agent.cancelUpdate'>): Promise<Result<'agent.cancelUpdate'>>
+  /** What it installs or updates now. */
+  installsNow(): InstallNow[]
   /** The CLIs on this computer, with what an update of each waits for. */
   agents(params: Params<'agent.list'>): Promise<Result<'agent.list'>>
   /** Ends the engine, after the answer has gone out. */
@@ -183,6 +186,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
       engine.voice.leave(connection)
       engine.confirmations.left(connection)
       engine.runner.signIns.left(connection)
+      engine.mcp.left(connection)
     })
   })
   return {
@@ -332,7 +336,10 @@ class Connection implements Viewer, Speaker {
         this.#watching = true
         return {}
       },
-      'engine.status': () => ({ running: store.runningTurns() }),
+      'engine.status': () => {
+        const installing = engine.installsNow()
+        return { running: store.runningTurns(), ...(installing.length > 0 && { installing }) }
+      },
       'engine.quit': () => {
         setImmediate(() => engine.quit())
         return {}
@@ -596,9 +603,9 @@ class Connection implements Viewer, Speaker {
       'mcp.found': () => mcp.found(),
       'mcp.importFound': () => mcp.importFound(),
       'mcp.import': ({ servers }) => mcp.import(servers),
-      'mcp.login': ({ id, accountId }) => mcp.login(id, accountId),
-      'mcp.stopLogin': ({ id, all }) => {
-        mcp.stopLogin(id, all)
+      'mcp.login': ({ id, accountId }) => mcp.login(id, accountId, this),
+      'mcp.stopLogin': async ({ id, all }) => {
+        await mcp.stopLogin(id, all)
         return {}
       },
       'mcp.check': ({ id }) => mcp.check(id),

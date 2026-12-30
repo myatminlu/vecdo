@@ -85,6 +85,10 @@ async function world({
   logins = {} as Record<string, Login>,
   settings = {} as Partial<Settings>,
   bot = null as Partial<BotSettings> | null,
+  /**
+   * When a login is tried again whose CLI does not say until when it is at its limit. This is real time: a test that has
+   * to do something before that gives more than it takes itself, because this computer may be slow.
+   */
   retryMs = 100,
   tickMs = 20,
   line = { gapMs: 0, lookMs: 20 } as LineTimes,
@@ -243,7 +247,8 @@ test('a chat that a limit stopped goes on by itself after the reset, once', asyn
   })
   const chat = await task()
   await chat.say()
-  await chat.stands()
+  // It may have gone on already by the time that a slow computer looks.
+  await vi.waitFor(() => expect(chat.waits()).toHaveLength(1), PATIENTLY)
   const until = known.get('Saya')?.windows[0]?.resetsAt
   expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until }])
   await chat.done()
@@ -750,23 +755,100 @@ test('a login that the user pauses meanwhile is not waited for: another one is t
   expect(chat.started()).toHaveLength(1)
 })
 
+test.each([
+  ['whose CLI says when it resets', 0],
+  ['which was tried in vain with it until its CLI said when it resets', 3],
+])('a login that is tried again in vain holds up no other one, %s', async (_, together) => {
+  const now = Date.now()
+  const reset = now + 2.5 * HOUR
+  // Its provider refuses it, and its CLI says all the same that something is left.
+  const says = (window: Window) => () => [{ ...window, usedPercent: 95 }]
+  const [saya, yec] = [session(100, reset), week(100, now + 4 * DAY)]
+  const { task, client, clock, plan, becomes, idOf } = await world({
+    logins: {
+      Saya: { windows: [saya], ...(together > 0 ? { says: says(saya) } : {}) },
+      YEC: { windows: [yec], says: says(yec) },
+    },
+    ...{ settings: { autoSwitch: true }, retryMs: 30 * MINUTE },
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  const failed = () => chat.types().filter((type) => type === 'turn.failed')
+  // Every half hour, and after the fourth time only an hour later, which is after the reset of the other one.
+  for (const times of [1, 2, 3, 4]) {
+    if (times === together + 1) {
+      becomes('Saya', { says: undefined })
+      await client().request('account.check', { id: idOf('Saya') })
+    }
+    clock.ahead += 31 * MINUTE
+    await vi.waitFor(() => expect(failed()).toHaveLength(1 + times), PATIENTLY)
+    await chat.stands()
+    if (times > together)
+      expect(chat.waits().at(-1)).toEqual({ type: 'turn.waits', accountId: idOf('Saya'), until: reset })
+  }
+  clock.ahead = 2.5 * HOUR + MINUTE
+  await chat.done()
+  const tried = plan.told.map(({ account }) => account)
+  expect(tried.filter((account) => account === 'YEC')).toHaveLength(5)
+  expect(tried.slice(-2)).toEqual(['YEC', 'Saya'])
+  expect(tried).toHaveLength(5 + 1 + together + 1)
+})
+
+test('another login whose reset never comes is asked more and more seldom, whoever else asks it, and holds up nothing', async () => {
+  const now = Date.now()
+  const asks = { count: 0 }
+  const says = () => {
+    asks.count++
+    return [session(100, Date.now() + 1_000)]
+  }
+  const { task, client, clock, plan, idOf } = await world({
+    logins: { Saya: { windows: [session(100, now + 5 * HOUR)] }, YEC: { windows: [week(100, now + 4 * DAY)], says } },
+    ...{ settings: { autoSwitch: true }, retryMs: 30 * MINUTE },
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  const before = asks.count
+  const others = 40
+  for (let half = 0; half < others; half++) {
+    // Like another chat that waits for it, or the page Accounts.
+    await client().request('account.check', { id: idOf('YEC') })
+    clock.ahead += MINUTE / 2
+    await settled(60)
+  }
+  // The chat itself asks a few times in the first minutes, and not in each of these twenty.
+  expect(asks.count - before - others).toBeLessThan(6)
+  clock.ahead = 5 * HOUR + MINUTE
+  await chat.done()
+  expect(plan.told.map(({ account }) => account)).toEqual(['Saya', 'Saya'])
+})
+
 test('with another login allowed, it goes on with the one that resets first, and never with one that is not', async () => {
   const now = Date.now()
   const logins = {
     Saya: { windows: [session(100, now + 6 * HOUR)] },
     // Its CLI had said that something is left, so the turn went on there, and met the end of its week.
     YEC: { windows: [week(100, now + 4 * DAY)], says: () => [week(95, now + 4 * DAY)] },
+    // The user has paused this one, so it is not taken, whatever it has left.
+    Mine: { windows: [week(0, now + 5 * DAY)] },
   }
-  const { task, clock, becomes, client, idOf } = await world({ logins, settings: { autoSwitch: true } })
+  const { task, clock, plan, becomes, client, idOf } = await world({
+    // As in the app: YEC is not tried again before its CLI is asked below, however slow this computer is.
+    ...{ logins, settings: { autoSwitch: true }, retryMs: 30 * MINUTE },
+  })
+  await client().request('account.pause', { id: idOf('Mine'), pause: { from: now, until: null } })
   const chat = await task()
   await chat.say()
   await chat.stands()
+  expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until: now + 6 * HOUR }])
   becomes('YEC', { says: undefined })
   await client().request('account.check', { id: idOf('YEC') })
   clock.ahead += 6 * HOUR + MINUTE
   await chat.done()
   expect(chat.started().at(-1)).toMatchObject({ accountId: idOf('Saya'), text: CONTINUE })
   expect(chat.notes().at(-1)?.text).toBe('Saya has something left before YEC, so this chat goes on with it.')
+  expect(plan.told.map(({ account }) => account)).toEqual(['Saya', 'YEC', 'Saya'])
 })
 
 test('it never goes on with an API key or a login that the user did not allow', async () => {
@@ -775,7 +857,8 @@ test('it never goes on with an API key or a login that the user did not allow', 
     logins: { Saya: { windows: [session(100, now + 5 * HOUR)] }, YEC: { windows: [session(0, now + HOUR)] } },
   })
   const key = { secret: 'sk-test-0123456789', budget: 50 }
-  await client().request('account.add', { id: randomUUID(), family: 'claude', label: 'Paid', key })
+  const { id } = await client().request('account.add', { id: randomUUID(), family: 'claude', label: 'Paid', key })
+  await client().request('account.check', { id }) // it could work as well as a login
   const chat = await task()
   await chat.say()
   await chat.stands()
@@ -786,9 +869,11 @@ test('it never goes on with an API key or a login that the user did not allow', 
   becomes('YEC', { windows: [session(100, now + HOUR)] })
   await client().request('account.check', { id: idOf('YEC') })
   await client().request('settings.set', { autoSwitch: true })
+  const other = { accountId: idOf('YEC'), until: now + HOUR }
+  await vi.waitFor(() => expect(chat.waits().at(-1)).toMatchObject(other), PATIENTLY)
   await settled()
   expect(plan.told.map(({ account }) => account)).toEqual(['Saya'])
-  expect(chat.waits().at(-1)).toMatchObject({ accountId: idOf('YEC'), until: now + HOUR })
+  expect(chat.waits().at(-1)).toMatchObject(other)
 })
 
 test('the limit of one model holds up only what works with that model', async () => {

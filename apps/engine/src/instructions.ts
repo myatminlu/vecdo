@@ -202,6 +202,8 @@ export const TASK_TOOLS = {
     'Lists what this project has on this computer already for its work, looked at just now: its databases, containers, ports, env files and where a test account is written. Look here before you make a database, a container or an env file, and use what is there. Before you make another database all the same, because none of these does, call it with the name in making and why in reason, which the user sees beside it in the settings of the project.',
   copy_database:
     'Makes a copy of a database of the local setup for this task alone, on the same server and with the same rows, up to 1 GB. Use it when this task changes the schema, like with a migration, or destroys data, and never for only reading or adding rows, for which all tasks share one. Vecdo makes the copy, proves that it has the same rows and removes it when the task is archived, kept for Undo for 7 days. Give the name of the database and why. It asks nothing, and the database that is copied is only read.',
+  open_docker:
+    'Opens Docker when it is closed, waits until it is ready, and starts the containers of this project that are stopped, like its test database. Vecdo does that itself and asks nobody: say why, in one sentence. Use it when Docker does not run or nobody answers on the port of a service of the project, before you say that something cannot be tested. It starts only containers of this project that are there already: it makes, stops, changes and removes none, and those of other projects stay as they are. Nor does it start one that runs the code of the project itself, like its web server, because that is old code: run yours from your folder. In a chat of This computer it opens only Docker, when the user asks for it.',
   add_project:
     'Adds a folder on this computer as a project of Vecdo, or clones a repository from its address into a new folder and adds that. Without a folder for the clone, it goes next to the folder of this project. Use it only when the user asks for it. The user is asked first.',
   change_repository:
@@ -248,6 +250,13 @@ Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and acc
 Reading needs no permission, also outside your folders: files anywhere on this computer and, with commands that only read, on servers over ssh, git and its remotes, what cloud and other command line tools show, and databases here and elsewhere with queries that only read. Only passwords, keys and tokens stay closed: never read, print or copy them, like the keychain, the keys in ~/.ssh, the credentials of cloud tools and CLIs, the tokens in ~/.netrc or ~/.config, or the logins of agents and browsers. Let the tools that hold them use them, like git, gh, npm or aws, and when the work needs a key that the project does not have, ask the user. In the data guard the files of Vecdo itself, like engine.json and its database, cannot be read either.`
 
 const ASKED_BEFORE = `The user is asked automatically before a command pushes, publishes, deploys, deletes data, changes a database that may be elsewhere or deletes git history. Before a command that is asked, and before every question of yours, find out the facts with commands that only read, and put them into the question, or into the description of the command, in the language and the way that the user wants to be talked to: what exactly, where, how big or how many rows, whether it can be undone and how to make it again. Then the user decides at a glance. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
+
+/**
+ * What an agent does when Docker or a service of its project is not there, as the owner asked on 2026-12-29: a test database
+ * that was only stopped had right code changed three times. Vecdo brings it up itself (open-docker.ts).
+ */
+const SERVICES = `# Docker and the services of the project
+When the work needs Docker, or a service of the project in it, like a test database, and it is not there, with words like "Cannot connect to the Docker daemon", "Docker does not run" or "connect ECONNREFUSED 127.0.0.1:5432", call open_docker of ${HUB} with why. Vecdo then opens Docker itself, waits until it is ready and starts the containers of this project that are stopped, and asks nobody. What your own commands may do with Docker stays as it is, so reach the services by their ports. Vecdo does the same before a check of its own counts as failed for that. What is missing is no failure of the code: never change code, a test or its settings for it. When it cannot be brought up, go on with what does not need it, and say in your answer what was not tested because of it.`
 
 /** What Vecdo keeps before a command takes it away, and how a command says it. */
 const KEEPS_FIRST =
@@ -723,6 +732,7 @@ export function instructions(
         ? minimumGuardNote(full) + servicesInMinimum(full)
         : fullAccessNote(full)
       : guardNote(full),
+    SERVICES,
     ...[led && ledNote(full), unasked && unaskedNote(full), free],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],

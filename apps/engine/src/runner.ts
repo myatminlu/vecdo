@@ -54,6 +54,21 @@ import { type Attachments, type Kept, textChips } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { CheckQueue } from './check-queue.ts'
 import {
+  type CheckNeed,
+  couldNotTell,
+  type FailedCheck,
+  isLacking,
+  isSupplied,
+  isUnsure,
+  lackBeside,
+  lacksOf,
+  leaveThese,
+  type Missing,
+  needOf,
+  needWords,
+  ofTheCode,
+} from './check-services.ts'
+import {
   type CheckResult,
   DETECTED_BY,
   detectChecks,
@@ -162,6 +177,7 @@ import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
 import type { OwnBranches } from './own-branches.ts'
 import { isInside } from './platform.ts'
+import type { Brought, Lack, ProjectServices } from './project-services.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
@@ -270,6 +286,10 @@ type Running = {
   left: { there: boolean } | null
   /** Ends the check that runs now, or the waiting for its turn. */
   check: AbortController | null
+  /** What checks lacked and Vecdo looked for (`lacksOf`), once in a turn, and whether they ran again with it. */
+  served?: Map<string, boolean>
+  /** What of it the chat heard that they lack, once in a turn, however often an agent fixes another check meanwhile. */
+  lacked?: Set<string>
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
   /**
@@ -532,6 +552,8 @@ export class Runner {
   readonly #tried = new Tried()
   #decider: Decider | null = null
   #openHere: OpenHere | null = null
+  /** Opens Docker and starts the containers of a project when its checks need them. */
+  #services: Pick<ProjectServices, 'lacking' | 'bringUp'> | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /**
@@ -893,6 +915,11 @@ export class Runner {
   /** What a project has on this computer already is told to its tasks, and sees what their commands reach. */
   useLocalSetup(local: Pick<LocalSetup, 'after' | 'tell'>): void {
     this.#local = local
+  }
+
+  /** What checks need of the project on this computer, like its database, it brings up. */
+  useServices(services: Pick<ProjectServices, 'lacking' | 'bringUp'>): void {
+    this.#services = services
   }
 
   /** Beside the turn, which never waits for it. */
@@ -2396,14 +2423,16 @@ export class Runner {
       if (!changed.some(({ checks }) => checks.length > 0)) return finished
       const leave = await this.#turnToCheck(turn, running, changed.flatMap(checksOf))
       if (!leave) return running.stoppedBy ?? 'user'
-      const failed = await this.#check(turn, running, changed, setUp).finally(leave)
+      const first = await this.#check(turn, running, changed, setUp).finally(leave)
+      const { failed } = await this.#withServices(turn, running, changed, setUp, first)
       if (running.stoppedBy) return running.stoppedBy
       await this.#noteChecks(workspaceId, changed, failed)
       // Checks that the turn has just brought, in a new project, have nothing to compare with.
       const compared = changed.filter(({ fresh }) => !fresh)
       if (failed?.length === 0) await this.#tellChecking(turn, running, workspaceId, compared, trees)
-      if (failed === null || failed.length === 0) return finished
-      const names = failed.map(({ name }) => name).join(', ')
+      const wrong = ofTheCode(failed)
+      if (wrong.length === 0) return finished
+      const names = wrong.map(({ name }) => name).join(', ')
       if (fixes > 0 && fixes % FIXES === 0) {
         const options = [CHECKS_AGAIN, CHECKS_STOP].map((label) => ({ label, description: null }))
         const question = { title: checksStillFail(fixes, names), detail: null, options, multiple: false }
@@ -2418,12 +2447,13 @@ export class Runner {
           return { type: 'turn.failed', reason: 'checks', message: `These checks fail: ${names}` }
         words = noteOn(answer, CHECKS_AGAIN) ?? answer
       }
-      const [some, them] = failed.length === 1 ? ['A check', 'it'] : ['Checks', 'them']
+      const [some, them] = wrong.length === 1 ? ['A check', 'it'] : ['Checks', 'them']
       this.#notice(turn, `${some} failed (${names}), so the agent fixes ${them}.`)
       // At a limit, another account may have taken over.
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? input.account.id)
       const session = this.#sessionOf(turn, account.family)
-      const fix = { account, session, text: checksFailed(failed, words), attachments: [] }
+      const text = checksFailed(wrong, words) + leaveThese(failed?.filter(isLacking) ?? [])
+      const fix = { account, session, text, attachments: [] }
       const end = await this.#agents(turn, running, { ...this.#now(turn, input), ...fix })
       if (typeof end === 'string' || end.type !== 'turn.finished') return end
       words = ''
@@ -2821,7 +2851,7 @@ export class Runner {
   }
 
   /** Keeps whether the checks of the task's own folder passed on the files it has now, for a merge of the Decider. */
-  async #noteChecks(workspaceId: string, checked: Checked[], failed: (Check & CheckResult)[] | null): Promise<void> {
+  async #noteChecks(workspaceId: string, checked: Checked[], failed: FailedCheck[] | null): Promise<void> {
     const own = checked.find(({ repository }) => repository === null)
     if (!own || own.checks.length === 0) return
     const green = this.#greenOf(workspaceId)
@@ -2873,7 +2903,8 @@ export class Runner {
       step({ kind: 'checks', state: 'waiting', text: '' })
       const leave = await this.#turnToCheck(turn, running, checksOf(own))
       if (!leave) return stopped
-      let failed: (Check & CheckResult)[] | null
+      let failed: FailedCheck[] | null
+      const setUp = new Set<string>()
       try {
         // What is proven has to be what is merged: files that changed while the checks waited are not those of `tree`.
         if ((await treeNow()) !== tree) {
@@ -2881,19 +2912,30 @@ export class Runner {
           return { ok: false, fix: false, why: 'The files of the task changed while its checks waited for their turn.' }
         }
         step({ kind: 'checks', state: 'running', text: `${names} ${own.checks.length === 1 ? 'runs' : 'run'}` })
-        failed = await this.#check(turn, running, [own], new Set())
+        failed = await this.#check(turn, running, [own], setUp)
       } finally {
         leave()
       }
+      const waited = await this.#withServices(turn, running, [own], setUp, failed, { onlyThese: true })
       if (signal.aborted) return stopped
+      if (waited.changed) {
+        step({ kind: 'checks', state: 'failed', text: 'the files changed' })
+        return { ok: false, fix: false, why: 'The files of the task changed while its checks waited for a service.' }
+      }
+      failed = waited.failed
       if (failed === null) {
         step({ kind: 'checks', state: 'failed', text: 'cannot run here' })
         return { ok: false, fix: false, why: 'The checks cannot run on this computer.' }
       }
-      if (failed.length > 0) {
-        const fail = `${andList(failed.map(({ name }) => name))} ${failed.length === 1 ? 'fails' : 'fail'}`
+      const wrong = ofTheCode(failed)
+      if (wrong.length > 0) {
+        const fail = `${andList(wrong.map(({ name }) => name))} ${wrong.length === 1 ? 'fails' : 'fail'}`
         step({ kind: 'checks', state: 'failed', text: fail })
-        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(failed, '') }
+        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(wrong, '') }
+      }
+      if (failed.length > 0) {
+        step({ kind: 'checks', state: 'failed', text: 'a service that they need is not there' })
+        return { ok: false, fix: false, why: `Nothing shows that the code works: ${needWords(failed)}.` }
       }
       // A check that writes, like a formatter, has changed what is merged.
       if ((await treeNow()) !== tree) {
@@ -3011,11 +3053,17 @@ export class Runner {
       step({ kind: 'local', state: 'failed', text: 'none on this computer' })
       return { ok: false, why: 'the project has no CI on this computer.' }
     }
-    if (commands.some(({ container }) => container) && !(await dockerRuns())) {
-      step({ kind: 'local', state: 'failed', text: 'Docker does not run' })
-      return { ok: false, why: 'Docker does not run, which its CI on this computer needs.' }
-    }
     const running = this.#runningFor(signal)
+    if (commands.some(({ container }) => container)) {
+      const why = 'the CI of the project on this computer runs in a container'
+      const { ok, text } = this.#services
+        ? await this.#bringUp(turn, running, { ports: null, onlyDocker: true, why, tellsMissing: true })
+        : { ok: await dockerRuns(), text: '' }
+      if (!ok) {
+        step({ kind: 'local', state: 'failed', text: 'Docker does not run' })
+        return { ok: false, why: `Docker does not run, which its CI on this computer needs. ${text}`.trim() }
+      }
+    }
     const shown = commands.map(({ name, command }) => ({ name: `${name} (CI here)`, command }))
     const leave = await this.#turnToCheck(turn, running, shown)
     if (!leave) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
@@ -3048,33 +3096,55 @@ export class Runner {
     }: { sha: string; tree: string; commands: CiCommand[]; signal: AbortSignal; step: (step: MergeStep) => void },
   ): Promise<LocalCiResult> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    const { projectId, path } = this.#store.getWorkspace(workspaceId)
+    const { path } = this.#store.getWorkspace(workspaceId)
     const short = sha.slice(0, 7)
     const names = andList(commands.map(({ name }) => name))
     step({ kind: 'local', state: 'running', text: `${names} ${commands.length === 1 ? 'runs' : 'run'} on ${short}` })
-    // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
-    // Those of a task of Vecdo Bot in the minimum guard, like its agent.
-    const guard =
-      fullGuardOf(this.#store, projectId, turn.chatId) ??
-      withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), this.#dockerOf(turn))
+    const { guard, closed } = await this.#guardOfChecks(turn, path)
     for (const { name, command, container, image } of commands) {
       // A stop that came while nothing ran: no command starts any more.
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
       const shown = `${name} (CI here)`
-      this.#store.append(turn, { type: 'check.started', name: shown, command })
-      running.check = new AbortController()
-      const writable = [path, gitCommonDir(path)]
-      const { signal: stop } = running.check
-      // A container of the CI is started by the engine itself, with a copy of the commit and no folder of this
-      // computer. A script of the project that starts one gets it through the filter of Docker of the task.
-      const { ok, seconds, output } = await (container
-        ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
-        : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
-      ).catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
-      running.check = null
-      this.#store.append(turn, { type: 'check.finished', name: shown, ok, seconds, output: ok ? '' : output })
+      const run = async (): Promise<FailedCheck> => {
+        this.#store.append(turn, { type: 'check.started', name: shown, command })
+        running.check = new AbortController()
+        const writable = [path, gitCommonDir(path)]
+        const { signal: stop } = running.check
+        // A container of the CI is started by the engine itself, with a copy of the commit and no folder of this
+        // computer. A script of the project that starts one gets it through the filter of Docker of the task.
+        const result: CheckResult = await (container
+          ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
+          : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
+        ).catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
+        const lack = result.ok ? null : await this.#lackOf(turn, running, shown, result, closed)
+        running.check = null
+        const ended = { name: shown, command, ...result, lack }
+        this.#ended(turn, ended)
+        return ended
+      }
+      let ended = await run()
+      let why = ''
+      while (ended.lack) {
+        const before = await this.#workspaces.tree(workspaceId)
+        const { there, missing } = await this.#supplied(turn, running, [ended], true)
+        why = missing?.text ?? ''
+        if (there.length === 0) break
+        // Exactly the commit that is merged, also after it waited for a service.
+        if ((await this.#workspaces.tree(workspaceId)) !== before) {
+          step({ kind: 'local', state: 'failed', text: 'the files changed' })
+          return { ok: false, why: 'the files of the task changed meanwhile.' }
+        }
+        // A stop that came while Vecdo looked at them: it does not run again.
+        if (signal.aborted) break
+        ended = await run()
+      }
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
-      if (!ok) {
+      if (ended.lack) {
+        step({ kind: 'local', state: 'failed', text: `${name} needs ${ended.lack.text}` })
+        const says = `its CI on this computer says nothing of the code, because ${needWords([ended])}.`
+        return { ok: false, why: `${says} ${why}`.trim() }
+      }
+      if (!ended.ok) {
         step({ kind: 'local', state: 'failed', text: `${name} fails on ${short}` })
         return { ok: false, why: `its CI on this computer failed: ${name}.` }
       }
@@ -3296,13 +3366,8 @@ export class Runner {
    * Those of the other repositories say where they ran, like "test in backend". `null` when they cannot run on this
    * computer.
    */
-  async #check(
-    turn: Turn,
-    running: Running,
-    folders: Checked[],
-    setUp: Set<string>,
-  ): Promise<(Check & CheckResult)[] | null> {
-    const failed: (Check & CheckResult)[] = []
+  async #check(turn: Turn, running: Running, folders: Checked[], setUp: Set<string>): Promise<FailedCheck[] | null> {
+    const failed: FailedCheck[] = []
     for (const folder of folders) {
       if (folder.checks.length === 0) continue
       const { path } = folder
@@ -3315,15 +3380,13 @@ export class Runner {
         this.#store.append(turn, { type: 'check.started', name: check.name, command: check.command })
         running.check = new AbortController()
         let result: CheckResult
+        let lack: Lack | null = null
         try {
-          // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
-          const { workspaceId } = this.#store.getChat(turn.chatId)
-          const { projectId } = this.#store.getWorkspace(workspaceId)
-          // Those of a task of Vecdo Bot in the minimum guard, like its agent.
-          const guard =
-            fullGuardOf(this.#store, projectId, turn.chatId) ??
-            withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), this.#dockerOf(turn))
+          const { guard, closed } = await this.#guardOfChecks(turn, path)
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
+          // Packages come from no service of the project, and are not installed once more with one.
+          if (own === setup) delete result.unreached
+          else if (!result.ok) lack = await this.#lackOf(turn, running, check.name, result, closed)
         } catch (error) {
           // Like on a computer without the data guard.
           const output = (error as Error).message
@@ -3333,14 +3396,158 @@ export class Runner {
         } finally {
           running.check = null
         }
-        const { ok, seconds, output } = result
-        this.#store.append(turn, { type: 'check.finished', name: check.name, ok, seconds, output: ok ? '' : output })
+        this.#ended(turn, { ...check, ...result, lack })
         if (running.stoppedBy) return failed
-        if (!ok) failed.push({ ...check, ...result })
-        if (!ok && own === setup) break // without the packages the others fail as well
+        if (!result.ok) failed.push({ ...check, ...result, lack })
+        if (!result.ok && own === setup) break // without the packages the others fail as well
       }
     }
     return failed
+  }
+
+  #ended(turn: Turn, { name, ok, seconds, output, lack }: FailedCheck): void {
+    const needs = lack ? { needs: lack.text } : {}
+    this.#store.append(turn, { type: 'check.finished', name, ok, seconds, output: ok ? '' : output, ...needs })
+  }
+
+  /**
+   * The guard of the checks of a turn, and whether Docker is closed in it. With Full access they run as the agents do,
+   * without the guard, like the tests of Vecdo itself need; those of a task of Vecdo Bot in the minimum guard, like its
+   * agent.
+   */
+  async #guardOfChecks(turn: Turn, path: string): Promise<{ guard: Guard; closed: boolean }> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const full = fullGuardOf(this.#store, projectId, turn.chatId)
+    if (full) return { guard: full, closed: accessOf(this.#store, projectId, turn.chatId).led }
+    const docker = this.#dockerOf(turn)
+    const guard = withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), docker)
+    return { guard, closed: docker === null }
+  }
+
+  /** The service of the project that a check needed and did not find. `null`: as far as Vecdo can tell the code failed. */
+  async #lackOf(
+    turn: Turn,
+    running: Running,
+    check: string,
+    { unreached, output, seconds }: CheckResult,
+    closed: boolean,
+  ): Promise<Lack | null> {
+    if (!this.#services || !unreached?.any) return null
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const failed = { project: projectId, task: workspaceId, unreached, output, seconds, closed }
+    const lack = await this.#services.lacking(failed, running.check?.signal).catch((error) => {
+      console.error('Vecdo could not look for what a check needs', error)
+      return null
+    })
+    // It ran once more with the service already, so what it says now it says of the code.
+    return lack?.back && lacksOf({ name: check, lack }).every((each) => running.served?.get(each)) ? null : lack
+  }
+
+  /**
+   * Checks that failed because a service of the project is not there, like its database in a Docker that is closed: Vecdo
+   * brings it up and runs only these once more, as the owner asked on 2026-12-29, with those that may have failed by it
+   * too (`isUnsure`). The checks of other tasks need not wait meanwhile, because Docker may take minutes. One that finds
+   * only then what else it needs, like the database once Docker itself is there, gets that too. What a check still lacks
+   * after that the chat says, and nobody is asked to change the code for it.
+   *
+   * When somebody changes files meanwhile, like the user, all checks run again, because the others have not seen these.
+   * With `onlyThese`, for a merge, none does (`changed`): the files of before are what is merged, and an agent would be
+   * asked to commit what the user is writing, as if the checks had written it.
+   */
+  async #withServices(
+    turn: Turn,
+    running: Running,
+    folders: Checked[],
+    setUp: Set<string>,
+    first: FailedCheck[] | null,
+    { onlyThese = false } = {},
+  ): Promise<{ failed: FailedCheck[] | null; changed: boolean }> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const missed: Missing[] = []
+    let failed = first
+    for (;;) {
+      const lacking = failed?.filter(isLacking) ?? []
+      if (!failed || lacking.length === 0 || running.stoppedBy) return { failed, changed: false }
+      const beside = lackBeside(lacking)
+      const unsure = beside ? failed.filter(isUnsure) : []
+      for (const one of unsure) {
+        one.lack = beside
+        // Said of its run that has ended already, so that nobody takes that for a failure of the code meanwhile.
+        this.#ended(turn, { ...one, seconds: 0, output: '' })
+      }
+      const trees = await this.#workspaces.trees(workspaceId).catch(() => null)
+      const { there, missing } = await this.#supplied(turn, running, lacking)
+      if (missing) missed.push(missing)
+      if (there.length === 0) {
+        const all = [...lacking, ...unsure]
+        const lacks = all.flatMap(lacksOf)
+        // What was tried just now has a line in the chat that needs an end. Else the chat hears only what is new.
+        const isNews = missed.length > 0 || lacks.some((each) => !running.lacked?.has(each))
+        if (isNews && !running.stoppedBy) this.#store.append(turn, { type: 'notice', ...couldNotTell(all, missed) })
+        running.lacked = new Set([...(running.lacked ?? []), ...lacks])
+        return { failed, changed: false }
+      }
+      const those = [...there, ...unsure]
+      const isOne = (folder: Checked, check: Check) => those.some(({ name }) => name === namedIn(folder, check).name)
+      const again = folders.map((all) => ({ ...all, checks: all.checks.filter((check) => isOne(all, check)) }))
+      const leave = await this.#turnToCheck(turn, running, again.flatMap(checksOf))
+      if (!leave) return { failed, changed: false }
+      try {
+        // Files that changed meanwhile are not those that the other checks have seen.
+        const changed = (await this.#changed(workspaceId, folders, trees)).length > 0
+        if (changed && onlyThese) return { failed, changed }
+        const others = changed ? [] : failed.filter((one) => !those.includes(one))
+        const second = await this.#check(turn, running, changed ? folders : again, setUp)
+        failed = second && [...others, ...second]
+      } finally {
+        leave()
+      }
+    }
+  }
+
+  /**
+   * Of checks that lack a service those that find it now, because it is there again or Vecdo brings it up: each by its own
+   * service, and each of these once in a turn, so that a check that never finds it does not run twice at each fix.
+   * `missing`: why the others do not, which the chat hears from here only with `tellsMissing`.
+   */
+  async #supplied(
+    turn: Turn,
+    running: Running,
+    lacking: FailedCheck[],
+    tellsMissing = false,
+  ): Promise<{ there: FailedCheck[]; missing: Missing | null }> {
+    const served = running.served ?? new Map<string, boolean>()
+    running.served = served
+    // One whose service could not be had runs again too once that is there by itself.
+    const first = lacking.filter((one) =>
+      lacksOf(one).some((each) => !served.has(each) || (one.lack?.back && !served.get(each))),
+    )
+    const wanted = first.filter(({ lack }) => lack?.helps && !lack.back)
+    const brought = wanted.length > 0 ? await this.#bringUp(turn, running, { ...needOf(wanted), tellsMissing }) : null
+    if (running.stoppedBy) return { there: [], missing: null }
+    const there = first.filter((one) => isSupplied(one, brought ? brought.up : []))
+    for (const one of first) for (const each of lacksOf(one)) served.set(each, there.includes(one))
+    return { there, missing: brought?.ok === false && brought.text ? brought : null }
+  }
+
+  /** Opens Docker where it is closed and starts what a turn needs of its project, until it is there or cannot be had. */
+  async #bringUp(turn: Turn, running: Running, need: CheckNeed): Promise<Brought> {
+    if (!this.#services) return { ok: false, up: null, text: '', short: '' }
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const stop = new AbortController()
+    running.check = stop
+    if (running.stoppedBy) stop.abort()
+    try {
+      return await this.#services.bringUp({
+        ...{ ...need, turn, project: projectId, task: workspaceId, signal: stop.signal },
+        tell: (said) => this.#store.append(turn, { type: 'notice', ...said }),
+      })
+    } finally {
+      running.check = null
+    }
   }
 
   /**

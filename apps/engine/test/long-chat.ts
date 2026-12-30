@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, ServiceState, TurnEvent } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { writeDatabase } from './helpers.ts'
 
@@ -27,9 +27,9 @@ const WORDS = [
 
 /**
  * The events of a chat with so many turns, with all that a chat shows: words in pieces with other events between them,
- * steps, thoughts, questions, messages while the agent works, checks, reviews, notes, pages, files and skills, and turns
- * that were tried again, stopped, paused, broke, reached a limit or were undone. Every tenth turn is a long one, like of
- * an agent that works for hours.
+ * steps, thoughts, questions, messages while the agent works, checks, reviews, notes, pages, files and skills, the Docker
+ * that it waits for while it writes, and turns that were tried again, stopped, paused, broke, reached a limit or were
+ * undone. Every tenth turn is a long one, like of an agent that works for hours.
  */
 export function longChat(chatId: string, turns: number, seed = 7): ChatEvent[] {
   const random = numbers(seed)
@@ -76,7 +76,17 @@ export function longChat(chatId: string, turns: number, seed = 7): ChatEvent[] {
         })
       if (what === 4) add({ type: 'unread.ran', command: `node ${id}.js`, guarded: true })
       if (what === 5) add({ type: 'artifact', name: `page-${random(3)}`, title: 'A page', kind: 'html' })
+      const docker = (state: ServiceState) =>
+        add({ type: 'notice', text: `Docker ${state} for ${id}`, service: { state, line: `Docker ${state}` } })
+      if (what === 6) docker('waits')
       if (random(2)) says()
+      if (what === 6) {
+        docker('runs')
+        says()
+        // One that does not end before its turn does.
+        if (random(4) !== 0) docker(random(2) ? 'ready' : 'lacks')
+        says()
+      }
       if (what === 0) add({ type: 'decision.answered', decisionId, answer: `Answer ${id}` })
       if (unread.length > 0 && random(3) === 0) add({ type: 'message.read', id: unread.shift() ?? '' })
       if (!ends) add({ type: 'tool.finished', id, ok: true })
@@ -89,8 +99,12 @@ export function longChat(chatId: string, turns: number, seed = 7): ChatEvent[] {
       const checks = [{ name: 'test', command: 'pnpm test' }]
       if (turn % 3 === 0) add({ type: 'check.waiting', checks, waitsFor: 'turn', running: 2 })
       add({ type: 'check.started', name: 'test', command: 'pnpm test' })
-      add({ type: 'check.finished', name: 'test', ok: true, seconds: 1, output: '' })
+      // One that lacked its database fails, and Vecdo says so of it once it knows, when more was said already.
+      const lacks = turn % 8 === 0
+      add({ type: 'check.finished', name: 'test', ok: !lacks, seconds: 1, output: lacks ? 'refused' : '' })
       says()
+      const needs = 'the database'
+      if (lacks) add({ type: 'check.finished', name: 'test', ok: false, seconds: 0, output: '', needs })
     }
     if (turn % 6 === 0) {
       add({ type: 'review.started', accountId, model: 'any' })
