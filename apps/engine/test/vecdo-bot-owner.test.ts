@@ -236,7 +236,9 @@ test('who plainly asks for all of them gets all, in the words that people use fo
     Hey Vecdo Bot, resume all tasks right now
     Resume  all   tasks
     Go ahead and resume all. Thanks a lot!
-    Everything can go on now
+    Hi there, resume all tasks
+    Can you resume all tasks for me?
+    Resume all, I'm back
     Resume all that are paused, now
     You can now resume all the paused tasks
     အားလုံး resume လိုက်တော့
@@ -258,7 +260,8 @@ test('who plainly asks for all of them gets all, in the words that people use fo
     ငါပြန်ရောက်ပြီ၊ အားလုံး ပြန်စလိုက်တော့
     ပြန်လာပြီ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
     ကျေးဇူးပြုပြီး အလုပ်တွေ အားလုံး ပြန်စပေးလို့ရမလား
-    အားလုံး ပြန်စလို့ရပြီ။ ကျေးဇူးပဲ။
+    all task တွေ ပြန်စပေးပါ
+    ကျွန်တော် ပြန်ရောက်ပါပြီ။ အားလုံး ပြန်စပေးပါ။ ကျေးဇူးပဲ။
     vecdo bot ရေ project တွေ အားလုံး ပြန် run လိုက်စမ်းပါ`)
   const names = ['Vecdo', 'Vecdo Bot', 'Shop', 'App']
   for (const text of resumes) expect(saysOfAll([begun(text)], RESUME_ALL, { names }), text).toEqual(PLAIN)
@@ -274,6 +277,7 @@ test('who plainly asks for all of them gets all, in the words that people use fo
     Pause everything for a while
     Go ahead and pause everything
     Can you pause everything?
+    Pause everything, good night
     Stop all work immediately
     အားလုံး ရပ်
     အကုန်ရပ်!!
@@ -281,6 +285,7 @@ test('who plainly asks for all of them gets all, in the words that people use fo
     task အားလုံးကို ခဏလောက် ရပ်ထားပေးပါ
     task တွေ အားလုံးကို ရပ်ထားပေးပါ
     အလုပ်တွေ အကုန် ရပ်ခိုင်းထားပါ
+    လောလောဆယ် အားလုံး ရပ်တန့်ထားပါ
     app တစ်ခုလုံး ရပ်ထားလိုက်`)
   for (const text of pauses) expect(saysOfAll([begun(text)], PAUSE_ALL), text).toEqual(PLAIN)
 })
@@ -342,6 +347,7 @@ test('a sentence that may mean fewer of them never means all, wherever that stan
     project တစ်ခုလုံး ပြန်စပါ၊ အားလုံး
     အရေးကြီးတာတွေ အားလုံး ပြန်စပါ
     OK တွေ အားလုံး ပြန်စပါ
+    OK task တွေ အားလုံး ပြန်စပါ
     ကိုကို task တွေ အားလုံး ပြန်စပါ
     အားလုံး အိုကေ၊ ပြန်စပါ
     အားလုံးကို ကျေးဇူးတင်ပါတယ် ဆက်လုပ်ကြပါ
@@ -359,6 +365,7 @@ test('a sentence that may mean fewer of them never means all, wherever that stan
     ရှင့် task တွေ အားလုံး ပြန်စပါ
     မင်္ဂလာပါ ရှင့် task တွေ အားလုံး ပြန်စပါ
     အခု task တွေ အားလုံး ပြန်စပါ
+    လောလောဆယ် task တွေ အားလုံး ပြန်စပါ
     အမြန်ဆုံး task တွေ အားလုံး ပြန်စပါ
     agent တွေ အားလုံး ရပ်ထားတာတွေ အကုန် ပြန်စပါ
     task အားလုံး ပြန်စစ်ပါ
@@ -396,6 +403,40 @@ test('a sentence that may mean fewer of them never means all, wherever that stan
   expect(told('အားလုံး ပြန်စပါ။ ဒီနေ့ဟာတွေပဲ။')).toEqual(['ဒီနေ့ဟာတွေပဲ။'.normalize('NFC')])
 })
 
+test('what may only say how things are, thanks somebody, asks or takes it back is read before it is done to all', () => {
+  const held = (texts: string[], wanted: Wanted) => {
+    for (const text of texts)
+      expect(saysOfAll([begun(text)], wanted), text).toEqual({ how: 'card', fewer: [expect.any(String)] })
+  }
+  held(
+    [
+      'All agents keep going!',
+      'All tasks run again, thanks!',
+      'Resume all လုပ်လို့ရပြီ ကျေးဇူးပဲ',
+      'အားလုံး ပြန်စလို့ရပါပြီ ကျေးဇူးပဲ',
+      'အားလုံး ပြန်စပေးလား',
+      'ကျေးဇူးပါ အားလုံး ဆက်လုပ်ကြပါ',
+      'Resume all\nsorry',
+      'အားလုံး ပြန်စပါ\nရပြီ',
+      // What belongs to "paused" may stand in a line of its own.
+      'Resume all tasks paused\nnow',
+      'အခု။ ရပ်ထားတဲ့ task တွေ အားလုံး ပြန်စပါ',
+    ],
+    RESUME_ALL,
+  )
+  held(
+    [
+      'All tasks stop again',
+      'task တွေ အားလုံး stop again',
+      'All agents may stop again',
+      'အားလုံး ရပ်ပေးလား',
+      'pause task တွေ အားလုံး ပေးပါ',
+      'Pause everything.\nOk I am back, go ahead',
+    ],
+    PAUSE_ALL,
+  )
+})
+
 test('a word that says how soon says which ones beside "paused", and beside the rest still how soon', () => {
   const says = (text: string) => saysOfAll([begun(text)], RESUME_ALL)
   const soon =
@@ -429,10 +470,14 @@ test('the name of the bot may say whose tasks they mean, but not where they only
     OK Vecdo Bot, resume all
     Resume all, Vecdo Bot
     Resume all tasks now Vecdo Bot!
+    Thanks bot, resume all
+    Resume all tasks, bot
     Vecdo Bot၊ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
     Vecdo Bot ရေ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
     Vecdo Bot ကျေးဇူးပြုပြီး အားလုံး ပြန်စပေးပါ
     ဟေ့ Vecdo Bot အားလုံး ပြန်စပါ
+    မင်္ဂလာပါ Vecdo Bot ရေ အားလုံး ပြန်စပါ
+    bot ရေ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
     မင်္ဂလာပါ Vecdo Bot။ အားလုံး ပြန်စပါ
     အားလုံး ပြန်စပါ Vecdo Bot`))
     expect(says(text), text).toEqual(PLAIN)
@@ -443,6 +488,7 @@ test('the name of the bot may say whose tasks they mean, but not where they only
     Resume all Vecdo Bot tasks
     Resume all (Vecdo Bot)
     Resume all: Vecdo Bot
+    Resume all tasks - Vecdo Bot
     Resume all @Vecdo Bot
     Vecdo Bot tasks: resume all
     Vecdo Bot all tasks can go on
@@ -451,9 +497,14 @@ test('the name of the bot may say whose tasks they mean, but not where they only
     Vecdo Bot paused task တွေ အားလုံး ပြန်စပါ
     ကျေးဇူးပြုပြီး Vecdo Bot task တွေ အားလုံး ပြန်စပေးပါ
     Hi, Vecdo Bot ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    မင်္ဂလာပါ Vecdo Bot ရပ်ထားတဲ့ task တွေ အားလုံး ပြန်စပါ
     Vecdo Bot အလုပ်တွေ အားလုံး ပြန်စပါ
-    Vecdo Bot အားလုံး ပြန်စပါ`))
-    expect(says(text), text).toEqual({ how: 'card', fewer: [expect.stringContaining('Vecdo Bot')] })
+    Vecdo Bot အားလုံး ပြန်စပါ
+    Resume all bot tasks
+    Hey bot ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    Hey bot paused task တွေ အားလုံး ပြန်စပါ
+    Hi bot task တွေ အားလုံး ပြန်စပါ`))
+    expect(says(text), text).toEqual({ how: 'card', fewer: [expect.stringMatching(/bot/i)] })
 })
 
 test('all that they wrote in the turn may say of what it is all, also what is not their own words', () => {

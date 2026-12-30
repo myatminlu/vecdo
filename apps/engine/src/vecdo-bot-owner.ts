@@ -138,10 +138,9 @@ export class OwnerGate {
     const names = this.#names()
     const ways = waysOf(says, stops)
     // A project may be called "App", which is too short for `isNamed`.
+    const called = new Set(names.map(calledOf))
     const isPlain = ({ said, isNamed }: Sentence) =>
-      !isNamed &&
-      isKnown(said.replace(/\s+/g, ' '), ways) &&
-      !names.some((name) => wordsIn(said).includes(calledOf(name)))
+      !isNamed && isKnown(said.replace(/\s+/g, ' '), ways) && !wordsIn(said).some((word) => called.has(word))
     const all = this.#store.eventsOf(turn.id).flatMap((one) => {
       const { at, event } = one
       const [message] = after === null || at > after ? this.#messageOf(turn, one) : []
@@ -453,9 +452,13 @@ export const asksNothing = (sentence: string, stops = false): boolean => doubts(
 const BOT = '@@'
 const NEVER = '(?!)'
 const oneOf = (...ways: string[]) => `(?:${ways.join('|')})`
+/** Whom they write to. */
+const CALLED = oneOf(BOT, 'bot')
 
 /** What stands between them, and the sign of a question only at the end. */
 const BETWEEN = '[ ,.!…၊–—-]+|[?။]+$'
+/** Nothing more in the sentence. */
+const END = '[ .!…။–—-]*$'
 /** What people call the tasks, before a Burmese "all". */
 const TASKS = 'tasks?|chats?|agents?|projects|project(?= ?(?:တွေ|များ))|အလုပ်|အရာ'
 /** Only how they are now: "ရပ်လိုက်တာတွေ" are those that somebody paused at some time. */
@@ -463,22 +466,25 @@ const PAUSED = 'ရပ်(?:ထား|နေ)(?:တာ|(?:တဲ့|သော|�
 /** How soon, and for how long. */
 const SOON = oneOf(
   '(?:right |for )?now|for a (?:while|moment|minute|bit)|(?:right|straight) away|at (?:once|the same time)|immediately|quickly|asap|again|everywhere',
-  '(?:(?:အ|ယ)?ခု|ချက်ချင်း|အမြန်(?:ဆုံး)?|မြန်မြန်|ခဏ(?:လေး|လောက်|(?!ခဏ))|ခေတ္တ|(?:တစ်|တ)(?:ခါတည်း|ပြိုင်နက်))(?:ပဲ|တော့|လည်း)?',
+  '(?:(?:အ|ယ)?ခု|လောလောဆယ်|ချက်ချင်း|အမြန်(?:ဆုံး)?|မြန်မြန်|ခဏ(?:လေး|လောက်|(?!ခဏ))|ခေတ္တ|(?:တစ်|တ)(?:ခါတည်း|ပြိုင်နက်))(?:ပဲ|တော့|လည်း)?',
 )
 const PLEASE = 'please|pls|plz|kindly|ကျေးဇူးပြု(?:ပြီး|၍)'
 const THANKS = '(?:thanks|thank you|thx)(?: a lot| (?:so|very) much)?|ကျေးဇူး(?:တင်ပါတယ်|ပဲ|ပါ)?'
-const HELLO = `hey|hi|hello|dear|good (?:morning|afternoon|evening|night)|sorry|ဟေ့|မင်္ဂလာပါ|${THANKS}`
-/** An "ok" before the rest, and that they are there again. */
+const GOOD_NIGHT = 'good (?:morning|afternoon|evening|night)'
+/** "OK task တွေ" are perhaps those that are fine, and "ရပြီ" alone may say that it is not needed any more. */
 const WELL = oneOf(
-  "ok|okay|alright|all right|so|and|go ahead|i(?:'?m| am) back|(?:great|good|nice|perfect|fine|cool)(?=[,.!၊]|$)",
-  'အိုကေ|ကဲ|ဟုတ်ပြီ|ကောင်း(?:ပါ)?ပြီ|ရပြီ|(?:ငါ|ကျွန်တော်|ကျနော်|ကျွန်မ)?ပြန်(?:ရောက်|လာ)ပြီ',
+  `(?:ok|okay|alright|all right|အိုကေ)(?! ?(?:${TASKS}))|so|and|go ahead(?= and )|(?:great|good|nice|perfect|fine|cool)(?=[,.!၊]|$)`,
+  `ကဲ|ဟုတ်(?:ပါ)?ပြီ|ကောင်း(?:ပါ)?ပြီ|ရ(?:ပါ)?ပြီ(?!${END})`,
 )
+const BACK = "i(?:'?m| am) back|(?:ငါ|ကျွန်တော်|ကျနော်|ကျွန်မ)?ပြန်(?:ရောက်|လာ)(?:ပါ)?ပြီ"
 /** Somebody polite. The "ရှင်" of "ရှင် ရပ်ထားတာတွေ" is who paused them. */
 const SIR = `ခင်ဗျာ?|ဗျာ?|(?:ရှင့်|ရှင်)(?! ?(?:${TASKS}|${PAUSED}))|နော်|လေ|ကွာ?`
+/** "ကျေးဇူးပါ အားလုံး" thanks everybody, as "thanks all" does. */
+const HELLO = `(?:hey|hi|hello)(?: there)?|dear|${GOOD_NIGHT}|ဟေ[့း]|မင်္ဂလာပါ|(?:${THANKS})(?!(?: ?(?:${SIR}))? ?(?:အားလုံး|အကုန်))`
 /** A face or a hand, but not the one that says no. Another sign, like a red dot, may say which ones. */
 const FACE = String.raw`[😀-🙄🙆-🙏👍👌]\p{Emoji_Modifier}?`
 /** What follows a verb in Burmese. "ထား" only right after it: "ပြန်စပါ ထားလိုက်ပါတော့" takes it back. */
-const ENDS = `(?: ?(?:လုပ်|ခိုင်း|တင်|(?<=ရပ်)နား))*(?:(?: ?ပေး)? ?ထား)?(?: ?(?:ပေး(?:ပါ|လို့ရ|နိုင်)?မ?လား|ပေး|လိုက်|ကြ|စမ်း|တော့|ပါ|ဦး|အုံး|ရအောင်|လို့ရ(?:ပါ)?ပြီ|${SIR}))*`
+const ENDS = `(?: ?(?:လုပ်|ခိုင်း|တင်|(?<=ရပ်)(?:နား|တန့်|ဆိုင်း)))*(?:(?: ?ပေး)? ?ထား)?(?: ?(?:ပေး(?:(?:ပါ|လို့ရ|နိုင်)မ?|မ)လား|ပေး|လိုက်|ကြ|စမ်း|တော့|ပါ|ဦး|အုံး|ရအောင်|${SIR}))*`
 /** What stands before a verb in English, when somebody asks kindly or lets it be done. */
 const KIND = "(?:can|could|would|will) you|you (?:can|may)|i(?:'d| would)? (?:like|need|want) (?:you )?to|let's|let us"
 
@@ -489,52 +495,65 @@ interface Ways {
   after: RegExp
 }
 
-/** The ways to ask for it with the words of `says`. `stops`: as in `Wanted`. */
+/** The ways to ask for it with the verbs of `says`. `stops`: as in `Wanted`. */
 function waysOf(says: RegExp, stops: boolean): Ways {
   // "Wait for all" asks for no pause, and "run them again" is about some that they spoke of.
   const verb = `(?!wait|(?:start|run) (?:it|them) )(?:${says.source})`
   const does = `${verb}${ENDS}`
   // What is paused is all that can go on. "All running tasks" is less than a pause of everything, which holds the next too.
-  const [is, isInBurmese, app] = stops ? [NEVER, NEVER, 'the whole app'] : ['paused', PAUSED, NEVER]
+  const [is, isInBurmese, app, back] = stops ? [NEVER, NEVER, 'the whole app', NEVER] : ['paused', PAUSED, NEVER, BACK]
   const inAll = '(?: (?:across|for|from|in|of) (?:every project|all(?: the| of the)? projects))?'
+  // A "now" right after "paused" says perhaps when that was.
+  const every = `(?:everything|every (?:task|project|agent)|${app}|all(?: of)?(?: the)?(?: ${is})?(?: (?:tasks|chats|agents|projects|things|work)|(?<! of(?: the)?(?: ${is})?) (?:task|chat|agent)|(?<=${is}) ones)?(?<! (?:of|the)))(?: ?(?:တွေ|များ))?(?:ကို)?(?:(?: (?:that|which)(?:'s| is| are| was| were))? ${is})?${inAll}(?!(?<=paused${inAll})[ –—-]*${SOON})`
   const all = oneOf(
-    // A "now" right after "paused" says perhaps when that was.
-    `(?:everything|every (?:task|project|agent)|${app}|all(?: of)?(?: the)?(?: ${is})?(?: (?:tasks|chats|agents|projects|things|work)|(?<! of(?: the)?(?: ${is})?) (?:task|chat|agent)|(?<=${is}) ones)?(?<! (?:of|the)))(?:(?: (?:that|which)(?:'s| is| are| was| were))? ${is})?${inAll}(?!(?<=paused${inAll})[ –—-]*${SOON})`,
-    `(?:(?:${isInBurmese}) ?(?:တွေ|များ)?(?:ကို)? ?)?(?:(?:${TASKS}) ?(?:တွေ|များ)?(?:ကို)? ?)?(?:အားလုံး|အကုန်(?:လုံး)?)(?:ကို)?`,
+    `(?:(?:${isInBurmese}) ?(?:တွေ|များ)?(?:ကို)? ?)?(?:(?:${TASKS}) ?(?:တွေ|များ)?(?:ကို)? ?)?(?:အားလုံး|အကုန်(?:လုံး)?|(?<=(?:တွေ|များ|ကို) ?)all)(?:ကို)?`,
     `${stops ? 'app ?(?:တစ်|တ)ခုလုံး' : NEVER}(?:ကို)?`,
   )
+  const inBurmese = `(?: ?${SOON})*(?: ?ကို)?(?: ?(?:${PLEASE}))? ?(?:အလုပ် ?(?=(?:ပြန်|ဆက်)?လုပ်)|ပြန် ?(?=[a-z]))?${does}`
   // Each to the end of its last word.
   const read = (...ways: string[]) => new RegExp(String.raw`${oneOf(...ways)}(?!(?<=\w)\w)`.normalize('NFC'), 'uy')
   return {
     asks: read(
-      `(?:(?:${KIND}) (?:now )?(?:please )?)?(?:just )?(?!go ahead)${does} ?(?:(?<=\\b(?:on|going|continue) )with )?${all}${ENDS}`,
-      // "All work" is no order here: it may say how things are.
-      `(?:let )?(?!all(?: the)? work)${all}(?: ?${SOON})*(?: ကို)?(?: (?:can|may)(?: ${SOON})?)?(?: ?(?:${PLEASE}))? ?(?:အလုပ် ?(?=(?:ပြန်|ဆက်)?လုပ်)|ပြန် ?(?=[a-z]))?${does}`,
-      stops ? `put ${all} on (?:hold|pause)` : '(?:start|run) (?:all|everything) again',
+      // "Pause task တွေ အားလုံး ပေးပါ" asks for a list of them.
+      `(?:(?:${KIND}) (?:now )?(?:please )?)?(?:just )?(?!go ahead)${does} ?(?:(?<=\\b(?:on|going|continue) )with )?(?:${every}|${all})(?! ?(?:ပေး|ထား))${ENDS}`,
+      `${all}${inBurmese}(?! again)`,
+      // "All tasks stop again" and "All agents keep going!" may only say how things are.
+      `${every}${inBurmese}(?<=[\u1000-\u109f])`,
+      `let ${every}(?: ${SOON})* ${verb}`,
+      ...(stops
+        ? [`put ${every} on (?:hold|pause)`]
+        : [
+            '(?:start|run) (?:all|everything) again',
+            `(?:all|everything) (?:resume|continue|go on)(?=[.!]*$| (?:now|${PLEASE}))`,
+          ]),
     ),
     before: read(
       BETWEEN,
       ':',
       PLEASE,
-      `(?:${HELLO})(?:${SIR})?(?: ?${BOT})?(?! (?:all|every))`,
-      `${WELL}(?:${SIR})?`,
-      `${SOON}(?! ?(?:${PAUSED})|(?<=[a-z]|ခု|အမြန်(?:ဆုံး)?) ?(?:${TASKS}))`,
-      // "Vecdo Bot ရပ်ထားတာတွေ" are perhaps those that it paused.
-      `(?<!(?:${HELLO})(?:${SIR})? ?)${BOT}(?: ?ရေ|(?= ?(?:$|[,:.!၊]|${PLEASE}|${KIND}|${verb}|${SOON})))`,
+      `(?:${HELLO})(?:${SIR})?(?! (?:all|every))`,
+      `${CALLED}(?: ?ရေ|(?= ?(?:$|[,:.!၊]|${PLEASE}|${KIND}|${verb}|${SOON})))`,
+      // "Hey bot ရပ်ထားတာတွေ" are perhaps those that it paused.
+      `(?<=(?:${HELLO})(?:${SIR})? ?)${CALLED}(?! ?(?:${TASKS}|${PAUSED}|all|every))`,
+      `(?:${WELL}|${back})(?:${SIR})?`,
+      `${SOON}(?! ?(?:${PAUSED})|(?<=[a-z]|ခု|ဆယ်|အမြန်(?:ဆုံး)?|ခေတ္တ) ?(?:${TASKS})|${END}|\\?)`,
       // "Stop! Stop everything", but not "Stop pause for all".
       `(?<same>${verb})(?= ?\\k<same>)`,
-      `${does}(?=[ .!…–—-]*$|[,.!၊])`,
+      `${does}(?=${END}|[,.!၊])`,
       stops ? `(?:wait|hold on|hang on)(?=[,.!၊]|$| (?:${PLEASE}|${verb}))` : NEVER,
-      FACE,
+      `${FACE}(?! ?(?:${TASKS}|${PAUSED}))`,
     ),
     after: read(
       BETWEEN,
       SOON,
       PLEASE,
       THANKS,
+      GOOD_NIGHT,
+      back,
       SIR,
+      '(?<!paused )for me',
       // Not in "Resume all tasks @Vecdo Bot": they are perhaps its own.
-      `(?<=(?:[^a-z ]|${SOON}|${PLEASE}|${THANKS}) ?)${BOT}(?: ?ရေ)?`,
+      `(?<=(?:[^a-z –—-]|${SOON}|${PLEASE}|${THANKS}) ?)${CALLED}(?: ?ရေ)?`,
       'ok|okay',
       FACE,
     ),
@@ -542,8 +561,8 @@ function waysOf(says: RegExp, stops: boolean): Ways {
 }
 
 /**
- * Whether a sentence asks for all of them, once or more, and says nothing else. One that only greets, thanks or says how
- * soon is known too. It is read once from its start, so that none takes long.
+ * Whether a sentence asks for all of them, once or more, and says nothing else. One that only greets or thanks is known
+ * too. It is read once from its start, so that none takes long.
  */
 function isKnown(said: string, { asks, before, after }: Ways): boolean {
   let at = 0
