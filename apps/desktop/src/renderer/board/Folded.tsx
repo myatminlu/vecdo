@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { Icon } from '../parts/parts.tsx'
+import { openInPlace } from '../task/at-end.ts'
 import styles from './Folded.module.css'
 
 /** What stands behind one line at the end of a column, and opens in its place. */
@@ -25,7 +26,7 @@ export function Folded({
         data-needs={needs ? '' : undefined}
         aria-expanded={open}
         title={title}
-        onClick={() => setOpen(!open)}
+        onClick={({ currentTarget }) => openInPlace(currentTarget.parentElement, !open, setOpen)}
       >
         <span className={styles.arrow}>
           <Icon src={iconDisclosure} size={12} colour="currentColor" />

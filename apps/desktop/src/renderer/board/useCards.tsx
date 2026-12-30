@@ -13,10 +13,10 @@ export interface CardActions {
   taskActions: (task: Task) => MenuRow[]
   onOpen: (workspaceId: string) => void
   /**
-   * Opens where a step that was set aside is let or dropped. In the chat of its task it can stand far above, because that
-   * goes on.
+   * Opens a step that was set aside where it is let or dropped, by its decision. In the chat of its task it can stand far
+   * above, because that goes on.
    */
-  onOpenStep: () => void
+  onOpenStep: (decisionId: string) => void
   /** Takes off what an answer of a chat asked at a time, on every device. */
   onPutAway: (chatId: string, at: number) => void
 }
@@ -57,7 +57,7 @@ export function useCards(
     colourOf,
     led: led.has(task.workspace.id),
     menuOpen: menu.openKey === id,
-    onOpen: () => (aside === 'step' ? onOpenStep() : onOpen(task.workspace.id)),
+    onOpen: () => (aside === 'step' ? onOpenStep(id) : onOpen(task.workspace.id)),
     onMenu: (anchor) => menu.open(id, taskActions(task), anchor),
     onPutAway: asked && (() => onPutAway(asked.chatId, asked.at)),
   })

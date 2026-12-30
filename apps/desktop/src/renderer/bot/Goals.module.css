@@ -1,21 +1,27 @@
 /*
- * How a goal of Vecdo Bot goes on (page "bot-goal-progress", design 1): a line at the end of the chat, what the chat says of
- * it, and the report at the end. Calm: only what is done, works or needs the user has a colour, and each of these has a
- * shape or a word of its own too.
+ * How a goal of Vecdo Bot goes on (page "bot-goal-progress", design 1): a line beside its chat, what the chat says of it, and
+ * the report at the end. Calm: only what is done, works or needs the user has a colour, and each of these has a shape or a
+ * word of its own too.
  */
-.end {
-  container-type: inline-size;
+.goals {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  width: 740px;
-  max-width: 100%;
-  margin: -34px auto 0;
-  padding-bottom: 52px;
+  padding: 2px 8px 0;
+}
+
+.number {
+  composes: count from "../board/SideHead.module.css";
+}
+
+/* Those that the user should look at, beside how many there are. */
+.toLookAt {
+  composes: meta from "../type.module.css";
+  flex: none;
+  color: var(--is);
 }
 
 /* The colours of a step or a goal, for its mark, its piece of the bar and its words. */
-.end,
 .goal,
 .said {
   --is: var(--text-quiet);
@@ -45,7 +51,7 @@
   --is: var(--text-quiet);
 }
 
-/* A goal is a line that begins where the words of the chat do. It stays there, and what it opens to drops out of it. */
+/* A goal is a line that begins where the words around it do. It stays there, and what it opens to drops out of it. */
 .goal {
   composes: ui soft from "../type.module.css";
   container-type: inline-size;
@@ -142,8 +148,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.stands b,
-.all b {
+.stands b {
   font-weight: 400;
   color: var(--is);
 }
@@ -167,32 +172,6 @@
 
 [aria-expanded="true"] .chevron {
   transform: rotate(90deg);
-}
-
-/* Many goals are one line, as quiet as that of the open questions above it. */
-.all {
-  composes: ui quiet from "../type.module.css";
-  align-self: flex-start;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  margin: 0 -8px;
-  padding: 3px 8px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  font-variant-numeric: tabular-nums;
-  text-align: left;
-}
-
-.all:hover {
-  color: var(--text-soft);
-}
-
-.all:focus-visible {
-  outline: 2px solid var(--line-focus);
-  outline-offset: -2px;
 }
 
 .count {
@@ -254,6 +233,13 @@
 
 .quiet {
   color: var(--text-quiet);
+}
+
+/* What else can be done with it, below its steps. */
+.ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
 }
 
 .more {
@@ -416,7 +402,7 @@ button.open:focus-visible {
   margin: 0;
 }
 
-/* Narrow, like beside the board or on a phone: how a goal stands comes under its name, and a name over its words. */
+/* Narrow, like beside the chat: how a goal stands comes under its name, and a name over its words. */
 @container (width < 420px) {
   .line {
     flex-wrap: wrap;

@@ -3,6 +3,7 @@ import { memo, type ReactNode, useRef } from 'react'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { boxOf } from '../shell/lead.ts'
 import { useEveryMinute } from '../state/same.ts'
+import { openInPlace } from '../task/at-end.ts'
 import type { BoardData } from './BoardPage.tsx'
 import { CardList } from './CardList.tsx'
 import { ColumnMark } from './ColumnMark.tsx'
@@ -160,7 +161,7 @@ function NeedsGroup({
   const alone = cards.length === 1 && is !== 'asked'
   if (alone && !open)
     return (
-      <div className={styles.alone} data-is={is}>
+      <div data-is={is}>
         <CardList cards={cards} drawCard={(card) => draw(card, { of: name, marked: is === 'problem' })} />
       </div>
     )
@@ -185,7 +186,9 @@ function NeedsGroup({
               className={styles.fold}
               aria-expanded={open}
               title={tip}
-              onClick={() => openGroup(is, !open)}
+              onClick={({ currentTarget }) =>
+                openInPlace(currentTarget.closest('section'), !open, (next) => openGroup(is, next))
+              }
             >
               {head}
               {!open && <span className={styles.newest}>{cards[0]?.task.chat.title}</span>}

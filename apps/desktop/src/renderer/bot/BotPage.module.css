@@ -1,4 +1,4 @@
-/* The page of Vecdo Bot: its chat, and the board at the right. */
+/* The page of Vecdo Bot: its chat, and all tasks at the right. */
 .page {
   position: relative;
   flex: 1;
@@ -28,14 +28,14 @@
 }
 
 /*
- * The board has its place beside the chat while there is room for both. Once something is opened beside it, both are tabs
- * and as wide as the panel of a task, which it glides to. What is in it has its last width at once, so that it does not
- * wrap anew on the way.
+ * The tasks have their place beside the chat while there is room for both, as wide as `listWidth` says. Once something is
+ * opened beside them, both are tabs and as wide as the panel of a task, which it glides to. What is in it has its last width
+ * at once, so that it does not wrap anew on the way.
  */
 .side {
   flex: none;
   display: flex;
-  width: 264px;
+  width: var(--list-width);
   min-height: 0;
   overflow: hidden;
   transition: width var(--motion) var(--ease-out);
@@ -44,7 +44,7 @@
 .inside {
   flex: none;
   display: flex;
-  width: 264px;
+  width: var(--list-width);
   min-height: 0;
 }
 
@@ -70,8 +70,12 @@
   width: auto;
 }
 
-/* In a narrow window the chat comes first, and the board lies over it once it is opened, with tabs over all of it. */
+/*
+ * In a narrow window the chat comes first, and the tasks lie over it once they are opened, with as much room as they like,
+ * and with tabs over all of it.
+ */
 .over {
+  --list-width: min(380px, 100%);
   composes: side;
   position: absolute;
   z-index: 5;
@@ -87,6 +91,19 @@
 .over[data-tabs],
 .over[data-tabs] .inside {
   width: 100%;
+}
+
+/* What needs the user, for a moment after they asked for it above the message box. */
+.lit {
+  border-radius: 10px;
+  animation: lit 1.6s ease-out;
+}
+
+@keyframes lit {
+  0%,
+  35% {
+    background: color-mix(in srgb, var(--status-waiting) 14%, transparent);
+  }
 }
 
 /* While it is stopped, over the chat only. */

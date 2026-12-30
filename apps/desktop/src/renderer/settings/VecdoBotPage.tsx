@@ -166,7 +166,7 @@ export function VecdoBotPage({
             wrap
             detail={
               choiceNotes(bot, data.chats, data.allAccounts).join(' ') ||
-              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude account that you tick, never an API key. Change it any time, here, on its board or in its message box. It counts from its next turn. Left to Vecdo, it is the account with the most left.'
+              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude account that you tick, never an API key. Change it any time, here, beside its chat or in its message box. It counts from its next turn. Left to Vecdo, it is the account with the most left.'
             }
             control={<WorksOn own={own} picker={picker} />}
           />

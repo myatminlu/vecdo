@@ -44,7 +44,7 @@ export type TitleBarProps =
      * The tool panel of a task: the panel button opens and closes it, and is lit while it is open. `dot`: a quiet dot
      * on the button for something new in the closed panel, like what an agent did in the browser, as the owner chose on
      * 2026-12-11 (5a). Its words are for screen readers and the tooltip. `name` and `title` when it is something else,
-     * like the board of Vecdo Bot.
+     * like the tasks beside the chat of Vecdo Bot.
      */
     panel?: { open: boolean; onToggle: () => void; dot?: string | undefined; name?: string; title?: string }
     /** While the sidebar is hidden: a button that shows it, after the buttons of macOS. */

@@ -304,6 +304,13 @@ function sharedLine(cards: readonly BoardCard[]): string | null {
   return cards.length > 1 && first?.line && cards.every(({ line }) => line === first.line) ? first.line : null
 }
 
+/** The first of the tasks that need the user, as it stands on the Board, to name it where there is room for one. */
+export function firstNeed(box: readonly BoxEntry[], now = Date.now()): Task | null {
+  const { columns } = boardOf({ tasks: box.map(({ task }) => task), box }, now)
+  const [first] = columns.flatMap(({ groups, older }) => [...groups.flatMap(({ cards }) => cards), ...older])
+  return first?.task ?? null
+}
+
 /** The choices of a question, as they stand under it. */
 export const choicesOf = ({ options, recommended }: BotLeft['asks'][number]): string =>
   options.map((one) => (one === recommended ? `${one} (recommended)` : one)).join(' · ')

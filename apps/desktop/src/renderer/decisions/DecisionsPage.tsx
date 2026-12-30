@@ -32,6 +32,7 @@ export function DecisionsPage({
   data,
   needs = 0,
   first,
+  step = null,
   chatId = null,
   part = null,
   onOpen,
@@ -46,6 +47,8 @@ export function DecisionsPage({
    * what was decided when nothing is.
    */
   first?: Tab | undefined
+  /** The one that is open among what is set aside, by its decision. */
+  step?: string | null | undefined
   /** The chat whose log it shows at first. */
   chatId?: string | null | undefined
   /** Opens with this part of what Vecdo Bot did. */
@@ -144,6 +147,7 @@ export function DecisionsPage({
 
         {tab === 'aside' && (
           <AsideList
+            step={step}
             none={
               <p className={styles.empty}>
                 Nothing is set aside for you. What only you can let an agent do, like a release, waits here while its

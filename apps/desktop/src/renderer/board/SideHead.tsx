@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { Icon } from '../parts/parts.tsx'
+import { openInPlace } from '../task/at-end.ts'
 import styles from './SideHead.module.css'
 import { openPart, type SidePart, useSideView } from './side-view.ts'
 
@@ -20,7 +21,14 @@ export function SideHead({
   const open = useSideView().open.includes(part)
   return (
     <h3 className={styles.heading}>
-      <button type="button" className={styles.fold} aria-expanded={open} onClick={() => openPart(part, !open)}>
+      <button
+        type="button"
+        className={styles.fold}
+        aria-expanded={open}
+        onClick={({ currentTarget }) =>
+          openInPlace(currentTarget.closest('section'), !open, (is) => openPart(part, is))
+        }
+      >
         <span className={styles.mark}>{mark}</span>
         <span className={styles.name}>{name}</span>
         {children}

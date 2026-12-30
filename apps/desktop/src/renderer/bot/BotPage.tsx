@@ -2,6 +2,7 @@ import type { About, BotSettings, Manages, Quote, Reference, VecdoBot } from '@v
 import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
+  type ReactNode,
   type RefObject,
   useCallback,
   useContext,
@@ -13,6 +14,7 @@ import {
 } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
+import { openPart, useSideView } from '../board/side-view.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer, type Picker } from '../composer/Composer.tsx'
 import { Connecting } from '../composer/ConnectAccount.tsx'
@@ -24,7 +26,7 @@ import { adviceForDecision } from '../decider/plan.ts'
 import type { LogPart } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
-import { attachmentTab, NO_PAGES, openPage } from '../panel/pages.ts'
+import { attachmentTab, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
@@ -47,9 +49,7 @@ import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import { blocksAfter, knownOf, transcript } from '../task/transcript.ts'
-import { AsideList } from './AsideList.tsx'
 import { AwayCard } from './AwayCard.tsx'
-import { SetAside } from './aside.ts'
 import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
@@ -61,25 +61,24 @@ import { EverythingBanner, useHanded } from './Everything.tsx'
 import { Everything } from './everything.ts'
 import { GoalCards } from './GoalCards.tsx'
 import { cursorPoint, type Point } from './gaze.ts'
-import { goalsOnCards } from './goals.ts'
 import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
+import { type Needs, NeedsLine } from './NeedsLine.tsx'
 import { Perch } from './Perch.tsx'
-import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
-import { askerName, botQuestions, haltedWords, ledByBot, listedAside, stoppedWords } from './plan.ts'
+import { type BotPages, type BotTab, COMPUTER, listWidth, tabOfPage } from './panel.ts'
+import { askerName, botQuestions, haltedWords, ledByBot, stoppedWords } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
 import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
-const openLink = (url: string) => (bridge ? void bridge.open(url) : void window.open(url, '_blank', 'noopener'))
 
 /** How close to the end the chat must be shown to follow what comes in, like in a task. */
 const FOLLOW_PX = 48
 const LATEST_PX = 160
 
-/** How wide the page must be for the board beside the chat. */
-const BOARD_FROM = 760
+/** How wide the page must be for the tasks beside the chat. */
+const BESIDE_FROM = 760
 
 /** How large its character is in the empty chat, and then on the message box. */
 const CHARACTER_PX = 112
@@ -94,13 +93,20 @@ interface PageProps {
   /** All of the engine's data, with the chat of the bot itself. */
   data: EngineData
   bot: VecdoBot
-  /** Whether the board shows, and whether there is room for it beside the chat. Else it lies over the chat. */
+  /** Every task by whose turn it is (SideList.tsx), and how many need the user. */
+  list?: ReactNode
+  needs?: Needs | null
+  /** Whether the tasks show, and whether there is room for them beside the chat. Else they lie over the chat. */
   board: boolean
   room: boolean
   onRoom: (room: boolean) => void
-  /** Shows the board or hides it, `null` for as there is room. */
+  /** Shows the tasks or puts them away, `null` for as there is room. */
   onBoard?: (board: boolean | null) => void
-  /** What is opened beside the chat, as tabs after the board, like the page of a question. */
+  /** Opens the Board, a page of its own: with all tasks, or only those of a goal by its title. */
+  onOpenBoard?: (goal: string | null) => void
+  /** The goals that have tasks there. */
+  boardHas?: readonly string[]
+  /** What is opened beside the chat, as tabs after the tasks, like the page of a question. */
   pages?: BotPages
   onPages?: (change: (pages: BotPages) => BotPages) => void
   /** The tabs lie over the whole window, the chat under them, and what that has that the user has not seen. */
@@ -122,16 +128,18 @@ interface PageProps {
 }
 
 /**
- * Vecdo Bot: one chat for all projects with the board beside it, as the owner chose on 2026-12-19 (design 1). The
- * questions of its tasks that are the user's come together here, each with what the bot prepared or would answer, and
- * what a task showed for its question opens beside the chat, as in the chat of the task.
+ * Vecdo Bot: one chat for all projects, as the owner chose on 2026-12-19 (design 1), and since 2026-12-30 only what they and
+ * the bot say to each other in it: every task, the goals and what is about the bot itself stand beside it. The questions of
+ * its tasks that are the user's come together here, each with what the bot prepared or would answer, and what a task showed
+ * for its question opens beside the chat, as in the chat of the task.
  */
 export function BotPage(props: PageProps) {
   const { state, bot, board, room, onRoom, data, onOpenTask, onOpenProject, onSettings } = props
   const { pages = NO_PAGES, onPages, onBoard, whole = false, onWhole = () => {}, news = null } = props
+  const { list = null, onOpenBoard, boardHas } = props
   const { client } = state
   const { settings } = data
-  /** With what the bot itself works: one setting, for its composer, its board and its settings. */
+  /** With what the bot itself works: one setting, for its composer, beside its chat and in its settings. */
   const [choiceProblem, setChoiceProblem] = useState<string | null>(null)
   /** The last choice on its way to the settings. */
   const choosing = useRef<Promise<void> | null>(null)
@@ -173,7 +181,7 @@ export function BotPage(props: PageProps) {
     if (!box) return
     const look = () => {
       setWide(box.clientWidth)
-      told.current(box.clientWidth >= BOARD_FROM)
+      told.current(box.clientWidth >= BESIDE_FROM)
     }
     look()
     const watch = new ResizeObserver(look)
@@ -200,13 +208,25 @@ export function BotPage(props: PageProps) {
     const tab = attachmentTab(shown)
     if (tab) latest.current(tab)
   }, [])
-  // How this computer is, measured only while the user sees it: its part of the board, or its tab.
+  // How this computer is, measured only while the user sees it: with what is about the bot itself, or in its tab.
   const tabShown = pages.list.find(({ name }) => name === pages.shown) ?? null
-  const seesBoard = chatId !== null && board && !tabShown
-  const computerNow = useComputer(state.client, 'computer.now', seesBoard)
+  const seesOwn = useSideView().open.includes('bot') && chatId !== null && board && !tabShown
+  const computerNow = useComputer(state.client, 'computer.now', seesOwn)
   const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)
+  /** Puts away what stands beside the chat, or over it in a narrow window. The message box has the keys then. */
+  const close = () => {
+    onBoard?.(room ? false : null)
+    requestAnimationFrame(() => focusComposer(false))
+  }
+  /** Shows what needs the user beside the chat, with the keys on the first of it. */
+  const see = () => {
+    openPart('needs', true)
+    if (tabShown) onPages?.((now) => showPage(now, null))
+    if (!board) onBoard?.(true)
+    requestAnimationFrame(() => page.current && showNeeds(page.current))
+  }
   /** What happens in the chat: when that is under the tabs it comes back first, because nothing there takes the keys. */
   const inChat = (then: () => void) => {
     if (!covered) return then()
@@ -256,14 +276,15 @@ export function BotPage(props: PageProps) {
         ref={page}
         className={styles.page}
         data-covered={covered || undefined}
-        style={{ '--panel-width': `${width}px` } as CSSProperties}
+        style={{ '--panel-width': `${width}px`, '--list-width': `${listWidth(wide)}px` } as CSSProperties}
       >
         <div ref={view} className={styles.view} aria-hidden={covered || undefined}>
           <BotChat
             key={chatId}
             {...props}
             chatId={chatId}
-            board={seesBoard}
+            notes={seesOwn ? NO_NOTES : notes}
+            onSee={see}
             picker={picker}
             choose={choose}
             choosing={choosing}
@@ -295,23 +316,32 @@ export function BotPage(props: PageProps) {
                 pages={pages}
                 onPages={(change) => onPages?.(change)}
                 beside={room}
-                onBack={() => inChat(() => focusComposer(false))}
+                onClose={close}
+                onOpenBoard={() => onOpenBoard?.(null)}
                 whole={tabs && whole}
                 onWhole={onWhole}
                 news={news}
-                board={
-                  <Board
-                    bot={bot}
-                    handed={handed}
-                    own={settings?.vecdoBot ?? BOT_DEFAULTS}
-                    picker={picker}
-                    notes={notes}
-                    computer={onPages && <ComputerPart seen={computerNow} onOpen={() => open(COMPUTER)} />}
-                    onOpenTask={onOpenTask}
-                    onManage={props.onManage}
-                    onOpenProject={onOpenProject}
-                    onOpenLink={openLink}
-                  />
+                list={
+                  <>
+                    {list}
+                    <GoalCards
+                      goals={bot.board.goals}
+                      onOpenTask={onOpenTask}
+                      onBoard={onOpenBoard}
+                      boardHas={boardHas}
+                    />
+                    <Board
+                      bot={bot}
+                      handed={handed}
+                      own={settings?.vecdoBot ?? BOT_DEFAULTS}
+                      picker={picker}
+                      notes={notes}
+                      computer={onPages && <ComputerPart seen={computerNow} onOpen={() => open(COMPUTER)} />}
+                      onOpenTask={onOpenTask}
+                      onManage={props.onManage}
+                      onOpenProject={onOpenProject}
+                    />
+                  </>
                 }
                 computer={<ComputerView now={computerNow.look} seen={computerLook} onOpenTask={onOpenTask} />}
               />
@@ -323,10 +353,26 @@ export function BotPage(props: PageProps) {
   )
 }
 
+const NO_NOTES: string[] = []
+
+/** The keys go to the first task that needs the user, and all of these light up for a moment, so that the eye finds them. */
+function showNeeds(page: HTMLElement) {
+  const part = page.querySelector<HTMLElement>('[data-part="needs"]')
+  if (!part) return
+  part.scrollIntoView?.({ block: 'nearest' })
+  const first = part.querySelector<HTMLElement>('[data-card]') ?? part.querySelector<HTMLElement>('button')
+  first?.focus()
+  const { lit } = styles
+  if (!lit) return
+  part.classList.add(lit)
+  part.addEventListener('animationend', () => part.classList.remove(lit), { once: true })
+}
+
 function BotChat({
   state,
   data,
   bot,
+  needs = null,
   chatId,
   busy,
   onResume,
@@ -336,7 +382,8 @@ function BotChat({
   onSettings,
   onSeeLog,
   onNote,
-  board,
+  notes,
+  onSee,
   picker,
   choose,
   choosing,
@@ -345,6 +392,10 @@ function BotChat({
   onPreview,
 }: PageProps & {
   chatId: string
+  /** What there is to know about with what it works, where that does not stand beside the chat already. */
+  notes: string[]
+  /** Shows what needs the user. */
+  onSee: () => void
   picker: Picker | null
   choose: (worksOn: BotSettings['worksOn']) => void
   choosing: RefObject<Promise<void> | null>
@@ -441,23 +492,13 @@ function BotChat({
     if (box && start > 0 && !earlier.reading && earlier.problem === null && nearsStart(box)) void state.earlier(chatId)
   }
   // A chat shows its end and follows what comes in.
-  const asides = (listedAside(bot)?.length ?? 0) + (useContext(SetAside)?.left?.length ?? 0)
-  const goals = goalsOnCards(bot.board.goals)
-  /** The cards of the goals are higher or lower now. Who reads further up is not moved. */
-  const goalsGrew = useCallback(() => {
-    const box = scroller.current
-    if (box && following.current) box.scrollTop = box.scrollHeight
-  }, [])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current
     if (box && following.current) box.scrollTop = box.scrollHeight
     readAhead()
     if (following.current) state.cut(chatId)
-  }, [withSending, decision?.id, showedFor, folded, asides])
-  /** The user decided something of the list here, which then says what became of it. */
-  const [decidedHere, setDecidedHere] = useState(false)
-  const listed = asides > 0 || decidedHere
+  }, [withSending, decision?.id, showedFor, folded])
   const answers = useAllKept()
   const happened = useWhileAway(client, bot, (workspaceId, at) =>
     chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
@@ -465,7 +506,7 @@ function BotChat({
   const card = useRef<HTMLElement>(null)
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
   const nothing = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
-  const empty = nothing && !listed && !happened.away && goals.length === 0
+  const empty = nothing && !happened.away
 
   const toLatest = () => {
     const box = scroller.current
@@ -556,7 +597,6 @@ function BotChat({
   // The button says with what it answers the next message, which is not the default while that cannot be used.
   const offered = picker?.own?.offered ?? []
   const next = botChoice(bot, offered)
-  const notes = choiceNotes(bot, data.chats, data.allAccounts)
   const nextModel = next?.account.info?.models.find(({ id }) => id === next.model)
   const opens = useRef((_: Reference) => {})
   opens.current = ({ kind, id }) => {
@@ -699,9 +739,6 @@ function BotChat({
               onSee={onSeeLog}
             />
           )}
-          <AsideList onDecide={() => setDecidedHere(true)} />
-          {/* The last, so that how the goals stand is what the end of the chat shows. */}
-          <GoalCards goals={goals} onSize={goalsGrew} onOpenTask={onOpenTask} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}
@@ -745,6 +782,8 @@ function BotChat({
             locator={locator}
           />
         )}
+        {/* An open question says what to do next already. */}
+        <NeedsLine needs={decision && !folded ? null : needs} onSee={onSee} />
         {bot.on ? (
           <>
             <Composer
@@ -780,8 +819,7 @@ function BotChat({
                   : undefined
               }
             />
-            {/* The board says it already, beside the chat, unless a tab is before it. */}
-            {(board ? [] : notes).map((note) => (
+            {notes.map((note) => (
               <p key={note} className={styles.hindered} role="status">
                 {note}
               </p>

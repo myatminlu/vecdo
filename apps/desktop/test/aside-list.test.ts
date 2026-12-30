@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Aside, BotAside, BotLeft, Decision } from '@vecdo/protocol'
+import type { Aside, BotAside, Decision } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -14,13 +14,12 @@ import {
   insteadWords,
   SetAside,
 } from '../src/renderer/bot/aside.ts'
-import { waitingLeft } from '../src/renderer/bot/plan.ts'
 import { asideWords } from '../src/renderer/decisions/plan.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // What was set aside for the user while they handed over everything and are not asked, as the owner chose on 2026-12-24:
-// the list at the end of the chat of Vecdo Bot and the same in the chat of its task. What they press lets a step happen
-// that nobody can take back, so it is only ever the one that they read.
+// the list in the Decision Box and the same in the chat of its task. What they press lets a step happen that nobody can
+// take back, so it is only ever the one that they read.
 
 const DEPLOY = 'vercel deploy --prod'
 
@@ -36,7 +35,6 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
-  localStorage.clear()
 })
 
 const row = (n: number, more: Partial<BotAside> = {}): BotAside => ({
@@ -54,21 +52,24 @@ const decision = (aside: BotAside, state: Aside['state'] = 'open', more: Partial
     ...more,
   }) as unknown as Decision
 
+/** What the page shows where the list has nothing. */
+const NOTHING = 'Nothing is set aside for you.'
+
 /** The list over what the engine says, which changes as the engine says it, with what the window asks of it. */
 async function show(
   rows: BotAside[],
   {
     known = rows.map((each) => decision(each)),
-    left = [],
     fails = () => false,
-    part = (): ReactNode => createElement(AsideList),
-  }: { known?: Decision[]; left?: BotLeft[]; fails?: (id: string) => boolean; part?: () => ReactNode } = {},
+    step = null,
+    part = (): ReactNode => createElement(AsideList, { none: NOTHING, step }),
+  }: { known?: Decision[]; fails?: (id: string) => boolean; step?: string | null; part?: () => ReactNode } = {},
 ) {
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
   unmounts.push(() => act(() => root.unmount()))
-  const engine = { list: rows, known, left }
+  const engine = { list: rows, known }
   const asked: string[][] = []
   const opened: string[] = []
   const does = (did: string, state: Aside['state']) => async (id: string) => {
@@ -88,13 +89,6 @@ async function show(
         {
           value: {
             list: engine.list,
-            left: engine.left,
-            dropLeft: async ({ chatId: id, at }) => {
-              asked.push(['dropLeft', id, String(at)])
-              if (fails(id)) throw new Error('Its task asks you something else by now. Look at it again.')
-              engine.left = engine.left.filter(({ chatId }) => chatId !== id)
-              draw()
-            },
             decisionOf: (id) => engine.known.find((each) => each.id === id) ?? null,
             folderOf: () => '/work/shop',
             letDo: does('letDo', 'allowed'),
@@ -106,13 +100,11 @@ async function show(
       ),
     )
   await act(async () => draw())
-  /** The list is one line, and each of it another one, which open after a press. */
-  const openAll = async () => {
-    for (let n = 0; n < 2; n++)
-      await act(async () => {
-        for (const one of holder.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) one.click()
-      })
-  }
+  /** Each of it is a line, which opens after a press. */
+  const openAll = () =>
+    act(async () => {
+      for (const one of holder.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) one.click()
+    })
   const buttons = (name: string) => [...holder.querySelectorAll('button')].filter((one) => one.textContent === name)
   const settle = () => {
     later += MEANT_MS + 1
@@ -142,10 +134,10 @@ test('each one says whose it is, why nobody did it, and its whole command, and i
     row(2, { detail: 'cd /work/shop/api && vercel deploy' }),
   ]
   const { said, press, asked, opened, holder, openAll } = await show([first, second])
-  // Nothing of it waits for them, so it is one line until they want to look.
-  expect(said()).toBe('Set aside · 2')
+  // Nothing of it waits for them, so each is one line until they want to look.
+  expect(said()).toContain('Set aside · 2You need not do anything')
+  expect(said()).not.toContain('It goes live.')
   await openAll()
-  expect(said()).toContain('You need not do anything')
   expect(said()).toContain('Shop · Task 1 · wanted 3 times · It goes live.')
   expect(said()).toContain(`${DEPLOY} 1`)
   expect(said()).toContain('It runs in web.')
@@ -220,28 +212,22 @@ test('what its task could not be told stays open, with why, and what was not don
   expect(said()).toContain('Nothing waits any more.')
 })
 
-test('how the user left the list it stays, also after the app starts again, and folding it tells the engine nothing', async () => {
-  const fold = (holder: HTMLElement) =>
-    act(async () => holder.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click())
-  const first = await show([row(1), row(2)])
-  expect(first.said()).toBe('Set aside · 2')
-  await fold(first.holder)
-  expect(first.rows()).toEqual(['Deploy 1', 'Deploy 2'])
-  // The window is made anew each time, as after a restart: only what this computer keeps is still there.
-  const second = await show([row(1), row(2), row(3)])
-  expect(second.rows()).toEqual(['Deploy 1', 'Deploy 2', 'Deploy 3'])
-  await fold(second.holder)
-  expect(second.said()).toBe('Set aside · 3')
-  // One more changes the number and opens nothing.
-  await second.change({ list: [row(1), row(2), row(3), row(4)] })
-  expect(second.said()).toBe('Set aside · 4')
-  expect((await show([row(1)])).said()).toBe('Set aside · 1')
-  for (const { asked } of [first, second]) expect(asked).toEqual([])
-  // Something else in its place is not taken for an open one.
-  for (const kept of ['{', '"yes"', '1', 'null']) {
-    localStorage.setItem('vecdo.aside-open', kept)
-    expect((await show([row(1)])).said()).toBe('Set aside · 1')
-  }
+test('one that the user comes for from its card on the Board is open and has the keys, also far down the list', async () => {
+  const rows = Array.from({ length: 9 }, (_, n) => row(n + 1))
+  const { holder, said, rows: titles, press, asked } = await show(rows, { step: 'd8' })
+  // All of them show, as on the Board, and only this one is open.
+  expect(titles()).toEqual(rows.map(({ title }) => title.replace('?', '')))
+  const open = [...holder.querySelectorAll('button[aria-expanded="true"]')]
+  expect(open.map((one) => one.querySelector('b')?.textContent)).toEqual(['Deploy 8'])
+  expect(document.activeElement).toBe(open[0])
+  expect(said()).toContain(`${DEPLOY} 8`)
+  expect(said()).not.toContain('Show all')
+  await press('Do it')
+  expect(asked).toEqual([['letDo', 'd8']])
+  // Decided somewhere else before they came, the others stand there, and nothing is open.
+  const gone = await show(rows.slice(0, 2), { step: 'd8' })
+  expect(gone.rows()).toEqual(['Deploy 1', 'Deploy 2'])
+  expect(gone.holder.querySelector('button[aria-expanded="true"]')).toBeNull()
 })
 
 test('all of them are dropped with one more press, only those that stood there then, and nothing is let', async () => {
@@ -327,9 +313,9 @@ test('a long list shows a few at first, the newest first, and what was decided k
   // Decided in another window, one is gone.
   await change({ list: engine.list.filter(({ decisionId }) => decisionId !== 'd3') })
   expect(titles()).toEqual([1, 2, 4, 5, 6, 7, 8].map((n) => `Deploy ${n}`))
-  // An engine that says nothing of it, and one where nothing is: no card at all.
+  // Where nothing is: no card at all, and the page says so.
   const empty = await show([])
-  expect(empty.holder.innerHTML).toBe('')
+  expect(empty.holder.innerHTML).toBe(NOTHING)
   expect(holder.querySelectorAll('section')).toHaveLength(1)
 })
 
@@ -362,7 +348,6 @@ test('what others use stands first, scripts last, and no two of them look the sa
     row(4, { category: 'push', title: 'Merge the pull request?', detail: 'gh pr merge 339 --merge' }),
   ]
   const { holder } = await show(rows)
-  await act(async () => holder.querySelector('button')?.click())
   const lines = [...holder.querySelectorAll('button[aria-expanded="false"]')].map((one) =>
     [...one.children].map((part) => part.textContent).filter(Boolean),
   )
@@ -472,89 +457,6 @@ test('in the chat of its task the user decides it too, and else a quiet line say
   await change({})
   expect(said()).toContain('Set aside for you to decide. The task goes on with the rest.')
   expect(buttons('Do it')).toEqual([])
-})
-
-test('what tasks ask at the end of an answer stands there too, with its choices, and is answered in its task', async () => {
-  const PAY = { text: 'May it cost $10?', options: ['Yes', 'No'], recommended: 'No' }
-  const ask = (n: number, ...asks: BotLeft['asks']): BotLeft => ({
-    ...{ workspaceId: `w${n}`, chatId: `c${n}`, name: `Task ${n}`, project: 'Shop', at: n },
-    asks,
-  })
-  const READ = { text: 'May it read the numbers of production?', options: [], recommended: null }
-  const { said, press, pressNow, asked, opened, buttons, settle, change, openAll } = await show([row(1)], {
-    left: [ask(5, PAY, READ), ask(6, READ)],
-  })
-  expect(said()).toContain('Set aside · 3')
-  expect(said()).not.toContain('May it cost $10?')
-  await openAll()
-  expect(said()).toContain('Shop · Task 5 asks you 2 things that Vecdo Bot left to you')
-  expect(said()).toContain('May it cost $10?Yes · No (recommended)')
-  expect(said()).toContain('Shop · Task 6 asks you something that Vecdo Bot left to you')
-  // Nothing here says yes to a question: "Do it" is only of the step beside it.
-  expect(buttons('Do it')).toHaveLength(1)
-  expect(buttons('Yes')).toEqual([])
-
-  await press('Answer')
-  expect(opened).toEqual(['w5'])
-  await press('Drop', 1)
-  // With the time of what they saw, so that nothing goes that came there since.
-  expect(asked).toEqual([['dropLeft', 'c5', '5']])
-  expect(said()).toContain('Set aside · 2')
-  expect(said()).not.toContain('Task 5')
-  // Another one came under the pointer: what was meant for the one before takes nothing off.
-  settle()
-  await change({ left: [ask(7, PAY)] })
-  await pressNow('Drop', 1)
-  expect(asked).toHaveLength(1)
-  // Alone, it is the whole list.
-  await change({ list: [], known: [] })
-  expect(said()).toContain('Set aside · 1')
-  await openAll()
-  expect(said()).toContain('Tasks asked this at the end of an answer')
-  await press('Drop')
-  expect(said()).toBe('')
-})
-
-test('with full permission what tasks ask is only told: no button, and nothing counts as waiting', async () => {
-  const left: BotLeft = {
-    ...{ workspaceId: 'w5', chatId: 'c5', name: 'Task 5', project: 'Shop', at: 5, told: true },
-    asks: [{ text: 'May it cost $10?', options: ['Yes', 'No'], recommended: 'No' }],
-  }
-  const { said, buttons, openAll, asked, change, press, holder } = await show([], { left: [left] })
-  // No card and no paragraph: a quiet line.
-  expect(said()).toBe('Open questions · 1Got it')
-  expect(holder.querySelector('section[aria-label="Set aside for you"]')).toBeNull()
-  await openAll()
-  expect(said()).toContain('Nothing waits for a press: write here what you want')
-  expect(said()).toContain('Shop · Task 5 askedMay it cost $10?Yes · No (recommended)')
-  for (const name of ['Drop', 'Answer', 'Do it']) expect(buttons(name)).toEqual([])
-  const { told: _, ...waits } = left
-  expect(waitingLeft([left, waits])).toEqual([waits])
-
-  // "Got it" puts away what is there now, here and after a restart, and tells the engine nothing.
-  await press('Got it')
-  expect(said()).toBe('')
-  expect(asked).toEqual([])
-  expect((await show([], { left: [left] })).said()).toBe('')
-  // What a task asks later is there again, and what waits for them never goes that way.
-  await change({ left: [{ ...left, at: 6 }] })
-  expect(said()).toContain('Open questions · 1')
-  await change({ left: [waits] })
-  expect(said()).toContain('Set aside · 1')
-})
-
-test('a question that the engine did not take off the list stays there, and says why', async () => {
-  const left: BotLeft[] = [
-    {
-      ...{ workspaceId: 'w5', chatId: 'c5', name: 'Task 5', project: 'Shop', at: 5 },
-      asks: [{ text: 'Which one?', options: [], recommended: null }],
-    },
-  ]
-  const { said, press, openAll } = await show([], { left, fails: () => true })
-  await openAll()
-  await press('Drop')
-  expect(said()).toContain('Which one?')
-  expect(said()).toContain('Its task asks you something else by now. Look at it again.')
 })
 
 test('a line says who answered in the place of the user, and never the bot where it was Vecdo or nobody', () => {

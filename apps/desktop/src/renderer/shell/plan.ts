@@ -33,15 +33,16 @@ export type Route =
   | { kind: 'task'; workspaceId: string }
   /** Every task once, by whose turn it is. */
   | { kind: 'board' }
-  /** Vecdo Bot: one chat for all projects, with the board beside it. */
+  /** Vecdo Bot: one chat for all projects, with every task beside it. */
   | { kind: 'bot' }
   /** `adding`: with Add an account open. */
   | { kind: 'accounts'; adding: boolean }
   /**
-   * What was decided, and what is always allowed. What waits is in the sidebar. `tab`: with what is set aside for the
-   * user, or the log of what was done without asking, of one chat or of all. `log`: a part of what the bot did.
+   * What was decided, and what is always allowed. What waits is on the Board. `tab`: with what is set aside for the user,
+   * of which `step` is open, by its decision, or the log of what was done without asking, of one chat or of all. `log`: a
+   * part of what the bot did.
    */
-  | { kind: 'decisions'; tab?: 'aside' | 'done'; chatId?: string | null; log?: LogPart }
+  | { kind: 'decisions'; tab?: 'aside' | 'done'; step?: string; chatId?: string | null; log?: LogPart }
   /** A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used. */
   | { kind: 'settings'; page: SettingsPage; skill?: string }
   /** A new conversation in a tab beside the open tasks of its project. */

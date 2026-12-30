@@ -14,13 +14,13 @@ import {
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
-import { BOARD, type BotPages, COMPUTER, closeTabs, tabOfPage } from '../src/renderer/bot/panel.ts'
+import { type BotPages, COMPUTER, closeTabs, listWidth, TASKS, tabOfPage } from '../src/renderer/bot/panel.ts'
 import { NO_PAGES, openPage, showPage } from '../src/renderer/panel/pages.ts'
 import type { Voice } from '../src/renderer/voice/context.ts'
 import * as made from './voice-setup.ts'
 
 // What a task showed for its question is looked at on the page of Vecdo Bot like in the chat of the task, as the owner
-// asked on 2026-12-23: the page with Preview, which opens beside the chat as a tab after the board, and the pictures.
+// asked on 2026-12-23: the page with Preview, which opens beside the chat as a tab after the tasks, and the pictures.
 
 let Shell: typeof import('../src/renderer/shell/Shell.tsx').Shell
 
@@ -380,5 +380,5 @@ test('tabs that close together leave the one shown, else the one whose menu it w
   })
   // The board shown stays shown.
   expect(closeTabs(showPage(pages, null), ['computer'], null).shown).toBeNull()
-  expect(BOARD).not.toMatch(/^(page|attachments?):/)
+  expect(TASKS).not.toMatch(/^(page|attachments?):/)
 })

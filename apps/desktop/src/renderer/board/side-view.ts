@@ -4,10 +4,10 @@ import { COLUMNS, type ColumnIs, KINDS, type KindIs } from './plan.ts'
 
 // What of the list beside the chat of Vecdo Bot (SideList.tsx) stands open: as the user left it.
 
-/** A part of what stands beside that chat: a column of the Board, or all that is about the bot itself. */
-export type SidePart = ColumnIs | 'bot'
+/** A part of what stands beside that chat: a column of the Board, the goals of the bot, or all that is about itself. */
+export type SidePart = ColumnIs | 'goals' | 'bot'
 
-const PARTS: readonly SidePart[] = [...COLUMNS, 'bot']
+const PARTS: readonly SidePart[] = [...COLUMNS, 'goals', 'bot']
 
 export interface SideView {
   /** The parts that are open. The others are a line with their number. */
@@ -30,14 +30,16 @@ export function keptSide(kept: unknown): SideView {
   }
 }
 
-const { now, subscribe, set } = keptIn('vecdo.side-list', keptSide)
+const { now, subscribe, set: setSideView } = keptIn('vecdo.side-list', keptSide)
+
+export { setSideView }
 
 export const useSideView = (): SideView => useSyncExternalStore(subscribe, now, now)
 
 export function openPart(part: SidePart, isOpen: boolean): void {
   if (now().open.includes(part) === isOpen) return
-  set({ ...now(), open: isOpen ? [...now().open, part] : now().open.filter((one) => one !== part) })
+  setSideView({ ...now(), open: isOpen ? [...now().open, part] : now().open.filter((one) => one !== part) })
 }
 
 export const openGroup = (is: KindIs, isOpen: boolean): void =>
-  set({ ...now(), groups: { ...now().groups, [is]: isOpen } })
+  setSideView({ ...now(), groups: { ...now().groups, [is]: isOpen } })

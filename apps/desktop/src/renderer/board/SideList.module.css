@@ -10,9 +10,7 @@
 }
 
 .count {
-  composes: ui quiet from "../type.module.css";
-  flex: none;
-  font-variant-numeric: tabular-nums;
+  composes: count from "./SideHead.module.css";
 }
 
 /* What needs the user is counted in its colour, as in the sidebar. */

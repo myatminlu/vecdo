@@ -37,6 +37,13 @@
   flex: none;
 }
 
+/* How much is in it. */
+.count {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
 .arrow {
   composes: quiet from "../type.module.css";
   flex: none;

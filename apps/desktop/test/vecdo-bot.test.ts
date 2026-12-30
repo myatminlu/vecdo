@@ -17,7 +17,6 @@ import {
   answeredWords,
   asideMeanwhile,
   awayLines,
-  boardRows,
   botLogins,
   botQuestions,
   botRoute,
@@ -36,7 +35,7 @@ import {
   noteName,
   problemHere,
   pullHint,
-  pullWord,
+  pullPlace,
   sideOf,
   stoppedWords,
   taskWord,
@@ -431,35 +430,24 @@ test('a task whose turn ended is told on the board by what is still open in it, 
   expect(taskWord({ status: 'interrupted' })).toEqual({ text: 'Cut off', tone: 'failed' })
 })
 
-test('the board has a row for what is paused only while something is, or while the user stopped the bot', () => {
-  const names = (bot: VecdoBot) => boardRows(bot).map(({ name }) => name)
-  const { main } = world()
-  expect(names(main)).toEqual(['Working', 'Waiting for you', 'Finished today', 'Failed'])
-  const one = { name: 'x' } as BotTask
-  expect(names({ ...main, board: { ...board, paused: [one] } })).toContain('Paused')
-  expect(names({ ...main, board: { ...board, lined: [one] } })).toEqual([
-    ...['Working', 'Goes on soon', 'Waiting for you', 'Finished today', 'Failed'],
-  ])
-  // Those that only wait for their checks are on it too, and in no other row.
-  expect(names({ ...main, board: { ...board, watching: [one] } })).toEqual([
-    ...['Working', 'Watching', 'Waiting for you', 'Finished today', 'Failed'],
-  ])
+test('a task of a main chat that goes on soon says so, whatever its last turn became', () => {
   const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
   expect(taskWord({ status: 'interrupted', lined })).toEqual({ text: 'Goes on soon', tone: 'next' })
-  const stopped = { at: AT, tasks: 0, kept: 0, events: 0 }
-  expect(names({ ...main, stopped: { ...stopped, by: 'user' } })).toContain('Paused')
-  expect(names({ ...main, stopped: { ...stopped, by: 'vecdo' } })).not.toContain('Paused')
-  expect(
-    (['green', 'red', 'running', 'none', 'merged', 'closed'] as const).map((state) => pullWord({ state }).text),
-  ).toEqual(['green', 'red', 'checks run', 'no checks', 'merged', 'closed'])
-  // One that cannot go in says that first, and the others which goes next.
+})
+
+test('a pull request says in words only when it goes in, and never one that cannot', () => {
   const line = { place: 1, after: null, shares: [{ number: 9, files: 2 }] }
-  expect(pullWord({ state: 'green', conflicts: true, line }).text).toBe('conflicts')
-  expect(pullWord({ state: 'green', line }).text).toBe('green · next')
-  expect(pullWord({ state: 'green', line: { ...line, place: 2 } }).text).toBe('green')
-  expect(pullWord({ state: 'green', line: { ...line, place: null, after: 7 } }).text).toBe('green · after #7')
-  expect(pullHint({ title: 'Shop', base: 'main', line })).toBe(
-    'Shop\nThe best one to go into main next. This is advice: Vecdo merges nothing because of it.\nChanges some of the same files as #9 (2).',
+  expect(pullPlace({ state: 'green', line })).toBe('next')
+  expect(pullPlace({ state: 'green', line: { ...line, place: 2 } })).toBeNull()
+  expect(pullPlace({ state: 'green', line: { ...line, place: null, after: 7 } })).toBe('after #7')
+  // How it stands says its mark, and by it none of these goes in next.
+  expect(pullPlace({ state: 'green' })).toBeNull()
+  expect(pullPlace({ state: 'green', conflicts: true, line })).toBeNull()
+  expect(pullPlace({ state: 'green', draft: true, line })).toBeNull()
+  for (const state of ['red', 'running', 'none', 'merged', 'closed'] as const)
+    expect(pullPlace({ state, line })).toBeNull()
+  expect(pullHint({ project: 'Shop', title: 'Pay by card', base: 'main', line })).toBe(
+    'Shop · Pay by card\nThe best one to go into main next. This is advice: Vecdo merges nothing because of it.\nChanges some of the same files as #9 (2).',
   )
 })
 

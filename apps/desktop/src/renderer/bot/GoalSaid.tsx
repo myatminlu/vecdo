@@ -1,7 +1,6 @@
 import { type GoalPull, type GoalReport, isStepOver, lasted } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
 import { PullChip } from '../parts/Pull.tsx'
-import { showOpened } from '../task/at-end.ts'
 import { GoalLine, GoalSign } from './GoalLine.tsx'
 import styles from './Goals.module.css'
 import { backWords, endedAs, type GoalSaid, MADE, notDone, STEP_WORDS, WHO, webPull } from './goals.ts'
@@ -48,7 +47,6 @@ export function GoalSaidLine({
       label={`Report: ${title}`}
       open={open}
       onOpen={setOpen}
-      onOpened={showOpened}
     >
       <p className={styles.plain}>{text}</p>
       <Report report={report} picture={picture} onOpenTask={onOpenTask} />
@@ -67,7 +65,6 @@ export function StuckGoals({ goals }: { goals: readonly Pick<GoalSaid, 'goalId' 
       label="Why goals got stuck"
       open={open}
       onOpen={setOpen}
-      onOpened={showOpened}
     >
       {goals.map(({ goalId, title, text }) => (
         <p key={goalId} className={styles.words}>
