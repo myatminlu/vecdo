@@ -172,12 +172,19 @@ notOnWindowsYet(
 notOnWindowsYet('a script that is written over while Vecdo looks at their words does not run', async () => {
   const { plan, own, says, log, whyLeft } = await finished()
   const [script, line] = [join(own, 'ship.sh'), 'sh ship.sh']
-  writeFileSync(script, `${DEPLOY}\n`)
-  plan.checks = [meanwhile(line, () => writeFileSync(script, `${DEPLOY} --scope other\n`))]
-  await says(`ဒါကို run ပေး: ${line}`, ...outsideAgain(line))
-  expect(plan.checks).toEqual([])
-  expect(await log()).toEqual([])
-  expect(await whyLeft()).toEqual([expect.stringContaining('What it runs changed while Vecdo looked at it.')])
+  // Also one in which nothing was to be asked about, before it was written over or after that.
+  for (const [before, after] of [
+    [DEPLOY, `${DEPLOY} --scope other`],
+    ['echo finished', DEPLOY],
+    ['echo finished', 'echo something else'],
+  ]) {
+    writeFileSync(script, `${before}\n`)
+    plan.checks = [meanwhile(line, () => writeFileSync(script, `${after}\n`))]
+    await says(`ဒါကို run ပေး: ${line}`, ...outsideAgain(line))
+    expect(plan.checks).toEqual([])
+    expect(await log()).toEqual([])
+    expect((await whyLeft()).at(-1)).toContain('What it runs changed while Vecdo looked at it.')
+  }
   // As it stands then it is let run, once.
   plan.checks = [agreed(line)]
   await says(`အခု run ပေး: ${line}`, ...outsideAgain(line))

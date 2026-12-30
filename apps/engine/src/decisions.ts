@@ -36,6 +36,7 @@ import { type Look, scriptOf, theirsNow } from './bot-scripts.ts'
 import { copiesInWords, copiesOf, sameCopies } from './copies.ts'
 import { keyOfDatabase, type Reached, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
+import { filesNamed } from './files-named.ts'
 import {
   type Critical,
   closedInEveryGuard,
@@ -1291,6 +1292,8 @@ export class Decisions {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const { unguarded } = accessOf(this.#store, project.id, turn.chatId)
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
+    // Before its scripts are read, so that none is written over unseen between the two.
+    const namedFiles = filesNamed(command, workspace[0] ?? '')
     const { concerns, taken, reached } = await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)
     // The engine merges outside every guard itself, so nothing has to run there for it.
     const merged = await this.#mergeOf(turn, command, concerns, null, 'sh')
@@ -1325,9 +1328,10 @@ export class Decisions {
     if (theirs && ran) theirs = withWarns(theirs, ran.told)
     // What the user asked for in their own words is done there too, unless no guard at all would hold it.
     if (theirs) {
-      // What it runs from a script may be written over while their words are looked at, like by a program of its agent.
+      // What it runs from a script may be written over while their words are looked at, like by a program of its agent,
+      // also one in which nothing was to be asked about: that gives no concern by which it could be told.
       const isOther = async () =>
-        runsScript(concerns) &&
+        namedFiles !== filesNamed(command, workspace[0] ?? '') ||
         !isSameRun(concerns, (await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)).concerns)
       const about = { theirs, unmerged, taken, reached, isOther }
       const asked = unguarded || closed ? null : await this.#outsideByWords(turn, command, workspace, line, about)
