@@ -15,10 +15,11 @@ import {
 import { inPlaceOf, stoppedWithAccount } from './account-pauses.ts'
 import { resetOf } from './going-on.ts'
 import { isOwnQuestion, STILL_THERE } from './instructions.ts'
+import { leavesKey } from './key-budget.ts'
 import type { Online } from './online.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { closedKeyIn, goesOnWith, maySwitch } from './vecdo-bot-rules.ts'
+import { closedKeyIn, goesOnWith, loginFirst, maySwitch } from './vecdo-bot-rules.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18: by hand only, never by itself when the
 // internet is lost. A paused task ends its running step first (`Runner.pause`), keeps what it waited for and the messages
@@ -320,9 +321,12 @@ export class Pauses {
     }
     // With what was chosen for it since, which counts more than what worked there last.
     const goesOnAs = (turn: Turn | null | undefined) => turn && this.#store.goesOnAs(turn)
+    // And an API key that nobody chose for it is left for a login that has something again, as at every start.
+    const loginFor = (account: Account, { model }: Turn) =>
+      byHand ? undefined : loginFirst(this.#store, chatId, account, model)
     const first = goesOnAs(this.#store.findChat(chatId)?.lastTurn)
-    if (first && closedIn(this.#store.getAccount(first.accountId), first) && maySwitch(this.#store, chatId)) {
-      const account = this.#store.getAccount(first.accountId)
+    const account = first && this.#store.getAccount(first.accountId)
+    if (account && (closedIn(account, first) || loginFor(account, first)) && maySwitch(this.#store, chatId)) {
       const looking = looked.get(account.id) ?? this.#runner.checkOthers(account)
       looked.set(account.id, looking)
       await looking
@@ -336,26 +340,31 @@ export class Pauses {
     if (this.#runner.hangs(chatId)) return stays('hangs', STILL_THERE)
     const own = this.#store.getAccount(turn.accountId)
     const { model, effort } = turn
-    let accountId = own.id
+    const login = loginFor(own, turn)
+    let next = login ?? own
     const closed = closedIn(own, turn)
-    if (closed) {
+    if (closed && !login) {
       const switches = maySwitch(this.#store, chatId)
       const other = switches ? inPlaceOf(this.#store, chatId, own, model)[0] : undefined
       if (!other) {
         const why = switches ? 'no other account can go on with it now' : 'going on with another account is off'
         return stays('login', `${closed.why}, and ${why}. ${closed.helps}`, own.pause?.until ?? null)
       }
-      accountId = other.id
+      next = other
     }
-    const waits = this.#waitsFor(chatId, accountId, model)
+    const waits = this.#waitsFor(chatId, next.id, model)
+    const params = { id: turnOf(id, chatId), chatId, accountId: next.id, model, effort, text: CONTINUE }
     try {
-      this.#runner.start({ id: turnOf(id, chatId), chatId, accountId, model, effort, text: CONTINUE }, 'resume')
+      this.#runner.start(params, 'resume')
     } catch (error) {
       stays(own.removedAt ? 'login' : 'other', error instanceof Error ? error.message : String(error))
       return
     }
     result.resumed.push(chatId)
     if (waits) result.waits.push({ chatId, title, ...waits })
+    // Of a paused account the turn says so itself.
+    if (next.id !== own.id && own.kind === 'key' && !isPaused(own))
+      this.#runner.notice(params.id, login ? leavesKey(own, next) : `${closed?.why}, so ${next.label} goes on.`)
   }
 
   /**

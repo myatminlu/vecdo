@@ -7,6 +7,7 @@ import {
   agreed,
   atLimit,
   DAY,
+  gate,
   PATIENTLY,
   type Script,
   says,
@@ -469,14 +470,241 @@ test('Undo of a switch gives a task that the bot started its key back, which cou
   expect(await worksOn('Ours')).toBe('Work key')
 })
 
+test('a key that the user unticks before a switched task has begun with it is not begun on, also in a task of their own', async () => {
+  const { world, asks, task, has, worksOn, key, ticks, plan, client, idOf, inputs, clock } = await withKey({
+    goOnTickMs: 20,
+  })
+  // One rests, and one waits for the limit of its login.
+  const rests = await task('Rests', 'Hello')
+  await has('Rests', 'finished')
+  for (const label of ['Saya', 'YEC']) {
+    plan.full.set(label, 'sonnet')
+    await client().request('account.check', { id: idOf(label) })
+  }
+  plan.tasks.set('Limited', atLimit)
+  const limited = await task('Limited', 'Limited now', { account: 'YEC' })
+  const lastOf = async () => (await waitsOf(world, limited.id)).at(-1)
+  await vi.waitFor(async () => expect(await lastOf()).toMatchObject({ accountId: idOf('YEC') }), PATIENTLY)
+  const before = await lastOf()
+  await asks(
+    'Switch Rests and Limited to my Work key',
+    tool('switch_tasks', { tasks: ['Rests', 'Limited'], login: 'Work key' }),
+  )
+  expect(await worksOn('Rests')).toBe('Work key')
+  expect(await lastOf()).toMatchObject({ accountId: key, waitsFor: 'soon' })
+
+  await ticks({ keys: [] })
+  expect(await worksOn('Rests')).toBe('Saya')
+  clock.ahead += 2 * 60_000
+  await vi.waitFor(
+    async () => expect(await lastOf()).toMatchObject({ accountId: idOf('YEC'), until: before?.until }),
+    PATIENTLY,
+  )
+  await settled()
+  expect(inputs.some(({ account: { id } }) => id === key)).toBe(false)
+  // What they write there themselves counts more than a tick, and the task keeps the key from then on.
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: rests.id, accountId: key, model: 'sonnet', text: 'Go on' },
+  })
+  await afterTurns(world, rests.id, 2)
+  await asks('Tell Rests to go on', tool('message_task', { task: 'Rests', message: 'Go on' }))
+  await afterTurns(world, rests.id, 3)
+  expect(await worksOn('Rests')).toBe('Work key')
+})
+
+test('a task that the bot started in a main chat of the user goes on with a key by itself only while that is ticked', async () => {
+  const { world, asks, newTask, led, start, has, worksOn, key, ticks } = await withKey()
+  const main = await led('Main')
+  await start(main.id, 'Hello')
+  await has('Main', 'finished')
+  await asks('Start Part in Main with my Work key', newTask('Part', { login: 'Work key', under: main.id }))
+  const part = await has('Part', 'finished')
+  expect(part.lastTurn).toMatchObject({ accountId: key })
+  await ticks({ keys: [] })
+  await asks('Tell Part to go on', tool('message_task', { task: 'Part', message: 'Go on' }))
+  await afterTurns(world, part.id, 2)
+  expect(['Saya', 'YEC']).toContain(await worksOn('Part'))
+})
+
+/** What Vecdo itself says in a chat. */
+const noticesOf = async (world: World, id: string) =>
+  (await world.eventsOf(id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+const LEAVES_KEY =
+  /^(Saya|YEC) has something left again, so this chat goes on with it and spends nothing more with "Work key"\.$/
+
+test('a key that was taken by itself is left again for the first login that has something, until the user asks for it', async () => {
+  const { world, asks, newTask, has, worksOn, led, start, key, client } = await withKey({ bot: { keysAtLimit: true } })
+  const tells = (name: string) => asks(`Tell ${name} to go on`, tool('message_task', { task: name, message: 'Go on' }))
+  // One that the bot starts, and one of the user, whose login has only left what is kept for them.
+  await usedUp(world, 90)
+  await asks('Build ours', newTask('Ours'))
+  const ours = await has('Ours', 'finished')
+  const theirs = await led('Theirs')
+  await start(theirs.id, 'Hello')
+  await has('Theirs', 'finished')
+  expect(await tells('Theirs')).toContain('works on it now, with Work key')
+  await afterTurns(world, theirs.id, 2)
+  expect([await worksOn('Ours'), await worksOn('Theirs')]).toEqual(['Work key', 'Work key'])
+  // What the user writes there goes on with it, but they have not chosen it with that.
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: ours.id, accountId: key, model: 'sonnet', text: 'Go on' },
+  })
+  await afterTurns(world, ours.id, 2)
+  expect(await worksOn('Ours')).toBe('Work key')
+
+  await usedUp(world, 20)
+  for (const [name, id] of [
+    ['Ours', ours.id],
+    ['Theirs', theirs.id],
+  ] as const) {
+    expect(await tells(name)).toMatch(/works on it now, with (Saya|YEC)\./)
+    await afterTurns(world, id, 3)
+    expect((await noticesOf(world, id)).at(-1)).toMatch(LEAVES_KEY)
+  }
+
+  // Taken by itself once more, it stays there from then on, because they asked for it.
+  await usedUp(world, 90)
+  expect(await tells('Ours')).toContain('with Work key')
+  await afterTurns(world, ours.id, 4)
+  await usedUp(world, 20)
+  expect(
+    await asks('Switch Ours to my Work key', tool('switch_tasks', { tasks: ['Ours'], login: 'Work key' })),
+  ).toContain('1 task has that already')
+  expect(await tells('Ours')).toContain('with Work key')
+  await afterTurns(world, ours.id, 5)
+  expect(await worksOn('Ours')).toBe('Work key')
+})
+
+test('a key that was taken by itself is used no more once the user turned that off, also with Resume all', async () => {
+  const { world, asks, newTask, has, worksOn, key, client, ticks, plan, eventsOf, nameOf, inputs } = await withKey({
+    bot: { keysAtLimit: true },
+  })
+  await usedUp(world, 90)
+  plan.tasks.set('One now', works)
+  plan.tasks.set('Two now', works)
+  await asks('Build both', uses(newTask('One'), newTask('Two')))
+  const [one, two] = [await has('One', 'running'), await has('Two', 'running')]
+  for (const { lastTurn } of [one, two]) expect(lastTurn).toMatchObject({ accountId: key })
+  const pause = async () => {
+    await client().request('pause.start', { id: randomUUID(), chatIds: null })
+    for (const name of ['One', 'Two']) await has(name, 'paused')
+  }
+  const resume = (chatIds: string[] | null = null) => client().request('pause.resume', { id: randomUUID(), chatIds })
+  await pause()
+  await ticks({ keysAtLimit: false })
+  const before = inputs.length
+  const why =
+    'Vecdo took "Work key" by itself, and that is turned off in Settings › Vecdo Bot now, and no other account can go on with it now. Turn it on there, or choose another account.'
+  expect((await resume()).failed).toMatchObject([
+    { reason: 'login', why },
+    { reason: 'login', why },
+  ])
+  await settled()
+  expect(inputs.slice(before).some(({ account: { id } }) => id === key)).toBe(false)
+  // By name the user goes on with it all the same, and has not chosen it with that.
+  await resume([one.id])
+  await has('One', 'running')
+  expect(await worksOn('One')).toBe('Work key')
+  await pause()
+
+  // With something left again a login goes on, and nobody says that the key is paused.
+  await ticks({ keysAtLimit: true })
+  await usedUp(world, 20)
+  expect((await resume()).failed).toEqual([])
+  for (const { id } of [one, two]) {
+    const started = (await eventsOf(id)).flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
+    expect(['Saya', 'YEC']).toContain(nameOf(started.at(-1)?.accountId))
+    expect(started.at(-1)).not.toHaveProperty('movedFrom')
+    expect((await noticesOf(world, id)).at(-1)).toMatch(LEAVES_KEY)
+  }
+})
+
+test('a main chat on a key that was taken by itself is woken with a login, also once the user turned that off', async () => {
+  const { world, asks, newTask, has, key, ticks, plan, eventsOf, nameOf, project } = await withKey({
+    bot: { keysAtLimit: true },
+  })
+  const work = gate()
+  plan.tasks.set('Part', async function* (_, stopped) {
+    await Promise.race([work.opened, stopped])
+    yield { type: 'text.delta', text: 'Built.' }
+    yield { type: 'turn.finished' }
+  })
+  plan.tasks.set('Main now', uses(tool('new_task', { project: project.name, name: 'Part', task: 'Part of it' })))
+  await usedUp(world, 90)
+  await asks('Build it', newTask('Main'))
+  const main = await has('Main', 'finished')
+  expect(main.lastTurn).toMatchObject({ accountId: key })
+  // What it splits off has the key as that task has it, so it is left there too.
+  const part = await has('Part', 'running')
+  expect(part.lastTurn).toMatchObject({ accountId: key })
+  await usedUp(world, 20)
+  await ticks({ keysAtLimit: false })
+  work.open()
+  await has('Part', 'finished')
+  const startedIn = async (id: string) =>
+    (await eventsOf(id)).flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
+  await vi.waitFor(async () => expect(await startedIn(main.id)).toHaveLength(2), PATIENTLY)
+  const [, woke] = await startedIn(main.id)
+  expect(woke?.woke).toBeDefined()
+  expect(['Saya', 'YEC']).toContain(nameOf(woke?.accountId))
+  await has('Main', 'finished')
+  await asks('Tell Part to go on', tool('message_task', { task: 'Part', message: 'Go on' }))
+  await afterTurns(world, part.id, 2)
+  expect(['Saya', 'YEC']).toContain(nameOf((await startedIn(part.id)).at(-1)?.accountId))
+})
+
+test('who takes back a switch to a login has chosen the key that their task had got by itself', async () => {
+  const { world, asks, newTask, has, worksOn, key, client, plan, idOf } = await withKey({ bot: { keysAtLimit: true } })
+  const build = gate()
+  plan.tasks.set('Ours now', async function* (_, stopped) {
+    yield { type: 'tool.started', id: 'build', kind: 'command', title: 'pnpm build' }
+    await Promise.race([build.opened, stopped])
+    yield { type: 'tool.finished', id: 'build', ok: true }
+    yield { type: 'text.delta', text: 'Built.' }
+    yield { type: 'turn.finished' }
+  })
+  await usedUp(world, 90)
+  await asks('Build ours', newTask('Ours'))
+  const { id: chatId, lastTurn } = await has('Ours', 'running')
+  expect(lastTurn).toMatchObject({ accountId: key })
+  await vi.waitFor(async () => expect(JSON.stringify(await world.eventsOf(chatId))).toContain('pnpm build'), PATIENTLY)
+  await usedUp(world, 20)
+  const { id = '', model = '', effort = null } = lastTurn ?? {}
+  for (const accountId of [idOf('Saya'), key]) await client().request('turn.switch', { id, accountId, model, effort })
+  build.open()
+  await has('Ours', 'finished')
+  const said = await asks('Tell Ours to go on', tool('message_task', { task: 'Ours', message: 'Go on' }))
+  expect(said).toContain('works on it now, with Work key')
+  await afterTurns(world, chatId, 2)
+  expect(await worksOn('Ours')).toBe('Work key')
+})
+
+test('what a task that the bot started in a main chat of the user splits off has its key only while that is ticked', async () => {
+  const { world, asks, newTask, led, start, has, worksOn, key, ticks, plan, project } = await withKey()
+  const main = await led('Main')
+  await start(main.id, 'Hello')
+  await has('Main', 'finished')
+  plan.tasks.set('Unit now', uses(tool('new_task', { project: project.name, name: 'Piece', task: 'A piece of it' })))
+  await asks('Start Unit in Main with my Work key', newTask('Unit', { login: 'Work key', under: main.id }))
+  const piece = await has('Piece', 'finished')
+  expect(piece.lastTurn).toMatchObject({ accountId: key })
+  const tells = () => asks('Tell Piece to go on', tool('message_task', { task: 'Piece', message: 'Go on' }))
+  await tells()
+  await afterTurns(world, piece.id, 2)
+  expect(await worksOn('Piece')).toBe('Work key')
+  await ticks({ keys: [] })
+  await tells()
+  await afterTurns(world, piece.id, 3)
+  expect(['Saya', 'YEC']).toContain(await worksOn('Piece'))
+})
+
 test('no wake-up and no follow-up goes on with a key that the user unticked in a task that the bot started', async () => {
   const { world, asks, newTask, has, key, ticks, plan, clock, eventsOf, nameOf, project, wakesOf, inputs } =
     await withKey()
   const startsOf = async (id: string) => (await eventsOf(id)).filter(({ event }) => event.type === 'turn.started')
-  let ends = () => {}
-  const ended = new Promise<void>((resolve) => (ends = resolve))
+  const work = gate()
   plan.tasks.set('Part', async function* (_, stopped) {
-    await Promise.race([ended, stopped])
+    await Promise.race([work.opened, stopped])
     yield { type: 'text.delta', text: 'Built.' }
     yield { type: 'turn.finished' }
   })
@@ -495,7 +723,7 @@ test('no wake-up and no follow-up goes on with a key that the user unticked in a
   expect((await has('Part', 'running')).lastTurn).toMatchObject({ accountId: key })
 
   await ticks({ keys: [] })
-  ends()
+  work.open()
   await has('Part', 'finished')
   // The bot hears of it, because nobody else would.
   const told = () => wakesOf().flatMap(({ tasks }) => tasks.map(({ name, kind }) => `${name} ${kind}`))

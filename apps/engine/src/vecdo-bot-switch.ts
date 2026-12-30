@@ -159,9 +159,14 @@ export class BotSwitches {
       const from = this.#chosenIn(task)
       const to = this.#target(now, login, asked.model, effort, led.has(task.chat.id))
       if (typeof to === 'string') not.push({ chatId: task.chat.id, why: to })
-      else if (isSameWork(from, to)) same++
-      else if (this.#choseSince(task, at)) not.push({ chatId: task.chat.id, why: 'was changed by you since' })
-      else moves.push({ ...task, from, to })
+      else if (isSameWork(from, to)) {
+        same++
+        this.#namesKey(task.chat.id, from, login)
+      } else if (this.#choseSince(task, at)) not.push({ chatId: task.chat.id, why: 'was changed by you since' })
+      else {
+        moves.push({ ...task, from, to })
+        this.#namesKey(task.chat.id, from, login)
+      }
     }
     const model = asked.model && (moves[0] ? this.#modelName(moves[0].to) : inLine(asked.model, 60))
     const what = [login && loginName(login), model, effort && EFFORT_NAMES[effort]].filter(Boolean).join(' · ')
@@ -169,6 +174,16 @@ export class BotSwitches {
     if (moves.length + not.length === 0) return `${already || 'There is no such task. '}Nothing was changed.`
     const event = this.#do(turn, { id: randomUUID(), said: words, moves, not, what })
     return already + this.#told(event, asked.everything)
+  }
+
+  /**
+   * They named an API key for a task, so it goes on with that one while they have it ticked, also where Vecdo had taken it
+   * by itself. One that they put there themselves stays theirs.
+   */
+  #namesKey(chatId: string, { accountId }: WorksWith, login: Account | null): void {
+    if (login?.kind !== 'key') return
+    if (accountId !== login.id || this.#store.keyCame(chatId, login.id))
+      this.#store.setKeyCame(chatId, login.id, 'words')
   }
 
   /** Gives the tasks of the last switch back what they had, because the user wrote so. */

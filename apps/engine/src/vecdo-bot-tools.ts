@@ -34,7 +34,7 @@ import type { Runner } from './runner.ts'
 import { numbersOther, sameWork, type Work } from './same-work.ts'
 import type { Skills } from './skills.ts'
 import type { StandingOrder } from './standing-order.ts'
-import type { Found, Store } from './store.ts'
+import type { Found, KeyCame, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -96,6 +96,8 @@ type Making = Work & { projectId: string }
 interface Plan {
   project: Project
   account: Account
+  /** How it comes to an API key: they asked for that one, which was checked, or Vecdo may take it by itself now. */
+  came: KeyCame
   model: string
   effort: Effort | null
   name: string
@@ -413,8 +415,9 @@ export class BotTools {
       const { account, model, chosen } = this.#loginFor(asked.login, asked.model)
       const effort = this.#effortFor(asked.effort, account, model, asked.model !== '')
       const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
+      const came = chosen ? 'words' : 'itself'
       const begin = () =>
-        this.#beginTask(turn, { project, account, model, effort, name, task, given, main, goesOn }, asked.from)
+        this.#beginTask(turn, { project, account, came, model, effort, name, task, given, main, goesOn }, asked.from)
       if (!chosen) return await begin()
       const order = { project: project.id, key: account.id, name, task: asked.task }
       const known = [costsNote(account), this.#loginsNote(model)]
@@ -429,7 +432,7 @@ export class BotTools {
   }
 
   async #beginTask(turn: Turn, plan: Plan, from: string): Promise<string> {
-    const { project, account, model, effort, name, task, given, main, goesOn } = plan
+    const { project, account, came, model, effort, name, task, given, main, goesOn } = plan
     const { chatId: botId } = this.#store.getBot()
     const create = methods['workspace.create'].params.safeParse({
       ...{ id: randomUUID(), projectId: project.id, name, from: from || null },
@@ -457,6 +460,7 @@ export class BotTools {
         chat.id,
       )
       this.#tells(chat.id)
+      if (account.kind === 'key') this.#store.setKeyCame(chat.id, account.id, came)
       const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: task }
       this.#runner.start({ ...params, ...given }, 'bot')
     } catch (error) {
@@ -1146,12 +1150,13 @@ export class BotTools {
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       if (asked) this.#bot.noteAsks(chat.id, asked)
       this.#tells(chat.id)
-      this.#runner.start(
+      const started = this.#runner.start(
         { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: message, ...given },
         'bot',
       )
       tellMain()
-      return `Sent. "${workspace.name}" works on it now, with ${account.label}.${fails}${this.#bot.wrote(null, chat.id)}`
+      const { label } = this.#store.getAccount(started.accountId)
+      return `Sent. "${workspace.name}" works on it now, with ${label}.${fails}${this.#bot.wrote(null, chat.id)}`
     } finally {
       free()
     }

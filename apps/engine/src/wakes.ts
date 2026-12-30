@@ -16,7 +16,7 @@ import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
 import { familyNote, mainOf, managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store, Wake } from './store.ts'
-import { closedKeyIn } from './vecdo-bot-rules.ts'
+import { closedKeyIn, loginFirst } from './vecdo-bot-rules.ts'
 
 // Telling the lead, as the owner decided on 2026-12-19 (phase P0 of Vecdo Bot): a chat that split off tasks is told
 // when one of them finishes, asks or fails, so that neither its agent has to poll nor the user to carry the news.
@@ -467,7 +467,8 @@ export class Wakes {
     if (rows.every(({ dueAt }) => dueAt > now)) return true
 
     // With who worked there last, and nobody else: never another account or model, and a key only within its budget, and
-    // while it is ticked where it has to be. Else it waits until then.
+    // while it is ticked where it has to be. Else it waits until then, but where nobody chose that key and a login goes on
+    // in its place (`Runner.start`).
     const account = this.#store.getAccount(last.accountId)
     const isUnlimited = account.kind === 'key' && account.budget === null
     if (isUnlimited || account.removedAt !== null) {
@@ -476,7 +477,8 @@ export class Wakes {
       return true
     }
     const { left, sure } = leftNow(account, last.model)
-    if (isPaused(account, now) || (sure && left === 0) || closedKeyIn(this.#store, leadId, account)) {
+    const isClosed = closedKeyIn(this.#store, leadId, account) && !loginFirst(this.#store, leadId, account, last.model)
+    if (isPaused(account, now) || (sure && left === 0) || isClosed) {
       this.#later(rows, this.#delays.laterMs)
       return true
     }

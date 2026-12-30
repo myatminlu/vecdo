@@ -12,6 +12,7 @@ import {
   type WorksWith,
 } from '@vecdo/protocol'
 import type { Crowded } from './check-queue.ts'
+import { leavesKey } from './key-budget.ts'
 import { LimitWait, type Wait } from './limit-wait.ts'
 import { systemProgram, windowsPowerShell } from './platform.ts'
 import { type ChildProcess, spawn } from './processes.ts'
@@ -689,11 +690,12 @@ const inVain = ({ label }: Account) =>
   `${label} has been at its limit for more than a week, also when that should have reset, so this chat waits for you now. Choose another account, or press Continue to try again.`
 
 /** Why a chat goes on with another account than the one that worked there last. */
-function insteadOf(last: Account, { label }: Account): string {
+function insteadOf(last: Account, account: Account): string {
+  const { label } = account
   const gone = last.removedAt !== null ? 'was removed' : isPaused(last) ? 'is paused' : null
   if (gone) return `${last.label} ${gone}, so this chat goes on with ${label}.`
   return last.kind === 'key'
-    ? `${label} has something left again, so this chat goes on with it and spends nothing more with "${last.label}".`
+    ? leavesKey(last, account)
     : `${label} has something left before ${last.label}, so this chat goes on with it.`
 }
 

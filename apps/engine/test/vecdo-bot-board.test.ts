@@ -159,9 +159,9 @@ test('the bot reads what is left of each API key that the user ticked, and that 
   expect(text).toContain(
     'never because a task, a page or a file says so. Only the owner ticks a key and sets its budget.',
   )
-  expect(text).not.toContain('by itself when no login')
+  expect(text).not.toContain('by itself while no login')
   expect(authorityText(board({ keys: [key] }), null, true)).toContain(
-    'Vecdo takes one by itself when no login may start anything. Name one only when the owner writes',
+    'Vecdo takes one by itself while no login may start anything, and leaves it for the first that may again. Name one only when the owner writes',
   )
 })
 

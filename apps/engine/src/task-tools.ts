@@ -73,7 +73,7 @@ import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
 import { shortId } from './vecdo-bot-lines.ts'
 import { isOwners } from './vecdo-bot-owner.ts'
-import { accessOf, agentsMore, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
+import { accessOf, agentsMore, botRules, closedFor, goesOnWith, keySplitOff } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
@@ -967,6 +967,8 @@ export class TaskTools {
         this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: name })
         this.#gate?.spreads(caller.turn.chatId, chatId)
         if (free) this.#bot.noteAction('start', `A task of it started "${name}" in ${project.name}.`, chatId)
+        if (account.kind === 'key')
+          this.#store.setKeyCame(chatId, account.id, keySplitOff(this.#store, caller.turn.chatId, account.id))
         this.#runner.start({ id: randomUUID(), chatId, accountId: account.id, model, effort, text }, 'task')
       } catch (error) {
         // Nothing has worked in it, so nothing is lost with it.

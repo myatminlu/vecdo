@@ -226,6 +226,10 @@ export const notPaidFor = (account: Account): string | null =>
       ? `"${account.label}" is an API key without a budget for a month`
       : `the budget of "${account.label}" for this month is used up`
 
+/** What a chat says that goes on with a login in the place of its API key. */
+export const leavesKey = ({ label: key }: Account, { label }: Account): string =>
+  `${label} has something left again, so this chat goes on with it and spends nothing more with "${key}".`
+
 /** What it means that a task works with a key, for whoever checks whether the user asked for that. */
 export const costsNote = (account: Pick<Account, 'budget' | 'spent'>): string =>
   `It costs money, at most what is left of the budget that they set for the key: ${leftOfBudget(account) ?? 'nothing'} for this month.`

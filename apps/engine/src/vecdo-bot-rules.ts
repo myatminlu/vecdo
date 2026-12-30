@@ -22,7 +22,7 @@ import {
 } from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, hasMinimumGuard } from './guard.ts'
 import { notPaidFor } from './key-budget.ts'
-import type { Store } from './store.ts'
+import type { KeyCame, Store } from './store.ts'
 
 // Which logins Vecdo Bot and its tasks may work on, as the owner decided on 2026-12-19 (R5): only those that the user
 // ticked in Settings › Vecdo Bot, never below what the user keeps of each for themselves, and never one that the user
@@ -32,7 +32,8 @@ import type { Store } from './store.ts'
 // An API key was never among them, until the owner decided on 2026-12-28 that agents may use one as far as its budget.
 // The user ticks the keys too, in a list of their own, and a login still comes first: a task gets a key when the user
 // wrote so to the bot in that turn (vecdo-bot-tools.ts), or where nothing is left of the ticked logins, once they turned
-// that on (`keysAtLimit`). The bot itself never works on a key.
+// that on (`keysAtLimit`), and then only until one of these has something left again (`loginFirst`). How a task came to
+// its key is kept with it (`KeyCame` in store.ts). The bot itself never works on a key.
 
 /** The family that Vecdo Bot itself works with, as the owner decided: a Claude login with Opus. */
 export const BOT_FAMILY: Family = 'claude'
@@ -147,16 +148,19 @@ export function keysAtLimit(
 /**
  * By which rules an account counts that the bot chose in the place of the user: in a task that it leads by what they
  * ticked and what is kept for them. An API key costs money, so it counts by that in any task, but for one that worked with
- * it before, which only gets it back, and that the bot did not start itself.
+ * it before because the user put it there, which only gets it back, and that the bot did not start itself.
  */
 export function chosenBy(store: Store, chatId: string, { id, kind }: Account, isLed: boolean): LoginRules {
-  const isItsOwn = kind === 'key' ? store.taskSpending(chatId, id).spent > 0 && !isBotsOwn(store, chatId) : !isLed
+  const isTheirs = () =>
+    store.taskSpending(chatId, id).spent > 0 && !store.keyCame(chatId, id) && !isBotsOwn(store, chatId)
+  const isItsOwn = kind === 'key' ? isTheirs() : !isLed
   return isItsOwn ? { logins: [id], keys: [id], keep: 0 } : botRules(store)
 }
 
 /**
- * Whether Vecdo Bot started the task of a chat itself, or one that it started split it off. Not what the user took back or
- * handed over by itself since, with what that one split off: there they know what it works with.
+ * Whether Vecdo Bot started the task of a chat itself, also in a main chat of the user, or one that it started split it
+ * off. Not what the user took back or handed over by itself since, with what that one split off: there they know what it
+ * works with.
  */
 function isBotsOwn(store: Store, chatId: string): boolean {
   const { chatId: botId } = store.getBot()
@@ -167,21 +171,49 @@ function isBotsOwn(store: Store, chatId: string): boolean {
     const { leadChatId, handedAt, keptAt } = store.getWorkspace(at)
     if (leadChatId === botId) return true
     if (!leadChatId || handedAt || keptAt) return false
+    if (store.startedByBot(at)) return true
     at = store.taskOf(leadChatId)
   }
   return false
 }
 
+/** How a task that the agent of a chat splits off comes to the API key of that chat: as that one did. */
+export const keySplitOff = (store: Store, chatId: string, accountId: string): KeyCame | null =>
+  store.keyCame(chatId, accountId) ?? (isBotsOwn(store, chatId) ? 'words' : null)
+
 /**
- * Why only the user themselves lets a task work with an API key, after "because". Which key is spent only they say: in what
- * the bot started they say it with a tick, so without one nothing goes on there by itself with it, also not with one that
- * they unticked since, or that they chose there once themselves. In every other task they put the key there. `null`: it
- * may, as far as its budget, or it is a login.
+ * Why only the user themselves lets a task work with an API key, after "because", and what they do about it. Which key is
+ * spent only they say. In what the bot started, and with one that came to a task through the bot or by itself, they say it
+ * with a tick, so without one nothing goes on there by itself with it: also not with one that they unticked since, or that
+ * they chose there once in what the bot started. One that Vecdo took by itself also needs what let it do that
+ * (`keysAtLimit`). In every other task they put the key there. `null`: it may, as far as its budget, or it is a login.
  */
-export const untickedKey = (store: Store, chatId: string, { id, kind, label }: Account): string | null =>
-  kind === 'key' && !botSettings(store.getSettings()).keys?.includes(id) && isBotsOwn(store, chatId)
-    ? `"${label}" is not ticked in Settings › Vecdo Bot, which started this task`
-    : null
+export function untickedKey(
+  store: Store,
+  chatId: string,
+  { id, kind, label }: Account,
+): { why: string; helps: string } | null {
+  if (kind !== 'key') return null
+  const { keys = [], keysAtLimit } = botSettings(store.getSettings())
+  const came = store.keyCame(chatId, id)
+  if (!keys.includes(id)) {
+    const bot = isBotsOwn(store, chatId) ? 'started this task' : came ? 'brought it to this task' : null
+    return bot && { why: `"${label}" is not ticked in Settings › Vecdo Bot, which ${bot}`, helps: 'Tick it there' }
+  }
+  if (came !== 'itself' || keysAtLimit === true) return null
+  const why = `Vecdo took "${label}" by itself, and that is turned off in Settings › Vecdo Bot now`
+  return { why, helps: 'Turn it on there' }
+}
+
+/**
+ * The login that goes on in a chat in the place of an API key that nobody chose for it: Vecdo took it because no ticked
+ * login had anything left, so the first that has something again comes before it. None where Vecdo goes on with no other
+ * account by itself, like in a task that the user took back, unless they turned that on.
+ */
+export const loginFirst = (store: Store, chatId: string, account: Account, model: string): Account | undefined =>
+  account.kind === 'key' && store.keyCame(chatId, account.id) === 'itself'
+    ? goesOnWith(store, chatId, account, model).find(({ kind }) => kind === 'login')
+    : undefined
 
 /**
  * Why nothing goes on by itself with the API key of a chat now, after "because", and what the user does about it. `null`:
@@ -189,7 +221,7 @@ export const untickedKey = (store: Store, chatId: string, { id, kind, label }: A
  */
 export function closedKeyIn(store: Store, chatId: string, account: Account): { why: string; helps: string } | null {
   const unticked = untickedKey(store, chatId, account)
-  if (unticked) return { why: unticked, helps: 'Tick it there' }
+  if (unticked) return unticked
   const why = notPaidFor(account)
   if (why === null) return null
   return { why, helps: `Set ${account.budget === null ? 'one' : 'a higher one'} in Settings › Accounts` }

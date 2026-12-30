@@ -154,7 +154,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
-import { KeyBudget, type Over, type Spender } from './key-budget.ts'
+import { KeyBudget, leavesKey, type Over, type Spender } from './key-budget.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
@@ -187,6 +187,7 @@ import {
   fullGuardOf,
   goesOnWith,
   keptFrom,
+  loginFirst,
   maySwitch,
   ofBot,
   toldAccess,
@@ -1031,6 +1032,10 @@ export class Runner {
       if (by === 'user' || by === 'voice') this.#awaitingRoom.get(lastTurn?.id ?? '')?.()
       return added
     }
+    // An API key that nobody chose for the chat is left for the first login that has something again.
+    const key = this.#store.getAccount(params.accountId)
+    const login = BY_HAND.has(by) ? undefined : loginFirst(this.#store, params.chatId, key, params.model)
+    if (login) params = { ...params, accountId: login.id }
     const account = this.#mayWork(params, byHand)
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd, branch, copy } = this.#store.getWorkspace(workspaceId)
@@ -1093,6 +1098,7 @@ export class Runner {
 
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo)
     carries()
+    if (login) this.#notice(turn, leavesKey(key, login))
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
     // The words to go on after a pause are Vecdo's, not an answer of the user to what the Decider said.
@@ -1702,7 +1708,12 @@ export class Runner {
       : this.#mayWork({ accountId, model, effort }, by === 'user')
     if (by === 'user') this.#store.noteUse(account, model, effort)
     running.next = same ? null : { account, model, effort, by }
-    this.#store.choose(turn.chatId, same ? null : { accountId, model, effort, by })
+    this.#store.choose(turn.chatId, { accountId, model, effort, by })
+    // What works there already needs no choice to be kept, but they chose it all the same (`Store.keyCame`).
+    if (same) {
+      this.#store.choose(turn.chatId, null)
+      if (by === 'user') running.chosen = accountId
+    }
     const makeWay = () => {
       running.makeWay?.()
       // A turn that waits for its next try goes on with who the user chose at once.
@@ -4028,9 +4039,10 @@ export class Runner {
       const passes = !final && retry === 'often' && !(error instanceof RequestError)
       end = { type: 'turn.failed', reason: passes ? 'crashed' : 'other', message }
     }
-    shownAll()
-    clearTimeout(timer)
+    // First of all, so that nothing that fails here holds what is left of the budget of its key.
     spender?.end()
+    clearTimeout(timer)
+    shownAll()
     thoughts.end()
     // What the CLI never said the end of may have run: told rather than kept from the user.
     told.rest()
@@ -4056,13 +4068,14 @@ export class Runner {
   /**
    * As whom an agent spends with the key that it works with, or why it may not begin (key-budget.ts). `null`: a login.
    * Whatever starts a turn or goes on with one comes through here, so nothing works by itself with a key that the user did
-   * not tick, where it has to be ticked: also when they unticked it while the task waited, or since it was chosen.
+   * not tick, where it has to be ticked: also when they unticked it while the task waited, or since it was chosen. Nor
+   * with one that Vecdo took by itself, once they turned that off.
    */
   #spends(turn: Turn, { chosen }: Running, input: TurnInput): Spender | Over | null {
     const { account } = input
     if (account.kind !== 'key') return null
-    const why = chosen === account.id ? null : untickedKey(this.#store, turn.chatId, account)
-    return why === null ? this.#budget.begin(wantsOf(turn, input)) : { is: 'unticked', why }
+    const unticked = chosen === account.id ? null : untickedKey(this.#store, turn.chatId, account)
+    return unticked ? { is: 'unticked', why: unticked.why } : this.#budget.begin(wantsOf(turn, input))
   }
 
   /** Nobody is asked while the budget of a key has room, so the log says once in a month that a task spends with it. */

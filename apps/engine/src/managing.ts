@@ -1,7 +1,7 @@
 import type { Account, Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
 import type { StoppedByAgent, Store } from './store.ts'
 import { count, inLine, shortId } from './vecdo-bot-lines.ts'
-import { closedKeyIn } from './vecdo-bot-rules.ts'
+import { closedKeyIn, loginFirst } from './vecdo-bot-rules.ts'
 
 // Who manages the tasks of a main chat that Vecdo Bot leads, as the owner chose on 2026-12-23: both ways, one at a time.
 //
@@ -47,10 +47,12 @@ export function mainOf(
 export function notWoken(store: Store, { chat, workspace }: Main, account?: Account): string | null {
   if (store.getSettings().wakeLeads !== true) return 'the user turned off that Vecdo tells a chat about its tasks'
   if (workspace.archivedAt !== null) return 'it is archived'
-  const last = account ?? (chat.lastTurn ? store.getAccount(store.goesOnAs(chat.lastTurn).accountId) : null)
+  const turn = chat.lastTurn && store.goesOnAs(chat.lastTurn)
+  const last = account ?? (turn ? store.getAccount(turn.accountId) : null)
   if (!last) return 'it never worked, so no account is known for it'
   if (last.removedAt !== null) return 'it has no account any more'
-  return closedKeyIn(store, chat.id, last)?.why ?? null
+  const closed = closedKeyIn(store, chat.id, last)
+  return closed && !(turn && loginFirst(store, chat.id, last, turn.model)) ? closed.why : null
 }
 
 /** Who manages the tasks of a main chat now. Where that chat cannot be woken, Vecdo Bot does, or nobody would. */
