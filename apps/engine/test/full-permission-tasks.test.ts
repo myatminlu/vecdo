@@ -386,7 +386,7 @@ function asBefore(data: string): void {
       "DELETE FROM setting WHERE key IN ('fullPermission', 'answerAfter')",
     ])
       db.prepare(sql).run()
-    const names = ['full-permission', 'passed-words', 'full-access-everywhere', 'words-to']
+    const names = ['full-permission', 'passed-words', 'own-words']
     const which = names.map((name) => `name LIKE '%_${name}'`).join(' OR ')
     expect(db.prepare(`DELETE FROM __drizzle_migrations WHERE ${which}`).run().changes).toBe(names.length)
   })
@@ -558,11 +558,10 @@ test('what the user set for a key each month is spent without a question', async
   await has('Paid', 'finished')
   expect(await askedOf(world, paid.id)).toEqual([])
   const [spent] = await logOf(world, paid.id)
-  expect(spent).toMatchObject({ category: 'spend', by: 'fullPermission', accountId: key })
-  expect(spent?.title).toMatch(/^Use the key "Key" for this task, up to \$/)
-  expect(spent?.detail).toContain('$5 of $5 is left this month')
+  expect(spent).toMatchObject({ category: 'spend', title: 'Work with the key "Key"?', by: 'budget', accountId: key })
+  expect(spent?.detail).toContain('$5 of $5 is left for this month')
   expect(ofType(await eventsOf(paid.id), 'passed')).toHaveLength(1)
-  // What a task may spend already is not written down again with each message.
+  // It is written down once in a month for each task, not again with each message.
   await say('And now?')
   await afterTurns(world, paid.id, 2)
   expect(await logOf(world, paid.id)).toHaveLength(1)

@@ -17,7 +17,7 @@ const FIELDS = '.[] | {name: .full_name, private: .private, pushedAt: .pushed_at
 /** Of a pull request, what the Decider's merges need. */
 const PULL_FIELDS = [
   ...['number', 'title', 'url', 'state', 'isDraft', 'author', 'isCrossRepository'],
-  ...['baseRefName', 'headRefName', 'headRefOid', 'mergeable', 'mergeStateStatus'],
+  ...['baseRefName', 'headRefName', 'headRefOid', 'mergeable', 'mergeStateStatus', 'closedAt', 'mergedAt'],
 ].join(',')
 
 /** How GitHub can merge a pull request: with a merge commit, squashed, or rebased onto the base. */
@@ -42,6 +42,8 @@ export interface PullRequest {
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
   /** Like `CLEAN`, `BEHIND`, `BLOCKED`, `DIRTY`, `UNSTABLE` or `UNKNOWN`. */
   mergeStateStatus: string
+  /** When it was merged or closed. Missing while it is open, and where that was not asked. */
+  endedAt?: number
 }
 
 /** One check of the newest commit of a pull request, as `pullNow` gives it. */
@@ -559,9 +561,11 @@ export class GitHub {
 function pullOf(data: Record<string, unknown>): PullRequest {
   const state = textOf(data.state)
   const mergeable = textOf(data.mergeable)
+  const isOver = state === 'MERGED' || state === 'CLOSED'
+  const endedAt = isOver ? Date.parse(textOf(data.mergedAt) || textOf(data.closedAt)) : Number.NaN
   return {
     ...{ number: Number(data.number), title: textOf(data.title), url: textOf(data.url) },
-    state: state === 'MERGED' || state === 'CLOSED' ? state : 'OPEN',
+    state: isOver ? state : 'OPEN',
     isDraft: data.isDraft === true,
     author: textOf(asRecord(data.author).login),
     isCrossRepository: data.isCrossRepository === true,
@@ -572,6 +576,7 @@ function pullOf(data: Record<string, unknown>): PullRequest {
     },
     mergeable: mergeable === 'MERGEABLE' || mergeable === 'CONFLICTING' ? mergeable : 'UNKNOWN',
     mergeStateStatus: textOf(data.mergeStateStatus) || 'UNKNOWN',
+    ...(Number.isNaN(endedAt) ? {} : { endedAt }),
   }
 }
 

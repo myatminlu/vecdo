@@ -34,7 +34,11 @@ export function botAccounts(accounts: readonly Account[], ticked: readonly strin
 
 /** Why it cannot work on an account that is not one of `botAccounts`. `null`: its row says it, like "Not signed in". */
 export function notAccount(account: Account, ticked: readonly string[]): Why | null {
-  if (account.kind === 'key') return { short: 'Never a key', long: 'Vecdo Bot never uses an API key.' }
+  if (account.kind === 'key')
+    return {
+      short: 'Never a key',
+      long: 'Vecdo Bot itself never works on an API key. Its tasks can use one that you tick in Settings › Vecdo Bot.',
+    }
   if (account.family !== 'claude') return onlyClaude(account.family)
   if (!account.info?.signedIn || loginChanged(account)) return null
   if (!ticked.includes(account.id))

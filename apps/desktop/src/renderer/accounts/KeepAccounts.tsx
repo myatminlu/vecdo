@@ -43,7 +43,7 @@ export function KeepAccounts({
   const keepOne = async (account: Account): Promise<boolean> => {
     setProblem(null)
     try {
-      const signedIn = await signInTo(client, account.id, 'account.separate')
+      const signedIn = await signInTo(client, account, 'account.separate')
       if (!signedIn) return false
       setKept((now) => ({ ...now, [account.id]: signedIn.info?.email ?? '' }))
       return true

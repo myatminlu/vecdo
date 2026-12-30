@@ -1,4 +1,5 @@
 import {
+  AFTER_RESET_MS,
   type AwayTrouble,
   answeredItself,
   asksIn,
@@ -6,7 +7,9 @@ import {
   type BotAway,
   type Chat,
   type Decision,
+  isUsedUp,
   stoppedBy,
+  type TaskIs,
   type Turn,
   type TurnEvent,
   TurnReviews,
@@ -15,9 +18,11 @@ import {
 } from '@vecdo/protocol'
 import { allows } from './aside.ts'
 import { openAsks, stillOpen } from './asks.ts'
+import { needsOf } from './check-services.ts'
 import { isOpen, managesOf } from './managing.ts'
 import { type AwayTime, type KnownPull, type KnownPulls, type StoppedByAgent, type Store, todoOfAsks } from './store.ts'
 import { count, inLine, upperFirst } from './vecdo-bot-lines.ts'
+import { nameOf } from './vecdo-bot-pulls.ts'
 
 // What the user is told when they come back after they handed over everything and were not asked, as the owner decided on
 // 2026-12-24: the card "While you were away", and one summary a day (vecdo-bot.ts). All of it is counted from the
@@ -292,10 +297,10 @@ function troubleOf(
     const pull = pullOf.get(workspace.id)
     // Without what they dropped on their list: that is decided.
     const leaves = status === 'finished' && isNew(at) ? todoOfAsks(stillOpen(openAsks(store, chat))) : null
-    const left = leaves && !isPassedOn(store, botId, task) ? leaves : null
+    const left = leaves && !passedOn(store, botId, task) ? leaves : null
     const is =
       status === 'finished'
-        ? notFine(events, at, pull, left)
+        ? notFine(events, at, pull, left, hasPassed(pull, turn.id))
         : status === 'stopped'
           ? stopOf(byAgent.get(chat.id), stops.get(chat.id), at)
           : endedAs(turn, events, at, now)
@@ -342,79 +347,134 @@ export function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: 
   return { tone: 'stands', what, at: still }
 }
 
-/** How a turn ended that is not finished, from what the engine wrote then. */
-export function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now: number): Stands | null {
-  if (status === 'interrupted') {
-    return { tone: 'failed', what: 'Cut off when Vecdo ended, and nobody went on with it', at }
-  }
+/** What a turn is told as that goes on when its limit resets. */
+export const WAITS_AT_LIMIT = 'Waits until its limit resets'
+/** The same of one that goes on in a moment, because the user chose another account for it. */
+export const GOES_ON_CHOSEN = 'Goes on with the account that was chosen for it'
+/** So long after that moment it may still wait for others that go on before it. */
+const CHOSEN_LATE_MS = 10 * 60_000
+
+/** How a turn ended that is not finished, from what the engine wrote then. `is`: what its task counts as (task-states.ts). */
+export function endedAs(
+  { status, failure }: Turn,
+  events: TurnEvent[],
+  at: number,
+  now: number,
+): (Stands & { is: TaskIs }) | null {
+  const failed = { tone: 'failed', is: 'problem', at } as const
+  const stands = { tone: 'stands', at } as const
+  if (status === 'interrupted') return { ...failed, what: 'Cut off when Vecdo ended, and nobody went on with it' }
   if (status === 'paused') {
     const pause = events.findLast((event) => event.type === 'turn.paused')
-    if (pause?.why) return { tone: 'stands', what: 'Paused by Vecdo, until you let it go on', detail: pause.why, at }
+    if (pause?.why)
+      return { ...stands, is: 'needs', what: 'Paused by Vecdo, until you let it go on', detail: pause.why }
     const by = pause?.by === 'account' ? 'Paused with its account' : 'Paused by you, until you resume it'
-    return { tone: 'stands', what: by, at }
+    return { ...stands, is: 'paused', what: by }
   }
   if (status !== 'failed') return null
   const detail = failure?.message ?? null
-  if (failure?.reason === 'checks') {
-    return { tone: 'failed', what: 'Stopped, because its checks still fail', detail, at }
-  }
-  if (failure?.reason !== 'limit') return { tone: 'failed', what: 'Failed', detail, at }
+  if (failure?.reason === 'checks') return { ...failed, what: 'Stopped, because its checks still fail', detail }
+  if (failure?.reason !== 'limit') return { ...failed, what: 'Failed', detail }
   const waits = events.findLast((event) => event.type === 'turn.waits' || (event.type === 'notice' && event.stays))
   // The chat says why and what to press, also where it waited before.
   if (waits?.type !== 'turn.waits')
-    return { tone: 'stands', what: 'Stopped at a limit, and does not go on by itself', detail, at }
+    return { ...stands, is: 'needs', what: 'Stopped at a limit, and does not go on by itself', detail }
   // Its limit has reset, and it goes on by itself when one of them has ended.
   if (waits.waitsFor === 'agents')
-    return { tone: 'stands', what: 'Waits for a place among the agents of Vecdo Bot', at }
+    return { ...stands, is: 'watches', what: 'Waits for a place among the agents of Vecdo Bot' }
   if (waits.waitsFor === 'signIn')
-    return { tone: 'stands', what: 'Stopped at a limit, and its login is signed out now', at }
+    return { ...stands, is: 'needs', what: 'Stopped at a limit, and its account is signed out now' }
+  // It waits for no limit any more, only for a moment.
+  if (waits.waitsFor === 'soon') {
+    const until = waits.until === null ? null : waits.until + AFTER_RESET_MS
+    if (until !== null && until + CHOSEN_LATE_MS < now)
+      return { ...stands, is: 'needs', what: 'Should have gone on by now with the account that was chosen for it' }
+    return { ...stands, is: 'watches', what: GOES_ON_CHOSEN, until }
+  }
   const isOver = waits.until !== null && waits.until < now
   const until = isOver ? null : waits.until
+  const is = isOver ? 'needs' : 'watches'
   if (waits.waitsFor === 'kept')
-    return { tone: 'stands', what: 'Waits, because its login has only left what you keep for yourself', at, until }
-  const what = isOver ? 'Still waits at a limit that should have reset' : 'Waits until its limit resets'
-  return { tone: 'stands', what, at, until }
+    return { ...stands, is, what: 'Waits, because its account has only left what you keep for yourself', until }
+  const what = isOver ? 'Still waits at a limit that should have reset' : WAITS_AT_LIMIT
+  return { ...stands, is, what, until }
 }
 
 /**
  * Whether the main chat of a task reads what the task leaves to the user, so that it passes it on: it manages the task, and
- * was told of its end or is when it ends its own turn. One that never heard of it, like without a login that has anything
- * left, does not, nor one that failed, was stopped or was cut off in the turn in which it was told, until it ends one well.
+ * was told of its end (`passed`) or is when it ends its own turn (`looks`). One that never heard of it, like without a
+ * login that has anything left, does not, nor one that failed, was stopped or was cut off in the turn in which it was
+ * told, until it ends one well.
  */
-function isPassedOn(store: Store, botId: string, { turn, workspace: { leadChatId } }: Task): boolean {
-  if (!leadChatId || leadChatId === botId) return false
-  const chat = store.findChat(leadChatId)
-  const workspace = chat && store.findWorkspace(chat.workspaceId)
-  if (!chat || !workspace || managesOf(store, { chat, workspace }) !== 'main') return false
-  // Every end that a main chat is to hear of has its row. Without one it managed the task only later.
-  const row = store
-    .listWakes({ chatId: chat.id })
-    .find(({ kind, about }) => kind === 'task.finished' && about.turnId === turn.id)
-  if (!row || row.status === 'dropped') return false
-  if (isOpen(chat)) return true
-  const endedWell = chat.status === 'finished' || (row.turnId && store.findTurn(row.turnId)?.status === 'finished')
-  return row.status === 'sent' && Boolean(endedWell)
+export function passedOn(
+  store: Store,
+  botId: string | null,
+  { turn, workspace: { leadChatId } }: Pick<Task, 'turn'> & { workspace: Pick<Workspace, 'leadChatId'> },
+): Read {
+  return !leadChatId || leadChatId === botId ? null : readBy(store, leadChatId)(turn.id)
 }
 
+type Read = 'looks' | 'passed' | null
+
+/** The same for the turns of all tasks of one main chat, which is read once for them. */
+export function readBy(store: Store, leadChatId: string): (turnId: string) => Read {
+  const chat = store.findChat(leadChatId)
+  const workspace = chat && store.findWorkspace(chat.workspaceId)
+  if (!chat || !workspace) return () => null
+  const isMain = managesOf(store, { chat, workspace }) === 'main'
+  // Every end that a main chat is to hear of has its row. Without one it managed the task only later.
+  const rows = store.listWakes({ chatId: chat.id }).filter(({ kind }) => kind === 'task.finished')
+  return (turnId) => {
+    const row = rows.find(({ about }) => about.turnId === turnId)
+    if (!row || row.status === 'dropped') return null
+    // Told in a turn that ended well it was passed on, whatever that chat does now and whoever manages its tasks since.
+    const isTold = row.status === 'sent'
+    if (isTold && row.turnId && store.findTurn(row.turnId)?.status === 'finished') return 'passed'
+    if (!isMain) return null
+    if (isOpen(chat)) return 'looks'
+    return isTold && chat.status === 'finished' ? 'passed' : null
+  }
+}
+
+/** Whether every check on GitHub passed for exactly what a turn left, see `KnownPull.covers`. */
+export const hasPassed = (pull: KnownPull | undefined, turnId: string | undefined): boolean =>
+  pull?.passed === true && pull.covers !== undefined && pull.covers === turnId
+
 /**
- * What the engine knows that speaks against a turn which ended well, and what its answer leaves to the user (`left`).
- * `null` for nothing.
+ * What the engine knows that speaks against a turn which ended well, each in a few words. `isOpen`: something is wrong. Else
+ * nobody only looked whether it is. `tested`: GitHub tested the same, so it does not matter that a check here lacked a
+ * service.
  */
+export function against(
+  events: TurnEvent[],
+  pull: Pick<KnownPull, 'state' | 'number' | 'beside'> | undefined,
+  tested = false,
+): { what: string; isOpen: boolean }[] {
+  const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event]] : [])))
+  const failed = [...checks.values()].filter(({ ok }) => !ok)
+  // One that lacked a service says nothing of the code (check-services.ts), only that nobody tested it.
+  const lacking = failed.flatMap(({ name, needs }) => (needs ? [{ name, needs }] : []))
+  const reviews = new TurnReviews()
+  for (const event of events) reviews.add(event)
+  const review = reviews.outcome?.review ?? 'fixed'
+  return [
+    ...(pull?.state === 'red' ? [{ what: `the checks of its pull request ${nameOf(pull)} failed`, isOpen: true }] : []),
+    ...(failed.length > lacking.length ? [{ what: 'its last checks did not pass', isOpen: true }] : []),
+    ...(lacking.length > 0 && !tested ? [{ what: needsOf(lacking, 'its'), isOpen: false }] : []),
+    ...(REVIEWED[review] ? [{ what: REVIEWED[review], isOpen: review === 'open' }] : []),
+  ]
+}
+
+/** The same as what the user is told, with what its answer leaves to them (`left`). `null` for nothing. */
 export function notFine(
   events: TurnEvent[],
   at: number,
   pull: KnownPull | undefined,
   left: ReturnType<typeof todoOfAsks>,
+  tested = false,
 ): Stands | null {
-  const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event.ok]] : [])))
-  const reviews = new TurnReviews()
-  for (const event of events) reviews.add(event)
   const isRed = pull?.state === 'red'
-  const why = [
-    isRed ? `the checks of its pull request #${pull.number} failed` : '',
-    [...checks.values()].includes(false) ? 'its last checks did not pass' : '',
-    REVIEWED[reviews.outcome?.review ?? 'fixed'],
-  ].filter(Boolean)
+  const why = against(events, pull, tested).map(({ what }) => what)
   const leaves = left && `leaves ${left.count === 1 ? 'something' : `${left.count} things`} for you to decide`
   const detail = left?.text ?? null
   if (why.length === 0) return leaves ? { tone: 'yours', what: `Finished, and ${leaves}`, detail, at } : null
@@ -508,8 +568,9 @@ function keysNearlyUsed(store: Store, from: number, to: number): AwayTrouble[] {
     const account = accounts.get(accountId)
     if (!account?.budget) return []
     const used = Math.floor((account.spent / account.budget) * 100)
-    if (used < NEARLY_USED) return []
-    const isUsed = used >= 100
+    // Used up is also what leaves no room for one more step, see key-budget.ts.
+    const isUsed = isUsedUp(account)
+    if (!isUsed && used < NEARLY_USED) return []
     return [
       {
         ...{ tone: isUsed ? 'stands' : 'look', name: inLine(account.label, 80), project: null },

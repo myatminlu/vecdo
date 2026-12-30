@@ -13,7 +13,6 @@ import { OwnWordRow } from '../permission/OwnWordRow.tsx'
 import { beganWords, knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { pageVersion, updateRow } from '../shell/update-plan.ts'
-import { useCuts } from '../shell/use-cuts.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import { setKeepKeyboard, useKeepKeyboard } from './keyboard.ts'
 import page from './page.module.css'
@@ -79,7 +78,7 @@ export function GeneralPage({
   /** Only a Mac lets an app that an agent started take the keyboard this way. */
   const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
   const keepsKeyboard = useKeepKeyboard()
-  const { reviewer } = settings
+  const { reviewer, docker } = settings
   const sections: MenuSection[] = [
     {
       key: 'same',
@@ -167,7 +166,7 @@ export function GeneralPage({
           />
           <SettingsRow
             name="Tell a chat about the tasks it started"
-            detail="Vecdo wakes it when one finishes, asks or fails, with the same account. Never with an API key."
+            detail="Vecdo wakes it when one finishes, asks or fails, with the same account: with an API key as far as its budget."
             control={
               <Toggle
                 on={settings.wakeLeads ?? true}
@@ -211,6 +210,40 @@ export function GeneralPage({
           )}
         </SettingsList>
         {serviceProblem && <p className={page.problem}>{serviceProblem}</p>}
+        {/* As the owner asked on 2026-12-29. An engine from before that does not say it. */}
+        {docker && (
+          <>
+            <SettingsHeading title="Docker" />
+            <SettingsList>
+              <SettingsRow
+                wrap
+                name="Open Docker when work needs it"
+                detail="Vecdo opens it and starts the project's own containers, like its database. It installs and removes nothing."
+                control={
+                  <Toggle
+                    on={docker.opens}
+                    label="Open Docker when work needs it"
+                    onChange={(opens) => change({ docker: { ...docker, opens } })}
+                  />
+                }
+              />
+              {docker.opens && (
+                <SettingsRow
+                  wrap
+                  name="Close it again after the work"
+                  detail="Only when Vecdo opened it, nothing of yours runs in it, and nobody used it for 10 minutes."
+                  control={
+                    <Toggle
+                      on={docker.closes}
+                      label="Close Docker again after the work"
+                      onChange={(closes) => change({ docker: { ...docker, closes } })}
+                    />
+                  }
+                />
+              )}
+            </SettingsList>
+          </>
+        )}
         <SettingsHeading title="Changes" />
         <SettingsList>
           <SettingsRow
@@ -366,7 +399,7 @@ const CHECKING_MS = 700
 
 /** Updates: the version of Vecdo, a new one that is ready, and whether Vecdo looks for them by itself. Only in the app. */
 function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; goOnAfterRestart: boolean }) {
-  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart, useCuts(client))
+  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart, client)
   const refreshed = useRef(false)
   useEffect(() => {
     if (refreshed.current) return
@@ -430,7 +463,9 @@ function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; go
                 <Button
                   look="secondary"
                   disabled={button.disabled}
-                  onClick={() => (button.does === 'check' ? check() : restart(status.waitingFor ? 'now' : 'ask'))}
+                  onClick={() =>
+                    button.does === 'check' ? check() : restart(status.waitingFor === null ? 'ask' : 'now')
+                  }
                 >
                   {button.label}
                 </Button>
@@ -469,6 +504,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       "Push the task's own branch and open its pull request, unless you turn that on below.",
       'In the data guard, run a script that Vecdo cannot read first, unless you turn that on below. The chat lists all of them when the work is done.',
       "Move a branch forward to the server's commits, like git pull --ff-only, and open pages of this computer in a browser.",
+      'Work with an API key that you chose, as far as the monthly budget that you set for it.',
     ],
   },
   {
@@ -482,7 +518,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Running a script from the internet, like curl … | sh, and with Full access, once for each task, one that Vecdo cannot read first.',
       'In the data guard, changing or deleting your files outside the task, and a container that reaches more than the folders of the task, which then runs outside it.',
       'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
-      'Spending money, like with an API key or AI credits, and sites in the browser where you are signed in.',
+      'Spending money, like AI credits or an API key without a monthly budget, and sites in the browser where you are signed in.',
     ],
   },
   {
@@ -606,7 +642,8 @@ function AskMeFirst({ ask, change }: { ask: Settings['askBefore']; change: (chan
         />
         <SettingsRow
           name="Spending money"
-          detail="API keys and AI credits are only used when you allow it."
+          detail="AI credits, and an API key without a monthly budget. One with a budget is used as far as that without asking."
+          wrap
           control={<FixedValue>Always on</FixedValue>}
         />
       </SettingsList>

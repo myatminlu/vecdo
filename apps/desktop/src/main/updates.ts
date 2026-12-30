@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import { readInfo, stopEngine } from '@vecdo/engine/launch'
+import type { InstallNow } from '@vecdo/protocol'
 import { app, autoUpdater, net, powerMonitor } from 'electron'
 import electronUpdater from 'electron-updater'
 import {
@@ -37,7 +38,7 @@ import { startRelay } from './update-relay.ts'
 // the parts that changed. Without a signature of Vecdo, as the owner decided for now, it checks the digest that the
 // release gives, which it reads from GitHub over HTTPS.
 
-/** How often a restart that waits for the tasks asks the engine whether they are done. */
+/** How often a restart that waits asks the engine what still goes on. */
 const WAIT_EVERY_MS = 5_000
 
 /** What the user chose, and the version that ran last, in the folder of the app's own data. */
@@ -273,19 +274,20 @@ export function lookForUpdates(on: boolean): void {
   lookByItself(on && canScheduleAuto(status.state.kind, restarting))
 }
 
-/** How many turns the engine runs, 0 when none runs. */
-async function runningTurns(): Promise<number> {
+/** What goes on in the engine, which a restart would stop: how many turns, and what it installs or updates. */
+async function goingOn(): Promise<{ running: number; installing: InstallNow[] }> {
+  const nothing = { running: 0, installing: [] }
   const info = readInfo()
-  if (!info) return 0
+  if (!info) return nothing
   try {
     const client = await EngineClient.connect(info)
     try {
-      return (await client.request('engine.status', {})).running
+      return { ...nothing, ...(await client.request('engine.status', {})) }
     } finally {
       client.close()
     }
   } catch {
-    return 0 // an engine that does not answer runs nothing that a restart could stop
+    return nothing // an engine that does not answer runs nothing that a restart could stop
   }
 }
 
@@ -342,24 +344,31 @@ async function go(): Promise<void> {
   }
 }
 
-/** Restarts into the new version, or moves the app to Applications. Gives how many tasks run when it does not, yet. */
+/**
+ * Restarts into the new version, or moves the app to Applications. Gives how many tasks run when it does not, yet. One
+ * that waits for them also waits for what is installed or updated: an update of a CLI often waits for the same tasks, and
+ * begins in the moment that the last one ends. With `ask` the window has asked about that itself (`cutsOff`).
+ */
 export async function restartForUpdate(when: RestartWhen): Promise<number> {
   if (restarting) return 0
   const kind = status?.state.kind
   if (kind !== 'ready' && kind !== 'elsewhere') return 0
   clearInterval(waitTimer)
-  const running = when === 'now' ? 0 : await runningTurns()
-  if (running > 0 && when === 'ask') return running
-  if (running > 0) {
-    change({ waitingFor: running })
-    waitTimer = setInterval(() => {
-      void runningTurns().then((left) => {
-        if (left > 0) return change({ waitingFor: left })
-        clearInterval(waitTimer)
-        void go().catch(() => {})
-      })
-    }, WAIT_EVERY_MS)
-    return running
+  if (when !== 'now') {
+    const { running, installing } = await goingOn()
+    if (when === 'ask' && running > 0) return running
+    if (when === 'idle' && (running > 0 || installing.length > 0)) {
+      change({ waitingFor: running, installing })
+      waitTimer = setInterval(() => {
+        void goingOn().then((left) => {
+          if (left.running > 0 || left.installing.length > 0)
+            return change({ waitingFor: left.running, installing: left.installing })
+          clearInterval(waitTimer)
+          void go().catch(() => {})
+        })
+      }, WAIT_EVERY_MS)
+      return running
+    }
   }
   change({ waitingFor: null })
   await go()

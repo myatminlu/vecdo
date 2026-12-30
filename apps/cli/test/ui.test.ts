@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
-import type { Family } from '@vecdo/protocol'
+import { type Family, stateOf } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../../engine/src/adapter.ts'
 import { ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
@@ -32,6 +32,16 @@ const wrapped = (text: string) =>
       .split(' ')
       .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
       .join('\\s+'),
+  )
+
+/** Until Vecdo knows that nothing is open in any task, like whether their project is on GitHub. */
+const allDone = (client: EngineClient) =>
+  vi.waitFor(
+    async () => {
+      const chats = await client.request('chat.list', {})
+      expect(new Set(chats.map((chat) => stateOf(chat).is))).toEqual(new Set(['done']))
+    },
+    { timeout: 20_000, interval: 100 },
   )
 
 /** An engine with two accounts that repeat what they hear, and a repository. */
@@ -349,14 +359,15 @@ test('a task keeps its account after a switch at a limit, and what was written w
   }
   await vi.waitFor(failed, { timeout: 20_000, interval: 100 }) // with every account
   await send('/tasks')
-  await sees(/please-fail +failed/)
+  // It has not failed for good, and the list says when it goes on, or what it waits for.
+  await sees(/please-fail +watching · shop · Claude \w+ · Waits until its limit resets/)
   terminal.type('please')
   terminal.type(ENTER)
   await sees(/── please-fail ─.*❯ and then this.*Limit reached/s)
 })
 
 test('another account, another model and another task are chosen from lists', async () => {
-  const { open, add } = await setup()
+  const { open, add, connect } = await setup()
   await add('claude', 'Claude 1')
   const { terminal, sees, send, text } = await open()
   await sees('Echo Parrot · Echo')
@@ -385,8 +396,9 @@ test('another account, another model and another task are chosen from lists', as
   await send('/new third')
   await sees(/── third ─.*Done in/s)
 
+  await allDone(await connect())
   await send('/tasks')
-  await sees(/→ third +finished · shop · Echo Magpie\n +first +finished · shop · Claude 1/)
+  await sees(/→ third +done · shop · Echo Magpie\n +first +done · shop · Claude 1/)
   terminal.type(ESC)
   await sees('What next?')
   await send('/tasks')
@@ -658,7 +670,7 @@ test('an API key is shown with its budget and is never used without being chosen
   await alone.sees('no account chosen')
 
   await add('claude', 'Plan')
-  const { terminal, sees, send } = await open()
+  const { terminal, sees, send, text } = await open()
   await sees('Claude Plan · Echo')
   await send('/account')
   await sees(/Claude Company +API key …sk-1, costs money · \$10\.00 of \$10\.00 left this month/)
@@ -666,13 +678,21 @@ test('an API key is shown with its budget and is never used without being chosen
   terminal.type(ENTER)
   await sees('Claude Company · Echo · API key, $10.00 left')
   await send('hello')
-  // The task asks how much it may spend, before anything is spent.
-  await sees(
-    /Use the key "Company" for this task, up to \$5\?\s+Every message[^❯]*❯ 1 {2}Spend up to \$5\s+2 {2}Don't spend/,
-  )
-  terminal.type(ENTER)
+  // The user set its budget, so nobody is asked as far as that.
   await sees(/Done in \ds · \$1\.50/)
   await sees('API key, $8.50 left')
+  expect(await text(true)).not.toContain('Use the key')
+
+  // One more step like that costs more than what is left: the task does not begin, and says what helps.
+  await send('/budget 3')
+  await sees('Claude Company: $1.50 of $3.00 left this month.')
+  await send('once more')
+  await sees('Failed: The budget of "Company" for this month is used up: $1.50 of $3 is spent')
+  await sees('Give the key a larger budget with /budget, or choose another account or agent')
+  await sees('API key, $1.50 left')
+  await send('/budget 20')
+  await send('/continue')
+  await sees('API key, $17.00 left')
 })
 
 test('/exit is one command that "quit" finds too, and the task keeps running', async () => {
@@ -699,7 +719,7 @@ test('/exit is one command that "quit" finds too, and the task keeps running', a
   // Another word for a command completes its argument like the command itself.
   const { terminal, sees } = await open()
   terminal.type('/resume long-q')
-  await sees(/→ long-quit-one-two-three +running/)
+  await sees(/→ long-quit-one-two-three +working/)
 })
 
 test('/pause holds the open task at a safe point and /unpause goes on with it', async () => {
@@ -763,12 +783,14 @@ test('/status and /diff show what the task has changed, also what is not committ
   await sees('Done in')
   await send('/diff')
   await sees('Nothing has changed yet.')
-  const [workspace] = await (await connect()).request('workspace.list', {})
+  const client = await connect()
+  const [workspace] = await client.request('workspace.list', {})
+  await allDone(client)
   writeFileSync(join(workspace?.path ?? '', 'README.md'), 'x\ny\n')
   writeFileSync(join(workspace?.path ?? '', 'new.txt'), 'new\n')
   await send('/status')
   await sees(
-    /Task +make-changes · finished\s+Branch +vecdo\/make-changes\s.*Changed +2 files, \+3 −1 · \/diff\s+Account +Echo Parrot/s,
+    /Task +make-changes · done\s+Branch +vecdo\/make-changes\s.*Changed +2 files, \+3 −1 · \/diff\s+Account +Echo Parrot/s,
   )
   await sees(/At a limit +stop and wait for you/)
   await send('/diff')

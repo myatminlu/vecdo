@@ -301,7 +301,7 @@ test('tasks that cost money stay paused, and all others go on', async () => {
   expect(none).toHaveBeenCalledTimes(1)
 })
 
-test('only a task that they named themselves goes on with an account that was paused since', async () => {
+test('only a task that they named themselves goes on with an account that was paused since, and none as if they pressed it', async () => {
   const words = { by: 'words', messageId: id(60), words: 'Resume all tasks started today', at: 1 } as const
   for (const [because, chosen] of [
     [words, false],
@@ -309,7 +309,8 @@ test('only a task that they named themselves goes on with an account that was pa
   ] as const) {
     const resume = vi.fn(async (_: object, _options: { chosen?: boolean }) => ({ keys: [] }))
     await tools({ resume, because }).does('pause.resume', { chatIds: ['Fix the login'] })
-    expect(resume.mock.calls.map(([, options]) => options)).toEqual([{ chosen }])
+    // So none goes on with an API key that they did not tick, or whose budget is used up (`Pauses.resume`).
+    expect(resume.mock.calls.map(([, options]) => options)).toEqual([{ chosen, byHand: false }])
   }
 })
 

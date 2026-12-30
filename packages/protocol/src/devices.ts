@@ -164,11 +164,13 @@ export const GOVERNING = [
   'vecdoBot',
   // How long Talk shows what it will do before it does it, and what Google gets.
   'voice',
+  // Whether Vecdo opens and closes an app of the user by itself.
+  'docker',
 ] as const
 export const isGoverning = (key: string): boolean => (GOVERNING as readonly string[]).includes(key)
 
 /** The settings of which each switch is granted by itself, since one request can change only some of them. */
-const IN_PARTS = new Set(['askBefore', 'decider', 'fullAccess', 'vecdoBot', 'voice'])
+const IN_PARTS = new Set(['askBefore', 'decider', 'fullAccess', 'vecdoBot', 'voice', 'docker'])
 
 /** What a value of a governing setting grants: one subject, or one for each of its switches. */
 export function settingSubjects(key: string, value: unknown): Subject[] {

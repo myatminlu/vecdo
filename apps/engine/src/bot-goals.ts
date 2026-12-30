@@ -21,7 +21,7 @@ import { isUnderWay, type Member, membersOf } from './managing.ts'
 import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } from './store.ts'
 import { readTodo, type WrittenGoal } from './vecdo-bot-board.ts'
 import { count, upperFirst } from './vecdo-bot-lines.ts'
-import { endedAs, notFine, type Stands, standsNow } from './while-away.ts'
+import { endedAs, hasPassed, notFine, type Stands, standsNow } from './while-away.ts'
 
 // How the goals of the user go on that Vecdo Bot works at, as the owner asked on 2026-12-26: they say once what they want,
 // go away, see at a glance where it is, and get what came out of it. The bot writes the steps (its todo list), and the
@@ -461,9 +461,9 @@ export class BotGoals {
     if (pull?.state === 'closed') {
       return step('look', `Its pull request #${pull.number} was closed and not merged`, pull.since)
     }
-    const against = notFine(events, at, pull, null)
-    if (against) return as('look', against)
     const tested = this.#testedOf(chat, pull)
+    const against = notFine(events, at, pull, null, tested.github)
+    if (against) return as('look', against)
     if (tested.here === 'failed') return step('look', 'Its last checks did not pass')
     // One that was put away is not asked about any more, so what GitHub said last does not hold it up for long.
     const isAsked = workspace.archivedAt === null || (pull && now - pull.at < ASKS_MS)
@@ -524,8 +524,7 @@ export class BotGoals {
   /** Whether the work of a task that ended was tested: by the checks that Vecdo ran, or by those on GitHub. */
   #testedOf(chat: Chat, pull: KnownPull | undefined): Tested {
     // Also those of one that was merged say nothing of what the task did after that, nor of what it did not push.
-    const github = pull?.passed === true && pull.covers !== undefined && pull.covers === chat.lastTurn?.id
-    return { here: this.#checksOf(chat), github }
+    return { here: this.#checksOf(chat), github: hasPassed(pull, chat.lastTurn?.id) }
   }
 
   #checksOf(chat: Chat): Tested['here'] {
@@ -548,9 +547,12 @@ export class BotGoals {
       // One that was cut off or stopped may have changed what no check has seen.
       if (turn.status !== 'finished') return 'none'
       const checks = new Map(
-        (ends.get(turn.id) ?? []).flatMap((event) => (event.type === 'check.finished' ? [[event.name, event.ok]] : [])),
+        (ends.get(turn.id) ?? []).flatMap((event) => (event.type === 'check.finished' ? [[event.name, event]] : [])),
       )
-      if (checks.size > 0) return [...checks.values()].includes(false) ? 'failed' : 'passed'
+      const failed = [...checks.values()].filter(({ ok }) => !ok)
+      if (failed.some(({ needs }) => !needs)) return 'failed'
+      // One that lacked a service of the project says nothing of the code, and what it was for nobody tested.
+      if (checks.size > 0) return failed.length > 0 ? 'none' : 'passed'
     }
     return 'none'
   }

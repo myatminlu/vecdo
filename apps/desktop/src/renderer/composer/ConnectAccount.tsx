@@ -22,7 +22,16 @@ import {
   useConnect,
 } from '../accounts/connecting.ts'
 import { SigningIn, Since } from '../accounts/SigningIn.tsx'
-import { cancelSignIn, NEEDS, type SignIn, signInTo, useSignIns } from '../accounts/sign-ins.ts'
+import {
+  cancelSignIn,
+  type FailedSignIn,
+  forgetFailed,
+  NEEDS,
+  type SignIn,
+  signInTo,
+  useFailedSignIns,
+  useSignIns,
+} from '../accounts/sign-ins.ts'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
 import iconDone from '../assets/icon-done-12.svg'
@@ -55,6 +64,8 @@ const isUnderWay = ({ step }: Connect) => step !== 'failed' && step !== 'done'
 interface Now {
   connect: Connect | null
   signIn: SignIn | undefined
+  /** The sign-in that did not work, while no other one runs. */
+  failed: FailedSignIn | undefined
   account: Account | undefined
   /** What the window connects for another agent than the one of the box, and what the next connect of the box stops. */
   beside: string | null
@@ -63,16 +74,20 @@ interface Now {
 function useNow(connecting: ConnectWith | null, only: Only | undefined): Now {
   const running = useConnect(connecting?.client ?? null)
   const signIns = useSignIns(connecting?.client ?? null)
+  const failures = useFailedSignIns(connecting?.accounts ?? [])
   // The message of a box for one agent only does not wait for an account that it cannot use.
   const isOurs = (family: Family | undefined) => family !== undefined && (!only || family === only.family)
-  const connect = running && isOurs(running.family) ? running : null
+  // Why its sign-in did not work is no more, like after a new one in Accounts: then that one stands here.
+  const isOver = running?.step === 'failed' && running.problem === null && !failures.some(({ id }) => id === running.id)
+  const connect = running && isOurs(running.family) && !isOver ? running : null
   // One of another screen: the engine says which account it has, which can be another one than its own id.
-  const accountOf = ({ id, answer }: SignIn) => connecting?.accounts.find((a) => a.id === (answer?.accountId ?? id))
-  const signIn = connect
-    ? signIns.find(({ id }) => id === connect.id)
-    : signIns.findLast((one) => isOurs(accountOf(one)?.family))
+  const accountOf = ({ account }: SignIn | FailedSignIn) => connecting?.accounts.find(({ id }) => id === account)
+  const isHere = (one: SignIn | FailedSignIn) => (connect ? one.id === connect.id : isOurs(accountOf(one)?.family))
+  const signIn = signIns.findLast(isHere)
+  const failed = signIn ? undefined : failures.findLast(isHere)
+  const shown = signIn ?? failed
   return {
-    ...{ connect, signIn, account: signIn && accountOf(signIn) },
+    ...{ connect, signIn, failed, account: shown && accountOf(shown) },
     beside: running && !connect && isUnderWay(running) ? running.name : null,
   }
 }
@@ -335,11 +350,11 @@ function ConnectMenu({
 
 /**
  * How far the account is that the boxes of this window connect, with the way out at every step, and that what is written
- * stays. A sign-in that was begun on another screen, like in the setup, stands here too.
+ * stays. A sign-in that was begun on another screen, like in the setup, stands here too, also when it did not work.
  */
 function Steps({
   connecting: { client, accounts },
-  now: { connect, signIn, account },
+  now: { connect, signIn, failed, account },
   missing,
   written,
   nudges,
@@ -358,26 +373,28 @@ function Steps({
   onFree: () => void
 }) {
   // The second press of a double click on "Try again" does not cancel what the first one began.
-  const meant = useMeant(`${connect?.step} ${connect?.since}`)
+  const meant = useMeant(`${connect?.step} ${connect?.since} ${failed?.at}`)
   const family = connect?.family ?? account?.family
   if (!family) return null
   const name = connect?.name ?? account?.label ?? FAMILY_NAMES[family]
   const again = () => {
+    const other = signIn ?? failed
     if (connect) {
       connectAgain(client, accounts)
       onBegin(connect.id)
-    } else if (signIn && account && signIn.method === 'account.login') {
-      // From then on it is one of this box, which says what goes wrong with it.
-      cancelSignIn(client, signIn.id)
+    } else if (other && account && other.method === 'account.login') {
+      // From then on it is one of this box.
+      cancelSignIn(client, other.id)
       onBegin(connectAccount(client, accounts, family as AgentFamily, account))
-    } else if (signIn) void signInTo(client, signIn.id, signIn.method).catch(() => {})
+    } else if (other && account) void signInTo(client, account, other.method).catch(() => {})
   }
   const drop = () => {
     if (connect) dropConnect(client)
     else if (signIn) cancelSignIn(client, signIn.id)
+    if (failed) forgetFailed(failed.account)
     onFree()
   }
-  const step = connect?.step ?? 'waits'
+  const step = connect?.step ?? (signIn ? 'waits' : 'failed')
   if (step === 'done')
     return (
       <div className={styles.line}>
@@ -403,7 +420,7 @@ function Steps({
           <div className={styles.row}>
             {step === 'failed' ? (
               <p className={styles.text} role="alert">
-                <strong className={styles.strong}>{name} is not connected.</strong> {connect?.problem}
+                <strong className={styles.strong}>{name} is not connected.</strong> {connect?.problem ?? failed?.why}
               </p>
             ) : step === 'installs' ? (
               <p className={styles.text}>

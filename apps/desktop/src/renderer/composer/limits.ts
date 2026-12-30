@@ -1,14 +1,20 @@
+import type { EngineClient } from '@vecdo/client'
 import {
   type Account,
   ago,
+  budgetLeft,
   type Chat,
+  dollars,
+  isUsedUp,
   LIMITS_FRESH_MS,
   type LimitWindow,
+  leftOfBudget,
   loginsByLeft,
   nextAccount,
   percentLeft,
   runsOutAt,
   type Settings,
+  wholeCents,
 } from '@vecdo/protocol'
 
 // What Menu / Limits shows, without React, so that tests can check it.
@@ -133,40 +139,82 @@ export function contextRow(context: Chat['context']): Row | null {
   }
 }
 
-const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`
-
-/** What a key may still spend in this calendar month. */
-export function budgetRow({ budget, spent }: Account, now = Date.now()): Row {
-  const cap = budget ?? 0
-  const left = Math.max(0, cap - spent)
-  const percent = cap ? (left / cap) * 100 : 0
+/** When the budgets of all keys start again, like "1 January". */
+export function nextMonth(now = Date.now()): string {
   const next = new Date(now)
   next.setMonth(next.getMonth() + 1, 1)
+  return `${next.getDate()} ${next.toLocaleDateString('en-US', { month: 'long' })}`
+}
+
+/** A key turns amber where Vecdo tells the user of its budget, once 80% of it is spent, so that both say the same. */
+export const LOW_BUDGET = 20
+
+/**
+ * What a key may still spend in this calendar month. An agent stops before the last of it is spent, where one more step
+ * could cost more than that, so a budget that is used up can have something left (`isUsedUp`).
+ */
+export function budgetRow(account: Account, now = Date.now()): Row {
+  const { budget, spent } = account
+  const [name, was] = ['This month', dollars(Math.round(spent * 100) / 100)]
+  if (budget === null) {
+    const none = { left: 'No budget', word: '' as const, low: false, ticks: [], when: 'Asks before it spends' }
+    return { name, ...none, happens: `${was} spent so far` }
+  }
+  const left = budgetLeft(account) ?? 0
+  const percent = (left / budget) * 100
+  const used = isUsedUp(account)
+  const low = used || percent <= LOW_BUDGET
   return {
-    name: 'This month',
-    left: dollars(Math.floor(left * 100) / 100),
-    low: percent <= 10,
-    ticks: meter(percent, 0, percent <= 10),
-    happens: `${dollars(Math.round(spent * 100) / 100)} used so far`,
-    when: `Resets ${next.getDate()} ${next.toLocaleDateString('en-US', { month: 'long' })}`,
+    ...{ name, left: dollars(wholeCents(left)), low, ticks: meter(percent, 0, low) },
+    happens: used ? `Used up at ${was}` : `${was} spent so far`,
+    when: `Resets ${nextMonth(now)}`,
   }
 }
 
+/**
+ * What is left of the budget of a key, always with the whole of it and never as a percent, like "$0.35 of $20 left":
+ * wherever a key stands, the user sees that it is money, and how far it goes.
+ */
+export function keyLeft(account: Pick<Account, 'budget' | 'spent'>): string {
+  const left = leftOfBudget(account)
+  return left === null ? 'No budget' : `${left} left`
+}
+
 /** What the heading of an account says on the right: its plan, or the budget of a key. */
-export const planOf = (account: Account) =>
-  account.kind === 'key'
-    ? `Up to ${dollars(account.budget ?? 0)} a month`
-    : account.info?.plan
-      ? `${account.info.plan} plan`
-      : ''
+export const planOf = ({ kind, budget, info }: Account) =>
+  kind === 'key' ? budgetName(budget) : info?.plan ? `${info.plan} plan` : ''
+
+/** The budget of a key, like "Up to $20 a month". */
+export const budgetName = (budget: number | null) =>
+  budget === null ? 'No monthly budget' : `Up to ${dollars(budget)} a month`
 
 /**
  * Where a task goes when the account is used up: the login of the same agent with the most left, while going on with
- * another account is turned on. `null`: Vecdo asks the user, as it always does for a key.
+ * another account is turned on, also from a key at the end of its budget. `null`: it stops, and the user says how it goes
+ * on.
  */
 export function thenOf(accounts: Account[], account: Account, model: string, settings: Pick<Settings, 'autoSwitch'>) {
-  if (account.kind === 'key' || !settings.autoSwitch) return null
-  return nextAccount(accounts, account, model)
+  return settings.autoSwitch ? nextAccount(accounts, account, model) : null
+}
+
+/** What happens at the end of an account that no other one follows, or what has happened when it is there already. */
+export function endsWith(account: Pick<Account, 'kind' | 'budget' | 'spent' | 'budgetTold'>): string {
+  if (account.kind === 'login') return 'Then Vecdo asks you'
+  if (account.budget === null) return 'It asks before a task spends, and after each $5'
+  return isUsedUp(account) ? 'Its tasks stopped at a safe point' : 'Then its tasks stop at a safe point'
+}
+
+/** What a task has spent with API keys in this month. `null`: the engine could not say it. */
+export async function spentWithKeys(
+  client: Pick<EngineClient, 'request'>,
+  workspaceId: string,
+  now = Date.now(),
+): Promise<number | null> {
+  const start = new Date(new Date(now).getFullYear(), new Date(now).getMonth(), 1).getTime()
+  const usage = await client.request('usage.get', { edges: [start, now + 1] }).catch(() => null)
+  if (!usage) return null
+  const task = usage.projects.flatMap(({ tasks }) => tasks).find((one) => one.workspaceId === workspaceId)
+  return task?.amount.dollars.key ?? 0
 }
 
 /** The other logins of the same agent that have something left, the most first, for "Send it with another account". */

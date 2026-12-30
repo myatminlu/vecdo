@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "aad213d4-cc02-4dcf-a13f-b4b430ba6ef7",
+  "id": "9936714e-7466-478a-96d1-b1bc79131441",
   "prevIds": [
     "6083be4c-75e9-4176-8aa8-3fa7a6b3d192"
   ],
@@ -212,6 +212,16 @@
       "table": "account",
       "name": "budget",
       "type": "real",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "account",
+      "name": "budget_told",
+      "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -1011,16 +1021,6 @@
     {
       "table": "chat",
       "name": "outside",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "chat",
-      "name": "outside_by_bot",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -3189,16 +3189,6 @@
       "entityType": "columns"
     },
     {
-      "table": "passed",
-      "name": "ended",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
       "table": "pause_request",
       "name": "id",
       "type": "text",
@@ -3425,16 +3415,6 @@
       "notNull": true,
       "autoincrement": false,
       "default": "'guarded'",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "project",
-      "name": "kept_guarded",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "false",
       "generated": null,
       "entityType": "columns"
     },

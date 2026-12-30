@@ -12,6 +12,7 @@ import {
   newTaskStart,
   type Settings,
 } from '@vecdo/protocol'
+import { budgetRow, keyLeft } from './limits.ts'
 
 // What the account and model menu offers, without React, so that tests can check it.
 
@@ -250,12 +251,10 @@ export function pickModel(
   return login ? { account: login, model: choice.model.id, effort } : null
 }
 
-/** What is left of an account, for its row: the percent of a login for the model, or the dollars of a key. */
+/** What is left of an account, for its row: the percent of a login for the model, or the dollars of a key and its budget. */
 export function leftLabel(account: Account, model: string | null): { text: string; low: boolean } {
-  if (account.kind === 'key') {
-    const left = Math.max(0, (account.budget ?? 0) - account.spent)
-    return { text: `$${Math.floor(left)}`, low: left <= ((account.budget ?? 0) * LOW_LEFT) / 100 }
-  }
+  if (account.kind === 'key')
+    return { text: account.budget === null ? 'Asks first' : keyLeft(account), low: budgetRow(account).low }
   if (!account.info?.signedIn) return { text: 'Not signed in', low: true }
   if (loginChanged(account)) return { text: 'Someone else now', low: true }
   const { left: known, sure } = leftNow(account, model)

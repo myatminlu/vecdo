@@ -188,6 +188,8 @@ const SWITCHES: Record<string, [on: string, off: string]> = {
     'ask before scripts that Vecdo cannot read first',
     'stop asking before scripts that Vecdo cannot read first, in the data guard',
   ],
+  'docker.opens': ['open Docker by itself when work needs it', 'stop opening Docker by itself'],
+  'docker.closes': ['close Docker again when it opened it itself', 'leave Docker open that it opened itself'],
   'decider.merge': ['let the Decider merge when everything is green', 'stop the Decider from merging'],
 }
 
@@ -213,6 +215,16 @@ export function settingInWords(key: string, value: unknown): string[] {
         const logins = Array.isArray(each) ? each.length : 0
         return `let Vecdo Bot use ${logins} ${logins === 1 ? 'account' : 'accounts'} that you ticked`
       }
+      if (part === 'keys') {
+        const keys = Array.isArray(each) ? each.length : 0
+        if (keys === 0) return 'let the tasks of Vecdo Bot use no API key'
+        return `let the tasks of Vecdo Bot spend the budget of ${keys} ${keys === 1 ? 'API key' : 'API keys'} that you ticked`
+      }
+      if (part === 'keysAtLimit') {
+        return each
+          ? 'let the tasks of Vecdo Bot go on with a ticked API key by themselves when no ticked account has anything left'
+          : 'stop the tasks of Vecdo Bot from going on with an API key by themselves'
+      }
       if (part === 'agents' && each === null)
         return 'let as many agents of Vecdo Bot work at once as this computer has room for'
       if (part === 'tasksADay' && each === null) return 'let Vecdo Bot start as many tasks a day as the work needs'
@@ -235,10 +247,10 @@ export function settingInWords(key: string, value: unknown): string[] {
       return `keep ${what} yours ${each === 'web' ? 'in web frontends' : 'in every project'}`
     })
   }
-  if (key === 'askBefore' && value && typeof value === 'object') {
+  if ((key === 'askBefore' || key === 'docker') && value && typeof value === 'object') {
     return Object.entries(value).map(([part, each]) => {
-      const words = SWITCHES[`askBefore.${part}`]
-      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set askBefore.${part}`
+      const words = SWITCHES[`${key}.${part}`]
+      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set ${key}.${part}`
     })
   }
   const words = SWITCHES[key]

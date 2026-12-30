@@ -323,6 +323,24 @@ test('antigravity on Windows: what agy says when a sign-in fails is shown withou
   expect(adapter.diagnose(account).join('\n')).not.toContain('ya29.not-for-anyone-at-all')
 })
 
+test('antigravity on Windows: that agy did not reach Google is told in plain words, and its own are for the diagnostics', async () => {
+  const { adapter, pages, account, comeBack } = signingIn()
+  // As agy says it where it has no network, like the real one in windows-antigravity.test.ts.
+  const words = (address: string) =>
+    `Error: token exchange failed: Post "${address}": dial tcp: lookup oauth2.googleapis.com: no such host`
+  vi.stubEnv('FAKE_CANCEL_WORDS', words('https://oauth2.googleapis.com/token?code=made-up'))
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const failed = adapter.login(account).catch((error: Error) => error)
+  await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
+  await comeBack(pages[0] ?? '', { error: 'access_denied' })
+  expect(String(await failed)).toBe(
+    'RequestError: Antigravity could not reach its server. Check the internet connection, then try again.',
+  )
+  const said = adapter.diagnose(account).join('\n')
+  expect(said).toContain(`agy ended with 1: ${words('https://oauth2.googleapis.com/…')}`)
+  expect(said).not.toContain('made-up')
+})
+
 test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long, leaves nothing that listens', async () => {
   const { adapter, pages, account, comeBack } = signingIn({ loginTimeoutMs: 1_500 })
   const stop = new AbortController()

@@ -1,0 +1,17 @@
+/* The icon of a check in its colour. While it runs or waits it has the dot of a step that does. */
+.mark {
+  flex: none;
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+}
+
+.runs {
+  composes: markRunning from "./Conversation.module.css";
+}
+
+.waits {
+  composes: markWaits from "./Conversation.module.css";
+}

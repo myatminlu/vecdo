@@ -2,8 +2,18 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
-import { AGENT_NAMES, FAMILY_NAMES, type Family, type Params, RequestError, type Result } from '@vecdo/protocol'
+import {
+  AGENT_NAMES,
+  FAMILY_NAMES,
+  type Family,
+  type InstallNow,
+  type Params,
+  RequestError,
+  type Result,
+} from '@vecdo/protocol'
+import type { AgentAdapter } from './adapter.ts'
 import { cleanEnv } from './agent-process.ts'
+import { type CliBefore, keepBefore } from './cli-before.ts'
 import { causeOf, follow, type Source } from './downloads.ts'
 import { findPrograms } from './guard.ts'
 import { createOwn, makeOwnFolder } from './own-files.ts'
@@ -19,11 +29,11 @@ import {
 } from './own-git.ts'
 import {
   endsWithItsProgram,
+  endTree,
   findOnPath,
   foundProgram,
   type freeOn,
   isWindows,
-  killTree,
   realPath,
   systemProgram,
   windowsPowerShell,
@@ -141,8 +151,11 @@ export function needGit(dataDir?: string): void {
   if (!findGit(dataDir).path) throw new RequestError('not_found', NO_GIT)
 }
 
-/** The installers that run, so that a second click or a repeated request waits for the same one. */
-const running = new Map<string, { update: boolean; work: Promise<Result<'agent.install'>> }>()
+/**
+ * The installers that run, so that a second click or a repeated request waits for the same one. `cancel`: the user wants
+ * no more of it.
+ */
+const running = new Map<string, { update: boolean; cancel: AbortController; work: Promise<Result<'agent.install'>> }>()
 const slot = (dataDir: string, what: What) => join(realPath(dataDir), what)
 
 /** Runs the installer, and says whether it worked, with the end of what it printed. */
@@ -153,19 +166,39 @@ export function install(
   const key = slot(installing.dataDir, what)
   const already = running.get(key)
   if (already) return already.work
-  const work = (what === 'git' ? installGit(update, installing) : installCli(what, update, installing))
-    .then(async (result) => {
-      if (!result.ok || what === 'git' || installing.signal?.aborted) return result
-      return (await installing.afterChange?.(what)) ?? result
-    })
-    .finally(() => running.delete(key))
-  running.set(key, { update, work })
+  const cancel = new AbortController()
+  const work = (
+    what === 'git' ? installGit(update, installing) : installCli(what, update, installing, cancel.signal)
+  ).finally(() => running.delete(key))
+  running.set(key, { update, cancel, work })
   return work
+}
+
+/**
+ * Cancels the installer or the updater of a CLI that runs, and waits until it has ended with all that it started and the
+ * CLI is as it was before, so that the next one can begin at once. It ends only what `install` began itself.
+ */
+export async function cancelInstall(dataDir: string, what: CliFamily): Promise<void> {
+  const one = running.get(slot(dataDir, what))
+  one?.cancel.abort()
+  await one?.work.catch(() => {}) // whoever began it hears why
 }
 
 export function cliMaintenance(dataDir: string, family: CliFamily): 'install' | 'update' | undefined {
   const work = running.get(slot(dataDir, family))
   return work && (work.update ? 'update' : 'install')
+}
+
+/**
+ * What is installed or updated now, which the end of the engine would cut off. Not what the user has just cancelled, nor
+ * a newer git in place of Vecdo's own, which the next start gets by itself.
+ */
+export function installsNow(dataDir: string): InstallNow[] {
+  return (['git', ...CLI_FAMILIES] as const).flatMap((what) => {
+    const one = running.get(slot(dataDir, what))
+    if (!one || one.cancel.signal.aborted || (what === 'git' && one.update)) return []
+    return [{ what, update: one.update }]
+  })
 }
 
 export function ensureCliReady(dataDir: string, family: Family): void {
@@ -217,36 +250,117 @@ async function installGit(
   })
 }
 
+/** A CLI as `detect` of its adapter finds it. An error: it is there and does not start. */
+type Found = { path: string; version: string | null } | Error | null
+
+const works = (found: Found): found is Exclude<Found, Error | null> => found !== null && !(found instanceof Error)
+
 /**
- * Runs the script of the CLI's maker, the one of `irm <address> | iex` on its page, as a file. Vecdo gets it itself, over
- * https only and only from the maker's own servers, also where the address leads elsewhere, and keeps it in its data
- * folder to run it with Windows PowerShell. Not as `irm | iex` in a hidden PowerShell with -EncodedCommand, as before:
- * antivirus programs stop that as software that hijacks an app, like McAfee on the computer of a tester on 2026-12-12.
+ * Installs or updates a CLI, unless it is there already. What does not end well leaves the CLI as it was before, whoever
+ * ended it: the user (`cancel`), the end of the engine or the installer itself. What counts then is what is there, not
+ * what was pressed or what the installer said.
  */
 async function installCli(
   what: CliFamily,
   update: boolean,
-  { adapters, dataDir, scriptCommand, get = fetch, fetchMs = FETCH_MS, signal, beforeChange }: Installing,
+  installing: Installing,
+  cancel: AbortSignal,
 ): Promise<Result<'agent.install'>> {
+  const { adapters, dataDir, signal: closing } = installing
   const adapter = adapters[what]
   const script = adapter.installScript?.() ?? null
   if (!script) {
     throw new RequestError('invalid', `Vecdo cannot install ${what} on this computer. Its own page says how.`)
   }
   const name = AGENT_NAMES[what]
+  const look = async (): Promise<Found> => (await adapter.detect?.().catch((error: Error) => error)) ?? null
   // One that does not run is as good as none, like the half of a file that an installer left when a restart ended it: the
-  // installer puts a whole one in its place.
-  const found = await adapter.detect?.().catch((error: Error) => error)
+  // installer puts a whole one in its place, or else `removeHalf` of its adapter makes room for that.
+  const found = await look()
   if (update && found instanceof Error) {
     throw new RequestError('invalid', `This computer does not start ${name} (${found.message}). Install it again.`)
   }
   const before = found instanceof Error ? null : found
-  if (!update && before) return { ok: true, output: `${name} is already installed.` }
+  const refreshed = async (result: Result<'agent.install'>) =>
+    closing?.aborted ? result : ((await installing.afterChange?.(what)) ?? result)
+  if (!update && before) return refreshed({ ok: true, output: `${name} is already installed.` })
   if (update && (!before || !canUpdateCli(adapters, what, before.path))) {
     throw new RequestError('invalid', `Update ${name} using the installer or package manager that installed it.`)
   }
-  const command = update && before && adapter.updateCli?.(before.path)
+  const folder = join(dataDir, SCRIPTS)
+  let kept: CliBefore | null = null
+  if (before && makeOwnFolder(folder, dataDir)) {
+    try {
+      kept = await keepBefore(before.path, join(folder, `${what}.before`))
+    } catch {
+      return { ok: false, output: `The disk has no room to update ${name}. Make room on it, then try again.` }
+    }
+  }
+  try {
+    const signal = closing ? AbortSignal.any([closing, cancel]) : cancel
+    const ran = await runInstaller(what, before?.path ?? null, script, { ...installing, signal })
+    const result = ran.ok ? await refreshed(ran) : ran
+    if (result.ok) return result
+
+    // One that is whole, as its installer says, stays also when this computer does not start it: a virus scanner may hold
+    // it, and the user allow it there.
+    if (!ran.ok) await adapter.removeHalf?.().catch(() => {}) // held by something: the next installer tries again
+    let now = await look()
+    let isBack = false
+    if (!works(now) && (await kept?.putBack())) {
+      now = await look()
+      isBack = works(now)
+    }
+    if (closing?.aborted) return result
+    if (!cancel.aborted) return isBack ? { ...result, output: withMore(result.output, IS_BACK) } : result
+    // It was done already when the user cancelled it, and only its last words were missing.
+    if (works(now) && !isBack && (!before || isOther(now, before))) {
+      return await refreshed({ ok: true, output: `${name} is ${update ? 'updated' : 'installed'}.` })
+    }
+    if (before && !works(now)) {
+      const why = now ? `does not start any more (${now.message})` : 'is gone'
+      return { ok: false, output: `The update was cancelled, but ${name} ${why}. Install it again.` }
+    }
+    return wasCancelled(what, update)
+  } finally {
+    kept?.forget()
+  }
+}
+
+/** The answer to who began an installation or an update that the user cancelled: nothing of it is there, and nothing failed. */
+export const wasCancelled = (what: CliFamily, update: boolean): Result<'agent.install'> => ({
+  ...{ ok: false, cancelled: true },
+  output: `The ${update ? 'update' : 'installation'} of ${AGENT_NAMES[what]} was cancelled.`,
+})
+
+/** After why an update did not work, where it had left nothing that starts. */
+const IS_BACK = 'Vecdo put the earlier version back.'
+
+/** `text` with one more sentence in its last line, which is the one that the app shows. */
+const withMore = (text: string, more: string) => (text ? `${text}${/[.!?]$/.test(text) ? '' : '.'} ${more}` : more)
+
+/** Whether it surely has another version than before. */
+const isOther = (now: { version: string | null }, before: { version: string | null }) =>
+  now.version !== null && before.version !== null && now.version !== before.version
+
+/**
+ * Runs the updater of the CLI at `program`, or else the script of the CLI's maker, the one of `irm <address> | iex` on
+ * its page, as a file. Vecdo gets it itself, over https only and only from the maker's own servers, also where the
+ * address leads elsewhere, and keeps it in its data folder to run it with Windows PowerShell. Not as `irm | iex` in a
+ * hidden PowerShell with -EncodedCommand, as before: antivirus programs stop that as software that hijacks an app, like
+ * McAfee on the computer of a tester on 2026-12-12.
+ */
+async function runInstaller(
+  what: CliFamily,
+  program: string | null,
+  script: NonNullable<ReturnType<NonNullable<AgentAdapter['installScript']>>>,
+  { adapters, dataDir, scriptCommand, get = fetch, fetchMs = FETCH_MS, signal, beforeChange }: Installing,
+): Promise<Result<'agent.install'>> {
+  const adapter = adapters[what]
+  const name = AGENT_NAMES[what]
+  const command = program !== null && adapter.updateCli?.(program)
   if (command) {
+    if (signal?.aborted) return STOPPED
     beforeChange?.()
     return run(command, dataDir, installerEnv(true), signal)
   }
@@ -272,21 +386,23 @@ async function installCli(
   if (!makeOwnFolder(folder, dataDir)) throw new Error(`${folder} could not be made`)
   const file = join(folder, `${what}-${randomUUID()}.${script.interpreter ? 'sh' : 'ps1'}`)
   createOwn(file, script.interpreter ? text : readableByPowerShell(text))
-  const result = await Promise.resolve()
-    .then(() => {
+  let result = STOPPED
+  try {
+    if (program === null) await adapter.removeHalf?.().catch(() => {}) // held by something: the installer says so
+    if (!signal?.aborted) {
       beforeChange?.()
       const command =
         scriptCommand?.(file) ??
         (script.interpreter ? [systemProgram(script.interpreter), file] : inWindowsPowerShell(file))
-      return run(command, folder, installerEnv(!!script.interpreter), signal)
-    })
-    .finally(() => {
-      try {
-        rmSync(file, { force: true })
-      } catch {
-        // Held by something, like an antivirus that looks at it: a file of another run is never run again.
-      }
-    })
+      result = await run(command, folder, installerEnv(!!script.interpreter), signal)
+    }
+  } finally {
+    try {
+      rmSync(file, { force: true })
+    } catch {
+      // Held by something, like an antivirus that looks at it: a file of another run is never run again.
+    }
+  }
   if (result.ok || script.interpreter) return result.ok ? result : { ...result, help: yourself }
   const why = NO_SCRIPTS.test(result.output)
     ? 'A policy of this computer lets PowerShell run no installer as a file.'
@@ -374,14 +490,20 @@ function installerEnv(posix = false): NodeJS.ProcessEnv {
   return env
 }
 
-/** Runs an installer, and says whether it worked, with the end of what it printed. */
+/** What an installer says that did not begin because the engine ends. Who cancelled one hears that instead. */
+const STOPPED: Result<'agent.install'> = { ok: false, output: 'Vecdo is shutting down.' }
+
+/**
+ * Runs an installer, and says whether it worked, with the end of what it printed. One that is stopped answers once
+ * nothing of it runs any more.
+ */
 function run(
   [file = '', ...args]: string[],
   cwd = homedir(),
   env = installerEnv(),
   signal?: AbortSignal,
 ): Promise<Result<'agent.install'>> {
-  if (signal?.aborted) return Promise.resolve({ ok: false, output: 'Vecdo is shutting down.' })
+  if (signal?.aborted) return Promise.resolve(STOPPED)
   if (!isAbsolute(file)) return Promise.resolve({ ok: false, output: 'The installer did not provide a program path.' })
   return new Promise((resolve) => {
     let output = ''
@@ -396,23 +518,22 @@ function run(
       detached: !isWindows,
       windowsHide: true,
     })
-    const stop = () => killTree(child)
+    let ending: Promise<void> | null = null
+    const stop = () => {
+      ending ??= endTree(child)
+    }
     const timer = setTimeout(stop, TIMEOUT_MS)
     signal?.addEventListener('abort', stop, { once: true })
-    const done = () => {
+    const end = async (result: Result<'agent.install'>) => {
       clearTimeout(timer)
       signal?.removeEventListener('abort', stop)
+      await ending
+      resolve(result)
     }
     child.stdout.on('data', keep)
     child.stderr.on('data', keep)
     endsWithItsProgram(child)
-    child.on('error', (error) => {
-      done()
-      resolve({ ok: false, output: error.message })
-    })
-    child.on('close', (code) => {
-      done()
-      resolve({ ok: code === 0, output: output.trim() })
-    })
+    child.on('error', (error) => void end({ ok: false, output: error.message }))
+    child.on('close', (code) => void end({ ok: code === 0, output: output.trim() }))
   })
 }

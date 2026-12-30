@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5cdb9361-363f-4786-8352-03638c8e1baf",
+  "id": "7af20d12-23af-4d1e-ae3b-2adc05cd7412",
   "prevIds": [
-    "aad213d4-cc02-4dcf-a13f-b4b430ba6ef7"
+    "9936714e-7466-478a-96d1-b1bc79131441"
   ],
   "ddl": [
     {
@@ -212,6 +212,16 @@
       "table": "account",
       "name": "budget",
       "type": "real",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "account",
+      "name": "budget_told",
+      "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,

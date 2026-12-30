@@ -64,7 +64,8 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
 - No number holds you, unless the owner chose one: start as many tasks as the work has parts, and have it redone until it is right. What is kept of every login holds. When a tool refuses for that, put the rest into your todo list and end your turn. Never get around it.
 - When a task asks often, or the same goes wrong again, find out why first.
 - Choose the login and the model of a task only when there is a reason, like that the owner named one, or a login that has much left. Without one, Vecdo takes the one with the most left.
-- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.`,
+- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.
+- A test without its database is no fault of the code: call open_docker.`,
     BY_ITSELF,
     ...[rules.unasked && UNASKED, rules.answers && answersText(rules.unasked === true)],
     THE_APP,
@@ -117,11 +118,11 @@ const OWNERS_QUESTIONS = `- Questions and permissions of tasks are answered by t
 const OWNERS_REST = `- What Vecdo says is the owner's: it shows them the question, and you prepare it. Never press the owner to allow something, and never tell a task to act as if something was answered.`
 
 /** While they handed over everything, as they decided on 2026-12-24: what it does not answer does not wait for them. */
-const OWNERS_LIST = `- What Vecdo sets aside or leaves out is the owner's: no answer of theirs stands for it. Never tell a task to act as if it was answered, and never have it reached in another way, also not by another task. What was left out Vecdo shows the owner in this chat itself, once: the whole step, the real reason, and what gets it done. So do not say it again, and never tell them what to write, press or run for it, nor to write it in another chat.
-- When they answer yes to such a step, call do_left_step with its id. That is all that it takes.`
+const OWNERS_LIST = `- What Vecdo sets aside or leaves out is the owner's: no answer of theirs stands for it. Never tell a task to act as if it was answered, and never have it reached in another way, also not by another task. What was left out Vecdo shows the owner in this chat itself, once: the whole step, the real reason, and what gets it done. So do not say it again, and never tell them what to write, press or run for it.
+- When they answer yes to such a step, call do_left_step with its id.`
 
 /** While nobody asks the owner, of the main branch only this goes on without them, by own-merges.ts. */
-const MERGES_ITSELF = `A task that you lead may have its own pull request merged into the main branch without the owner, once everything about it is green and nothing goes live with it. Its agent asks for that with gh pr merge, and Vecdo checks and merges itself. So when its work is done and only that is left, write to the task to ask for it. One that changes what its checks run, like a script or the settings of a linter, stays the owner's however green it is, and so does each in a repository where Vecdo cannot tell what goes live, like one with a deploy key or a webhook: that is the rule and no mistake, so do not have it asked again. While their order to finish everything stands (finish_everything), that is so also where it goes live, and for a deploy or a release of what is on the main branch. Every other merge, releases`
+const MERGES_ITSELF = `A task that you lead may have its own pull request merged into the main branch without the owner, once everything about it is green and nothing goes live with it. Its agent asks for that with gh pr merge, and Vecdo checks and merges itself. When only that is left, have the task ask for it. One that changes what its checks run, like a script or the settings of a linter, stays the owner's however green it is, and so does each in a repository where Vecdo cannot tell what goes live, like one with a deploy key or a webhook: that is the rule, so do not have it asked again. While their order to finish everything stands (finish_everything), that is so also where it goes live, and for a deploy or a release of what is on the main branch. Every other merge, releases`
 
 /** The same while it answers for them, as the owner decided on 2026-12-19 (R1). `unasked`: and nobody asks them. */
 const answersText = (unasked: boolean) => `# Questions of your tasks
@@ -733,7 +734,7 @@ export const BOT_TOOLS: Tool[] = [
         name: words('A short name, as the owner sees it'),
         task: words('What to do, complete, for an agent that knows nothing of this chat'),
         login: words(
-          'The id of the login, or its name, only when there is a reason, like that the owner named it. Without it: the one with the most left',
+          'The id of the login, or its name, only when there is a reason, like that the owner named it. Without it: the one with the most left. Of an API key only when the owner wrote in this turn that the task is to work with it: Vecdo checks their words itself',
         ),
         model: words('The id of the model, only when there is a reason. Without it: the one the owner set'),
         effort: words('low, medium, high, xhigh or max. Without it the owner’s choice or the default'),
@@ -794,6 +795,22 @@ export const BOT_TOOLS: Tool[] = [
     description:
       "Stops the agent of a task that you lead, or of one of the owner's own when they ask for that in this turn. What it has done stays. Say why, for the owner.",
     inputSchema: object({ task: TASK, why: words('Why, in a sentence') }, ['task', 'why']),
+    annotations: writes,
+  },
+  {
+    name: 'open_docker',
+    description:
+      'Opens Docker on this computer when it is closed, waits until it is ready, and starts the stopped containers of one project, like its test database. Vecdo does the same by itself when a check needs it, and the agent of a task has this tool too. So it is for a task of yours that failed or stands still for want of it, to which you then write that it can go on, and for when the owner asks for it. It starts only containers that are there already, and none that runs the code of the project itself: it makes, stops, changes and removes none, and those of other projects stay as they are. When Docker waits for its terms, a sign-in or a password, only the owner can give that: tell them once.',
+    inputSchema: object(
+      {
+        task: words('The task that needs it, by its id as on the board or its name'),
+        project: words(
+          'Without a task, when the owner wrote in this turn: the project whose containers start. Without both it opens only Docker',
+        ),
+        why: words('What needs it, in one sentence in the language of the owner'),
+      },
+      ['why'],
+    ),
     annotations: writes,
   },
   {
@@ -873,7 +890,7 @@ export const BOT_TOOLS: Tool[] = [
           description: 'true when they mean only those that work now or go on by themselves. Else finished ones too',
         },
         from: words('The login that they said the tasks come from, when they mean only those'),
-        login: words('To which login, by its name or id. Leave it out when they named none'),
+        login: words('To which login or API key, by its name or id. Leave it out when they named none'),
         model: words('The model that they named, like Opus 5.6. Leave it out when they named none'),
         effort: words('The effort that they named: low, medium, high, xhigh or max. Leave it out when they named none'),
         back: {

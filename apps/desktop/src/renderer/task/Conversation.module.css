@@ -883,6 +883,11 @@
   gap: 4px;
 }
 
+/* Its icon takes the room of the dot of a step, so that the words after both begin at the same place. */
+.checkMark {
+  margin: 0 -3px;
+}
+
 .output {
   composes: code soft from "../type.module.css";
   max-height: 240px;
@@ -1399,27 +1404,6 @@
   composes: ui main cut from "../type.module.css";
   flex: 1;
   min-width: 0;
-}
-
-.splitState {
-  composes: meta quiet from "../type.module.css";
-  flex: none;
-}
-
-.splitState.waiting {
-  color: var(--status-waiting);
-}
-
-.splitState.running {
-  color: var(--status-running);
-}
-
-.splitState.done {
-  color: var(--status-done);
-}
-
-.splitState.failed {
-  color: var(--status-danger);
 }
 
 .memberLine {

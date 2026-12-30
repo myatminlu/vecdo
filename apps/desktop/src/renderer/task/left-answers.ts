@@ -1,3 +1,4 @@
+import { type Chat, stateOf } from '@vecdo/protocol'
 import { useSyncExternalStore } from 'react'
 import type { Answers } from './left.ts'
 
@@ -74,8 +75,32 @@ export const useAllKept = (): Readonly<Record<string, Kept>> => useSyncExternalS
 export const answeredSince = (all: Readonly<Record<string, Kept>>, chatId: string, endedAt: number): boolean =>
   Object.entries(all).some(([id, { sent, at }]) => sent && at >= endedAt && id.startsWith(`${chatId}:`))
 
-/** Takes what a chat left to the user out of the Decision Box. Its card stays in the chat, where it can be answered. */
-export const setAside = (chatId: string, turnId: string): void => keep(`${chatId}:${turnId}:aside`, { sent: true })
+/** What the last answer of a chat asks and the user skipped in its card, up to when that turn ended (`bot.dropLeft`). */
+export interface SkippedHere {
+  chatId: string
+  turnId: string
+  at: number
+}
+
+/**
+ * The chats whose last answer the engine still takes as waiting for the user, although they skipped all that it asks in
+ * its card, or took it out of the Decision Box before the engine heard of that: it has to be told, so that it waits
+ * nowhere any more. Not of answers that went as a message, which the engine sees itself.
+ */
+export function skippedHere(all: Readonly<Record<string, Kept>>, chats: readonly Chat[]): SkippedHere[] {
+  // The ids of cards begin with the one of their chat.
+  const skipped = new Map<string, number>()
+  for (const [id, { sent, message, at }] of Object.entries(all)) {
+    const chatId = id.split(':')[0] ?? ''
+    if (sent && message === null) skipped.set(chatId, Math.max(at, skipped.get(chatId) ?? 0))
+  }
+  return chats.flatMap((chat) => {
+    const { id: chatId, status, lastTurn } = chat
+    const at = lastTurn?.endedAt
+    if (status !== 'finished' || !at || (skipped.get(chatId) ?? 0) < at || !stateOf(chat).asks) return []
+    return [{ chatId, turnId: lastTurn.id, at }]
+  })
+}
 
 /** The cards whose answers are on their way now: one message at a time for each. */
 const sending = new Set<string>()

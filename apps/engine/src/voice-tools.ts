@@ -11,6 +11,7 @@ import {
   type Params,
   type Project,
   RESUME_ALL,
+  type TaskState,
   todoOf,
   type VoiceAction,
   type VoiceHere,
@@ -89,6 +90,9 @@ const NOW: Record<ChatStatus, string> = {
   interrupted: 'was cut off',
   paused: 'is paused',
 }
+/** Its turn ended, and something in it is still open: nobody has to do anything for it, or a problem stopped it. */
+const WATCHES = 'waits for something that nobody has to do'
+const HAS_PROBLEM = 'was stopped by a problem'
 
 /** How the model names what is on the screen. */
 const THIS = /^(?:this|here|current|(?:this|the current) (?:one|task|project))$/i
@@ -101,6 +105,7 @@ export class VoiceTools {
   readonly #runner: Pick<Runner, 'start' | 'stop' | 'notice'>
   readonly #decisions: Pick<Decisions, 'answer'>
   readonly #gate: Pick<Authority, 'spreads'>
+  readonly #stateOf: (chat: Chat) => TaskState | undefined
   readonly #now: () => number
 
   constructor(parts: {
@@ -109,6 +114,8 @@ export class VoiceTools {
     runner: Pick<Runner, 'start' | 'stop' | 'notice'>
     decisions: Pick<Decisions, 'answer'>
     gate: Pick<Authority, 'spreads'>
+    /** How the task of a chat stands (task-states.ts). */
+    stateOf: (chat: Chat) => TaskState | undefined
     now?: () => number
   }) {
     this.#store = parts.store
@@ -116,6 +123,7 @@ export class VoiceTools {
     this.#runner = parts.runner
     this.#decisions = parts.decisions
     this.#gate = parts.gate
+    this.#stateOf = parts.stateOf
     this.#now = parts.now ?? Date.now
   }
 
@@ -138,6 +146,7 @@ export class VoiceTools {
 
   #list(which: string, here: VoiceHere): string {
     const project = which ? this.#project(which, here) : null
+    const waits = (chat: Chat) => (wantsOf(chat, this.#stateOf(chat)) ? 1 : 0)
     const all = this.#tasks()
       .filter(({ workspace }) => workspace.archivedAt === null && (!project || workspace.projectId === project.id))
       // Those that wait for the user first, so that the list is never too short for them.
@@ -167,12 +176,16 @@ export class VoiceTools {
     const quiet = this.#store.outsideOf(chat.id, 'said') !== null
     // Before it is cut: half of a key does not look like one any more.
     const own = (text: string) => inLine(withoutSecrets(this.#store.quoted(chat.id, text)), LINE)
-    const wants = wantsOf(chat)
+    const state = this.#stateOf(chat)
+    const wants = wantsOf(chat, state)
     const said = lastTurn?.result && status !== 'running' ? ` Said last: ${own(lastTurn.result)}` : ''
     const words = wants ? ` It wants ${wants.what}: ${own(wants.words)}` : said
     const kept = wants ? ` It wants ${wants.what}.` : ''
-    const now = `${wants ? NOW.waiting : chat.lined ? GOES_ON_ITSELF : NOW[status]}, ${agoOf(sinceOf(chat), this.#now())}`
-    return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${now}.${quiet ? kept : words}`
+    const isOpen = !wants && (state?.is === 'watches' || state?.is === 'problem')
+    const why = isOpen && state.what && !quiet ? ` (${own(state.what)})` : ''
+    const now = wants ? NOW.waiting : chat.lined ? GOES_ON_ITSELF : nowOf(chat, state)
+    const since = agoOf(sinceOf(chat), this.#now())
+    return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${now}${why}, ${since}.${quiet ? kept : words}`
   }
 
   /**
@@ -272,7 +285,7 @@ export class VoiceTools {
     const name = this.#called(task)
     const working = ({ chat }: Task) => {
       if (chat.lastTurn && (chat.lastTurn.status === 'running' || chat.lined)) return chat.lastTurn
-      throw new VoiceRefused(`${name} does not work now: it ${NOW[chat.status]}.`)
+      throw new VoiceRefused(`${name} does not work now: it ${nowOf(chat, this.#stateOf(chat))}.`)
     }
     working(task)
     return {
@@ -299,7 +312,13 @@ export class VoiceTools {
           hint: 'When they want to tell it something, call message_task.',
         })
       }
-      throw new VoiceRefused(`${name} asks nothing now: it ${NOW[task.chat.status]}.`)
+      const state = this.#stateOf(task.chat)
+      if (state?.asks) {
+        throw new VoiceRefused(`${name} asked that at the end of its answer, which a message answers.`, {
+          hint: 'Call message_task with what the user said.',
+        })
+      }
+      throw new VoiceRefused(`${name} asks nothing now: it ${nowOf(task.chat, state)}.`)
     }
     // An option goes as it is written, so that the agent knows it again.
     const words = question.options.find(({ label }) => same(label, said))?.label ?? said
@@ -489,18 +508,30 @@ function called<T>(things: T[], nameOf: (thing: T) => string, which: string): T[
  * What a task waits for the user for, in words of Vecdo, and in its own. Also what its agent left them to do when it
  * ended its answer: its turn still runs, but it only watches for that.
  */
-function wantsOf(chat: Chat): { what: string; words: string } | null {
+function wantsOf(chat: Chat, state?: TaskState): { what: string; words: string } | null {
   const { waitingFor } = chat
   if (waitingFor) {
     return { what: waitingFor.category === 'question' ? 'an answer' : 'a permission', words: waitingFor.title }
   }
   const todo = todoOf(chat)
-  if (!todo) return null
-  if (todo.count === 1) return { what: 'the user to do something', words: todo.text }
-  return { what: `the user to do ${todo.count} things`, words: `first, ${todo.text}` }
+  if (todo?.count === 1) return { what: 'the user to do something', words: todo.text }
+  if (todo) return { what: `the user to do ${todo.count} things`, words: `first, ${todo.text}` }
+  if (state?.is !== 'needs') return null
+  const { asks, waitsFor, detail, what } = state
+  // What its last answer asks, or a step that was set aside. Else it cannot go on without them.
+  if (asks && asks.count > 1) return { what: `${asks.count} answers`, words: `first, ${detail ?? ''}` }
+  if (asks || waitsFor === 'answer') return { what: 'an answer', words: detail ?? '' }
+  if (waitsFor === 'step') return { what: 'a permission', words: detail ?? '' }
+  return { what: 'the user to look at it', words: what ?? '' }
 }
 
-const waits = (chat: Chat): number => (wantsOf(chat) ? 1 : 0)
+/** What a task does now, by how it stands where that says more than the status of its chat. */
+function nowOf({ status }: Chat, state?: TaskState): string {
+  if (state?.is === 'watches') return WATCHES
+  // That it failed, was cut off, is paused or still works says more.
+  if (status !== 'finished') return NOW[status]
+  return state?.is === 'needs' ? NOW.waiting : state?.is === 'problem' ? HAS_PROBLEM : NOW.finished
+}
 
 /** Since when a task is as it is now. */
 const sinceOf = (chat: Chat): number => todoOf(chat)?.at ?? chat.updatedAt

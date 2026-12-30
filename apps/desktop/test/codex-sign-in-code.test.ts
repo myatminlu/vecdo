@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vi
 import { AccountsPage } from '../src/renderer/accounts/AccountsPage.tsx'
 import { AddAccount } from '../src/renderer/accounts/AddAccount.tsx'
 import { KeepAccounts } from '../src/renderer/accounts/KeepAccounts.tsx'
+import { forgetFailed } from '../src/renderer/accounts/sign-ins.ts'
 import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
@@ -38,6 +39,7 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
+  forgetFailed('one') // the window keeps why, and all of these tests are one window
   vi.restoreAllMocks()
 })
 

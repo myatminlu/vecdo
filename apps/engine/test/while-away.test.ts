@@ -20,6 +20,9 @@ const FINISHED: TurnEvent = { type: 'turn.finished' }
 const failed = (reason: 'limit' | 'checks' | 'invalid', message: string): TurnEvent =>
   ({ type: 'turn.failed', reason, message }) as TurnEvent
 const check = (name: string, ok: boolean): TurnEvent => ({ type: 'check.finished', name, ok, seconds: 1, output: '' })
+/** One that failed because a service of the project was not there, which says nothing of the code. */
+const lacks = (name: string, needs = 'shop-db on port 5432, where nobody answers'): TurnEvent =>
+  ({ ...check(name, false), needs }) as TurnEvent
 /** An answer that asks the user these things, each of which only they can do. */
 const leaves = (...things: string[]): TurnEvent => {
   const items = things.map((text) => ({ text, waits: true }))
@@ -150,6 +153,27 @@ test('a task that finished counts once, and not where the engine knows something
   expect(report(BEGAN + 9 * HOUR).trouble[0]).toMatchObject({ at: BEGAN + 4 * HOUR, workspaceId: red.workspaceId })
 })
 
+test('a check that lacked a service of the project is told with what it needs, and not as one that failed', () => {
+  const { did, handOver, pull, trouble } = setup()
+  handOver()
+  did('Lacks', BEGAN + HOUR, check('lint', true), lacks('test'), FINISHED)
+  did('Same', BEGAN + HOUR - 1, lacks('test'), lacks('e2e'), FINISHED)
+  did('Two', BEGAN + HOUR + 1, lacks('test'), lacks('e2e', 'Docker, which is closed'), FINISHED)
+  did('Came back', BEGAN + HOUR + 2, lacks('test'), check('test', true), FINISHED)
+  const green = did('Green', BEGAN + HOUR + 3, lacks('test'), FINISHED)
+  Object.assign(pull(green.workspaceId, 'green', BEGAN + 2 * HOUR), { passed: true, covers: green.turn.id })
+  // What GitHub said of an older commit says nothing of this one.
+  const older = did('Older', BEGAN + HOUR + 4, lacks('test'), FINISHED)
+  Object.assign(pull(older.workspaceId, 'green', BEGAN + 2 * HOUR), { passed: true, covers: 'another turn' })
+  const needs = 'needs shop-db on port 5432, where nobody answers'
+  expect(trouble(BEGAN + 9 * HOUR)).toEqual([
+    `look Older: Finished, but its check test ${needs}`,
+    `look Two: Finished, but its check test ${needs}; its check e2e needs Docker, which is closed`,
+    `look Lacks: Finished, but its check test ${needs}`,
+    'look Same: Finished, but its checks test and e2e need shop-db on port 5432, where nobody answers',
+  ])
+})
+
 test('what went wrong or stands still is told with why, until somebody goes on with it', () => {
   const world = setup()
   const { store, known, task, turn, did, handOver, report, trouble, bot } = world
@@ -220,8 +244,8 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Login: Paused with its account',
     'stands Flood: Paused by Vecdo, until you let it go on',
     'stands No more: Stopped at a limit, and does not go on by itself',
-    'stands Signed out: Stopped at a limit, and its login is signed out now',
-    'stands Week: Waits, because its login has only left what you keep for yourself',
+    'stands Signed out: Stopped at a limit, and its account is signed out now',
+    'stands Week: Waits, because its account has only left what you keep for yourself',
     'stands Stays: Stopped at a limit, and does not go on by itself',
     // Its limit has reset, and that is not what it waits for any more.
     'stands Place: Waits for a place among the agents of Vecdo Bot',

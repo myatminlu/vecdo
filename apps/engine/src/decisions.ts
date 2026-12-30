@@ -646,38 +646,26 @@ export class Decisions {
   }
 
   /**
-   * Before a task spends money with an API key, and again when it has spent what was allowed. No estimate, as the owner
+   * Before a task spends money with an API key that has no budget for a month, and again when it has spent what was
+   * allowed. One with a budget asks nobody, as the owner decided on 2026-12-28 (key-budget.ts). No estimate, as the owner
    * decided: a cap, which the user can change by answering with another amount. Gives the amount, `null` for nothing.
-   * With full permission nobody is asked while something is left of what the user set for the key each month.
    */
   async spend(
     turn: Turn,
-    {
-      id,
-      label,
-      offer,
-      left,
-      budget,
-      allowed,
-    }: { id: string; label: string; offer: number; left: number; budget: number; allowed: number },
+    { id, label, offer, allowed }: { id: string; label: string; offer: number; allowed: number },
   ): Promise<number | null> {
     const title =
       allowed > 0
         ? `This task has spent the ${dollars(allowed)} allowed with "${label}". Spend up to ${dollars(offer)} more?`
         : `Use the key "${label}" for this task, up to ${dollars(offer)}?`
-    const detail = `Every message with a key costs money. ${dollars(left)} of ${dollars(budget)} is left this month. Answer with another amount to allow that instead.`
+    const detail =
+      'Every message with a key costs money, and this one has no budget for a month. Set one in Settings › Accounts, and no task asks any more. Answer with another amount to allow that instead.'
     const options = [`Spend up to ${dollars(offer)}`, DONT_SPEND].map((option) => ({
       label: option,
       description: null,
     }))
-    const fate = spendFate(label, left, budget)
-    if (fate.does !== 'critical' && this.#store.fullPermissionIn(turn.chatId)) {
-      const spent = `Up to ${dollars(offer)} with "${label}", of which ${dollars(left)} of ${dollars(budget)} is left this month.`
-      this.#store.pass(turn, { category: 'spend', title, detail: spent, by: 'fullPermission' }, 'passed')
-      return offer
-    }
     const decision = { category: 'spend' as const, title, detail, options, multiple: false }
-    return amountIn(await this.#wait(turn, decision, [{ category: 'spend' }], id, null, theirsOf(fate)))
+    return amountIn(await this.#wait(turn, decision, [{ category: 'spend' }], id, null, theirsOf(spendFate(label))))
   }
 
   /**
@@ -1724,7 +1712,7 @@ export class Decisions {
     decision: Pick<Decision, 'title' | 'detail' | 'about'> & { category: 'tool'; consequence?: string },
     how: Pick<Asking, 'extra' | 'covering' | 'id' | 'exact' | 'cut'> & Reaching,
   ): Promise<Permission & { by?: PassedBy }> {
-    const { alsoFull = false, reach, fate, kinds = [], whole, ...asking } = how
+    const { alsoFull = false, spends = false, reach, fate, kinds = [], whole, ...asking } = how
     const { category, title, detail } = decision
     const since = Date.now()
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
@@ -1736,7 +1724,7 @@ export class Decisions {
     const does = [...(own ? [own] : []), ...(mergesByTool(title) ? ['main' as const] : []), ...kinds]
     const isOne = staysOfKinds(does, line)
     const stays = staysTheirs(this.#store, turn.chatId, isOne, { text: line })
-    const given = merges || stays ? null : this.#given(turn, decision, null, before, alsoFull)
+    const given = merges || stays ? null : this.#given(turn, decision, null, before, { alsoFull, spends })
     const full = this.#store.fullPermissionIn(turn.chatId)
     let theirs = full ? (theirsOf(fate) ?? (merges || stays ? critical('main') : null)) : null
     if (theirs && stays) theirs = keptByThem(theirs, stays)
@@ -1794,7 +1782,7 @@ export class Decisions {
     about: Pick<Decision, 'category' | 'title' | 'detail'> & Pick<Concern, 'own' | 'unread'>,
     rule: string | null,
     before: readonly Decision[],
-    alsoFull = false,
+    { alsoFull = false, spends = false }: Pick<Reaching, 'alsoFull' | 'spends'> = {},
   ): Given | null {
     const { category, own, unread } = about
     // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass. But
@@ -1823,7 +1811,7 @@ export class Decisions {
     const secret = category === 'secret'
     // A project with Full access works as in the user's own terminal: only what can lose data is still asked, and money
     // has its own question, as the owner decided on 2026-12-09.
-    if (!secret && !alsoFull && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
+    if (!secret && !alsoFull && !spends && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
     // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
     // question. Also the answer of older versions, which said "Allow everything in this task". Only where it was offered:
     // the same words to another question, or in the user's own words where it was not offered, bypass nothing.
@@ -1832,7 +1820,7 @@ export class Decisions {
       BYPASS_ANSWERS.has(earlier.answer) &&
       earlier.options.some(({ label }) => BYPASS_ANSWERS.has(label)) &&
       proven(earlier)
-    if (!secret && permissions.some(bypassed)) return { by: 'bypass' }
+    if (!secret && !spends && permissions.some(bypassed)) return { by: 'bypass' }
     // Before, "Always" allowed only exactly the same command. Those rules still count.
     const allowed =
       this.#store.findAllowed(projectId, { category, title, detail: rule }) ??
@@ -2307,11 +2295,13 @@ interface Asking {
 
 /**
  * How far a tool reaches: whether it is asked also with Full access, by what Vecdo Bot may allow it, and what becomes of
- * it with full permission. `whole`: what the log of what was done has of it, where its question says less, the name of
- * the tool in its first line. `kinds`: all that only the user decides in it, where that is more than `fate` says.
+ * it with full permission. `spends`: it chooses an API key, which only an answer about exactly that allows, neither Full
+ * access nor a bypass. `whole`: what the log of what was done has of it, where its question says less, the name of the
+ * tool in its first line. `kinds`: all that only the user decides in it, where that is more than `fate` says.
  */
 interface Reaching {
   alsoFull?: boolean
+  spends?: boolean
   reach?: Judged | undefined
   fate: Fate
   kinds?: readonly Critical[]

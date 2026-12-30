@@ -90,7 +90,7 @@ interface Thing {
   id: string
   /** The id that stands in the request, like that of the chat of a task. */
   given: string
-  kind: 'task' | 'project' | 'login' | 'automation' | 'idea' | 'other'
+  kind: 'task' | 'project' | 'login' | 'API key' | 'automation' | 'idea' | 'other'
   name: string
   /** Whether Vecdo Bot leads it. `null`: nobody leads such a thing. */
   led: boolean | null
@@ -448,7 +448,7 @@ export class InTheirPlace {
     }
     const none = { id, led: null, projectId: null, chatId: null }
     const login = store.listAccounts().find((one) => one.id === id)
-    if (login) return { ...none, kind: 'login', name: login.label }
+    if (login) return { ...none, kind: login.kind === 'key' ? 'API key' : 'login', name: login.label }
     const automation = store.findAutomation(id)
     if (automation) return { ...none, kind: 'automation', name: automation.name, projectId: automation.projectId }
     // Theirs, whoever wrote it down: they send it later as their own words.
@@ -515,7 +515,7 @@ export class InTheirPlace {
 
   /**
    * Which of the tasks that it can be done to now it takes, and which it leaves alone, the newest first. Each with what the
-   * words of the user may go by, like "started today", "on YEC" or "all but those that I paused".
+   * words of the user may go by, like "started today", "on YEC", "that cost nothing" or "all but those that I paused".
    */
   #taken({ takes, toAll }: Row<never>, params: unknown): string[] {
     const store = this.#store

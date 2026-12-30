@@ -3,15 +3,20 @@ import type { EngineClient } from '@vecdo/client'
 import type { Agent, Params, Result } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import styles from '../src/renderer/first-launch/FirstLaunch.module.css'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // The Install buttons of the first launch on Windows, where Vecdo installs the CLIs itself. A tester clicked Install of
 // Claude Code and then of Codex (2026-12-12): Claude Code's row showed Install again while its install still ran.
 
 let FirstLaunch: typeof import('../src/renderer/first-launch/FirstLaunch.tsx').FirstLaunch
+/** So much later it is than the clock says, so that the tests need not wait before a press counts (`useMeant`). */
+let later = 0
 beforeAll(async () => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
   // What the window says about light and dark, which jsdom does not have.
   window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
@@ -20,6 +25,7 @@ beforeAll(async () => {
   ;(window as unknown as { vecdo: unknown }).vecdo = { platform: 'win32', home: 'C:\\Users\\me', updates }
   ;({ FirstLaunch } = await import('../src/renderer/first-launch/FirstLaunch.tsx'))
 }, 60_000)
+afterAll(() => void vi.restoreAllMocks())
 
 const unmounts: (() => void)[] = []
 afterEach(() => {
@@ -41,6 +47,7 @@ function engine(automatic = false, git: string | null = 'C:\\Program Files\\Git\
   const installed = new Set<Params<'agent.install'>['what'] | 'echo'>()
   const installs = new Map<string, (result: Result<'agent.install'>) => void>()
   const started: string[] = []
+  const cancelled: string[] = []
   const answers = () => ({
     'agent.list': (['claude', 'codex'] as const).map((family) => ({
       ...agent(family, installed.has(family)),
@@ -53,6 +60,7 @@ function engine(automatic = false, git: string | null = 'C:\\Program Files\\Git\
   })
   const client = {
     request: (method: string, params: Params<'agent.install'>) => {
+      if (method === 'agent.cancelUpdate') cancelled.push(params.what)
       if (method !== 'agent.install') return Promise.resolve(answers()[method as keyof ReturnType<typeof answers>])
       started.push(params.what)
       return new Promise((resolve) => installs.set(params.what, resolve))
@@ -64,7 +72,7 @@ function engine(automatic = false, git: string | null = 'C:\\Program Files\\Git\
       if (result.ok) installed.add(family)
       installs.get(family)?.(result)
     })
-  return { client, started, end }
+  return { client, started, cancelled, end }
 }
 
 async function firstLaunch(client: EngineClient) {
@@ -78,10 +86,14 @@ async function firstLaunch(client: EngineClient) {
     const title = [...holder.querySelectorAll(`.${styles.agentName}`)].find((p) => p.textContent === name)
     const row = title?.closest(`.${styles.agentContent}`)
     const found = [...(row?.querySelectorAll('button') ?? [])].find((one) =>
-      /^(Install|Installing…|Retry|Sign in|Signing in…)$/.test(one.textContent ?? ''),
+      /^(Install|Installing…|Cancel|Retry|Sign in|Signing in…)$/.test(one.textContent ?? ''),
     )
     if (!found) throw new Error(`${name} has no button`)
-    return { text: found.textContent, disabled: found.disabled, click: () => act(async () => found.click()) }
+    const click = () => {
+      later += MEANT_MS + 1
+      return act(async () => found.click())
+    }
+    return { text: found.textContent, disabled: found.disabled, click }
   }
   return { holder, button }
 }
@@ -94,19 +106,19 @@ test('two installs run at once, each row shows its own, and one that ends leaves
 
   // A: Claude Code installs, and Codex can still be installed.
   await button('Claude Code').click()
-  expect(button('Claude Code')).toMatchObject({ text: 'Installing…', disabled: true })
+  expect(button('Claude Code')).toMatchObject({ text: 'Cancel', disabled: false })
   expect(button('Codex')).toMatchObject({ text: 'Install', disabled: false })
 
   // B: Codex too, while A still installs: both run in the engine.
   await button('Codex').click()
-  expect(button('Claude Code')).toMatchObject({ text: 'Installing…', disabled: true })
-  expect(button('Codex')).toMatchObject({ text: 'Installing…', disabled: true })
+  expect(button('Claude Code')).toMatchObject({ text: 'Cancel', disabled: false })
+  expect(button('Codex')).toMatchObject({ text: 'Cancel', disabled: false })
   expect(started).toEqual(['claude', 'codex'])
 
   // A ends: its row goes on with the sign-in, and B still installs.
   await end('claude', { ok: true, output: 'Installation complete!' })
   expect(button('Claude Code')).toMatchObject({ text: 'Sign in', disabled: false })
-  expect(button('Codex')).toMatchObject({ text: 'Installing…', disabled: true })
+  expect(button('Codex')).toMatchObject({ text: 'Cancel', disabled: false })
 
   // B fails: its row can be tried again, and the problem names it, with what the user can do.
   await end('codex', {
@@ -121,18 +133,36 @@ test('two installs run at once, each row shows its own, and one that ends leaves
   )
 })
 
+test('an install is cancelled in its row, which is no failure, and begins again there, while the other goes on', async () => {
+  const { client, started, cancelled, end } = engine(true)
+  const { holder, button } = await firstLaunch(client)
+  expect(holder.textContent).toContain('Its installer runs')
+  await button('Codex').click()
+  expect(cancelled).toEqual(['codex'])
+  await end('codex', { ok: false, cancelled: true, output: 'The installation of Codex was cancelled.' })
+  // Vecdo began it by itself, but not a second time after that.
+  expect(button('Codex')).toMatchObject({ text: 'Install', disabled: false })
+  expect(started).toEqual(['claude', 'codex'])
+  expect(holder.querySelector('[role="alert"]')).toBeNull()
+  expect(holder.textContent).not.toContain('was cancelled')
+  expect(button('Claude Code')).toMatchObject({ text: 'Cancel', disabled: false })
+  await button('Codex').click()
+  expect(started).toEqual(['claude', 'codex', 'codex'])
+  expect(cancelled).toEqual(['codex'])
+})
+
 test('first launch installs all missing supported agents and offers sign-in as each finishes', async () => {
   const { client, started, end } = engine(true)
   const { holder, button } = await firstLaunch(client)
   expect(started).toEqual(['claude', 'codex'])
-  expect(button('Claude Code')).toMatchObject({ text: 'Installing…', disabled: true })
-  expect(button('Codex')).toMatchObject({ text: 'Installing…', disabled: true })
+  expect(button('Claude Code')).toMatchObject({ text: 'Cancel', disabled: false })
+  expect(button('Codex')).toMatchObject({ text: 'Cancel', disabled: false })
   expect(
     [...holder.querySelectorAll('button')].find((button) => button.textContent === 'Start using Vecdo')?.disabled,
   ).toBe(false)
   await end('codex', { ok: true, output: 'Installed' })
   expect(button('Codex')).toMatchObject({ text: 'Sign in', disabled: false })
-  expect(button('Claude Code')).toMatchObject({ text: 'Installing…', disabled: true })
+  expect(button('Claude Code')).toMatchObject({ text: 'Cancel', disabled: false })
   await end('claude', { ok: false, output: 'Download failed' })
   expect(button('Claude Code')).toMatchObject({ text: 'Retry', disabled: false })
   expect(holder.textContent).toContain('Claude Code did not install. Download failed')

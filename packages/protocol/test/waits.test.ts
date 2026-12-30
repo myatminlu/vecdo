@@ -53,4 +53,6 @@ test('it says for which login it waits, and what the user can do where they can 
     'Saya is signed out. Sign in again in Accounts, and this chat goes on by itself.',
   )
   expect(says({ until: null, waitsFor: 'agents' })).toMatch(/^The limit of Saya has reset, but as many agents/)
+  // Of an account that was chosen for the chat since, like an API key, nothing says that it is at a limit.
+  expect(says({ until: now, waitsFor: 'soon' })).toBe('This chat goes on with Saya in a moment.')
 })

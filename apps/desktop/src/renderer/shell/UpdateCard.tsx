@@ -1,22 +1,37 @@
+import type { EngineClient } from '@vecdo/client'
 import { type ReactNode, useState } from 'react'
 import { type RestartWhen, releasePage, type UpdateStatus } from '../../shared/updates.ts'
+import { signInsNow } from '../accounts/sign-ins.ts'
 import iconClose from '../assets/icon-close-12.svg'
 import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { useUpdates } from '../state/updates.ts'
 import styles from './UpdateCard.module.css'
-import { pageVersion, restartQuestion, updateCard } from './update-plan.ts'
+import { cutsOff, pageVersion, restartQuestion, updateCard } from './update-plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
+ * What a restart would cut off now besides the tasks: the sign-ins of this window, and what the engine installs or
+ * updates. The engine is asked for that, because an update can also begin in another window, by itself, or later than
+ * its button was pressed. One that does not answer does nothing that a restart could cut off.
+ */
+async function cutsNow(client: EngineClient): Promise<ReturnType<typeof cutsOff>> {
+  const installing = await client.request('engine.status', {}).then(
+    (now) => now.installing ?? [],
+    () => [],
+  )
+  return cutsOff({ signIns: signInsNow(client).length, installing })
+}
+
+/**
  * Restarting into a new version, or moving the app to Applications: at once when no task runs, else after a question,
- * whose answer can also be to wait until they are done. `cuts`: what else it would cut off (`cutsOff`), asked first.
+ * whose answer can also be to wait until they are done. What else it would cut off (`cutsNow`) is asked first.
  */
 export function useUpdateRestart(
   goOnAfterRestart: boolean,
-  cuts: string | null = null,
+  client: EngineClient,
 ): {
   status: UpdateStatus | null
   restart: (when: RestartWhen) => void
@@ -27,7 +42,7 @@ export function useUpdateRestart(
   const status = useUpdates()
   const [asking, setAsking] = useState<number | null>(null)
   /** What the restart would cut off besides, as it was when the user pressed it. */
-  const [cutting, setCutting] = useState<{ what: string; when: RestartWhen } | null>(null)
+  const [cutting, setCutting] = useState<(NonNullable<ReturnType<typeof cutsOff>> & { when: RestartWhen }) | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const go = (when: RestartWhen) => {
     setProblem(null)
@@ -38,7 +53,8 @@ export function useUpdateRestart(
       (error: unknown) => setProblem(messageOf(error)),
     )
   }
-  const restart = (when: RestartWhen) => (cuts === null ? go(when) : setCutting({ what: cuts, when }))
+  const restart = (when: RestartWhen) =>
+    void cutsNow(client).then((cuts) => (cuts ? setCutting({ ...cuts, when }) : go(when)))
   const question =
     asking === null ? null : restartQuestion(asking, { move: status?.state.kind === 'elsewhere', goOnAfterRestart })
   const dialog = cutting ? (
@@ -47,10 +63,11 @@ export function useUpdateRestart(
       action={status?.state.kind === 'elsewhere' ? 'Move now' : 'Restart now'}
       look="primary"
       cancel="Not now"
+      {...(cutting.later !== null && { other: { label: cutting.later, onClick: () => go('idle') } })}
       onConfirm={async () => go(cutting.when)}
       onClose={() => setCutting(null)}
     >
-      <p>{cutting.what}</p>
+      <p>{cutting.text}</p>
     </Confirm>
   ) : question ? (
     <Confirm
@@ -80,8 +97,8 @@ export function WhatsNew({ version, children }: { version: string; children: Rea
  * The card above Settings in the sidebar, and in the setup: a new version is ready, with Restart; the app cannot update itself where it is,
  * with Move; or the note after an update, also one that did not work. Nothing while there is nothing to say.
  */
-export function UpdateCard({ goOnAfterRestart, cuts = null }: { goOnAfterRestart: boolean; cuts?: string | null }) {
-  const { status, restart, dialog } = useUpdateRestart(goOnAfterRestart, cuts)
+export function UpdateCard({ goOnAfterRestart, client }: { goOnAfterRestart: boolean; client: EngineClient }) {
+  const { status, restart, dialog } = useUpdateRestart(goOnAfterRestart, client)
   const card = updateCard(status)
   if (!card || !status) return null
   return (
@@ -99,7 +116,7 @@ export function UpdateCard({ goOnAfterRestart, cuts = null }: { goOnAfterRestart
           <button
             type="button"
             className={styles.action}
-            onClick={() => (card.again ? bridge?.updates.check() : restart(status.waitingFor ? 'now' : 'ask'))}
+            onClick={() => (card.again ? bridge?.updates.check() : restart(status.waitingFor === null ? 'ask' : 'now'))}
           >
             {card.button}
           </button>

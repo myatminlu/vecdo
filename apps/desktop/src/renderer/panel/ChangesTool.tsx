@@ -2,7 +2,6 @@ import type { Behind, FileChange } from '@vecdo/protocol'
 import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { lastName } from '../../shared/paths.ts'
-import iconCheck from '../assets/icon-check-16.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
@@ -10,8 +9,9 @@ import iconPlus from '../assets/icon-plus.svg'
 import { Icon } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { CheckMark } from '../task/CheckMark.tsx'
 import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
-import type { CheckStep } from '../task/transcript.ts'
+import { type CheckStep, checkWords } from '../task/transcript.ts'
 import styles from './ChangesTool.module.css'
 import { nameAndFolder, totals } from './diff.ts'
 import { isSameFile, type TaskFile, type TaskFolder } from './files.ts'
@@ -285,14 +285,10 @@ export function ChangesTool({
           <p className={styles.heading}>Checks</p>
           {checks.map((check, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
-            <div key={`${check.name}-${index}`} className={styles.check}>
-              {check.ok ? <Icon src={iconCheck} /> : <span className={styles.noIcon} />}
-              <span className={check.ok === false ? styles.failed : styles.checkName}>
-                {check.ok === null
-                  ? `${check.name} ${check.waits ? 'waits…' : 'runs…'}`
-                  : check.ok
-                    ? `${check.name} passes`
-                    : `${check.name} fails`}
+            <div key={`${check.name}-${index}`} className={styles.check} title={checkWords(check)}>
+              <CheckMark check={check} className={styles.checkMark} />
+              <span className={check.needs ? styles.lacks : check.ok === false ? styles.failed : styles.checkName}>
+                {check.name}
               </span>
             </div>
           ))}

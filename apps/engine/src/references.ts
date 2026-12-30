@@ -4,6 +4,7 @@ import {
   type ChatStatus,
   FAMILY_NAMES,
   leftNow,
+  leftOfBudget,
   type Project,
   type Reference,
   type Skill,
@@ -28,7 +29,7 @@ import { botRules, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 /** What a reference is now. `gone`: nothing has this id any more, or it was put away for good. */
 export type Referred =
   | { kind: 'project'; project: Project; led: boolean }
-  | { kind: 'login'; account: Account; left: number | null; closed: string | null }
+  | { kind: 'login'; account: Account; left: string | null; closed: string | null }
   | { kind: 'task'; workspace: Workspace; chat: Chat; project: string; led: boolean }
   | { kind: 'skill'; skill: Skill; project: Project | null; off: boolean }
   | { kind: Reference['kind']; gone: true }
@@ -39,6 +40,10 @@ export type Named = { words: string; ref: Reference } & Referred
 /** A login as it is told apart from others of the same name. */
 export const loginName = ({ label, family }: Pick<Account, 'label' | 'family'>): string =>
   `${inLine(label, 80)} (${FAMILY_NAMES[family]})`
+
+/** With what a turn works, told apart from a login where it costs money. */
+export const worksOn = (account: Pick<Account, 'label' | 'family' | 'kind'>): string =>
+  `${account.kind === 'key' ? 'the API key ' : ''}${loginName(account)}`
 
 /**
  * By what the user means some tasks and names none, like "all that I started today", "only mine" or "what runs on YEC": who
@@ -51,7 +56,7 @@ export const goesBy = (
 ): string[] => [
   `led by ${led ? 'Vecdo Bot' : 'the owner'}`,
   `begun ${clock(createdAt)}`,
-  ...(turn ? [`with ${loginName(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
+  ...(turn ? [`with ${worksOn(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
 ]
 
 /** The same of the one task in which something is to be done, for a check that reads the words of the user about it. */
@@ -88,7 +93,9 @@ function refer(ref: Reference, store: Store, skills: Pick<Skills, 'list'>): Refe
     if (!account || account.removedAt !== null) return { kind, gone: true }
     const model = taskModelOf(store, account)
     const closed = closedFor(account, model, botRules(store))
-    return { kind, account, left: account.kind === 'key' ? null : leftNow(account, model).left, closed }
+    const { left: percent } = leftNow(account, model)
+    const left = account.kind === 'key' ? leftOfBudget(account) : percent === null ? null : `${Math.floor(percent)}%`
+    return { kind, account, left, closed }
   }
   if (kind === 'task') {
     const chat = store.findChat(id)
@@ -133,12 +140,15 @@ function lineOf(named: Named, short: boolean): string {
   }
   if (named.kind === 'login') {
     const { account, left, closed } = named
-    const is = `${words} is the login ${loginName(account)}, id ${account.id}`
+    const isKey = account.kind === 'key'
+    const is = `${words} is the ${isKey ? 'API key' : 'login'} ${loginName(account)}, id ${account.id}`
     if (short) return `${is}.`
-    const has = left === null ? '' : `, ${Math.floor(left)}% left`
-    return closed === null
-      ? `${is}${has}. Your tasks may start on it now.`
-      : `${is}. Nothing of yours may start on it now: it ${closed}. That the owner named it changes nothing about that.`
+    const has = left === null ? '' : `, ${left} left${isKey ? ' of its budget for this month' : ''}`
+    if (closed !== null)
+      return `${is}. Nothing of yours may start on it now: it ${closed}. That the owner named it changes nothing about that.`
+    return isKey
+      ? `${is}${has}. It costs money, so your tasks may work with it when the words of the owner in this turn ask for that.`
+      : `${is}${has}. Your tasks may start on it now.`
   }
   if (named.kind === 'task') {
     const { chat, workspace, project, led } = named

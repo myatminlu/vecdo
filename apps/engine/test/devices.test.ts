@@ -473,6 +473,32 @@ test('a second app waits until an accepted app says it is the user own, and what
   expect((await app.request('project.list', {}))[0]?.access).toBe('full')
 })
 
+test('that Vecdo opens Docker stays off, also when who turned it off counts no more, because off grants nothing', async () => {
+  // An app that is removed, like one of an old computer.
+  const { engine, dataDir } = await start()
+  const app = await connect(engine)
+  const second = await connect(engine, appOf(dataDir, 'Second app'))
+  const { id, publicKey } = second.device as NonNullable<typeof second.device>
+  await app.request('device.accept', { id, publicKey })
+  await second.request('settings.set', { docker: { opens: false, closes: true } })
+  expect((await app.request('settings.get', {})).docker).toEqual({ opens: false, closes: true })
+  await app.request('device.remove', { id })
+  // What it had allowed is gone, as ever.
+  expect((await app.request('settings.get', {})).docker).toEqual({ opens: false, closes: false })
+  // To turn it on again needs an app.
+  await app.request('settings.set', { docker: { opens: true } })
+  expect((await app.request('settings.get', {})).docker).toEqual({ opens: true, closes: false })
+
+  // A terminal, before the first app came.
+  const other = await start()
+  await (await asTerminal(other.engine)).request('settings.set', { docker: { opens: false } })
+  const first = await connect(other.engine)
+  expect(first.level).toBe('app')
+  expect((await first.request('settings.get', {})).docker).toEqual({ opens: false, closes: false })
+  // So there is nothing of it to take over.
+  expect(await first.request('grant.unproven', {})).toEqual([])
+})
+
 test('a row that grants something without the signature of a device grants nothing', async () => {
   const first = await start()
   const { dataDir } = first
@@ -814,6 +840,11 @@ test('what a request grants comes from its own words, and a signature covers exa
   expect(covers('settings.set', { vecdoBot: { logins: ['a'], keep: 0 } })).toEqual([
     { what: 'setting vecdoBot.logins', value: '["a"]' },
     { what: 'setting vecdoBot.keep', value: '0' },
+  ])
+  // Which API keys its tasks may spend is signed as exactly those, and never stands for the logins.
+  expect(covers('settings.set', { vecdoBot: { keys: ['a'], keysAtLimit: true } })).toEqual([
+    { what: 'setting vecdoBot.keys', value: '["a"]' },
+    { what: 'setting vecdoBot.keysAtLimit', value: 'true' },
   ])
   expect(covers('bot.stop', { id })).toEqual([])
   // The same text whatever the order of the keys, which is what is signed.

@@ -93,6 +93,7 @@ export const INSTEAD: Partial<Record<Does, readonly string[]>> = {
   'computer.look': [COMPUTER_TOOL],
   'bot.note': ['write_memory', 'write_todo', 'write_plan'],
   'app.open': ['open_in_vecdo'],
+  'task.withKey': ['new_task'],
 }
 
 /** What these requests make or are gets a new id when the bot gives none, as an app gives them one. */
@@ -142,14 +143,16 @@ export class BotApp {
       'pause.resume': async (_: Turn, params: Params<'pause.resume'>, because: Because) => {
         // Of "all that I started today" the bot named the tasks. So as with "Resume all" nobody chose the account of each.
         const chosen = because.by === 'words' && because.named === true
-        const all = await parts.pauses.resume(params, { chosen })
+        // Never as if they pressed it themselves: with an API key that they did not tick, or whose budget is used up, a
+        // task goes on only by their own press, also where they named it.
+        const all = await parts.pauses.resume(params, { chosen, byHand: false })
         if (all.keys.length === 0 || params.keys !== undefined) return all
-        // Nothing went on, because some of them cost money. All others do, and these are the user's.
-        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false }, { chosen })
+        // Nothing went on, because some have a key without a budget. All others do, and these are the user's.
+        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false }, { chosen, byHand: false })
         return {
           ...rest,
           keys: all.keys,
-          stay: 'Those in keys cost money, so only the owner lets them go on, in the app.',
+          stay: 'Those in keys work with an API key without a budget for a month, so only the owner lets them go on, in the app.',
         }
       },
       'bot.stop': (_: Turn, params: Params<'bot.stop'>) => parts.bot.stop(params),
@@ -587,11 +590,12 @@ function schemaOf(method: Method): Json {
   return schema
 }
 
-/** What a thing of the app takes, which no request has. `app.open` has a tool of its own. */
+/** What a thing of the app takes, which no request has. `z.never()`: it has a tool of its own (`INSTEAD`). */
 const APP_PARAMS = {
   'app.settings': AppSettings.refine((given) => settingsText(given) !== '', 'Say which setting.'),
   'app.update': z.strictObject({ when: z.enum(['idle', 'now']).default('idle') }),
   'app.open': z.never(),
+  'task.withKey': z.never(),
 } satisfies Record<AppThing, z.ZodType>
 
 /** The params of a request in short, like `{ id: id, on: boolean, until?: time | null }`. */

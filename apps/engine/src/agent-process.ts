@@ -3,9 +3,9 @@ import type { Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { stripVTControlCharacters } from 'node:util'
 import { RequestError, type SignInState } from '@vecdo/protocol'
 import { giveWay, givingWay } from './give-way.ts'
-import { withoutSecrets } from './masking.ts'
 import { type NotStarted, notStarted } from './not-started.ts'
 import {
   cliFolders,
@@ -18,6 +18,7 @@ import {
 } from './platform.ts'
 import { type ChildProcessWithoutNullStreams, type ExecFileException, execFile, spawn } from './processes.ts'
 import { takeNewFolders } from './registered-path.ts'
+import { inLine, withoutUnseen } from './vecdo-bot-lines.ts'
 import { jobbed, noteStartFailure, programIn } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
@@ -384,22 +385,47 @@ export const waitedInVain = (name: string, ms: number, byCode = false): string =
     : `The sign-in of ${name} waited ${minutes(ms)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`
 
 /**
- * With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets.
+ * With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets. What
+ * Vecdo knows, a full disk and no internet, it says in its own words, because those of a program tell a new user nothing.
  * `opened`: whether its page was opened, because without one there is nothing to finish in the browser. `byCode`: whether
  * the user pasted a code, which counts only once.
  */
 export function didNotFinish(name: string, said: string, opened = true, byCode = false): string {
+  if (NO_ROOM.test(said))
+    return `The disk is full, so the sign-in of ${name} did not finish. Make room, then try again.`
   const words = lastWords(said).replace(/\.$/, '')
-  const next = !opened
+  // Only the last: a server that was not reached before that, like one for statistics that the user blocks, is not why.
+  if (NOT_REACHED.test(words))
+    return `${name} could not reach its server. Check the internet connection, then try again.`
+  const inBrowser = !opened
     ? ''
     : byCode
       ? ', and paste the new code that the browser shows'
       : ', and finish it in the browser'
-  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again${next}.`
+  const end = /[!?…]$/.test(words) ? '' : '.'
+  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}${end} Try again${inBrowser}.`
 }
 
-export const lastWords = (said: string): string =>
-  withoutSecrets(withoutAddresses(said).trim().split('\n').at(-1)?.trim() ?? '')
+/** How the CLIs say that the disk is full, and that this computer does not reach the servers of their makers. */
+const NO_ROOM = /\b(?:ENOSPC|EDQUOT)\b|no space left on device|not enough space on the disk/i
+const NOT_REACHED =
+  /\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN)\b|no such host|could not resolve host|failed to lookup address|network is unreachable/i
+
+/** The last line that a CLI said, as `asSaid`. */
+export function lastWords(said: string): string {
+  const lines = said.trim().split('\n')
+  const last = lines.at(-1) ?? ''
+  // A program on Node.js that broke off says its error, then where in its code that was, and its version at the end.
+  const error = /^Node\.js v\d/.test(last) ? lines[lines.findIndex((line) => /^\s+at /.test(line)) - 1] : undefined
+  return asSaid(error || last)
+}
+
+/** So much of what somebody else said stands in a sentence of Vecdo. */
+const SAID_SHOWN = 200
+
+/** What a CLI, a server or a page said, as one short line of plain text without addresses, secrets and unseen letters. */
+export const asSaid = (text: string): string =>
+  inLine(withoutAddresses(withoutUnseen(stripVTControlCharacters(text))), SAID_SHOWN)
 
 export function minutes(ms: number): string {
   const n = Math.max(1, Math.round(ms / 60_000))

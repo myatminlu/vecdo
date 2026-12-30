@@ -1,4 +1,4 @@
-import { type DoneBy, dollars, Way } from '@vecdo/protocol'
+import { type DoneBy, Way } from '@vecdo/protocol'
 import { readFromOutside, wordsOf } from './authority.ts'
 import { DELETES_IN_CODE, MORE, type MoreKind, STARTS_LATER } from './full-permission-lines.ts'
 import {
@@ -577,11 +577,9 @@ export const STARTS_MORE = 'It may start more than what Vecdo can take back, lik
 export const trashFate = (outside: string | null): Fate =>
   outside ? critical('outside', readFromOutside(outside)) : RUNS
 
-/** The budget of a key for a month is the limit that the user set: what is `left` of it needs nobody. */
-export const spendFate = (label: string, left: number, budget: number): Fate =>
-  left > 0
-    ? RUNS
-    : critical('spend', `Nothing is left of the ${dollars(budget)} that you set for "${label}" this month.`)
+/** The budget of a key for a month is the limit that the user set, within which nobody is asked. One without it asks. */
+export const spendFate = (label: string): Fate =>
+  critical('spend', `You set no budget for a month for "${label}", so only you decide how much it may spend.`)
 
 // ---- Tools ----
 

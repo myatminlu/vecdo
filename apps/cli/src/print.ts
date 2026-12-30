@@ -11,6 +11,7 @@ import {
   BACKUP_DAYS,
   type BranchList,
   type BranchSyncResult,
+  budgetLeft,
   type ChatEvent,
   checksWaitFor,
   type DeciderAgent,
@@ -31,12 +32,14 @@ import {
   isNotNow,
   isPaused,
   isStepOver,
+  isUsedUp,
   LEFT_OUT_THEN,
   LEFT_TITLE,
   type LeftToYou,
   type LimitWindow,
   LOW_LEFT,
   type LocalCi,
+  lackWords,
   leftNow,
   letDoLine,
   loginChanged,
@@ -62,6 +65,7 @@ import {
   retriesOf,
   retryLine,
   runsOutAt,
+  type ServiceNote,
   type Settings,
   type Skill,
   STILL_GUARDED,
@@ -76,6 +80,7 @@ import {
   type Workspace,
   waitingFor,
   waitsWords,
+  wholeCents,
   wokeLine,
   wokeTasks,
 } from '@vecdo/protocol'
@@ -109,6 +114,10 @@ export function forUserWords(
   if (!notice.left && !notice.text.startsWith(OLD_LEFT)) return `${paint(`! ${LEFT_TITLE}`)}\n${notice.text}`
   return [paint(`! ${first}`), ...rest].join('\n')
 }
+
+/** Whether a note is about a Docker that waits or cannot be had, which has the colour of what waits, as in the app. */
+export const lacksDocker = ({ service }: { service?: ServiceNote | undefined }): boolean =>
+  service?.state === 'waits' || service?.state === 'lacks'
 
 const PERIODS: Record<LimitWindow['period'], string> = {
   session: 'now',
@@ -148,13 +157,21 @@ export function describeLimit(window: LimitWindow) {
 
 export const dollars = (usd: number) => `$${usd.toFixed(2)}`
 
-/** Like "$19.20 of $20.00 left this month". */
-export function describeBudget({ budget, spent }: Account) {
-  const left = Math.max(0, (budget ?? 0) - spent)
+/**
+ * Like "$19.20 of $20.00 left this month". An agent stops before the last of a budget is spent, where one more step could
+ * cost more than that. A key without a budget has no `left`: it asks before each task.
+ */
+export function describeBudget(account: Account): { left: number | null; isLow: boolean; text: string } {
+  const { budget } = account
+  const left = budgetLeft(account)
+  if (left === null || budget === null)
+    return { left: null, isLow: false, text: 'no monthly budget, so it asks before it spends' }
+  const used = isUsedUp(account)
+  const text = `${dollars(wholeCents(left))} of ${dollars(budget)} left this month`
   return {
-    left,
-    isLow: left <= ((budget ?? 0) * LOW_LEFT) / 100,
-    text: `${dollars(left)} of ${dollars(budget ?? 0)} left this month`,
+    left: wholeCents(left),
+    isLow: used || left <= (budget * LOW_LEFT) / 100,
+    text: used ? `used up: ${text}` : text,
   }
 }
 
@@ -557,7 +574,8 @@ export function describeAsking(settings: Settings, projects: readonly Project[])
   return [
     ...describePermission(settings, projects),
     'Agents always ask before they delete files or data, or git history that Vecdo could not keep first, spend money,',
-    'read a password from the keychain, or use a tool that may change something.',
+    'read a password from the keychain, or use a tool that may change something. With an API key they do not ask for money',
+    'as far as its monthly budget.',
     askBefore.backedUp
       ? `They ask before deleting or rewriting git history, also what Vecdo kept first. ${dim('Turn it off: vecdo ask kept off')}`
       : `They do not ask before deleting or rewriting git history that Vecdo kept and proved first: Undo puts it back for ${BACKUP_DAYS} days. ${dim('Turn it on: vecdo ask kept on')}`,
@@ -612,12 +630,12 @@ ${change}`
 
 /** What goes on while the user is away, one line each. */
 export function describeNonstop(
-  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads }: Settings,
+  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads, docker }: Settings,
   service: { supported: boolean; on: boolean },
 ): string[] {
   return [
     goOnAtReset
-      ? 'A task that a limit stopped goes on with the same login when the limit resets. Never with an API key.'
+      ? 'A task that a limit stopped goes on with the same login when the limit resets. At the end of the budget of an API key it waits for you.'
       : 'A task that a limit stopped waits for you.',
     goOnAfterRestart
       ? 'A task that a shutdown cut off goes on when Vecdo runs again.'
@@ -628,6 +646,13 @@ export function describeNonstop(
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
       : 'The computer may go to sleep while agents work.',
+    ...(docker
+      ? [
+          docker.opens
+            ? `Docker that is closed is opened when work needs it, with what the project uses in it${docker.closes ? ', and closed again after the work' : ''}.`
+            : 'Docker that is closed stays closed, and a check that needs it counts as not tested.',
+        ]
+      : []),
     ...(service.supported
       ? [
           service.on
@@ -635,7 +660,7 @@ export function describeNonstop(
             : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
         ]
       : []),
-    dim('Change it: vecdo nonstop reset, restart, tell, awake or login, with on or off'),
+    dim('Change it: vecdo nonstop reset, restart, tell, awake, docker or login, with on or off, or "docker close"'),
   ]
 }
 
@@ -770,6 +795,8 @@ export class Transcript {
   #printed = 0
   #statusShown = false
   #cost = 0
+  /** Who works on the turn of now. */
+  #accountId: string | null = null
   readonly #titles = new Map<string, string>()
   /** The skills that the answer of now has used, which show once each. */
   readonly #skills = new Set<string>()
@@ -792,6 +819,7 @@ export class Transcript {
         break
       case 'turn.started':
         this.#cost = 0
+        this.#accountId = event.accountId
         this.#skills.clear()
         this.#done.clear()
         if (event.movedFrom)
@@ -847,6 +875,7 @@ export class Transcript {
         )
         break
       case 'account.switched':
+        this.#accountId = event.to
         if (event.by) {
           const how = event.by === 'bot' ? ', as you wrote to Vecdo Bot' : ''
           this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}${how}.\n`))
@@ -900,7 +929,7 @@ export class Transcript {
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break
       case 'notice':
-        this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
+        this.#line(forUser(event) ? forUserWords(event, warn) : (lacksDocker(event) ? warn : dim)(event.text))
         break
       case 'secret.saved': {
         const { line, how } = secretWords(event, this.#task)
@@ -952,10 +981,18 @@ export class Transcript {
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
         break
-      case 'check.finished':
-        if (event.ok) this.#line(dim(`  ${event.name} passed (${event.seconds} s)`))
-        else this.#line(`${warn(`  ${event.name} failed (${event.seconds} s)`)}\n${dim(lastLines(event.output, 12))}`)
+      case 'check.finished': {
+        const { name, ok, seconds, needs, output } = event
+        // One that is only said to have lacked a service did not run again for that.
+        const took = needs && seconds === 0 ? '' : ` (${seconds} s)`
+        if (ok) this.#line(dim(`  ${name} passed${took}`))
+        else {
+          // One that lacked a service of the project says nothing of the code.
+          const how = needs ? `was not tested${took}. ${lackWords(needs)}` : `failed${took}`
+          this.#line(warn(`  ${name} ${how}`) + (output ? `\n${dim(lastLines(output, 12))}` : ''))
+        }
         break
+      }
       case 'turn.undone':
         this.#line(dim('\nUndone. The files are as they were before.'))
         break
@@ -966,7 +1003,8 @@ export class Transcript {
         const done = this.#done.line(this.#task)
         if (done) this.#line(`\n${dim(done)}`)
         this.#done.clear()
-        this.#line(`\n${describeEnd(event, this.#cost)}`)
+        const account = this.#accounts.get(this.#accountId ?? '')
+        this.#line(`\n${describeEnd(event, this.#cost, account?.kind === 'key' ? account.label : null)}`)
       }
     }
   }
@@ -1039,9 +1077,11 @@ export const cardRows = (text: string, width: number): string[] =>
       return rows.map((row) => `${before}${row}`)
     })
 
+/** `key`: the name of the API key that the turn worked with. `null`: a login. */
 function describeEnd(
   event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>,
   cost: number,
+  key: string | null,
 ): string {
   const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
   if (event.type === 'turn.paused') {
@@ -1049,8 +1089,11 @@ function describeEnd(
   }
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {
+    const larger = key
+      ? `\nGive the key a larger budget, and go on: vecdo accounts budget "${key}" <dollars>, then vecdo continue <task>`
+      : ''
     const hint = dim(
-      '\nGo on now with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on',
+      `${larger}\nGo on now with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on`,
     )
     // An error that may pass, after which Vecdo tried again as often as it does: the user can go on when it has.
     const again = retriesOf(event.reason) > 0 ? dim('\nGo on when it works again: vecdo continue <task>') : ''

@@ -1,4 +1,4 @@
-import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, Decision, LeftToYou, Stood, TurnEvent } from '@vecdo/protocol'
 import { leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
@@ -19,6 +19,7 @@ import {
   activityLine,
   answerWords,
   type Block,
+  checksLook,
   checksWaitLine,
   currentThought,
   doingLine,
@@ -39,6 +40,7 @@ import {
   withoutFolder,
   workedFor,
 } from '../src/renderer/task/transcript.ts'
+import { asking, stands, stood } from './states.ts'
 
 const chatId = crypto.randomUUID()
 const turnId = crypto.randomUUID()
@@ -218,6 +220,63 @@ test('the line of an activity says what is still going on, and what failed', () 
   expect(doingLine(editing, nameOf)).toBe('Editing order-summary.tsx')
   expect(list(['a'])).toBe('a')
   expect(list(['a', 'b', 'c'])).toBe('a, b and c')
+})
+
+test('a check that lacked a service is not told as failed, and no more once it ran again', () => {
+  const needs = 'shop-postgres on port 55432, where nobody answers, and Docker is closed'
+  const run = (name: string, ok: boolean, more: { needs?: string } = {}): TurnEvent[] => [
+    { type: 'check.started', name, command: `npm run ${name}` },
+    { type: 'check.finished', name, ok, seconds: 9, output: ok ? '' : 'connect ECONNREFUSED', ...more },
+  ]
+  const activity = (...list: TurnEvent[]) => {
+    const [block] = transcript(events(...list))
+    if (block?.type !== 'activity') throw new Error('An activity expected')
+    return { line: activityLine(block, nameOf), look: checksLook(block), checks: block.checks }
+  }
+  const lacks = activity(...run('lint', true), ...run('test', false, { needs }))
+  expect(lacks).toMatchObject({ line: 'Test lacks a service', look: 'lacks' })
+  expect(lacks.checks[1]).toMatchObject({ ok: false, needs, output: 'connect ECONNREFUSED' })
+  const both = activity(...run('lint', false), ...run('test', false, { needs }), ...run('e2e', false, { needs }))
+  expect(both).toMatchObject({ line: 'Lint fails, and test and e2e lack a service', look: 'fails' })
+  // Vecdo brought it up and ran the check once more: only that counts, and the panel shows only that.
+  const again = [...run('lint', true), ...run('test', false, { needs }), ...run('test', true)]
+  expect(activity(...again)).toMatchObject({ line: 'Lint and test pass', look: null })
+  expect(lastChecks(transcript(events(...again))).map(({ name, ok }) => [name, ok])).toEqual([
+    ['lint', true],
+    ['test', true],
+  ])
+  const fails = activity(...run('test', false, { needs }), ...run('test', false))
+  expect(fails).toMatchObject({ line: 'Test fails', look: 'fails' })
+  // One that failed beside it, because it had not reached something here either, is told of right after that: it lacks the
+  // same, as far as Vecdo can tell. It did not run for that, and what it printed stays.
+  const same = 'what the check test lacks, as far as Vecdo can tell'
+  const beside: TurnEvent = { type: 'check.finished', name: 'e2e', ok: false, seconds: 0, output: '', needs: same }
+  const [first, then] = [
+    [...run('e2e', false), ...run('test', false, { needs }), beside],
+    [...run('e2e', true), ...run('test', true)],
+  ]
+  const told = activity(...first)
+  expect(told).toMatchObject({ line: 'E2e and test lack a service', look: 'lacks' })
+  expect(told.checks.map((check) => [check.name, check.needs, check.output])).toEqual([
+    ['e2e', same, 'connect ECONNREFUSED'],
+    ['test', needs, 'connect ECONNREFUSED'],
+  ])
+  expect(activity(...first, ...then)).toMatchObject({ line: 'E2e and test pass', look: null })
+  const panel = (...list: TurnEvent[]) => lastChecks(transcript(events(...list))).map(({ name, ok }) => `${name} ${ok}`)
+  expect(panel(...first, ...then)).toEqual(['e2e true', 'test true'])
+  const started: TurnEvent = { type: 'notice', text: 'Vecdo started shop-postgres of this project.' }
+  expect(panel(...run('lint', true), ...first, started, ...then)).toEqual(['lint true', 'e2e true', 'test true'])
+  // Between these the agent worked, so what failed before that stands there too, but for what lacked a service.
+  const fixes: TurnEvent = { type: 'tool.started', id: 'e', kind: 'edit', title: 'cart.ts' }
+  const [untidy, tidy] = [run('lint', false), run('lint', true)]
+  expect(panel(...untidy, ...first, started, fixes, ...tidy, ...then)).toEqual([
+    ...['lint false', 'lint true', 'e2e true', 'test true'],
+  ])
+  // A run stays one, where it began, whatever Vecdo said since.
+  const [begins, ends] = run('e2e', false) as [TurnEvent, TurnEvent]
+  const blocks = transcript(events(begins, started, ends, started, beside))
+  expect(blocks.map(({ type }) => type)).toEqual(['activity', 'note', 'note'])
+  expect(lastChecks(blocks)).toMatchObject([{ name: 'e2e', ok: false, needs: same, output: 'connect ECONNREFUSED' }])
 })
 
 test('stops, failures and undoing are notes, and a finished turn says how long it worked', () => {
@@ -658,28 +717,40 @@ test('tabs: an opened task is added once, as many as the user likes, and closing
   expect(withoutTab(['a'], 'a')).toEqual({ tabs: [], next: null })
 })
 
-test('a tab shows Pixel V while its agent works, and else a dot only for what the user has not seen yet', () => {
-  const claude = 'var(--agent-claude)'
+test('a tab shows Pixel V while its agent works, a dot for what the user has not seen yet, and else what is open in it', () => {
+  const colour = 'var(--agent-claude)'
+  const mark = (chat: Stood, readSeq: number | undefined, seen = false) =>
+    tabMark({ ...chat, lastSeq: 9, readSeq }, colour, seen)
   // Pixel V in the colour of its agent while it works, also when it is shown.
-  expect(tabMark({ status: 'running', lastSeq: 9, readSeq: 2 }, claude, false)).toEqual({
-    kind: 'working',
-    colour: claude,
-  })
-  expect(tabMark({ status: 'running', lastSeq: 9, readSeq: 9 }, claude, true)).toEqual({
-    kind: 'working',
-    colour: claude,
-  })
-  // Something new: blue, amber when it asks the user something.
-  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'answer' })
-  expect(tabMark({ status: 'failed', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'answer' })
-  expect(tabMark({ status: 'waiting', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'question' })
-  // Seen: nothing, also a question that still waits, and while it is shown in front before the engine has kept it.
-  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 9 }, claude, false)).toBeNull()
-  expect(tabMark({ status: 'waiting', lastSeq: 9, readSeq: 9 }, claude, false)).toBeNull()
-  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 4 }, claude, true)).toBeNull()
-  expect(tabMark({ status: 'new', lastSeq: 0, readSeq: 0 }, claude, false)).toBeNull()
+  const works = { is: 'works', colour, news: 'working' }
+  expect(mark(stood('running'), 2)).toEqual(works)
+  expect(mark(stood('running'), 9, true)).toEqual(works)
+  // Something new: a blue dot.
+  const fresh = { is: 'fresh', colour, news: 'answer' }
+  expect(mark(stood('finished'), 4)).toEqual(fresh)
+  expect(mark(stood('failed'), 4)).toEqual(fresh)
+  // What needs the user is amber until it is done: that they have seen it answers nothing.
+  const needs = { is: 'needs', colour, news: 'question' }
+  expect([mark(stood('waiting'), 4), mark(stood('waiting'), 9), mark(stood('waiting'), 9, true)]).toEqual([
+    ...[needs, needs, needs],
+  ])
+  const asks = stood('finished', { state: asking('Which green?') })
+  expect([mark(asks, 4), mark(asks, 9)]).toEqual([
+    { is: 'asks', colour, news: 'question' },
+    { is: 'asks', colour, news: 'question' },
+  ])
+  // Seen, and nothing is open in it: no mark, also while it is shown in front before the engine has kept that.
+  expect(mark(stood('finished'), 9)).toBeNull()
+  expect(mark(stood('finished'), 4, true)).toBeNull()
+  expect(mark(stood('stopped'), 9)).toBeNull()
+  expect(tabMark({ ...stood('new'), lastSeq: 0, readSeq: 0 }, colour, false)).toBeNull()
+  // Seen, and something is: that. Closing such a tab loses sight of no news.
+  expect(mark(stood('failed'), 9)).toEqual({ is: 'problem', colour, news: null })
+  const watched = stood('finished', { state: stands('watches', { waitsFor: 'checks', what: 'Checks run on #12' }) })
+  expect(mark(watched, 9)).toEqual({ is: 'watches', colour, news: null })
+  expect(mark(watched, 4)).toEqual(fresh)
   // An engine that does not keep what was seen: no dots.
-  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: undefined }, claude, false)).toBeNull()
+  expect(mark(stood('finished'), undefined)).toBeNull()
 })
 
 test('a new conversation opens in a tab right after the one shown, and its task takes that place when it is sent', () => {
@@ -763,7 +834,8 @@ test('a chat that a limit stopped has one line that says for what it waits, unti
   expect(notes(first)).toEqual([{ ...line, accountId: work, until, over: false }])
   const second = { type: 'turn.waits', accountId: personal, until: null, waitsFor: 'signIn' } as const
   const { type: _, ...signIn } = second
-  expect(notes(first, second)).toEqual([{ ...line, ...signIn, over: false }])
+  // Of another account that it waits for since, the line keeps which one it was that stopped it.
+  expect(notes(first, second)).toEqual([{ ...line, ...signIn, reached: work, over: false }])
 
   // It stands where the chat said so last, and has a key of its own as long as the chat is open.
   const git = { type: 'notice', text: 'Put back in git' } as const

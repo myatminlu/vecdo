@@ -57,7 +57,8 @@ import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
 import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
 import { isAboutAll } from '../bot/everything.ts'
-import { GoalSaidLine } from '../bot/GoalSaid.tsx'
+import { GoalSaidLine, StuckGoals } from '../bot/GoalSaid.tsx'
+import { withStuckTogether } from '../bot/goals.ts'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
@@ -80,15 +81,17 @@ import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
-import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { AccountTile, Button, Icon } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile, pictureType } from '../parts/viewer.ts'
-import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { BackupLine } from './BackupLine.tsx'
+import { CheckMark } from './CheckMark.tsx'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import {
@@ -101,12 +104,13 @@ import {
   statusIn,
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
+import { DockerLine } from './DockerLine.tsx'
 import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
-import { LeftCard } from './LeftCard.tsx'
+import { LeftCard, type SignsIn } from './LeftCard.tsx'
 import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
@@ -131,8 +135,11 @@ import {
   answerWords,
   type Block,
   checksIn,
+  checksLook,
   checksWaitLine,
+  checkWords,
   currentThought,
+  dockerWait,
   doingLine,
   elapsed,
   hasFailed,
@@ -159,6 +166,8 @@ import { VecdoLine, WakeLine } from './WakeLine.tsx'
 const NO_DECISIONS: Decision[] = []
 /** The same while nothing was answered in a chat, or its decisions have not come yet. */
 const NONE_ANSWERED: ReadonlyMap<string, Decision> = new Map()
+/** The same while the user opened no line of a chat. */
+const NOTHING_OPENED: ReadonlySet<string> = new Set()
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -212,6 +221,7 @@ export const Conversation = memo(function Conversation({
   secrets = null,
   skills = null,
   onOpenSkill,
+  limitCard = false,
   onRef,
   chatId = '',
   agent,
@@ -281,13 +291,15 @@ export const Conversation = memo(function Conversation({
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
-  onSignIn?: ((server: string) => Promise<void>) | undefined
+  onSignIn?: SignsIn | undefined
   /** What the chat does with the secrets of its task: shows or copies one for a moment. */
   secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
   skills?: { name: string; description: string }[] | null
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill?: (name: string) => void
+  /** The card above the composer says why the chat does not go on after a limit, so its note does not say it once more. */
+  limitCard?: boolean
   /** Opens what the user picked with "@" or "/" in a message to Vecdo Bot. */
   onRef?: (ref: Reference) => void
   /** Which chat it is, for replies to its messages. */
@@ -305,17 +317,20 @@ export const Conversation = memo(function Conversation({
   /** The chat is about to show a message further up, so that it follows its end no longer. */
   onJump?: () => void
 }) {
-  const [opened, setOpened] = useState<Set<string>>(new Set())
+  // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
+  const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
+  const opened = openedIn[chatId] ?? NOTHING_OPENED
   const toggle = (key: string) => {
     const next = new Set(opened)
     if (!next.delete(key)) next.add(key)
-    setOpened(next)
+    setOpenedIn({ ...openedIn, [chatId]: next })
   }
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
   const lastKey = blocks.findLast(
     (block) =>
-      !['left', 'steps', 'did'].includes(block.type) && !(block.type === 'note' && block.note.kind === 'notice'),
+      !['left', 'steps', 'did'].includes(block.type) &&
+      !(block.type === 'note' && /^(notice|docker)$/.test(block.note.kind)),
   )?.key
   // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user. So does
   // what nobody answered.
@@ -323,7 +338,7 @@ export const Conversation = memo(function Conversation({
     block.byBot === true ||
     block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
-  const shown = withAnswersTogether(blocks, notOfUser)
+  const shown = withStuckTogether(withAnswersTogether(blocks, notOfUser))
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
@@ -358,9 +373,6 @@ export const Conversation = memo(function Conversation({
     blocks.findLast((block) => block.type === 'lead.asked' && block.everything)?.key,
     blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
   ])
-
-  // Of the reports of its goals the last one is open.
-  const lastReport = blocks.findLast((block) => block.type === 'goal' && block.report)?.key
 
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
@@ -517,16 +529,24 @@ export const Conversation = memo(function Conversation({
               )
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
-              const failed = block.tools.some(hasFailed) || block.checks.some((check) => check.ok === false)
+              const checks = checksLook(block)
+              const failed = block.tools.some(hasFailed) || checks === 'fails'
+              // What a check lacked is for who wants to know, with the mouse or in its steps.
+              const lacks = block.checks.filter(({ needs }) => needs).map((one) => `${one.name}: ${checkWords(one)}`)
               return (
                 <div key={block.key} className={styles.activityBlock} data-copy="skip">
                   <button
                     type="button"
                     className={styles.activity}
                     aria-expanded={opened.has(block.key)}
+                    title={lacks.length > 0 ? lacks.join('\n') : undefined}
                     onClick={() => toggle(block.key)}
                   >
-                    {failed && <span className={styles.markFailed} />}
+                    {failed ? (
+                      <span className={styles.markFailed} />
+                    ) : (
+                      checks === 'lacks' && <span className={styles.markSkipped} />
+                    )}
                     <span className={styles.activityText}>{line || 'Working'}</span>
                     <span className={opened.has(block.key) ? styles.chevronOpen : styles.chevron}>
                       <Icon src={iconChevronRight} size={12} />
@@ -646,16 +666,16 @@ export const Conversation = memo(function Conversation({
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
                 />
               )
+            case 'stuck':
+              return <StuckGoals key={block.key} goals={block.goals} />
             case 'goal':
               return (
                 <GoalSaidLine
                   key={block.key}
-                  id={block.key}
                   did={block.did}
                   title={block.title}
                   text={block.text}
                   report={block.report}
-                  last={lastReport === block.key}
                   picture={({ file, title }) => (
                     <AgentFile file={file} title={title} from={null} read={readAttachment} />
                   )}
@@ -735,7 +755,7 @@ export const Conversation = memo(function Conversation({
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
               // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
-              if (block.superseded || block.left?.decisionId) return null
+              if (block.superseded || block.left?.decisionId || (limitCard && block.atLimit && block.open)) return null
               return (
                 <LeftCard
                   key={block.id}
@@ -863,6 +883,15 @@ export const Conversation = memo(function Conversation({
                 )
               }
               if (note.kind === 'notice') return <Note key={block.key}>{note.text}</Note>
+              if (note.kind === 'docker')
+                return (
+                  <DockerLine
+                    key={block.key}
+                    note={note}
+                    open={opened.has(block.key)}
+                    onToggle={() => toggle(block.key)}
+                  />
+                )
               if (note.kind === 'undone') {
                 return (
                   <Note key={block.key}>
@@ -890,7 +919,8 @@ export const Conversation = memo(function Conversation({
               }
               if (note.kind === 'waits') {
                 const go = block.key === lastKey ? onContinue : null
-                return <AtLimit key={block.key} note={note} name={nameOf(note.accountId).name} onGo={go} copy={copy} />
+                const id = note.over ? (note.reached ?? note.accountId) : note.accountId
+                return <AtLimit key={block.key} note={note} name={nameOf(id).name} onGo={go} copy={copy} />
               }
               if (note.kind === 'paused') {
                 const who = `${pausedBy(note)}${note.by === 'account' ? ',' : ''}`
@@ -1070,15 +1100,23 @@ function Working({
         : 'Trying again'
   // Nothing works while the checks wait for their turn, and the user has nothing to do: no light runs, no word shines.
   const checksWait = turn.waiting ? null : checksWaitLine(blocks, turn.id)
+  // The same while Docker waits for memory or power. What it is, is in the line of that.
+  const docker = turn.waiting ? null : dockerWait(blocks, turn.id)
+  const stands = checksWait !== null || docker === 'waits'
   const label = turn.waiting
     ? (turn.waitsFor ?? 'Waiting for you')
-    : checksWait || turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+    : checksWait ||
+      (docker && 'Waiting for Docker') ||
+      turn.label ||
+      trying ||
+      doing ||
+      (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
-  const thought = turn.waiting || checksWait ? null : currentThought(blocks)
+  const thought = turn.waiting || stands || docker ? null : currentThought(blocks)
   return (
     <div className={styles.workingBlock} data-copy="skip">
       <div className={styles.working} aria-live="polite">
-        {checksWait ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={turn.waiting} />}
+        {stands ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={turn.waiting} />}
         <span ref={clock} className={styles.clock}>
           {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
         </span>
@@ -1096,9 +1134,7 @@ function Working({
             </span>
           </button>
         ) : (
-          <span
-            className={turn.waiting ? styles.workingWaiting : checksWait ? styles.workingStands : styles.workingText}
-          >
+          <span className={turn.waiting ? styles.workingWaiting : stands ? styles.workingStands : styles.workingText}>
             {label}
           </span>
         )}
@@ -1724,11 +1760,7 @@ function Note({ account = null, children }: { account?: Account | null; children
   const [open, setOpen] = useState(false)
   const [first = '', ...rest] = children.split('\n')
   const more = rest.join('\n').trim()
-  const icon = (
-    <span className={styles.noteIcon}>
-      {account ? <Tile name={account.label} family={account.family} /> : <StillV />}
-    </span>
-  )
+  const icon = <span className={styles.noteIcon}>{account ? <AccountTile account={account} /> : <StillV />}</span>
   if (!more) {
     return (
       <div className={styles.note}>
@@ -1863,7 +1895,7 @@ function Ended({
 
 /**
  * The line of a chat that a limit stopped and that goes on by itself: for which login it waits and until when, and what
- * the user can do. Once it has gone on, only that the limit was reached.
+ * the user can do. Once it has gone on, only that the limit was reached. `name`: of the account that this is about.
  */
 function AtLimit({
   note,
@@ -2028,15 +2060,12 @@ function Steps({
       {checksIn(block).map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
-          <div className={styles.checkRow}>
-            <span className={check.waits ? styles.markWaits : markOf(check.ok)} />
+          <div className={styles.checkRow} title={checkWords(check)}>
+            <CheckMark check={check} className={styles.checkMark} />
             <span className={styles.stepVerb}>Check</span>
             <code className={styles.stepText}>
               {check.command ? `${check.name} · ${withoutFolder(check.command, folder)}` : check.name}
             </code>
-            <span className={check.ok === false ? styles.statusFailed : styles.status}>
-              {check.ok === null ? (check.waits ? 'waits' : 'running') : check.ok ? 'passed' : 'failed'}
-            </span>
           </div>
           {check.ok === false && check.output && <pre className={styles.output}>{check.output}</pre>}
         </div>
@@ -2239,17 +2268,12 @@ function FolderCard({ folder }: { folder: SharedFolder }) {
 }
 
 /** The number of a task of a main chat, in the colour of how it is now. */
-function TaskNumber({ member, tone }: { member: number; tone: 'waiting' | 'running' | 'failed' | 'done' | 'quiet' }) {
+function TaskNumber({ member, tone }: { member: number; tone: MarkTone }) {
   return (
     <span className={`${styles.number} ${styles[tone]}`} data-copy="skip">
       {member}
     </span>
   )
-}
-
-const toneOf = (task: Member['task']): 'waiting' | 'running' | 'failed' | 'done' | 'quiet' => {
-  const { tone } = stateOf(task)
-  return task.chat.status === 'finished' ? 'done' : tone
 }
 
 /** In a main chat: the tasks it split off at one time, each with how it is now. A click opens one. */
@@ -2269,20 +2293,20 @@ function SplitCard({
         {ofBot ? `by ${BOT_NAME}` : 'from here'}
       </p>
       {members.map((member) => {
-        const tone = toneOf(member.task)
-        const { text } = stateOf(member.task)
+        const { chat } = member.task
+        const is = markOfTask(chat)
         return (
           <button
             key={member.task.workspace.id}
             type="button"
             className={styles.splitRow}
             title="Open this task by itself"
-            data-copy-text={`${member.task.chat.title} · ${tone === 'done' ? 'Done' : text}`}
+            data-copy-text={`${chat.title} · ${NAME_OF_MARK[is]}`}
             onClick={() => onOpen?.(member.task.workspace.id)}
           >
-            <TaskNumber member={member.number} tone={tone} />
-            <span className={styles.splitTitle}>{member.task.chat.title}</span>
-            <span className={`${styles.splitState} ${styles[tone]}`}>{tone === 'done' ? 'Done' : text}</span>
+            <TaskNumber member={member.number} tone={toneOfMark(is)} />
+            <span className={styles.splitTitle}>{chat.title}</span>
+            <TaskMark is={is} colour="var(--status-running)" done="var(--status-done)" says={standsWords(chat)} />
           </button>
         )
       })}
