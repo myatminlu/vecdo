@@ -187,6 +187,7 @@ test('the Decision Box has all that need the user, also of those that Vecdo Bot 
   }
   expect(words('Colours')).toEqual(['Which green?+1', 'Needs you'])
   expect(words('Release')).toEqual(['Checks run on #12', 'Watching'])
+  expect(row('Release')?.querySelector('button')?.title).toBe('Release\nWatching: Checks run on #12')
 })
 
 test('what asked something more than a week ago is folded in the Decision Box, is counted, and opens with a press', async () => {
@@ -223,6 +224,8 @@ test('what an answer only mentions is a small mark on a task that is done, never
     ...['3 notes in its last answer', '1 note in its last answer', undefined, undefined],
   ])
   expect(row('Footer')?.querySelector('[class*="leftLine"]')).toBeNull()
+  // Where the mark says all, the pointer that rests on the row reads it in words too.
+  expect(row('Footer')?.querySelector('button')?.title).toBe('Footer\nDone')
   expect(tasks.map(({ chat }) => notesOf(chat))).toEqual([3, 1, 0, 0])
 })
 

@@ -235,6 +235,17 @@
   gap: 8px;
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.boxTask,
+.need,
+.leftNeed,
+.leftProject,
+.taskTitle,
+.taskProject {
+  margin-block: -4px;
+  padding-block: 4px;
+}
+
 .boxTask {
   composes: uiStrong main cut from "../type.module.css";
   flex: 1;
@@ -888,15 +899,17 @@
 
 /* The time makes room for the ···. */
 .taskLine:hover .taskTop > :last-child,
+.taskLine:has(.taskMore:focus-visible) .taskTop > :last-child,
 .taskLineOpen .taskTop > :last-child {
   visibility: hidden;
 }
 
-/* The × of what a finished task left to the user takes the place of its time while the row is pointed at. */
+/* The × of what a task asks takes the place of its time while the row is pointed at, or the × has the focus. */
 .boxRow:hover .aside {
   opacity: 1;
 }
 
-.boxRow:hover:has(.aside) .time {
+.boxRow:hover:has(.aside) .time,
+.boxRow:has(.aside:focus-visible) .time {
   visibility: hidden;
 }

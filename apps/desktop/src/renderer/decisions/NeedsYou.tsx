@@ -38,18 +38,18 @@ export function NeedsYou({
             <button
               type="button"
               className={styles.rowOfTwo}
-              title={[chat.title, need, `Since ${since}`].filter(Boolean).join('\n')}
+              title={[chat.title, project?.name, need, `Since ${since}`].filter(Boolean).join('\n')}
               onClick={() => onOpen(workspace.id)}
             >
               <TaskMark is={left === undefined ? 'needs' : 'asks'} colour="var(--status-waiting)" />
               <span className={styles.twoLines}>
                 <span className={styles.whatNeeds}>{chat.title}</span>
-                <span className={styles.whatMore}>
+                <span className={styles.whatAsks}>
                   {need}
                   {left !== undefined && left > 1 && ` +${left - 1}`}
                 </span>
               </span>
-              {project && <span className={styles.result}>{project.name}</span>}
+              {project && <span className={`${styles.result} ${styles.whereNeeds}`}>{project.name}</span>}
               <span className={styles.time}>{ago(updatedAt)}</span>
             </button>
             {onPutAway &&
@@ -64,7 +64,7 @@ export function NeedsYou({
                   Put away
                 </button>
               ) : (
-                <span className={styles.noRemove} />
+                <span className={styles.noRemove}>Put away</span>
               ))}
           </div>
         )
