@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { type ChatEvent, leftText, type TurnEvent } from '@vecdo/protocol'
 import type { ReactElement } from 'react'
 import { afterEach, beforeAll, expect, test } from 'vitest'
@@ -325,21 +327,43 @@ test('the card that asks again takes the focus at the same thing, in its field a
   expect(field(second as HTMLElement).value).toBe('အခုမဝယ်ပါနဲ့')
 })
 
-test('answers to what an agent wrote go as words of the user, and those to words of the Decider do not', async () => {
-  const signed: boolean[] = []
+test('their answers go as words of the user, whoever wrote what they answer', async () => {
+  const sent: unknown[][] = []
   for (const source of ['agent', 'decider'] as const) {
     const view = mount(
       card({
         ...{ id: `signed:${crypto.randomUUID()}`, left: deciderCard('Merge #549?'), text: '', open: true },
         ...{ answered: null, source },
-        onAnswers: async (_words: string, _id: string, isTheirs: boolean) => void signed.push(isTheirs),
+        onAnswers: async (...all: unknown[]) => void sent.push(all),
       }),
     )
     type(view.container, 'ခွင့်ပြုတယ်')
     enter(view.container)
     await settle()
   }
-  expect(signed).toEqual([true, false])
+  const same = ['Merge #549? — ခွင့်ပြုတယ်', expect.any(String)]
+  expect(sent).toEqual([same, same])
+  // What the app puts together itself is all that goes without its signature (`EngineClient.write`): what says "go on",
+  // and the button that has the agent bring in the main branch.
+  const at = join(import.meta.dirname, '../src/renderer')
+  const starts = readdirSync(at, { recursive: true, encoding: 'utf8' })
+    .filter((path) => /\.tsx?$/.test(path))
+    .flatMap((path) =>
+      readFileSync(join(at, path), 'utf8')
+        .split('\n')
+        .filter((line) => /request\(\s*['"`]turn\.start/.test(line))
+        .map((line) => `${path.replaceAll('\\', '/')}: ${line.trim()}`),
+    )
+  expect(starts.toSorted()).toEqual([
+    "task/LimitCard.tsx: return state.client.request('turn.start', { ...turn, text: CONTINUE })",
+    "task/TaskView.tsx: await (typed ? client.write(params) : client.request('turn.start', params))",
+  ])
+  const task = readFileSync(join(at, 'task/TaskView.tsx'), 'utf8').split('\n')
+  const untyped = task.filter((line) => /\bsay\((?!.*, true\))/.test(line)).map((line) => line.trim())
+  expect(untyped).toEqual([
+    expect.stringContaining('say(wordsOnly(CONTINUE))'),
+    'onAskAgent={(words) => say(wordsOnly(words))}',
+  ])
 })
 
 test('a failed send waits for a click; Change after it goes with a new id', async () => {

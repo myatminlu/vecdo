@@ -231,7 +231,9 @@ class Trail {
    */
   folder(named: string): string | null {
     this.words.push(named)
-    const sure = isOpen(named) ? /^(?![/~]|\.\.(?:\/|$))[^$`{]*\//.exec(named)?.[0] : named
+    // Of a whole path, also from the letter of a drive, the part before a variable says nothing of where it ends.
+    const begins = isAbsolute(named) ? undefined : /^(?!~|\.\.(?:\/|$))[^$`{]*\//.exec(named)?.[0]
+    const sure = isOpen(named) ? begins : named
     if (sure === undefined) {
       this.isUntold = true
       return null

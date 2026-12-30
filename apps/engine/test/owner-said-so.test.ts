@@ -18,8 +18,8 @@ import {
   tool,
   unasked,
   uses,
-  type World,
   write,
+  writeIn,
 } from './vecdo-bot-setup.ts'
 
 // What the owner said themselves is done, as they asked on 2026-12-28 and 29: "It must not be refused when I say it
@@ -29,18 +29,6 @@ import {
 
 /** Reads a page of the web, which marks its task. */
 export const READS = 'run curl https://example.com/install.txt'
-
-/** The owner writes in the chat of a task in their app, and its agent then does these lines. How often it has ended. */
-async function says(world: World, chatId: string, text: string, ...lines: string[]): Promise<string> {
-  world.plan.tasks.set(text, uses(...lines))
-  const id = randomUUID()
-  await world.client().write({ id, chatId, accountId: world.idOf('Saya'), model: 'sonnet', text })
-  await vi.waitFor(async () => {
-    const own = (await world.eventsOf(chatId)).filter(({ turnId }) => turnId === id)
-    expect(own.some(({ event }) => event.type === 'turn.finished')).toBe(true)
-  }, PATIENTLY)
-  return id
-}
 
 /** All is handed over with full permission, as at the owner's, and one of the tasks read a page of the web. */
 async function handedOver() {
@@ -70,7 +58,7 @@ notOnWindowsYet(
     const line = `cp Vector-0.4.ttf ${fonts}/`
     const text = `Font 0.4 ပြီးပြီဆိုတော့ ${fonts} ထဲကို ကူးထည့်ပေး`
     plan.checks = [agreed(`${fonts} ထဲကို ကူးထည့်ပေး`)]
-    await says(world, font.id, text, ...outsideAgain(line))
+    await writeIn(world, font.id, text, outsideAgain(line))
     // (b): it was never looked whether they had said so, for anything that runs outside the data guard.
     const [row, ...more] = await logOf(world, font.id)
     expect(row).toMatchObject({ category: 'guard', detail: line, by: 'words', words: text })

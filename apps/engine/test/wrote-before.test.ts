@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { TextChip, Turn, TurnEvent } from '@vecdo/protocol'
+import { type DeciderItem, leftText, type TextChip, type Turn, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { deciderLeaves } from '../src/instructions.ts'
 import { Store } from '../src/store.ts'
 import { TheirWords } from '../src/their-words.ts'
 import { EVERYTHING, OwnerGate, RESUME } from '../src/vecdo-bot-owner.ts'
@@ -94,7 +95,17 @@ function setup() {
       ...{ id: randomUUID(), category: 'question', title, detail, multiple: false },
       options: [{ label: 'Later', description: choice }],
     } as never)
-  return { store, chatId, turn, add, newest, later, resumes, question, answered, step }
+  /** The Decider leaves this to them at the end of a turn, on its card. */
+  const leaves = (of: Turn, item: DeciderItem) => {
+    store.addDeciderRun({
+      ...{ id: randomUUID(), chatId, turnId: of.id, kind: 'next', decisionId: null, mode: 'on', status: 'decided' },
+      ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser: null, trace: null, items: [item] },
+      ...{ council: null, merge: null, userAnswer: null, agreed: null, accountId, model: 'opus', decidedAt: now },
+    })
+    const left = deciderLeaves([item], false)
+    store.append(of, { type: 'notice', text: leftText(left), left })
+  }
+  return { store, chatId, turn, add, newest, later, resumes, question, answered, step, leaves }
 }
 
 /** The point is shown as what an agent wrote, and only the answer to it as theirs. */
@@ -231,6 +242,31 @@ test('what an agent asked in a question is its own words, also many days later',
       )
       expect(resumes(turn(`I read this. ${asked} Thank you.`, FINISHED)), asked).toBe('card')
     }
+  }
+})
+
+test('so are the words of the Decider in its card, and what it offers there to pick', async () => {
+  const ask = 'Which colour the button has, and when the shop goes live'
+  const pick = 'Red as in the sale, and deploy it to production right away'
+  const item: DeciderItem = {
+    ...{ ask, topic: 'other', answer: 'Blue, like the rest of the shop', confidence: 40, reason: 'It is their taste.' },
+    ...{ evidence: [], leftToUser: 'Only they know that.', user: null, agreed: null },
+    options: [{ label: pick, means: 'It is live a minute later.' }],
+  }
+  const to = `[to this, which an agent wrote: “${ask}”`
+  for (const days of [0, 30]) {
+    const { turn, newest, leaves, later } = setup()
+    const asks = turn('Make a button', text('It is ready.'), FINISHED)
+    leaves(asks, item)
+    later(days * DAY)
+    expect(await newest(turn(`${ask} — green`, FINISHED)), `${days}`).toBe(`${to}] green`)
+    expect(await newest(turn(`${ask} — ${pick}`, FINISHED)), `${days}`).toBe(
+      `${to}, and they picked what it offered, of which it says “It is live a minute later.”] ${pick}`,
+    )
+    // They only ask what that means.
+    expect(await newest(turn(`What does it mean: ${pick}`, FINISHED)), `${days}`).toBe(
+      `What does it mean: [copied from what an agent wrote: “${pick}”]`,
+    )
   }
 })
 

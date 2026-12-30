@@ -825,6 +825,7 @@ export class Decisions {
             order: covers?.order ?? null,
             facts: [...(step.facts ?? []), ...more],
             named: merge?.named ?? null,
+            since: merge?.since ?? null,
             warns,
           },
         })

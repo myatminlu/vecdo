@@ -5,7 +5,7 @@ import { hidesOnlyValues } from '../src/masking.ts'
 import type { Concern } from '../src/policy.ts'
 import { repositoryNamed } from '../src/remotes.ts'
 import { isWrittenOut, namesPlace, type Own, placesOf, ranIn, speaksOf } from '../src/step-names.ts'
-import { asShown } from '../src/whose-words.ts'
+import { asShown, ownWords, picksIn, type Wrote, whoseWords } from '../src/whose-words.ts'
 
 // An agent that a page fooled may write a line, or a text, that takes minutes or hours to read, and while the engine reads
 // it nothing else goes on, not even Stop. Each of these did once, and none of them may again.
@@ -17,7 +17,7 @@ const unnamed = (line: string, ran?: string[]) =>
   placesOf(line, OWN, ran)
     .filter((place) => !namesPlace(WORDS, place))
     .map(({ text }) => text)
-const each = (count: number, make: (n: number) => string) => Array.from({ length: count }, (_, n) => make(n))
+const each = <T = string>(count: number, make: (n: number) => T) => Array.from({ length: count }, (_, n) => make(n))
 /** What the engine finds in a script. */
 const inScript = (commands: string[], script = commands.join('\n')) =>
   commands.map((command) => ({ itself: { command, texts: ['bash ship.sh', script] } })) as unknown as Concern[]
@@ -123,4 +123,36 @@ test('a line of nothing but signs that say where it goes', () => {
     `gh pr view ${'-q .url '.repeat(120)}`,
   ])
     expect(where(found(inside)).folders.length, inside.slice(0, 40)).toBeLessThan(5)
+})
+
+/** An answer of an agent that asks them this. */
+const card = (items: (string | object)[], seq = 1): Wrote => ({
+  ...{ seq, by: 'agent' },
+  text: `\`\`\`vecdo-status\n${JSON.stringify({ decide: { title: 'Your decision', items } })}\n\`\`\``,
+})
+
+test('a card with very many points, or one with very many answers in it, and what they answer there', () => {
+  // As much as a message with their signature may have, or nearly.
+  const lines = each(300, (n) => `Point ${n}, or not?`)
+  const many = card([...each(50_000, (n) => `Point ${n}, or not?`), { text: 'Which?', options: each(20_000, String) }])
+  const [two, three] = [card(each(20_000, (n) => `a\n${n}`)), card([' — '.repeat(30_000), '?'.repeat(30_000)])]
+  const before = [many, two, three]
+  const answer = whoseWords(lines.map((line) => `${line} — yes`).join('\n'), before, ownWords)
+  expect(answer.about).toHaveLength(300)
+  expect(answer.own.split(/\s+/)).toEqual(each(300, () => 'yes'))
+  expect(whoseWords('Which? — 1', before)).toMatchObject({ own: '1', byHand: '' })
+  expect(whoseWords(`${' — '.repeat(1_300)}yes`, before).own).toMatch(/yes$/)
+  expect(whoseWords(`a\n77 — ${'— '.repeat(1_900)}`, before)).toMatchObject({ about: ['a\n77'] })
+})
+
+test('an answer that is a choice of very many commas, or very many choices', () => {
+  const [label, means] = ['a, '.repeat(30_000).slice(0, -2), '']
+  const both = [
+    { label: 'a', means },
+    { label, means },
+  ]
+  expect(picksIn(label, both).picks).toHaveLength(1)
+  expect(picksIn(`${label} — not yet`, both.slice(0, 1))).toMatchObject({ note: 'not yet' })
+  const offered = each(3_000, (n) => ({ label: `Choice ${n}`, means }))
+  expect(picksIn(offered.map((one) => one.label).join(', '), offered)).toEqual({ picks: offered, note: '' })
 })

@@ -67,6 +67,7 @@ import {
   lastStatusJson,
   leadsProject,
   ledTasks,
+  leftText,
   lentSubject,
   moreOf,
   type NetworkHost,
@@ -144,7 +145,7 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
-import { isLeftToAgent } from './instructions.ts'
+import { deciderLeaves, isLeftToAgent } from './instructions.ts'
 import { isKept } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
@@ -5667,6 +5668,13 @@ export class Store {
     }
     // What Vecdo shows them with a command of an agent in it is no word of theirs, and what they write next may answer it.
     if (event.type === 'notice') {
+      const { left } = event
+      // A card of the Decider, whose words their answer in it repeats. One about a question that waits asks nothing more.
+      if (left?.decisionId) known.all.push({ seq, by: 'agent', text: event.text, left, asked: true })
+      if (left?.decisionId === null) {
+        known.goesOn = null
+        known.all.push({ seq, by: 'agent', text: event.text, left })
+      }
       if (!event.steps?.length && !event.asks?.length && !event.did?.length) return
       known.goesOn = null
       known.all.push({ seq, by: 'agent', text: event.text, steps: event.asks ?? [] })
@@ -5680,7 +5688,8 @@ export class Store {
     }
     if (event.type !== 'turn.started' && event.type !== 'message.added') return
     known.goesOn = null
-    if ((event.byTask || event.byBot) && !event.byVoice) known.all.push({ seq, by: 'agent', text: event.text })
+    const isAgents = event.byTask || event.byBot || (event.type === 'turn.started' && event.byDecider)
+    if (isAgents && !event.byVoice) known.all.push({ seq, by: 'agent', text: event.text })
     const id = event.type === 'message.added' ? event.id : turnId
     if (isOwners(event) && !event.byVoice && this.isGranted(wordsSubject(id, event.text)))
       known.all.push({ seq, by: 'user', text: ownWords(typedBy(event)) })
@@ -5721,7 +5730,22 @@ export class Store {
       .limit(WROTE_TURNS)
       .all()
       .map((one) => ({ seq: 0, by: 'agent' as const, text: askedIn(one), asked: true as const }))
-    return { last: first?.seq ? first.seq - 1 : (end?.seq ?? 0), goesOn: null, all: [...asked, ...answers] }
+    // A card of the Decider stays open until they write there, however old it is.
+    const cards = this.#db
+      .select({ items: deciderRuns.items })
+      .from(deciderRuns)
+      .where(and(eq(deciderRuns.chatId, chatId), eq(deciderRuns.kind, 'next'), lt(deciderRuns.createdAt, since)))
+      .orderBy(desc(deciderRuns.createdAt))
+      .limit(WROTE_TURNS)
+      .all()
+      .flatMap(({ items }) => {
+        const those = (items ?? []).filter(({ leftToUser }) => leftToUser !== null)
+        if (those.length === 0) return []
+        const left = deciderLeaves(those, false)
+        return [{ seq: 0, by: 'agent' as const, text: leftText(left), left, asked: true as const }]
+      })
+    const all = [...asked, ...cards.toReversed(), ...answers]
+    return { last: first?.seq ? first.seq - 1 : (end?.seq ?? 0), goesOn: null, all }
   }
 
   /**

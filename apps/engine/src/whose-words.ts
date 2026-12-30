@@ -1,11 +1,22 @@
-import { findStatus, SAY_STEPS, type TextChip, type TurnEvent } from '@vecdo/protocol'
+import {
+  asksUser,
+  findStatus,
+  type LeftToYou,
+  SAY_STEPS,
+  type StatusPoint,
+  type StatusSection,
+  type TextChip,
+  type TurnEvent,
+} from '@vecdo/protocol'
 import { plainYes } from './plain-yes.ts'
 import type { Store } from './store.ts'
 
 // What a message of the user has of an agent's words. Their app signs all that they send, but not all of it is theirs: an
 // answer in a card, or with Reply, has the point of the agent before it, like "Merge #12? — not yet", and what they copy
 // from an answer into the box looks like their own. An agent may have written it because a page wanted it, so it asks for
-// nothing by itself. What they answered to it does, for what it plainly asked them.
+// nothing by itself. What they answered to it does, for what it plainly asked them. That is so for a card of the Decider
+// as well, which asks in words of its own what an agent left to them: their answer there is theirs, and the rest is not.
+// What they only picked in a card they want, but who offered it put it into words.
 
 /** A message, with the words of agents in it told apart. */
 export interface Whose {
@@ -15,8 +26,12 @@ export interface Whose {
   own: string
   /** The same without what they copied from an agent beside words of their own. */
   typed: string
-  /** What an agent wrote and they answer. */
+  /** The same without what they only picked of what was offered, whose words are of an agent too. */
+  byHand: string
+  /** What of the message an agent wrote, as it stands there: what they answer, with what they picked of it. */
   about: string[]
+  /** What the app had shown them of each of these, with what was said of what they picked. */
+  seen: string[]
 }
 
 export type OwnersEvent = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
@@ -74,14 +89,40 @@ export function ownWords(text: string): string {
  * nobody sees: a comment, a tag, the address behind the words of a link, and in the block at the end of an answer what is
  * none of its points. An agent that a page fooled may write there where a step goes, or a whole command.
  */
-export function asShown(text: string): string {
+export function asShown(text: string, { asksApart = false }: { asksApart?: boolean } = {}): string {
   const { start, end, status } = findStatus(text) ?? { start: text.length, end: null, status: null }
-  const points = (status ?? []).flatMap(({ title, items, points: offers = [] }) => [
-    ...[title, ...items],
-    ...offers.flatMap((offer) => offer?.options ?? []),
-  ])
+  const points = (status ?? []).flatMap((section) => {
+    const those = pointsIn(section).filter(({ asks }) => !(asks && asksApart))
+    if (those.length === 0) return []
+    return [section.title, ...those.map(inCard), ...those.flatMap(({ offer }) => offeredBy(offer))]
+  })
   const rest = end === null ? '' : text.slice(end)
   return [text.slice(0, start), ...points, rest].map(withoutUnseen).join('\n').trim()
+}
+
+/** The points of a part of an answer, with what each offers, and whether it asks the user, who sees it in a card then. */
+const pointsIn = ({ kind, items, points = [] }: StatusSection) =>
+  items.map((text, n) => {
+    const offer = points[n] ?? null
+    return { text, offer, asks: kind === 'decide' && asksUser(text, offer) }
+  })
+
+/** What of a point its card shows as a choice. */
+const offeredBy = (offer: StatusPoint | null): string[] => [
+  ...new Set([...(offer?.options ?? []), ...(offer?.recommended ? [offer.recommended] : [])]),
+]
+
+/**
+ * A point as its card shows it: the first address in it is a button there, which says no more than which pull request it
+ * opens, or that it opens a link.
+ */
+function inCard({ text, asks }: { text: string; asks: boolean }): string {
+  const [found = ''] = (asks && /https?:\/\/(?:(?!\]\()[^\s<>"'`])+/.exec(text)) || []
+  if (!found) return text
+  // What closes a bracket or ends the sentence behind it is not of the address.
+  const url = found.replace(/[)\]}.,:;!?…။၊]+$/, '')
+  const [, kind, number] = /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)/.exec(url) ?? []
+  return `${text.replace(url, () => ' ')} (${number ? `${kind === 'pull' ? 'PR' : 'issue'} #${number}` : 'a link'})`
 }
 
 /** In code all of it is shown, but for what stands behind the marks with which a block of it begins. */
@@ -119,6 +160,8 @@ export interface Wrote {
   seq: number
   by: 'user' | 'agent'
   text: string
+  /** A card in which the Decider left something to them, in words of its own. */
+  left?: LeftToYou
   /** What an agent asked with an answer of its own, or a step that it wanted: no text that a message answers. */
   asked?: true
   /** Of that a card of Vecdo Bot, which waits for a press: who writes "yes" below it may mean that. */
@@ -161,7 +204,10 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
   const since = before.slice(wrote + 1)
   const isAgents = (one: Wrote) => isText(one) && !one.steps
   // What an agent wrote before Vecdo showed these, but not what they had answered by then.
-  const { text } = (before[at]?.steps ? since.findLast(isAgents) : before[at]) ?? {}
+  const last = before[at]?.steps ? since.findLast(isAgents) : before[at]
+  // Of a card of the Decider they had the answer above it before them too, but not what the card asks in its place.
+  const above = last?.left && since.findLast((one) => isAgents(one) && !one.left)
+  const text = above ? `${asShown(above.text, { asksApart: true })}\n\n${last.text}` : last?.text
   const shown = before.findLast((one) => one.steps)
   if (!shown?.steps) return { text }
   // Whatever stands there besides, above the steps or below them, may be what a "yes" is to: an offer has no question mark,
@@ -304,16 +350,53 @@ function lettersOf(text: string): { plain: string; at: number[] } {
   return { plain, at }
 }
 const plainly = (text: string) => lettersOf(text.replace(SIGNS, ' ')).plain
+/** By what a point is found before the answer to it: its letters, or where it has none, like "???", what it is. */
+const keyOf = (point: string) => plainly(point) || point.trim()
 
-/** The letters of a text and the points of its answers, once for each: a chat may have written much. */
-const READ = new WeakMap<Wrote, { plain: string; points: string[] }>()
-function readOf(one: Wrote): { plain: string; points: string[] } {
+/** A text without the signs that hold places in it, each as long as it was. */
+export const withoutSigns = (text: string): string => text.replace(SIGNS, '  ')
+
+/** What an agent, or the Decider in a card, asked or said in a point, as an answer to it has it. */
+interface Point {
+  key: string
+  text: string
+  /** What the app shows of it. */
+  seen: string
+  /** What they can pick there. */
+  choices: Offered[]
+}
+
+/** What could be picked, with what the app showed of the point to which it was. */
+type Choice = Offered & { seen: string }
+
+function pointsOf({ by, text, left }: Wrote): Point[] {
+  if (by !== 'agent') return []
+  const point = (text: string, seen: string, choices: Offered[]): Point => ({
+    ...{ key: keyOf(text), text: withoutSigns(text).trim(), seen },
+    choices: choices.map(({ label, means }) => ({ label: withoutSigns(label).trim(), means })),
+  })
+  // Its own answer can be picked there as well.
+  if (left)
+    return left.items.map(({ what, point: of, leaning, options }) =>
+      point(of ?? what, asShown(what), [...(leaning === null ? [] : [{ label: leaning, means: '' }]), ...options]),
+    )
+  // An agent that went on after an answer wrote more than one of them.
+  const answers = text.split(/(?=```vecdo-status)/).flatMap((answer) => findStatus(answer)?.status ?? [])
+  return answers.flatMap(pointsIn).map((one) =>
+    point(
+      one.text,
+      asShown(inCard(one)),
+      offeredBy(one.offer).map((label) => ({ label, means: '' })),
+    ),
+  )
+}
+
+/** The letters of a text and the points in it, once for each: a chat may have written much. */
+const READ = new WeakMap<Wrote, { plain: string; points: Point[] }>()
+function readOf(one: Wrote): { plain: string; points: Point[] } {
   const known = READ.get(one)
   if (known) return known
-  // An agent that went on after an answer wrote more than one of them.
-  const answers = one.by === 'agent' ? one.text.split(/(?=```vecdo-status)/) : []
-  const points = answers.flatMap((answer) => (findStatus(answer)?.status ?? []).flatMap(({ items }) => items))
-  const read = { plain: plainly(one.text), points }
+  const read = { plain: plainly(one.text), points: pointsOf(one) }
   READ.set(one, read)
   return read
 }
@@ -325,6 +408,46 @@ export const quoted = (text: string): string =>
     .replace(/["“”[\]]/g, "'")
     .trim()
     .slice(0, SHOWN)
+
+/** Something that can be picked, with what is said of it there. */
+export interface Offered {
+  label: string
+  means: string
+}
+
+/** What they picked of what was offered, for who has to tell what they asked for. */
+export const pickedOf = (picks: readonly Offered[]): string => {
+  const said = picks.flatMap(({ means }) => (means.trim() ? [`“${quoted(means)}”`] : []))
+  return `, and they picked what it offered${said.length > 0 ? `, of which it says ${said.join(', ')}` : ''}`
+}
+
+/**
+ * What of an answer to a question they only picked, as the app writes it: one choice, or several with commas between them,
+ * and `note`, what they wrote besides, behind them. A choice may have a comma in it, so all ways to read them are tried.
+ */
+export function picksIn(answer: string, offered: readonly Offered[]): { picks: readonly Offered[]; note: string } {
+  /** Where a choice may begin, with the one before it: a list for each would be too much for a choice of many commas. */
+  interface Way {
+    one: Offered
+    before: Way | null
+  }
+  const ways = new Map<number, Way | null>([[0, null]])
+  let found: { way: Way | null; to: number } = { way: null, to: 0 }
+  for (const [at, before] of ways)
+    for (const one of offered) {
+      if (!one.label || !answer.startsWith(one.label, at)) continue
+      const to = at + one.label.length
+      const way = { one, before }
+      if (to > found.to && (to === answer.length || /^(?: — |\n\n)/.test(answer.slice(to, to + 3)))) found = { way, to }
+      if (answer.startsWith(', ', to) && !ways.has(to + 2)) ways.set(to + 2, way)
+    }
+  const picks: Offered[] = []
+  for (let { way } = found; way; way = way.before) picks.push(way.one)
+  return { picks: picks.reverse(), note: answer.slice(found.to).replace(/^(?: — |\n\n)/, '') }
+}
+
+/** An answer up to what they answer next, behind the sign that holds the point before it. */
+const ANSWERS = /([\u{f8000}-\u{ffffd}])([^\u{f8000}-\u{ffffd}]*)/gu
 
 /**
  * Tells the words of agents in a message of the user apart. `before`: what was written in that chat before it, the oldest
@@ -338,55 +461,92 @@ export function whoseWords(
   other: (words: string) => string = (words) => words,
 ): Whose {
   const agents = before.filter(({ by }) => by === 'agent').map(readOf)
-  const points = [...new Set(agents.flatMap((one) => one.points))]
-  const exactly = new Set(points.map(plainly))
+  // What was asked last with the same letters, with all that could ever be picked there, and what has more than one line.
+  const asked = new Map<string, { seen: string; choices: Map<string, Choice> }>()
+  const long = new Set<string>()
+  for (const { key, text: point, seen, choices } of agents.flatMap(({ points }) => points)) {
+    const all = asked.get(key)?.choices ?? new Map()
+    for (const one of choices) if (one.label) all.set(one.label, { ...one, seen })
+    asked.set(key, { seen, choices: all })
+    if (point.includes('\n')) long.add(point)
+  }
   let looks = 0
   const isWritten = (point: string) =>
-    exactly.has(point) ||
+    asked.has(point) ||
     (point.length >= POINT && looks++ < MOST_LINES && agents.some(({ plain }) => plain.includes(point)))
+  type Held = Pick<Whose, 'shown' | 'own' | 'typed' | 'byHand'>
+  const held = new Map<string, Held>()
+  const hold = (one: Held) => {
+    const sign = String.fromCodePoint(FIRST + held.size)
+    held.set(sign, one)
+    return sign
+  }
   const about: string[] = []
-  const copies: string[] = []
-  const place = () => String.fromCodePoint(FIRST + about.length + copies.length)
-  const held = new Map<string, { shown: string; own: string; typed: string }>()
+  const seen: string[] = []
+  /** What stands before an answer, by the sign that holds it: which one it is of `about`, and what could be picked. */
+  const answers = new Map<string, { n: number; choices: ReadonlyMap<string, Choice> }>()
+  const toThis = (what: string, picked = ''): Held => ({
+    shown: `[to this, which an agent wrote: “${quoted(what)}”${picked}] `,
+    ...{ own: ' ', typed: ' ', byHand: ' ' },
+  })
   const answered = (point: string) => {
-    const sign = place()
-    about.push(point.trim())
-    held.set(sign, { shown: `[to this, which an agent wrote: “${quoted(asShown(point))}”] `, own: ' ', typed: ' ' })
+    const known = asked.get(keyOf(point))
+    const what = known?.seen ?? asShown(point)
+    const sign = hold(toThis(what))
+    answers.set(sign, { n: about.push(point) - 1, choices: known?.choices ?? new Map() })
+    seen.push(what)
     return sign
   }
 
-  let rest = text.replace(SIGNS, '  ')
+  let rest = withoutSigns(text)
   // A point of more than one line first, as it stands.
-  for (const point of points.toSorted((a, b) => b.length - a.length))
-    if (point.includes('\n') && rest.includes(`${point}${BETWEEN}`))
-      rest = rest.replace(`${point}${BETWEEN}`, () => answered(point))
+  for (const point of [...long].toSorted((a, b) => b.length - a.length))
+    if (rest.includes(`${point}${BETWEEN}`)) rest = rest.replace(`${point}${BETWEEN}`, () => answered(point))
   rest = rest
     .split('\n')
     .map((line) => {
       for (let at = line.lastIndexOf(BETWEEN); at > 0; at = line.lastIndexOf(BETWEEN, at - 1)) {
-        const point = plainly(line.slice(0, at))
+        const point = keyOf(line.slice(0, at))
         if (point && isWritten(point)) return `${answered(line.slice(0, at))}${line.slice(at + BETWEEN.length)}`
       }
       return line
     })
     .join('\n')
+  // What they only picked is all of an answer, or a line of it, where a line that nobody knows stands below.
+  let picks = 0
+  rest = rest.replace(ANSWERS, (all, sign: string, answer: string) => {
+    const { n = 0, choices } = answers.get(sign) ?? {}
+    const lines = [answer.trim(), answer.trimStart().split('\n', 1).join().trimEnd()]
+    const choice = choices?.get(lines.find((one) => choices.has(one)) ?? '')
+    if (!choice) return all
+    picks++
+    const { label, means, seen: what } = choice
+    const at = answer.indexOf(label)
+    about[n] += `${BETWEEN}${answer.slice(0, at)}${label}`
+    seen[n] = [what, label, means].join('\n').trim()
+    held.set(sign, toThis(what, pickedOf([choice])))
+    const words = other(label)
+    const picked = hold({ shown: quoted(words), own: words, typed: words, byHand: ' ' })
+    return `${sign}${answer.slice(0, at)}${picked}${answer.slice(at + label.length)}`
+  })
   const runs = runsIn(rest, before)
-  const isAll = runs.length === 1 && plainly(rest.slice(0, runs[0]?.from) + rest.slice(runs[0]?.to)) === ''
+  const isAll =
+    runs.length === 1 && picks === 0 && plainly(rest.slice(0, runs[0]?.from) + rest.slice(runs[0]?.to)) === ''
   for (const { from, to } of runs.toReversed()) {
     const copy = rest.slice(from, to)
-    const sign = place()
-    copies.push(copy)
-    held.set(sign, {
+    const words = isAll ? copy : ' '
+    const sign = hold({
       shown: `[copied from what an agent wrote: “${quoted(copy)}”]`,
-      own: copy,
-      typed: isAll ? copy : ' ',
+      ...{ own: copy, typed: words, byHand: words },
     })
     rest = `${rest.slice(0, from)}${sign}${rest.slice(to)}`
   }
   const kept = other(rest)
-  const filled = (which: 'shown' | 'own' | 'typed') =>
-    kept.replace(SIGNS, (sign) => held.get(sign)?.[which] ?? ' ').trim()
-  return { shown: filled('shown'), own: filled('own'), typed: filled('typed'), about }
+  const filled = (which: keyof Held) => kept.replace(SIGNS, (sign) => held.get(sign)?.[which] ?? ' ').trim()
+  return {
+    ...{ shown: filled('shown'), own: filled('own'), typed: filled('typed'), byHand: filled('byHand') },
+    ...{ about, seen },
+  }
 }
 
 /** So many letters of a word beside a copy may be the same by chance, like the end of "please" and of "here". */

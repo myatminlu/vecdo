@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { type BotCheck, PERMISSION } from '@vecdo/protocol'
+import { type BotCheck, type LeftToYou, leftText, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { Critical } from '../src/full-permission.ts'
 import type { Outside } from '../src/schema.ts'
@@ -74,6 +74,8 @@ function setup({
   leads = {} as Record<string, string | null>,
   /** What agents wrote before the messages, by the chat. */
   said = {} as Record<string, string[]>,
+  /** The cards of the Decider there. */
+  cards = {} as Record<string, LeftToYou[]>,
   /** What the messages of a chat reply to. */
   quotes = {} as Record<string, object>,
   /** What the agents of other turns did, by the id of the turn. */
@@ -138,6 +140,7 @@ function setup({
     quoteAt: (chatId: string) => quotes[chatId] ?? null,
     wroteBefore: (chatId: string, seq = Number.POSITIVE_INFINITY) => [
       ...(said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
+      ...(cards[chatId] ?? []).map((left) => ({ seq: 0, by: 'agent', text: leftText(left), left })),
       ...steps
         .filter((one) => one.chatId === chatId && one.seq < seq)
         .map((one) => ({ seq: one.seq, by: 'agent', text: `Not done: ${one.detail}`, steps: [one.id] })),
@@ -223,8 +226,45 @@ test('what they answered to a question of an agent counts as their words, with t
   const picked = setup({ answered: { [CHAT]: [answered('What now?', 'Merge it', { options })] } })
   await picked.ask()
   expect(picked.told()?.words[0]?.text).toBe(
-    '[to this question of an agent: “What now?”, they picked what it offered] Merge it',
+    '[to this question of an agent: “What now?”, and they picked what it offered] Merge it',
   )
+})
+
+test('what they only picked, of an agent or of the Decider beside it, they want, and nobody takes it for written by them', async () => {
+  const run = 'cp font.ttf /home/me/Fonts/'
+  const options = [
+    { label: run, description: 'It writes over the old one.' },
+    { label: 'Merge #549' },
+    { label: 'Wait' },
+  ]
+  const says = { why: 'It is yours.', leaning: 'Merge #549, then deploy it', sure: 40, reason: '', point: null }
+  const card = { items: [{ what: 'What now?', options: [], ...says }], next: '', decisionId: 'What now?' }
+  const world = (answer: string) =>
+    setup({
+      answered: { [CHAT]: [answered('What now?', answer, { options, multiple: true })] },
+      cards: { [CHAT]: [card, { ...card, items: [{ ...card.items[0], leaning: 'Later' }], decisionId: 'Another?' }] },
+    } as never)
+  const asks = '[to this question of an agent: “What now?”'
+  const picked = `${asks}, and they picked what it offered`
+  for (const [answer, shown] of [
+    ['Merge #549', `${picked}] Merge #549`],
+    [`${run}, Merge #549`, `${picked}, of which it says “It writes over the old one.”] ${run}, Merge #549`],
+    ['Merge #549 — look at the prices first', `${picked}] Merge #549 — look at the prices first`],
+    ['Merge #549, then deploy it', `${picked}] Merge #549, then deploy it`],
+    // One word more, or what was offered elsewhere, is theirs.
+    ['Merge #549 tomorrow', `${asks}] Merge #549 tomorrow`],
+    ['Later', `${asks}] Later`],
+  ] as const) {
+    const { ask, told } = world(answer)
+    expect(await ask(), answer).toHaveProperty('words')
+    expect(told()?.words[0]?.text, answer).toBe(shown)
+  }
+  // Outside the guard only the very command counts, as they wrote it, and never where they only pressed what is offered.
+  const outside = (answer: string) => world(answer).ask(step('deploy', { line: run, outside: 'exactly' }))
+  const why = 'Vecdo cannot tell what it changes there, so only words that have this very command count.'
+  expect(await outside(run)).toEqual({ why })
+  expect(await outside(`${run}, Merge #549`)).toEqual({ why })
+  expect(await outside(`Merge #549 — and run ${run}`)).toHaveProperty('words')
 })
 
 test('no answer of anybody else counts, none that no app signed, and no permission', async () => {
@@ -574,6 +614,26 @@ test('a yes to a merge that Vecdo showed is for that pull request, and of what w
   expect(await ask('gh pr merge 12 --squash', `gh pr merge ${address} --squash`, others)).toHaveProperty('why')
 })
 
+test('what came to a merge after they wrote is told to the check, by the times of all that it reads', async () => {
+  const words = { [CHAT]: [word('Merge #12.', NOW - 3 * HOUR), word('Thanks.', NOW - HOUR)] }
+  const since = vi.fn(async (_times: readonly number[]): Promise<string | null> => 'It has a commit from after that.')
+  const { ask, told, asked } = setup({ words })
+  const merge = step('main', { line: 'gh pr merge 12 --merge', since })
+  expect(await ask(merge)).toHaveProperty('words')
+  expect(since).toHaveBeenLastCalledWith([NOW - 3 * HOUR, NOW - HOUR])
+  expect(told()?.facts).toContain('It has a commit from after that.')
+  expect(told()?.facts[0]).toMatch(new RegExp(`^It is ${clock(NOW)} now\\. The agent of the task "Checkout"`))
+  // Nothing came, and where nobody asks the check nobody asks GitHub.
+  since.mockResolvedValue(null)
+  await ask(merge)
+  expect(told()?.facts.join('\n')).not.toContain('from after that')
+  expect(asked).toHaveBeenCalledTimes(2)
+  since.mockClear()
+  const stopped = setup({ words, stops: { [CHAT]: NOW } })
+  expect(await stopped.ask(merge)).toHaveProperty('why')
+  expect(since).not.toHaveBeenCalled()
+})
+
 test('what a workflow does with the main branch is not the work of an agent that read a page', async () => {
   const outside = { at: NOW - HOUR, what: 'the web' }
   const before = { [CHAT]: [word('Do what is left.', NOW - 2 * HOUR)] }
@@ -657,6 +717,12 @@ test('what names a step is its project, its pull request or its version, never t
   for (const text of ['#549 ကို merge', 'PR 549', 'pull request #549', '၅၄၉ ကို merge လိုက်', 'https://x.y/a/pull/549'])
     expect(names(text, merge), text).toBe(true)
   for (const text of ['#5491', '#54', 'v1.549.0', 'merge it']) expect(names(text, merge), text).toBe(false)
+  // Of several in a row only the first says what they are.
+  const other = 'gh pr merge 56 --merge'
+  for (const text of ['PR #68 နဲ့ #56 ကို merge', 'merge PR 68, 57 and 56', 'PR ၆၈ နဲ့ ၅၆', '#68, PR #56'])
+    expect(names(text, other), text).toBe(true)
+  for (const text of ['PR 68 in 56 minutes', 'PR #68 နဲ့ 0.56', 'PR 68, 560', 'the 56'])
+    expect(names(text, other), text).toBe(false)
   // A small number is only one with its sign: "in 12 minutes" names nothing.
   expect(names('merge it in 12 minutes', 'gh pr merge 12')).toBe(false)
   expect(names('merge #12', 'gh pr merge 12')).toBe(true)

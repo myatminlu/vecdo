@@ -460,16 +460,15 @@ function BotChat({
   }
 
   /**
-   * Words of the user to the bot. The engine takes the login and the model from its settings, where the choice of the
-   * composer is kept, so what is named here only says which ones the window showed. `typed`: from the box, and not put
-   * together for them, so that what they ask for with it counts as their yes (`EngineClient.write`).
+   * Words of the user to the bot, from the box or what they answered in a card, so that what they ask for with it counts
+   * as their yes (`EngineClient.write`). The engine takes the login and the model from its settings, where the choice of
+   * the composer is kept, so what is named here only says which ones the window showed.
    */
   const say = async (
     id: string,
     message: ReturnType<typeof outgoing>,
     about: About | null = null,
     replyTo: ReplyTo | null = null,
-    typed = false,
   ) => {
     const { accountId, model } = bot.next ??
       bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
@@ -481,7 +480,7 @@ function BotChat({
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
       ...(replyTo ? { replyTo } : {}),
     }
-    await (typed ? client.write(params) : client.request('turn.start', params))
+    await client.write(params)
     following.current = true
     happened.fold(true)
   }
@@ -496,7 +495,7 @@ function BotChat({
     try {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(turnId.current, message, null, reply && replyToOf(reply, chatId), true)
+      await say(turnId.current, message, null, reply && replyToOf(reply, chatId))
       turnId.current = null
       setText('')
       setReply(null)
@@ -660,9 +659,7 @@ function BotChat({
             onContinue={null}
             readAttachment={readAttachment}
             onOpenTask={onOpenTask}
-            onAnswers={(reply, id, isTheirs) =>
-              say(id, { words: reply, files: [], folders: [], chips: [] }, null, null, isTheirs)
-            }
+            onAnswers={(words, id) => say(id, { words, files: [], folders: [], chips: [] })}
             skills={data.skills ?? []}
             onOpenSkill={onOpenSkill}
             onRef={openRef}
@@ -673,7 +670,7 @@ function BotChat({
             // As a reply to exactly what Vecdo showed.
             onYes={
               bot.on
-                ? ({ words, to }, id) => say(id, { words, files: [], folders: [], chips: [] }, null, to, true)
+                ? ({ words, to }, id) => say(id, { words, files: [], folders: [], chips: [] }, null, to)
                 : undefined
             }
             onJump={() => {

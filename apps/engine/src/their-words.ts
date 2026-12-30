@@ -22,12 +22,16 @@ import {
   besides,
   isToAnother,
   lastShown,
+  type Offered,
   ownWords,
+  pickedOf,
+  picksIn,
   quoted,
   TO_ANOTHER,
   typedBy,
   type Whose,
   whoseWords,
+  withoutSigns,
   yesTo,
 } from './whose-words.ts'
 
@@ -109,7 +113,7 @@ const YES_MS = 24 * 60 * 60_000
 const READ_MS = 3_000
 /** How much the check reads of what the agent was given to do, and of what an agent said before their words. */
 const WORK = 1_000
-const ANSWER = 1_500
+const ANSWER = 3_000
 
 /** A step of a task that only the user decides, as the engine read it, never as the agent says it. */
 export interface TheirStep {
@@ -131,6 +135,8 @@ export interface TheirStep {
   facts?: readonly string[]
   /** Of a merge that is not of the task's own pull request: only words that name that one count (their-merges.ts). */
   named?: { number: number; repo: string | null } | null
+  /** Of a merge, what came to it after they wrote something at these times, for the check. `null`: nothing did. */
+  since?: ((times: readonly number[]) => Promise<string | null>) | null
   /** Their order to finish everything covers it, as standing-order.ts found. */
   order?: Order | null
   /**
@@ -336,6 +342,7 @@ export class TheirWords {
     // Nobody lets go on what nobody sees.
     const exact = withoutSecrets(this.#store.hides(chatId, step.line))
     if (!hidesOnlyValues(step.line, exact)) return { why: HIDES_MORE }
+    const came = (await step.since?.(written.map(({ at }) => at))) ?? null
 
     const check = await this.#checker.asked(
       turn,
@@ -350,7 +357,11 @@ export class TheirWords {
         answered: answered.text,
         what: `A step of a task: ${step.titles.map((title) => title.replace(/\?$/, '')).join(', ')}`,
         exact,
-        facts: [...this.#facts(turn, step, { counts, written, done, newest: newest.at }), ...answered.facts],
+        facts: [
+          ...this.#facts(turn, step, { counts, written, done, newest: newest.at }),
+          ...(came === null ? [] : [came]),
+          ...answered.facts,
+        ],
         from: step.order?.at ?? null,
       },
       this.#own(turn),
@@ -665,6 +676,14 @@ export class TheirWords {
     return whose
   }
 
+  /** What the Decider had put beside a question, in words of its own, which they could pick as well. */
+  #advised(chatId: string, decisionId: string): Offered[] {
+    return this.#store.wroteBefore(chatId, Number.MAX_SAFE_INTEGER).flatMap(({ left }) => {
+      if (left?.decisionId !== decisionId) return []
+      return left.items.flatMap(({ leaning }) => (leaning === null ? [] : [{ label: leaning.trim(), means: '' }]))
+    })
+  }
+
   /**
    * What they answered themselves to questions that waited in a chat, in an app of theirs, as they answer one in a
    * message: what the question plainly asks, and they agreed to, they ask for.
@@ -676,13 +695,18 @@ export class TheirWords {
         const { id, category, title, detail, options, answer, answeredAt: at, byBot, byDecider, byVecdo } = decision
         if (category !== 'question' || !answer || at === null || byBot || byDecider || byVecdo) return []
         if (decision.fromTerminal || !this.#store.isGranted(answerSubject(id, answer))) return []
-        const asked = [title, detail ?? ''].join(' ').trim()
-        const picked = options.some(({ label }) => label === answer)
-        const own = ownWords(answer)
-        const shown = `[to this question of an agent: “${quoted(asShown(asked))}”${picked ? ', they picked what it offered' : ''}] ${own}`
-        // What they picked the agent wrote.
-        const wrote = picked ? '' : answer
-        const whose = { own, typed: picked ? '' : own, wrote, shown, about: picked ? [asked, answer] : [asked] }
+        const asked = asShown([title, detail ?? ''].join(' ').trim())
+        // What they picked the agent wrote, or the Decider.
+        const offered = options.map((one) => ({ label: one.label, means: one.description ?? '' }))
+        const { picks, note } = picksIn(answer, [...offered, ...this.#advised(chatId, id)])
+        const labels = picks.map(({ label }) => label)
+        const [own, byHand] = [ownWords(answer), ownWords(note)]
+        const says = [quoted(labels.join(', ')), byHand].filter(Boolean).join(' — ')
+        const whose = {
+          ...{ own, typed: byHand, byHand, wrote: note, about: [] },
+          shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
+          seen: [asked, ...labels, ...picks.map(({ means }) => means)],
+        }
         return [{ id, at, text: `${title} — ${answer}`, ...whose, byVoice: false, chatId, isToAnother: false }]
       })
       .slice(-WORDS)
@@ -729,7 +753,7 @@ export class TheirWords {
     const refused = [...this.#refused.values()].filter((one) => one.chatId === chatId && one.at >= newest)
     const set = this.setBefore(chatId, step)
     return [
-      `The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
+      `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
       ...this.#work(turn),
       ...(step.folder ? [`It runs in the folder ${named(step.folder)}.`] : []),
       ...(withoutSecrets(this.#store.hides(chatId, step.line)) === step.line ? [] : [WITH_VALUE]),
@@ -780,7 +804,7 @@ export class TheirWords {
         : []),
       ...(since.length > 0
         ? [
-            `Since their newest words ${many(since)} went on already by what they wrote. When it is what they asked for, and once is enough, the answer is not "yes" again unless that did not work: ${this.#stepsIn(since, chatId, done)}`,
+            `Since their newest words ${many(since)} went on already by what they wrote. What is done with it, where once is enough, they ask for no more unless that did not work. Another thing that the same words ask for too, like the second of two pull requests that they name, is still to be done: ${this.#stepsIn(since, chatId, done)}`,
           ]
         : []),
       ...(before.length > 0
@@ -965,7 +989,7 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   if (one.yesTo === 'others') return 'You said yes to what Vecdo had shown you last, and this was not among that.'
   if (one.yesTo === 'tooSoon')
     return 'You said yes in the moment in which Vecdo showed you this, so that may have been to something else.'
-  if (one.repliesTo === 'others' && !names(one.typed, one) && !speaks(one.typed))
+  if (one.repliesTo === 'others' && !names(one.byHand, one) && !speaks(one.byHand))
     return 'You wrote that as a reply to other steps, so it counts for those alone.'
   // They saw the line itself, with all that it names.
   if (one.isShown) return null
@@ -977,9 +1001,9 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   const isNamed = places.some((place) => !place.isMild && namesPlace(said, place))
   if (isOlder && !names(said, one) && !(one.isHere && speaks(said)) && !isNamed)
     return `${read} may be what wants this, and your words do not say that they mean exactly this step.`
-  // Of a "yes" they have to have seen where it goes, however new it is.
+  // Of a "yes" they have to have seen where it goes, however new it is, and so of what they only picked.
   const isUnnamed = (place: Place) => !place.isMild && !namesPlace(said, place)
-  const unnamed = isOlder || !speaks(one.typed) ? places.find(isUnnamed) : undefined
+  const unnamed = isOlder || !speaks(one.byHand) ? places.find(isUnnamed) : undefined
   if (!unnamed) return null
   if (unnamed.ways.length === 0)
     return `Vecdo cannot read a part of it (${inLine(unnamed.text, 120)}), so nobody can tell whether you meant that.`
@@ -1052,20 +1076,24 @@ export function namesIt({ text, chips = [] }: Pick<Said, 'text' | 'chips'>, targ
 /**
  * What a message names: an answer names what it answers, as far as they could read that before they said yes to it.
  */
-const namedIn = ({ wrote, about }: Pick<Said, 'wrote' | 'about'>): string => [wrote, ...about.map(asShown)].join('\n')
+const namedIn = ({ wrote, seen }: Pick<Said, 'wrote' | 'seen'>): string => [wrote, ...seen].join('\n')
 /** The same with what an agent had written last before it, which the check reads beside it too. */
 const saidIn = (one: Said): string => [namedIn(one), one.answers ?? ''].join('\n')
-/** A message without the points of an agent that it answers. */
+/** A message without the points of an agent that it answers, and without what they only picked of these. */
 const without = (text: string, points: readonly string[]): string =>
-  points.reduce((rest, point) => rest.replaceAll(point, ' '), text)
+  points.reduce((rest, point) => rest.replaceAll(point, ' '), withoutSigns(text))
 
 /** Words with the digits of Burmese as the others. */
 const withDigits = (text: string): string => text.replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))
 
+/** Numbers of pull requests in a row, of which only the first has to say what they are, like "PR 68 and 56". */
+const PULLS =
+  /(?:#|\b(?:prs?|pull(?: requests?)?|pull\/)\s*#?)\d{1,7}(?:\s*(?:[,&+၊]|\band\b|နဲ့|နှင့်)\s*(?:pr\s*)?#?\d{1,7})*(?!\d)/gi
+
 /** Whether words name a pull request by its number: as #12, PR 12 or its address, or a long one by the number alone. */
 function namesPull(text: string, number: number): boolean {
   const said = withDigits(text)
-  if (new RegExp(`(?:#|\\b(?:pr|pull(?: request)?|pull/)\\s*#?)${number}(?!\\d)`, 'i').test(said)) return true
+  if ([...said.matchAll(PULLS)].some(([row]) => row.match(/\d+/g)?.includes(String(number)))) return true
   return number > 99 && new RegExp(`(?<![\\d.])${number}(?![\\d.]\\d|\\d)`).test(said)
 }
 

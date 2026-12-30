@@ -85,6 +85,11 @@ function said(path) {
   if (what === 'actions/permissions/workflow') return 'read'
   const [, branch] = /^activity\?ref=refs%2Fheads%2F([^&]+)&activity_type=branch_creation/.exec(what) ?? []
   if (branch) return plan.made?.[decodeURIComponent(branch)] ?? []
+  const [, pushedTo] = /^activity\?ref=refs%2Fheads%2F([^&]+)&per_page/.exec(what) ?? []
+  if (pushedTo) {
+    const known = plan.pushes?.[decodeURIComponent(pushedTo)]
+    return known ?? [{ timestamp: '2026-12-24T09:00:00Z', after: pullOf(decodeURIComponent(pushedTo))?.headRefOid }]
+  }
   const [, number] = /^pulls\/(\d+)$/.exec(what) ?? []
   if (number) return asks('.created_at') ? pullOf(number)?.createdAt : { created_at: pullOf(number)?.createdAt }
   const [, ref] = /^commits\/([^/?]+)$/.exec(what) ?? []
@@ -95,6 +100,13 @@ function said(path) {
   if (what.startsWith('hooks?')) return plan.hooks === null ? undefined : (plan.hooks ?? 0)
   if (what.startsWith('keys?')) return plan.keys ?? 0
   if (what.startsWith('deployments?')) return plan.deployments ?? []
+  if (from && args[args.indexOf('--jq') + 1].startsWith('[.commits[]')) {
+    const lines = git('log', '--reverse', '--format=%H%x09%P%x09%s', `${from}..${to}`).split('\n').filter(Boolean)
+    return lines.map((line) => {
+      const [sha, parents, title] = line.split('\t')
+      return { sha, title, parents: parents.split(' ').filter(Boolean) }
+    })
+  }
   if (from) {
     const commit = git('merge-base', from, to)
     const tip = git('rev-parse', to)

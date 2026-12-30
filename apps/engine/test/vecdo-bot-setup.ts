@@ -573,6 +573,35 @@ export async function write(
 }
 
 /**
+ * The user writes in the chat of a task in their app, whose agent then does these lines. All that it said there. `how`:
+ * `request` as the app sends what it puts together itself, without its signature.
+ */
+export async function writeIn(
+  { client, plan, idOf, eventsOf }: World,
+  chatId: string,
+  text: string,
+  lines: string[] = [],
+  how: 'write' | 'request' = 'write',
+): Promise<string> {
+  const id = randomUUID()
+  // Into a turn of its own, like after one with which the Decider let its agent go on.
+  await vi.waitFor(async () => {
+    const all = await eventsOf(chatId)
+    const ended = new Set(all.filter(isEnd).map(({ turnId }) => turnId))
+    const runs = all.filter(({ turnId, event }) => event.type === 'turn.started' && !ended.has(turnId))
+    expect(runs).toEqual([])
+  }, PATIENTLY)
+  if (lines.length > 0) plan.tasks.set(text, uses(...lines))
+  const params = { id, chatId, accountId: idOf('Saya'), model: 'sonnet', text }
+  await (how === 'write' ? client().write(params) : client().request('turn.start', params))
+  return vi.waitFor(async () => {
+    const own = (await eventsOf(chatId)).filter(({ turnId }) => turnId === id)
+    if (!own.some(isEnd)) throw new Error(`Not at its end: ${own.map(({ event }) => event.type).join(', ')}`)
+    return textOf(own)
+  }, PATIENTLY)
+}
+
+/**
  * The bot says this, the user writes that into the turn, which still runs, and then the bot does the rest. `replyTo`: the
  * place of the message that they reply to.
  */
