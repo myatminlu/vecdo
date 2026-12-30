@@ -61,10 +61,13 @@
   font-size: 11px;
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
 .title {
   composes: uiMedium main cut from "../type.module.css";
   flex: 1;
   min-width: 0;
+  margin-block: -4px;
+  padding-block: 4px;
 }
 
 .number.waiting {

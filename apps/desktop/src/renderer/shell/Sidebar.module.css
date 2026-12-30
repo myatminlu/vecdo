@@ -145,6 +145,15 @@
   scrollbar-width: none;
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.taskTitle,
+.taskProject,
+.leftNeed,
+.leftProject {
+  margin-block: -4px;
+  padding-block: 4px;
+}
+
 .time {
   composes: meta quiet from "../type.module.css";
   flex: none;
@@ -740,6 +749,7 @@
 
 /* The time makes room for the ···. */
 .taskLine:hover .taskTop > :last-child,
+.taskLine:has(.taskMore:focus-visible) .taskTop > :last-child,
 .taskLineOpen .taskTop > :last-child {
   visibility: hidden;
 }

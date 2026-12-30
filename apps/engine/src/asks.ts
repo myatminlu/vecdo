@@ -28,7 +28,10 @@ import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 // The message with which the bot answers is only that, a message of an agent: it allows nothing. What the task does then
 // is asked by itself, like money, a password, production or a release, by the gate in authority.ts.
 
-/** What was asked longer ago than this is not on that list any more. Its task needs them still (task-states.ts). */
+/**
+ * So far back the log of the bot says what its messages left open. What the last answer of a task asks itself is open until
+ * somebody answers it, however long ago that was.
+ */
 const LISTED_MS = 14 * 24 * 60 * 60_000
 /** How long the bot may take to look at something, before it stands on the list although it did not. */
 export const LOOKS_MS = 30 * 60_000
@@ -385,7 +388,7 @@ const isInBox = (store: Store, chat: Chat, led: ReadonlySet<string>): boolean =>
   chat.status === 'waiting' ||
   (chat.status === 'finished' && !led.has(chat.id) && !hasMain(store, chat))
 
-/** What was asked so long ago is not on that list, nor looked for any more. */
+/** What was asked so long ago is not written down there any more. */
 const isOld = ({ lastTurn }: Chat, now: number): boolean =>
   typeof lastTurn?.endedAt === 'number' && now - lastTurn.endedAt >= LISTED_MS
 
@@ -511,7 +514,7 @@ export function leftToThem(
       const kept = all.get(chat.id)?.stays ?? []
       const isUnasked = unasked.has(chat.id)
       if (kept.length === 0 && !isUnasked && !handed.has(chat.id)) return []
-      const open = isOld(chat, now) ? null : openAsks(store, chat, all)
+      const open = openAsks(store, chat, all)
       const inBox = !isUnasked && isInBox(store, chat, led)
       const isListed =
         open !== null &&

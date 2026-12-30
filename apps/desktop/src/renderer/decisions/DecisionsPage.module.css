@@ -162,11 +162,6 @@
   min-width: 0;
 }
 
-/* A task that needs the user, in the list of all of them. */
-.whatNeeds {
-  composes: ui main cut from "../type.module.css";
-}
-
 /* With room below, so that what hangs under the line in Burmese is not cut. */
 .whatMore {
   composes: meta quiet cut from "../type.module.css";
@@ -269,12 +264,6 @@
 .command {
   composes: code soft cut from "../type.module.css";
   flex: 1;
-}
-
-/* As wide as "Put away" beside the other rows, so that their times line up. */
-.noRemove {
-  flex: none;
-  width: 76px;
 }
 
 .remove {

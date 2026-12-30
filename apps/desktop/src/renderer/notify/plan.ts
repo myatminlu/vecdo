@@ -191,8 +191,8 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     const was = earlier.get(chat.id)
     const [todo, asked] = [todoOf(chat), was ? todoOf(was) : null]
     if (asked && asked.at !== todo?.at) close.push(todoId(chat.id, asked.at))
-    const [left, before] = [leftBy(chat), was ? leftBy(was) : null]
-    if (before && before.id !== left?.id) close.push(before.id)
+    const [left, leftThen] = [leftBy(chat), was ? leftBy(was) : null]
+    if (leftThen && leftThen.id !== left?.id) close.push(leftThen.id)
     if (quiet?.chats.has(chat.id)) continue
     // Only when it asks this for the first time: an agent that went on in between and still waits for the same is no news.
     if (was && todo && todo.at !== asked?.at && todo.at === chat.rests?.since && prefs.kinds.needs)
