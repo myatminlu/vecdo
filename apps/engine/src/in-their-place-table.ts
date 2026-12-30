@@ -1,4 +1,4 @@
-import { isGoverning, type Method, type Params } from '@vecdo/protocol'
+import { type Chat, isGoverning, type Method, type Params } from '@vecdo/protocol'
 import { PAUSE, RESUME, wordsOf } from './vecdo-bot-owner.ts'
 
 // What Vecdo Bot may do in the place of the user, as the owner asked on 2026-12-26: all that they could press in the app,
@@ -43,8 +43,14 @@ export interface Row<P = unknown> {
   against?: RegExp
   /** It only stops something, so that "wait" asks for it. */
   stops?: true
-  /** Whether it is done to everything in the app, which their words have to say then. */
+  /** Whether it is done to everything in the app, which their words have to say then. `all`: what that is. */
   toAll?: (params: P) => boolean
+  all?: string
+  /**
+   * Whether it is done to a task, or `null` when it cannot be now, like letting one go on that is not paused: "all that I
+   * started today" names none, so who reads the words has to see which ones it takes and which ones it leaves alone.
+   */
+  takes?: (params: P, chat: Chat, isPausing: boolean) => boolean | null
   /** What of the request it is done to, where something else in it names what is left out. */
   to?: (params: P) => unknown
   /** Whether `says` is enough for it. Not when it has something besides that the user has to have said too. */
@@ -224,6 +230,11 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     ...itself('Pause tasks', 'Resume them'),
     ...{ says: PAUSE, against: RESUME, stops: true, own: true },
     toAll: ({ chatIds }) => chatIds === null,
+    all: 'all that work, in every project, and nothing else begins by itself until everything goes on again',
+    takes: ({ chatIds, except = [] }, { id, status, lined }, isPausing) =>
+      (status === 'running' || status === 'waiting' || lined) && !isPausing
+        ? (chatIds?.includes(id) ?? true) && !except.includes(id)
+        : null,
     to: ({ chatIds }) => chatIds,
     plain: ({ except = [] }) => except.length === 0,
   },
@@ -233,6 +244,9 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     ...WITH_KEYS,
     ...{ says: RESUME, against: PAUSE, whileStopped: true, own: true },
     toAll: ({ chatIds }) => chatIds === null,
+    all: 'all of them, in every project, whoever paused them and whenever that was',
+    takes: ({ chatIds }, { id, status }, isPausing) =>
+      status === 'paused' || isPausing ? (chatIds?.includes(id) ?? true) : null,
   },
   'computer.now': looks('Say how this computer is'),
   'computer.look': looks('Look at what uses this computer'),
