@@ -43,6 +43,7 @@ const load = async () => ({
   ...(await import('../src/renderer/bot/Board.tsx')),
   ...(await import('../src/renderer/composer/LimitsMenu.tsx')),
   ...(await import('../src/renderer/settings/AgentsPage.tsx')),
+  ...(await import('../src/renderer/settings/UsagePage.tsx')),
   ...(await import('../src/renderer/settings/VecdoBotPage.tsx')),
   ...(await import('../src/renderer/task/Conversation.tsx')),
   ...(await import('../src/renderer/task/LimitCard.tsx')),
@@ -434,6 +435,17 @@ test('Settings › Accounts › API keys says what is spent, and sets a budget f
     ['account.change', { id: key.id, budget: 40 }],
     ['account.change', { id: none.id, budget: 20 }],
   ])
+})
+
+test('Settings › Usage says what is spent of which budget in one line, and that a key without one asks', async () => {
+  const data = dataOf([keyOf('Work key', 20, 7.6), keyOf('Old key', null, 3)])
+  const state = Object.assign(new EngineState(engine().client), { get: () => data })
+  const { holder } = await draw(createElement(app.UsagePage, { state }))
+  // Beside the name both amounts were cut in a narrow window.
+  const said = holder.querySelector('[aria-label="API keys"]')?.textContent
+  expect(said).toMatch(/Work keyClaude APIThis month\$12\.40left\$7\.60 of \$20 spent · resets 1 \w+/)
+  expect(said).toMatch(/Old keyClaude APIThis monthNo budget\$3 spent · asks before it spends$/)
+  expect(holder.textContent).toContain('This month · $10.60 spent')
 })
 
 test('why a chat does not go on at the end of a budget stands there once: in its card, or without that in the chat', async () => {

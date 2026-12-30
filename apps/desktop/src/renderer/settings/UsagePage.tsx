@@ -991,19 +991,19 @@ function WeekLine({ line, low }: { line: Line; low: boolean }) {
   )
 }
 
-/** An API key: what is left of its budget this month, and what it spent. One without a budget asks before it spends. */
+/** An API key: what is left of its budget this month, and what is spent of it. One without a budget asks first. */
 function KeyRow({ account }: { account: Account }) {
   const { left, word = 'left', low, when } = budgetRow(account)
-  const percent = account.budget ? (Math.max(0, account.budget - account.spent) / account.budget) * 100 : null
+  const { budget, spent } = account
+  const percent = budget ? (Math.max(0, budget - spent) / budget) * 100 : null
+  // Both amounts stand in the column that is never cut, however narrow the window is.
+  const ofBudget = budget === null ? '' : ` of ${dollarsText(budget)}`
   return (
     <div className={own.keyRow}>
       <Tile name={account.label} family="echo" size="medium" />
       <span className={own.who}>
         <span className={own.whoName}>{account.label}</span>
-        <span className={own.whoDetail}>
-          {secondLine(account)}
-          {account.budget !== null && ` · up to ${dollarsText(account.budget)} a month`}
-        </span>
+        <span className={own.whoDetail}>{secondLine(account)}</span>
       </span>
       <span className={own.keyLimit}>
         <span className={own.limitTop}>
@@ -1013,7 +1013,7 @@ function KeyRow({ account }: { account: Account }) {
         </span>
         {percent !== null && <Meter left={percent} low={low} />}
         <span className={low ? own.limitWhenLow : own.limitWhen}>
-          {`${dollarsText(account.spent)} spent · ${when.replace(/^./, (first) => first.toLowerCase())}`}
+          {`${dollarsText(spent)}${ofBudget} spent · ${when.replace(/^./, (first) => first.toLowerCase())}`}
         </span>
       </span>
     </div>
