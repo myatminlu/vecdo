@@ -3164,6 +3164,34 @@ export class Store {
   }
 
   /**
+   * How long a conversation is that a CLI keeps for a chat, in tokens, as it said last while it worked with that one. What
+   * the chat says itself (`Chat.context`) is of whoever worked there last, and each family has a conversation of its own.
+   * Where nothing was said of this one, as long as the longest that is known there.
+   */
+  sessionTokens(chatId: string, sessionId: string): number {
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('session.started', 'context.updated')`
+    const rows = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), kinds))
+      .orderBy(desc(events.seq))
+      .all()
+    let longest = 0
+    /** What was said last in the run that is looked at, from its end to its beginning. */
+    let said: number | null = null
+    for (const { event } of rows) {
+      if (event.type === 'context.updated') {
+        said ??= event.usedTokens
+        longest = Math.max(longest, event.usedTokens)
+      }
+      if (event.type !== 'session.started') continue
+      if (event.nativeSessionId === sessionId && said !== null) return said
+      said = null
+    }
+    return longest
+  }
+
+  /**
    * The conversation that the CLI of this family keeps for a chat, the account that used it last, and the last turn
    * that is in it. Turns of other families are not.
    */

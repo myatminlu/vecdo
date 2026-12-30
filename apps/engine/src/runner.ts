@@ -4082,7 +4082,7 @@ export class Runner {
 
   /** For whom it spends, with how long the conversation is that its agent takes along, which the first step may pay anew. */
   #wantsOf({ chatId }: Turn, { account, model, session }: TurnInput): Wants {
-    const tokens = session ? (this.#store.getChat(chatId).context?.usedTokens ?? 0) : 0
+    const tokens = session ? this.#store.sessionTokens(chatId, session.id) : 0
     return { chatId, accountId: account.id, model, tokens }
   }
 

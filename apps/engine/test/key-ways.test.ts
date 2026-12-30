@@ -312,34 +312,49 @@ test('many tasks that an agent splits off never pass the budget together, and th
   expect((await has('Lead', 'finished')).lastTurn).toMatchObject({ accountId: key })
 })
 
-test('a long conversation that comes from a login begins with a key only where its budget has room for it', async () => {
-  const { world, plan, task, client, key, say, eventsOf, account, inputs, idOf } = await withKey({ budget: 3 })
-  const [one, two] = [await task('One'), await task('Two')]
-  plan.tasks.set('Read', async function* () {
-    yield { type: 'session.started', nativeSessionId: 'long' }
-    yield { type: 'context.updated', usedTokens: 200_000, windowTokens: 1_000_000 }
-    yield { type: 'turn.finished' }
-  })
-  plan.tasks.set('Small', spends(0.5))
-  const read = { id: randomUUID(), chatId: one.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Read' }
-  await client().request('turn.start', read)
-  await afterTurns(world, one.id, 1)
-  await say(two.id, 'Small')
-  await afterTurns(world, two.id, 1)
-  const runs = () => inputs.filter((input) => input.account.id === key).length
-  await say(one.id, 'Go on')
-  await afterTurns(world, one.id, 2)
-  const failed = (await eventsOf(one.id)).findLast(({ event }) => event.type === 'turn.failed')?.event
-  expect(failed).toMatchObject({ reason: 'limit', message: expect.stringContaining('This conversation is so long') })
-  expect(runs()).toBe(1)
-  // Others still go on with the key, so nobody hears that its budget is used up.
-  expect((await account()).budgetTold ?? null).toBeNull()
-  await say(two.id, 'Small')
-  await afterTurns(world, two.id, 2)
-  expect(runs()).toBe(2)
-  // With room for all of it, it goes on with the same conversation.
-  await client().request('account.change', { id: key, budget: 10 })
-  await say(one.id, 'Go on')
-  await afterTurns(world, one.id, 3)
-  expect(inputs.at(-1)).toMatchObject({ account: { id: key }, session: { id: 'long' } })
-})
+test.each([{ since: false }, { since: true }])(
+  'a long conversation from a login begins with a key only where its budget has room for it, another agent worked there since: $since',
+  async ({ since }) => {
+    const { world, plan, task, client, key, say, eventsOf, account, inputs, idOf, login } = await withKey({ budget: 3 })
+    const [one, two] = [await task('One'), await task('Two')]
+    /** An agent whose conversation has this name and this length. */
+    const talks = (nativeSessionId: string, usedTokens: number): Script =>
+      async function* () {
+        yield { type: 'session.started', nativeSessionId }
+        yield { type: 'context.updated', usedTokens, windowTokens: 1_000_000 }
+        yield { type: 'turn.finished' }
+      }
+    plan.tasks.set('Read', talks('long', 200_000))
+    plan.tasks.set('Look', talks('short', 20_000))
+    plan.tasks.set('Small', spends(0.5))
+    let turns = 0
+    const ended = () => afterTurns(world, one.id, ++turns)
+    const writes = async (accountId: string, text: string) => {
+      const { info } = (await client().request('account.list', {})).find(({ id }) => id === accountId) ?? {}
+      const model = info?.models[0]?.id ?? ''
+      await client().request('turn.start', { id: randomUUID(), chatId: one.id, accountId, model, text })
+      await ended()
+    }
+    await writes(idOf('Saya'), 'Read')
+    // One of another family has a short conversation of its own there, which says nothing of the long one.
+    if (since) await writes(await login('ChatGPT', 'codex'), 'Look')
+    await say(two.id, 'Small')
+    await afterTurns(world, two.id, 1)
+    const runs = () => inputs.filter((input) => input.account.id === key).length
+    await say(one.id, 'Go on')
+    await ended()
+    const failed = (await eventsOf(one.id)).findLast(({ event }) => event.type === 'turn.failed')?.event
+    expect(failed).toMatchObject({ reason: 'limit', message: expect.stringContaining('This conversation is so long') })
+    expect(runs()).toBe(1)
+    // Others still go on with the key, so nobody hears that its budget is used up.
+    expect((await account()).budgetTold ?? null).toBeNull()
+    await say(two.id, 'Small')
+    await afterTurns(world, two.id, 2)
+    expect(runs()).toBe(2)
+    // With room for all of it, it goes on with the same conversation.
+    await client().request('account.change', { id: key, budget: 10 })
+    await say(one.id, 'Go on')
+    await ended()
+    expect(inputs.at(-1)).toMatchObject({ account: { id: key }, session: { id: 'long' } })
+  },
+)
