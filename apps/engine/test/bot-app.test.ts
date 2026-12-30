@@ -33,7 +33,7 @@ import {
  * are between Vecdo and the user. A new request that the bot cannot use has to be written here, with a reason.
  */
 const NO_TOOL: Does[] = [
-  ...(['hello', 'device.prove', 'engine.watch', 'chat.watch', 'chat.unwatch'] as const),
+  ...(['hello', 'device.prove', 'engine.watch', 'chat.part', 'chat.pages', 'chat.watch', 'chat.unwatch'] as const),
   ...(['browser.host', 'browser.result', 'terminal.resize'] as const),
   ...(['voice.sound', 'voice.done', 'voice.stop', 'voice.here', 'voice.mute'] as const),
   ...(['bot.cards', 'bot.leaveCard'] as const),

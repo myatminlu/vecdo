@@ -212,6 +212,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'chat.read': asked('Mark a chat as read', 'Mark it as unread'),
   'chat.unread': asked('Mark a chat as unread', 'Mark it as read'),
   'chat.search': reads('Search in all chats'),
+  'chat.part': inside('Read a part of a chat'),
+  'chat.pages': inside('Read which pages a chat showed'),
   'chat.watch': inside('Follow a chat'),
   'chat.unwatch': inside('Stop following a chat'),
   'turn.start': { ...itself('Write to a task', 'Stop it'), own: true },

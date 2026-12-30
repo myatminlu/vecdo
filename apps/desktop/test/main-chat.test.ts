@@ -277,13 +277,13 @@ test('what the tasks did comes into the main chat in the order it happened, with
     'ended',
   ])
   // The pages of the main chat and of its tasks, with how many times each was shown.
-  const again = familyLines(
-    third,
-    [...events, at(12, 200, { type: 'artifact', name: 'mockup', title: 'Mock-up 2', kind: 'html' })],
-    new Map(),
-  )
+  const again = at(12, 200, { type: 'artifact', name: 'mockup', title: 'Mock-up 2', kind: 'html' })
+  const pages = plansOf([
+    { member: null, events: ownEvents },
+    { member: third, events: [...events, again] },
+  ])
   // With the project and the chat of the task that showed it, whose page it is: it may be of another project.
-  expect(plansOf(own, ownEvents, again)).toEqual([
+  expect(pages).toEqual([
     {
       ...{ name: 'mockup', title: 'Mock-up 2', kind: 'html', member: 3, version: 2, at: 200 },
       ...{ projectId: project.id, chatId: third.task.chat.id },

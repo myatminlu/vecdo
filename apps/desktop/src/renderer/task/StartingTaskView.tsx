@@ -1,11 +1,12 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Account, Project } from '@vecdo/protocol'
 import { type ReactNode, useEffect, useState } from 'react'
-import { keptFile, keptFolder, type Outgoing } from '../composer/chips.ts'
+import { keptFile, type Outgoing } from '../composer/chips.ts'
 import type { Choice } from '../composer/choice.ts'
 import type { Place } from '../new-conversation/plan.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Conversation } from './Conversation.tsx'
+import { shownWith } from './on-its-way.ts'
 import styles from './TaskView.module.css'
 import type { Block } from './transcript.ts'
 
@@ -84,30 +85,8 @@ export function StartingTaskView({
   const { outgoing } = pending
   const git = useGettingGit(client, pending.stage === 'creating')
   const userBlock: Block = {
-    type: 'user',
-    key: `pending:${pending.turnId}`,
-    text: outgoing.words,
-    about: null,
-    at: pending.createdAt,
-    ...(outgoing.files.length > 0
-      ? {
-          attachments: outgoing.files.map(({ id, name, mediaType, size }) => ({
-            id,
-            name,
-            mediaType,
-            size,
-          })),
-        }
-      : {}),
-    ...(outgoing.folders.length > 0
-      ? {
-          folders: outgoing.folders.flatMap((path) => {
-            const folder = keptFolder(path)
-            return folder ? [folder] : []
-          }),
-        }
-      : {}),
-    ...(outgoing.chips.length > 0 ? { chips: outgoing.chips } : {}),
+    ...{ type: 'user', key: `pending:${pending.turnId}`, text: outgoing.words, about: null, at: pending.createdAt },
+    ...shownWith(outgoing),
   }
 
   const readAttachment = async (id: string) => {

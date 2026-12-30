@@ -16,9 +16,10 @@ import { lessMotion } from '../appearance/prefs.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer, type Picker } from '../composer/Composer.tsx'
 import { Connecting } from '../composer/ConnectAccount.tsx'
-import { outgoing } from '../composer/chips.ts'
+import { keptFile, outgoing } from '../composer/chips.ts'
 import { useDraft, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
+import { hasMessage, send as sendAway, usePressOnce, useSending } from '../composer/sending.ts'
 import { adviceForDecision } from '../decider/plan.ts'
 import type { LogPart } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
@@ -27,20 +28,25 @@ import { attachmentTab, NO_PAGES, openPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
+import { useSteady } from '../parts/steady.ts'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
-import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
+import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
+import { useProblemOf } from '../task/answering.ts'
 import { useStaysAtEnd } from '../task/at-end.ts'
-import { Conversation, type NameOf } from '../task/Conversation.tsx'
+import { Conversation } from '../task/Conversation.tsx'
 import { DecisionCard } from '../task/DecisionCard.tsx'
+import { Earlier, KeepsPlace, nearsStart } from '../task/Earlier.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
 import { LatestTab } from '../task/LatestTab.tsx'
 import { answeredSince, useAllKept } from '../task/left-answers.ts'
+import { useNames } from '../task/names.ts'
+import { sendingBlocks } from '../task/on-its-way.ts'
 import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
-import { transcript } from '../task/transcript.ts'
+import { blocksAfter, knownOf, transcript } from '../task/transcript.ts'
 import { AsideList } from './AsideList.tsx'
 import { AwayCard } from './AwayCard.tsx'
 import { SetAside } from './aside.ts'
@@ -60,16 +66,7 @@ import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
 import { Perch } from './Perch.tsx'
 import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
-import {
-  askerName,
-  botQuestions,
-  fromWholeTurn,
-  haltedWords,
-  ledByBot,
-  listedAside,
-  RECENT_EVENTS,
-  stoppedWords,
-} from './plan.ts'
+import { askerName, botQuestions, haltedWords, ledByBot, listedAside, stoppedWords } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
 import { lastReportOf, useReportBegins } from './useReport.ts'
@@ -121,6 +118,8 @@ interface PageProps {
   onSettings: () => void
   /** Shows a part of what the bot did, one by one. */
   onSeeLog?: (part: LogPart | 'done') => void
+  /** Says something over all pages, like what became of an answer here once the user is elsewhere. */
+  onNote?: (note: string) => void
 }
 
 /**
@@ -337,6 +336,7 @@ function BotChat({
   onOpenProject,
   onSettings,
   onSeeLog,
+  onNote,
   board,
   picker,
   choose,
@@ -357,40 +357,45 @@ function BotChat({
 }) {
   const { client } = state
   const chat = data.chats.find(({ id }) => id === chatId)
-  // It is woken for months: only the newest part of its chat is read, and more of it when the user asks.
-  const readFrom = (seq: number) => {
-    const from = Math.max(0, seq)
-    state.readFrom(chatId, from)
-    return from
-  }
-  // Before its events are asked for, so that the first reading begins there already.
-  const [from, setFrom] = useState(() => readFrom((chat?.lastSeq ?? 0) - RECENT_EVENTS))
-  const { events: all, problem: readProblem } = useChatEvents(state, chatId)
-  const events = useMemo(() => fromWholeTurn(all), [all])
-  const blocks = useMemo(() => transcript(events), [events])
-  const worked = useMemo(() => workOf(events), [events])
+  // It is woken for months: its newest part, and what is before that once the user scrolls up, like the chat of a task.
+  const read = useChat(state, chatId)
+  const { start, before, events, earlier, problem: readProblem } = read
+  const known = useMemo(() => knownOf({ before, events }), [before, events])
+  const blocks = useMemo(() => blocksAfter(transcript(known), start), [known, start])
+  const worked = useMemo(() => workOf(known), [known])
 
-  const [text, setText] = useDraft(`chat:${chatId}`)
+  const draftKey = `chat:${chatId}`
+  const [text, setText] = useDraft(draftKey)
   /** The message that the next one replies to. */
-  const [reply, setReply] = useDraftReply(`chat:${chatId}`)
+  const [reply, setReply] = useDraftReply(draftKey)
+  // What the user sent and the engine does not have yet stands at the end already.
+  const { sending, problem: notSent } = useSending(draftKey, ({ id }) => (read.opened ? hasMessage(events, id) : null))
+  const withSending = useMemo(
+    () => (sending.length > 0 ? [...blocks, ...sendingBlocks(sending)] : blocks),
+    [blocks, sending],
+  )
+  const pressOnce = usePressOnce()
   const [problem, setProblem] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
-  const turnId = useRef<string | null>(null)
+  const refused = useProblemOf({ id: chatId, title: chat?.title ?? 'Vecdo Bot' }, setProblem, onNote)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const end = useStaysAtEnd(scroller, following)
   const [away, setAway] = useState(false)
   const [higher, setHigher] = useState(false)
-  const seen = useRef(0)
+  /** The last block of the chat when the user went up. */
+  const seen = useRef<string | undefined>(undefined)
 
-  const nameOf: NameOf = (id) => {
-    const account = data.allAccounts.find((one) => one.id === id) ?? null
-    return { account, name: account?.label ?? 'An account that was removed' }
-  }
+  const nameOf = useNames(data.allAccounts)
   const last = chat?.lastTurn ?? null
   const running = last?.status === 'running'
   const worker = data.allAccounts.find(({ id }) => id === last?.accountId)
   const colour = worker ? accountColour(worker) : 'var(--status-running)'
+  const since = running ? last.createdAt : null
+  /** The turn that runs now, for the line at the end of the chat. */
+  const turn = useMemo(
+    () => (since === null ? null : { worked: worked ?? { ms: 0, since }, waiting: false, colour }),
+    [since, worked, colour],
+  )
 
   // The questions of its tasks, also of those that these split off, the one asked first first.
   const { projects, workspaces, chats } = data
@@ -414,13 +419,14 @@ function BotChat({
   }
   const asker = decision ? askedBy(decision.chatId) : null
   // What the task showed for its question, from its own chat, and what the Decider thinks of it, like in the task.
-  const askedIn = useChatsEvents(state, decision ? [decision.chatId] : []).get(decision?.chatId ?? '') ?? null
+  const askedRead = useChat(state, decision?.chatId ?? null)
+  const askedIn = useMemo(() => knownOf(askedRead), [askedRead])
   const showedFor = useMemo<ShownFor>(
-    () => (decision && askedIn ? shownFor(askedIn, decision) : { files: [], page: null }),
+    () => (decision ? shownFor(askedIn, decision) : { files: [], page: null }),
     [decision, askedIn],
   )
-  const askedPage = useMemo(() => (decision && askedIn ? pageOfQuestion(askedIn, decision) : null), [decision, askedIn])
-  const said = useMemo(() => (askedIn ? transcript(askedIn) : []), [askedIn])
+  const askedPage = useMemo(() => (decision ? pageOfQuestion(askedIn, decision) : null), [decision, askedIn])
+  const said = useMemo(() => transcript(askedIn), [askedIn])
   const askedWhere = asker?.workspace?.id ?? null
   const locator = useMemo(
     () =>
@@ -430,8 +436,12 @@ function BotChat({
     [client, askedWhere],
   )
 
-  // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
-  const heldFrom = useRef<number | null>(null)
+  /** Reads what is before, once the user comes near to it, or where the chat does not fill its box. */
+  const readAhead = () => {
+    const box = scroller.current
+    if (box && start > 0 && !earlier.reading && earlier.problem === null && nearsStart(box)) void state.earlier(chatId)
+  }
+  // A chat shows its end and follows what comes in.
   const asides = (listedAside(bot)?.length ?? 0) + (useContext(SetAside)?.left?.length ?? 0)
   const goals = goalsOnCards(bot.board.goals)
   /** The cards of the goals are higher or lower now. Who reads further up is not moved. */
@@ -442,12 +452,10 @@ function BotChat({
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current
-    if (!box) return
-    if (heldFrom.current !== null && blocks.length > 0) {
-      box.scrollTop = box.scrollHeight - heldFrom.current
-      heldFrom.current = null
-    } else if (following.current) box.scrollTop = box.scrollHeight
-  }, [blocks, decision?.id, showedFor, folded, asides])
+    if (box && following.current) box.scrollTop = box.scrollHeight
+    readAhead()
+    if (following.current) state.cut(chatId)
+  }, [withSending, decision?.id, showedFor, folded, asides])
   /** The user decided something of the list here, which then says what became of it. */
   const [decidedHere, setDecidedHere] = useState(false)
   const listed = asides > 0 || decidedHere
@@ -458,7 +466,7 @@ function BotChat({
   const card = useRef<HTMLElement>(null)
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
   useReportBegins(scroller, following, lastReportOf(blocks), happened.away !== null && !happened.folded)
-  const nothing = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
+  const nothing = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
   const empty = nothing && !listed && !happened.away && goals.length === 0
 
   const toLatest = () => {
@@ -467,9 +475,9 @@ function BotChat({
     following.current = true
     box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
   }
-  const stop = () => {
+  const stop = useSteady(() => {
     if (last) client.request('turn.stop', { id: last.id }).catch((error: unknown) => setProblem(messageOf(error)))
-  }
+  })
 
   /**
    * Words of the user to the bot. The engine takes the account and the model from its settings, where the choice of the
@@ -497,37 +505,35 @@ function BotChat({
     following.current = true
     happened.fold(true)
   }
-  const send = async () => {
+  const send = () => {
     const message = outgoing(text)
-    if (!message.words || sending) return
+    if (!message.words) return
     const [gone] = goneIn(text, mentions.find)
     if (gone) return setProblem(`“${gone}” is not in Vecdo any more. Take it out of the message, or pick another one.`)
     setProblem(null)
-    setSending(true)
-    turnId.current ??= crypto.randomUUID()
-    try {
+    if (!pressOnce()) return
+    following.current = true
+    const { folded, fold } = happened
+    fold(true)
+    const went = sendAway(draftKey, { text, reply, about: null, to: null }, async (id) => {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(turnId.current, message, null, reply, true)
-      turnId.current = null
-      setText('')
-      setReply(null)
+      await say(id, message, null, reply, true)
+    })
+    // Not sent: they still see all of what happened.
+    void went.then((sent) => sent || folded || fold(false))
+  }
+  const answer = async (words: string): Promise<boolean> => {
+    if (!decision) return false
+    setProblem(null)
+    try {
+      await client.request('decision.answer', { id: decision.id, answer: words })
+      return true
     } catch (error) {
-      setProblem(messageOf(error))
-    } finally {
-      setSending(false)
+      refused(messageOf(error))
+      return false
     }
   }
-  const answer = (words: string): Promise<boolean> =>
-    decision
-      ? client.request('decision.answer', { id: decision.id, answer: words }).then(
-          () => true,
-          (error: unknown) => {
-            setProblem(messageOf(error))
-            return false
-          },
-        )
-      : Promise.resolve(false)
 
   // ⌘L writes to the bot, ⌘. stops what it does now, ⌘↓ goes to the latest message, like in a task.
   const keys = useRef({ running, stop, latest: toLatest, inChat })
@@ -563,18 +569,32 @@ function BotChat({
     if (chat) onOpenTask(chat.workspaceId)
   }
   const openRef = useCallback((ref: Reference) => opens.current(ref), [])
-  const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  const readAttachment = useCallback(
+    // Of a message on its way the engine does not have the files yet.
+    async (id: string) => keptFile(id) ?? (await client.request('attachment.read', { id })),
+    [client],
+  )
+  // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
   /** Begins a reply to a message of the chat. The words that are typed already stay. */
-  const beginReply = (quote: Quote) => {
+  const beginReply = useSteady((quote: Quote) => {
     setReply(quote)
     requestAnimationFrame(() => focusComposer(false))
-  }
-  /** Reads the chat from before a quoted message that is not read yet, which then shows. */
-  const readQuote = (quote: Quote) => {
-    if (quote.chatId !== chatId || quote.seq >= start) return
+  })
+  /** Reads the chat back to a quoted message that is not read yet, which then shows. */
+  const readQuote = useSteady((quote: Quote) => {
+    if (quote.chatId !== chatId || quote.seq > start) return
     showLater(quote)
-    setFrom(readFrom(quote.seq - RECENT_EVENTS))
-  }
+    void state.earlier(chatId, 'all', { seq: quote.seq })
+  })
+  /** Sends the answers given in a card of what was left to the user, as one message with the id of the card. */
+  const answerLeft = useSteady((words: string, id: string, isTheirs: boolean) =>
+    say(id, { words, files: [], folders: [], chips: [] }, null, null, isTheirs),
+  )
+  const openTask = useSteady(onOpenTask)
+  const openSkill = useSteady(onOpenSkill)
+  const followNoMore = useCallback(() => {
+    following.current = false
+  }, [])
   const chips = useMemo(
     () => ({
       describe: (path: string) => client.request('folder.describe', { path }),
@@ -595,7 +615,6 @@ function BotChat({
       .request('settings.set', { vecdoBot: { answers: true } })
       .catch((error: unknown) => setProblem(messageOf(error)))
   }
-  const start = all[0]?.seq ?? 1
 
   return (
     <div className={styles.chat}>
@@ -642,51 +661,35 @@ function BotChat({
             setHigher(below > HIDES_PX)
             if (!end.byUser(box)) return
             following.current = below < FOLLOW_PX
+            readAhead()
             if (below > LATEST_PX === away) return
-            if (!away) seen.current = blocks.length
+            if (!away) seen.current = blocks.at(-1)?.key
             setAway(!away)
           }}
         >
-          {start > 1 && (
-            <div className={styles.earlier}>
-              <Button
-                look="ghost"
-                onClick={() => {
-                  const box = scroller.current
-                  if (box) heldFrom.current = box.scrollHeight - box.scrollTop
-                  setFrom(readFrom(from - 2 * RECENT_EVENTS))
-                }}
-              >
-                Show earlier
-              </Button>
-            </div>
-          )}
-          <Conversation
-            blocks={blocks}
-            nameOf={nameOf}
-            turn={
-              running && last ? { worked: worked ?? { ms: 0, since: last.createdAt }, waiting: false, colour } : null
-            }
-            onStop={stop}
-            folder={null}
-            computer
-            onContinue={null}
-            readAttachment={readAttachment}
-            onOpenTask={onOpenTask}
-            onAnswers={(reply, id, isTheirs) =>
-              say(id, { words: reply, files: [], folders: [], chips: [] }, null, null, isTheirs)
-            }
-            skills={data.skills ?? []}
-            onOpenSkill={onOpenSkill}
-            onRef={openRef}
-            chatId={chatId}
-            agent="Vecdo Bot"
-            onReplyTo={bot.on ? beginReply : undefined}
-            onQuote={readQuote}
-            onJump={() => {
-              following.current = false
-            }}
-          />
+          <Earlier more={start > 0} {...earlier} onRead={() => void state.earlier(chatId)} />
+          <KeepsPlace box={scroller} of={chatId} first={blocks[0]?.key}>
+            <Conversation
+              blocks={withSending}
+              nameOf={nameOf}
+              turn={turn}
+              onStop={stop}
+              folder={null}
+              computer
+              onContinue={null}
+              readAttachment={readAttachment}
+              onOpenTask={openTask}
+              onAnswers={answerLeft}
+              skills={data.skills}
+              onOpenSkill={openSkill}
+              onRef={openRef}
+              chatId={chatId}
+              agent="Vecdo Bot"
+              onReplyTo={bot.on ? beginReply : undefined}
+              onQuote={readQuote}
+              onJump={followNoMore}
+            />
+          </KeepsPlace>
           {happened.away && (
             <AwayCard
               ref={card}
@@ -713,7 +716,7 @@ function BotChat({
         )}
         {away && !empty && (
           <LatestTab
-            fresh={Math.max(0, blocks.length - seen.current)}
+            fresh={blocks.length - 1 - blocks.findLastIndex(({ key }) => key === seen.current)}
             working={running}
             waiting={false}
             colour={colour}
@@ -749,7 +752,7 @@ function BotChat({
             <Composer
               text={text}
               onText={setText}
-              draftKey={`chat:${chatId}`}
+              draftKey={draftKey}
               placeholder={
                 running
                   ? 'Tell it more while it works'
@@ -761,8 +764,7 @@ function BotChat({
               left={next ? leftNow(next.account, next.model).left : null}
               low={next ? isLow(next.account, next.model) : false}
               running={running}
-              sending={sending}
-              onSend={() => void send()}
+              onSend={send}
               onStop={stop}
               chips={chips}
               mentions={mentions}
@@ -774,7 +776,7 @@ function BotChat({
                       ...{ model: next.model, context: null, accounts: offered, settings: picker.settings },
                       onSendWith: (account) => {
                         choose({ accountId: account.id, model: next.model, effort: next.effort })
-                        void send()
+                        send()
                       },
                     }
                   : undefined
@@ -803,9 +805,9 @@ function BotChat({
             <Button onClick={onSettings}>Settings › Vecdo Bot</Button>
           </div>
         )}
-        {(problem ?? choiceProblem) && (
+        {(problem ?? choiceProblem ?? notSent) && (
           <p className={styles.problem} role="alert">
-            {problem ?? choiceProblem}
+            {problem ?? choiceProblem ?? notSent}
           </p>
         )}
       </div>
