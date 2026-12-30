@@ -96,7 +96,7 @@ export function taskOf(
 
 /** The chat of Vecdo Bot, for `engineOf` among the tasks. */
 export const botTask = (): Task => taskOf('bot', 'Vecdo Bot', {}, null, computer.id)
-const botOf = ({ workspace, chat }: Task): VecdoBot =>
+export const botOf = ({ workspace, chat }: Task): VecdoBot =>
   ({
     ...{ on: true, projectId: computer.id, workspaceId: workspace.id, chatId: chat.id, stopped: null, problem: null },
     worksOn: { accountId: account.id, model: 'opus' },

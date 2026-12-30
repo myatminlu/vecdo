@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import type { Decision } from '@vecdo/protocol'
+import type { BotAside, Decision } from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import { listWidth } from '../src/renderer/bot/panel.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
-import { account, botTask, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
+import { account, botOf, botTask, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
 import { asking, stands } from './states.ts'
 
 // What stands beside the chat of Vecdo Bot, in the whole window: all tasks (side-list.test.ts), and in the chat one line that
@@ -144,9 +144,34 @@ test('in a narrow window the list lies over the chat only when they want it, and
 })
 
 test('beside the chat Escape does nothing to the list, because it hides nothing', async () => {
-  const { beside, esc } = await withBot([ends('b', 'Footer', 'Merge #12?')])
+  const { beside, esc, focused } = await withBot([ends('b', 'Footer', 'Merge #12?')])
+  const row = beside()?.querySelector<HTMLElement>('[data-card]')
+  row?.focus()
   await esc()
   expect(beside()).not.toBeNull()
+  // Nor does it take the keys away from there.
+  expect(focused()).toBe(row)
+})
+
+test('a step that was set aside opens in the Decision Box, that one and no other', async () => {
+  const step = (n: number) =>
+    ({
+      ...{ decisionId: `s-${n}`, workspaceId: 'w-a', chatId: 'a', name: 'Login', project: 'shop', category: 'push' },
+      ...{ title: 'Push the tag?', detail: `git push origin v${n}`, about: null, why: null, times: 1, at: NOW - n },
+    }) as BotAside
+  const { holder, engine, beside, focused } = await withBot([works('a', 'Login')])
+  const bot = botOf(botTask())
+  await act(async () =>
+    engine.tells({ kind: 'bot', bot: { ...bot, board: { ...bot.board, aside: [step(1), step(2)] } } }),
+  )
+  const group = () => beside()?.querySelector('[data-is="aside"]')
+  await act(async () => group()?.querySelector('button')?.click())
+  await act(async () => group()?.querySelectorAll<HTMLElement>('[data-card]')[1]?.click())
+  await settle()
+  const lines = [...holder.querySelectorAll('section[aria-label="Set aside for you"] button[aria-expanded]')]
+  expect(lines.map((one) => one.getAttribute('aria-expanded'))).toEqual(['false', 'true'])
+  expect(lines[1]?.textContent).toContain('git push origin v2')
+  expect(focused()).toBe(lines[1])
 })
 
 test('an open question of its tasks in the chat says what to do next already, and a folded one does not', async () => {
