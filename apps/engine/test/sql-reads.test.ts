@@ -60,8 +60,6 @@ test('what only reads a database elsewhere needs nobody', () => {
     'sqlite3 "$D/shop.db" "select count(*) from orders" > "$OUT/count"',
     "sqlite3 shop.db 'select count(*) from orders' >> counts.txt",
     `${REDIS} --scan --pattern 'user:*'`,
-    `${MONGO} 'db.a.find({n: 1}).limit(5)'`,
-    `${MONGO} 'db.a.countDocuments({at: {$gt: ISODate("2026-01-01")}})'`,
   ])
     expect(titles(line), line).toEqual([])
 })
@@ -111,7 +109,9 @@ test('what only looks like reading a database is asked', () => {
     `${REDIS} -d get set k v`,
     `${REDIS} --eval x.lua get`,
     `${REDIS} config set save ''`,
-    // Code that a script of mongosh runs, or a word that it puts together.
+    // Each script of mongosh, which is JavaScript, also one that only reads.
+    `${MONGO} 'db.a.find({n: 1}).limit(5)'`,
+    `${MONGO} 'db.a.countDocuments({at: {$gt: ISODate("2026-01-01")}})'`,
     `${MONGO} 'db.a.find().forEach(d => db.b.insertOne(d))'`,
     `${MONGO} 'db.a.aggregate([{["$o"+"ut"]:"b"}])'`,
     `${MONGO} 'db.a.aggregate([{"$\\out":"b"}])'`,

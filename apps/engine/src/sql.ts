@@ -1,6 +1,5 @@
 import { resolve } from 'node:path'
 import { allOptions, type Client, clientValues, positionals, readSmall } from './databases.ts'
-import { onlyConnects, readsMongo } from './mongo-reads.ts'
 import { type Call, programOf } from './shell.ts'
 
 /**
@@ -599,9 +598,9 @@ export function clientEffect(
   const startsWithOwn = calls.slice(0, index + 1).some(({ words }) => words.some((word) => STARTS_WITH.test(word)))
   return effect === 'read' && startsWithOwn ? 'change' : effect
 }
-/** Variables by which a client reads a file with statements or code before all else, like ~/.psqlrc or .mongoshrc.js. */
+/** Variables by which a client reads a file with statements before all else, like ~/.psqlrc. */
 const STARTS_WITH =
-  /^(?:HOME|USERPROFILE|APPDATA|XDG_CONFIG_HOME|PSQLRC|PGSYSCONFDIR|MYSQL_HOME|MARIADB_HOME|SQLCMDINI|NODE_OPTIONS|NODE_PATH|MONGOSH_\w+)=/
+  /^(?:HOME|USERPROFILE|APPDATA|XDG_CONFIG_HOME|PSQLRC|PGSYSCONFDIR|MYSQL_HOME|MARIADB_HOME|SQLCMDINI)=/
 function effectOf(client: Client, calls: readonly Call[], index: number, folder: string | null, fill?: Fill): Effect {
   const { name, args, call } = client
   if (name === 'dropdb') return 'delete'
@@ -623,11 +622,9 @@ function effectOf(client: Client, calls: readonly Call[], index: number, folder:
   const all = texts.join('\n')
   // .restore of sqlite3 puts another database in place of this one.
   if (/(^|\n)[ \t]*\.restore\b/.test(all)) return 'delete'
-  if (name === 'mongosh' || name === 'mongo') {
-    if (DESTROYS_DATA.test(all)) return 'delete'
-    return !unseen && onlyConnects(args) && readsMongo(all) ? 'read' : 'change'
-  }
   if (DESTROYS_DATA.test(all)) return 'delete'
+  // Its scripts are JavaScript, which says the same in too many ways: none of them counts as one that only reads.
+  if (name === 'mongosh' || name === 'mongo') return 'change'
   // psql -l only lists the databases.
   if (!unseen && all.trim() === '' && !client.unread && args.some((arg) => /^(-l|--list)$/.test(arg))) return 'read'
   if (unseen || all.trim() === '') return 'change'

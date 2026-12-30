@@ -1035,11 +1035,10 @@ const CLIENTS: Record<string, RegExp> = {
     /^-{1,2}(readonly|header|noheader|column|csv|json|line|list|box|table|markdown|html|quote|tabs|bail|batch|separator|nullvalue|newline|version|cmd)$/,
   'redis-cli':
     /^(-[hpanu]|--(user|pass|tls|sni|cacert|cert|key|raw|no-raw|csv|json|no-auth-warning|scan|pattern|stat|bigkeys|memkeys|latency))$/,
-  mongosh: /^(-[uph]|--(quiet|eval|username|password|host|port|authenticationDatabase|tls|norc))$/,
   pg_restore: /^(-l|--list)$/,
 }
 /** Of these the next word only says where the database is, and as whom. */
-const CONNECTS = /^(-[UdhpuaPD]|--(username|user|dbname|database|host|port|password|pass|authenticationDatabase))$/
+const CONNECTS = /^(-[UdhpuaPD]|--(username|user|dbname|database|host|port|password|pass))$/
 const MYSQLADMIN = /^(status|extended-status|processlist|version|ping|variables)$/
 
 /** Whether a client of a database only shows with these options, whatever its statements are. */
