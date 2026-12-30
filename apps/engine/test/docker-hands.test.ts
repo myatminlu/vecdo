@@ -281,4 +281,13 @@ test('the files of a project say which ports its services have, and nothing of a
   const image = (name: string, port: number) => `  ${name}:\n    image: acme/${name}:2\n    ports: ['${port}:80']\n`
   writeFileSync(join(shop, 'compose.yaml'), `services:\n${image('shop-web', 3000)}${image('auth', 8081)}`)
   expect(await serviceFiles(shop)).toEqual({ ports: [8081], compose: true, code: ['shop-web'] })
+  // A project of several repositories: each of them knows what is called like another one.
+  const infra = join(temporaryFolder(), 'infra')
+  mkdirSync(infra)
+  writeFileSync(join(infra, 'compose.yaml'), `services:\n${image('shop-api', 4000)}${image('queue', 8082)}`)
+  expect(await serviceFiles(shop, infra)).toEqual({
+    ports: [8081, 8082],
+    compose: true,
+    code: ['shop-web', 'shop-api'],
+  })
 })

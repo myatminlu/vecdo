@@ -3,7 +3,7 @@ import { basename, relative, resolve, sep } from 'node:path'
 import { hostRefusal, PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
 import { realAsFar } from './guard.ts'
 import { COMPOSE_FOLDER, folderOf } from './local-look.ts'
-import { isCalledLike, isKnownInside, onlyRuns } from './missing-service.ts'
+import { isCalledLike, isForCode, isKnownInside, onlyRuns } from './missing-service.ts'
 import { isInside } from './platform.ts'
 import { holdsSecrets } from './secret-paths.ts'
 
@@ -36,8 +36,9 @@ export interface ServiceContainer {
   needs: string[]
   /** What it is by its rights of the system of this computer, like "a privileged container". `null`: it has none. */
   rights: string | null
-  /** The folders and files of this computer that it sees. */
+  /** The folders and files of this computer that it sees, and those of them that it has where code and pages are. */
   sees: string[]
+  serves: string[]
   /** The name of its image, and whether compose built that for it, by this name: what runs in it is of the project. */
   image: string
   built: boolean
@@ -73,6 +74,7 @@ type Fields = [
 interface Mount {
   Type?: string
   Source?: string
+  Destination?: string
 }
 
 /** The socket of a container engine by its name, wherever it is, and its pipe on Windows. */
@@ -132,6 +134,9 @@ export function serviceContainersIn(out: string): ServiceContainer[] {
     if (!/^[0-9a-f]{64}$/.test(id)) return []
     const of = (label: string) => labels?.[`com.docker.compose.${label}`] || null
     const [project, service] = [of('project'), of('service')]
+    const seen = (mounts ?? [])
+      .filter(({ Type = '' }) => !['volume', 'tmpfs', 'image'].includes(Type))
+      .map(({ Source = '', Destination = '' }) => ({ path: calledHere(Source), at: Destination }))
     const published = Object.entries(host?.PortBindings ?? {})
       .filter(([inside]) => !inside.endsWith('/udp'))
       .flatMap(([, to]) => (to ?? []).map(({ HostPort }) => Number(HostPort)))
@@ -151,9 +156,8 @@ export function serviceContainersIn(out: string): ServiceContainer[] {
           return needed && condition !== 'service_completed_successfully' ? [needed] : []
         }),
         rights: rightsOf(host),
-        sees: (mounts ?? [])
-          .filter(({ Type = '' }) => !['volume', 'tmpfs', 'image'].includes(Type))
-          .map(({ Source = '' }) => calledHere(Source)),
+        sees: seen.map(({ path }) => path),
+        serves: seen.filter(({ at }) => isForCode(at)).map(({ path }) => path),
         image: image ?? '',
         // As compose calls what it builds where the file gives it no name, today and before.
         built: [`${project}-${service}`, `${project}_${service}`].includes(image?.replace(/:latest$/, '') ?? ''),
@@ -249,17 +253,17 @@ export function choose(
     own.find((other) => other.compose?.service === service && groupOf(other) === groupOf(one))
   const its = folders.filter((of) => of.project === project)
   const called = its.filter((of) => of.task === null).map(({ path }) => basename(path))
-  /** What it has in it of the folders of the project, and whether that is the whole folder of its compose file. */
-  const partsIn = ({ sees }: ServiceContainer) =>
-    sees.map((seen) => resolve(seen)).filter((part) => its.some((of) => isInside(of.path, part)))
-  const hasAll = (one: ServiceContainer) =>
-    one.folder !== null && partsIn(one).some((part) => isInside(part, resolve(one.folder ?? '')))
+  /** What of these is of the project, and whether the whole folder of its compose file is in a container. */
+  const partsOf = (paths: readonly string[]) =>
+    paths.map((path) => resolve(path)).filter((part) => its.some((of) => isInside(of.path, part)))
+  const hasAll = ({ folder, sees }: ServiceContainer) =>
+    folder !== null && partsOf(sees).some((part) => isInside(part, resolve(folder)))
   const isCode = (one: ServiceContainer) =>
     one.built ||
     byFiles.includes(one.compose?.service ?? '') ||
     isCalledLike(one.image, called) ||
     hasAll(one) ||
-    (onlyRuns(one.image) && partsIn(one).length > 0)
+    partsOf(onlyRuns(one.image) ? one.sees : one.serves).length > 0
   const code = new Set(own.filter((one) => !one.known && isCode(one)))
   // Those that are added on the way are looked at too.
   for (const one of code) {

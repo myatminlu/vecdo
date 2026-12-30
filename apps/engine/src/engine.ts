@@ -613,11 +613,7 @@ export async function startEngine(
         usesDocker: (workspaceId) => docker?.isUsedBy(workspaceId) === true,
         files: async (projectId) => {
           const { path, repositories } = store.getProject(projectId)
-          const all = await Promise.all([path, ...repositories].map((folder) => serviceFiles(folder)))
-          return {
-            ...{ ports: all.flatMap(({ ports }) => ports), code: all.flatMap(({ code }) => code) },
-            compose: all.some(({ compose }) => compose),
-          }
+          return serviceFiles(path, ...repositories)
         },
       })
     : null

@@ -171,6 +171,15 @@ const ONLY_RUNS =
   /^(?:node|bun|deno|python|ruby|php|golang|rust|openjdk|eclipse-temurin|amazoncorretto|maven|gradle|elixir|swift|sdk|aspnet)$/i
 export const onlyRuns = (image: string): boolean => ONLY_RUNS.test(lastOf(image))
 
+/** Where code and pages are in a container that gets them, like /usr/src/app and /usr/share/nginx/html, however deep. */
+const PLACE_OF_CODE =
+  /^\/(?:app|code|src|srv|site|www|public|workspaces?|usr\/(?:src|app|share\/(?:nginx|caddy)|local\/(?:apache2\/htdocs|tomcat\/webapps))|var\/(?:www|task)|opt\/app|home\/[^/]+\/(?:app|src))(?:\/|$)/i
+/** Settings and data, which a service can have there too. */
+const NO_CODE =
+  /\/(?:data|db|conf(?:ig)?|logs?|cache|storage|uploads?|backups?|certs?|ssl|secrets?)\/?$|\.(?:ya?ml|json|toml|ini|conf|cfg|env|properties|pem|crt|key|sql|db|sqlite3?|log)$/i
+/** Whether what a container gets at this place in it is code that it runs, or pages that it shows. */
+export const isForCode = (place: string): boolean => PLACE_OF_CODE.test(place) && !NO_CODE.test(place)
+
 /** A service in a compose file. */
 export interface ComposeService {
   name: string
@@ -178,8 +187,8 @@ export interface ComposeService {
   ports: number[]
   /**
    * It runs the code of the project itself, or needs one that does, like a proxy before it: its image is built here or
-   * called like the project, or a folder of this computer is in it, a whole one or in what only runs code. What is known
-   * by its port is none, like a database with more in it.
+   * called like the project, or a folder of this computer is in it, a whole one, in what only runs code or where code and
+   * pages are. What is known by its port is none, like a database with more in it.
    */
   code: boolean
 }
@@ -187,8 +196,19 @@ export interface ComposeService {
 /** A whole folder in `volumes`: the one of the file or one above it, like ".:/app" or "../..". */
 const WHOLE = /^(?:\$\{?PWD\}?\/?|(?:\.{1,2}(?:\/|(?=:|$)))+)(?=:|$)/
 /** A folder or a file of this computer there, and no volume by its name. */
-const FROM_HERE = /^[./~$]/
+const FROM_HERE = /^(?:[./~$]|[a-z]:[\\/])/i
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+
+/** What is in a container, and at which place, by an entry of `volumes`: "./web:/app:ro" or the long form. */
+function mountOf(entry: unknown): { from: string; to: string } {
+  if (typeof entry !== 'string') {
+    const { source, target } = (entry ?? {}) as { source?: unknown; target?: unknown }
+    return { from: String(source ?? ''), to: String(target ?? '') }
+  }
+  // Without a colon it is a volume without a name, and nothing of this computer.
+  const [, from = '', to = ''] = /^(.*?):(\/[^:]*)(?::[\w,]+)?$/.exec(withDefaults(entry)) ?? []
+  return { from, to }
+}
 
 /** The services in a compose file. Only read: nothing in it runs. `folders`: how the folders of its project are called. */
 export function composeServicesIn(text: string, folders: readonly string[] = []): ComposeService[] {
@@ -203,16 +223,16 @@ export function composeServicesIn(text: string, folders: readonly string[] = [])
   const all = Object.entries(services).map(([name, service]) => {
     const { build, depends_on, expose, image, ports, volumes } = (service ?? {}) as Record<string, unknown>
     const inside = listOf(ports).map((entry) => (entry as { target?: unknown } | null)?.target ?? entry)
-    const from = listOf(volumes).map((entry) => String((entry as { source?: unknown } | null)?.source ?? entry))
+    const mounts = listOf(volumes).map(mountOf)
     const called = withDefaults(String(image ?? ''))
     return {
       ...{ name, ports: [...new Set(listOf(ports).flatMap(publishedIn))] },
       known: isKnownInside([...inside, ...listOf(expose)]),
       own:
         build != null ||
-        from.some((entry) => WHOLE.test(entry)) ||
         isCalledLike(called, folders) ||
-        (onlyRuns(called) && from.some((entry) => FROM_HERE.test(entry))),
+        mounts.some(({ from }) => WHOLE.test(from)) ||
+        mounts.some(({ from, to }) => FROM_HERE.test(from) && (onlyRuns(called) || isForCode(to))),
       needs: Array.isArray(depends_on) ? depends_on : Object.keys(depends_on ?? {}),
     }
   })

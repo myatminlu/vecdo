@@ -260,20 +260,30 @@ export interface ServiceFiles {
   code: string[]
 }
 
-/** Looks through the first folders of a project for its services. Of its env files nothing but ports leaves this module. */
-export async function serviceFiles(root: string): Promise<ServiceFiles> {
-  const { every, compose } = await filesOf(root, FIRST)
-  const env = every.filter((file) => ENV.test(basename(file)) && !NOT_HERE.test(basename(file)))
-  const ofDatabases = env.flatMap((file) =>
-    settingsOf(readSmall(join(root, file)) ?? '').flatMap(([, value]) => {
-      const address = OF_DATABASE.test(value) ? plainAddress(value) : ''
-      const here = /^[\w+]+:\/\/(?:[^@/]*@)?(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?(?:[/?]|$)/i.exec(address)
-      const usual = USUAL_PORTS.find(([scheme]) => scheme.test(address))?.[1]
-      const port = here && (here[1] ? Number(here[1]) : usual)
-      return port ? [port] : []
+/**
+ * Looks through the first folders of a project for its services, its own and those of its repositories. Of its env files
+ * nothing but ports leaves this module.
+ */
+export async function serviceFiles(...roots: string[]): Promise<ServiceFiles> {
+  const all = await Promise.all(
+    roots.map(async (root) => {
+      const { every, compose } = await filesOf(root, FIRST)
+      const env = every.filter((file) => ENV.test(basename(file)) && !NOT_HERE.test(basename(file)))
+      const read = (files: string[]) => files.map((file) => readSmall(join(root, file)) ?? '')
+      return { env: read(env), compose: read(compose) }
     }),
   )
-  const services = compose.flatMap((file) => composeServicesIn(readSmall(join(root, file)) ?? '', [basename(root)]))
+  const settings = all.flatMap(({ env }) => env).flatMap(settingsOf)
+  const ofDatabases = settings.flatMap(([, value]) => {
+    const address = OF_DATABASE.test(value) ? plainAddress(value) : ''
+    const here = /^[\w+]+:\/\/(?:[^@/]*@)?(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?(?:[/?]|$)/i.exec(address)
+    const usual = USUAL_PORTS.find(([scheme]) => scheme.test(address))?.[1]
+    const port = here && (here[1] ? Number(here[1]) : usual)
+    return port ? [port] : []
+  })
+  const compose = all.flatMap((of) => of.compose)
+  const names = roots.map((root) => basename(root))
+  const services = compose.flatMap((text) => composeServicesIn(text, names))
   // By the name: another file of the same project can take the image that the first one builds.
   const code = new Set(services.filter((one) => one.code).map(({ name }) => name))
   const ofCompose = services.filter(({ name }) => !code.has(name)).flatMap(({ ports }) => ports)

@@ -8,7 +8,7 @@ export const container = (name: string, more: Partial<ServiceContainer> = {}): S
   ...{ id: name, name, status: 'exited', health: null, exitCode: 0, startedAt: 0, finishedAt: 1 },
   ...{ ports: [], task: null },
   ...{ project: null, folder: '/dev/shop/infra', compose: { project: 'shop', service: name }, once: false, needs: [] },
-  ...{ rights: null, sees: [], image: 'x', built: false, known: false },
+  ...{ rights: null, sees: [], serves: [], image: 'x', built: false, known: false },
   ...more,
 })
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { composeServicesIn, isCalledLike, Unreached } from '../src/missing-service.ts'
+import { composeServicesIn, isCalledLike, isForCode, Unreached } from '../src/missing-service.ts'
 
 // What a check says that it could not reach. Whether that is really missing, the engine finds out itself
 // (project-services.test.ts): these words alone never excuse a failure.
@@ -289,19 +289,60 @@ services:
   # Only what runs a part of its code, which it gets from here, and the same without any.
   backend:
     image: python:3.14-slim
-    volumes: ["./backend:/app"]
+    volumes: ["./backend:/backend"]
   functions:
     image: mcr.microsoft.com/dotnet/sdk:10.0
     volumes: [{ type: bind, source: ./functions, target: /app }]
   mock:
     image: node:24
-    volumes: ["cache:/root/.npm"]
+    volumes: ["cache:/root/.npm", "/app/node_modules"]
+  # Its pages and its code in whatever shows or runs them, by where they are in there.
+  site:
+    image: nginx:1
+    ports: ["8082:80"]
+    volumes: ["./dist:/usr/share/nginx/html:ro"]
+  blog:
+    image: wordpress
+    volumes: [{ type: bind, source: ./theme, target: /var/www/html/wp-content/themes/shop }]
+  jobs:
+    image: acme/runner
+    volumes: ["\${JOBS:-./jobs}:/app/jobs", 'C:\\shop\\more:/more']
+  windows:
+    image: acme/runner
+    volumes: ['C:\\shop\\jobs:/app']
+  rooted:
+    image: acme/runner
+    volumes: ["\${ROOT:-..}:/work"]
+  # Settings and data of a service, and a volume that is no folder of this computer.
+  gate:
+    image: nginx:1
+    volumes: ["./nginx.conf:/etc/nginx/nginx.conf:ro", "pages:/usr/share/nginx/html"]
+  tables:
+    image: nocodb/nocodb
+    volumes: ["./tables:/usr/app/data/", "./tables.json:/app/tables.json"]
 `
   const all = composeServicesIn(text, ['shop'])
-  const ofIt = ['storefront', 'admin', 'backend', 'functions']
+  const ofIt = ['storefront', 'admin', 'backend', 'functions', 'site', 'blog', 'jobs', 'windows', 'rooted']
   const code = ['web', 'worker', 'dev', 'whole', 'here', 'proxy', 'before-the-proxy', ...ofIt]
   expect(all.filter((one) => one.code).map(({ name }) => name)).toEqual(code)
   expect(all.find(({ name }) => name === 'worker')?.ports).toEqual([4000])
+})
+
+test('it knows where in a container code and pages are, and that settings and data there are none', () => {
+  const [code, none] = [
+    [
+      ...['/app', '/app/', '/app/src', '/code', '/src/web', '/srv', '/workspace', '/usr/src/app', '/var/www/html'],
+      ...['/usr/share/nginx/html/docs', '/usr/local/apache2/htdocs', '/usr/local/tomcat/webapps/shop.war', '/var/task'],
+      ...['/home/node/app', '/usr/share/nginx/html/index.html', '/app/database'],
+    ],
+    [
+      ...['', '/', '/data', '/etc/nginx/conf.d', '/docker-entrypoint-initdb.d', '/opt/keycloak/data/import', '/apps'],
+      ...['/app/data', '/app/data/', '/app/config', '/app/realm.json', '/srv/logs', '/var/www/html/uploads', '/config'],
+      ...['/home/node/.n8n', '/application', 'app'],
+    ],
+  ]
+  for (const place of code) expect(isForCode(place), place).toBe(true)
+  for (const place of none) expect(isForCode(place), place).toBe(false)
 })
 
 test('an image is of the project when it is called like one of its folders', () => {
@@ -331,6 +372,7 @@ test.each([
   // One that was made to keep whoever reads it busy.
   `services:\n  a:\n    volumes: ["${'.'.repeat(80)}x"]\n    expose: ["${'1'.repeat(200_000)}x"]\n`,
   `services:\n  a:\n    image: "${'/:@-'.repeat(50_000)}\\n"\n`,
+  `services:\n  a:\n    volumes: ["${':/a'.repeat(50_000)}!", "./x:/app${'/data'.repeat(50_000)}!"]\n`,
 ])('a compose file that says no ports has none, and is read at once: %#', (text) => {
   expect(portsIn(text)).toEqual([])
 })
