@@ -1004,20 +1004,29 @@ function isThere(path: string): boolean {
   }
 }
 
-/** Where a path is in the folders of the task, as the disk finds it and spells it, and whether it is there. */
+/**
+ * Where a path leads, as the disk finds it and spells it, and whether it is there. `null` when nobody can tell, like of
+ * a link to nowhere yet, which may lead anywhere later.
+ */
+export function leadsTo(path: string): { real: string; there: boolean } | null {
+  const whole = resolve(path)
+  let existing = whole
+  // Itself, not what it leads to.
+  while (!isThere(existing) && dirname(existing) !== existing) existing = dirname(existing)
+  try {
+    return { real: join(realpathSync.native(existing), relative(existing, whole)), there: existing === whole }
+  } catch {
+    return null
+  }
+}
+
+/** Where a path is in the folders of the task, and whether it is there (`leadsTo`). */
 function placeIn(path: string, task: DockerTask): { folder: string; inside: string; there: boolean } {
   const outside = () => new Refused(`a container that would see ${path || 'a folder'}, a folder outside this task`)
   if (!path.startsWith('/') || path.includes('\0')) throw outside()
-  const whole = resolve(path)
-  let existing = whole
-  // Itself, not what it leads to: a link to nowhere yet may lead out of the task later.
-  while (!isThere(existing) && dirname(existing) !== existing) existing = dirname(existing)
-  let real: string
-  try {
-    real = join(realpathSync.native(existing), relative(existing, whole))
-  } catch {
-    throw outside()
-  }
+  const at = leadsTo(path)
+  if (at === null) throw outside()
+  const { real, there } = at
   for (const folder of task.folders) {
     let root: string
     try {
@@ -1025,7 +1034,7 @@ function placeIn(path: string, task: DockerTask): { folder: string; inside: stri
     } catch {
       continue // a folder of the task that is not there
     }
-    if (isInside(root, real)) return { folder: root, inside: relative(root, real), there: existing === whole }
+    if (isInside(root, real)) return { folder: root, inside: relative(root, real), there }
   }
   throw outside()
 }

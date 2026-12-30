@@ -38,6 +38,9 @@ export function isInside(folder: string, path: string): boolean {
   return inPath === inFolder || inPath.startsWith(parent)
 }
 
+/** A path to compare where a disk may not tell capitals and the forms of a letter apart, like those of macOS. */
+export const inAnyCapitals = (path: string): string => path.normalize('NFC').toLowerCase()
+
 /** How much room the user has on the disk of `folder`, in bytes, `null` when the system does not say. */
 export async function freeOn(folder: string): Promise<number | null> {
   const space = await statfs(folder).catch(() => null)

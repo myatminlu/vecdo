@@ -1,7 +1,8 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
+import { keepData } from '../src/guard.ts'
 import { linkFolder } from '../src/platform.ts'
 import {
   CONTAINER_FIELDS,
@@ -159,7 +160,7 @@ test.runIf(process.platform === 'win32')('on Windows a folder counts in each way
   const line = (id: string, service: string, folder: string, source: string) => {
     const of = { project: 'shop', service, 'project.working_dir': folder }
     const labels = Object.fromEntries(Object.entries(of).map(([key, value]) => [`com.docker.compose.${key}`, value]))
-    const host = { PortBindings: { '80/tcp': [{ HostPort: '8000' }] } }
+    const host = { PortBindings: { '80/tcp': [{ HostPort: String(8000 + id.charCodeAt(0)) }] } }
     return JSON.stringify([id.repeat(64), `/${service}`, null, host, labels, [{ Type: 'bind', Source: source }]])
   }
   const all = serviceContainersIn(
@@ -167,42 +168,126 @@ test.runIf(process.platform === 'win32')('on Windows a folder counts in each way
       line('a', 'web', 'C:\\dev\\shop', '/run/desktop/mnt/host/c/dev/shop'),
       line('b', 'api', 'c:/dev/shop', 'C:\\dev\\shop'),
       line('c', 'mail', 'C:\\dev\\shop\\infra', '/run/desktop/mnt/host/c/dev/shop/infra/mail'),
+      // Rancher Desktop and an older Docker Desktop name it as it is in their Linux.
+      line('d', 'cache', 'C:\\dev\\shop\\infra', '/mnt/c/dev/shop/infra/cache'),
+      line('e', 'queue', 'C:\\dev\\shop\\infra', '/host_mnt/c/dev/shop/infra/queue'),
+      line('f', 'watcher', 'C:\\dev\\shop\\infra', '/run/desktop/mnt/host/c'),
     ].join('\n'),
   )
   const { start, left, code } = choose(all, folders, SHOP)
-  expect([start, left, code].map((some) => some.map(({ name }) => name))).toEqual([['mail'], [], ['web', 'api']])
+  const names = [start, left, code].map((some) => some.map(({ name }) => name))
+  expect(names).toEqual([['mail', 'cache', 'queue'], ['watcher'], ['web', 'api']])
 })
+
+/** Why only the user starts a container that sees this path, `undefined` when Vecdo may. */
+const whyNot = (path: string, folders = FOLDERS, task: string | null = null) => {
+  const [{ path: folder = '' } = {}] = folders
+  const one = made('db', { ports: [5432], sees: [path], known: true, folder })
+  return choose([one], folders, { ...SHOP, task }).left[0]?.why
+}
 
 test('of this computer it sees only its project, ordinary folders of the user and the clock', () => {
   const home = homedir()
-  const why = (path: string) =>
-    choose([made('db', { ports: [5432], sees: [path], known: true })], FOLDERS, SHOP).left[0]?.why
   for (const path of ['/dev/shop', '/dev/shop/data/pg', '/work/shop/search', '/etc/localtime', join(home, 'pgdata')]) {
-    expect(why(path), path).toBeUndefined()
+    expect(whyNot(path), path).toBeUndefined()
   }
   const sockets = ['/var/run/docker.sock', '/run/host-services/docker.proxy.sock', '//./pipe/docker_engine']
   for (const path of [...sockets, join(home, '.orbstack/run/docker.sock'), '/run/podman/podman.sock']) {
-    expect(why(path), path).toContain('with the socket of Docker')
+    expect(whyNot(path), path).toContain('with the socket of Docker')
   }
   // The computer, the folders around a socket, the home folder, those of apps, of keys and of Vecdo, and another project.
   const system = ['/', '/etc', '/var/run', '/var/lib/docker', '/dev/shop-old', '/dev/blog', dirname(home), home]
   const hidden = ['.ssh', '.aws', '.config', '.npmrc', 'Library', 'Library/Keychains', 'AppData/Roaming', 'dev/.git']
   keepFromAgents(join(home, 'vecdo-of-this-test', 'backups'))
-  for (const path of [...system, ...[...hidden, 'vecdo-of-this-test'].map((name) => join(home, name))]) {
-    expect(why(path), path).toContain(`sees ${path}, which is neither in its project nor`)
+  for (const path of [...system, ...[...hidden, 'snap', 'vecdo-of-this-test'].map((name) => join(home, name))]) {
+    expect(whyNot(path), path).toContain(`sees ${path}, which is neither in its project nor`)
+  }
+})
+
+test('nothing of Vecdo itself is an ordinary folder, but those of the tasks of its project', () => {
+  const data = join(homedir(), 'vecdo-with-logins')
+  keepData(data)
+  const tasks: ProjectFolder[] = [
+    { project: 'shop', task: null, path: '/dev/shop' },
+    { project: 'shop', task: 'cart', path: join(data, 'workspaces', 'shop', 'cart') },
+    { project: 'blog', task: 'post', path: join(data, 'workspaces', 'blog', 'post') },
+  ]
+  const own = ['', 'accounts', 'accounts/claude-1', 'private', 'turn-keys', 'device-keys', 'secrets', 'logs', 'history']
+  for (const name of [...own, 'workspaces', 'workspaces/shop', 'workspaces/blog/post', 'workspaces/shop/cart-2']) {
+    const path = join(data, name)
+    expect(whyNot(path, tasks), path).toContain(`sees ${path}, which is neither in its project nor`)
+    // A disk of macOS and of Windows finds it in any capitals.
+    const loud = join(homedir(), 'VECDO-With-Logins', name)
+    expect(whyNot(loud, tasks), loud).toContain(`sees ${loud}, which is neither in its project nor`)
+  }
+  expect(whyNot(join(data, 'workspaces', 'shop', 'cart', 'pgdata'), tasks, 'cart')).toBeUndefined()
+  expect(whyNot(join(homedir(), 'vecdo-with-logins-of-mine'), tasks)).toBeUndefined()
+})
+
+test('a project that is the home folder has no more in it by that than what is ordinary there', () => {
+  const home = homedir()
+  const data = join(home, 'vecdo-in-a-project')
+  keepData(data)
+  for (const path of [home, dirname(home)]) {
+    const folders: ProjectFolder[] = [{ project: 'shop', task: null, path }]
+    expect(whyNot(join(home, 'pgdata'), folders)).toBeUndefined()
+    for (const name of ['.ssh', 'Library', 'vecdo-in-a-project/accounts']) {
+      expect(whyNot(join(home, name), folders), name).toContain('neither in its project nor')
+    }
   }
 })
 
 test('a link in the folder of a task that leads out of it counts by where it leads', () => {
-  const [folder, elsewhere] = [temporaryFolder(), temporaryFolder()]
+  const [folder, elsewhere] = [realpathSync.native(temporaryFolder()), realpathSync.native(temporaryFolder())]
   mkdirSync(join(folder, 'data'))
   linkFolder(elsewhere, join(folder, 'out'))
+  linkFolder(join(folder, 'data'), join(folder, 'inside'))
   const own: ProjectFolder[] = [{ project: 'shop', task: 'cart', path: folder }]
-  const left = (name: string) =>
-    choose([made('db', { ports: [5432], folder, sees: [join(folder, name)] })], own, {
-      ...{ ...SHOP, task: 'cart' },
-    }).left.length
-  expect([left('data'), left('not-there-yet'), left('out'), left('out/more')]).toEqual([0, 0, 1, 1])
+  const why = (name: string) => whyNot(join(folder, name), own, 'cart')
+  for (const name of ['data', 'not-there-yet', 'not-there/yet', 'inside']) expect(why(name), name).toBeUndefined()
+  expect(why('out')).toBe(`a container that sees ${join(folder, 'out')}, from where a link leads to another place`)
+  expect(why('out/more')).toContain('from where a link leads to another place')
+})
+
+test.skipIf(process.platform === 'win32')('a link that an agent can put there opens no ordinary folder either', () => {
+  const [folder, elsewhere] = [realpathSync.native(temporaryFolder()), realpathSync.native(temporaryFolder())]
+  const home = homedir()
+  symlinkSync(home, join(folder, 'home'))
+  symlinkSync(join(elsewhere, 'not-there-yet'), join(folder, 'nowhere'))
+  const own: ProjectFolder[] = [{ project: 'shop', task: 'cart', path: folder }]
+  const why = (name: string) => whyNot(join(folder, name), own, 'cart')
+  // The same folder is ordinary where it is written itself, as the user has it in their compose file.
+  expect(whyNot(join(home, 'pgdata'), own, 'cart')).toBeUndefined()
+  expect(why('home/pgdata')).toContain('from where a link leads to another place')
+  // What is not there yet can be anything by the time at which Docker looks.
+  expect(why('nowhere')).toBe(`a container that sees ${join(folder, 'nowhere')}, from where a link leads nowhere`)
+  expect(why('nowhere/more')).toContain('from where a link leads nowhere')
+})
+
+test('nor does a link out of the folder of a task count for being in the project, like in the folder of the user', () => {
+  const [checkout, folder] = [realpathSync.native(temporaryFolder()), realpathSync.native(temporaryFolder())]
+  mkdirSync(join(checkout, 'scripts'))
+  linkFolder(join(checkout, 'scripts'), join(folder, 'data'))
+  const own: ProjectFolder[] = [
+    { project: 'shop', task: 'cart', path: folder },
+    { project: 'shop', task: null, path: checkout },
+  ]
+  expect(whyNot(join(checkout, 'scripts'), own, 'cart')).toBeUndefined()
+  expect(whyNot(join(folder, 'data'), own, 'cart')).toContain('from where a link leads to another place')
+})
+
+test('a folder of a task that something else is in the place of is none of its project', () => {
+  const data = realpathSync.native(temporaryFolder())
+  keepData(data)
+  for (const name of ['accounts/data', 'workspaces/shop']) mkdirSync(join(data, name), { recursive: true })
+  const folder = join(data, 'workspaces', 'shop', 'cart')
+  const own: ProjectFolder[] = [{ project: 'shop', task: 'cart', path: folder }]
+  mkdirSync(join(folder, 'data'), { recursive: true })
+  expect(whyNot(join(folder, 'data'), own, 'cart')).toBeUndefined()
+  // Outside the data guard an agent can do that.
+  rmSync(folder, { recursive: true })
+  linkFolder(join(data, 'accounts'), folder)
+  expect(whyNot(join(folder, 'data'), own, 'cart')).toContain('neither in its project nor')
 })
 
 test('a command that somebody ran once is never run again, like a reset of the data', () => {
@@ -360,12 +445,14 @@ test('it reads which rights of the system a container has, and what it sees of t
     { Type: 'bind', Source: '/host_mnt/Users/me/dev/shop/init' },
     { Type: 'bind', Source: '/host_mnt' },
     { Type: 'bind', Source: '/run/desktop/mnt/host/c/Users/me/shop' },
+    // The whole drive, and not the folder where the engine stands on it, which `c:` alone would be.
+    { Type: 'bind', Source: '/run/desktop/mnt/host/c' },
     { Type: 'volume', Name: 'shop_pg', Source: '/var/lib/docker/volumes/shop_pg/_data' },
     { Type: 'tmpfs', Source: '' },
     { Type: 'npipe', Source: '\\\\.\\pipe\\docker_engine' },
   ]
   expect(read(null, ...mounts).sees).toEqual([
-    ...['/Users/me/dev/shop/init', '/', 'c:/Users/me/shop'],
+    ...['/Users/me/dev/shop/init', '/', 'c:/Users/me/shop', 'c:/'],
     '\\\\.\\pipe\\docker_engine',
   ])
   // What of it is where code or pages are in there.

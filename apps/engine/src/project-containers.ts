@@ -1,11 +1,12 @@
 import { homedir } from 'node:os'
-import { basename, relative, resolve, sep } from 'node:path'
-import { hostRefusal, PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
-import { realAsFar } from './guard.ts'
+import { basename, join, relative, resolve, sep } from 'node:path'
+import { hostRefusal, leadsTo, PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
+import { besideData, isWhereItShouldBe } from './guard.ts'
 import { COMPOSE_FOLDER, folderOf } from './local-look.ts'
 import { isCalledLike, isForCode, isKnownInside, onlyRuns } from './missing-service.ts'
-import { isInside } from './platform.ts'
+import { inAnyCapitals, isInside, isWindows } from './platform.ts'
 import { holdsSecrets } from './secret-paths.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // Which containers are the services of a project, and which of them Vecdo starts when its work needs them
 // (`project-services.ts`). Only ones that are there already: Vecdo never makes, pulls or builds one, because what a
@@ -80,44 +81,114 @@ interface Mount {
 /** The socket of a container engine by its name, wherever it is, and its pipe on Windows. */
 const ENGINE_SOCKET = /(^|[\\/])((docker|podman|containerd|crio|buildkitd)[\w.-]*\.sock|docker_?engine\w*)$/i
 
-/** A folder of this computer as it is called here. Docker Desktop names it as it is in its own machine. */
-const calledHere = (path: string) =>
-  path.replace(/^\/run\/desktop\/mnt\/host\/([a-z])(?=\/|$)/i, '$1:').replace(/^\/host_mnt(?=\/|$)/, '') || '/'
+/** What the machines of Docker Desktop and Rancher Desktop call a drive of Windows. Elsewhere `/mnt/c` is a folder. */
+const DRIVE = isWindows
+  ? /^\/(?:run\/desktop\/mnt\/host|host_mnt|mnt)\/([a-z])(?=\/|$)/i
+  : /^\/run\/desktop\/mnt\/host\/([a-z])(?=\/|$)/i
+
+/** A folder of this computer as it is called here, and not as Docker Desktop names it in its own machine. */
+function calledHere(path: string): string {
+  const here = path.replace(DRIVE, '$1:').replace(/^\/host_mnt(?=\/|$)/, '') || '/'
+  // The whole drive, because `c:` alone is the folder where a program stands on it.
+  return /^[a-z]:$/i.test(here) ? `${here}/` : here
+}
 
 /** Rights by which a container reaches the system of this computer. What it logs to, and its memory, are none. */
 const rightsOf = (host: object | null) => hostRefusal({ ...host, LogConfig: null, Tmpfs: null })
 
+/** How long a path may be in what the user reads. */
+const PATH_LETTERS = 300
+
 /** The clock of this computer, which many containers get to show the same time. */
 const CLOCK = ['/etc/localtime', '/etc/timezone']
 
-/** Whether it is a folder that the user made in their home folder: not one of the system, of apps or with keys. */
+/** The home folder as the disk has it. */
+const realHome = () => leadsTo(homedir())?.real ?? homedir()
+
+/** What a home folder has beside the folders of the user, by the names in it: of the system and of apps. */
+const OF_APPS = /^(library|appdata|snap)$/i
+
+/**
+ * Whether a real path is a folder that the user made in their home folder: not that folder itself, and none of the
+ * system, of apps, with keys or of Vecdo, where the logins of the accounts and the work of other projects are.
+ */
 function isOrdinary(path: string): boolean {
-  const home = realAsFar(homedir())
-  if (!isInside(home, path) || holdsSecrets(path, '/')) return false
+  const home = realHome()
+  if (path === home || !isInside(home, path) || besideData(path) !== null || holdsSecrets(path, '/')) return false
   const [first = '', ...others] = relative(home, path).split(sep)
-  return !/^(library|appdata)$/i.test(first) && ![first, ...others].some((name) => name.startsWith('.'))
+  return !OF_APPS.test(first) && ![first, ...others].some((name) => name.startsWith('.'))
+}
+
+/** Whether a path leads to `real` by a link, other than one above the home folder, which some systems have. */
+function isByLink(path: string, real: string): boolean {
+  const home = homedir()
+  const written = isInside(home, path) ? join(realHome(), relative(home, path)) : path
+  return inAnyCapitals(written) !== inAnyCapitals(real)
+}
+
+/** Whether a folder of a project is itself where it should be: one of a task can have become a link. */
+function isItself(folder: string): boolean {
+  try {
+    return isWhereItShouldBe(folder)
+  } catch {
+    return false // one that nobody may look into
+  }
+}
+
+/**
+ * The folders of a project as they are written and as the disk has them, each looked for once, and only when somebody
+ * asks: a project can have hundreds of tasks, and most containers see no folder at all. One that has the whole home
+ * folder or that of Vecdo in it is none here, because what is in those is not of the project by that.
+ */
+function foldersOf(given: readonly ProjectFolder[], project: string): () => readonly { path: string; real: string }[] {
+  let found: { path: string; real: string }[] | null = null
+  return () => {
+    if (found === null) {
+      const home = realHome()
+      found = given.flatMap(({ project: of, path }) => {
+        const real = of === project && isItself(path) ? leadsTo(path)?.real : undefined
+        if (real === undefined || isInside(real, home) || besideData(real) === 'above') return []
+        return [{ path: resolve(path), real }]
+      })
+    }
+    return found
+  }
 }
 
 /**
  * Why only the user starts a container, `null` when Vecdo may. Who reaches its port may reach what it reaches: a database
  * whose user may run a program is enough for that, and what the guard of a task closes would be open again. So it has no
  * rights of the system under it, and of this computer it sees only the folders of its project (`own`), ordinary ones of
- * the user, like one for its data, and the clock: a list of what is harmless, never of what is not. A volume that is
- * another folder by its options is not found here. The filter of Docker lets no task make one.
+ * the user, like one for its data, and the clock: a list of what is harmless, never of what is not. An agent can put a
+ * link in the place of a folder of its task, so a path counts by where it leads now, and a link only where it stays in
+ * the same folder of the project. A volume that is another folder by its options is not found here. The filter of Docker
+ * lets no task make one.
  */
-function reachOf({ rights, sees }: ServiceContainer, own: () => readonly string[]): string | null {
+function reachOf({ rights, sees }: ServiceContainer, own: ReturnType<typeof foldersOf>): string | null {
   if (rights !== null) return rights
   if (sees.some((path) => ENGINE_SOCKET.test(path))) {
     return 'a container with the socket of Docker, which reaches everything of this computer'
   }
-  const other = sees.find((path) => {
-    // Where it leads: a link in the folder of a task can have changed since.
-    const real = realAsFar(resolve(path))
-    return !CLOCK.includes(path) && !own().some((folder) => isInside(folder, real)) && !isOrdinary(real)
-  })
-  if (other === undefined) return null
-  return `a container that sees ${other}, which is neither in its project nor in an ordinary folder of yours`
+  for (const path of sees) {
+    if (CLOCK.includes(path)) continue
+    const written = resolve(path)
+    const real = leadsTo(path)?.real ?? null
+    const its = own().filter((of) => isInside(of.path, written) || isInside(of.real, written))
+    if (real !== null && its.some((of) => isInside(of.real, real))) continue
+    if (real !== null && isOrdinary(real) && !isByLink(written, real)) continue
+    const seen = `a container that sees ${inLine(path, PATH_LETTERS)}`
+    // By its name nothing would be wrong with it, so that whoever reads this has to hear of the link. Not where it leads:
+    // that name can be one that an agent chose, and would stand among the words of Vecdo.
+    return its.length > 0 || isOrdinary(written)
+      ? `${seen}, from where a link leads ${real === null ? 'nowhere' : 'to another place'}`
+      : `${seen}, which is neither in its project nor in an ordinary folder of yours`
+  }
+  return null
 }
+
+/** The same for a container that `choose` said to start, as its folders are now: one can have become a link since. */
+export const leftNow = (one: ServiceContainer, given: readonly ProjectFolder[], project: string): string | null =>
+  reachOf(one, foldersOf(given, project))
 
 const HEALTH = ['starting', 'healthy', 'unhealthy'] as const
 
@@ -286,12 +357,7 @@ export function choose(
     .filter((one) => groups.has(groupOf(one)))
     .sort((a, b) => rank(a) - rank(b) || newest(a, b))
 
-  let real: string[] | null = null
-  // A project can have hundreds of tasks, and most containers see no folder at all.
-  const inProject = () => {
-    real ??= folders.filter((of) => of.project === project).map(({ path }) => realAsFar(path))
-    return real
-  }
+  const inProject = foldersOf(folders, project)
   const holder = new Map(all.filter(runs).flatMap((one) => one.ports.map((port) => [port, one] as const)))
   const none = ports?.filter((port) => having(reached, port).length === 0) ?? []
   const choice: Choice = { start: [], running: candidates.filter(runs), taken: [], left: [], code: [], none }

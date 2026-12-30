@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import type { ServiceFiles } from '../src/local-look.ts'
 import { Unreached } from '../src/missing-service.ts'
+import { linkFolder } from '../src/platform.ts'
 import type { ProjectFolder } from '../src/project-containers.ts'
 import { type Need, ProjectServices, SERVICE_TIMES } from '../src/project-services.ts'
 import { Store } from '../src/store.ts'
@@ -208,6 +210,29 @@ test('a container that reaches the whole computer only the user starts, so that 
   const only = setup(new PretendDocker([localstack]))
   expect((await only.services.bringUp(only.task('shop').need())).text).toBe(
     `${why}, which reaches everything of this computer.`,
+  )
+})
+
+test('what a container sees is looked at again right before it starts, because a start before it can take a minute', async () => {
+  const folder = temporaryFolder()
+  const data = join(folder, 'data')
+  mkdirSync(data)
+  const cache = container('shop-cache', { ports: [56379], folder, sees: [data] })
+  const docker = new PretendDocker([container('shop-postgres', { ports: [55432], folder }), cache])
+  const start = docker.start.bind(docker)
+  docker.start = async (id) => {
+    await start(id)
+    // What an agent can do in its folder meanwhile.
+    rmSync(data, { recursive: true })
+    linkFolder(temporaryFolder(), data)
+  }
+  const { services, task } = setup(docker)
+  const { ok, text } = await services.bringUp(task('shop', folder).need())
+  expect(ok).toBe(false)
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(text).toContain('Vecdo started shop-postgres.')
+  expect(text).toContain(
+    `Only you start shop-cache. Vecdo does not, because it is a container that sees ${data}, from where a link leads to another place.`,
   )
 })
 
