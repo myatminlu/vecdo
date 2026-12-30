@@ -76,7 +76,7 @@ function setup({
   said = {} as Record<string, string[]>,
   /** The cards of the Decider there. */
   cards = {} as Record<string, LeftToYou[]>,
-  /** What the messages of a chat reply to. */
+  /** What the messages of a chat reply to, or the one at a place there, as `chat 7`. */
   quotes = {} as Record<string, object>,
   /** What the agents of other turns did, by the id of the turn. */
   turns = {} as Record<string, object[]>,
@@ -141,7 +141,7 @@ function setup({
     listDecisions: ({ chatId }: { chatId: string }) => answered[chatId] ?? [],
     findTurn: (id: string) => ({ id, status: over.includes(id) ? 'failed' : 'running' }),
     didSince: () => did,
-    quoteAt: (chatId: string) => quotes[chatId] ?? null,
+    quoteAt: (chatId: string, seq: number) => quotes[`${chatId} ${seq}`] ?? quotes[chatId] ?? null,
     wroteBefore: (chatId: string, seq = Number.POSITIVE_INFINITY) => [
       ...(said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
       ...(cards[chatId] ?? []).map((left) => ({ seq: 0, by: 'agent', text: leftText(left), left })),
@@ -454,6 +454,32 @@ test('what they wrote to Vecdo Bot counts in a task to which it passed that on, 
   expect(await ask('Shop ကို တင်လိုက်', { passes: [7], stops: { [CHAT]: NOW } }).answer).toHaveProperty('why')
   // Something is wrong with the bot: what it points to counts no more.
   expect(await ask('Shop ကို တင်လိုက်', { passes: [7], halted: {} }).answer).toBeNull()
+})
+
+test('a yes with Reply to something else that stood there is none to the step that Vecdo had shown them', async () => {
+  const shown = [{ chatId: CHAT, seq: 5, title: 'Deploy?', detail: DEPLOY, why: 'It goes live.' }]
+  const ask = (text: string, to: string, ...later: Word[]) => {
+    const words = { [CHAT]: [word(text, NOW - 5, { seq: 7 }), ...later] }
+    const world = setup({ words, shown, quotes: { [`${CHAT} 7`]: { text: to, who: 'agent' } } })
+    return { ...world, answer: world.ask(step()) }
+  }
+  const offer = 'Shall I also translate the page into Burmese?'
+  const why = 'You wrote that as a reply to something else, so it counts for that alone.'
+  const alone = ask('yes', offer)
+  expect(await alone.answer).toEqual({ why })
+  expect(alone.asked).not.toHaveBeenCalled()
+  // What they write after it has the check look, which reads what that yes was to.
+  const thanked = ask('yes', offer, word('thanks, looks good', NOW - 2, { seq: 9 }))
+  await thanked.answer
+  expect(thanked.told()?.facts.join('\n')).toContain(`is a reply to this, which stood there: “${offer}”. A "yes" in it`)
+  // The words that Vecdo told them to write are promised to count, so the check reads them with what they reply to.
+  const told = ask('yes to this step', offer)
+  expect(await told.answer).toHaveProperty('words')
+  expect(told.told()?.facts.join('\n')).toContain(`which stood there: “${offer}”`)
+  // A yes to an agent that asked about just this is one, once the check has read both.
+  const same = ask('yes', 'Shall I deploy it to production now?')
+  expect(await same.answer).toHaveProperty('words')
+  expect(same.asked).toHaveBeenCalledTimes(1)
 })
 
 test('a step that Vecdo itself showed them needs only a yes, for exactly that one', async () => {

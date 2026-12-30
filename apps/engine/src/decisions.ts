@@ -1325,7 +1325,11 @@ export class Decisions {
     if (theirs && ran) theirs = withWarns(theirs, ran.told)
     // What the user asked for in their own words is done there too, unless no guard at all would hold it.
     if (theirs) {
-      const about = { theirs, unmerged, taken, reached }
+      // What it runs from a script may be written over while their words are looked at, like by a program of its agent.
+      const isOther = async () =>
+        runsScript(concerns) &&
+        !isSameRun(concerns, (await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)).concerns)
+      const about = { theirs, unmerged, taken, reached, isOther }
       const asked = unguarded || closed ? null : await this.#outsideByWords(turn, command, workspace, line, about)
       if (asked && 'told' in asked) return asked
       const itself = doneBy(theirs)
@@ -1486,11 +1490,13 @@ export class Decisions {
       unmerged,
       taken,
       reached,
+      isOther,
     }: {
       theirs: IsTheirs
       unmerged: string | null
       taken: Taken[]
       reached: Reached[]
+      isOther: () => Promise<boolean>
     },
   ): Promise<Outside | { why: string; instead?: true; by: DoneBy } | null> {
     const { detail, open, fate } = line
@@ -1510,6 +1516,9 @@ export class Decisions {
     const about = { ...{ line: detail, folder: null, unmerged, backup: null }, stays, ran }
     const step = stepOf(open, false, { ...theirs, why }, about)
     if (!step) return { why: '', by: doneByOf(theirs, null, open) }
+    // Only of an ordinary command Vecdo asks GitHub what exactly goes in, and what agents may do after it (`permit`).
+    if (step.kinds.includes('main') || open.some(({ title }) => MERGES.has(title)))
+      return { why: INTO_MAIN, by: 'agent' }
     const beyond = read ?? (takes ? { goes: [], takes: [], runs: null } : ('exactly' as const))
     const kinds: Critical[] = [...step.kinds.filter((kind) => !takes || kind !== 'unkept'), 'outside']
     const asked = await words.ask(turn, {
@@ -1552,10 +1561,16 @@ export class Decisions {
       return { why: 'What is there changed while Vecdo looked at it, so nothing was copied.', instead: true, by }
     }
     this.#mustRun(turn)
-    if (kept) this.#kept(turn, kept.backup, false)
     await this.#local?.before(turn.chatId, reached, taken)
     const databases = await this.#keepDatabases(turn, detail, taken, goes)
+    // As late as it can be, because a database takes long to keep.
+    if (await isOther()) {
+      if (kept && !kept.again) await backups.drop(kept.backup.id)
+      words.goesNot(turn, detail)
+      return { why: CHANGED_SCRIPT, by }
+    }
     this.#mustRun(turn)
+    if (kept) this.#kept(turn, kept.backup, false)
     const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'words', unread: undefined }
     const row = { asked: false, folder: null, backup: kept?.backup ?? databases.first, words: asked }
     this.#passed(turn, { ...line, open: [], passes: [outside] }, row)
@@ -2127,6 +2142,8 @@ const isSameRun = (before: readonly Concern[], now: readonly Concern[]): boolean
     return isSame && title === now[n]?.title && rule === now[n]?.rule
   })
 const CHANGED_SCRIPT = 'What it runs changed while Vecdo looked at it.'
+const INTO_MAIN =
+  'What goes into the main branch goes there only by an ordinary command of its task, where Vecdo looks at exactly what goes in, and never outside the data guard.'
 
 /**
  * What gets something done that only they decide, by all that it does: their words, unless a part of it needs a person, or

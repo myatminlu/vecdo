@@ -181,8 +181,12 @@ interface Said extends Whose {
   saw?: Shown | undefined
   /** What agents wrote there, to which their yes may be instead of what Vecdo had shown them (`besides`). */
   instead?: string[] | undefined
-  /** With Reply, to what Vecdo had shown them: to this step, maybe among others, or only to `others`. */
-  repliesTo?: 'this' | 'others' | undefined
+  /**
+   * With Reply, to what Vecdo had shown them: to this step, maybe among others, or only to `others`. `else`: to something
+   * else that stood where they had been shown this step, with its text (`repliedTo`).
+   */
+  repliesTo?: 'this' | 'others' | 'else' | undefined
+  repliedTo?: string | undefined
 }
 
 /** A step as Vecdo had shown it to them. `isWhole`: this very line, and not only the merge of the same pull request. */
@@ -649,25 +653,36 @@ export class TheirWords {
   #afterShown(
     { chatId, seq, at, text }: { chatId: string; seq: number; at: number; text: string },
     shown: readonly Shown[],
-  ): Pick<Said, 'isShown' | 'yesTo' | 'saw' | 'instead' | 'repliesTo'> {
+  ): Pick<Said, 'isShown' | 'yesTo' | 'saw' | 'instead' | 'repliesTo' | 'repliedTo'> {
     const before = shown.filter((step) => step.chatId === chatId && step.seq < seq)
     const quote = this.#store.quoteAt(chatId, seq)
     const replied = quote?.steps
     // What they reply to they had before them, however short a time it stood there.
     const isRead = ({ id, at: shownAt }: Shown) => replied?.includes(id) === true || at - shownAt >= READ_MS
-    const repliesTo = replied && (before.some(({ id }) => replied.includes(id)) ? 'this' : 'others')
-    const isShown = repliesTo === undefined ? before.some(isRead) : repliesTo === 'this'
-    if (plainYes(text) === null) return { isShown, repliesTo }
+    const isToElse = quote !== null && !replied && before.length > 0
+    const repliesTo: Said['repliesTo'] = replied
+      ? before.some(({ id }) => replied.includes(id))
+        ? 'this'
+        : 'others'
+      : isToElse
+        ? 'else'
+        : undefined
+    const yes = plainYes(text)
+    // What Vecdo told them to write is meant for what it showed, also as a reply to something else: the check reads both.
+    const isTold = isToElse && (yes === 'step' || yes === 'steps')
+    const isShown = repliesTo === undefined || isTold ? before.some(isRead) : repliesTo === 'this'
+    const how = { isShown, repliesTo, ...(isToElse ? { repliedTo: quote.text } : {}) }
+    if (yes === null) return how
     const wrote = this.#store.wroteBefore(chatId, seq)
     const steps = yesTo(quote ? (replied ?? []) : lastShown(wrote), text, answersTo(this.#store, { chatId, seq, at }))
     const instead = quote ? [] : besides(wrote, text)
-    if (steps.length === 0) return { isShown, repliesTo, instead }
+    if (steps.length === 0) return { ...how, instead }
     const those = before.filter(({ id }) => steps.includes(id))
-    if (those.length === 0) return { isShown, repliesTo, yesTo: 'others' }
+    if (those.length === 0) return { ...how, yesTo: 'others' }
     const saw = those.findLast(isRead)
-    if (!saw) return { isShown, repliesTo, yesTo: 'tooSoon' }
+    if (!saw) return { ...how, yesTo: 'tooSoon' }
     // Then the check reads what they may have meant.
-    return instead.length > 0 ? { isShown, repliesTo, instead } : { isShown, repliesTo, yesTo: 'this', saw }
+    return instead.length > 0 ? { ...how, instead } : { ...how, yesTo: 'this', saw }
   }
 
   /** The words of agents in a message, which never change, told apart (whose-words.ts). */
@@ -838,6 +853,13 @@ export class TheirWords {
             `These messages are replies to other steps that Vecdo, the app, had shown them, so a "yes" in them, or "this", is about those alone: ${times('others')}.`,
           ]
         : []),
+      ...written.flatMap(({ repliedTo, at }) =>
+        repliedTo === undefined
+          ? []
+          : [
+              `The message of ${clock(at)} is a reply to this, which stood there: “${quoted(withoutSecrets(repliedTo))}”. A "yes" in it, or "this", is about that, and about this step only where it says so itself.`,
+            ],
+      ),
     ]
     if (after.length === 0 || !last) return replies
     const pull = pullOf(step.line)
@@ -996,6 +1018,9 @@ function whyItCounts(one: Said, counts: Counts): string | null {
     return 'You said yes in the moment in which Vecdo showed you this, so that may have been to something else.'
   if (one.repliesTo === 'others' && !names(one.byHand, one) && !speaks(one.byHand))
     return 'You wrote that as a reply to other steps, so it counts for those alone.'
+  const isAbout = (text = '') => names(text, one) || speaks(text)
+  if (one.repliesTo === 'else' && !one.isShown && !isAbout(one.byHand) && !isAbout(one.repliedTo))
+    return 'You wrote that as a reply to something else, so it counts for that alone.'
   // They saw the line itself, with all that it names.
   if (one.isShown) return null
   if (only && !only.names(one)) return `It is not of this task, and your words do not name ${only.what}.`

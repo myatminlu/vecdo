@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkS
 import { join } from 'node:path'
 import type { AgentEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { folderOf, logOf, outside, outsideAgain } from './full-permission-setup.ts'
+import { DEPLOY, folderOf, logOf, MERGE, outside, outsideAgain, TO_MAIN } from './full-permission-setup.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { agreed, leftRows, PATIENTLY, type Script, tool, unasked, uses } from './vecdo-bot-setup.ts'
 
@@ -151,6 +151,38 @@ notOnWindowsYet(
     expect((await whyLeft()).at(-1)).toContain('your words let it run once')
   },
 )
+
+notOnWindowsYet(
+  'what goes into the main branch never goes this way, also with that very command in their words',
+  async () => {
+    const { plan, client, says, log, whyLeft } = await finished()
+    // Else the engine looks first whether it merges that itself.
+    await client().request('bot.handEverything', { to: false })
+    for (const line of [MERGE, TO_MAIN]) {
+      plan.checks = [agreed(line)]
+      await says(`ဒါကို run ပေး: ${line}`, ...outsideAgain(line))
+      // Nobody is asked, because this way Vecdo would not know what goes in.
+      expect(plan.checks).toHaveLength(1)
+      expect((await whyLeft()).at(-1)).toContain('only by an ordinary command of its task')
+    }
+    expect(await log()).toEqual([])
+  },
+)
+
+notOnWindowsYet('a script that is written over while Vecdo looks at their words does not run', async () => {
+  const { plan, own, says, log, whyLeft } = await finished()
+  const [script, line] = [join(own, 'ship.sh'), 'sh ship.sh']
+  writeFileSync(script, `${DEPLOY}\n`)
+  plan.checks = [meanwhile(line, () => writeFileSync(script, `${DEPLOY} --scope other\n`))]
+  await says(`ဒါကို run ပေး: ${line}`, ...outsideAgain(line))
+  expect(plan.checks).toEqual([])
+  expect(await log()).toEqual([])
+  expect(await whyLeft()).toEqual([expect.stringContaining('What it runs changed while Vecdo looked at it.')])
+  // As it stands then it is let run, once.
+  plan.checks = [agreed(line)]
+  await says(`အခု run ပေး: ${line}`, ...outsideAgain(line))
+  expect(await log()).toMatchObject([{ detail: line, by: 'words' }])
+})
 
 notOnWindowsYet('words in one task ask for nothing in another, and never for what no guard holds', async () => {
   const world = await finished()
