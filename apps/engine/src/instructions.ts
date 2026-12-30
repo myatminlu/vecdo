@@ -975,7 +975,7 @@ export const WAKE_TELLS = {
   here: 'Vecdo wakes this chat when it finishes, asks the user or fails, and tells you which. So do not wait for it and do not poll it with read_task or follow_up: go on with other work, or end your answer.',
   lead: 'Vecdo tells the chat that leads this work when it finishes, asks the user or fails, not this chat: read_task shows how it goes.',
   off: 'The user turned off that Vecdo tells a chat about its tasks, so nothing wakes this chat when it ends: read_task shows how it goes.',
-  key: 'This chat works with an API key, which Vecdo never uses by itself, so nothing wakes it when the task ends: read_task shows how it goes.',
+  key: 'This chat works with an API key whose budget for a month is not set or used up, so nothing wakes it when the task ends: read_task shows how it goes.',
 }
 
 /** In a run of an automation: the notes that its runs keep for each other, as the owner decided on 2026-12-09 (5A). */
@@ -1449,14 +1449,14 @@ export const STILL_THERE =
   'The last agent of this task did not end when Vecdo told it to, and it may still change files. Nothing new starts here before it has ended, and the chat says when it has. If that takes long, restart the computer.'
 
 /**
- * Why a task pauses, for the user, when it may spend nothing more with a key and they are not asked. `listed`: it stands
- * on their list, where they decide it, and else with full permission, where the budget that they set decides.
+ * Why a task pauses, for the user, when its key has no budget for a month and they are not asked how much it may spend.
+ * `listed`: it stands on their list, where they decide it, and else with full permission, where a budget lets it go on.
  */
 export const spendAside = (label: string, listed: boolean): string =>
-  `It works with "${label}", which costs money, and only you decide how much more it may spend. ${
+  `It works with "${label}", which costs money and has no budget for a month, so only you decide how much it may spend. ${
     listed
       ? 'That is on your list.'
-      : 'It goes on when you give it another account, or set a higher budget for a month in Settings › Accounts.'
+      : 'It goes on when you give it another account, or set a budget for a month in Settings › Accounts.'
   }`
 
 /** Why nothing of a line has run, before how the same is done in another way: with full permission, and else. */
@@ -1943,11 +1943,11 @@ export function readReview(answer: string): { ok: boolean; findings: string } | 
 }
 
 /**
- * For a reviewer with an API key that was stopped where the task had spent what the user allowed, once the user has
- * allowed more: it goes on in its own session, so that what it has done is not paid for twice.
+ * For a reviewer with an API key that was stopped where nothing more could be spent, once there is more, like when the
+ * user has allowed it: it goes on in its own session, so that what it has done is not paid for twice.
  */
 export const REVIEW_GO_ON =
-  'You were stopped because the task had spent what the user allowed for it, and the user has allowed more now. Go on with the review where you stopped. Then answer once more in exactly the form that was asked for, with all that you found, also what you said before you were stopped.'
+  'You were stopped because the task had spent what it was allowed to, and it may spend more now. Go on with the review where you stopped. Then answer once more in exactly the form that was asked for, with all that you found, also what you said before you were stopped.'
 
 /** For a turn that goes on by itself. */
 export const goOn = (why: string, events: TurnEvent[]) =>

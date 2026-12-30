@@ -4,6 +4,7 @@ import {
   type ChatEvent,
   CONTINUE,
   isPaused,
+  isUsedUp,
   leftNow,
   type Turn,
   type Woke,
@@ -11,6 +12,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
+import { notPaidFor } from './key-budget.ts'
 import { familyNote, mainOf, managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store, Wake } from './store.ts'
@@ -21,9 +23,9 @@ import type { Store, Wake } from './store.ts'
 // What happened is stored in the wake queue before anything is sent, so it survives the end of the engine. Nothing in
 // it is taken from an agent: a row says only what happened where, and everything that is told is read from the database
 // again at the moment the chat is woken. What is no longer so by then, like a question that was answered or a task
-// that went on, is dropped. A wake-up is one turn in the lead chat for all that waits, with the login and model that
-// worked there last, never a key, another account or another model. It gives the lead no new right: questions and
-// permissions of its tasks still go to the user.
+// that went on, is dropped. A wake-up is one turn in the lead chat for all that waits, with the account and model that
+// worked there last, never another one, and with an API key only as far as its budget. It gives the lead no new right:
+// questions and permissions of its tasks still go to the user.
 //
 // Never woken: a chat that does not rest after a finished turn, so not one that works, that the user stopped or paused,
 // that failed or waits at a limit, which keep their own rules; a chat that is gone or put away; and a reviewer, the
@@ -48,7 +50,7 @@ const UNSOLVED_MS = 5 * 60_000
 const AGAIN_MS = 5_000
 /** How long it waits for that at most, before it tells what is so now. */
 const PATIENCE_MS = 30 * 60_000
-/** When it tries again after the login of the lead could not work, like one that is paused or has nothing left. */
+/** When it tries again after the account of the lead could not work, like one that is paused or has nothing left. */
 const LATER_MS = 5 * 60_000
 /** A turn that a shutdown cut off within this time was cut off by the shutdown before this start. */
 const JUST_NOW_MS = 5 * 60_000
@@ -250,7 +252,7 @@ export class Wakes {
     if (ofBot && (isTask || managesOf(this.#store, { chat, workspace }) === 'bot')) return WAKE_TELLS.lead
     if (!this.#store.getSettings().wakeLeads) return WAKE_TELLS.off
     if (isTask) return WAKE_TELLS.lead
-    return this.#store.getAccount(accountId).kind === 'key' ? WAKE_TELLS.key : WAKE_TELLS.here
+    return notPaidFor(this.#store.getAccount(accountId)) ? WAKE_TELLS.key : WAKE_TELLS.here
   }
 
   /** A task asks something. */
@@ -457,16 +459,16 @@ export class Wakes {
     // Nothing of it is due yet, like after the question that was due was answered: the rest waits for its own time.
     if (rows.every(({ dueAt }) => dueAt > now)) return true
 
-    // With who worked there last, and nobody else: never a key, which costs money, and never another account or model.
+    // With who worked there last, and nobody else: never another account or model, and a key only within its budget.
     const account = this.#store.getAccount(last.accountId)
-    if (account.kind === 'key' || account.removedAt !== null) {
-      const why =
-        account.kind === 'key' ? 'works with an API key, which Vecdo never uses by itself' : 'has no login any more'
+    const isUnlimited = account.kind === 'key' && account.budget === null
+    if (isUnlimited || account.removedAt !== null) {
+      const why = isUnlimited ? 'works with an API key that has no budget for a month' : 'has no login any more'
       this.#drop(rows, `Its chat ${why}.`)
       return true
     }
     const { left, sure } = leftNow(account, last.model)
-    if (isPaused(account, now) || (sure && left === 0)) {
+    if (isPaused(account, now) || (sure && left === 0) || isUsedUp(account)) {
       this.#later(rows, this.#delays.laterMs)
       return true
     }

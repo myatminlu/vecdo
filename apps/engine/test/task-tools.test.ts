@@ -47,7 +47,7 @@ async function setup(guard: Guard = (command: string[]) => command) {
   const data = join(temporaryFolder(), 'data')
   const engine = await startEngine(
     data,
-    { echo, claude: echo, codex: echo, antigravity: echo },
+    { echo, claude: { ...echo, keyPattern: /^sk-test-/ }, codex: echo, antigravity: echo },
     { secrets: memorySecrets(), guard, startLine: { gapMs: 0 } },
   )
   onTestFinished(() => engine.close())
@@ -183,6 +183,52 @@ test('an agent starts a new task after the user says yes, with the account and m
   expect(textOf(events)).toBe('Ran 2 steps.')
   const workspaces = await client.request('workspace.list', {})
   expect(workspaces.map(({ name }) => name).sort()).toEqual(['Payments', 'Planning'])
+})
+
+test('an agent spends no API key of the user that they did not choose for it, whatever else they allowed', async () => {
+  const { client, project, task, answerIn } = await setup()
+  const key = randomUUID()
+  await client.request('account.add', {
+    ...{ id: key, family: 'claude', label: 'Work key', home: null },
+    key: { secret: 'sk-test-1234567890', budget: 20 },
+  })
+  await client.request('account.check', { id: key })
+  const here = await task('Plan')
+  const made = async () => (await client.request('workspace.list', {})).map(({ name }) => name).toSorted()
+  const tasks = (...names: string[]) =>
+    tool('new_tasks', { tasks: names.map((name) => ({ name, task: 'x', ...(name === 'Paid' && { account: key }) })) })
+  const one = tool('new_task', { name: 'Paid', task: 'x', account: 'Work key' })
+  /** What it wants is asked, with the name of the key in the question, and the user says no. */
+  const refused = async (line: string, title: string) => {
+    const said = here.say(line)
+    expect((await answerIn(here.chat.id, PERMISSION.no)).title).toBe(title)
+    expect(await said).toContain('The user did not allow this')
+  }
+
+  // A yes for the task to several tasks is one to those with a login.
+  expect(await here.say(tasks('One', 'Two'), PERMISSION.forTask)).toContain('Started the task "Two"')
+  expect(await here.say(tasks('Three', 'Four'))).toContain('Started the task "Four"')
+  await refused(tasks('Five', 'Paid'), `Start 2 tasks in ${project.name} with Work key`)
+  // Neither Full access nor a bypass of all permissions is a word about money.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  expect(await here.say(tasks('Five', 'Six'))).toContain('Started the task "Six"')
+  await refused(tasks('Seven', 'Paid'), `Start 2 tasks in ${project.name} with Work key`)
+  await refused(one, 'Start a new task with Work key · Echo')
+  await client.request('project.access', { id: project.id, access: 'guarded' })
+  await here.say('run git push origin main — Pushes it', PERMISSION.everything)
+  await refused(one, 'Start a new task with Work key · Echo')
+  expect(await made()).toEqual(['Five', 'Four', 'One', 'Plan', 'Six', 'Three', 'Two'])
+
+  // The key that the user chose for a task is no choice of its agent: what it splits off works with it too.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const paid = await task('Own')
+  const start = { id: randomUUID(), chatId: paid.chat.id, accountId: key, model: 'echo' }
+  await client.request('turn.start', { ...start, text: tool('new_task', { name: 'Part', task: 'x' }) })
+  await ended(paid.events, 1)
+  expect(textOf(paid.events)).toContain('Started the task "Part"')
+  const part = (await client.request('chat.list', {})).find(({ title }) => title === 'Part')
+  expect(part?.lastTurn?.accountId).toBe(key)
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
 })
 
 test('a new task that the user does not allow is not made', async () => {

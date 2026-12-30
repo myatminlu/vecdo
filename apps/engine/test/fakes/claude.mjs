@@ -290,11 +290,25 @@ async function leaves() {
   void goOn()
 }
 
-/** Every step is one answer of the model, and all but the last one use a tool. */
+/**
+ * Every step is one answer of the model, and all but the last one use a tool. Like the real one (measured with 2.1.358) it
+ * looks after each answer, also the last one, whether this process has spent `--max-budget-usd`, and ends then at once.
+ */
 async function spend(usd, steps) {
+  const most = Number(option('--max-budget-usd') ?? Number.POSITIVE_INFINITY)
+  const before = bill()
+  const now = (event) => say({ type: 'stream_event', parent_tool_use_id: null, event })
   for (let step = 1; step <= steps; step++) {
+    now({ type: 'message_start' })
     writeFileSync(`${transcript}.cost`, String(bill() + usd))
     text(`step ${step} `)
+    now({ type: 'message_delta', delta: { stop_reason: step < steps ? 'tool_use' : 'end_turn' } })
+    if (bill() - before >= most - 1e-9) {
+      const total = { session_id: session, total_cost_usd: bill(), num_turns: step }
+      const errors = [`Reached maximum budget ($${most})`]
+      console.log(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, errors, ...total }))
+      process.exit(1)
+    }
     if (step < steps) say({ type: 'user', parent_tool_use_id: null, message: { content: [] } })
     await new Promise((resolve) => setTimeout(resolve, 150))
   }
@@ -375,6 +389,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       void authenticate(message.request.serverName).then((answer) =>
         say({ type: 'control_response', response: { request_id: message.request_id, ...answer } }),
       )
+    } else if (subtype === 'get_usage' && process.env.FAKE_NO_COST) {
+      // As the real one answers what it does not know (measured with 2.1.358).
+      const error = `Unsupported control request subtype: ${subtype}`
+      const response = { subtype: 'error', request_id: message.request_id, error, error_code: 'unsupported_request' }
+      say({ type: 'control_response', response })
     } else say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
     continue
   }

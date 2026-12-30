@@ -694,7 +694,8 @@ export type DecisionCategory = z.infer<typeof DecisionCategory>
  * not read it first, and the data guard held it. `settings`: they do not want to be asked about it, like about a push of
  * its own branch. `kept`: Vecdo kept first what it took away of the git history. `here`: it is data of this computer.
  * `green`: Vecdo itself merged the pull request of a task, by the Decider or while the user is not asked (`DeciderMerge`).
- * `words`: only the user decides it, and they asked for it in their own words, which stand beside it.
+ * `words`: only the user decides it, and they asked for it in their own words, which stand beside it. `budget`: it spends
+ * with an API key, as far as the budget that the user set for it.
  */
 export const PassedBy = z.enum([
   'fullPermission',
@@ -708,6 +709,7 @@ export const PassedBy = z.enum([
   'kept',
   'here',
   'green',
+  'budget',
 ])
 export type PassedBy = z.infer<typeof PassedBy>
 
@@ -1693,6 +1695,30 @@ export const DONT_SPEND = "Don't spend"
 /** "$5", or "$4.50". */
 export const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`
 
+/** Less than half a cent is nothing. */
+export const NOTHING_USD = 0.005
+
+/**
+ * What is left of the budget of an API key for this month, in US dollars. `null` for a key that has none, which asks
+ * before each task, and for a login.
+ */
+export const budgetLeft = ({ budget, spent }: Pick<Account, 'budget' | 'spent'>): number | null =>
+  budget === null ? null : budget - spent < NOTHING_USD ? 0 : budget - spent
+
+/**
+ * Whether the budget of an API key for this month is used up: nothing of it is left, or an agent had to stop because one
+ * more step could have passed it. Never for a login, nor for a key without a budget.
+ */
+export const isUsedUp = (account: Pick<Account, 'budget' | 'spent' | 'budgetTold'>): boolean =>
+  budgetLeft(account) === 0 || account.budgetTold?.part === 100
+
+/**
+ * Whether nobody has to be asked for money when an agent works on an account: with a login, which its plan pays, or with
+ * a key as far as the budget that the user set for it. Only then something goes on there by itself.
+ */
+export const isPaidFor = (account: Pick<Account, 'kind' | 'budget' | 'spent' | 'budgetTold'>): boolean =>
+  account.kind === 'login' || (account.budget !== null && !isUsedUp(account))
+
 /** The amount in an answer about spending, also in the user's own words and with Burmese digits. `null`: nothing. */
 export function amountIn(answer: string): number | null {
   if (answer === DONT_SPEND) return null
@@ -1829,6 +1855,19 @@ export const DeviceCode = z.object({
 })
 export type DeviceCode = z.infer<typeof DeviceCode>
 
+/**
+ * What the user was told of the budget of an API key: that 80% of it is spent, or that it is used up (100), so that what
+ * worked with the key has ended. The engine says each once for a month and a budget, and each app tells it once, by `at`.
+ */
+export const BudgetTold = z.object({
+  part: z.union([z.literal(80), z.literal(100)]),
+  at: z.int(),
+  /** When that month began, and the budget then: with another one it is told anew. */
+  month: z.int(),
+  budget: z.number(),
+})
+export type BudgetTold = z.infer<typeof BudgetTold>
+
 export const Account = z.object({
   id: Id,
   family: Family,
@@ -1841,6 +1880,8 @@ export const Account = z.object({
   budget: z.number().nullable(),
   /** What was spent with it in this month. */
   spent: z.number(),
+  /** What was told of its budget in this month, `null` before that. Older engines do not say it. */
+  budgetTold: BudgetTold.nullable().optional(),
   /** The last 4 letters of an API key, for "ends in 7Qx2". Never more of it. `null` for a login, and for keys of older versions. */
   keyHint: z.string().nullable(),
   createdAt: z.int(),
@@ -2576,9 +2617,21 @@ export const BotSettings = z.object({
   on: z.boolean(),
   /**
    * The logins that it may use, which the user ticked: of those of Claude it works itself on the one with the most left,
-   * and its tasks start, and move at a limit, only on these. Never an API key.
+   * and its tasks start, and move at a limit, only on these. The API keys have a list of their own (`keys`).
    */
   logins: z.array(Id).max(100),
+  /**
+   * The API keys that its tasks may use as far as their budget, which the user ticked, as the owner decided on
+   * 2026-12-28. It never works on one itself, and it names one for a task only when the user wrote so in that turn: a
+   * login always comes first. Only the user changes this, in Settings, and no words of theirs let the bot do it. Older
+   * engines do not say it.
+   */
+  keys: z.array(Id).max(100).optional(),
+  /**
+   * Whether its tasks also go on with a ticked key by themselves, where no ticked login has anything left for them. Off
+   * until the user turns it on, and like `keys` only they do.
+   */
+  keysAtLimit: z.boolean().optional(),
   /**
    * How many agents of its tasks work at once at most, also those that wait for the user. `null`, as Vecdo begins: no
    * number, as the owner asked on 2026-12-26. Each starts when this computer has room for it (`Lined`).
@@ -2671,8 +2724,8 @@ export const Settings = z.object({
   learnPreferences: z.boolean(),
   /**
    * A chat that split off tasks is told when one of them finishes, asks or fails: Vecdo wakes it once for all that
-   * happened meanwhile, with its own login and model, never with an API key (`Woke`). On at first, as the owner chose on
-   * 2026-12-19. Older engines do not say it.
+   * happened meanwhile, with its own account and model, with an API key only as far as its budget (`Woke`). On at first,
+   * as the owner chose on 2026-12-19. Older engines do not say it.
    */
   wakeLeads: z.boolean().optional(),
   /**
@@ -4057,8 +4110,8 @@ export const Resumed = z.object({
    */
   offline: z.boolean(),
   /**
-   * Paused tasks that work with an API key, which costs money: nothing went on until the request says whether they go
-   * on too (`keys`). Empty when the request said it, or when there are none.
+   * Paused tasks that work with an API key that has no budget for a month: nothing went on until the request says whether
+   * they go on too (`keys`). Empty when the request said it, or when there are none.
    */
   keys: z.array(z.object({ chatId: Id, title: z.string(), account: z.string() })),
   /**
@@ -4163,6 +4216,19 @@ export const BotLogin = z.object({
   lentUntil: z.int().nullable().optional(),
 })
 export type BotLogin = z.infer<typeof BotLogin>
+
+/** An API key that the user ticked for the tasks of Vecdo Bot, with what is left of its budget for this month. */
+export const BotKey = z.object({
+  accountId: Id,
+  label: z.string(),
+  family: Family,
+  /** US dollars. `null`: it has no budget, so nothing starts on it. */
+  left: z.number().nullable(),
+  budget: z.number().nullable(),
+  /** Why nothing new starts on it now, like that its budget is used up. `null`: it may be used. */
+  closed: z.string().nullable(),
+})
+export type BotKey = z.infer<typeof BotKey>
 
 /**
  * A goal of the todo list of Vecdo Bot, with the steps that the bot wrote below it. `done`: the bot ticked it, which
@@ -4270,6 +4336,8 @@ export const BotBoard = z.object({
   families: z.array(BotFamily).optional(),
   pulls: z.array(BotPull),
   logins: z.array(BotLogin),
+  /** The API keys that the user ticked for its tasks. Older engines do not say it. */
+  keys: z.array(BotKey).optional(),
   /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
   brakes: z.object({ agents: Used, tasks: Used, wakes: Used }),
   goals: z.array(BotGoal),
@@ -5139,14 +5207,14 @@ export const methods = {
   /**
    * Goes on with paused tasks, each with the account, model and effort it had: of `chatIds`, or of all with `null`, which
    * also ends the hold of "Pause all". It first looks whether the internet is there (`Resumed.offline`), and asks once
-   * before tasks with an API key go on (`Resumed.keys`): until the request says `offline` and `keys`, nothing happens,
-   * and the same `id` can be sent again with them. The same `id` resumes once.
+   * before tasks go on with an API key that has no budget for a month (`Resumed.keys`): until the request says `offline`
+   * and `keys`, nothing happens, and the same `id` can be sent again with them. The same `id` resumes once.
    */
   'pause.resume': {
     params: z.object({
       id: Id,
       chatIds: z.array(Id).nullable(),
-      /** Whether the tasks with an API key go on too. Without it, they are asked about first. */
+      /** Whether the tasks go on too whose API key has no budget. Without it, they are asked about first. */
       keys: z.boolean().optional(),
       /** Go on although the internet does not seem to be there. */
       offline: z.boolean().optional(),

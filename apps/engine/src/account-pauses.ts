@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { type Account, CONTINUE, FAMILY_NAMES, isPaused, leftNow, percentLeft, type Turn } from '@vecdo/protocol'
+import { notPaidFor } from './key-budget.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -9,7 +10,7 @@ import { goesOnWith, maySwitch, ofBot } from './vecdo-bot-rules.ts'
 // before its week starts again, so that the rest of this week is used and nothing of the next. Its agents stop at a safe
 // point, and each task goes on with another login of the same family and the same model, by the rule of going on at a
 // limit (`nextAccounts`) and only while that is on in Settings. Else it stays paused, says why in its chat, and goes on
-// when the user presses Continue. Never another family, another model or an API key.
+// when the user presses Continue. Never with another family or another model, nor with an API key in the place of a login.
 
 /**
  * How often it looks whether a time has come. It compares the clock, because a timer stands still while the computer
@@ -132,8 +133,9 @@ export class AccountPauses {
 
   /** The user took the pause back before its task went on: it goes on with its own account. Gives why it did not. */
   #again(turn: Turn, account: Account): string | null {
-    if (account.kind === 'key')
-      return `${account.label} is not paused any more. It costs money, so press Continue to go on with it.`
+    const unpaid = notPaidFor(account)
+    if (unpaid)
+      return `${account.label} is not paused any more, but the task does not go on with it by itself, because ${unpaid}. Press Continue to go on with it, or choose another account.`
     const { chatId, model, effort } = turn
     try {
       this.#runner.start({ id: randomUUID(), chatId, accountId: account.id, model, effort, text: CONTINUE }, 'moved')

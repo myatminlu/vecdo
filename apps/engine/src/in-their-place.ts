@@ -78,7 +78,7 @@ interface Thing {
   id: string
   /** The id that stands in the request, like that of the chat of a task. */
   given: string
-  kind: 'task' | 'project' | 'login' | 'automation' | 'idea' | 'other'
+  kind: 'task' | 'project' | 'login' | 'API key' | 'automation' | 'idea' | 'other'
   name: string
   /** Whether Vecdo Bot leads it. `null`: nobody leads such a thing. */
   led: boolean | null
@@ -429,7 +429,7 @@ export class InTheirPlace {
     }
     const none = { id, led: null, projectId: null, chatId: null }
     const login = store.listAccounts().find((one) => one.id === id)
-    if (login) return { ...none, kind: 'login', name: login.label }
+    if (login) return { ...none, kind: login.kind === 'key' ? 'API key' : 'login', name: login.label }
     const automation = store.findAutomation(id)
     if (automation) return { ...none, kind: 'automation', name: automation.name, projectId: automation.projectId }
     // Theirs, whoever wrote it down: they send it later as their own words.

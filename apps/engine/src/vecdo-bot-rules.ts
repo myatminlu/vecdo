@@ -3,11 +3,13 @@ import {
   BOT_DEFAULTS,
   type BotSettings,
   botEfforts,
+  budgetLeft,
   type Chat,
   EFFORT_NAMES,
   type Effort,
   type Family,
   isBotModel,
+  isPaidFor,
   isPaused,
   leftNow,
   loginChanged,
@@ -16,14 +18,20 @@ import {
   type ProjectAccess,
   type Settings,
   tightestLimit,
+  type Workspace,
 } from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, hasMinimumGuard } from './guard.ts'
 import type { Store } from './store.ts'
 
 // Which logins Vecdo Bot and its tasks may work on, as the owner decided on 2026-12-19 (R5): only those that the user
-// ticked in Settings › Vecdo Bot, never below what the user keeps of each for themselves, never one that the user
-// paused, and never an API key. Everything here reads the database and the settings, which no agent can change, so the
-// runner, the rules of pausing and Vecdo Bot itself all ask the same.
+// ticked in Settings › Vecdo Bot, never below what the user keeps of each for themselves, and never one that the user
+// paused. Everything here reads the database and the settings, which no agent can change, so the runner, the rules of
+// pausing and Vecdo Bot itself all ask the same.
+//
+// An API key was never among them, until the owner decided on 2026-12-28 that agents may use one as far as its budget.
+// The user ticks the keys too, in a list of their own, and a login still comes first: a task gets a key when the user
+// wrote so to the bot in that turn (vecdo-bot-tools.ts), or where nothing is left of the ticked logins, once they turned
+// that on (`keysAtLimit`). The bot itself never works on a key.
 
 /** The family that Vecdo Bot itself works with, as the owner decided: a Claude login with Opus. */
 export const BOT_FAMILY: Family = 'claude'
@@ -31,7 +39,7 @@ export const BOT_FAMILY: Family = 'claude'
 export const botSettings = (settings: Settings): BotSettings => settings.vecdoBot ?? BOT_DEFAULTS
 
 /** What `closedFor` goes by. `lent`: until when the user lent a login below `keep`, by its id. */
-export type LoginRules = Pick<BotSettings, 'logins' | 'keep'> & { lent?: ReadonlyMap<string, number> }
+export type LoginRules = Pick<BotSettings, 'logins' | 'keys' | 'keep'> & { lent?: ReadonlyMap<string, number> }
 
 /** The settings of Vecdo Bot with the logins that the user lent it. */
 export const botRules = (store: Store, now = Date.now()): BotSettings & LoginRules => ({
@@ -60,7 +68,7 @@ export function brokenLogin(account: Account, now = Date.now()): string | null {
 export function closedFor(account: Account, model: string | null, rules: LoginRules, now = Date.now()): string | null {
   const { logins, keep } = rules
   if (account.removedAt !== null) return 'was removed'
-  if (account.kind === 'key') return 'is an API key, which Vecdo Bot never uses'
+  if (account.kind === 'key') return closedKey(account, rules, now)
   if (!logins.includes(account.id)) return 'is not ticked in Settings › Vecdo Bot'
   const broken = brokenLogin(account, now)
   if (broken) return broken
@@ -69,6 +77,14 @@ export function closedFor(account: Account, model: string | null, rules: LoginRu
   if (left <= 0) return 'has nothing left now'
   if (left < keptOf(account, rules, now)) return `has ${Math.floor(left)}% left, and ${keep}% are kept for the owner`
   return null
+}
+
+/** The same of an API key. Its budget says how much of it may be used, so nothing more of it is kept for the user. */
+function closedKey(account: Account, { keys = [] }: LoginRules, now: number): string | null {
+  if (!keys.includes(account.id)) return 'is an API key that is not ticked in Settings › Vecdo Bot'
+  if (isPaused(account, now)) return 'is paused'
+  if (account.budget === null) return 'is an API key without a budget for a month'
+  return isPaidFor(account) ? null : 'has used up its budget for this month'
 }
 
 /**
@@ -91,15 +107,60 @@ export function lendable(
   return until === null ? { why: 'does not say when its limit resets' } : { left, until }
 }
 
-/** The accounts that Vecdo Bot and its tasks may start on now, the one with the most left first. */
+/** The logins that Vecdo Bot and its tasks may start on now, the one with the most left first. */
 export function openLogins(store: Store, model: (account: Account) => string | null, now = Date.now()): Account[] {
   const rules = botRules(store, now)
   return store
     .listAccounts()
-    .filter((account) => closedFor(account, model(account), rules, now) === null)
+    .filter((account) => account.kind === 'login' && closedFor(account, model(account), rules, now) === null)
     .map((account) => ({ account, left: leftNow(account, model(account), now).left ?? 0 }))
     .toSorted((a, b) => b.left - a.left)
     .map(({ account }) => account)
+}
+
+/**
+ * The API keys that tasks of Vecdo Bot go on with by themselves now, the one with the most left first: those that the
+ * user ticked, once they turned that on, while nothing may start on any of the logins that they ticked, of `family` where
+ * it is only about one. Not while a login has never said what it has left: money is spent where it is known that nothing
+ * is left, not where nobody knows.
+ */
+export function keysAtLimit(
+  store: Store,
+  model: (account: Account) => string | null,
+  family: Family | null = null,
+  now = Date.now(),
+): Account[] {
+  const rules = botRules(store, now)
+  if (rules.keysAtLimit !== true) return []
+  const ofFamily = store.listAccounts().filter((account) => family === null || account.family === family)
+  const mayHave = (account: Account) =>
+    rules.logins.includes(account.id) &&
+    (closedFor(account, model(account), rules, now) === null ||
+      (brokenLogin(account, now) === null && leftNow(account, model(account), now).left === null))
+  if (ofFamily.some(mayHave)) return []
+  return ofFamily
+    .filter((account) => account.kind === 'key' && closedFor(account, model(account), rules, now) === null)
+    .toSorted((a, b) => (budgetLeft(b) ?? 0) - (budgetLeft(a) ?? 0))
+}
+
+/**
+ * By which rules an account counts that the bot chose in the place of the user: in a task that it leads by what they
+ * ticked and what is kept for them. An API key costs money, so it counts by that in any task, but for one that worked with
+ * it before, which only gets it back.
+ */
+export function chosenBy(store: Store, chatId: string, { id, kind }: Account, isLed: boolean): LoginRules {
+  const isItsOwn = kind === 'key' ? store.taskSpending(chatId, id).spent > 0 : !isLed
+  return isItsOwn ? { logins: [id], keys: [id], keep: 0 } : botRules(store)
+}
+
+/**
+ * Whether a task that Vecdo Bot leads stays on the API key that it works with, as the owner decided on 2026-12-28: while
+ * its budget has room. One that the bot started itself only while the key is ticked: any other the user put there
+ * themselves, before they handed it over.
+ */
+export function staysOnKey(store: Store, account: Account, { leadChatId }: Pick<Workspace, 'leadChatId'>): boolean {
+  const keys = leadChatId === store.getBot().chatId ? botSettings(store.getSettings()).keys : [account.id]
+  return account.kind === 'key' && closedFor(account, null, { logins: [], keys, keep: 0 }) === null
 }
 
 /**
@@ -183,7 +244,8 @@ export function taskModelOf(store: Store, account: Account): string | null {
 /**
  * The accounts that go on in the place of `from` in a chat, by the one rule of Vecdo (`nextAccounts`). For Vecdo Bot
  * and the tasks that it leads, only those that the user ticked for it and that have more than the user keeps, and then
- * also while going on with another account is off for everything else, because ticking them is what allows it (R5).
+ * also while going on with another account is off for everything else, because ticking them is what allows it (R5). Where
+ * none of them can, its tasks go on with a ticked API key of the family, once the user turned that on.
  */
 export function goesOnWith(
   store: Store,
@@ -195,8 +257,14 @@ export function goesOnWith(
   const settings = store.getSettings()
   if (!ofBot(store, chatId)) return settings.autoSwitch ? nextAccounts(store.listAccounts(), from, model, tried) : []
   const rules = botRules(store)
-  return nextAccounts(store.listAccounts(), from, model, tried).filter(
+  const logins = nextAccounts(store.listAccounts(), from, model, tried).filter(
     (account) => closedFor(account, model, rules) === null,
+  )
+  if (logins.length > 0 || chatId === store.getBot().chatId) return logins
+  // A model that the first account does not list either is one the CLI knows under another name (`nextAccounts`).
+  const lists = ({ info }: Account) => info?.models.some(({ id }) => id === model) ?? false
+  return keysAtLimit(store, () => model, from.family).filter(
+    (key) => !tried.has(key.id) && (!lists(from) || lists(key)),
   )
 }
 

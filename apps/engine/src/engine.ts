@@ -805,6 +805,7 @@ export async function startEngine(
     if (startsOn === id) store.changeSettings({ startsOn: null })
     if (bot?.logins.includes(id))
       store.changeSettings({ vecdoBot: { logins: bot.logins.filter((login) => login !== id) } })
+    if (bot?.keys?.includes(id)) store.changeSettings({ vecdoBot: { keys: bot.keys.filter((key) => key !== id) } })
     if (account.kind === 'key') await secrets.remove(id)
     return {}
   }

@@ -122,18 +122,17 @@ test('a day has so many tasks, which a restart and a clock that jumps back do no
   expect((await get()).board.brakes.tasks).toEqual({ used: 1, of: 1 })
 })
 
-test('it uses only ticked logins that have more than the user keeps, never a paused one and never a key', async () => {
-  const { tell, project, plan, client, idOf, login, get, botInputs, nameOf, has } = await setup()
+test('it uses only ticked logins that have more than the user keeps, never a paused one and no key that is not ticked', async () => {
+  const { tell, project, plan, client, idOf, login, key: addKey, get, botInputs, nameOf, has } = await setup()
   await login('Spare')
-  const key = randomUUID()
-  await client().request('account.add', {
-    ...{ id: key, family: 'claude', label: 'Key', home: null },
-    key: { secret: 'sk-test-1234567890', budget: 5 },
-  })
+  const key = await addKey('Key', 5)
   const uses = (label: string, name = `For ${label}`) => tell('Go', newTask(project, name, { login: label }))
   expect(await uses('Spare')).toContain('Spare (Claude) is not ticked in Settings › Vecdo Bot. You may use: ')
-  expect(await uses('Key')).toContain('Key (Claude) is an API key, which Vecdo Bot never uses')
+  expect(await uses('Key')).toContain('Key (Claude) is an API key that is not ticked in Settings › Vecdo Bot')
   await expect(client().request('settings.set', { vecdoBot: { logins: [key] } })).rejects.toThrow('is an API key')
+  await expect(
+    client().request('settings.set', { vecdoBot: { worksOn: { accountId: key, model: 'opus', effort: null } } }),
+  ).rejects.toThrow('is an API key')
   const left = async (label: string, used: number | null) => {
     plan.used.set(label, used)
     await client().request('account.check', { id: idOf(label) })

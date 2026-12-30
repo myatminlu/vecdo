@@ -6,6 +6,7 @@ import {
   type BotAway,
   type Chat,
   type Decision,
+  isUsedUp,
   stoppedBy,
   type Turn,
   type TurnEvent,
@@ -501,8 +502,9 @@ function keysNearlyUsed(store: Store, from: number, to: number): AwayTrouble[] {
     const account = accounts.get(accountId)
     if (!account?.budget) return []
     const used = Math.floor((account.spent / account.budget) * 100)
-    if (used < NEARLY_USED) return []
-    const isUsed = used >= 100
+    // Used up is also what leaves no room for one more step, see key-budget.ts.
+    const isUsed = isUsedUp(account)
+    if (!isUsed && used < NEARLY_USED) return []
     return [
       {
         ...{ tone: isUsed ? 'stands' : 'look', name: inLine(account.label, 80), project: null },

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { DROPPED_WORDS, letDoWords } from '../src/instructions.ts'
+import { withoutBudget } from './helpers.ts'
 import {
   afterTurns,
   another,
@@ -112,14 +113,11 @@ test('money, a sign-in and a password shown are asked when its task comes to the
   expect(await listOf(world)).toEqual([])
 })
 
-test('a task that may spend nothing more goes on with it, and asks how much', async () => {
+test('a task whose API key has no budget asks from the list how much it may spend, and goes on with it', async () => {
   const world = await unasked()
-  const { task, client, has, answer, asked } = world
-  const key = randomUUID()
-  await client().request('account.add', {
-    ...{ id: key, family: 'claude', label: 'Key', home: null },
-    key: { secret: 'sk-test-1234567890', budget: 5 },
-  })
+  const { task, client, has, answer, asked, data, restart } = world
+  const key = await world.key()
+  await restart(() => withoutBudget(data))
   const paid = await task('Paid')
   const start = { chatId: paid.id, accountId: key, model: 'sonnet', text: 'Hello' }
   await client().request('turn.start', { id: randomUUID(), ...start })

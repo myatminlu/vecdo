@@ -12,6 +12,7 @@ import {
   type WorksWith,
 } from '@vecdo/protocol'
 import type { Crowded } from './check-queue.ts'
+import { notPaidFor } from './key-budget.ts'
 import { systemProgram, windowsPowerShell } from './platform.ts'
 import { type ChildProcess, spawn } from './processes.ts'
 import { type LineTimes, StartLine } from './start-line.ts'
@@ -21,7 +22,8 @@ import { windowsHelper } from './windows-helper.ts'
 
 // While the user is away, work goes on: a task that a limit stopped goes on with the same login when the limit resets,
 // one that a shutdown cut off goes on when the engine runs again, and the computer stays awake meanwhile. Each only while
-// the user has it on in Settings, never with an API key, and never after the user has written in the chat. Nothing goes
+// the user has it on in Settings, and never after the user has written in the chat. With an API key only after a shutdown
+// and as far as its budget (`isPaidFor`): what its budget stopped waits for the user, also in the next month. Nothing goes
 // on by itself in a task that the user paused, nor anywhere after "Pause all", until they resume (`Store.held`).
 //
 // Many tasks that go on at the same time do so one after the other (`start-line.ts`), so that they do not slow the
@@ -357,7 +359,14 @@ export class GoingOn {
     const turn = this.#store.goesOnAs(stopped)
     if (Date.now() - (turn.endedAt ?? turn.createdAt) > RECENT_MS) return false
     const account = this.#store.listAccounts().find(({ id }) => id === turn.accountId)
-    if (!account || account.kind === 'key') return false
+    if (!account) return false
+    const unpaid = notPaidFor(account)
+    if (unpaid) {
+      const set = account.budget === null ? 'Set one' : 'Set a higher one'
+      const text = `The task was cut off, and it does not go on by itself, because ${unpaid}. ${set} in Settings › Accounts or choose another account, then press Continue.`
+      this.#waitsForYou(turn, text)
+      return false
+    }
     const { workspaceId } = this.#store.getChat(chatId)
     const turns = this.#store.listTurns(workspaceId).filter((other) => other.chatId === chatId)
     const cutOff =

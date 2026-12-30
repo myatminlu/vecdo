@@ -79,6 +79,19 @@ export const atLimit: Script = async function* () {
   yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
 }
 
+/** An agent whose steps cost this much each with an API key, until it is stopped. */
+export const spends = (usd: number, steps = 1): Script =>
+  async function* (_, stopped) {
+    let over = false
+    void stopped.then(() => (over = true))
+    for (let step = 1; step <= steps && !over; step++) {
+      yield { type: 'text.delta', text: `step ${step} ` }
+      yield { type: 'cost', usd }
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    yield over ? { type: 'turn.failed', reason: 'other', message: 'Stopped' } : { type: 'turn.finished' }
+  }
+
 export const MODELS = [
   { id: 'sonnet', name: 'Sonnet 5.5', isDefault: true, efforts: ['low', 'high'], defaultEffort: null },
   { id: 'opus', name: 'Opus 5.5', isDefault: false, efforts: ['low', 'high'], defaultEffort: null },
@@ -302,6 +315,8 @@ export async function setup({
     return found ?? (working.has(cwd) ? works : null)
   }
   const data = join(temporaryFolder(), 'data')
+  // One keychain for all the engines of a test, as on a computer: a key is still there after a restart.
+  const secrets = memorySecrets()
   const open = () =>
     startEngine(
       data,
@@ -309,7 +324,7 @@ export async function setup({
       {
         ...{
           guard,
-          secrets: memorySecrets(),
+          secrets,
           keeping: { servers },
           goOnRetryMs,
           startLine,
@@ -340,6 +355,17 @@ export async function setup({
   const ids = new Map<string, string>()
   const login = async (label: string, family: 'claude' | 'codex' = 'claude') => {
     const id = await addAccount(client, family, label, temporaryFolder())
+    await client.request('account.check', { id })
+    ids.set(label, id)
+    return id
+  }
+  /** An API key, which nobody ticked for the bot, with this budget for a month, in US dollars. */
+  const key = async (label = 'Key', budget = 100) => {
+    const id = randomUUID()
+    await client.request('account.add', {
+      ...{ id, family: 'claude', label, home: null },
+      key: { secret: `sk-test-${randomUUID()}`, budget },
+    })
     await client.request('account.check', { id })
     ids.set(label, id)
     return id
@@ -496,7 +522,7 @@ export async function setup({
   const log = (kind?: string) =>
     client.request('bot.log', {}).then((all) => all.filter((one) => !kind || one.kind === kind))
   return {
-    ...{ clock, plan, inputs, botInputs, data, login, idOf, nameOf, project, chat, turnOn, get, follow },
+    ...{ clock, plan, inputs, botInputs, data, login, key, idOf, nameOf, project, chat, turnOn, get, follow },
     ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, startOwn, eventsOf, decisions, asked, answer },
     ...{ restart, log, working, checks, decided, led },
     client: (): EngineClient => client,

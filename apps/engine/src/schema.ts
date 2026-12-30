@@ -4,6 +4,7 @@ import type {
   Attachment,
   AuthorityClass,
   AutomationTrigger,
+  BudgetTold,
   CardWords,
   Check,
   CiCommand,
@@ -84,6 +85,7 @@ const PASSED_BY = [
   'kept',
   'here',
   'green',
+  'budget',
 ] as const
 
 /** One row per setting that was changed. */
@@ -101,6 +103,8 @@ export const accounts = sqliteTable('account', {
     .notNull()
     .default('login'),
   budget: real(),
+  /** What was told of that budget last, see `Account.budgetTold`. */
+  budgetTold: text('budget_told', { mode: 'json' }).$type<BudgetTold>(),
   /** The last 4 letters of an API key. The key itself is in the keychain. */
   keyHint: text('key_hint'),
   createdAt: integer('created_at').notNull(),

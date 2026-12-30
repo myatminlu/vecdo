@@ -389,21 +389,19 @@ test('a key keeps its budget on every try: once it is used up, nothing is tried 
     ...{ id: accountId, family: 'claude', label: 'Paid' },
     key: { secret: 'sk-test-0123456789', budget: 1 },
   })
-  // How much the task may spend with the key, which it asks when it begins: all of the budget.
-  client.onDecision(({ id, category, status }) => {
-    if (category === 'spend' && status === 'waiting') void client.request('decision.answer', { id, answer: '1' })
-  })
   const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
   const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Key' })
   const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Key' })
   const events: ChatEvent[] = await collect(client, chat.id)
   await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'Go' })
   await ended(events)
-  // 40, 80 and 120 cents: the third try used the budget of one dollar up, so there is no fourth, of ten.
-  expect(runs).toHaveLength(3)
-  expect(triesIn(events).map(({ attempt }) => attempt)).toEqual([1, 2])
+  // 40 and 80 cents: a third try, of ten, would pass the budget of one dollar.
+  expect(runs).toHaveLength(2)
+  expect(triesIn(events).map(({ attempt }) => attempt)).toEqual([1])
   expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', reason: 'limit' })
-  expect((await client.request('account.list', {})).find(({ id }) => id === accountId)?.spent).toBeCloseTo(1.2)
+  expect((await client.request('account.list', {})).find(({ id }) => id === accountId)?.spent).toBeCloseTo(0.8)
+  // Nobody was asked for it, not once and not again with a try.
+  expect(await client.request('decision.list', {})).toEqual([])
 })
 
 test('the words of an error tell its kind when the CLI names none', () => {

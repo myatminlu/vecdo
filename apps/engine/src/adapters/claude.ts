@@ -1148,7 +1148,7 @@ async function* follow(
   const { process, isLost, fresh } = start()
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
   const parse = claudeParser(input.cwd)
-  const costs = input.key && new CostMeter()
+  const costs = input.key && new CostMeter(fresh)
   const usage = new UsageMeter(fresh)
   const shell = new ShellFolder(input.cwd)
   // A reviewer or the Decider only looks: what it left running ends with it.
@@ -1224,6 +1224,13 @@ async function* follow(
         yield { type: 'turn.failed', reason: 'auth', message: `The API key "${input.account.label}" was not accepted` }
         return
       }
+      // Nobody is asked about the money any more, so a CLI that does not say what it costs may not spend any.
+      if (isNoCost(line)) {
+        process.kill()
+        const message = `Claude Code does not say what it costs, so Vecdo cannot keep the budget of "${input.account.label}". Update Vecdo, or go on with a login.`
+        yield { type: 'turn.failed', reason: 'other', message }
+        return
+      }
     }
     const taken = inbox.read(line)
     if (taken) {
@@ -1253,9 +1260,16 @@ async function* follow(
   throw process.ended('Claude ended without a result')
 }
 
-/** Turns the running total of the CLI into what was added each time. */
+/**
+ * Turns the running total of the CLI into what was added each time. A conversation that goes on has cost something before,
+ * which the CLI says first. `fresh`: a new one, which has cost nothing yet.
+ */
 class CostMeter {
-  #total: number | null = null
+  #total: number | null
+
+  constructor(fresh: boolean) {
+    this.#total = fresh ? 0 : null
+  }
 
   read(line: string): AgentEvent[] {
     if (!line.includes('"total_cost_usd"')) return []
@@ -1306,6 +1320,12 @@ export class UsageMeter {
     }
     return [{ type: 'usage', tokens, usd }]
   }
+}
+
+/** The answer to `COST_SO_FAR` without what it costs, like that of a CLI that does not know the question any more. */
+function isNoCost(line: string): boolean {
+  if (!line.includes('"control_response"') || line.includes('"total_cost_usd"')) return false
+  return JSON.parse(line).response?.request_id === COST_SO_FAR.request_id
 }
 
 /** Claude tries for minutes with a key that is wrong. */
@@ -1459,6 +1479,8 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const hidden = new Set<string>()
   let session: string | undefined
   let failure: AgentEvent | undefined
+  /** The last answer was whole, without a tool after which the agent goes on. */
+  let whole = false
   /** The last request of the turn: what it sent and got back is what the context window holds now. */
   // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
   let last: { usage: any; model: string } | undefined
@@ -1497,6 +1519,8 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
 
       case 'stream_event': {
         const { event } = message
+        if (event.type === 'message_start') whole = false
+        if (event.type === 'message_delta') whole = event.delta?.stop_reason === 'end_turn'
         if (event.type === 'content_block_start' && event.content_block.type === 'text') blocks.start()
         if (event.type === 'content_block_delta' && event.delta.type === 'text_delta')
           return blocks.delta(event.delta.text)
@@ -1554,6 +1578,8 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         // "subtype" is "success" even when the account has reached its limit.
         if (!message.is_error) return [...said, { type: 'turn.finished' }]
         if (message.subtype === 'error_max_budget_usd') {
+          // The CLI looks after each answer, so also after the last one, of which nothing is missing (2.1.358).
+          if (whole) return [...said, { type: 'turn.finished' }]
           return [...said, { type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
         }
         if (failure) return [...said, failure]

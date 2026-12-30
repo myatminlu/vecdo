@@ -1862,6 +1862,7 @@ export class VecdoBot implements BotWakes {
     const bot = this.get()
     const { board } = bot
     const holding = this.holding()
+    const { keysAtLimit } = botSettings(this.#store.getSettings())
     const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
     const { working, lined = [], waiting, failed, paused, finished } = board
     const all = [...working, ...lined, ...waiting, ...failed, ...paused, ...finished]
@@ -1871,7 +1872,7 @@ export class VecdoBot implements BotWakes {
       at: clock(board.at),
       news: [isHeld(holding) && heldNote(holding), happened].filter(Boolean).join('\n'),
       authority: [
-        authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
+        authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`, keysAtLimit === true),
         answeringText(bot, bot.order ? clock(bot.order) : null),
         handedText(this.#handed()),
         this.#cards?.told(),
@@ -2118,7 +2119,7 @@ export class VecdoBot implements BotWakes {
       tasks.filter(({ led }) => led).map(({ chatId, status }) => chatId + status)
     const looks = [
       ...[board.working, board.waiting, board.failed, board.paused, board.finished].map(of),
-      board.logins.map(({ accountId, closed }) => accountId + (closed === null)),
+      [...board.logins, ...(board.keys ?? [])].map(({ accountId, closed }) => accountId + (closed === null)),
       board.pulls.map(({ url, state }) => url + state),
       dayStart(board.at),
       idle,

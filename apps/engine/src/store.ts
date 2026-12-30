@@ -27,7 +27,9 @@ import {
   type BotSettings,
   type BotTask,
   type BotTold,
+  type BudgetTold,
   botSubject,
+  budgetLeft,
   type Change,
   type Chat,
   type ChatEvent,
@@ -186,7 +188,7 @@ import {
 } from './schema.ts'
 import { hasRefused } from './their-no.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
-import { botRules, closedFor } from './vecdo-bot-rules.ts'
+import { chosenBy, closedFor } from './vecdo-bot-rules.ts'
 import { isOwners, ownWords, typedBy, type Wrote } from './whose-words.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
@@ -586,6 +588,12 @@ export type TurnBy =
 
 /** A time to pause an account at may be this long ago, for the way of the request and a clock that is a little behind. */
 const LATE_MS = 5 * 60_000
+
+/** When this month began, on the clock of this computer: the budget of a key is for a month. */
+function monthStart(): number {
+  const now = new Date(Date.now())
+  return new Date(now.getFullYear(), now.getMonth()).getTime()
+}
 
 /** All engine data. An event is on disk before anyone hears about it. */
 export class Store {
@@ -1259,9 +1267,9 @@ export class Store {
         if (canonical(each) === canonical(begins) || this.isGranted({ what, value: canonical(each) })) {
           return [[part, each]]
         }
-        // The logins of Vecdo Bot that the user ticked: the engine takes one out itself when its account is removed, so
-        // fewer of them than a device granted still count, and never one more.
-        if (key === 'vecdoBot' && part === 'logins' && Array.isArray(each)) {
+        // The logins and keys of Vecdo Bot that the user ticked: the engine takes one out itself when its account is
+        // removed, so fewer of them than a device granted still count, and never one more.
+        if (key === 'vecdoBot' && (part === 'logins' || part === 'keys') && Array.isArray(each)) {
           const ticked = this.#grantedList(what)
           const left = each.filter((login) => ticked.includes(login))
           return left.length > 0 ? [[part, left]] : []
@@ -1360,7 +1368,7 @@ export class Store {
     const account = chosen && this.getAccount(chosen.accountId)
     if (!account || account.removedAt !== null) return null
     if (chosen.by === 'user' || chosen.accountId === accountId) return chosen
-    return closedFor(account, chosen.model, botRules(this)) !== null && isLed(chatId) ? null : chosen
+    return isLed(chatId) && closedFor(account, chosen.model, chosenBy(this, chatId, account, true)) ? null : chosen
   }
 
   setPause(value: Paused): PauseState {
@@ -1450,12 +1458,18 @@ export class Store {
   changeSettings(changes: Params<'settings.set'>): Settings {
     const { reviewer, decider, vecdoBot, voice, startsOn, cliPaths = {} } = changes
     // A key would be charged for every review, every decision and every new task, which the user did not choose to pay
-    // for, and for everything that Vecdo Bot does.
+    // for, and for everything that Vecdo Bot does itself. For its tasks the keys have a list of their own.
     const chosen = [startsOn, ...(vecdoBot?.logins ?? [])].flatMap((accountId) => (accountId ? [{ accountId }] : []))
     for (const agent of [reviewer, decider?.thinker, decider?.second, vecdoBot?.worksOn, ...chosen]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)
       if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)
+    }
+    for (const id of vecdoBot?.keys ?? []) {
+      const { kind, label, budget } = this.usableAccount(id)
+      if (kind !== 'key') throw new RequestError('invalid', `"${label}" is a login, which has a list of its own.`)
+      if (budget === null)
+        throw new RequestError('invalid', `"${label}" has no budget for a month. Set one in Settings › Accounts first.`)
     }
     for (const [family, path] of Object.entries(cliPaths)) {
       if (!isAbsolute(path)) throw new RequestError('invalid', `Give the whole path of the program for ${family}`)
@@ -1661,14 +1675,33 @@ export class Store {
 
   #withSpent(account: typeof accounts.$inferSelect): Account {
     if (account.kind === 'login') return { ...account, spent: 0 }
-    const now = new Date()
-    const month = new Date(now.getFullYear(), now.getMonth()).getTime()
+    const month = monthStart()
     const total = this.#db
       .select({ usd: sum(costs.usd).mapWith(Number) })
       .from(costs)
       .where(and(eq(costs.accountId, account.id), gte(costs.at, month)))
       .get()
-    return { ...account, spent: total?.usd ?? 0 }
+    // What was told of another month or another budget says nothing of this one.
+    const told = account.budgetTold
+    const budgetTold = told?.month === month && told.budget === account.budget ? told : null
+    return { ...account, spent: total?.usd ?? 0, budgetTold }
+  }
+
+  /**
+   * Whether the user is to be told of the budget of a key now, and keeps that they were: that 80% of it is spent, or that
+   * it is used up, which `isUsed` says before the last of it is spent. Each once in a month, also after a restart. `null`:
+   * nothing new.
+   */
+  tellBudget(id: string, isUsed = false): BudgetTold | null {
+    const account = this.getAccount(id)
+    const { kind, budget, spent, budgetTold } = account
+    if (kind !== 'key' || budget === null) return null
+    const part = isUsed || budgetLeft(account) === 0 ? 100 : spent >= budget * 0.8 ? 80 : null
+    if (part === null || (budgetTold && budgetTold.part >= part)) return null
+    const told: BudgetTold = { part, at: Date.now(), month: monthStart(), budget }
+    this.#db.update(accounts).set({ budgetTold: told }).where(eq(accounts.id, id)).run()
+    this.#accountChanged(id)
+    return told
   }
 
   /**
@@ -1888,6 +1921,44 @@ export class Store {
       .where(and(eq(turns.chatId, chatId), eq(costs.accountId, accountId)))
       .get()
     return { allowed: Number(allowed?.usd ?? 0), spent: Number(spent?.usd ?? 0) }
+  }
+
+  /** What the last steps of a chat with a key and a model cost, the newest first, in US dollars. */
+  lastCosts(accountId: string, model: string, chatId: string, most: number): number[] {
+    return this.#db
+      .select({ usd: costs.usd })
+      .from(costs)
+      .innerJoin(turns, eq(costs.turnId, turns.id))
+      .where(and(eq(costs.accountId, accountId), eq(turns.chatId, chatId), eq(turns.model, model)))
+      .orderBy(desc(costs.at), desc(sql`${costs}.rowid`))
+      .limit(most)
+      .all()
+      .map(({ usd }) => usd)
+  }
+
+  /** What the first step of a chat with a key and a model cost, of the chats that began last with them. */
+  firstCosts(accountId: string, model: string, most: number): number[] {
+    const at = min(costs.at)
+    return (
+      this.#db
+        // Of a group SQLite gives the other columns from the row with the smallest time.
+        .select({ usd: costs.usd, at })
+        .from(costs)
+        .innerJoin(turns, eq(costs.turnId, turns.id))
+        .where(and(eq(costs.accountId, accountId), eq(turns.model, model)))
+        .groupBy(turns.chatId)
+        .orderBy(desc(at))
+        .limit(most)
+        .all()
+        .map(({ usd }) => usd)
+    )
+  }
+
+  /** Whether the log says already that a chat spends with a key in this month. */
+  saysSpending(chatId: string, accountId: string): boolean {
+    const wanted = [eq(passed.chatId, chatId), eq(passed.accountId, accountId), eq(passed.by, 'budget')]
+    const row = this.#db.select({ id: passed.id }).from(passed)
+    return row.where(and(...wanted, gte(passed.at, monthStart()))).get() !== undefined
   }
 
   /** What was spent with each key between two times, in US dollars, and when last. */

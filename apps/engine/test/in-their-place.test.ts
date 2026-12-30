@@ -169,6 +169,13 @@ test('what gives power, works later or cannot be taken back counts only from the
   expect(settings({ hiddenModels: [] })).toBe('asked')
   // Money and keys are for a person, and so are the copies that Vecdo kept.
   expect(REQUESTS['account.change'].place).toBe('person')
+  expect(REQUESTS['account.add'].place).toBe('person')
+  // Which keys the tasks of the bot may spend is money too, also in one request with what their words do change.
+  for (const vecdoBot of [{ keys: [LOGIN] }, { keys: [] }, { keysAtLimit: true }, { keep: 10, keys: [LOGIN] }])
+    expect(settings({ vecdoBot }), JSON.stringify(vecdoBot)).toBe('person')
+  expect(settings({ vecdoBot: { keep: 10 } })).toBe(now)
+  // With which one a new task works, of those that they ticked, only their words of this turn say.
+  expect(APP['task.withKey'].place).toBe(now)
   const placeOf = (method: 'storage.clean' | 'pause.resume' | 'bot.resume' | 'account.pause' | 'followup.change') =>
     REQUESTS[method].place as (params: object) => Place
   expect(['built', 'copies'].map((what) => placeOf('storage.clean')({ what }))).toEqual([now, 'person'])
@@ -183,18 +190,24 @@ test('what gives power, works later or cannot be taken back counts only from the
 })
 
 test('what only a person does names the place, whatever anybody wrote', async () => {
-  const { place, turn, ran } = setup({ events: [wrote('Sign in to my other login and add a key')] })
+  const { place, turn, ran, checked } = setup({
+    events: [wrote('Sign in to my other login, add a key and set the budget of Work to 500 dollars')],
+  })
   for (const [method, params] of [
     ['account.login', { id: LOGIN }],
     ['mcp.login', { id: 'figma' }],
     ['voice.key', {}],
     ['secret.reveal', { chatId: OURS.chat, name: 'db' }],
     ['backup.remove', { id: id(40) }],
+    ['account.change', { id: LOGIN, budget: 500 }],
+    ['account.add', { id: id(41), family: 'claude', label: 'New', key: { secret: 'x', budget: 500 } }],
+    ['settings.set', { vecdoBot: { keys: [LOGIN] } }],
+    ['settings.set', { vecdoBot: { keysAtLimit: true } }],
   ] as const) {
     const may = await refused(place.do(turn, method, params as never))
     expect(may, method).toMatchObject({ how: 'person', where: expect.any(String) })
   }
-  expect(ran).not.toHaveBeenCalled()
+  expect([ran, checked].map((one) => one.mock.calls)).toEqual([[], []])
 })
 
 test('a sign-in is theirs alone: the bot begins none, and neither asks for a code nor sees one, also of a request that comes later', async () => {

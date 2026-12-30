@@ -205,6 +205,16 @@ export function settingInWords(key: string, value: unknown): string[] {
         const logins = Array.isArray(each) ? each.length : 0
         return `let Vecdo Bot use ${logins} ${logins === 1 ? 'login' : 'logins'} that you ticked`
       }
+      if (part === 'keys') {
+        const keys = Array.isArray(each) ? each.length : 0
+        if (keys === 0) return 'let the tasks of Vecdo Bot use no API key'
+        return `let the tasks of Vecdo Bot spend the budget of ${keys} ${keys === 1 ? 'API key' : 'API keys'} that you ticked`
+      }
+      if (part === 'keysAtLimit') {
+        return each
+          ? 'let the tasks of Vecdo Bot go on with a ticked API key by themselves when no login has anything left'
+          : 'stop the tasks of Vecdo Bot from going on with an API key by themselves'
+      }
       if (part === 'agents' && each === null)
         return 'let as many agents of Vecdo Bot work at once as this computer has room for'
       if (part === 'tasksADay' && each === null) return 'let Vecdo Bot start as many tasks a day as the work needs'

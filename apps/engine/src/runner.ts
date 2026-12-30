@@ -149,6 +149,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
+import { KeyBudget, type Over, type Spender } from './key-budget.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
@@ -176,7 +177,7 @@ import { filesText } from './vecdo-bot-files.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
   accessOf,
-  botRules,
+  chosenBy,
   closedFor,
   fullGuardOf,
   goesOnWith,
@@ -343,6 +344,9 @@ type Place = {
 const mayChange = ({ run, check }: Running) => (run !== null && !run.gone?.()) || check !== null
 
 type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
+
+/** The end of a turn whose API key has no room for one more step. */
+const noBudget = (message: string): Failure => ({ type: 'turn.failed', reason: 'limit', message })
 /** How a part of a turn ended: with an event of its end, or stopped. */
 type End = TurnEvent | Stopped
 
@@ -453,6 +457,9 @@ type Now = { text: string; told: string; again: string | undefined }
 const byOf = ({ byBot, byVoice, letDo, byTask }: Stored): TurnBy =>
   byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
 
+/** Who spends with a key, for its budget. */
+const wantsOf = ({ chatId }: Turn, { account, model }: TurnInput) => ({ chatId, accountId: account.id, model })
+
 /** What a reviewer hears when it would change something: it may only look. */
 const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
 /** What the agent hears when it would change something while it says what a review left to the user. */
@@ -462,10 +469,10 @@ const FIXES_PATCH = 30_000
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
 /** How long the agent of a chat may take for its title. */
 const TITLE_MS = 2 * 60_000
-/** What a task may spend with a key before it asks again, unless the user answers with another amount. */
+/** What a task may spend with a key that has no budget before it asks again, unless the user answers with another amount. */
 const TASK_CAP_USD = 5
-/** Less than half a cent is nothing. */
-const NOTHING_USD = 0.005
+/** How often a turn that waits for others that work with its key looks whether it still does (`#untilFree`). */
+const KEY_LOOK_MS = 30_000
 /** How often what is left of an account that works is checked. */
 const CHECK_EVERY_MS = 5 * 60_000
 /** A check that is younger is fresh enough after a turn. */
@@ -550,6 +557,8 @@ export class Runner {
   readonly #green = new Map<string, Green>()
   /** Lets the checks of a few tasks run at once, and the others wait for their turn. */
   readonly #checkQueue: CheckQueue
+  /** How far each API key is spent, by all that work with it. */
+  readonly #budget: KeyBudget
   /** The turns whose checks wait for their turn now, also those of a merge. */
   readonly #waitToCheck = new Set<string>()
   #closing = false
@@ -617,6 +626,7 @@ export class Runner {
     this.#networkPollMs = parts.networkPollMs ?? NETWORK_POLL_MS
     this.#online = parts.online ?? networkProbe()
     this.#checkQueue = new CheckQueue(parts.checkQueue)
+    this.#budget = new KeyBudget(parts.store)
     // A question that waits now, also one that a tool of the hub asks: the turn does nothing until it is answered, so a
     // pause that waited for its step need not wait any longer.
     this.#store.onDecision(({ turnId, status }) => {
@@ -3125,14 +3135,14 @@ export class Runner {
     for (;;) {
       // A stop that came while the request was made, before the reviewer runs.
       if (running.stoppedBy) return { text: '', failed: 'Stopped' }
-      const over = this.#overBudget(id)
-      if (over) return { text: '', failed: over.message }
-      const { capped, session, ...result } = await this.#reviewRun(turn, running, run, ms)
-      if (!capped) return result
-      // A key spends only what the user has allowed for the task, also in a review, and asks at the cap, like the work.
-      const more = await this.#allowSpending(turn, id)
+      const { over, goesOn, session, ...result } = await this.#reviewRun(turn, running, run, ms)
+      if (over?.is === 'used') this.#tellBudget(turn, id, true)
+      if (over?.is === 'used' || (!over && !goesOn)) return result
+      if (over?.is === 'held') await this.#untilFree(turn, running, input, over.why)
+      // A key without a budget spends only what the user has allowed for the task, also in a review, and asks at the cap.
+      const refused = over?.is === 'asks' && !(await this.#allowSpending(turn, id))
       if (running.stoppedBy) return { text: '', failed: 'Stopped' }
-      if (!more) {
+      if (refused) {
         running.declined = true
         return { text: '', failed: `the task does not spend more with "${label}", as you chose` }
       }
@@ -3146,53 +3156,56 @@ export class Runner {
   }
 
   /**
-   * One run of a reviewer. `capped`: a key stopped at what the user has allowed for the task, before it answered.
-   * `session`: its own conversation, which it can go on with.
+   * One run of a reviewer. `over`: why its key may not spend more, before it answered. `goesOn`: its CLI has spent all
+   * that it was given, and there is more by now. `session`: its own conversation, which it can go on with.
    */
   async #reviewRun(
     turn: Turn,
     running: Running,
     input: TurnInput,
     ms: number,
-  ): Promise<{ text: string; failed: string | null; capped: boolean; session: string | null }> {
-    const { id, kind, budget, spent } = this.#store.getAccount(input.account.id)
-    const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
+  ): Promise<{ text: string; failed: string | null; over: Over | null; goesOn: boolean; session: string | null }> {
+    const { id } = input.account
     const session = input.session?.id ?? null
-    if (taskLeft === 0) return { text: '', failed: 'The task has spent what the user allowed', capped: true, session }
-    const monthLeft = (budget ?? 0) - spent
-    const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     const maintenance = await this.#untilCliReady(input.account.family, () => running.stoppedBy !== null)
     if (maintenance) {
       const doing = maintenance === 'update' ? 'updating' : 'installing'
       return {
         text: '',
         failed: `Vecdo is ${doing} ${FAMILY_NAMES[input.account.family]}. Try again in a moment.`,
-        capped: false,
-        session,
+        ...{ over: null, goesOn: false, session },
       }
     }
+    // A key only reviews its own work, so what it costs belongs to the account of the turn.
+    const spender = this.#spends(turn, input)
+    if (spender && 'is' in spender) return { text: '', failed: spender.why, over: spender, goesOn: false, session }
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
+    let atLimit = false
     let started = session
     const active = { family: input.account.family }
     this.#reviewing.add(active)
     const timer = setTimeout(() => running.run?.stop(), ms)
     try {
+      if (spender) this.#logSpending(turn, input.account)
+      const key = spender && { command: this.#secrets.command(id), left: spender.left }
       running.run = this.#adapters[input.account.family].run({ ...input, key })
       for await (const event of running.run.events) {
         if (event.type === 'session.started') started = event.nativeSessionId
         if (event.type === 'text.delta') text += event.text
         if (event.type === 'cost') {
-          // A key only reviews its own work, so the cost belongs to the account of the turn.
           this.#store.append(turn, event)
-          // Other tasks spend from the same budget, and this task only what the user has allowed.
-          if (this.#overBudget(id) || (kind === 'key' && this.#taskLeft(turn.chatId, id) === 0)) running.run?.stop()
+          spender?.spent(event.usd)
+          this.#tellBudget(turn, id, spender?.over?.is === 'used')
+          // It only reads, so nothing of it is left half done.
+          if (spender?.over) running.run?.stop()
         }
         if (event.type === 'usage') {
           this.#store.recordUsage({ turnId: turn.id, accountId: id, model: input.model, kind: 'review', ...event })
         }
         if (event.type === 'turn.finished') failed = null
         if (event.type === 'turn.failed') failed = event.message
+        atLimit = event.type === 'turn.failed' && event.reason === 'limit'
         if (event.type === 'turn.finished' || event.type === 'turn.failed') break
       }
     } catch (error) {
@@ -3201,12 +3214,12 @@ export class Runner {
       this.#reviewing.delete(active)
       clearTimeout(timer)
       running.run = null
+      spender?.end()
     }
-    if (failed === null) return { text, failed, capped: false, session: started }
-    const over = this.#overBudget(id)
-    // At the cap of the task by what Vecdo counts itself, see `#attempt`.
-    const capped = kind === 'key' && !over && !running.stoppedBy && this.#taskLeft(turn.chatId, id) === 0
-    return { text, failed: over?.message ?? failed, capped, session: started }
+    if (failed === null) return { text, failed, over: null, goesOn: false, session: started }
+    const over = spender?.over ?? null
+    const goesOn = !over && atLimit && spender?.usedAll === true
+    return { text, failed: over?.why ?? failed, over, goesOn, session: started }
   }
 
   /**
@@ -3404,8 +3417,18 @@ export class Runner {
       // It was stopped for the one that the user chose, or could not go on before that.
       if (running.next && takesMessages && end.type !== 'turn.finished') continue
 
-      // A key spends only as much as the user has allowed for this task, and asks at the cap.
-      if (attempt.capped) {
+      // A key with a budget spends as far as that, and nobody is asked (key-budget.ts). While what is left of it is held
+      // for others that work with it now, the task waits for them.
+      const { over } = attempt
+      if (over?.is === 'used') this.#tellBudget(turn, account.id, true)
+      if (over?.is === 'held') {
+        await this.#untilFree(turn, running, input, over.why, takesMessages)
+        if (running.stoppedBy) return running.stoppedBy
+        again('what was left of the budget of its API key was held for other agents, and there is room again')
+        continue
+      }
+      // One without a budget spends only as much as the user has allowed for this task, and asks at the cap.
+      if (over?.is === 'asks') {
         const more = await this.#allowSpending(turn, account.id)
         if (running.stoppedBy) return running.stoppedBy
         if (!more) {
@@ -3414,6 +3437,10 @@ export class Runner {
           return 'user'
         }
         again('the user has allowed more money for this task')
+        continue
+      }
+      if (attempt.goesOn) {
+        again('the budget of its API key has room again')
         continue
       }
 
@@ -3478,6 +3505,7 @@ export class Runner {
       const next = limit && unusable ? await this.#nextAccount(turn.chatId, input, tried) : null
       if (running.stoppedBy) return running.stoppedBy
       if (!next) return unusable && limit ? limit : end
+      if (over) this.#notice(turn, `${over.why}.`)
       this.#store.append(turn, { type: 'account.switched', from: account.id, to: next.id })
       again('the usage limit of the account was reached, and now continue with another account', { account: next })
     }
@@ -3572,7 +3600,7 @@ export class Runner {
     if (by === 'user') return account.removedAt === null ? null : 'was removed'
     // With the same login only the model or the effort changes.
     if (id === now) return null
-    return closedFor(account, model, this.#store.ledByBot(chatId) ? botRules(this.#store) : { logins: [id], keep: 0 })
+    return closedFor(account, model, chosenBy(this.#store, chatId, account, this.#store.ledByBot(chatId)))
   }
 
   /**
@@ -3668,18 +3696,15 @@ export class Runner {
     let progressed = false
     // Nothing waits between here and the start of the agent, so that an update never begins beside one.
     await this.#cliReady(turn, running, input.account.family)
-    if (running.stoppedBy) return { end, worked, hung, began, progressed, capped: false }
-    // A key keeps its budget and the cap of the task on every try.
-    const overBudget = this.#overBudget(input.account.id)
-    if (overBudget) return { end: overBudget, worked, hung, began, progressed, capped: false }
-    const { id, kind, budget, spent } = this.#store.getAccount(input.account.id)
-    const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
-    if (taskLeft === 0) return { end, worked, hung, began, progressed, capped: true }
-    const monthLeft = (budget ?? 0) - spent
-    const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
-    const busy = new Set<string>()
+    if (running.stoppedBy) return { end, worked, hung, began, progressed, over: null, goesOn: false }
+    const { id } = input.account
     /** How many events of the turn the answers before this one account for: each answer hands over its own. */
     let handedUntil = this.#store.readTurn(turn.id).length
+    // A key keeps its budget on every try, together with all others that work with it.
+    const spender = this.#spends(turn, input)
+    if (spender && 'is' in spender)
+      return { end: noBudget(spender.why), worked, hung, began, progressed, over: spender, goesOn: false }
+    const busy = new Set<string>()
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
       hung = true
@@ -3744,6 +3769,16 @@ export class Runner {
     const settled = () => {
       if (running.pausing && !running.stoppedBy && running.safe?.()) this.#pauseNow(turn.id, running, false)
     }
+    /** What its steps cost comes although none has ended: something of it spends meanwhile, like agents of its own. */
+    let spendsMeanwhile = false
+    let stepEnded = false
+    /**
+     * Its key has no room for one more step: it ends once no step of it runs, so that no command and no file is left half
+     * done. Its model goes on only after all of them, so that costs nothing, but where something spends meanwhile.
+     */
+    const endsForBudget = () => {
+      if (spender?.over && !running.stoppedBy && (steps.size === 0 || spendsMeanwhile)) running.run?.stop()
+    }
     if (takesMessages) running.settle = settled
     const thoughts = new Thoughts(
       (text) => this.#store.append(turn, { type: 'thinking', text }),
@@ -3761,9 +3796,10 @@ export class Runner {
       })
     }
     try {
+      if (spender) this.#logSpending(turn, input.account)
       running.run = this.#adapters[input.account.family].run({
         ...input,
-        key,
+        key: spender && { command: this.#secrets.command(id), left: spender.left },
         log: (line) => {
           timer.refresh()
           input.log(line)
@@ -3878,15 +3914,17 @@ export class Runner {
         }
         running.makeWay()
         settled()
+        if (event.type === 'tool.finished') stepEnded = true
+        if (event.type === 'cost') {
+          spendsMeanwhile = steps.size > 0 && !stepEnded
+          stepEnded = false
+          spender?.spent(event.usd)
+          this.#tellBudget(turn, id, spender?.over?.is === 'used')
+        }
+        endsForBudget()
         // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later. Also
         // one after which the agent goes on because they have just ended: its next answer has only its own list.
         if (event.type === 'jobs' && event.waiting) handedUntil = await this.#delivery.note(turn, handedUntil)
-        // Other tasks spend from the same budget, and this task only what the user has allowed.
-        if (
-          event.type === 'cost' &&
-          (this.#overBudget(id) || (kind === 'key' && this.#taskLeft(turn.chatId, id) === 0))
-        )
-          running.run?.stop()
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -3901,6 +3939,7 @@ export class Runner {
     }
     shownAll()
     clearTimeout(timer)
+    spender?.end()
     thoughts.end()
     // What the CLI never said the end of may have run: told rather than kept from the user.
     told.rest()
@@ -3914,28 +3953,66 @@ export class Runner {
     for (const message of running.messages) message.given &&= message.read
     // What the answer hands over shows with it, before the checks and the review, which may take long.
     if (end.type === 'turn.finished' && !running.stoppedBy) await this.#delivery.note(turn, handedUntil)
-    if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
-    // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it, and only
-    // what Vecdo counts itself says so. A CLI also reports a rate limit or a billing error as a limit: that goes the way
-    // of limits, and nobody is asked for more money, which would not help.
-    const capped =
-      kind === 'key' && end.type !== 'turn.finished' && !this.#overBudget(id) && this.#taskLeft(turn.chatId, id) === 0
-    return { end, worked, hung, final, began, progressed, capped }
+    // Only what Vecdo counts itself says that a budget ended it. A CLI also reports a rate limit or a billing error as a
+    // limit: that goes the way of limits. And where its CLI has spent all that it was given and there is more by now, like
+    // in a new month, it goes on.
+    const over = end.type === 'turn.finished' ? null : (spender?.over ?? null)
+    if (over) end = noBudget(over.why)
+    const goesOn = !over && end.type === 'turn.failed' && end.reason === 'limit' && spender?.usedAll === true
+    return { end, worked, hung, final, began, progressed, over, goesOn }
   }
 
-  /** What a task may still spend with a key, in US dollars. */
-  #taskLeft(chatId: string, accountId: string): number {
-    const { allowed, spent } = this.#store.taskSpending(chatId, accountId)
-    return allowed - spent < NOTHING_USD ? 0 : allowed - spent
+  /** As whom an agent spends with the key that it works with, or why it may not begin (key-budget.ts). `null`: a login. */
+  #spends(turn: Turn, input: TurnInput): Spender | Over | null {
+    return input.account.kind === 'key' ? this.#budget.begin(wantsOf(turn, input)) : null
   }
 
-  /** Asks how much more the task may spend with a key, and keeps the answer. `false`: nothing more. */
-  async #allowSpending(turn: Turn, accountId: string): Promise<boolean> {
+  /** Nobody is asked while the budget of a key has room, so the log says once in a month that a task spends with it. */
+  #logSpending(turn: Turn, { id }: Account): void {
+    const { kind, label, budget, spent } = this.#store.getAccount(id)
+    if (kind !== 'key' || budget === null || this.#store.saysSpending(turn.chatId, id)) return
+    const left = dollars(Math.max(0, Math.floor((budget - spent) * 100) / 100))
+    const detail = `${left} of ${dollars(budget)} is left for this month, and the agents that work with it end before they pass that.`
+    this.#store.pass(
+      turn,
+      { category: 'spend', title: `Work with the key "${label}"?`, detail, by: 'budget' },
+      'passed',
+    )
+  }
+
+  /**
+   * Says once in a month that 80% of the budget of a key is spent, in the chat of who spent it, and keeps when it is used
+   * up (`isUsed`), which the end of the turn says, or its going on with a login. The apps tell both once, by the account.
+   */
+  #tellBudget(turn: Turn, accountId: string, isUsed = false): void {
+    if (this.#store.tellBudget(accountId, isUsed)?.part !== 80) return
     const { label, budget, spent } = this.#store.getAccount(accountId)
-    const left = Math.max(0, Math.floor(((budget ?? 0) - spent) * 100) / 100)
+    this.#notice(
+      turn,
+      `80% of the budget of "${label}" for this month is spent: ${dollars(spent)} of ${dollars(budget ?? 0)}.`,
+    )
+  }
+
+  /**
+   * Waits for the others that work with the same key, which hold what is left of its budget (key-budget.ts), and says so.
+   * A stop and a pause end that at once, and where the user may switch the agent that waits (`switches`), that too.
+   */
+  async #untilFree(turn: Turn, running: Running, input: TurnInput, why: string, switches = false): Promise<void> {
+    const wants = wantsOf(turn, input)
+    const waits = () => !running.stoppedBy && !(switches && running.next) && this.#budget.waits(wants)
+    if (waits()) this.#notice(turn, `${why}. The task waits, and goes on by itself as soon as there is room.`)
+    const enough = this.#budget.whenFree(wants.accountId, () => running.wake?.())
+    // The month ends and a budget is changed without a word of the others.
+    while (waits()) await this.#sleep(running, KEY_LOOK_MS)
+    enough()
+  }
+
+  /** Asks how much more the task may spend with a key that has no budget, and keeps the answer. `false`: nothing more. */
+  async #allowSpending(turn: Turn, accountId: string): Promise<boolean> {
+    const { label } = this.#store.getAccount(accountId)
     const { allowed } = this.#store.taskSpending(turn.chatId, accountId)
     const id = randomUUID()
-    const asked = { id, label, offer: Math.min(TASK_CAP_USD, left), left, budget: budget ?? 0, allowed }
+    const asked = { id, label, offer: TASK_CAP_USD, allowed }
     // Asked again when the task goes on after a pause and still has nothing left, so a pause does not keep it.
     const running = this.#running.get(turn.id)
     running?.own.add(id)
@@ -3949,23 +4026,9 @@ export class Runner {
     // waits for them, and only it. They did not say that it may not spend more.
     if (usd === null && (this.#store.isOnList(id) || this.#store.isLeftOut(id)))
       void this.pause(turn.id, 'user', spendAside(label, this.#store.isOnList(id)))
-    if (usd === null || left === 0) return false
-    const granted = Math.min(usd, left)
-    this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd: granted })
-    if (granted < usd)
-      this.#notice(turn, `Only ${dollars(left)} of "${label}" is left this month, so the task may spend that.`)
+    if (usd === null) return false
+    this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd })
     return true
-  }
-
-  /** The failure of a turn whose API key has nothing left for this month. */
-  #overBudget(accountId: string): Failure | null {
-    const { kind, label, budget, spent } = this.#store.getAccount(accountId)
-    if (kind !== 'key' || spent < (budget ?? 0)) return null
-    return {
-      type: 'turn.failed',
-      reason: 'limit',
-      message: `The budget of "${label}" for this month is used up ($${budget})`,
-    }
   }
 
   /** Who reviews, as the user chose it. `null`: the agent that did the work, also while the chosen account is paused. */

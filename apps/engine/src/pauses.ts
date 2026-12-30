@@ -4,6 +4,7 @@ import {
   CONTINUE,
   chosenWhilePaused,
   isPaused,
+  isUsedUp,
   leftNow,
   type Params,
   type PauseLook,
@@ -15,6 +16,7 @@ import {
 import { inPlaceOf, stoppedWithAccount } from './account-pauses.ts'
 import { resetOf } from './going-on.ts'
 import { isOwnQuestion, STILL_THERE } from './instructions.ts'
+import { usedUp } from './key-budget.ts'
 import type { Online } from './online.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -197,9 +199,9 @@ export class Pauses {
   }
 
   /**
-   * Goes on with paused tasks. It looks first whether the internet is there, and asks once before tasks with an API key
-   * go on, which cost money: until the request says both, nothing happens. `chosen`: the user named the tasks one by one,
-   * so each goes on with the account that it had, also when that one was paused since.
+   * Goes on with paused tasks. It looks first whether the internet is there, and asks once before tasks go on with an API
+   * key that has no budget for a month, which cost money: until the request says both, nothing happens. `chosen`: the
+   * user named the tasks one by one, so each goes on with the account that it had, also when that one was paused since.
    */
   resume(
     params: Params<'pause.resume'>,
@@ -242,7 +244,8 @@ export class Pauses {
       const reached = await Promise.all(hosts.map((host) => this.#online(host).catch(() => true)))
       if (reached.includes(false)) return { ...nothing, offline: true, pause: this.state() }
     }
-    const withKey = before.filter(({ account }) => account.kind === 'key')
+    const asksForMoney = ({ kind, budget }: Account) => kind === 'key' && budget === null
+    const withKey = before.filter(({ account }) => asksForMoney(account))
     if (withKey.length > 0 && keys === undefined) {
       const asked = withKey.map(({ chat, account }) => ({ chatId: chat.id, title: chat.title, account: account.label }))
       return { ...nothing, keys: asked, pause: this.state() }
@@ -253,7 +256,7 @@ export class Pauses {
     >
     const each: Each = { id, began, all: chatIds === null, byName, result, looked: new Map() }
     // Only what the user said yes to costs money.
-    const tasks = [...paused(), ...pausingNow()].filter(({ account }) => account.kind !== 'key' || keys === true)
+    const tasks = [...paused(), ...pausingNow()].filter(({ account }) => !asksForMoney(account) || keys === true)
     // Each up to where it has to wait for something: whatever waits for nothing has gone on when this has them all.
     const going = tasks.map(({ chat }) => this.#goOn(chat.id, each))
     if (chatIds === null) this.#leaveToBot(result.failed)
@@ -313,6 +316,9 @@ export class Pauses {
     if (all && this.#store.heldWithBot(chatId)) return stays('bot', WITH_BOT)
     if (this.#runner.hangs(chatId)) return stays('hangs', STILL_THERE)
     const own = this.#store.getAccount(turn.accountId)
+    // By name it is tried all the same: a small step may still fit.
+    if (!byName && isUsedUp(own))
+      return stays('login', `${usedUp(own)}. Set a higher one in Settings › Accounts, or choose another account.`)
     const { model, effort } = turn
     let accountId = own.id
     if (moves(own, turn)) {

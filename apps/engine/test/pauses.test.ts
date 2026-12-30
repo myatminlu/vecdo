@@ -17,6 +17,7 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  withoutBudget,
 } from './helpers.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18: a paused task ends its step first,
@@ -81,6 +82,7 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
     },
   }
   const data = join(temporaryFolder(), 'data')
+  const secrets = memorySecrets()
   const open = () =>
     startEngine(
       data,
@@ -88,7 +90,7 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
       {
         ...{
           guard: (command: string[]) => command,
-          secrets: memorySecrets(),
+          secrets,
           goOnRetryMs: 50,
           startLine: { gapMs: 0 },
         },
@@ -120,12 +122,21 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
       vi.waitFor(() => expect(typesOf(events)).toContain(type), PATIENTLY)
     return { workspace, chat, events, start, status, turns, has }
   }
-  /** The engine ends and starts again, like after a restart of the computer. */
-  const restart = async () => {
+  /** The engine ends and starts again, like after a restart of the computer. `between`: what happens meanwhile. */
+  const restart = async (between = () => {}) => {
     await engine.close()
+    between()
     engine = await open()
     client = await connect(engine)
     return client
+  }
+  /** An API key "Paid", with this budget for a month or without one. The client to go on with. */
+  const withKey = async (budget: number | null) => {
+    const id = randomUUID()
+    const key = { secret: 'sk-test-0123456789', budget: budget ?? 5 }
+    await client.request('account.add', { id, family: 'claude', label: 'Paid', key })
+    if (budget === null) await restart(() => withoutBudget(data))
+    return { id, client }
   }
   const waiting = (from: EngineClient = client) =>
     vi.waitFor(async () => {
@@ -148,6 +159,7 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
     project,
     task,
     restart,
+    withKey,
     waiting,
     pause,
     resume,
@@ -354,13 +366,9 @@ test('the hold of Pause all stays until Resume all, also when its last task goes
   )
 })
 
-test('a task with an API key whose agent still ends its step is asked about before Resume all, like a paused one', async () => {
-  const { client, agent, task, pause, resume } = await setup()
-  const keyId = randomUUID()
-  await client.request('account.add', {
-    ...{ id: keyId, family: 'claude', label: 'Paid' },
-    key: { secret: 'sk-test-0123456789', budget: 5 },
-  })
+test('a task with an API key without a budget whose agent still ends its step is asked about before Resume all, like a paused one', async () => {
+  const { agent, task, pause, resume, withKey } = await setup()
+  const { id: keyId, client } = await withKey(null)
   client.onDecision(({ id, category, status }) => {
     if (category === 'spend' && status === 'waiting') void client.request('decision.answer', { id, answer: '5' })
   })
@@ -407,13 +415,9 @@ test('a turn that the end of the engine cuts off while it is pausing is paused, 
   expect(typesOf(events)).not.toContain('turn.stopped')
 })
 
-test('Resume all says when the internet is not there, and asks before a task with an API key goes on', async () => {
-  const { client, net, task, waiting, pause, resume } = await setup()
-  const keyId = randomUUID()
-  await client.request('account.add', {
-    ...{ id: keyId, family: 'claude', label: 'Paid' },
-    key: { secret: 'sk-test-0123456789', budget: 5 },
-  })
+test('Resume all says when the internet is not there, and asks before a task goes on with an API key without a budget', async () => {
+  const { net, task, waiting, pause, resume, withKey } = await setup()
+  const { id: keyId, client } = await withKey(null)
   // How much the task may spend with the key, which it asks when it begins.
   client.onDecision(({ id, category, status }) => {
     if (category === 'spend' && status === 'waiting') void client.request('decision.answer', { id, answer: '5' })
@@ -448,6 +452,49 @@ test('Resume all says when the internet is not there, and asks before a task wit
   expect(paid.turns()).toHaveLength(1)
   // With a yes it goes on too.
   expect(await resume(null, { keys: true })).toMatchObject({ resumed: [paid.chat.id] })
+})
+
+test('Resume all goes on with an API key as far as its budget, and asks nothing', async () => {
+  const { inputs, task, pause, resume, withKey } = await setup()
+  const { id: keyId, client } = await withKey(5)
+  const paid = await task('Paid', keyId)
+  const { script, release } = step()
+  await paid.start('Build it', script)
+  await paid.has('tool.started')
+  await pause(null)
+  release()
+  await ended(paid.events)
+  expect(await paid.status()).toBe('paused')
+  expect(await resume(null)).toMatchObject({ resumed: [paid.chat.id], keys: [], failed: [] })
+  await vi.waitFor(() => expect(inputs.at(-1)).toMatchObject({ key: { left: 5 } }), PATIENTLY)
+
+  // Meanwhile another task has used the budget up. This one stays paused, says why, and costs nothing.
+  await pause(null)
+  await ended(paid.events, 2)
+  const other = await task('Other', keyId)
+  await other.start('Spend it', async function* () {
+    yield { type: 'cost', usd: 5 }
+    yield { type: 'turn.finished' }
+  })
+  await ended(other.events)
+  const started = inputs.length
+  expect(await resume(null)).toMatchObject({
+    ...{ resumed: [], keys: [], pause: { all: null } },
+    failed: [
+      {
+        ...{ chatId: paid.chat.id, title: 'Paid', reason: 'login' },
+        why: 'The budget of "Paid" for this month is used up ($5). Set a higher one in Settings › Accounts, or choose another account.',
+      },
+    ],
+  })
+  await moment()
+  expect(await paid.status()).toBe('paused')
+  expect(inputs).toHaveLength(started)
+  // Nothing of it waits for an answer, and a higher budget lets it go on.
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+  await client.request('account.change', { id: keyId, budget: 20 })
+  expect(await resume([paid.chat.id])).toMatchObject({ resumed: [paid.chat.id], keys: [], failed: [] })
+  await vi.waitFor(() => expect(inputs.at(-1)).toMatchObject({ key: { left: 15 } }), PATIENTLY)
 })
 
 test('the tasks with a command in the background are named before, and can be left out', async () => {

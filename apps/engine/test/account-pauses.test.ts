@@ -124,6 +124,15 @@ async function setup({ more = [] as string[], settings = {} as Partial<Settings>
     await client.request('account.check', { id })
     ids.set(label, id)
   }
+  /** An API key with this budget for a month, in US dollars. */
+  const addKey = async (label: string, budget: number) => {
+    const id = randomUUID()
+    const key = { secret: 'sk-test-0123456789', budget }
+    await client.request('account.add', { id, family: 'claude', label, home: null, key })
+    await client.request('account.check', { id })
+    ids.set(label, id)
+    return id
+  }
   const idOf = (label: string) => ids.get(label) ?? ''
   const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
 
@@ -170,7 +179,7 @@ async function setup({ more = [] as string[], settings = {} as Partial<Settings>
       return decision
     }, PATIENTLY)
   return {
-    ...{ clock, plan, inputs, agent, idOf, project, account, task, pause, waiting, chatOf, nameOf },
+    ...{ clock, plan, inputs, agent, idOf, project, account, addKey, task, pause, waiting, chatOf, nameOf },
     client: () => client,
     close: () => engine.close(),
     /** The engine runs again, like after a restart of the computer. */
@@ -344,6 +353,47 @@ test('with nothing left elsewhere the task stays paused, and never goes to anoth
   )
   expect(await build.status()).toBe('paused')
   expect(build.turns()).toHaveLength(1)
+})
+
+test('a task goes on with its API key when its pause is taken back, as long as its budget has room', async () => {
+  const { task, pause, client, agent, addKey } = await setup({ settings: { autoSwitch: false } })
+  const id = await addKey('Key', 5)
+  /** Its agent ends a step while the key is paused, and the user takes that back before the step has ended. */
+  const pausedMeanwhile = async (name: string, between = async () => {}) => {
+    const build = await task(name, 'Key')
+    const { script, release } = step()
+    await build.start('Build it', async function* (input, stopped) {
+      yield { type: 'cost', usd: 1 }
+      yield* script(input, stopped)
+    })
+    await build.has('tool.started')
+    // When it goes on, its agent only answers.
+    agent.script = null
+    await pause('Key', 0, { stop: true })
+    await vi.waitFor(
+      async () => expect((await client().request('pause.get', {})).pausing).toEqual([build.id]),
+      PATIENTLY,
+    )
+    await pause('Key', null)
+    await between()
+    release()
+    return build
+  }
+  const build = await pausedMeanwhile('Build')
+  await movesTo(build, 'Key')
+  expect(build.turns()[1]).toMatchObject({ text: CONTINUE })
+  expect(build.notices()).toEqual([])
+  await ended(build.events, 2)
+
+  const other = await pausedMeanwhile('Other', async () => {
+    await client().request('account.change', { id, budget: 1.5 })
+  })
+  await other.has('notice')
+  expect(other.notices().map(({ text }) => text)).toEqual([
+    'Key is not paused any more, but the task does not go on with it by itself, because the budget of "Key" for this month is used up. Press Continue to go on with it, or choose another account.',
+  ])
+  expect(await other.status()).toBe('paused')
+  expect(other.turns()).toHaveLength(1)
 })
 
 test('many tasks that stop at once are divided among the logins that have something left', async () => {

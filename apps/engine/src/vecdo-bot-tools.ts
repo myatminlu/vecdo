@@ -10,7 +10,6 @@ import {
   leftNow,
   MOST_HANDED_MS,
   methods,
-  nextAccounts,
   type Project,
   type Turn,
   type Workspace,
@@ -27,6 +26,7 @@ import type { Computer } from './computer.ts'
 import { timeOf } from './follow-ups.ts'
 import { repositoryOf } from './github.ts'
 import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
+import { costsNote } from './key-budget.ts'
 import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { loginName } from './references.ts'
@@ -43,7 +43,18 @@ import { handedOn } from './vecdo-bot-files.ts'
 import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { afterOwner } from './vecdo-bot-owner.ts'
-import { agentsMore, BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
+import {
+  agentsMore,
+  BOT_FAMILY,
+  botRules,
+  closedFor,
+  goesOnWith,
+  keysAtLimit,
+  lendable,
+  openLogins,
+  staysOnKey,
+  taskModelOf,
+} from './vecdo-bot-rules.ts'
 import type { BotSwitches } from './vecdo-bot-switch.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -81,6 +92,18 @@ const PUT_AWAY_MS = 14 * 24 * 60 * 60_000
 type Task = { workspace: Workspace; chat: Chat }
 /** A task that is being made, which no other call sees among the tasks yet. */
 type Making = Work & { projectId: string }
+/** A new task with all that it starts with. `goesOn`: what of the owner's it goes on with, for the log. */
+interface Plan {
+  project: Project
+  account: Account
+  model: string
+  effort: Effort | null
+  name: string
+  task: string
+  given: ReturnType<typeof handedOn>
+  main: Main | null
+  goesOn: string
+}
 
 const HOW_IT_IS: Record<ChatStatus, string> = {
   ...{ new: 'has not begun', running: 'works', waiting: 'waits for an answer', finished: 'finished' },
@@ -387,49 +410,89 @@ export class BotTools {
     this.#making.add(work)
     try {
       await this.#bot.freshen()
-      const { account, model } = this.#loginFor(asked.login, asked.model)
+      const { account, model, chosen } = this.#loginFor(asked.login, asked.model)
       const effort = this.#effortFor(asked.effort, account, model, asked.model !== '')
       const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
-      const { chatId: botId } = this.#store.getBot()
-      const create = methods['workspace.create'].params.safeParse({
-        ...{ id: randomUUID(), projectId: project.id, name, from: asked.from || null },
-        leadChatId: main?.chat.id ?? botId,
+      const begin = () =>
+        this.#beginTask(turn, { project, account, model, effort, name, task, given, main, goesOn }, asked.from)
+      if (!chosen) return await begin()
+      const order = { project: project.id, key: account.id, name, task: asked.task }
+      const known = [costsNote(account), this.#loginsNote(model)]
+      return await this.#withKey(async () => {
+        const { result } = await this.#place.do(turn, 'task.withKey', order, { work: begin, known })
+        return result as string
       })
-      if (!create.success) throw new BotRefused(`This does not work as a task: ${create.error.issues[0]?.message}`)
-      const workspace = await this.#workspaces.create(create.data)
-      const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
-      try {
-        // The owner may have pressed Stop while the folder was made, or taken the main chat back: then it would be a task
-        // of theirs, which the bot never starts.
-        this.#bot.mayAct()
-        if (!this.#runner.works(turn.id))
-          throw new BotRefused('The owner stopped this turn while the task was made, so nothing was started.')
-        if (main && !this.#bot.leads(chat.id)) {
-          const name = inLine(main.workspace.name, 80)
-          throw new BotRefused(`The owner took "${name}" back while the task was made, so nothing was started.`)
-        }
-        this.#bot.noteAction(
-          'start',
-          `Started "${inLine(name, 80)}" in ${project.name}, with ${account.label}.${goesOn && ` It goes on with ${goesOn}.`}`,
-          chat.id,
-        )
-        this.#tells(chat.id)
-        const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: task }
-        this.#runner.start({ ...params, ...given }, 'bot')
-      } catch (error) {
-        // Nothing has worked in it, so nothing is lost with it.
-        await this.#workspaces.delete(workspace.id).catch(() => {})
-        throw error
-      }
-      const known = account.info?.models.find(({ id }) => id === model)?.name ?? model
-      const started = `Started "${name}" (${shortId(chat.id)}) in ${project.name}, on the branch ${workspace.branch}, with ${loginName(account)} and ${known}.`
-      return main
-        ? `${started} ${this.#isTaskOf(main, chat.id, name)}`
-        : `${started} You are woken when it finishes, asks or fails.`
     } finally {
       free()
       this.#making.delete(work)
     }
+  }
+
+  async #beginTask(turn: Turn, plan: Plan, from: string): Promise<string> {
+    const { project, account, model, effort, name, task, given, main, goesOn } = plan
+    const { chatId: botId } = this.#store.getBot()
+    const create = methods['workspace.create'].params.safeParse({
+      ...{ id: randomUUID(), projectId: project.id, name, from: from || null },
+      leadChatId: main?.chat.id ?? botId,
+    })
+    if (!create.success) throw new BotRefused(`This does not work as a task: ${create.error.issues[0]?.message}`)
+    const workspace = await this.#workspaces.create(create.data)
+    const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
+    try {
+      // The owner may have pressed Stop while the folder was made, or taken the main chat back: then it would be a task
+      // of theirs, which the bot never starts.
+      this.#bot.mayAct()
+      if (!this.#runner.works(turn.id))
+        throw new BotRefused('The owner stopped this turn while the task was made, so nothing was started.')
+      if (main && !this.#bot.leads(chat.id)) {
+        const name = inLine(main.workspace.name, 80)
+        throw new BotRefused(`The owner took "${name}" back while the task was made, so nothing was started.`)
+      }
+      // Looking at their words took a while too, in which they may have paused the key or taken it off the list.
+      const closed = account.kind === 'key' && this.#closedNow(account, model)
+      if (closed) throw new BotRefused(`${loginName(account)} ${closed}, so nothing was started.`)
+      this.#bot.noteAction(
+        'start',
+        `Started "${inLine(name, 80)}" in ${project.name}, with ${account.label}.${goesOn && ` It goes on with ${goesOn}.`}`,
+        chat.id,
+      )
+      this.#tells(chat.id)
+      const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: task }
+      this.#runner.start({ ...params, ...given }, 'bot')
+    } catch (error) {
+      // Nothing has worked in it, so nothing is lost with it.
+      await this.#workspaces.delete(workspace.id).catch(() => {})
+      throw error
+    }
+    const known = account.info?.models.find(({ id }) => id === model)?.name ?? model
+    const started = `Started "${name}" (${shortId(chat.id)}) in ${project.name}, on the branch ${workspace.branch}, with ${loginName(account)} and ${known}.`
+    return main
+      ? `${started} ${this.#isTaskOf(main, chat.id, name)}`
+      : `${started} You are woken when it finishes, asks or fails.`
+  }
+
+  /** Why an account may not be used any more, as it is in this moment. */
+  #closedNow = ({ id }: Account, model: string): string | null =>
+    closedFor(this.#store.getAccount(id), model, botRules(this.#store))
+
+  /** Starts a task with a key that the bot named, once their words are found to ask for it. */
+  async #withKey(does: () => Promise<string>): Promise<string> {
+    try {
+      return await does()
+    } catch (error) {
+      if (!(error instanceof NotInTheirPlace) || error.may.how !== 'card') throw error
+      throw new BotRefused(
+        'Nothing was started. Full permission is off there, so only the owner starts a task with an API key: in a new task of the app, where they choose it. Without login the task starts on a login.',
+      )
+    }
+  }
+
+  /** Whether a login could do it now, for the check: they may have said "when the logins are used up". */
+  #loginsNote(model: string): string {
+    const open = openLogins(this.#store, (account) => taskModelOf(this.#store, account) ?? model)
+    return open.length > 0
+      ? `These logins cost no money by use, and it could start on one of them now instead: ${open.map(loginName).join(', ')}.`
+      : 'It could start on no login now: none that they ticked has anything left for it.'
   }
 
   /**
@@ -798,8 +861,12 @@ export class BotTools {
     afterOwner(this.#store, turn, ({ type }) => type === card)
   }
 
-  /** The login and model of a new task: the one it names when that may be used, else the one with the most left. */
-  #loginFor(which: string, wanted: string): { account: Account; model: string } {
+  /**
+   * The login and model of a new task: the one it names when that may be used, else the one with the most left. Where
+   * nothing is left of the logins, a ticked API key, once the user turned that on. `chosen`: the bot named a key that
+   * would not be taken by itself, so their words of this turn have to ask for it.
+   */
+  #loginFor(which: string, wanted: string): { account: Account; model: string; chosen?: boolean } {
     const rules = botRules(this.#store)
     const usable = (account: Account) => wanted || taskModelOf(this.#store, account)
     const open = openLogins(this.#store, usable)
@@ -809,9 +876,13 @@ export class BotTools {
       if (!account) throw new BotRefused(`There is no login "${which}". You may use: ${others()}.`)
       const closed = closedFor(account, usable(account), rules)
       if (closed) throw new BotRefused(`${loginName(account)} ${closed}. You may use: ${others()}.`)
-      return { account, model: this.#modelOf(account, wanted) }
+      const chosen = account.kind === 'key' && !keysAtLimit(this.#store, usable).some(({ id }) => id === account.id)
+      return { account, model: this.#modelOf(account, wanted), chosen }
     }
-    const fit = open.filter(({ info }) => !wanted || info?.models.some(({ id }) => id === wanted))
+    const has = ({ info }: Account) => !wanted || (info?.models.some(({ id }) => id === wanted) ?? false)
+    const fit = open.filter(has)
+    const [key] = keysAtLimit(this.#store, usable).filter(has)
+    if (key) return { account: key, model: this.#modelOf(key, wanted) }
     if (fit.length === 0) {
       throw new BotRefused(
         wanted && open.length > 0
@@ -1065,7 +1136,7 @@ export class BotTools {
     const free = this.#bot.reserve(more, 0)
     try {
       await this.#bot.freshen()
-      const { account, model, effort } = this.#goesOnWith(last && this.#store.goesOnAs(last))
+      const { account, model, effort } = this.#goesOnWith(last && this.#store.goesOnAs(last), workspace)
       this.#bot.mayAct()
       // The limits took a while to come: the owner may have taken it back or paused it meanwhile.
       if (!this.#bot.leads(chat.id))
@@ -1086,26 +1157,33 @@ export class BotTools {
     }
   }
 
-  /** With what a task of the user goes on: what it has, also what is kept for them there, and never another login. */
+  /**
+   * With what a task of the user goes on: what it has, also what is kept for them there, or an API key that they chose
+   * there while its budget has room, and never another login.
+   */
   #theirsGoesOn(name: string, last: Turn | null): { account: Account; model: string; effort: Effort | null } {
     if (!last)
       throw new BotRefused(`"${name}" has not begun, so the owner chooses its login there, or you start a new task.`)
     const account = this.#store.getAccount(last.accountId)
-    const closed = closedFor(account, last.model, { logins: [account.id], keep: 0 }, this.#now())
+    const closed = closedFor(account, last.model, { logins: [account.id], keys: [account.id], keep: 0 }, this.#now())
     if (closed) throw new BotRefused(`"${name}" cannot go on now: ${loginName(account)} ${closed}. Tell the owner.`)
     return { account, model: last.model, effort: last.effort }
   }
 
-  /** Who goes on with a task that has ended: its own login while the bot may use it, else another one by the same rule. */
-  #goesOnWith(last: Turn | null): { account: Account; model: string; effort: Effort | null } {
+  /**
+   * Who goes on with a task that has ended: its own login while the bot may use it, or its own API key while its budget
+   * has room, else another one by the same rule.
+   */
+  #goesOnWith(last: Turn | null, workspace: Workspace): { account: Account; model: string; effort: Effort | null } {
     if (!last) return { ...this.#loginFor('', ''), effort: null }
-    const rules = botRules(this.#store)
     const own = this.#store.getAccount(last.accountId)
-    const { model, effort } = last
-    if (closedFor(own, model, rules) === null) return { account: own, model, effort }
-    const [other] = nextAccounts(this.#store.listAccounts(), own, model).filter(
-      (account) => closedFor(account, model, rules) === null,
-    )
+    const { model, effort, chatId } = last
+    const stays =
+      own.kind === 'key'
+        ? staysOnKey(this.#store, own, workspace)
+        : closedFor(own, model, botRules(this.#store)) === null
+    if (stays) return { account: own, model, effort }
+    const [other] = goesOnWith(this.#store, chatId, own, model)
     if (other) return { account: other, model, effort }
     return { ...this.#loginFor('', ''), effort: null }
   }
