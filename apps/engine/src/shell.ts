@@ -357,6 +357,12 @@ function readSh(text: string, outer?: LineParts): Call[] {
       i = end
     } else if (RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
       throw new UnreadableLine('The line runs commands in the braces after a $.')
+    } else if (c === '$' && !afterDollar() && (cutAt(text, i) ?? sumAt(text, i))) {
+      // ${name%% *} and $((n + 1)): one word, in which nothing runs.
+      const cut = cutAt(text, i)
+      const all = cut ?? sumAt(text, i)?.text ?? ''
+      add(cut ?? '$()', false, SPLITS + all)
+      i += all.length - 1
     } else if (c === '$' && next === '(') {
       const end = endOfParentheses(text, i + 1)
       calls.push(...callsInSh(text.slice(i + 2, end), parts))
@@ -647,6 +653,20 @@ function endOfBackticks(text: string, start: number): number {
 /** The command in `…`, where a \ in front of `, $ or \ only says that they are of it, like in `echo \`date\``. */
 const inBackticks = (text: string) => text.replace(/\\([`$\\])/g, '$1')
 
+/** The name of a variable and the pattern of what is cut off its value, whose spaces and * are of no word and no file. */
+export const CUT = String.raw`[A-Za-z_]\w*(?:%%?|##?)[\w !#%*+,./:=?@[\]^~-]*`
+const CUTS = new RegExp(`^\\$\\{${CUT}\\}`)
+/** Numbers and names with what computes them between, and nothing else: no shell takes it for the commands of $( (…) ). */
+const SUM = /^\$\(\(\s*(\w+(?:\s*[-+*/%]\s*\w+)*)\s*\)\)/
+/** How far such a word may go. */
+const LONGEST = 200
+/** What stands in a text at a $ that begins ${name%% *}: the value of a variable without a part of it. */
+const cutAt = (text: string, at: number): string | undefined => CUTS.exec(text.slice(at, at + LONGEST))?.[0]
+/** What stands in a text at a $ that begins $((n + 1)), with the names in it, whose values some shells compute too. */
+export function sumAt(text: string, at: number): { text: string; names: string[] } | null {
+  const [all, sum = ''] = SUM.exec(text.slice(at, at + LONGEST)) ?? []
+  return all === undefined ? null : { text: all, names: sum.match(/\b[A-Za-z_]\w*/g) ?? [] }
+}
 /** ${ …; } and ${| …; } of bash 5.3 and zsh, which run what stands in them like $( … ). */
 const RUNS_IN_BRACES = /^\$\{[\s|]/
 
@@ -733,6 +753,8 @@ function substitutionsIn(text: string): string[] {
     if (text[i] === '\\') i++
     else if (RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
       throw new UnreadableLine('The line runs commands in the braces after a $.')
+    } else if (text[i] === '$' && text[i - 1] !== '$' && sumAt(text, i)) {
+      i += (sumAt(text, i)?.text.length ?? 1) - 1
     } else if (text[i] === '$' && text[i + 1] === '(') {
       const end = endOfParentheses(text, i + 1)
       found.push(text.slice(i + 2, end))

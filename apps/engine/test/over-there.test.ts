@@ -89,6 +89,36 @@ const LOOKS = [
   // The container by what docker says, in each way to ask it.
   'docker exec $(docker ps -aqf name=db -f status=running) ls /srv',
   'docker exec $(docker ps -q --no-trunc --filter name=db | head -1) ls /srv',
+  'docker exec $(docker ps -qf name=^shop-db$) ls /srv',
+  // By a name that the line itself gives, also in a text in quotes in quotes.
+  'for s in api worker; do C=$(docker ps -q --filter name=^shop-$s); docker inspect --format "$s {{.State.Status}}" $C; done',
+  'W=$(docker ps -q --filter name=^shop-worker); echo "found: $(docker exec $W sh -c "grep -rl \\"waiting for\\" dist | wc -l")"',
+  'db=shop-db-1; docker exec $db sh -c "psql -U \\"\\$POSTGRES_USER\\" -d shop -Atc \\"select count(*) from orders\\""',
+  'docker image inspect $(docker ps -q --filter name=^shop-api | xargs docker inspect --format "{{.Image}}") --format "{{.Created}}"',
+  // What runs there, and what the settings of its programs come to.
+  'pgrep -c -f "docker compose|docker build|buildx build"; pgrep -af "seq 350|rsync" | cut -c1-90',
+  'systemctl --failed --no-legend | head -5',
+  'sshd -t && echo "sshd: ok"; sshd -T | grep -E "^(permitrootlogin|passwordauthentication)"',
+  'dockerd --validate --config-file /etc/docker/daemon.json 2>&1 | tail -2',
+  'for u in https://shop.example/ https://api.shop.example/; do curl -s -m 15 -D - -o /dev/null "$u" | grep -iE "^HTTP|^server" | tr -d "\\r"; done',
+  'curl -sD- -o /dev/null http://localhost:3000; curl -s --dump-header /dev/null http://localhost:3000',
+  'networkctl --no-pager --no-legend list | head -12; networkctl status',
+  // Since when, and who asks.
+  'journalctl -u shop --since "-10 min" --until -5m --no-pager -o cat | tail -5',
+  'docker logs --since 36h $(docker ps -qf name=^shop\\\\. | head -1) 2>&1 | grep -iE "clean|prune" | tail -12',
+  'find /etc -xdev -type f -newermt "$(uptime -s)" -not -path "/etc/ssl/*"',
+  `docker logs --since "$(date -u -d '10 minutes ago' +%FT%TZ)" web 2>&1 | wc -l`,
+  `me=\${SSH_CLIENT%% *}; docker logs --since 5m web 2>&1 | grep -F "auth/login" | tail -1 | grep -qF "$me" && echo same`,
+  `f=/srv/shop/logs/app.log; ls -l "\${f%/*}" "/srv/shop/old/\${f##*/}"`,
+  // Code of Python that opens files only to read them.
+  `python3 -c 'import json; s = json.load(open("/srv/shop/status.json")); print(len(s.get("jobs", [])))'; date`,
+  'python3 -I -c "\nimport json\nprint(json.load(open(\\"/srv/shop/status.json\\"))[\\"slots\\"])\n" | cut -c1-300',
+  "python3 - <<'PY'\nimport json\nprint(json.load(open('/srv/shop/status.json')))\nPY\ndate",
+  "cat /srv/shop/a.json | python3 -c 'import json, sys; print(json.load(sys.stdin)[0])'",
+  // Loops that wait, or go over numbers.
+  'for i in $(seq 1 20); do c=$(pgrep -fc "[d]ocker-compose -p shop"); [ "$c" = 0 ] && break; sleep 5; done; echo "running: $c"',
+  'i=0; until curl -sf http://localhost:3000/health || [ $i -ge 30 ]; do i=$((i+1)); sleep 2; done; echo "$i $((i * 2)) seconds"',
+  'for p in $(seq 3000 3004); do curl -s -o /dev/null -w "%{http_code}\\n" http://localhost:$p; done',
 ]
 
 test('what only looks at a server needs nobody, with Full access and without', () => {
@@ -283,6 +313,7 @@ test('the question names the real thing, and says "Delete data" only of what del
     'ssh -N -L 5432:localhost:5432 shop-1': [RUNS_THERE],
     // A file with keys there.
     'ssh shop-1 cat /root/.ssh/id_rsa': ['secret: Read a password or key?'],
+    [over(`python3 -c 'print(open("/root/.ssh/id_rsa").read())'`)]: ['secret: Read a password or key?'],
   }
   for (const [line, titles] of Object.entries(lines)) {
     expect(ALL_TITLES(asked(line)), line).toEqual(titles)
@@ -373,6 +404,9 @@ const LOSES = [
   ...['. /srv/env.sh', './cleanup.sh', 'make clean', 'npm run reset', "python3 -c 'import os; os.remove(1)'"],
   ...['kubectl exec web -- ./cleanup.sh', 'docker exec -i db psql -U shop'],
   // Statements that write, or run something.
+  ...[`python3 -c 'open("/srv/shop/a.json", "w")'`, "python3 -c 'import os; os.remove(1)' a", 'python3 x.py'],
+  ...["python3 - <<'PY'\nopen('/srv/a', 'w')\nPY", 'python3 -m json.tool', 'python3 -X importtime -c "print(1)"'],
+  ...['read c; python3 -c "$c"', "python3 -i -c 'print(1)'"],
   ...["psql -c 'drop table users'", 'psql -c "select 1; update users set admin = true"', 'psql -f /srv/x.sql'],
   ...[
     "psql -c 'select 1' -c 'update users set admin = true'",
@@ -395,6 +429,14 @@ const LOSES = [
   ],
   ...['redis-cli flushall', 'redis-cli --rdb /etc/x', 'redis-cli --tls set get x'],
   ...["mongosh --eval 'db.a.find().forEach(d => db.b.insertOne(d))'"],
+  // In what counts, cuts a value or lists, and what is run for a value that looks like a number.
+  ...[
+    'for i in $(seq 1 20; rm -rf /srv); do ls; done',
+    'echo $((1 + $(rm -rf /srv)))',
+    'i=0; echo $((i+1)); rm -rf /srv',
+  ],
+  ...[`echo \${x%%$(rm -rf /srv)}`, `echo "\${x%% \`rm -rf /srv\`}"`],
+  ...[`me=\${SSH_CLIENT%% *}; rm -rf /srv`, `me=\${SSH_CLIENT%% *; rm -rf /srv; }`, 'echo $((ls); (rm -rf /srv))'],
 ]
 
 /** What only looks like reading, and writes, changes or runs something there: asked as what runs there. */
@@ -417,6 +459,49 @@ const HIDES = [
     'docker exec web node x.js',
     'docker run --rm -v /:/x alpine ls /x',
     'docker -H tcp://b.example:2375 rm web',
+  ],
+  // One word of the same program that ends, starts or writes something.
+  ...[
+    'pkill -f "docker compose"',
+    'kill $(pgrep -f shop)',
+    'python3',
+    'pgrep -f shop | xargs kill',
+    'systemctl --failed restart shop',
+  ],
+  ...[
+    'networkctl down eth0',
+    'networkctl --no-pager reload',
+    'journalctl --since -10m --rotate',
+    'systemctl --failed reset-failed',
+    'systemctl --now disable shop',
+    'sshd',
+    'sshd -D',
+    'sshd -f /tmp/x',
+    'dockerd',
+  ],
+  ...['dockerd --validate=false', 'dockerd --validate --validate=false', 'curl -s -D /etc/cron.d/x https://a.example'],
+  ...[
+    'curl -sD /srv/x https://a.example',
+    'curl --dump-header=/srv/x https://a.example',
+    'mkdir -p /srv/shop/$((RANDOM))',
+  ],
+  // A name of a container that is no name, by what someone wrote there.
+  ...[
+    'docker exec $(docker ps -q --filter name=^shop- --format "{{.Command}}") ls',
+    's=$(cat x); docker exec $(docker ps -q -f name=$s) ls',
+  ],
+  ...[
+    's="x --format {{.Command}}"; docker exec $(docker ps -q -f name=$s) ls',
+    'docker exec $(docker ps -q | xargs docker inspect -f "{{.Config.Cmd}}") ls',
+  ],
+  // A number that nobody knows, which some shells compute once more.
+  ...[
+    'read i; echo $((i+1))',
+    'echo $((UID+1))',
+    'i=$(cat x); echo $((i+1))',
+    'echo $((x[1]))',
+    'echo $((i=5))',
+    'seq -f "%g rm" 3 | sh',
   ],
   // What stands in quotes, where csh begins a new line in them.
   'grep "a\nrm -rf /srv #" b',
@@ -528,7 +613,7 @@ test('a line counts as read only where every shell reads it as Vecdo does', () =
     ...['echo "a \\"; rm -rf /srv; echo "\\"', `echo "\\"" '"; rm -rf /srv #'`, 'echo "a \\"\nrm -rf /srv\n\\" "'],
     ...['find /srv -name "\\" -o -type f -delete -o -name "\\"', 'echo "a \\"\\\\\n; rm -rf /srv; echo "\\"'],
     // Functions, lists, arithmetic, and what zsh or ksh run for a file.
-    ...['f() { ls; }', 'a=(ls)', 'echo $((1))', 'ls (a)', 'cat =(ls)', `echo \${a:=b}`, `echo \${a[1]}`, '[[ a ]]'],
+    ...['f() { ls; }', 'a=(ls)', 'echo $((a[1]))', 'ls (a)', 'cat =(ls)', `echo \${a:=b}`, `echo \${a[1]}`, '[[ a ]]'],
     ...['case a in esac', 'let a=1', 'time ls', 'select a in b; do ls; done'],
     // Letters that only some shells take for a space, or that Windows runs something after.
     ...['ls\u00a0a', 'ls\ra', 'ls\u000ba', "echo 'a & del /q C:\\x'"],

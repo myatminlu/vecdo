@@ -91,6 +91,69 @@ export function onlyEdits(code: string): boolean {
 }
 
 /**
+ * The names after a dot that write, make or open a file, or show the variables of the system, which can be passwords.
+ * `open` stands there for that of a path or of another module: the one of Python itself is looked at by its words.
+ */
+const MORE_THAN_READS = split('open write_text write_bytes mkdir makedirs environ expandvars')
+/** Those that move or copy a file where they stand after a path, and only make another text or list after these. */
+const MOVES_FILES = split('replace copy')
+
+/**
+ * All of `code` only reads files, computes and prints: it opens a file with nothing but the words for reading it, so that
+ * what it writes goes nowhere but to who runs it.
+ */
+export function onlyReads(code: string): boolean {
+  if (!onlyEdits(code)) return false
+  const tokens = tokensOf(code, 0) ?? []
+  const text = (at: number) => tokens[at]?.text
+  let hasPaths = false
+  let moves = false
+  for (let at = 0; at < tokens.length; at++) {
+    const { kind, text: name } = tokens[at] as Token
+    // '{0.environ}'.format(os) shows them too.
+    if (kind === 'text' && name.includes('environ')) return false
+    if (kind !== 'name') continue
+    // Python 2 opens a file with this name as well.
+    if (name === 'file' && text(at + 1) === '(') return false
+    if (/^(?:os|pathlib)$/.test(name)) hasPaths = true
+    if (MOVES_FILES.has(name)) moves = true
+    const isOpen = name === 'open' && text(at - 1) !== '.' && text(at - 1) !== 'import' && text(at + 1) === '('
+    if (isOpen ? !opensToRead(argumentsAt(tokens, at + 1)) : MORE_THAN_READS.has(name)) return false
+  }
+  return !(hasPaths && moves)
+}
+
+/** The arguments of a call whose ( is at `start`. */
+function argumentsAt(tokens: readonly Token[], start: number): Token[][] {
+  const found: Token[][] = [[]]
+  let depth = 0
+  for (let at = start + 1; at < tokens.length; at++) {
+    const token = tokens[at] as Token
+    if (token.kind === 'line') continue
+    if (token.kind === 'sign' && /[)\]}]/.test(token.text) && depth-- === 0) break
+    if (token.kind === 'sign' && OPENS[token.text]) depth++
+    if (depth === 0 && token.kind === 'sign' && token.text === ',') found.push([])
+    else found.at(-1)?.push(token)
+  }
+  return found.filter((words) => words.length > 0)
+}
+
+/** open(…) with a file, and besides it only what says that it is read, and how its letters are. */
+function opensToRead(all: readonly Token[][]): boolean {
+  return all.every((words, n) => {
+    const [first, second, third] = words
+    if (first?.kind === 'sign' && first.text === '*') return false
+    const isReading = (token?: Token) => token?.kind === 'text' && /^(?:[rtb]|r[tb]|[tb]r)$/.test(token.text)
+    if (first?.kind === 'name' && second?.text === '=' && third?.text !== '=') {
+      if (first.text === 'file') return true
+      if (words.length !== 3) return false
+      return first.text === 'mode' ? isReading(third) : /^(?:encoding|errors|newline|buffering)$/.test(first.text)
+    }
+    return n === 0 || (n === 1 && words.length === 1 && isReading(first))
+  })
+}
+
+/**
  * The texts of Python code with where they stand, none of a comment, in which a quote like that of "it's" would pair with
  * the next one: `null` where it cannot tell them for sure.
  */

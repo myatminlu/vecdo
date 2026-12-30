@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { onlyEdits } from '../src/only-edits.ts'
+import { onlyEdits, onlyReads } from '../src/only-edits.ts'
 
 // Python that agents change files with names commands only in its texts. What makes it more than that is written here in
 // each way that a review thought of: whoever adds a name to the lists of only-edits.ts looks here first.
@@ -103,6 +103,63 @@ test('what Python reads in another way than it looks is not taken as text', () =
     `print(1))`,
   ])
     expect(onlyEdits(code), code).toBe(false)
+})
+
+test('code that opens files only to read them, and prints, changes nothing', () => {
+  for (const code of [
+    `import json\ns = json.load(open("/srv/shop/status.json"))\nprint(list(s.keys()))`,
+    `import json,time\ns=json.load(open('a.json'))\nprint([(x.get("slot"), x["state"]) for x in s.get("slots", [])], time.time() - s["time"])`,
+    `import json, sys\nfor line in sys.stdin: print(json.dumps(json.loads(line))[:200])`,
+    `with open('a.csv', 'r', encoding='utf-8', newline='') as f:\n    print(sum(1 for _ in f))`,
+    `print(open(file='a', mode='rb').read()[:4], open('b', "rt").read().replace('a', 'b'))`,
+    `import os\nprint(os.path.getsize('a'), sorted(os.listdir('/srv'))[:3])`,
+    `import re, sys\nsys.stdout.write(re.sub('a', 'b', open('a').read()))`,
+    `from pathlib import Path\nprint(Path('a').read_text()[:100])`,
+  ])
+    expect(onlyReads(code), code).toBe(true)
+})
+
+test('and what writes, makes or moves a file is more, in whatever way it says it', () => {
+  for (const code of [
+    `open('a', 'w')`,
+    `open('a', mode='a').write('x')`,
+    `open(mode='w', file='a')`,
+    `open(*['a', 'w'])`,
+    `open('a', *'w')`,
+    `open('a', **{'mode': 'w'})`,
+    `m = 'w'\nopen('a', m)`,
+    `open('a', 'r' if 0 else 'w')`,
+    `open('a', 'r' 'w')`,
+    `open('a', 'r+')`,
+    `open('a', 'r', opener=print)`,
+    `f = open\nf('a', 'w')`,
+    `file('a', 'w')`,
+    `[open][0]('a', 'w')`,
+    `print(f"{open('a', 'w')}")`,
+    `print(open(open('a', 'w').name))`,
+    `from io import open as see\nsee('a', 'w')`,
+    `import io\nio.open('a', 'w')`,
+    `import gzip\ngzip.open('a', 'wb')`,
+    `from pathlib import Path\nPath('a').open('w')`,
+    `from pathlib import Path\nPath('a').write_text('')`,
+    `from pathlib import Path\nPath('a').replace('b')`,
+    `from pathlib import Path\nPath('a').copy('b')`,
+    `from pathlib import Path\nPath('a').mkdir()`,
+    `import os\nos.replace('a', 'b')`,
+    `import os as x\nx.replace('a', 'b')`,
+    `from os import replace as show\nshow('a', 'b')`,
+    `import os\nos.makedirs('a')`,
+    // What comes from its variables may be a password.
+    `import os\nprint(os.environ)`,
+    `from os import environ as e\nprint(dict(e))`,
+    `import os\nprint(os.path.expandvars('$DB_PASSWORD'))`,
+    `import os\nprint('{0.environ}'.format(os))`,
+    // And all that is more than an edit.
+    `import os\nos.system('ls')`,
+    `import os\nos.remove('a')`,
+    `import urllib.request\nurllib.request.urlopen('https://shop.example')`,
+  ])
+    expect(onlyReads(code), code).toBe(false)
 })
 
 test('it is quick, also with code that is made to be slow', () => {

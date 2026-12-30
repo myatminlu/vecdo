@@ -34,8 +34,8 @@ const ALWAYS = split(
   `cat head tail ls df du free uptime uname whoami id pwd wc stat which whereis type echo cut ps grep egrep fgrep tr nl
   tac rev paste join comm cmp diff fold expand unexpand column sha1sum sha224sum sha256sum sha384sum sha512sum shasum
   md5sum md5 b2sum cksum basename dirname realpath readlink seq nproc lscpu lsblk lsmem lsmod getconf vmstat mpstat w
-  who users groups last locale zcat gzcat xzcat bzcat strings od hexdump netstat findmnt true false : sleep cd pushd
-  popd wait`,
+  who users groups last locale zcat gzcat xzcat bzcat strings od hexdump netstat findmnt pgrep true false : sleep cd
+  pushd popd wait`,
 )
 /** Whether a program only shows something whatever words it gets, also those that nobody can read first. */
 export const showsAlways = (program: string) => ALWAYS.has(program)
@@ -314,6 +314,8 @@ const CURL_ALONE =
   /^(-[sSfkLIigv46#]+|--(silent|show-error|fail|insecure|location|head|include|get|verbose|compressed|http1\.1|http2|ipv4|ipv6|no-progress-meter|fail-with-body))$/
 const CURL_VALUED =
   /^(-[mwHAer]|--(max-time|connect-timeout|write-out|header|user-agent|resolve|retry|retry-delay|max-redirs|range|referer|connect-to|interface))$/
+/** Those that name a file: of the answer, and of what comes before it. */
+const CURL_FILES = /^--(output|dump-header)$/
 /** curl of a page, whose answer it shows or throws away: nothing that it sends, saves or reads its options from. */
 const curl: Shows = (args) => {
   let pages = 0
@@ -327,13 +329,14 @@ const curl: Shows = (args) => {
       continue
     }
     const [name = '', inline] = arg.startsWith('--') ? arg.split(/=(.*)/s) : [arg]
-    // Letters together, the last of which takes the next word, like -sSo /dev/null or -sm 5.
-    const last = /^-[sSfkLIigv46#]*([omwX])$/.exec(arg)?.[1]
+    // Letters together, the last of which takes the next word or the rest of its own, like -sSo /dev/null, -sm 5 or -D-.
+    const [, last, stuck] = /^-[sSfkLIigv46#]*(?:([omwXD])|([oD])(?:-|\/dev\/null))$/.exec(arg) ?? []
+    if (stuck !== undefined) continue
     const value = inline ?? args[++n]
     if (value === undefined || value.startsWith('@') || /%output\{/.test(value)) return false
     if (name === '--request' || last === 'X') {
       if (!/^(GET|HEAD)$/.test(value)) return false
-    } else if (name === '--output' || last === 'o') {
+    } else if (CURL_FILES.test(name) || /^[oD]$/.test(last ?? '')) {
       if (!/^(\/dev\/null|-)$/.test(value)) return false
     } else if (!CURL_VALUED.test(name) && last === undefined) return false
   }
@@ -347,6 +350,11 @@ const SORT =
 const SOCKETS =
   /^(-[nrlaoteuipTsbEHOZz46xdwSMQ]+|--(numeric|resolve|all|listening|options|extended|memory|processes|threads|info|summary|tcp|udp|raw|unix|ipv4|ipv6|no-header|oneline))$/
 const UNITS = /^(--(no-pager|user|system|all|quiet|full|no-legend|plain|failed|type=[\w,-]+|state=[\w,-]+)|-[aql]+)$/
+
+const UNIT_VERBS = verb(
+  /^(status|is-active|is-enabled|is-failed|is-system-running|list-units|list-timers|list-unit-files|list-sockets|list-jobs|list-dependencies|show|cat|get-default)$/,
+  UNITS,
+)
 
 /** Programs that only show something with the right words. */
 const SHOWS: Record<string, Shows> = {
@@ -364,17 +372,20 @@ const SHOWS: Record<string, Shows> = {
   zgrep: (args) => known(args) && !args.some((arg) => arg.includes('\n')),
   sort: only(SORT),
   uniq: only(/^(-[cdDuiz]+|--(count|repeated|unique|ignore-case))$/, 1),
-  journalctl: only(JOURNAL),
-  systemctl: verb(
-    /^(status|is-active|is-enabled|is-failed|is-system-running|list-units|list-timers|list-unit-files|list-sockets|list-jobs|list-dependencies|show|cat|get-default)$/,
-    UNITS,
-  ),
+  // Also since -10m, which is no option.
+  journalctl: (args) =>
+    only(JOURNAL)(
+      args.filter((arg, n) => !(/^-\d+ ?[a-z]+$/.test(arg) && /^--(since|until)$|^-[SU]$/.test(args[n - 1] ?? ''))),
+    ),
+  // Without a verb it lists the units, like with --failed.
+  systemctl: (args) => args.every((arg) => UNITS.test(arg)) || UNIT_VERBS(args),
   service: (args) => (args.length === 2 && args[1] === 'status') || args.join(' ') === '--status-all',
   loginctl: (args) =>
     args.length === 0 || verb(/^(list-\w+|(user|session|seat)-status|show-\w+)$/, /^--no-(pager|legend)$/)(args),
   timedatectl: (args) =>
     args.length === 0 || verb(/^(status|show|list-timezones|timesync-status|show-timesync)$/, /^--no-pager$/)(args),
   hostnamectl: (args) => args.length === 0 || args.join(' ') === 'status',
+  networkctl: (args) => args.every((arg) => UNITS.test(arg)) || verb(/^(list|status|lldp)$/, UNITS)(args),
   ...{ docker, 'docker-compose': compose, kubectl, oc: kubectl, git },
   podman: (args) => DOCKER.test(args.join(' ')),
   ss: only(SOCKETS),
@@ -444,6 +455,11 @@ const SHOWS: Record<string, Shows> = {
   zstdcat: only(/^-[qvT0-9]+$/),
   base64: only(/^(-[dDi]|-w\d*|--(decode|ignore-garbage|wrap=\d+))$/),
   nginx: (args) => /^(-[tT]( -q)?|-tq|-q -[tT])$/.test(args.join(' ')),
+  // Only a look at its settings, with -C as they are for one who signs in.
+  sshd: (args) =>
+    args.some((arg) => /^-q?[tT]$/.test(arg)) &&
+    args.every((arg, n) => /^(-q?[tT]|-q|-C)$/.test(arg) || args[n - 1] === '-C'),
+  dockerd: (args) => /^--validate( --config-file[ =]\/[\w./-]+)?$/.test(args.join(' ')),
   supervisorctl: (args) => args[0] === 'status',
   apt: apt(/^(list|show|search|policy)$/),
   'apt-cache': apt(/^(policy|show|showpkg|search|madison|depends|rdepends|stats|pkgnames)$/),

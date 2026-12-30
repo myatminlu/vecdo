@@ -1,10 +1,12 @@
 import { type Client, clientIn, composeStart, dockerGlobals, withoutWrappers, wordsShown } from './databases.ts'
+import { onlyReads, textsOfPython } from './only-edits.ts'
 import { secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   AS_TEXT,
   ASSIGNMENT,
   asText,
   type Call,
+  CUT,
   callsIn,
   endOfParentheses,
   ownWords,
@@ -13,6 +15,7 @@ import {
   SPLITS,
   SPREADS,
   shellRuns,
+  sumAt,
 } from './shell.ts'
 import {
   isHarmlessName,
@@ -84,7 +87,7 @@ export function readsOnly(command: string): boolean {
 // ---- How shells read a line ----
 
 /** ${NAME}, its length, a value in its place and a part cut off: what computes or runs nothing. */
-const PARAMETER = /^\$\{(?:#?[A-Za-z_]\w*|[A-Za-z_]\w*:?-[\w./:@%+=, -]*|[A-Za-z_]\w*(?:%%?|##?)[\w.*/?-]*)\}/
+const PARAMETER = new RegExp(String.raw`^\$\{(?:#?[A-Za-z_]\w*|[A-Za-z_]\w*:?-[\w./:@%+=, -]*|${CUT})\}`)
 const VARIABLE = /^\$(?:[A-Za-z_]\w*|[?#$!@*\d-])/
 /** << with its word, plain or in quotes, and nothing stuck to it. */
 const HEREDOC = /^<<(-?)[ \t]*(?:([\w.-]+)|'([\w.-]+)'|"([\w.-]+)")(?=[\s;|&<>)]|$)/
@@ -100,9 +103,10 @@ const OF_WINDOWS =
  * A line looked at letter by letter, `null` where not every shell reads it as Vecdo does, so that something in it could
  * run unseen: letters that only some take for a space, escapes that not all know, arithmetic, which runs what stands in
  * the brackets of a name, functions, lists, and what zsh runs for a file. `forces`: it has a > that also writes over a
- * file after `set -C`, like >|. `lines`: the lines in its quotes, but the first of each, which csh begins anew.
+ * file after `set -C`, like >|. `lines`: the lines in its quotes, but the first of each, which csh begins anew. `sums`:
+ * the names in its $((n + 1)), which run nothing where their values are numbers.
  */
-export function asShellsRead(text: string): { forces: boolean; lines: string[] } | null {
+export function asShellsRead(text: string): { forces: boolean; lines: string[]; sums: string[] } | null {
   // Only a space, a tab and a new line part words. A letter that only looks like one hides what comes after its #.
   if (/[^\S \t\n]|[\uE000-\uF8FF]/.test(text) || OF_WINDOWS.test(text)) return null
   if ([...text].some((letter) => letter < ' ' && letter !== '\t' && letter !== '\n')) return null
@@ -110,11 +114,18 @@ export function asShellsRead(text: string): { forces: boolean; lines: string[] }
   let forces = false
   let escapes = false
   const lines: string[] = []
+  const sums: string[] = []
   let heredocs: { end: string; tabs: boolean; expands: boolean }[] = []
 
   const dollar = (inQuotes: boolean): boolean => {
     const next = text[at + 1]
     if (next === '(') {
+      const sum = sumAt(text, at)
+      if (sum) {
+        sums.push(...sum.names)
+        at += sum.text.length
+        return true
+      }
       if (text[at + 2] === '(') return false
       at += 2
       return commands(true)
@@ -271,7 +282,7 @@ export function asShellsRead(text: string): { forces: boolean; lines: string[] }
     }
     return ends() && !nested
   }
-  return commands(false) && heredocs.length === 0 && !(escapes && isOtherToCsh(text)) ? { forces, lines } : null
+  return commands(false) && heredocs.length === 0 && !(escapes && isOtherToCsh(text)) ? { forces, lines, sums } : null
 }
 
 /**
@@ -307,19 +318,29 @@ type Values = Map<string, readonly string[] | null>
 
 /** Lists of containers, a date, and names of the system: letters that neither end a word nor begin an option. */
 const LISTS_CONTAINERS =
-  /^docker(?: container)? (?:ps|ls)(?: (?:-[alq]+|--all|--latest|--quiet|--no-trunc|(?:-[alq]*f|--filter)[ =]['"]?[\w.=/:-]+['"]?|-n ?1|--format[ =]['"]?\{\{ ?\.(?:ID|Names) ?\}\}['"]?))*$/
+  /^docker(?: container)? (?:ps|ls)(?: (?:-[alq]+|--all|--latest|--quiet|--no-trunc|(?:-[alq]*f|--filter)[ =]['"]?(?:[\w.=/:^-]|\\{1,2}\.)+\$?['"]?|-n ?1|--format[ =]['"]?\{\{ ?\.(?:ID|Names) ?\}\}['"]?))*$/
 const NAMES_ONLY = / (?:-\w*q\w*|--quiet|--format[ =]['"]?\{\{ ?\.(?:ID|Names) ?\}\}['"]?)(?= |$)/
 const PRINTS_NAMES =
-  /^(?:docker compose(?: -[fp] [\w./-]+)* ps -q(?: [\w.-]+)?|hostname|uname -[a-z]+|whoami|date(?: -u)? \+['"]?[%\w.:-]+['"]?)$/
-/** What takes some lines of a list and leaves them as they are. */
+  /^(?:docker compose(?: -[fp] [\w./-]+)* ps -q(?: [\w.-]+)?|hostname|uname -[a-z]+|whoami|date(?: -u)?(?: -d ?(?:'[\w :+-]+'|"[\w :+-]+"|[\w:+-]+))?(?: -u)? \+['"]?[%\w.:-]+['"]?)$/
+/** What takes some lines of a list and leaves them as they are, or gives the ids of its containers and their images. */
 const KEEPS_LINES =
-  /\s*\|\s*(?:grep(?: -[a-zA-Z]+)* (?:'[^']*'|"[^"$`]*"|[\w.-]+)|(?:head|tail)(?: -(?:n ?)?\d+)?|sort|uniq)\s*$/
-/** What prints a number: of the system, or how many lines there are. */
+  /\s*\|\s*(?:grep(?: -[a-zA-Z]+)* (?:'[^']*'|"[^"$`]*"|[\w.-]+)|(?:head|tail)(?: -(?:n ?)?\d+)?|sort|uniq|xargs docker(?: container)? inspect (?:-f|--format)[ =](['"])\{\{ ?\.(?:Id|Image) ?\}\}\1)\s*$/
+/** What prints a number: of the system, how many lines there are, or one after the other. */
 const PRINTS_NUMBER =
-  /^(?:nproc|date \+%s|id -u|(?:cut|cat|head|awk) [^;&|`<>()]*(?<![\w./~-])\/proc\/(?:uptime|loadavg|stat)|[^;&`<>()]*\| ?wc -[lwc])$/
-function printed(command: string): string | undefined {
-  let line = command.trim()
+  /^(?:nproc|date \+%s|id -u|(?:(?:cut|cat|head)(?: -[\w.,]+(?:'.'|"[^"$`]")?)*|awk '[^'&|`<>()]*') \/proc\/(?:uptime|loadavg|stat)|[^;&`<>()]*\| ?wc -[lwc]|seq(?: -w)?(?: -?\d+){1,3})$/
+/** A value that is one plain word wherever it stands. */
+const PLAIN_WORD = /^\w[\w.@:/-]*$/
+/** What a command prints for sure, as one that stands for all that it may be. `valuesOf`: what the line gives its names. */
+function printed(command: string, valuesOf: (name: string) => readonly string[] | null | undefined) {
+  let line = command
+    .trim()
+    .replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (all, braced?: string, bare?: string) => {
+      const values = valuesOf(braced ?? bare ?? '')
+      return values?.every((value) => PLAIN_WORD.test(value)) ? (values[0] ?? all) : all
+    })
   if (PRINTS_NUMBER.test(line)) return '1'
+  // When the system started: two words, but in quotes.
+  if (line === 'uptime -s') return '2026-12-30 08:00:00'
   for (let more = KEEPS_LINES.exec(line); more; more = KEEPS_LINES.exec(line)) line = line.slice(0, more.index)
   return PRINTS_NAMES.test(line) || (LISTS_CONTAINERS.test(line) && NAMES_ONLY.test(line)) ? 'name' : undefined
 }
@@ -329,6 +350,8 @@ const OF_THE_SYSTEM = /^(HOME|USER|LOGNAME|HOSTNAME|PWD|OLDPWD)$/
 const OF_THE_SERVER = /^(DATABASE_URL|DB_\w+|POSTGRES\w*|PG\w+|MYSQL\w*|MARIADB\w*|REDIS\w*)$/
 /** A value that stays one word without quotes, and is no option. */
 const ONE_WORD = /^(?!-)[\w@%+=:,./~-]*$/
+/** A $ that is a letter, because no name comes after it, like the one that ends name=^shop$. */
+const LONE_DOLLAR = new RegExp(`^${SPLITS}?\\$(?:$|[\\s.,/|)])`)
 /** The most ways to fill the words of a call that are looked at. */
 const MOST_WAYS = 64
 
@@ -345,16 +368,20 @@ function textsOf(
   let texts = ['']
   for (let at = 0; at < word.length; ) {
     if (texts.length > MOST_WAYS || (word[at] === SPREADS && splits)) return null
-    const isText = word[at] === AS_TEXT
-    const isBare = word[at] === SPLITS && splits
-    if (isText || word[at] === SPLITS || word[at] === SPREADS) at++
+    const isText = word[at] === AS_TEXT || LONE_DOLLAR.test(word.slice(at, at + 3))
+    const isBare = !isText && word[at] === SPLITS && splits
+    if (word[at] === AS_TEXT || word[at] === SPLITS || word[at] === SPREADS) at++
     const rest = word.slice(at)
     let length = 1
     let found: readonly string[] | null | undefined = [rest[0] ?? '']
     if (!isText && rest[0] === '`') return null
-    if (!isText && rest.startsWith('$(')) {
+    const sum = isText ? null : sumAt(rest, 0)
+    if (sum) {
+      length = sum.text.length
+      found = ['1']
+    } else if (!isText && rest.startsWith('$(')) {
       length = endOfParentheses(rest, 1) + 1
-      const inner = printed(rest.slice(2, length - 1))
+      const inner = printed(rest.slice(2, length - 1), valuesOf)
       found = inner === undefined ? undefined : [inner]
     } else if (!isText && rest[0] === '$') {
       const known = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*)|\{#\w+\}|[?#$!])/.exec(rest)
@@ -525,8 +552,11 @@ function doneBy(text: string, input: Comes, depth: number): Done {
   }
   // csh ends its quotes with the line, and reads the next one as a line of its own.
   const hides = shell?.lines.some((each) => each.trim() !== '' && doneBy(each, 'nothing', depth + 1).deletes !== null)
-  const clear = shell !== null && !hides
-  return judged({ text, clear, forces: shell?.forces === true, calls, input, depth, values: valuesIn(calls) })
+  const values = valuesIn(calls)
+  // A value like x[$(…)] would run what stands in its brackets, where a sum has its name.
+  const counts = shell?.sums.every((name) => values.get(name)?.every((value) => /^\d*$/.test(value)))
+  const clear = shell !== null && !hides && counts === true
+  return judged({ text, clear, forces: shell?.forces === true, calls, input, depth, values })
 }
 
 function judged(given: Omit<Line, 'found' | 'writes' | 'makes'>): Done {
@@ -759,6 +789,7 @@ function ofProgram(line: Line, words: readonly string[], call: Call, input: Come
   const { found } = line
   const [program = '', ...args] = words
   if (!USES_KEYS.has(program) && secretWords(args, '/', { program, onDisk: false }).length > 0) found.secrets = true
+  if (/^python[23]?(\.\d+)?$/.test(program) && ofPython(line, args, call, input)) return
   // What it takes of the script itself is missing there for the shell, which then reads on in the middle of it.
   if (input === 'script' && takesInput(program, args)) runsWhatComes(found, shown)
   if (clientIn({ words: [...words], stdin: '' })) ofClient(line, words, call, input, shown)
@@ -822,6 +853,22 @@ function ofRunner({ found, depth }: Line, args: readonly string[], input: Comes,
     if (deletesThere(programOf(arg), args.slice(n + 1))) found.deletes ??= shown
     else if (/\s/.test(arg)) found.deletes ??= doneBy(arg.replace(/^\w+=/, ''), input, depth + 1).deletes
   }
+}
+
+/** Python with code that opens files only to read them, whose text stands in the line or comes in with it. */
+function ofPython(line: Line, args: readonly string[], call: Call, input: Comes): boolean {
+  const codes = given(line, args, call)?.map((way) => {
+    const at = way.findIndex((word) => !/^-[IEsSuBq]+$/.test(word))
+    if (way[at] === '-c') return way[at + 1]
+    return (at < 0 || way[at] === '-') && typeof input === 'object' ? input.text : undefined
+  })
+  // What it reads of a script that comes in is missing there for its shell.
+  const isKnown = (code?: string): code is string =>
+    code !== undefined && !code.includes(UNKNOWN) && !(input === 'script' && code.includes('stdin')) && onlyReads(code)
+  if (!codes?.every(isKnown)) return false
+  const texts = codes.flatMap((code) => textsOfPython(code) ?? []).map(({ text }) => text)
+  if (secretWords(texts, '/', { onDisk: false }).length > 0) line.found.secrets = true
+  return true
 }
 
 /** Programs that delete data wherever they run. */
