@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { APP_PLACES, methods } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { BotApp, INSTEAD, PLACES, withoutFiles } from '../src/bot-app.ts'
-import { NotInTheirPlace } from '../src/in-their-place.ts'
+import { type Because, NotInTheirPlace } from '../src/in-their-place.ts'
 import { APP, type Does, REQUESTS } from '../src/in-their-place-table.ts'
 import { BotRefused } from '../src/vecdo-bot.ts'
 import { BOT_TOOLS, CARD_TOOL } from '../src/vecdo-bot-words.ts'
@@ -33,7 +33,7 @@ import {
  * are between Vecdo and the user. A new request that the bot cannot use has to be written here, with a reason.
  */
 const NO_TOOL: Does[] = [
-  ...(['hello', 'device.prove', 'engine.watch', 'chat.watch', 'chat.unwatch'] as const),
+  ...(['hello', 'device.prove', 'engine.watch', 'chat.part', 'chat.pages', 'chat.watch', 'chat.unwatch'] as const),
   ...(['browser.host', 'browser.result', 'terminal.resize'] as const),
   ...(['voice.sound', 'voice.done', 'voice.stop', 'voice.here', 'voice.mute'] as const),
   ...(['bot.cards', 'bot.leaveCard'] as const),
@@ -69,7 +69,8 @@ function tools({
   reads = {} as unknown,
   refuses = null as Error | null,
   woken = false,
-  resume = (() => ({ keys: [] })) as (params: { keys?: boolean }) => unknown,
+  resume = (() => ({ keys: [] })) as (params: { keys?: boolean }, options: { chosen?: boolean }) => unknown,
+  because = { by: 'itself' } as Because,
 } = {}) {
   const did: { does: string; params: unknown; before?: string | undefined; hasWork: boolean }[] = []
   const looked: { method: string; params: unknown }[] = []
@@ -99,8 +100,8 @@ function tools({
       do: async (_: unknown, does: string, params: unknown, with_: { work?: unknown; before?: string } = {}) => {
         if (refuses) throw refuses
         did.push({ does, params, before: with_.before, hasWork: with_.work !== undefined })
-        const result = typeof with_.work === 'function' && does === 'pause.resume' ? await with_.work() : {}
-        return { result, because: { by: 'itself' } } as never
+        const result = typeof with_.work === 'function' && does === 'pause.resume' ? await with_.work(because) : {}
+        return { result, because } as never
       },
       may: async () => ({ how: 'now', because: { by: 'itself' } }) as never,
       list: () =>
@@ -254,6 +255,19 @@ test('tasks that cost money stay paused, and all others go on', async () => {
   const none = vi.fn(async (_: object) => ({ keys: [] }))
   await tools({ resume: none }).does('pause.resume', { chatIds: null })
   expect(none).toHaveBeenCalledTimes(1)
+})
+
+test('only a task that they named themselves goes on with an account that was paused since, and none as if they pressed it', async () => {
+  const words = { by: 'words', messageId: id(60), words: 'Resume all tasks started today', at: 1 } as const
+  for (const [because, chosen] of [
+    [words, false],
+    [{ ...words, words: 'Resume Fix the login', named: true }, true],
+  ] as const) {
+    const resume = vi.fn(async (_: object, _options: { chosen?: boolean }) => ({ keys: [] }))
+    await tools({ resume, because }).does('pause.resume', { chatIds: ['Fix the login'] })
+    // So none goes on with an API key that they did not tick, or whose budget is used up (`Pauses.resume`).
+    expect(resume.mock.calls.map(([, options]) => options)).toEqual([{ chosen, byHand: false }])
+  }
 })
 
 test('what is read is quoted, short, without secrets, and only what was asked for', async () => {

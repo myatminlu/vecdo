@@ -12,7 +12,6 @@ import {
   type BotTask,
   budgetWords,
   type Chat,
-  type ChatEvent,
   type Decision,
   doneAnyway,
   GOES_ON_SOON,
@@ -706,19 +705,6 @@ export function awayLines(woke: Woke & { away: NonNullable<Woke['away']> }): { t
       ...(news ? [`Meanwhile: ${news}`] : []),
     ],
   }
-}
-
-/**
- * How many of the newest events of its chat the window reads at first, and more with each "Show earlier". It is woken up
- * to hundreds of times a day, for months: all of its chat would not fit into a window.
- */
-export const RECENT_EVENTS = 1_500
-
-/** The events from the first whole turn on, when the chat was not read from its beginning. */
-export function fromWholeTurn(events: ChatEvent[]): ChatEvent[] {
-  if ((events[0]?.seq ?? 1) <= 1) return events
-  const first = events.findIndex(({ event }) => event.type === 'turn.started')
-  return first === -1 ? [] : first === 0 ? events : events.slice(first)
 }
 
 /** The kinds of what it did, for the log "By the bot". A kind that this app does not know yet has a name too. */

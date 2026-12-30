@@ -41,7 +41,7 @@ function tasks() {
   /** What the task does in one turn, and where it stands then: while it runs, and once it has ended. */
   const turn = async (work: () => void) => {
     const now = { id: String(turns++), chatId: 'task' }
-    own.begins(now)
+    await own.begins(now)
     work()
     const during = await own.standsOn(now)
     await own.ended(now.id)

@@ -619,6 +619,48 @@ test('a key that was taken by itself is used no more once the user turned that o
   }
 })
 
+test('what the bot lets go on for them spends with no key that they unticked or that is used up, also when they name the task', async () => {
+  const { asks, newTask, has, worksOn, key, client, ticks, plan, inputs, idOf } = await withKey()
+  plan.tasks.set('Cart now', async function* (input, stopped) {
+    yield { type: 'cost', usd: 2 }
+    yield* works(input, stopped)
+  })
+  await asks('Build the cart with my Work key', newTask('Cart', { login: 'Work key' }))
+  const { id } = await has('Cart', 'running')
+  const spent = async () => (await client().request('account.list', {})).find((account) => account.id === key)?.spent
+  await vi.waitFor(async () => expect(await spent()).toBe(2), PATIENTLY)
+  await client().request('pause.start', { id: randomUUID(), chatIds: [id] })
+  await has('Cart', 'paused')
+  // Neither login has anything left of the model of the task, so it goes on with the key or not at all.
+  for (const label of ['Saya', 'YEC']) {
+    plan.full.set(label, 'sonnet')
+    await client().request('account.check', { id: idOf(label) })
+  }
+  const before = inputs.length
+  const resume = (chatIds: string[] | null) => tool('do_in_vecdo', { request: 'pause.resume', params: { chatIds } })
+  const stays = async (why: string) => {
+    for (const [text, chatIds] of [
+      ['Resume Cart', ['Cart']],
+      ['Resume all tasks started today', ['Cart']],
+      ['Resume all', null],
+    ] as [string, string[] | null][]) {
+      expect(await asks(text, resume(chatIds)), text).toContain(why)
+      await has('Cart', 'paused')
+    }
+    expect(inputs.slice(before).some(({ account }) => account.id === key)).toBe(false)
+  }
+  await ticks({ keys: [] })
+  await stays('is not ticked in Settings › Vecdo Bot')
+  await ticks({ keys: [key] })
+  await client().request('account.change', { id: key, budget: 1 })
+  await stays('for this month is used up')
+  // With its tick and with room in its budget their words are enough.
+  await client().request('account.change', { id: key, budget: 20 })
+  await asks('Resume all tasks started today', resume(['Cart']))
+  await has('Cart', 'running')
+  expect(await worksOn('Cart')).toBe('Work key')
+})
+
 test('a main chat on a key that was taken by itself is woken with a login, also once the user turned that off', async () => {
   const { world, asks, newTask, has, key, ticks, plan, eventsOf, nameOf, project } = await withKey({
     bot: { keysAtLimit: true },

@@ -6,6 +6,7 @@ import { openAway } from '../bot/useWhileAway.ts'
 import { bridge } from '../engine.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { answerOnce } from '../task/answering.ts'
 import {
   answerOf,
   badgeOf,
@@ -104,8 +105,11 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
       const show = () => place && open(place.kind === 'accounts' ? { kind: 'accounts', adding: false } : place)
       const answer = answerOf(response, now.waiting, wanted)
       if (!answer) return show()
+      // Its card says that this answer is on its way, too, and sends no other one.
+      const send = () =>
+        state.client.request('decision.answer', { id: answer.decisionId, answer: answer.answer }).then(() => true)
       // Answered in the window in the meantime, or the task has ended: then it shows the task.
-      state.client.request('decision.answer', { id: answer.decisionId, answer: answer.answer }).catch(show)
+      void answerOnce(answer.decisionId, answer.answer, send).then((went) => went || show())
     })
   }, [state])
 }

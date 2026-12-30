@@ -22,7 +22,7 @@ import { z } from 'zod'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
 import { timeOf } from './follow-ups.ts'
-import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
+import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { APP, type AppThing, type Does, REQUESTS } from './in-their-place-table.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
@@ -102,7 +102,7 @@ type Json = z.core.JSONSchema.BaseSchema
 type Args = Record<string, unknown>
 
 /** What only the engine does itself, because the request alone would write down that the user did it. */
-type Works = { [D in Does]?: (turn: Turn, params: never) => unknown }
+type Works = { [D in Does]?: (turn: Turn, params: never, because: Because) => unknown }
 
 export class BotApp {
   readonly #store: Store
@@ -128,11 +128,15 @@ export class BotApp {
         }
         return state
       },
-      'pause.resume': async (_: Turn, params: Params<'pause.resume'>) => {
-        const all = await parts.pauses.resume(params, { byHand: false })
+      'pause.resume': async (_: Turn, params: Params<'pause.resume'>, because: Because) => {
+        // Of "all that I started today" the bot named the tasks. So as with "Resume all" nobody chose the account of each.
+        const chosen = because.by === 'words' && because.named === true
+        // Never as if they pressed it themselves: with an API key that they did not tick, or whose budget is used up, a
+        // task goes on only by their own press, also where they named it.
+        const all = await parts.pauses.resume(params, { chosen, byHand: false })
         if (all.keys.length === 0 || params.keys !== undefined) return all
         // Nothing went on, because some have a key without a budget. All others do, and these are the user's.
-        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false }, { byHand: false })
+        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false }, { chosen, byHand: false })
         return {
           ...rest,
           keys: all.keys,
@@ -200,11 +204,11 @@ export class BotApp {
     const given = isApp
       ? this.#fits(does, APP_PARAMS[does as keyof typeof APP_PARAMS], asObject(params))
       : this.#given(does as Method, params, task)
-    const work = this.#works[does] as ((turn: Turn, params: unknown) => unknown) | undefined
+    const work = this.#works[does] as ((turn: Turn, params: unknown, because: Because) => unknown) | undefined
     const before = await this.#before(turn, does, given)
     const { result, because } = await this.#refusing(() =>
       this.#place.do(turn, does, given as never, {
-        ...(work ? { work: () => work(turn, given) } : {}),
+        ...(work ? { work: (because) => work(turn, given, because) } : {}),
         ...(before ? { before } : {}),
       }),
     )

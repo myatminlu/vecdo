@@ -640,7 +640,7 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: 'do_in_vecdo',
     description:
-      'Does something in the app in the place of the owner, by a request of what_vecdo_can. Vecdo decides each time whether it may: by your own judgment for what you lead, else because the owner asked for it in their own words, which Vecdo checks itself. Do exactly what they asked for, with their values, and nothing more. It is done at once, so do not ask before. When it refuses, do not try another way: say in one line what they have to write, or go on. A setting is one param of settings.set: read settings.get first, and give a nested one whole. app.settings is for what the app keeps itself, like its theme and notifications.',
+      'Does something in the app in the place of the owner, by a request of what_vecdo_can. Vecdo decides each time whether it may: by your own judgment for what you lead, else because the owner asked for it in their own words, which Vecdo checks itself. Do exactly what they asked for, with their values, and nothing more. It is done at once, so do not ask before. When it refuses, do not try another way: say in one line what they have to write, or go on. A setting is one param of settings.set: read settings.get first, and give a nested one whole. app.settings is for what the app keeps itself, like its theme and notifications. For pause.start and pause.resume chatIds null is every task of every project: when they mean fewer, like those of today or of one project, give the ids of exactly those.',
     inputSchema: object(
       {
         request: words('Its name, like settings.set or automation.switch'),

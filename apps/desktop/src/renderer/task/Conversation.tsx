@@ -170,8 +170,11 @@ type RunningTurn = {
   todo?: boolean
 }
 
-/** The blocks of a chat, as screen 1 draws them. */
-export function Conversation({
+/**
+ * The blocks of a chat, as screen 1 draws them. All that it is given stays the same while nothing of the chat changes, so
+ * that a letter in the composer, or news of another task, draws nothing of it (`chat-redraws.test.ts`).
+ */
+export const Conversation = memo(function Conversation({
   blocks,
   nameOf,
   turn,
@@ -203,7 +206,7 @@ export function Conversation({
   onAnswerQuestion,
   onSignIn,
   secrets = null,
-  skills = [],
+  skills = null,
   onOpenSkill,
   limitCard = false,
   onRef,
@@ -277,7 +280,7 @@ export function Conversation({
   /** What the chat does with the secrets of its task: shows or copies one for a moment. */
   secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
-  skills?: { name: string; description: string }[]
+  skills?: { name: string; description: string }[] | null
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill?: (name: string) => void
   /** The card above the composer says why the chat does not go on after a limit, so its note does not say it once more. */
@@ -457,7 +460,7 @@ export function Conversation({
                     agent={agent}
                     onQuote={openQuote}
                     messageKey={block.key}
-                    onReply={onReplyKey}
+                    onReply={block.added?.state === 'sending' ? undefined : onReplyKey}
                   />
                   {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
                 </div>
@@ -524,7 +527,7 @@ export function Conversation({
               )
             }
             case 'skill': {
-              const { before, times, description, known, failed } = skillLine(block, skills)
+              const { before, times, description, known, failed } = skillLine(block, skills ?? [])
               // As the owner chose on 2026-12-10 (7C): their icon in the colour of the words, and the name a little stronger.
               const parts = (
                 <>
@@ -916,7 +919,7 @@ export function Conversation({
       {onReplyTo && <SelectionReply root={root} onReply={reply} />}
     </StepPlaces.Provider>
   )
-}
+})
 
 /** The folders of the task and what a click on a file or a folder of a step does, for the steps deep in the chat. */
 const StepPlaces = createContext<{
@@ -953,6 +956,10 @@ function Working({
     setOpen(now)
     keepThinkingOpen(now)
   }
+  const last = blocks.at(-1)
+  // After an error that passes, nothing works until Vecdo tries again: at its time, or when the internet is back.
+  const retry = last?.type === 'note' && last.note.kind === 'notice' ? last.note.retry : undefined
+  useDrawnAt(retry?.at ?? null)
   // While the turn waits for jobs in the background, the clock is theirs: since the first of them started. The turn
   // counts that time as work.
   const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting
@@ -1018,7 +1025,9 @@ function Working({
             {jobs.jobs.map((job) => (
               <li key={job.id}>
                 <span className={styles.jobTitle}>{job.title}</span>
-                <span className={styles.jobSince}>{elapsed(Date.now() - job.since)}</span>
+                <span className={styles.jobSince}>
+                  <TimeSince at={job.since} />
+                </span>
               </li>
             ))}
           </ul>
@@ -1026,7 +1035,6 @@ function Working({
       </div>
     )
   }
-  const last = blocks.at(-1)
   const doing =
     last?.type === 'activity'
       ? withoutFolder(
@@ -1036,8 +1044,6 @@ function Working({
       : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
         ? `Activating the skill ${last.name}`
         : null
-  // After an error that passes, nothing works until Vecdo tries again: at its time, or when the internet is back.
-  const retry = last?.type === 'note' && last.note.kind === 'notice' ? last.note.retry : undefined
   const trying = !retry
     ? null
     : retry.at === null
@@ -1303,10 +1309,11 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
 
 /** Message / User, Bubble: what the user said, with when and Copy under it. */
 /** What became of a message that the user wrote while the agent worked. Nothing once it has read it. */
-const ADDED: Record<Added['state'], string | null> = {
-  waiting: 'It reads this at its next step',
+const ADDED: Record<Added['state'], { words: string; look: string | undefined } | null> = {
+  waiting: { words: 'It reads this at its next step', look: styles.addedWaiting },
   read: null,
-  unread: 'It stopped before reading this. It gets it with your next message.',
+  unread: { words: 'It stopped before reading this. It gets it with your next message.', look: styles.addedUnread },
+  sending: { words: 'Sending…', look: styles.addedSending },
 }
 
 /**
@@ -1463,9 +1470,7 @@ const UserMessage = memo(function UserMessage({
               {news.length > 0 ? 'Automation, when something new happened' : 'Automation'}
             </span>
           )}
-          {added && ADDED[added] && (
-            <span className={added === 'waiting' ? styles.addedWaiting : styles.addedUnread}>{ADDED[added]}</span>
-          )}
+          {added && ADDED[added] && <span className={ADDED[added].look}>{ADDED[added].words}</span>}
           <span className={styles.meta}>{sentAt(at)}</span>
           {onReply && (
             <button type="button" className={styles.copy} onClick={() => onReply(messageKey)}>
@@ -1506,14 +1511,28 @@ function WhatWasNew({ news }: { news: News[] }) {
 }
 
 /** Draws a message again when it was sent long enough ago that "Just now" becomes its time. */
-function useLaterThanJustNow(at: number): void {
+const useLaterThanJustNow = (at: number): void => useDrawnAt(at + JUST_NOW_MS)
+
+/** Draws once more at this time, for words that are others from then on. Nothing else may draw them meanwhile. */
+function useDrawnAt(at: number | null): void {
   const [, redraw] = useState(0)
   useEffect(() => {
-    const left = at + JUST_NOW_MS - Date.now()
+    const left = (at ?? 0) - Date.now()
     if (left <= 0) return
-    const timer = setTimeout(() => redraw((count) => count + 1), left)
+    // A timer may be some milliseconds early.
+    const timer = setTimeout(() => redraw((count) => count + 1), left + 20)
     return () => clearTimeout(timer)
   }, [at])
+}
+
+/** How long something takes so far, which goes on by itself. */
+function TimeSince({ at }: { at: number }) {
+  const [, redraw] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => redraw((count) => count + 1), 1_000)
+    return () => clearInterval(timer)
+  }, [])
+  return elapsed(Date.now() - at)
 }
 
 /** The permission that an answer was given to, once its decision has come. `null` for a question. */
@@ -2280,6 +2299,7 @@ function MemberLine({
       {line.kind === 'said' && replies}
     </span>
   )
+  useLaterThanJustNow(line.at)
   // A page of the task is a page of its project, which may be another one than that of the main chat.
   const projectId = line.kind === 'delivered' ? line.projectId : null
   const { chatId } = line
@@ -2309,10 +2329,11 @@ function MemberLine({
                 <Linked text={line.text} />
               </p>
             </div>
-            {replies && (
+            {(replies || line.sending) && (
               <div className={styles.metadata} data-copy="skip">
+                {line.sending && <span className={ADDED.sending?.look}>{ADDED.sending?.words}</span>}
                 <span className={styles.meta}>{sentAt(line.at)}</span>
-                {replies}
+                {!line.sending && replies}
               </div>
             )}
           </div>
