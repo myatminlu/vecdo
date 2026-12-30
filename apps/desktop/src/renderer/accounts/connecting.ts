@@ -29,6 +29,7 @@ export interface Connect {
    * runs. `waits`: for the browser of the user. `failed`, with why, and `done` stay for the user to see.
    */
   readonly step: 'looks' | 'installs' | 'waits' | 'failed' | 'done'
+  /** Why, but not of its sign-in: that the window keeps for every screen (`FailedSignIn`), and here it is `null`. */
   readonly problem: string | null
   /** Its agent is not on this computer and did not install, so the page of its maker helps. */
   readonly missing: boolean
@@ -176,11 +177,11 @@ async function run(
     }
     const account = await runSignIn(client, id, 'account.login', (signal) =>
       connectLogin(client, id, family, '', modeOf(accounts, family, again), signal, hear),
-    )
+    ).catch(() => undefined)
     if (!still()) return
+    if (account === undefined) return set({ step: 'failed' })
     // Cancelled on another screen, like Accounts, where the account stands: there is nothing to say of it here.
     if (!account) return connects.remove(client, (one) => one.tried === tried)
-    if (!account.info?.signedIn) return fail(`The sign-in ended, but ${name} is not signed in yet.`)
     set({ step: 'done', name: account.label, account: account.id })
     setTimeout(() => connects.remove(client, (one) => one.tried === tried), DONE_MS)
   } catch (error) {

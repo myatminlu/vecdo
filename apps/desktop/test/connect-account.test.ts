@@ -13,6 +13,7 @@ import {
 import { act, createElement, type ReactElement, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { AccountsPage } from '../src/renderer/accounts/AccountsPage.tsx'
 import { connectLogin } from '../src/renderer/accounts/connect.ts'
 import { runSignIn } from '../src/renderer/accounts/sign-ins.ts'
 import { botPicker } from '../src/renderer/bot/choice.ts'
@@ -458,6 +459,78 @@ test('an account that another window connects, or a sign-in of another screen, i
   await act(async () => one.change('theirs', { email: 'me@example.com', info: info('me@example.com') }))
   expect(holder.textContent).toContain('Opus 5.5')
   expect(line()).toBe('')
+})
+
+test('a sign-in of another screen that failed stands in the box too, with the way on', async () => {
+  const one = engine()
+  await act(async () => void one.client.request('account.add', { id: 'fails', family: 'claude', label: 'Claude' }))
+  const began = runSignIn(one.client, 'fails', 'account.login', () =>
+    one.client.request('account.login', { id: 'fails' }),
+  ).catch(() => {})
+  await act(async () => one.signIn('claude').fail('No plan.'))
+  await began
+  // Only now does the user come to a message box, like after the setup.
+  await conversation(one, 'Ship it')
+  const alert = () => document.querySelector('[role="alert"]')?.textContent
+  expect(alert()).toBe('Claude is not connected. No plan.')
+  await press('Try again')
+  expect(line()).toContain('Waiting for your browser')
+  expect(one.kept()).toHaveLength(1)
+  await act(async () => one.signIn('claude').fail('Still no plan.'))
+  expect(alert()).toBe('Claude is not connected. Still no plan.')
+  await press('Close')
+  expect(line()).toBe('')
+  // It was there before the box, so it stays.
+  expect(one.kept()).toHaveLength(1)
+})
+
+test('why the sign-in of a box failed stands in Accounts too, and a new try there ends it in both', async () => {
+  const one = engine()
+  const accountsPage = () =>
+    show(one, (accounts) =>
+      createElement(AccountsPage, {
+        state: { client: one.client } as EngineState,
+        data: { ...NO_DATA, loaded: true, settings, accounts },
+        ...{ adding: false, onAdding: () => {} },
+      }),
+    )
+  await conversation(one, 'Ship it')
+  await press('Connect an account')
+  await press('Claude')
+  await act(async () => one.signIn('claude').fail('No plan.'))
+  unmounts.pop()?.()
+  await accountsPage()
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('The sign-in did not work. No plan.')
+  await press('Try again')
+  expect(document.body.textContent).toContain('Waiting for your browser')
+  unmounts.pop()?.()
+  await conversation(one, 'Ship it')
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+  expect(line()).toContain('Waiting for your browser')
+  await act(async () => one.signIn('claude').back())
+  expect(one.kept()).toHaveLength(1)
+  expect(one.kept()[0]?.info?.signedIn).toBe(true)
+})
+
+test('Accounts shows and cancels the sign-in of a box whose account was there before', async () => {
+  // One that nobody ever signed in to, like after the setup was closed: the box takes it, under an id of its own.
+  const one = engine([accountOf('unfinished', 'claude')])
+  await conversation(one, 'Ship it')
+  await press('Connect an account')
+  await press('Claude')
+  expect(one.asked('account.login')).toEqual([{ id: 'unfinished' }])
+  unmounts.pop()?.()
+  await show(one, (accounts) =>
+    createElement(AccountsPage, {
+      state: { client: one.client } as EngineState,
+      data: { ...NO_DATA, loaded: true, settings, accounts },
+      ...{ adding: false, onAdding: () => {} },
+    }),
+  )
+  expect(document.body.textContent).toContain('Waiting for your browser')
+  await press('Cancel')
+  expect(one.asked('account.stopLogin')).toEqual([{ id: 'unfinished' }])
+  expect(document.body.textContent).not.toContain('Waiting for your browser')
 })
 
 test('what Vecdo does itself, like "/mcp", needs no account', async () => {

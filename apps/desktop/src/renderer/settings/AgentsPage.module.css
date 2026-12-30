@@ -252,6 +252,11 @@
   border-top: 1px solid var(--line-card);
 }
 
+/* The same in a row that is closed: why the last one did not work. */
+.failed {
+  padding: 0 16px 14px 54px;
+}
+
 /* Settings / Detail */
 .detail {
   display: flex;

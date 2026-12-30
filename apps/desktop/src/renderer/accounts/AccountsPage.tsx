@@ -39,8 +39,16 @@ import {
   sharedLogins,
   workingOn,
 } from './plan.ts'
-import { SigningIn } from './SigningIn.tsx'
-import { cancelSignIn, type SignInMethod, signInTo, useSignIns } from './sign-ins.ts'
+import { SignInFailed, SigningIn } from './SigningIn.tsx'
+import {
+  cancelSignIn,
+  forgetFailed,
+  isOf,
+  type SignInMethod,
+  signInTo,
+  useFailedSignIns,
+  useSignIns,
+} from './sign-ins.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -274,14 +282,11 @@ function AccountLine({
   }
 
   // Its sign-in, wherever in this window it began, like in the setup. It never makes the row wait: Cancel frees it at once.
-  const signIn = useSignIns(client).find(({ id }) => id === account.id)
-  const begin = async (method: SignInMethod) => {
+  const signIn = useSignIns(client).find(isOf(account.id))
+  const failed = useFailedSignIns([account]).find(isOf(account.id))
+  const begin = (method: SignInMethod) => {
     setMenu(false)
-    try {
-      await signInTo(client, account.id, method)
-    } catch (error) {
-      onProblem(error)
-    }
+    signInTo(client, account, method).catch(() => {}) // the row says why
   }
 
   const pause = (pause: Pause | null) =>
@@ -374,8 +379,9 @@ function AccountLine({
               <span className={styles.resets}>{line.resets}</span>
             </>
           ) : (
-            !signIn && (
-              <Button look="secondary" onClick={() => void begin('account.login')}>
+            !signIn &&
+            !failed && (
+              <Button look="secondary" onClick={() => begin('account.login')}>
                 Sign in
               </Button>
             )
@@ -410,7 +416,7 @@ function AccountLine({
                       {
                         label: 'Sign in again',
                         disabled: signIn !== undefined,
-                        run: () => void begin('account.login'),
+                        run: () => begin('account.login'),
                       },
                     ]
                   : []),
@@ -421,7 +427,7 @@ function AccountLine({
                         label: 'Give it a folder of its own',
                         title: `Its agents then never reach the settings of your own ${FAMILY_NAMES[account.family]}. You sign in once more, in the browser.`,
                         disabled: line.working !== 'None' || signIn !== undefined,
-                        run: () => void begin('account.separate'),
+                        run: () => begin('account.separate'),
                       },
                     ]
                   : []),
@@ -469,18 +475,31 @@ function AccountLine({
             client={client}
             signIn={signIn}
             family={account.family}
-            onAgain={() => void begin(signIn.method)}
+            onAgain={() => begin(signIn.method)}
             onCancel={() => cancelSignIn(client, account.id)}
           />
         </div>
       )}
-      {!changed && !signIn && isShared(account) && (
+      {!signIn && failed && (
+        <div className={styles.signingIn}>
+          <SignInFailed
+            failed={failed}
+            family={account.family}
+            onAgain={() => begin(failed.method)}
+            onClose={() => {
+              forgetFailed(account.id)
+              moreButton.current?.focus()
+            }}
+          />
+        </div>
+      )}
+      {!changed && !signIn && !failed && isShared(account) && (
         <div className={styles.shared}>
           <p className={styles.sharedText}>
             This account shares your {AGENT_NAMES[account.family]} sign-in with the terminal. Only separate it if you
             want to use a different account there. Separating it opens a new sign-in.
           </p>
-          <Button look="secondary" onClick={() => void begin('account.separate')}>
+          <Button look="secondary" onClick={() => begin('account.separate')}>
             Separate account
           </Button>
         </div>
@@ -498,7 +517,7 @@ function AccountLine({
               <Button
                 look="secondary"
                 title="You sign in as this account once more, in the browser, in a folder of its own. Your terminal keeps its own sign-in."
-                onClick={() => void begin('account.separate')}
+                onClick={() => begin('account.separate')}
               >
                 Keep {account.email}
               </Button>
@@ -507,7 +526,7 @@ function AccountLine({
               <Button
                 look="secondary"
                 title="Sign in as this account again, in the browser"
-                onClick={() => void begin('account.login')}
+                onClick={() => begin('account.login')}
               >
                 Sign in as {account.email}
               </Button>

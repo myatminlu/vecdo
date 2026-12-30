@@ -177,8 +177,6 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       const signed = await runSignIn(client, agent.id, 'account.login', (signal) => signIn(client, agent, signal))
       if (!signed) return // cancelled
       change(signed)
-      if (signed.state !== 'ready')
-        failedAt(agent.family, `The sign-in ended, but ${AGENT_NAMES[agent.family]} is not signed in yet. Try again.`)
     } catch (error) {
       failedAt(agent.family, messageOf(error))
     }

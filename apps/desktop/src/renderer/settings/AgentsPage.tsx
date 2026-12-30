@@ -12,8 +12,16 @@ import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
 import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
 import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
-import { SigningIn } from '../accounts/SigningIn.tsx'
-import { cancelSignIn, type SignInMethod, signInTo, useSignIns } from '../accounts/sign-ins.ts'
+import { SignInFailed, SigningIn } from '../accounts/SigningIn.tsx'
+import {
+  cancelSignIn,
+  forgetFailed,
+  isOf,
+  type SignInMethod,
+  signInTo,
+  useFailedSignIns,
+  useSignIns,
+} from '../accounts/sign-ins.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
@@ -224,15 +232,27 @@ function AccountRow({
   }, [open])
 
   // Its sign-in, wherever in this window it began. The browser may never come back, so the user can always cancel it.
-  const signIn = useSignIns(client).find(({ id }) => id === account.id)
-  const begin = async (method: SignInMethod) => {
+  const signIn = useSignIns(client).find(isOf(account.id))
+  const failed = useFailedSignIns([account]).find(isOf(account.id))
+  const begin = (method: SignInMethod) => {
     onProblem(null)
-    try {
-      await signInTo(client, account.id, method)
-    } catch (error) {
-      onProblem(messageOf(error))
-    }
+    signInTo(client, account, method).catch(() => {}) // the row says why
   }
+  const head = useRef<HTMLButtonElement>(null)
+  const whyNot = !signIn && failed && (
+    <SignInFailed
+      failed={failed}
+      family={account.family}
+      onAgain={() => {
+        begin(failed.method)
+        if (!open) onToggle() // the open row says how far it is
+      }}
+      onClose={() => {
+        forgetFailed(account.id)
+        head.current?.focus()
+      }}
+    />
+  )
 
   const act = async (name: string, work: () => Promise<unknown>) => {
     setBusy(name)
@@ -248,7 +268,7 @@ function AccountRow({
 
   return (
     <div className={open ? styles.accountOpen : styles.account}>
-      <button type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
+      <button ref={head} type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
         <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
         <span className={styles.accountText}>
           <span className={styles.accountName}>
@@ -288,6 +308,7 @@ function AccountRow({
         <Icon src={open ? iconChevronDown : iconNext} size={14} />
       </button>
 
+      {!open && whyNot && <div className={styles.failed}>{whyNot}</div>}
       {open && (
         <div className={styles.details}>
           {detailsOf(account, data.chats, { macOS, home: bridge?.home ?? null }).map((detail) => (
@@ -319,11 +340,12 @@ function AccountRow({
                 client={client}
                 signIn={signIn}
                 family={account.family}
-                onAgain={() => void begin(signIn.method)}
+                onAgain={() => begin(signIn.method)}
                 onCancel={() => cancelSignIn(client, account.id)}
               />
             </div>
           )}
+          {whyNot && <div className={styles.signingIn}>{whyNot}</div>}
           <div className={styles.buttons}>
             <Button
               look="secondary"
@@ -353,7 +375,7 @@ function AccountRow({
               )
             ) : (
               !signIn && (
-                <Button look="secondary" disabled={busy !== null} onClick={() => void begin('account.login')}>
+                <Button look="secondary" disabled={busy !== null} onClick={() => begin('account.login')}>
                   Sign in again
                 </Button>
               )
@@ -379,7 +401,7 @@ function AccountRow({
                 look="secondary"
                 disabled={busy !== null}
                 title="Gives it a folder of its own, so that a sign-in in your terminal never changes it. You sign in once more."
-                onClick={() => void begin('account.separate')}
+                onClick={() => begin('account.separate')}
               >
                 Keep it as it is
               </Button>

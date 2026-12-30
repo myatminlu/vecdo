@@ -35,7 +35,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
 import { onlyReads } from './adapters/servers.ts'
-import { cleanEnv, withoutAddresses } from './agent-process.ts'
+import { asSaid, cleanEnv } from './agent-process.ts'
 import { giveWay, givingWay } from './give-way.ts'
 import type { Guard } from './guard.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
@@ -44,7 +44,6 @@ import type { Secrets } from './secrets.ts'
 import type { Asker } from './sign-ins.ts'
 import type { Store, StoredMcpServer } from './store.ts'
 import { cachesIn } from './task-caches.ts'
-import { inLine, withoutUnseen } from './vecdo-bot-lines.ts'
 
 const CONNECT_TIMEOUT_MS = 30_000
 /** The same on Windows for a server that npx and the like download first, which took 18 to 30 seconds on one of GitHub. */
@@ -62,8 +61,6 @@ const LOCAL_WAIT_MS = 1_000
 /** A tool may take long. It only fails when it stops reporting progress for this long. */
 const CALL_TIMEOUT_MS = 10 * 60_000
 const ERROR_LENGTH = 500
-/** The most that is shown of what a sign-in page says, which anybody can write. */
-const SAID_LENGTH = 200
 
 /** Agents add their own name in front of a tool, so the whole has to stay short. */
 const NAME_LENGTH = 44
@@ -1066,9 +1063,6 @@ const refusedApp = (error: unknown) =>
   /\b403\b|forbidden|not (an )?(approved|allowed|supported) client|client_name/i.test(
     error instanceof Error ? error.message : String(error),
   )
-
-/** What a sign-in page or its server said, as one short line of plain text without addresses and keys. */
-const asSaid = (text: string): string => inLine(withoutUnseen(withoutAddresses(text)), SAID_LENGTH)
 
 class LoginNeeded extends Error {}
 

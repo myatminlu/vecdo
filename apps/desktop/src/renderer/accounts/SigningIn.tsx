@@ -1,10 +1,11 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Family } from '@vecdo/protocol'
 import { type FormEvent, useEffect, useState } from 'react'
-import { Button } from '../parts/parts.tsx'
+import iconClose from '../assets/icon-close-12.svg'
+import { Button, Icon } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import styles from './SigningIn.module.css'
-import { codeHelp, type EnterCode, NEEDS, type SignIn, WAITING_HELP } from './sign-ins.ts'
+import { codeHelp, type EnterCode, type FailedSignIn, NEEDS, type SignIn, WAITING_HELP } from './sign-ins.ts'
 
 /** Since when something runs, like "0:42", which shows that it is alive. Not told to who hears the screen: it never ends. */
 export function Since({ at }: { at: number }) {
@@ -245,6 +246,41 @@ function CodeOf({
           {problem}
         </p>
       )}
+    </div>
+  )
+}
+
+/**
+ * In the place of `SigningIn` once it did not work: why, with what the account has to be, and the way on. It stays until
+ * the user has read it, wherever in this window they were when it happened.
+ */
+export function SignInFailed({
+  failed,
+  family,
+  onAgain,
+  onClose,
+}: {
+  failed: FailedSignIn
+  family: Family
+  onAgain: () => void
+  onClose: () => void
+}) {
+  // A press on Cancel in that moment was meant for the sign-in that still waited.
+  const meant = useMeant(String(failed.at))
+  return (
+    <div className={styles.signingIn}>
+      <p className={styles.text} role="alert">
+        <strong className={styles.strong}>The sign-in did not work.</strong> {failed.why}
+        {!failed.wasIn && NEEDS[family] && ` ${NEEDS[family]}.`}
+      </p>
+      <span ref={meant} className={styles.buttons}>
+        <Button look="secondary" onClick={onAgain}>
+          Try again
+        </Button>
+        <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>
+          <Icon src={iconClose} size={12} />
+        </button>
+      </span>
     </div>
   )
 }

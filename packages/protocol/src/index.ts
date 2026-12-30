@@ -1833,6 +1833,9 @@ export const SignInState = z.object({
 })
 export type SignInState = z.infer<typeof SignInState>
 
+/** What `account.login` answers when `account.stopLogin` ended it: the user did, maybe in another window, and nothing failed. */
+export const SIGN_IN_CANCELLED = 'The sign-in was cancelled.'
+
 /** What the CLI gave for a sign-in by `device`. Whoever has the code can sign the CLI in with an account of their own. */
 export const DeviceCode = z.object({
   code: z.string(),

@@ -5,7 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import styles from '../src/renderer/first-launch/FirstLaunch.module.css'
-import type { EngineState } from '../src/renderer/state/engine-state.ts'
+import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import type { UpdateStatus } from '../src/shared/updates.ts'
 
@@ -15,6 +15,7 @@ import type { UpdateStatus } from '../src/shared/updates.ts'
 
 let FirstLaunch: typeof import('../src/renderer/first-launch/FirstLaunch.tsx').FirstLaunch
 let GeneralPage: typeof import('../src/renderer/settings/GeneralPages.tsx').GeneralPage
+let AccountsPage: typeof import('../src/renderer/accounts/AccountsPage.tsx').AccountsPage
 /** So much later it is than the clock says, so that the tests need not wait before a press counts (`useMeant`). */
 let later = 0
 /** What the app says about its own update, and what the window asked it to do. */
@@ -42,6 +43,7 @@ beforeAll(async () => {
   }
   ;({ FirstLaunch } = await import('../src/renderer/first-launch/FirstLaunch.tsx'))
   ;({ GeneralPage } = await import('../src/renderer/settings/GeneralPages.tsx'))
+  ;({ AccountsPage } = await import('../src/renderer/accounts/AccountsPage.tsx'))
 }, 60_000)
 afterAll(() => void vi.restoreAllMocks())
 
@@ -201,6 +203,38 @@ test('every sign-in is by itself: one is cancelled, one fails and one works, wha
   await press('Start using Vecdo')
   expect(done).toHaveBeenCalledOnce()
   expect(asked('account.remove')).toEqual([])
+})
+
+test('a sign-in that fails after the setup was left says why in Accounts', async () => {
+  const { client, accounts, signInsOf } = engine()
+  const { row, press, done } = await firstLaunch(client)
+  await row('claude').press('Sign in')
+  await press('Start using Vecdo')
+  expect(done).toHaveBeenCalledOnce()
+  unmounts.pop()?.()
+  document.body.replaceChildren()
+  await act(async () => signInsOf('claude')[0]?.fail('This account has no plan for Claude Code.'))
+
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  unmounts.push(() => act(() => root.unmount()))
+  const data = { accounts, chats: [], settings: undefined } as unknown as EngineData
+  const page = { state: { client } as EngineState, data, adding: false, onAdding: () => {} }
+  await act(async () => root.render(createElement(AccountsPage, page)))
+  expect(document.querySelector('[role=alert]')?.textContent).toContain(
+    'The sign-in did not work. This account has no plan for Claude Code.',
+  )
+})
+
+test('a sign-in that ends without anybody signed in, or with its engine, says so in the setup', async () => {
+  const { client, signInsOf } = engine()
+  const { row } = await firstLaunch(client)
+  await row('claude').press('Sign in')
+  await act(async () => signInsOf('claude')[0]?.answer(null))
+  expect(row('claude').text).toContain('The sign-in ended, but claude is not signed in yet. Try again.')
+  await row('claude').press('Sign in')
+  expect(row('claude').text).not.toContain('The sign-in ended')
+  await act(async () => signInsOf('claude')[1]?.fail('The connection to the engine was closed'))
+  expect(row('claude').text).toContain('The connection to the engine was lost, which ended the sign-in. Try again.')
 })
 
 test('Try again asks for a new page of the same account, and what the old one says after that is no answer', async () => {

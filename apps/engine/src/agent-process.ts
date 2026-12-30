@@ -3,9 +3,9 @@ import type { Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { stripVTControlCharacters } from 'node:util'
 import { RequestError, type SignInState } from '@vecdo/protocol'
 import { giveWay, givingWay } from './give-way.ts'
-import { withoutSecrets } from './masking.ts'
 import { type NotStarted, notStarted } from './not-started.ts'
 import {
   cliFolders,
@@ -18,6 +18,7 @@ import {
 } from './platform.ts'
 import { type ChildProcessWithoutNullStreams, type ExecFileException, execFile, spawn } from './processes.ts'
 import { takeNewFolders } from './registered-path.ts'
+import { inLine, withoutUnseen } from './vecdo-bot-lines.ts'
 import { jobbed, noteStartFailure, programIn } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
@@ -390,16 +391,33 @@ export const waitedInVain = (name: string, ms: number, byCode = false): string =
  */
 export function didNotFinish(name: string, said: string, opened = true, byCode = false): string {
   const words = lastWords(said).replace(/\.$/, '')
-  const next = !opened
+  const inBrowser = !opened
     ? ''
     : byCode
       ? ', and paste the new code that the browser shows'
       : ', and finish it in the browser'
-  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again${next}.`
+  const next = NO_ROOM.test(said)
+    ? 'Make room on the disk, then try again'
+    : NOT_REACHED.test(said)
+      ? 'Connect this computer to the internet, then try again'
+      : `Try again${inBrowser}`
+  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. ${next}.`
 }
 
-export const lastWords = (said: string): string =>
-  withoutSecrets(withoutAddresses(said).trim().split('\n').at(-1)?.trim() ?? '')
+/** How the CLIs say that the disk is full, and that this computer does not reach the servers of their makers. */
+const NO_ROOM = /\b(?:ENOSPC|EDQUOT)\b|no space left on device|not enough space on the disk/i
+const NOT_REACHED =
+  /\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN)\b|no such host|could not resolve host|failed to lookup address|network is unreachable/i
+
+/** The last line that a CLI said, as `asSaid`. */
+export const lastWords = (said: string): string => asSaid(said.trim().split('\n').at(-1) ?? '')
+
+/** So much of what somebody else said stands in a sentence of Vecdo. */
+const SAID_SHOWN = 200
+
+/** What a CLI, a server or a page said, as one short line of plain text without addresses, secrets and unseen letters. */
+export const asSaid = (text: string): string =>
+  inLine(withoutAddresses(withoutUnseen(stripVTControlCharacters(text))), SAID_SHOWN)
 
 export function minutes(ms: number): string {
   const n = Math.max(1, Math.round(ms / 60_000))

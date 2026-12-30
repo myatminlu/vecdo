@@ -1,5 +1,6 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Account, DeviceCode, Family, SignInState } from '@vecdo/protocol'
+import { type Account, type DeviceCode, type Family, SIGN_IN_CANCELLED, type SignInState } from '@vecdo/protocol'
+import { useEffect } from 'react'
 import { useWindowList, WindowList } from '../state/window-list.ts'
 
 // The sign-ins that this window waits for, the same on every screen: one that began in the setup goes on after it, and
@@ -13,6 +14,8 @@ export type SignInMethod = 'account.login' | 'account.separate'
 export interface SignIn {
   /** The account, by the id that it has or gets. */
   readonly id: string
+  /** The same by the engine, which can sign in to one that is there already in place of a new one. */
+  readonly account: string
   /** When the user began it. */
   readonly since: number
   /**
@@ -38,18 +41,70 @@ const signIns = new WindowList<Running>()
 export const useSignIns = (client: EngineClient | null): readonly SignIn[] => useWindowList(signIns, client)
 export const signInsNow = (client: EngineClient): readonly SignIn[] => signIns.of(client)
 
+/** Whether a sign-in is that of this account. */
+export const isOf =
+  (account: string) =>
+  (one: Pick<SignIn, 'id' | 'account'>): boolean =>
+    one.id === account || one.account === account
+
+/**
+ * One that did not work. It stands at its account on every screen, because nobody waits before a page for minutes, until
+ * a new one begins, somebody is signed in, or the user has read it. Only this window has it, and nothing keeps it.
+ */
+export interface FailedSignIn extends Pick<SignIn, 'id' | 'account' | 'method'> {
+  readonly at: number
+  /** Why, and what to do: one line of plain text, of which a CLI or a page may have written a part. */
+  readonly why: string
+  /** Somebody was signed in to the account when it began, and still is. */
+  readonly wasIn: boolean
+}
+
+/** They outlive the connection: with an engine that starts anew the window gets another one. */
+const WINDOW = {}
+const failures = new WindowList<FailedSignIn>()
+
+/** The user has read why the sign-in of this account did not work, or begins a new one. */
+export const forgetFailed = (account: string): void => failures.remove(WINDOW, isOf(account))
+
+/**
+ * The sign-ins that did not work, the newest last. One is over once somebody is signed in to its account in another way,
+ * like in the terminal, also when that ends later, which the `accounts` of the screen say.
+ */
+export function useFailedSignIns(accounts: readonly Account[]): FailedSignIn[] {
+  const isOver = ({ account, wasIn }: FailedSignIn) =>
+    !wasIn && accounts.some(({ id, info }) => id === account && info?.signedIn)
+  useEffect(() => failures.remove(WINDOW, isOver))
+  return useWindowList(failures, WINDOW).filter((one) => !isOver(one))
+}
+
+/** The most that is said of why: more than any sentence of Vecdo. */
+const WHY_LENGTH = 400
+
+/** Why a sign-in did not work, for the user. */
+function whyNot(error: unknown): string {
+  const said = (error instanceof Error ? error.message : String(error)).trim()
+  if (/^The (?:connection to the )?engine (?:is|was) /.test(said))
+    return 'The connection to the engine was lost, which ended the sign-in. Try again.'
+  if (said.length > WHY_LENGTH) return `${[...said].slice(0, WHY_LENGTH - 1).join('')}…`
+  return /[.!?…]$/.test(said) ? said : `${said}.`
+}
+
 /**
  * Runs the sign-in of an account until it ends, or until the user cancels it: then this answers `null` at once, whatever
  * its program still does, and what `work` says after that is taken by nobody. Beginning it again ends the one before.
+ * When it does not work, it throws why in words for the user, which then stand at the account (`FailedSignIn`).
+ * `wasIn`: somebody is signed in to the account already.
  */
 export async function runSignIn<T>(
   client: EngineClient,
   id: string,
   method: SignInMethod,
   work: (signal: AbortSignal) => Promise<T>,
+  wasIn = false,
 ): Promise<T | null> {
   cancelSignIn(client, id)
-  const one: Running = { id, method, since: Date.now(), abort: new AbortController() }
+  forgetFailed(id)
+  const one: Running = { id, account: id, method, since: Date.now(), abort: new AbortController() }
   signIns.add(client, one)
   const { signal } = one.abort
   const cancelled = new Promise<null>((resolve) => {
@@ -58,28 +113,37 @@ export async function runSignIn<T>(
   try {
     return await Promise.race([cancelled, work(signal)])
   } catch (error) {
-    if (signal.aborted) return null
-    throw error
+    // In another window it is the same user who cancelled it.
+    if (signal.aborted || (error instanceof Error && error.message === SIGN_IN_CANCELLED)) return null
+    const { account } = signIns.of(client).find(({ abort }) => abort === one.abort) ?? one
+    const why = whyNot(error)
+    forgetFailed(account)
+    failures.add(WINDOW, { id, account, method, at: Date.now(), why, wasIn })
+    throw new Error(why, { cause: error })
   } finally {
     signIns.remove(client, ({ abort }) => abort === one.abort)
   }
 }
 
 /** Signs an account in that is there already. `null` when the user cancelled it. */
-export const signInTo = (client: EngineClient, id: string, method: SignInMethod): Promise<Account | null> =>
-  runSignIn(client, id, method, (signal) => requestSignIn(client, method, id, signal))
+export const signInTo = (
+  client: EngineClient,
+  { id, info }: Pick<Account, 'id' | 'info'>,
+  method: SignInMethod,
+): Promise<Account | null> =>
+  runSignIn(client, id, method, (signal) => requestSignIn(client, method, id, signal), info?.signedIn)
 
 /** Ends the sign-in of an account, and says whether one ran. The screens are free with the same click. */
 export function cancelSignIn(client: EngineClient, id: string): boolean {
-  const ended = signIns.of(client).filter((one) => one.id === id)
-  signIns.remove(client, (one) => one.id === id)
+  const ended = signIns.of(client).filter(isOf(id))
+  signIns.remove(client, isOf(id))
   for (const { abort } of ended) abort.abort()
   return ended.length > 0
 }
 
 /**
  * Asks the engine for the sign-in of an account, in the folder that it has or in a new one of its own, and to end it when
- * `signal` says so.
+ * `signal` says so. Fails too when the CLI ended well and nobody is signed in.
  */
 export async function requestSignIn(
   client: EngineClient,
@@ -88,11 +152,20 @@ export async function requestSignIn(
   signal?: AbortSignal,
 ): Promise<Account> {
   signal?.throwIfAborted()
+  signIns.change(
+    client,
+    ({ abort }) => abort.signal === signal,
+    (one) => ({ ...one, account: id }),
+  )
+  forgetFailed(id)
   const stop = () => void client.request('account.stopLogin', { id }).catch(() => {}) // an engine that is gone ended it
   signal?.addEventListener('abort', stop, { once: true })
   const looking = signal && setInterval(() => void lookHow(client, id, signal), LOOK_MS)
   try {
-    return await client.request(method, { id })
+    const account = await client.request(method, { id })
+    if (!account.info?.signedIn)
+      throw new Error(`The sign-in ended, but ${account.label} is not signed in yet. Try again.`)
+    return account
   } finally {
     clearInterval(looking)
     signal?.removeEventListener('abort', stop)
