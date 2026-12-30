@@ -1343,6 +1343,8 @@ const HOSTS: readonly (readonly [RegExp, MoreKind])[] = [
   [/^(?:api\.github\.com|gitlab\.com|api\.bitbucket\.org)$/, 'main'],
 ]
 /** What starts a deploy as soon as somebody opens it. */
+/** A file of a repository on GitHub, which is only a file, also in a folder deploy. */
+const OF_A_REPOSITORY = /^https:\/\/raw\.githubusercontent\.com\//
 const HOOK = /\/(?:deploy|build_hooks|deploy_hooks|deploy-hooks|integrations\/deploy)\//
 
 /** This computer, also as HTTPie writes it, like :3000/users. */
@@ -1385,7 +1387,8 @@ function ofRequest({ addresses, method, signed }: WebRequest, isOfVault: boolean
   const away = known.filter((address) => !isHere(hostOf(address)))
   // One that is a variable may be anywhere, also beside one of this computer: only what changes something counts then.
   if (away.length === 0 && known.length === addresses.length) return null
-  if (away.some((address) => HOOK.test(address))) return 'deploy'
+  if (away.some((address) => HOOK.test(address) && !(method === 'GET' && OF_A_REPOSITORY.test(address))))
+    return 'deploy'
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return isOfVault ? 'secret' : null
   const [, of] = HOSTS.find(([pattern]) => away.some((address) => pattern.test(hostOf(address)))) ?? []
   if (of) return of

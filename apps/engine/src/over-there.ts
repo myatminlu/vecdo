@@ -710,9 +710,12 @@ function programAt(words: readonly string[]): number | null {
 
 /**
  * Where the command starts that docker, compose or kubectl runs in a container, and whether what comes in goes there.
- * `clear`: with options alone that Vecdo knows. `null`: it runs none there.
+ * `clear`: with options alone that Vecdo knows. `isNamed`: the line itself names a cluster or an engine, which is one
+ * more computer and gets all that the command says. `null`: it runs none there.
  */
-function inContainer(words: readonly string[]): { at: number; passes: boolean; clear: boolean } | null {
+function inContainer(
+  words: readonly string[],
+): { at: number; passes: boolean; clear: boolean; isNamed: boolean } | null {
   const start = programAt(words) ?? withoutWrappers(words).start
   const program = programOf(words[start] ?? '')
   if (program === 'kubectl' || program === 'oc') {
@@ -720,16 +723,20 @@ function inContainer(words: readonly string[]): { at: number; passes: boolean; c
     const before = words.slice(start + 1, end < 0 ? undefined : end)
     if (kubectlWords(before)[0] !== 'exec') return null
     // Without -- nobody can tell where the command begins.
-    if (end < 0) return { at: words.length, passes: true, clear: false }
+    if (end < 0) return { at: words.length, passes: true, clear: false, isNamed: false }
     const asGet = before.map((word) => (word === 'exec' ? 'get' : word))
     const passes = before.some((word) => /^(--stdin(=true)?|-[a-z]*i[a-z]*)$/.test(word))
-    return { at: end + 1, passes, clear: showsWith('kubectl', asGet) }
+    const isNamed = before.some((word) => /^(-s|--server(=|$))/.test(word))
+    return { at: end + 1, passes, clear: showsWith('kubectl', asGet), isNamed }
   }
   if (!/^(docker|podman|nerdctl|docker-compose)$/.test(program)) return null
   const globals = dockerGlobals(words, start + 1)
   const isOld = program === 'docker-compose'
   let n = isOld ? start + 1 : globals.next
   const isCompose = isOld || words[n] === 'compose'
+  const isNamed = globals.options.some(
+    (word, at) => /^(-H|--host)/.test(word) && !/unix:/.test(`${word} ${globals.options[at + 1] ?? ''}`),
+  )
   let clear = isOld || showsWith('docker', [...globals.options, 'ps'])
   if (isCompose) {
     const compose = composeStart(words, isOld ? n : n + 1)
@@ -749,7 +756,7 @@ function inContainer(words: readonly string[]): { at: number; passes: boolean; c
   n++ // the container, the service or the image
   // A new container only for a client, like docker run --rm postgres psql -h db -c 'select 1'.
   if (sub === 'run' && clientIn({ words: words.slice(n), stdin: '' }) === null) return null
-  return { at: n, passes, clear }
+  return { at: n, passes, clear, isNamed }
 }
 
 /** What a command does. `words`: its own, without its files; `input`: what comes into it. */
@@ -771,6 +778,8 @@ function runs(line: Line, words: readonly string[], call: Call, input: Comes): v
     for (const value of line.values.get(/^\$\{?(\w+)\}?$/.exec(path)?.[1] ?? '') ?? [])
       join(found, doneBy([value, wordsShown(args)].join(' '), input, line.depth + 1))
   } else if (inner) {
+    // The words of a tool here name the computer that all of this is about.
+    if (inner.isNamed && line.ofTool !== true) found.other ??= shown
     if (!inner.clear || given(line, words.slice(start, inner.at), call) === null) found.unclear ??= shown
     if (words[inner.at] === undefined) found.unread ??= shown
     const own = words.slice(inner.at)

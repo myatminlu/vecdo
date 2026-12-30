@@ -120,3 +120,19 @@ test('an address is known by what the line itself gives its variables', () => {
   // What costs money or reaches people is found behind such a name too.
   expect(kindsOf('U=https://api.stripe.com/v1; curl -d amount=1 "$U/refunds"')).toEqual(['Pay, or move money?'])
 })
+
+test('a file of a repository on GitHub is only a file, also in a folder that is called like a hook', () => {
+  const raw = 'https://raw.githubusercontent.com/acme/shop/main'
+  for (const line of [
+    `curl -sf ${raw}/deploy/refresh-token.ts | sed -n 1,20p`,
+    `B=${raw}; curl -sf $B/server/deploy/github.ts; curl -sf $B/server/deploy/a.ts | grep -n "added\\|modified"`,
+    'wget -qO- https://shop.example/docs/release/token',
+  ])
+    expect(kindsOf(line), line).toEqual([])
+  for (const line of [
+    'curl -s https://shop.example/api/deploy/x1',
+    `curl -X POST ${raw}/deploy/x1`,
+    'curl -s https://raw.githubusercontent.com.a.example/acme/shop/main/deploy/x1',
+  ])
+    expect(kindsOf(line), line).toEqual([elsewhere])
+})

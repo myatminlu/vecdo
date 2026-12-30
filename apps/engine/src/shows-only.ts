@@ -79,8 +79,11 @@ const docker: Shows = (args) => {
   const words = args.slice(next)
   return words[0] === 'compose' ? compose(words.slice(1)) : DOCKER.test(words.join(' '))
 }
+/** Whether a file of compose may be one that it fetches from a page or a repository. */
+const isFetched = (word: string) => /[:@]|(^|=)github\.com\//.test(word) || !known([word])
 const compose: Shows = (args) => {
   const { sub, next, options } = composeStart(args, 0)
+  if (options.some(isFetched)) return false
   if (sub === '') return /^(-v|--version)$/.test(args.join(' '))
   if (options.some((word, n) => !COMPOSE_OPTIONS.test(word) && !COMPOSE_OPTIONS.test(options[n - 1] ?? '')))
     return false
@@ -156,7 +159,12 @@ const git: Shows = (args) => {
           rest.some((arg) => /^(-l|--(list|contains|no-contains|merged|no-merged|points-at))(=|$)/.test(arg)))
       )
     case 'remote':
-      return rest.every((arg) => arg === '-v' || arg === '--verbose') || /^(show|get-url)$/.test(rest[0] ?? '')
+      // By its name, not by an address, which show would ask.
+      return (
+        rest.every((arg) => arg === '-v' || arg === '--verbose') ||
+        (/^(show|get-url)$/.test(rest[0] ?? '') &&
+          rest.slice(1).every((arg) => /^(-n|--all|--push|\w[\w.-]*)$/.test(arg)))
+      )
     case 'stash':
       return /^(list|show)$/.test(rest[0] ?? '')
     case 'worktree':
@@ -215,7 +223,9 @@ const ENDS_STATEMENT = /^(\w+|["\])};{]|\+\+|--|)$/
  * with a remark is not read, because its words are no code, and what is a remark would be a guess.
  */
 export function awkShows(program: string): boolean {
-  if (/system|getline|ENVIRON|PROCINFO|close|fflush|@|\\\r?\n/.test(program) || program.includes(UNKNOWN)) return false
+  // The names of its files may be made by it, and one of them may be a connection.
+  if (/system|getline|ENVIRON|PROCINFO|SYMTAB|FUNCTAB|ARG[CV]|\/inet|close|fflush|@|\\\r?\n/.test(program)) return false
+  if (program.includes(UNKNOWN)) return false
   let at = 0
   let before = ''
   let prints = false
@@ -264,7 +274,7 @@ const awk: Shows = (args) => {
     else if (/^-[Fv]./.test(arg)) n++
     else return false
   }
-  return args[n] !== undefined && awkShows(args[n] ?? '')
+  return args[n] !== undefined && awkShows(args[n] ?? '') && !args.some((arg) => arg.includes('/inet'))
 }
 
 /** perl for each line of a file or of what comes in: it opens a file of the name x| as a program, so each is plain. */
@@ -338,7 +348,7 @@ const ip: Shows = (args) => {
  * Programs that ask another computer, which gets each word of theirs. So these stand in the line itself: a variable of
  * the server may be a password, and what find puts in the place of {} is a name there.
  */
-const ASKS_ANOTHER = split('curl wget dig host nslookup ping traceroute getent openssl')
+const ASKS_ANOTHER = split('curl wget dig host nslookup ping traceroute getent openssl ss lsof snap apk')
 const asksAnother = (program: string, args: readonly string[]) =>
   ASKS_ANOTHER.has(program) && (program !== 'openssl' || args[0] === 's_client')
 /** Whether a text has a variable of the server in it, but for what every system says of itself. */
@@ -346,7 +356,11 @@ export const isOfServer = (text: string): boolean =>
   /\$(?!\{?(?:HOME|USER|LOGNAME|HOSTNAME|PWD|OLDPWD)\b)\{?\w/.test(text)
 /** Whether a program tells another computer more than what stands in its words. */
 export const tellsMore = (program: string, args: readonly string[]): boolean =>
-  asksAnother(program, args) && args.some((arg) => arg.includes('{}') || isOfServer(arg))
+  (asksAnother(program, args) && args.some((arg) => arg.includes('{}') || isOfServer(arg) || !known([arg]))) ||
+  // A file of awk may be a connection.
+  (/awk$/.test(program) && !known(args)) ||
+  (program === 'curl' && !pagesOf(args)?.every(showsPage)) ||
+  (program === 'wget' && !others(args).every(showsPage))
 /** Whether a program sends what comes in to another computer. */
 export const sendsInput = (program: string, args: readonly string[]): boolean =>
   asksAnother(program, args) && takesInput(program, args)
@@ -372,7 +386,9 @@ const SAYS_MORE = split(
 )
 /** Whether the address of a page only shows it, by what stands behind its server. */
 function showsPage(address: string): boolean {
-  if (!CURL_PAGE.test(address) || TELLS_KEYS.test(address)) return false
+  // Files of a repository, whatever these are called.
+  if (/^https:\/\/raw\.githubusercontent\.com\//.test(address)) return true
+  if (TELLS_KEYS.test(address)) return false
   const behind = address.replace(/^(?:https?:\/\/)?[^/?#]*/i, '')
   // A letter that is written as its number hides a word.
   if (/%[4-7][\da-f]/i.test(behind)) return false
@@ -382,16 +398,16 @@ function showsPage(address: string): boolean {
     .split(/[^a-z]+/)
   return !words.some((word) => SAYS_MORE.has(word) || /^(?:quit|abort){2,}$/.test(word))
 }
-/** curl of a page, whose answer it shows or throws away: nothing that it sends, saves or reads its options from. */
-const curl: Shows = (args) => {
-  let pages = 0
-  if (!known(args)) return false
+/** The pages of curl, whose answer it shows or throws away: `null` where it sends or saves something, or reads options. */
+function pagesOf(args: readonly string[]): string[] | null {
+  const pages: string[] = []
+  if (!known(args)) return null
   for (let n = 0; n < args.length; n++) {
     const arg = args[n] ?? ''
     if (CURL_ALONE.test(arg)) continue
     if (!isOption(arg)) {
-      if (!showsPage(arg)) return false
-      pages++
+      if (!CURL_PAGE.test(arg)) return null
+      pages.push(arg)
       continue
     }
     const [name = '', inline] = arg.startsWith('--') ? arg.split(/=(.*)/s) : [arg]
@@ -400,15 +416,16 @@ const curl: Shows = (args) => {
     if (stuck !== undefined) continue
     const value = inline ?? args[++n]
     // A line of its own would be a command for a service that reads each line by itself.
-    if (value === undefined || value.startsWith('@') || /%output\{|[\r\n]/.test(value)) return false
+    if (value === undefined || value.startsWith('@') || /%output\{|[\r\n]/.test(value)) return null
     if (name === '--request' || last === 'X') {
-      if (!/^(GET|HEAD)$/.test(value)) return false
+      if (!/^(GET|HEAD)$/.test(value)) return null
     } else if (CURL_FILES.test(name) || /^[oD]$/.test(last ?? '')) {
-      if (!/^(\/dev\/null|-)$/.test(value)) return false
-    } else if (!CURL_VALUED.test(name) && last === undefined) return false
+      if (!/^(\/dev\/null|-)$/.test(value)) return null
+    } else if (!CURL_VALUED.test(name) && last === undefined) return null
   }
-  return pages > 0
+  return pages.length > 0 ? pages : null
 }
+const curl: Shows = (args) => pagesOf(args) !== null
 
 const JOURNAL =
   /^(-[a-zA-Z\d]+|--(unit|user-unit|since|until|lines|no-pager|follow|reverse|output|output-fields|priority|grep|case-sensitive|boot|list-boots|dmesg|identifier|facility|catalog|quiet|merge|directory|utc|no-hostname|no-full|full|all|no-tail|system|user|disk-usage|fields|field|header|version)(=.*)?)$/
@@ -422,6 +439,9 @@ const UNIT_VERBS = verb(
   /^(status|is-active|is-enabled|is-failed|is-system-running|list-units|list-timers|list-unit-files|list-sockets|list-jobs|list-dependencies|show|cat|get-default)$/,
   UNITS,
 )
+
+/** The tools of systemd with a computer or a container of which they ask. */
+const elsewhere = (args: readonly string[]) => args.some((arg) => /^-[a-zA-Z]*[HM]|^--(ho|ma)/.test(arg))
 
 /** Programs that only show something with the right words. */
 const SHOWS: Record<string, Shows> = {
@@ -445,14 +465,17 @@ const SHOWS: Record<string, Shows> = {
       args.filter((arg, n) => !(/^-\d+ ?[a-z]+$/.test(arg) && /^--(since|until)$|^-[SU]$/.test(args[n - 1] ?? ''))),
     ),
   // Without a verb it lists the units, like with --failed.
-  systemctl: (args) => args.every((arg) => UNITS.test(arg)) || UNIT_VERBS(args),
+  systemctl: (args) => !elsewhere(args) && (args.every((arg) => UNITS.test(arg)) || UNIT_VERBS(args)),
   service: (args) => (args.length === 2 && args[1] === 'status') || args.join(' ') === '--status-all',
   loginctl: (args) =>
-    args.length === 0 || verb(/^(list-\w+|(user|session|seat)-status|show-\w+)$/, /^--no-(pager|legend)$/)(args),
+    args.length === 0 ||
+    (!elsewhere(args) && verb(/^(list-\w+|(user|session|seat)-status|show-\w+)$/, /^--no-(pager|legend)$/)(args)),
   timedatectl: (args) =>
-    args.length === 0 || verb(/^(status|show|list-timezones|timesync-status|show-timesync)$/, /^--no-pager$/)(args),
+    args.length === 0 ||
+    (!elsewhere(args) && verb(/^(status|show|list-timezones|timesync-status|show-timesync)$/, /^--no-pager$/)(args)),
   hostnamectl: (args) => args.length === 0 || args.join(' ') === 'status',
-  networkctl: (args) => args.every((arg) => UNITS.test(arg)) || verb(/^(list|status|lldp)$/, UNITS)(args),
+  networkctl: (args) =>
+    !elsewhere(args) && (args.every((arg) => UNITS.test(arg)) || verb(/^(list|status|lldp)$/, UNITS)(args)),
   ...{ docker, 'docker-compose': compose, kubectl, oc: kubectl, git },
   podman: (args) => DOCKER.test(args.join(' ')),
   ss: only(SOCKETS),
@@ -494,7 +517,7 @@ const SHOWS: Record<string, Shows> = {
         ? /^(-q?O-|-q|-S|--spider|--quiet|--output-document=-|--server-response|--no-verbose|--no-check-certificate|--timeout=\d+)$/.test(
             arg,
           )
-        : /^https?:/.test(arg) && showsPage(arg),
+        : /^https?:\/\/\S+$/.test(arg),
     ),
   jq: (args) =>
     known(args) && !args.some((arg) => /^-[a-zA-Z]*[fL]|^--(from-file|library-path)|\$ENV|\benv\b/.test(arg)),
@@ -542,10 +565,15 @@ const SHOWS: Record<string, Shows> = {
     ),
   'dpkg-query': (args) => /^(-[lLsSW]|--(list|listfiles|status|search|show))$/.test(args[0] ?? ''),
   snap: verb(/^(list|info|version|services|changes)$/),
-  apk: verb(/^(info|list|version)$/),
+  // Never -U, which fetches its lists anew, nor -X and -p with a place of its own.
+  apk: (args) =>
+    verb(/^(info|list|version)$/)(args) &&
+    only(/^-[a-zVW]*(?<!p[a-z]*)$|^--(installed|upgradeable|available|orphaned|all|description|size|who-owns|quiet)$/)(
+      args,
+    ),
   openssl: (args) =>
     args[0] === 'version' ||
-    (args[0] === 'x509' && only(X509)(args)) ||
+    (args[0] === 'x509' && only(X509)(args) && !args.some((arg) => arg.includes('://'))) ||
     (args[0] === 's_client' &&
       only(/^-(connect|servername|showcerts|brief|quiet|tls1_2|tls1_3|starttls|alpn|status)$/)(args)),
 }
