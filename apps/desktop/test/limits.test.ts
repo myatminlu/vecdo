@@ -131,8 +131,9 @@ test('a key without a budget has no meter, and says that it asks', () => {
 })
 
 test('what happens at the end of an account that no other one follows', () => {
-  expect(endsWith({ kind: 'login', budget: null })).toBe('Then Vecdo asks you')
+  expect(endsWith({ kind: 'login', budget: null, spent: 0, budgetTold: null })).toBe('Then Vecdo asks you')
   expect(endsWith(keyOf(20, 0))).toBe('Then its tasks stop at a safe point')
+  expect(endsWith(keyOf(20, 20))).toBe('Its tasks stopped at a safe point')
   expect(endsWith(keyOf(null, 0))).toBe('It asks before a task spends, and after each $5')
   // The month of a key begins again on its first day, also from the last one of a long month and at the end of a year.
   expect(nextMonth(new Date(2026, 0, 31, 23, 59).getTime())).toBe('1 February')

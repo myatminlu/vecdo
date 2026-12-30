@@ -383,6 +383,7 @@ test('a task that stopped at the end of a budget goes on with the same key once 
   await type('60')
   await submit()
   await again(card([{ ...key, budget: 60, budgetTold: null }]))
+  expect(holder.textContent).toContain('$40.90 of $60 is left of its budget for this month, so its task can go on.')
   expect(holder.textContent).toContain('Work keyAPI key, costs money · opus · High$40')
   // It goes on only when they press it.
   expect(asked.map(([method]) => method)).toEqual(['account.change'])
@@ -431,11 +432,11 @@ const BOARD: VecdoBot['board'] = {
 }
 const askBefore = { push: true, publish: true, branch: false, backedUp: false, unread: false }
 
-function botPage(accounts: Account[], own: Partial<BotSettings>) {
+function botPage(accounts: Account[], own: Partial<BotSettings>, board: Partial<VecdoBot['board']> = { keys: [] }) {
   const { client, asked } = engine()
   const bot = {
     ...{ on: true, projectId: 'c', workspaceId: 'bot', chatId: 'bot-chat', stopped: null, problem: null },
-    ...{ worksOn: null, board: BOARD },
+    ...{ worksOn: null, board: { ...BOARD, ...board } },
   } as unknown as VecdoBot
   const page = (more: Partial<BotSettings> = {}) =>
     createElement(app.VecdoBotPage, {
@@ -449,7 +450,8 @@ function botPage(accounts: Account[], own: Partial<BotSettings>) {
 test('the user ticks API keys for the tasks of Vecdo Bot like logins, but none that has no budget', async () => {
   const saya = login('Saya', 60)
   const [key, none] = [keyOf('Work key', 20, 7.6), keyOf('Old key', null, 3)]
-  const { page, sent } = botPage([saya, key, none], { keys: [], keysAtLimit: false })
+  // As the settings are where nobody ticked one yet: they say nothing of keys at all.
+  const { page, sent } = botPage([saya, key, none], {})
   const { holder, again } = await draw(page())
   expect(holder.textContent).toContain('API keys its tasks may use0 of 2 ticked')
   expect(holder.textContent).toContain('Claude API · $12.40 of $20 left this month')
@@ -478,7 +480,7 @@ test('the user ticks API keys for the tasks of Vecdo Bot like logins, but none t
 test('without keys, or with an engine from before, there is no list of keys, and a ticked one without a budget can be taken off', async () => {
   const saya = login('Saya', 60)
   const key = keyOf('Work key', 20, 7.6)
-  const older = await draw(botPage([saya, key], {}).page())
+  const older = await draw(botPage([saya, key], {}, {}).page())
   expect(older.holder.textContent).not.toContain('API keys its tasks may use')
   expect(older.holder.textContent).toContain('never on an API key.')
   const bare = await draw(botPage([saya], { keys: [], keysAtLimit: false }).page())

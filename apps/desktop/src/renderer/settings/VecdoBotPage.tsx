@@ -88,8 +88,9 @@ export function VecdoBotPage({
   const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }))
   const logins = botLogins(data.accounts, ticks)
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
-  // An engine from before the owner let its tasks use them knows no list of keys.
-  const keys = own.keys === undefined ? [] : data.accounts.filter(({ kind }) => kind === 'key')
+  // An engine from before the owner let its tasks use them has no keys on its board. In the settings there are none either
+  // where nobody ticked one yet, so those say nothing about the engine.
+  const keys = bot.board.keys === undefined ? [] : data.accounts.filter(({ kind }) => kind === 'key')
   const tickedKeys = keys.filter(({ id }) => keyTicks.includes(id)).length
   const hindered = problemHere(bot, data.accounts, ticks)
   const { brakes } = bot.board
@@ -281,8 +282,8 @@ export function VecdoBotPage({
               />
             </SettingsList>
             <p className={page.note}>
-              A login always comes first. The bot gives a task a key only when you write so to it, and never works on
-              one itself. Only you tick a key or change its budget.
+              A login always comes first. A task gets a key only when you write so to the bot, or by the switch above.
+              The bot itself never works on one, and only you tick a key or change its budget.
             </p>
           </>
         )}

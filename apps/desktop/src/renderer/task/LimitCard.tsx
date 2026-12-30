@@ -1,4 +1,4 @@
-import { CONTINUE, EFFORT_NAMES, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
+import { CONTINUE, EFFORT_NAMES, FAMILY_NAMES, leftOfBudget, type Settings } from '@vecdo/protocol'
 import { useState } from 'react'
 import { BudgetField } from '../accounts/BudgetField.tsx'
 import { budgetNeeds } from '../accounts/plan.ts'
@@ -36,6 +36,8 @@ export function LimitCard({
   const moving = chosen ? movesTo(move, chosen.account) : []
   const going = moving.filter(({ chatId }) => !left.includes(chatId))
   const { key } = move
+  // A key that stopped is offered again once its budget has room, like when the user has just changed it here.
+  const room = move.to.find(({ account }) => account.kind === 'key')?.account
   const go = async () => {
     if (!chosen) return
     setBusy(true)
@@ -61,6 +63,11 @@ export function LimitCard({
         </button>
       </div>
       {key && <p className={styles.heading}>{budgetNeeds(key)}</p>}
+      {!key && room && (
+        <p className={styles.heading}>
+          {leftOfBudget(room)} is left of its budget for this month, so its task can go on.
+        </p>
+      )}
       {move.to.length > 0 && <p className={styles.heading}>Go on with</p>}
       <fieldset className={styles.accounts} aria-label="Go on with">
         {move.to.map(({ account, model, effort }) => (

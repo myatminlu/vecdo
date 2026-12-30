@@ -185,13 +185,12 @@ export function thenOf(accounts: Account[], account: Account, model: string, set
   return settings.autoSwitch ? nextAccount(accounts, account, model) : null
 }
 
-/** What happens at the end of an account that no other one follows. */
-export const endsWith = ({ kind, budget }: Pick<Account, 'kind' | 'budget'>): string =>
-  kind === 'login'
-    ? 'Then Vecdo asks you'
-    : budget === null
-      ? 'It asks before a task spends, and after each $5'
-      : 'Then its tasks stop at a safe point'
+/** What happens at the end of an account that no other one follows, or what has happened when it is there already. */
+export function endsWith(account: Pick<Account, 'kind' | 'budget' | 'spent' | 'budgetTold'>): string {
+  if (account.kind === 'login') return 'Then Vecdo asks you'
+  if (account.budget === null) return 'It asks before a task spends, and after each $5'
+  return isUsedUp(account) ? 'Its tasks stopped at a safe point' : 'Then its tasks stop at a safe point'
+}
 
 /** What a task has spent with API keys in this month. `null`: the engine could not say it. */
 export async function spentWithKeys(
