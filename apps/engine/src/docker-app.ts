@@ -5,6 +5,7 @@ import type { Running } from './computer-look.ts'
 import { said } from './local-look.ts'
 import { readItself } from './own-files.ts'
 import { systemProgram } from './platform.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // The apps that bring Docker to a computer, and how Vecdo opens and closes one, as the owner asked on 2026-12-29. This
 // list is all that there is: which one it is comes from what is installed and from what the docker command of the user is
@@ -153,8 +154,17 @@ export function appHere(running: readonly Pick<Running, 'file'>[], here: Here = 
   return installed.find((app) => appRuns(running, app)) ?? installed[0] ?? null
 }
 
-/** Why an app was not opened or closed, in words for the user. */
+/** Why an app was not opened or closed, and what the user does about it, in words for them. */
 export class NotOpened extends Error {}
+
+/** How much of the words of a system stands in that. */
+const WHY_LETTERS = 160
+
+/** What a program said why it failed: the first line after the one that only says its command again. */
+export function whyIn(error: unknown): string | null {
+  const [, ...lines] = (error as Error).message.split('\n')
+  return lines.map((line) => line.trim()).find((line) => line !== '') ?? null
+}
 
 /** Throws unless the app is signed by its maker and nothing in it was changed. Windows and Linux: see `placeOf`. */
 async function isGenuine(app: DockerApp, place: string, here: Here): Promise<void> {
@@ -163,8 +173,13 @@ async function isGenuine(app: DockerApp, place: string, here: Here): Promise<voi
   const needs = `anchor apple generic and identifier "${id}" and certificate leaf[subject.OU] = "${team}"`
   try {
     await here.run(systemProgram('codesign'), ['--verify', '--strict', `-R=${needs}`, place], CHECK_MS)
-  } catch {
-    throw new NotOpened(`${place} does not have the signature of the maker of ${app.title}, so Vecdo does not open it`)
+  } catch (error) {
+    // It says something of the app only when it came to an end, which it may not in time on a busy computer.
+    throw new NotOpened(
+      typeof (error as { code?: unknown }).code === 'number'
+        ? `${place} does not have the signature of its maker, so it may be another app. Install it again from its maker`
+        : `This computer did not say in time who made ${place}. Open it yourself`,
+    )
   }
 }
 
@@ -182,7 +197,9 @@ export async function openApp(app: DockerApp, here: Here = HERE): Promise<void> 
       await here.run(explorer, [place], OPEN_MS).catch(() => {})
     } else await here.run(systemProgram('systemctl'), ['--user', 'start', app.linux?.unit ?? ''], OPEN_MS)
   } catch (error) {
-    throw new NotOpened(`${app.title} did not open: ${(error as Error).message.split('\n')[0]}`)
+    const why = whyIn(error)
+    const said = why ? `The system says: ${inLine(why, WHY_LETTERS).replace(/\.$/, '')}` : 'The system did not say why'
+    throw new NotOpened(`${said}. Open it yourself`)
   }
 }
 

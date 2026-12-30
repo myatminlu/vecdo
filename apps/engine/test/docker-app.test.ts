@@ -24,11 +24,12 @@ interface Made {
   links?: Record<string, string>
   config?: object | string
   env?: Record<string, string>
-  /** What a program does, by its name. Without it: it does what it was told. */
+  /** Programs that say no, by their names, and those that take too long. The others do what they were told. */
   fails?: string[]
+  hangs?: string[]
 }
 
-function computer({ system = 'darwin', files = {}, links = {}, config, env = {}, fails = [] }: Made = {}) {
+function computer({ system = 'darwin', files = {}, links = {}, config, env = {}, fails = [], hangs = [] }: Made = {}) {
   const ran: string[][] = []
   const here: Here = {
     ...{ system, home: '/Users/me', env },
@@ -43,7 +44,9 @@ function computer({ system = 'darwin', files = {}, links = {}, config, env = {},
     run: async (file, args) => {
       const name = file.split(/[\\/]/).at(-1) ?? ''
       ran.push([name, ...args])
-      if (fails.includes(name)) throw new Error(`${name} failed\nand said more`)
+      const failed = (words: string, how: object) => Object.assign(new Error(`Command failed: ${file}${words}`), how)
+      if (fails.includes(name)) throw failed(`\n${name} said why\nand more`, { code: 1 })
+      if (hangs.includes(name)) throw failed('', { code: null, killed: true })
     },
   }
   return { here, ran }
@@ -121,7 +124,19 @@ test('on a Mac it checks who signed the app before it opens it, behind the other
 test('an app that somebody else put in its place is never opened nor closed', async () => {
   for (const does of [openApp, closeApp]) {
     const { here, ran } = computer({ files: MAC, fails: ['codesign'] })
-    await expect(does(orbstack, here)).rejects.toThrow(/does not have the signature of the maker of OrbStack/)
+    await expect(does(orbstack, here)).rejects.toThrow(
+      '/Applications/OrbStack.app does not have the signature of its maker, so it may be another app',
+    )
+    expect(ran.map(([name]) => name)).toEqual(['codesign'])
+  }
+})
+
+test('a check of the signature that takes too long says nothing bad of the app, which stays as it is', async () => {
+  for (const does of [openApp, closeApp]) {
+    const { here, ran } = computer({ files: MAC, hangs: ['codesign'] })
+    await expect(does(desktop, here)).rejects.toThrow(
+      /^This computer did not say in time who made \/Applications\/Docker\.app\. Open it yourself$/,
+    )
     expect(ran.map(([name]) => name)).toEqual(['codesign'])
   }
 })
@@ -170,9 +185,10 @@ test('it is closed only with its own command, and says so when it has none', asy
   )
 })
 
-test('one that does not open says why in one line', async () => {
-  const { here } = computer({ files: MAC, fails: ['open'] })
-  await expect(openApp(desktop, here)).rejects.toThrow(/^Docker Desktop did not open: open failed$/)
+test('one that does not open says what the system said and what the user does, and never the command', async () => {
+  const opened = (made: Made) => openApp(desktop, computer({ files: MAC, ...made }).here)
+  await expect(opened({ fails: ['open'] })).rejects.toThrow(/^The system says: open said why\. Open it yourself$/)
+  await expect(opened({ hangs: ['open'] })).rejects.toThrow(/^The system did not say why\. Open it yourself$/)
 })
 
 test('each app is seen among the programs that run, on every system', () => {

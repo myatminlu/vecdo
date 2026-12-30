@@ -271,19 +271,20 @@ test('a program outside Docker that has the port is left alone too', async () =>
   const { docker, services, task } = setup(new PretendDocker([postgres()]))
   docker.outside.add(55432)
   const shop = task('shop')
-  const { ok, text } = await services.bringUp(shop.need())
+  const { ok, text, short } = await services.bringUp(shop.need())
   expect(ok).toBe(false)
   // Docker is open now, and nothing says that the database is there.
   expect(shop.shown).toEqual(['ready: Vecdo opened Docker Desktop'])
-  expect(text).toContain('shop-postgres did not start: Bind for 0.0.0.0:55432 failed: port is already allocated.')
+  expect(short).toBe('shop-postgres did not start')
+  expect(text).toContain(`${short}. Docker says: Bind for 0.0.0.0:55432 failed: port is already allocated.`)
 })
 
 test('a project without containers gets none made, and is told so', async () => {
   const { docker, services, task } = setup(new PretendDocker([blog()]))
   const { ok, text, short } = await services.bringUp(task('shop').need())
   expect(ok).toBe(false)
-  expect(short).toBe('Docker is ready, but this project has no container that is there already')
-  expect(text).toBe(`${short}. Vecdo starts only those, and makes none.`)
+  expect(short).toBe('This project has no container')
+  expect(text).toBe(`${short}. Docker is ready, but Vecdo starts only those that are there already, and makes none.`)
   expect(docker.done).toEqual(['open'])
 })
 
@@ -416,7 +417,7 @@ test('terms, a sign-in or a password stop it after a while, and the user is told
     const began = docker.now
     expect((await each.bringUp(second.need())).text).toContain('It may still wait for you')
     expect((await each.bringUp(need())).ok).toBe(false)
-    expect(docker.now - began).toBeLessThan(MINUTE)
+    expect(docker.now - began).toBeLessThan(3 * MINUTE)
   }
   expect([...you(), ...second.told.filter((one) => one.startsWith('YOU: '))]).toHaveLength(1)
   expect(docker.done).toEqual(['open'])
@@ -553,13 +554,16 @@ test('after a restart of Vecdo it goes on waiting for the app that it had opened
 
 test('an app that does not open is not tried again at once', async () => {
   const { docker, services, task, make } = setup()
-  docker.refuses = '/Applications/Docker.app does not have the signature of the maker of Docker Desktop'
+  docker.refuses = 'The system says: Its executable is missing. Open it yourself'
   const { need } = task('shop')
   expect(await services.bringUp(need())).toEqual({
-    ...{ ok: false, up: null, text: `${docker.refuses}.`, short: docker.refuses },
+    ...{ ok: false, up: null, short: 'Docker Desktop did not open' },
+    text: `Docker Desktop did not open. ${docker.refuses}. Once Docker is ready, Vecdo goes on with the next check or task that needs it.`,
   })
   for (const each of [services, make()]) {
-    expect((await each.bringUp(need())).text).toContain('did not open a moment ago')
+    expect((await each.bringUp(need())).text).toMatch(
+      /^Docker Desktop did not open a moment ago\. Vecdo does not try it again before \d\d?:\d\d [AP]M, or until you open it yourself/,
+    )
   }
   expect(docker.done).toEqual(['open'])
   docker.refuses = null
@@ -579,12 +583,45 @@ test('an app that closes again before Docker is ready, like when nobody accepts 
   expect(docker.done).toEqual(['open'])
 })
 
-test('an app whose program never shows is not waited for long', async () => {
+test('an app whose program never shows did not open, is not waited for long, and nobody has closed it', async () => {
   const { docker, services, task } = setup()
   docker.opens = () => {}
+  const { need } = task('shop')
   const from = docker.now
-  expect((await services.bringUp(task('shop').need())).ok).toBe(false)
-  expect(docker.now - from).toBeLessThan(MINUTE)
+  expect(await services.bringUp(need())).toMatchObject({
+    ...{ ok: false, short: 'Docker Desktop did not open' },
+    text: 'Docker Desktop did not open. Nothing of it runs after 1 minute. Open it yourself. Once Docker is ready, Vecdo goes on with the next check or task that needs it.',
+  })
+  expect(docker.now - from).toBeLessThan(2 * MINUTE)
+  // It is tried again after a while, and not only after the hours that one gets which the user closed.
+  expect((await services.bringUp(need())).text).toContain('did not open a moment ago')
+  await docker.wait(SERVICE_TIMES.againMs + MINUTE)
+  await services.bringUp(need())
+  expect(docker.done).toEqual(['open', 'open'])
+})
+
+test('on a busy computer the program of an app may take its time to show', async () => {
+  const { docker, services, task } = setup()
+  const opens = docker.opens.bind(docker)
+  docker.opens = () => docker.after(45_000, opens)
+  expect((await services.bringUp(task('shop').need())).ok).toBe(true)
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-mail'])
+})
+
+test('one that opens although the system did not say so in time is waited for, and never closed again', async () => {
+  const { docker, store, services, task, isClosedAfter } = setup()
+  store.changeSettings({ docker: { closes: true } } as never)
+  docker.open = async () => {
+    docker.done.push('open')
+    docker.opens()
+    throw new Error('The system did not say why. Open it yourself')
+  }
+  const { need, ends, told } = task('shop')
+  expect((await services.bringUp(need())).ok).toBe(true)
+  expect(told).toEqual(['Vecdo started shop-postgres and shop-mail.'])
+  ends()
+  // Nobody can tell whether it was Vecdo that opened it.
+  expect(await isClosedAfter(30)).toBe(false)
 })
 
 test('it opens no Docker that is not installed or not on its list', async () => {
@@ -630,8 +667,8 @@ test('of several ports it says which ones are there, and why the others are not'
   // One that has no container yet is said by its port, which nothing else tells then.
   const alone = setup(new PretendDocker([postgres()]))
   expect(await alone.services.bringUp(alone.task('shop').need({ ports: [55432, 9000, 9001] }))).toEqual({
-    ...{ ok: false, up: [55432], short: 'This project has no container with port 9000 and 9001 that is there already' },
-    text: 'Of this project run now: shop-postgres (localhost:55432). Vecdo started shop-postgres. This project has no container with port 9000 and 9001 that is there already. Vecdo starts only those, and makes none.',
+    ...{ ok: false, up: [55432], short: 'This project has no container with port 9000 and 9001' },
+    text: 'Of this project run now: shop-postgres (localhost:55432). Vecdo started shop-postgres. This project has no container with port 9000 and 9001. Vecdo starts only those that are there already, and makes none.',
   })
 })
 

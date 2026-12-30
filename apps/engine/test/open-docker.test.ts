@@ -176,7 +176,7 @@ test('a line that says that Vecdo is at it never stays that way: what it cannot 
   expect(docker.done).toEqual(['open'])
   // Nor when it asks once more, for which the app is open already and waits only a moment. The user hears nothing twice.
   const again = await say('Once more', opens())
-  expect(again.text).toContain('Docker is not ready in Docker Desktop. It may still wait for you.')
+  expect(again.text).toContain('Docker is not ready in Docker Desktop. It may still wait for you: look at its window.')
   expect(again.shown).toEqual(['runs: Vecdo waits for Docker Desktop', 'lacks: Docker is not ready in Docker Desktop'])
 })
 
@@ -235,9 +235,9 @@ test('without a reason, with the switch off or with no container of the project 
   expect(docker.done).toEqual([])
   await client.request('settings.set', { docker: { opens: true, closes: false } })
   const { text } = await say('Now', opens())
-  expect(text).toContain('this project has no container that is there already')
+  expect(text).toContain('This project has no container.')
   // It may make one itself where its guard lets it.
-  expect(text).toContain('Vecdo starts only those, and makes none')
+  expect(text).toContain('Vecdo starts only those that are there already, and makes none')
   expect(text).toContain('make what is missing the way the project does')
   expect(docker.done).toEqual(['open'])
 })

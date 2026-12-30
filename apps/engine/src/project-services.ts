@@ -54,7 +54,10 @@ export interface ServiceTimes {
   settleMs: number
   /** How long it waits for memory or power. */
   roomMs: number
-  /** How long an app may take until its program is seen at all, and gets again when it waited for the user before. */
+  /**
+   * How long an app may take until its program is seen at all, which is long on a busy computer, and gets again when it
+   * waited for the user before.
+   */
   showsMs: number
   /** How long an app stays closed that the user closed while work needed it. */
   leftMs: number
@@ -68,7 +71,7 @@ export interface ServiceTimes {
 const MINUTE = 60_000
 export const SERVICE_TIMES: ServiceTimes = {
   ...{ pollMs: 2_000, readyMs: 5 * MINUTE, healthyMs: 2 * MINUTE, settleMs: 4_000, roomMs: 10 * MINUTE },
-  ...{ showsMs: 20_000, leftMs: 480 * MINUTE, againMs: 10 * MINUTE, idleMs: 10 * MINUTE, tickMs: MINUTE },
+  ...{ showsMs: MINUTE, leftMs: 480 * MINUTE, againMs: 10 * MINUTE, idleMs: 10 * MINUTE, tickMs: MINUTE },
 }
 
 /** The longest that it takes from one look to the next, also with a Docker that hangs. After more the computer slept. */
@@ -199,6 +202,8 @@ const portsOf = ({ name, ports }: ServiceContainer) =>
 const isStarting = (one: ServiceContainer) => runs(one) && one.health === 'starting'
 const firstLine = (error: unknown) => (error as Error).message.split('\n')[0]?.slice(0, 300) ?? ''
 const asSentence = (words: string) => `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`
+/** With its full stop, which the words of a program may have already. */
+const ended = (words: string) => (/[.!?]$/.test(words) ? words : `${words}.`)
 
 // Why something cannot be had. The first sentence of each is short, because the line in the chat has only that one, and
 // what comes after it is for whoever wants to know more.
@@ -217,7 +222,7 @@ const AWAY = {
   none: 'is not installed',
   other: 'does not answer',
 }
-const ONLY_THOSE = 'Vecdo starts only those, and makes none.'
+const ONLY_THOSE = 'Vecdo starts only those that are there already, and makes none.'
 /** What the computer is short of, and what is waited for then. */
 const SHORT = {
   memory: { short: 'this computer has too little free memory', waitsFor: 'free memory' },
@@ -226,9 +231,14 @@ const SHORT = {
 /** As the filter of Docker says it to a task (docker-rules.ts), which starts no container then either. */
 const openText = (port: number) =>
   `Docker also answers on the port ${port} of this computer. Through that a container reaches every file, so Vecdo starts none. You can turn that off in the settings of Docker`
+const GOES_ON = 'Once Docker is ready, Vecdo goes on with the next check or task that needs it.'
 /** What only the user can do, once an app is open and Docker does not get ready. */
 const waitsText = (app: string) =>
-  `${app} may wait for you, for its terms, a sign-in or a password, which only you give: look at its window. Once Docker is ready, Vecdo goes on with the next check or task that needs it.`
+  `${app} may wait for you, for its terms, a sign-in or a password, which only you give: look at its window. ${GOES_ON}`
+/** `why`: with what the user does about it. */
+const didNotOpen = (app: string, why: string) => `${app} did not open. ${ended(asSentence(why))} ${GOES_ON}`
+/** An error that Vecdo did not expect. */
+const couldNot = (error: unknown) => `Vecdo could not look after Docker. It says: ${ended(firstLine(error))}`
 /** How the user has an app opened that stays closed for hours. */
 const YOU_OPEN = 'open it yourself, or write "open Docker"'
 /** What the chat shows as long as an app opens, the same for all who wait for it, and for one that Vecdo did not open. */
@@ -433,7 +443,7 @@ export class ProjectServices {
     try {
       const brought = await this.#brought(need).catch((error) => {
         console.error('Docker was not brought up', error)
-        return cannot(`Vecdo could not look after Docker: ${firstLine(error)}.`)
+        return cannot(couldNot(error))
       })
       const { ok, text, short } = brought
       // The chat has a line that says that Vecdo is at it, so it hears how that ended too.
@@ -507,7 +517,7 @@ export class ProjectServices {
     return opening
       .catch((error) => {
         console.error('Docker was not opened', error)
-        return `Vecdo could not look after Docker: ${firstLine(error)}.`
+        return couldNot(error)
       })
       .finally(() => {
         this.#opening = null
@@ -555,7 +565,9 @@ export class ProjectServices {
       return `${app} stays closed until ${clock(leftUntil)}. It was closed after Vecdo had opened it. ${asSentence(YOU_OPEN)}, to have it before that.`
     }
     const failed = failedAt > 0 && now >= failedAt && now - failedAt < this.#times.againMs
-    return failed ? `${app} did not open a moment ago. Vecdo does not try it again yet.` : null
+    return failed
+      ? `${app} did not open a moment ago. Vecdo does not try it again before ${clock(failedAt + this.#times.againMs)}, or until you ${YOU_OPEN}.`
+      : null
   }
 
   /**
@@ -622,11 +634,14 @@ export class ProjectServices {
       })
       try {
         await this.#hands.open()
+        this.#watch()
       } catch (error) {
-        this.#keep({ opened: null, failedAt: at })
-        return `${firstLine(error)}.`
+        // A busy computer may not say in time that it opens, or somebody else opened it. Then nobody can tell whose it is,
+        // so it is not closed again.
+        const { is } = await this.#hands.look()
+        this.#keep({ opened: null, failedAt: is === 'closed' ? at : 0 })
+        if (is === 'closed') return didNotOpen(app, firstLine(error))
       }
-      this.#watch()
     }
     const [text, service] =
       now.is === 'closed'
@@ -691,7 +706,11 @@ export class ProjectServices {
       if (this.#ended) return 'Vecdo stopped while it waited for Docker.'
       shown ||= now.is === 'starting'
       const waited = since()
-      if (now.is !== 'starting' && (shown || waited >= this.#times.showsMs)) {
+      if (now.is !== 'starting' && !shown && waited >= this.#times.showsMs) {
+        this.#keep({ opened: null, waits: false, failedAt: this.#now() })
+        return didNotOpen(app, `Nothing of it runs after ${minutes(waited)}. Open it yourself`)
+      }
+      if (now.is !== 'starting' && shown) {
         // The user closed it, like when they do not accept its terms, or it ended by itself. Neither is tried again.
         const leftUntil = this.#now() + this.#times.leftMs
         this.#keep({ opened: null, waits: false, leftUntil })
@@ -700,7 +719,7 @@ export class ProjectServices {
       if (waited >= patience) {
         this.#keep({ waits: true })
         const [need] = this.#waiting
-        if (known) return `Docker is not ready in ${app}. It may still wait for you.`
+        if (known) return `Docker is not ready in ${app}. It may still wait for you: look at its window.`
         if (need) this.#tell(need, waitsText(app), { state: 'waits', line: `${app} may wait for you` }, true)
         return `Docker was not ready in ${app} after ${minutes(waited)}. It may wait for you.`
       }
@@ -773,7 +792,7 @@ export class ProjectServices {
           started.push(one)
         } catch (error) {
           // Like a port that a program outside Docker has. Vecdo ends nobody for it.
-          isNot(one, `${one.name} did not start: ${firstLine(error)}`)
+          isNot(one, `${one.name} did not start. Docker says: ${firstLine(error)}`)
         }
       }
     }
@@ -872,12 +891,12 @@ export class ProjectServices {
         `${list(old)} ${old.length === 1 ? 'was' : 'were'} not started. Vecdo starts no container that runs the code of the project itself, because a check would then test that one instead of the work of its task.`,
       )
     }
-    for (const why of new Set(wrong)) said.push(`${why}.`)
+    for (const why of new Set(wrong)) said.push(ended(why))
     const nothing = running.length + start.length + taken.length + left.length + code.length === 0
     if (none.length > 0 || (nothing && ports === null)) {
       const which = none.length > 0 ? ` with port ${list(none)}` : ''
-      const what = `${nameOf(need)} has no container${which} that is there already`
-      said.push(`${nothing ? `Docker is ready, but ${what}` : asSentence(what)}. ${ONLY_THOSE}`)
+      said.push(`${asSentence(nameOf(need))} has no container${which}.`)
+      said.push(`${nothing ? 'Docker is ready, but ' : ''}${ONLY_THOSE}`)
     }
     const there = ports?.filter((port) => all.some(({ id }) => found.get(id)?.answering.includes(port))) ?? []
     const ok =

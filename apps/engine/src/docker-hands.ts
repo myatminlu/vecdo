@@ -4,7 +4,7 @@ import { uptime } from 'node:os'
 import type { ComputerLook, ComputerNow } from '@vecdo/protocol'
 import { type ComputerEyes, computerEyes, type Running } from './computer-look.ts'
 import { engineWhere } from './databases.ts'
-import { appHere, appRuns, closeApp, HERE, type Here, openApp } from './docker-app.ts'
+import { appHere, appRuns, closeApp, HERE, type Here, openApp, whyIn } from './docker-app.ts'
 import { openDockerPort } from './docker-filter.ts'
 import { said } from './local-look.ts'
 import { foundProgram, program, systemProgram } from './platform.ts'
@@ -36,12 +36,9 @@ export function roomOf(
   return (memory?.short ?? (free !== null && free < NEEDS_MEMORY)) ? 'memory' : 'free'
 }
 
-/** What docker says why something failed: the first line after the one that only says the command again. */
-export function reasonOf(error: unknown): string {
-  const [, ...lines] = (error as Error).message.split('\n')
-  const said = lines.map((line) => line.trim()).find((line) => line !== '')
-  return said?.replace(/^Error response from daemon: /, '') ?? 'Docker did not answer in time'
-}
+/** What docker says why something failed. */
+export const reasonOf = (error: unknown): string =>
+  whyIn(error)?.replace(/^Error response from daemon: /, '') ?? 'Docker did not answer in time'
 
 /**
  * The ports of this computer that somebody is connected to, from what lsof (-Fn), netstat of Windows (-ano) or
