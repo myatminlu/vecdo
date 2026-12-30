@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Chat, stateLine, type TaskState, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { dropLeft } from '../src/asks.ts'
+import { dropLeft, noteAsks, openAsks } from '../src/asks.ts'
 import { shop as shopWith } from './merges-setup.ts'
 import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, says, setup, type World } from './states-setup.ts'
 import { setup as engineWith, hands, PATIENTLY, works } from './vecdo-bot-setup.ts'
@@ -85,6 +85,23 @@ test('while everything is handed over, what Vecdo Bot left to the user still nee
   store.changeBot({ stopped: { at: clock.now, by: 'user', chatIds: [] } })
   expect(stands(main.chatId)).toMatchObject({ is: 'needs' })
   expect(github.list).toEqual([])
+})
+
+test('what a task asked before it went on by itself is said in the same words, without its choices', () => {
+  const { store, clock, chat, handOver, did, turn, stands } = setup()
+  handOver()
+  const shop = did('Shop', says([RUNNER, asks('Which name (a short one)?')]), FINISHED)
+  const was = stands(shop.chatId)
+  expect(was).toMatchObject({ is: 'needs', what: 'Asks you 2 things', detail: 'Which runner?' })
+  const open = openAsks(store, chat(shop.chatId))
+  if (!open) throw new Error('It asks nothing')
+  // Like a main chat that hears how its tasks went: that closes the questions in the chat, and they stay the user's.
+  noteAsks(store, shop.chatId, { asks: open.asks, answered: new Set() }, clock.now)
+  turn(shop.chatId, { type: 'text.delta', text: 'My task is done.' }, FINISHED)
+  expect(stands(shop.chatId)).toMatchObject({ is: 'needs', what: was.what, detail: was.detail })
+  // Only its choices go, not all that stands in brackets.
+  noteAsks(store, shop.chatId, { asks: open.asks, answered: new Set([1]) }, clock.now)
+  expect(stands(shop.chatId)).toMatchObject({ what: 'Asks you something', detail: 'Which name (a short one)?' })
 })
 
 test('what the user put away waits for them no more, on every device, and the history of its task says so', () => {

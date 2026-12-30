@@ -246,6 +246,8 @@ const DROPPED = 'You dropped: '
 /** A question as the engine writes it down, by which it is known again (`isSame`). */
 export const wordsOf = ({ text, options }: Pick<Ask, 'text' | 'options'>): string =>
   inLine(options.length > 0 ? `${text} (${options.join(' · ')})` : text, ASK_LETTERS)
+/** What was asked without its choices, for one line, of a question as it was written down (`wordsOf`). */
+export const withoutChoices = (words: string): string => words.replace(/ \([^()]* · [^()]*\)$/, '')
 const plain = (text: string) =>
   text
     .normalize('NFKC')

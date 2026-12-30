@@ -118,7 +118,7 @@ export function DecisionsPage({
         <p className={styles.intro}>
           What needs you stands first, here and in the sidebar, and you answer it in its chat.{' '}
           {data.settings?.fullPermission
-            ? 'Agents work until they are done: what nobody was asked about is written down here, and so is what they left out, with why.'
+            ? 'Agents work until they are done. What nobody was asked about is written down here, and so is what they left out, with why.'
             : 'Agents work without asking, and stop only when something could lose data, go public or cost money.'}
         </p>
         <div className={styles.filter} role="tablist">

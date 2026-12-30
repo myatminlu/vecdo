@@ -82,12 +82,13 @@ test('the second screenshot: a main chat that leaves a choice to them is in the 
     expect(window.finished()).toEqual(['Part'])
   }
 
-  // Put away in one of them, it is gone in both, and nothing in the task is open any more.
-  const chat = await world.chatNamed('Main')
-  const at = chat && stateOf(chat).asks?.at
-  await world.client().request('bot.dropLeft', { chatId: main.id, at: at ?? 0 })
-  for (const window of windows) {
-    // The main chat still hears how its task went, for a moment.
+  // Put away in one of them, it is gone in both, and nothing in the task is open any more. While the main chat hears how
+  // its task went, it works and asks nothing, so whoever presses it in that moment is told to look again.
+  await vi.waitFor(async () => {
+    const chat = await world.chatNamed('Main')
+    const at = chat && stateOf(chat).asks?.at
+    await world.client().request('bot.dropLeft', { chatId: main.id, at: at ?? 0 })
+  }, PATIENTLY)
+  for (const window of windows)
     await vi.waitFor(() => expect([window.box(), window.done()]).toEqual([[], ['Main', 'Part']]), PATIENTLY)
-  }
 })

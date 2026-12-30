@@ -17,7 +17,7 @@ import {
   type WaitsFor,
   type Workspace,
 } from '@vecdo/protocol'
-import { asksLeft, isLooked, LOOKS_MS, type Standing, standing } from './asks.ts'
+import { asksLeft, isLooked, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, isOver } from './vecdo-bot-pulls.ts'
@@ -505,7 +505,9 @@ class Look {
     const left = asksLeft(this.#store, chat, this.#log())
     if (!left) return null
     const { at, asks, turnId, kept, hands } = left
-    const detail = asks[0]?.text ?? null
+    const [first] = asks
+    // What only stands in the log of the bot any more has its choices behind it there.
+    const detail = first ? (asks.length === kept ? withoutChoices(first.text) : first.text) : null
     const who = kept === 0 && turnId !== null ? this.#looksFirst(chat, turnId, at) : null
     if (who === 'passed') return this.#is('done', at, null, { notes: asks.length })
     if (who) return this.#said(chat.id, this.#is('watches', at, LOOKS_FIRST[who], { waitsFor: who, detail }))
