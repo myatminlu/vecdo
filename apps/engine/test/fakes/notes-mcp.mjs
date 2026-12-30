@@ -14,11 +14,12 @@ export function notesServer(notes = ['The launch colour is teal.'], calls = [], 
   server.setRequestHandler('tools/list', async () => {
     if (listed++ > 0) await sleep(Number(process.env.NOTES_LIST_MS ?? 0))
     // NOTES_PAGES in its environment adds a tool that opens a page, like new_page of chrome-devtools, and NOTES_PULLS one
-    // that merges a pull request, like that of GitHub.
+    // that merges a pull request, like that of GitHub. NOTES_SERVICE adds one that changes a service, like that of Render.
     // NOTES_COUNTS adds one that promises an answer that it does not give.
     const more = [
       ...(process.env.NOTES_PAGES ? [PAGE_TOOL] : []),
       ...(process.env.NOTES_PULLS ? [MERGE_TOOL] : []),
+      ...(process.env.NOTES_SERVICE ? [SERVICE_TOOL] : []),
       ...(process.env.NOTES_COUNTS ? [COUNT_TOOL] : []),
     ]
     return { tools: [...TOOLS, ...more] }
@@ -56,6 +57,16 @@ const MERGE_TOOL = {
   name: 'merge_pull_request',
   description: 'Merges a pull request',
   inputSchema: { type: 'object', properties: { pullNumber: { type: 'number' } }, required: ['pullNumber'] },
+}
+
+const SERVICE_TOOL = {
+  name: 'update_web_service',
+  description: 'Changes the settings of a web service',
+  inputSchema: {
+    type: 'object',
+    properties: { service: { type: 'string' }, autoDeploy: { type: 'string' } },
+    required: ['service'],
+  },
 }
 
 const COUNT_TOOL = {

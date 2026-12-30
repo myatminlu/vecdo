@@ -14,7 +14,7 @@ import {
 import { expect, test, vi } from 'vitest'
 import { phoneCards, phoneEvent, phoneTasks } from '../src/phone-view.ts'
 import type { Store } from '../src/store.ts'
-import { temporaryRepository } from './helpers.ts'
+import { temporaryRepository, withoutBudget } from './helpers.ts'
 import { answerOf, botWithPhone, kindsOf, looksAndAnswers, sees } from './phone-setup.ts'
 import { atLimit, HOUR, hands, listOf, PATIENTLY, rests, settled, tool, uses, works } from './vecdo-bot-setup.ts'
 
@@ -231,9 +231,15 @@ test('no login, limit, folder, setting or word of the engine for the bot reaches
 // would see it on the phone.
 test('a login, a key, money or a folder in a question of the engine is told on the computer, never on a phone', async () => {
   const figma = { mcpLogin: async () => {}, mcpSignedIn: async () => ({ figma: false }) }
-  const { comes, client, plan, task, start, idOf, project, asked, answer, has, data } = await botWithPhone({
-    cli: figma,
+  const world = await botWithPhone({ cli: figma })
+  const { comes, client, plan, task, start, idOf, project, asked, answer, has, data, restart } = world
+  // A key without a budget for a month, as an older Vecdo may have saved one: only such a one still asks.
+  const accountId = randomUUID()
+  await client().request('account.add', {
+    ...{ id: accountId, family: 'claude', label: 'Firm key' },
+    key: { secret: 'sk-test-1234567890', budget: 37 },
   })
+  await restart(() => withoutBudget(data))
   const line = await comes()
   const boss = await task('Boss')
   const workspaces = await client().request('workspace.list', { projectId: project.id })
@@ -258,18 +264,14 @@ test('a login, a key, money or a folder in a question of the engine is told on t
   const signIn = { kind: 'signIn', title: 'A login has to sign in to Figma', rest: 'Your computer says which login.' }
   await asks(
     tool('sign_in', { server: 'figma' }),
-    ['the login Saya'],
+    ['the account Saya'],
     { ...signIn, detail: null },
     'Go on without Figma',
   )
 
-  // A key, before the task spends anything, and again when what was allowed is spent.
-  const accountId = randomUUID()
-  await client().request('account.add', {
-    ...{ id: accountId, family: 'claude', label: 'Firm key' },
-    key: { secret: 'sk-test-1234567890', budget: 37 },
-  })
+  // The key, before the task spends anything, and again when what was allowed is spent.
   plan.tasks.set('Costs', async function* () {
+    yield { type: 'text.delta', text: 'Built.' }
     yield { type: 'cost', usd: 1 }
     yield { type: 'turn.finished' }
   })
@@ -284,11 +286,11 @@ test('a login, a key, money or a folder in a question of the engine is told on t
   const spend = { kind: 'spend', detail: null, rest: 'Your computer says which key and how much.' }
   await pays()
   const first = { ...spend, title: 'Use an API key for this task, which costs money?' }
-  await says(['"Firm key"', 'up to $5', '$37 of $37 is left'], first, 'Spend up to $1')
+  await says(['"Firm key"', 'up to $5'], first, 'Spend up to $1')
   await has('Paid', 'finished')
   await pays()
   const more = { ...spend, title: 'This task has spent what you allowed with an API key. May it spend more?' }
-  await says(['"Firm key"', 'the $1 allowed', '$36 of $37 is left'], more, DONT_SPEND)
+  await says(['"Firm key"', 'the $1 allowed', '$5 more'], more, DONT_SPEND)
 
   // The tools for tasks: with which login, how much another has left, and where something is.
   await start(boss.id, tool('show_artifact', { title: 'The plan', name: 'plan', markdown: '# Plan' }))

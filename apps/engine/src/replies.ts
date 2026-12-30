@@ -105,12 +105,32 @@ export function quoteFor(store: Store, chatId: string, { seq, chatId: from = cha
   if (!message) throw gone
   const { text: whole, ...rest } = message
   const part = words !== undefined && isPartOf(words, whole)
+  const isOfSteps = found.event.type === 'notice'
+  // A yes to one step never becomes one to all of them.
+  if (isOfSteps && words !== undefined && !part) throw gone
   // Neither a value that one of the two chats keeps as a secret, nor what clearly looks like one.
   const hidden = store.quoted(chatId, store.quoted(from, part ? words : whole))
   const said = shortened(withoutSecrets(hidden).trim())
   if (!said.text) throw gone
   const task = from === chatId ? null : store.quoted(from, store.getChat(from).title)
-  return { chatId: from, ...rest, ...(task ? { task } : {}), ...said, ...(part ? { part: true } : {}) }
+  const steps = isOfSteps && from === chatId ? stepsMeant(found.event, part ? words : null) : null
+  return {
+    ...{ chatId: from, ...rest, ...(task ? { task } : {}), ...said },
+    ...(part ? { part: true } : {}),
+    ...(steps ? { steps } : {}),
+  }
+}
+
+/**
+ * Which steps a reply to what Vecdo showed as left out is about, of those that a yes gets done: all of them, or the one
+ * whose whole command was selected. `null`: nobody can tell from these words, like from a part of a command.
+ */
+function stepsMeant(event: TurnEvent, words: string | null): string[] | null {
+  if (event.type !== 'notice') return null
+  const { steps = [], asks = [] } = event
+  const those = words === null ? steps : steps.filter(({ detail, title }) => (detail ?? title).trim() === words.trim())
+  if (words !== null && those.length !== 1) return null
+  return those.flatMap(({ id }) => (asks.includes(id) ? [id] : []))
 }
 
 /** Whether one of these chats is the main chat of the other, or both are of tasks of the same main chat. */
@@ -138,6 +158,8 @@ function messageAt(
   if (event.type === 'message.added' && event.letDo) return null
   if (event.type === 'message.added')
     return { seq, at, who: writerOf(event), text: writtenWords(event.text, event.chips) }
+  // What was left out, with the steps that a yes gets done: the answer of the user may be to exactly this.
+  if (event.type === 'notice' && event.steps?.length) return { seq, at, who: 'vecdo', text: event.text }
   if (event.type !== 'text.delta' && !ENDS.has(event.type)) return null
   const said = saidIn(store.eventsOf(turnId))
   const answer = event.type === 'text.delta' ? said.findLast((one) => one.seq <= seq) : said.at(-1)

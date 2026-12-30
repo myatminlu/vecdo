@@ -10,6 +10,7 @@ import {
   type Decision,
   PERMISSION,
   type Project,
+  type ReplyTo,
   type Settings,
   type Turn,
 } from '@vecdo/protocol'
@@ -24,6 +25,7 @@ import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
 import type { PhoneDelays } from '../src/phones.ts'
+import type { Trash } from '../src/trash.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
 import {
   ASKED_INSTRUCTIONS,
@@ -79,6 +81,19 @@ export const fails: Script = async function* () {
 export const atLimit: Script = async function* () {
   yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
 }
+
+/** An agent whose steps cost this much each with an API key, until it is stopped. */
+export const spends = (usd: number, steps = 1): Script =>
+  async function* (_, stopped) {
+    let over = false
+    void stopped.then(() => (over = true))
+    for (let step = 1; step <= steps && !over; step++) {
+      yield { type: 'text.delta', text: `step ${step} ` }
+      yield { type: 'cost', usd }
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    yield over ? { type: 'turn.failed', reason: 'other', message: 'Stopped' } : { type: 'turn.finished' }
+  }
 
 export const MODELS = [
   { id: 'sonnet', name: 'Sonnet 5.5', isDefault: true, efforts: ['low', 'high'], defaultEffort: null },
@@ -192,6 +207,8 @@ export async function setup({
   guard = ((command: string[]) => command) as (command: string[]) => string[],
   githubCommand = undefined as string[] | undefined,
   goOnRetryMs = 60_000,
+  /** How often it looks at what waits for a limit by the clock, for a test that moves it. */
+  goOnTickMs = undefined as number | undefined,
   /** Whether the internet is there. A test may let the engine look for it as long as it wants. */
   online = async () => true,
   /** How long tasks that go on by themselves wait for each other. Not at all, unless a test wants it. */
@@ -222,6 +239,10 @@ export async function setup({
   merging = undefined as { pollMs: number; waitMs: number; noChecksMs: number } | undefined,
   /** The folder with the skills of the user for every project, where a test adds one. */
   userSkills = undefined as string | undefined,
+  /** Where what goes to the Trash goes. That of the computer, unless a test wants its own. */
+  trash = undefined as Trash | undefined,
+  /** The Docker that Vecdo opens for the work of a project, a made up one. Without it nothing is opened. */
+  services = undefined as NonNullable<Parameters<typeof startEngine>[2]>['services'],
 } = {}) {
   const real = Date.now.bind(Date)
   // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
@@ -235,6 +256,8 @@ export async function setup({
   const plan = {
     /** How much of each login is used, in percent. `null`: its CLI does not say. */
     used: new Map<string, number | null>(),
+    /** The model of which each login has nothing left, while the others still have what `used` leaves. */
+    full: new Map<string, string>(),
     resetsAt: Date.now() + 3 * DAY,
     /** What the bot does in its next turns, one after the other: a line for the echo agent, or a script. */
     bot: [] as (string | Script)[],
@@ -262,10 +285,12 @@ export async function setup({
     keyPattern: /^sk-test-/,
     async check(account) {
       const used = plan.used.get(account.label) === undefined ? 20 : plan.used.get(account.label)
+      const week = (model: string | null, usedPercent: number) => ({
+        ...{ period: 'week' as const, model, usedPercent, resetsAt: plan.resetsAt, minutes: 10_080 },
+      })
+      const full = plan.full.get(account.label)
       const limits =
-        used === null || used === undefined
-          ? []
-          : [{ period: 'week' as const, model: null, usedPercent: used, resetsAt: plan.resetsAt, minutes: 10_080 }]
+        used === null || used === undefined ? [] : [week(null, used), ...(full === undefined ? [] : [week(full, 100)])]
       const limitsAt = used === null ? null : Date.now()
       return { ...(await echo.check(account, null)), limits, limitsAt, models: MODELS } as Awaited<
         ReturnType<AgentAdapter['check']>
@@ -308,6 +333,8 @@ export async function setup({
     return found ?? (working.has(cwd) ? works : null)
   }
   const data = join(temporaryFolder(), 'data')
+  // One keychain for all the engines of a test, as on a computer: a key is still there after a restart.
+  const secrets = memorySecrets()
   const open = () =>
     startEngine(
       data,
@@ -315,7 +342,7 @@ export async function setup({
       {
         ...{
           guard,
-          secrets: memorySecrets(),
+          secrets,
           keeping: { servers },
           goOnRetryMs,
           startLine,
@@ -324,6 +351,7 @@ export async function setup({
         },
         ...{ accountPauseMs: 20, pauseGraceMs: 60_000, automations: { tickMs: 20 } },
         wakes: { soonMs: 40, finishedMs: 200, againMs: 20, laterMs: 60, ...wakes },
+        states: { tickMs: 50, soonMs: 20 },
         vecdoBot: {
           ...{ tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, sampled: () => false, minimum: () => true },
           ...delays,
@@ -336,8 +364,11 @@ export async function setup({
         ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
         ...(roomMs === undefined ? {} : { roomMs }),
+        ...(goOnTickMs === undefined ? {} : { goOnTickMs }),
         ...(merging ? { merging } : {}),
         ...(userSkills ? { userSkills } : {}),
+        ...(trash ? { trash } : {}),
+        ...(services ? { services } : {}),
       },
     )
   let engine = await open()
@@ -347,6 +378,17 @@ export async function setup({
   const ids = new Map<string, string>()
   const login = async (label: string, family: 'claude' | 'codex' = 'claude') => {
     const id = await addAccount(client, family, label, temporaryFolder())
+    await client.request('account.check', { id })
+    ids.set(label, id)
+    return id
+  }
+  /** An API key, which nobody ticked for the bot, with this budget for a month, in US dollars. */
+  const key = async (label = 'Key', budget = 100) => {
+    const id = randomUUID()
+    await client.request('account.add', {
+      ...{ id, family: 'claude', label, home: null },
+      key: { secret: `sk-test-${randomUUID()}`, budget },
+    })
     await client.request('account.check', { id })
     ids.set(label, id)
     return id
@@ -405,7 +447,9 @@ export async function setup({
       const turnId = chat.events.find(isOurs)?.turnId ?? id
       const own = () => chat.events.filter((event) => event.turnId === turnId)
       await vi.waitFor(() => expect(endsOf(own())).toHaveLength(1), PATIENTLY)
-      if (turnId === id || first === undefined) return textOf(own())
+      // One that came before the agent of that turn had begun stood in what it was given first, and is done there.
+      const isDone = turnId === id || plan.owner.length === 0
+      if (isDone || first === undefined) return textOf(own())
     }
   }
   /**
@@ -417,6 +461,7 @@ export async function setup({
     const released = new Promise<void>((resolve) => (release = resolve))
     const told = tell('Busy', async function* (_, stopped) {
       await Promise.race([released, stopped])
+      yield { type: 'text.delta', text: 'That was it.' }
       yield { type: 'turn.finished' }
     })
     await vi.waitFor(() => expect(plan.owner).toEqual([]), PATIENTLY)
@@ -469,7 +514,19 @@ export async function setup({
       await vi.waitFor(async () => expect((await now())?.status).not.toBe('running'), PATIENTLY)
     }
   }
-  const eventsOf = (chatId: string) => collect(client, chatId)
+  /**
+   * What happened in a chat until now, each event once and in its order. This watches the chat anew each time, and what
+   * comes in that moment is sent twice: for the watch before, and again with all that the chat has. An app leaves that out
+   * by its `seq` (engine-state.ts), and a test that counts the ends of turns here would now and then take one for two.
+   */
+  const eventsOf = async (chatId: string) => {
+    const events: ChatEvent[] = []
+    await client.watch(chatId, 0, (event) => {
+      const before = events.findLastIndex(({ seq }) => seq <= event.seq)
+      if (events[before]?.seq !== event.seq) events.splice(before + 1, 0, event)
+    })
+    return events
+  }
   const decisions = () => client.request('decision.list', { status: 'waiting' })
   const asked = async (n = 1): Promise<Decision[]> => {
     await vi.waitFor(async () => expect(await decisions()).toHaveLength(n), PATIENTLY)
@@ -503,7 +560,7 @@ export async function setup({
   const log = (kind?: string) =>
     client.request('bot.log', {}).then((all) => all.filter((one) => !kind || one.kind === kind))
   return {
-    ...{ clock, plan, inputs, botInputs, data, login, idOf, nameOf, project, chat, turnOn, get, follow },
+    ...{ clock, plan, inputs, botInputs, data, login, key, idOf, nameOf, project, chat, turnOn, get, follow },
     ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, startOwn, eventsOf, decisions, asked, answer },
     ...{ restart, log, working, checks, decided, led },
     client: (): EngineClient => client,
@@ -551,10 +608,15 @@ export const rests = ({ chat }: Pick<World, 'chat'>, is = () => {}) =>
   }, PATIENTLY)
 
 /** The user writes it in their app, which signs it, and the bot does this. What it said there, see `takesIn`. */
-export async function write(world: World, text: string, ...does: (string | Script)[]): Promise<string> {
+export async function write(
+  world: World,
+  said: string | { text: string; replyTo: ReplyTo },
+  ...does: (string | Script)[]
+): Promise<string> {
   const { client, chat, idOf } = world
   const id = randomUUID()
-  const message = { id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text }
+  const words = typeof said === 'string' ? { text: said } : said
+  const message = { id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', ...words }
   return textOf(await takesIn(world, id, () => client().write(message), ...does))
 }
 
@@ -581,6 +643,35 @@ export async function takesIn(
   }
   await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
   return own()
+}
+
+/**
+ * The user writes in the chat of a task in their app, whose agent then does these lines. All that it said there. `how`:
+ * `request` as the app sends what it puts together itself, without its signature.
+ */
+export async function writeIn(
+  { client, plan, idOf, eventsOf }: World,
+  chatId: string,
+  text: string,
+  lines: string[] = [],
+  how: 'write' | 'request' = 'write',
+): Promise<string> {
+  const id = randomUUID()
+  // Into a turn of its own, like after one with which the Decider let its agent go on.
+  await vi.waitFor(async () => {
+    const all = await eventsOf(chatId)
+    const ended = new Set(all.filter(isEnd).map(({ turnId }) => turnId))
+    const runs = all.filter(({ turnId, event }) => event.type === 'turn.started' && !ended.has(turnId))
+    expect(runs).toEqual([])
+  }, PATIENTLY)
+  if (lines.length > 0) plan.tasks.set(text, uses(...lines))
+  const params = { id, chatId, accountId: idOf('Saya'), model: 'sonnet', text }
+  await (how === 'write' ? client().write(params) : client().request('turn.start', params))
+  return vi.waitFor(async () => {
+    const own = (await eventsOf(chatId)).filter(({ turnId }) => turnId === id)
+    if (!own.some(isEnd)) throw new Error(`Not at its end: ${own.map(({ event }) => event.type).join(', ')}`)
+    return textOf(own)
+  }, PATIENTLY)
 }
 
 /**
@@ -630,8 +721,8 @@ export function hands({ client, project, get }: World) {
      * moves the clock takes tasks that failed.
      */
     led: async () => {
-      const { working, waiting, finished, failed } = (await get()).board
-      return [...working, ...waiting, ...finished, ...failed]
+      const { working, watching = [], waiting, finished, failed } = (await get()).board
+      return [...working, ...watching, ...waiting, ...finished, ...failed]
         .flatMap((task) => (task.led ? [task.name] : []))
         .toSorted()
     },

@@ -21,6 +21,7 @@ import { hasMinimumGuard } from './guard.ts'
 import { HUB, whyItAsks } from './instructions.ts'
 import { Learned, type Lesson, teachesOf } from './learned.ts'
 import { withoutSecrets } from './masking.ts'
+import { BY_BOT, outsideTold } from './outside-mark.ts'
 import { readsOutside } from './outside-text.ts'
 import { CARRIED_SURE, type Teaches } from './schema.ts'
 import type { LearnedRow, Store } from './store.ts'
@@ -48,6 +49,8 @@ import { botHalted } from './vecdo-bot-words.ts'
 export interface Judged {
   class: AuthorityClass
   why: string
+  /** With full permission: why it is not done without anybody, where the bot may allow it (`Decision.authority`). */
+  theirs?: string | undefined
 }
 
 const judgedAs =
@@ -82,6 +85,8 @@ export interface Part {
    * not green (own-merges.ts), or as full permission says it (full-permission.ts).
    */
   why?: string | undefined
+  /** Why the user keeps it for themselves, also from what they handed over to the bot by a rule (stays-yours.ts). */
+  stays?: string | undefined
 }
 
 /**
@@ -93,7 +98,7 @@ export const CLASSES: Record<DecisionCategory, (part: Part) => Judged> = {
   tool: ({ tool }) => tool ?? C('Vecdo cannot tell what this tool changes.'),
   guard: ({ unguarded }) =>
     unguarded
-      ? C('The task works in the minimum guard already, and only you let something run without any.')
+      ? C('The task works in the minimum guard already, and Vecdo Bot lets nothing run without a guard.')
       : A('One command, once, in the minimum guard.'),
   push: ({ own, why }) =>
     own
@@ -125,6 +130,7 @@ export interface Where {
 
 /** A category of a later version, in a database that an older one opens, has no class. */
 function classOf(part: Part): Judged {
+  if (part.stays) return N(part.why ?? part.stays)
   const judged = CLASSES[part.category]?.(part) ?? UNKNOWN
   return judged.class === 'C' && part.why ? C(part.why) : judged
 }
@@ -154,9 +160,10 @@ export function judge(parts: readonly Part[], { computer, minimum, outside }: Wh
     return C('The line does more than what Vecdo would keep first.')
   if (computer && parts.some(({ category }) => category !== 'question'))
     return C('It changes this computer, outside every project.')
-  if (parts.some(({ category }) => category === 'guard')) {
+  const guard = parts.find(({ category }) => category === 'guard')
+  if (guard) {
     if (!minimum) return C('This computer has no minimum guard, in which alone the bot lets something run outside.')
-    if (outside) return C(readFromOutside(outside))
+    if (outside) return C(guard.why ?? readFromOutside(outside))
   }
   if (outside && !AFTER_OUTSIDE_TEXT && parts.some(({ script }) => script)) return C(readFromOutside(outside))
   return worst
@@ -348,8 +355,10 @@ export class Authority {
   /** What Vecdo Bot may do about what a chat asks now, for every question, whoever leads the task. */
   judge(chatId: string, parts: readonly Part[]): Judged {
     const { computer } = this.#store.getProject(this.#store.projectOf(chatId))
-    const outside = this.#store.outsideOf(chatId)?.what ?? null
-    return judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
+    const outside = outsideTold(this.#store.outsideOf(chatId))
+    const judged = judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
+    const theirs = parts.find(({ why }) => why)?.why
+    return theirs && (judged.class === 'A' || judged.class === 'B') ? { ...judged, theirs } : judged
   }
 
   /**
@@ -406,11 +415,11 @@ export class Authority {
     const { class: name, why } = this.#judgedNow(decision)
     // Whether it answers now makes no difference to what it may never allow.
     if (name === 'N' || (name === 'C' && !this.#ruleFor(decision))) return why
-    const answersNot = this.#whyNot(chatId)
-    if (answersNot) return answersNot
-    if (this.#unguarded(turnId)) return NO_GUARD
-    if ('problem' in botWorker(this.#store, { now: this.#now() })) return NO_LOGIN
-    return null
+    const nobody =
+      this.#whyNot(chatId) ??
+      (this.#unguarded(turnId) ? NO_GUARD : null) ??
+      ('problem' in botWorker(this.#store, { now: this.#now() }) ? NO_LOGIN : null)
+    return nobody && notDecided(decision, nobody)
   }
 
   /**
@@ -647,13 +656,13 @@ export class Authority {
     if (!authority) return UNKNOWN
     if (authority.class !== 'A' && authority.class !== 'B') return authority
     if (isScript({ category, authority })) {
-      const read = AFTER_OUTSIDE_TEXT ? null : this.#store.outsideOf(chatId)
-      if (read) return C(readFromOutside(read.what))
+      const read = AFTER_OUTSIDE_TEXT ? null : outsideTold(this.#store.outsideOf(chatId))
+      if (read) return C(readFromOutside(read))
       return this.#decisions.scriptOf(id) ? authority : C(FORGOTTEN)
     }
     const guard = category === 'guard' || also.some((one) => one.category === 'guard')
-    const outside = guard ? this.#store.outsideOf(chatId) : null
-    return outside ? C(readFromOutside(outside.what)) : authority
+    const outside = guard ? outsideTold(this.#store.outsideOf(chatId)) : null
+    return outside ? C(readFromOutside(outside)) : authority
   }
 
   /** What is no longer so since it began to look, `null` when the answer may be given. */
@@ -930,13 +939,13 @@ export class Authority {
       const { id, bot } = decision
       if (bot?.did !== 'looks' || this.#busy.has(id) || !when(bot.at, decision)) continue
       if (this.#unasked(decision)) {
-        this.#without(decision, left)
+        this.#without(decision, notDecided(decision, left))
         continue
       }
       // The user leads its task again, and with full permission nothing about a permission waits for them there either.
       if (decision.category !== 'question' && this.#store.setsAside(decision.chatId)) {
         const { class: name, why } = this.#judgedNow(decision)
-        this.#decisions.setAsideNow(id, name === 'A' || name === 'B' ? left : why)
+        this.#decisions.setAsideNow(id, name === 'A' || name === 'B' ? notDecided(decision, left) : why)
         continue
       }
       if (!this.#store.setBotAnswer(id, { ...bot, did: 'left', left }, this.#row('left', decision, null))) continue
@@ -977,10 +986,10 @@ export class Authority {
 
   /**
    * The agent of a chat reads text from outside, which may want something of it. `from`: the chats whose words brought it,
-   * where it did not read it itself.
+   * where it did not read it itself, and `byBot`: with words of Vecdo Bot, so that it holds only for a while.
    */
-  readOutside(chatId: string, what: string, from?: readonly string[]): void {
-    this.#store.markOutside(chatId, what, from)
+  readOutside(chatId: string, what: string, from?: readonly string[], byBot?: boolean): void {
+    this.#store.markOutside(chatId, what, from, byBot)
   }
 
   /**
@@ -991,12 +1000,13 @@ export class Authority {
    * itself, in its notes and its own last words, carries no mark, but for a card that brings its words to agents
    * (`stands`). `turnId`: in which turn it was said, when these are words of an older one, like those that a search finds
    * or that the user replies to (`answered`). They may be from outside only maybe, which its turn says then; a task has no
-   * maybe, so it is marked.
+   * maybe, so it is marked. What comes with words of the bot marks a task only while that works on them (`outsideOf` of the
+   * store), so that a message which only names another task is no mark for ever.
    */
   spreads(from: string, to: string, turnId: string | null = null, answered = false): void {
     const byBot = this.#bot.is(from)
     if (from === to && !(byBot && turnId)) return
-    const outside = this.#store.outsideOf(from) ? { chatId: from, sure: 'always' as const } : null
+    const outside = this.#store.outsideOf(from, 'ever') ? { chatId: from, sure: 'always' as const } : null
     const isAsked = () => answered && turnId !== null && this.#store.readTurn(turnId).some(isOwners)
     const carried = !byBot ? outside : turnId ? this.said(turnId, isAsked()) : this.#carriedIn(from)
     if (!carried) return
@@ -1009,7 +1019,8 @@ export class Authority {
     const turn = byBot && !turnId ? this.#store.findChat(from)?.lastTurn : null
     const all = [...((turn && this.#carrying.get(turn.id)) ?? [carried.chatId])].filter((id) => id !== to)
     const [first] = all
-    if (first) this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(first)}`, all)
+    const what = `${byBot ? `${BY_BOT}, from` : 'through'} the task ${first ? shortId(first) : ''}`
+    if (first) this.readOutside(to, what, all, byBot)
   }
 
   #carry(turnId: string, carried: { chatId: string; sure: (typeof CARRIED_SURE)[number] }): void {
@@ -1025,7 +1036,7 @@ export class Authority {
   /** A turn of the bot begins with words of these chats before it, like what a task that finished said last. */
   reads(turnId: string, chatIds: readonly string[]): void {
     for (const chatId of chatIds)
-      if (this.#store.outsideOf(chatId) !== null) this.#carry(turnId, { chatId, sure: 'always' })
+      if (this.#store.outsideOf(chatId, 'said') !== null) this.#carry(turnId, { chatId, sure: 'always' })
   }
 
   /** The bot read a text from outside itself in this turn, like a skill before it is added. */
@@ -1104,11 +1115,21 @@ const atMost = (most: (typeof CARRIED_SURE)[number], carried: Kept): Kept =>
 export const triedBefore = ({ bot }: Pick<Decision, 'bot'>) =>
   bot?.did === 'prepared' || (bot?.did === 'left' && bot.answer !== null)
 
+/**
+ * Why something is not done that the bot may allow and did not decide: with what the engine found itself, like what the
+ * user's own words do not say, because that is what they can change.
+ */
+const notDecided = ({ authority }: Pick<Decision, 'authority'>, left: string): string => {
+  const theirs = authority?.theirs
+  if (!theirs) return left
+  return left === LEFT ? theirs : `${left} ${theirs}`
+}
+
 const GONE = 'It was answered or dropped meanwhile, so there is nothing to answer any more.'
 const LEFT = 'Vecdo Bot left it to you.'
 export const DROPPED = 'You took it off your list, so it is not done.'
 export const NOT_THERE = 'Its task came to it, as you let it, and nobody answered within an hour.'
-const NO_LOGIN = 'Vecdo Bot has no login to work on now.'
+const NO_LOGIN = 'Vecdo Bot has no account to work on now.'
 const PLAIN_FIRST = 'Vecdo cannot read first what it runs, so its task does it with plain commands when it can.'
 const NOT_SHOWN = 'Vecdo Bot was not shown all of it in this turn.'
 const FORGOTTEN = 'Vecdo does not know any more what it runs.'

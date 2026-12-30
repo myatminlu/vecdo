@@ -108,6 +108,23 @@
   cursor: default;
 }
 
+/* What this menu cannot choose, like a Codex account for Vecdo Bot itself: greyed, but not the words that say why. */
+.barred,
+.barred:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.barred > :not(.why, .handle) {
+  opacity: 0.45;
+}
+
+.why {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
 .handle {
   display: grid;
   place-items: center;
@@ -196,6 +213,11 @@
 
 .space {
   flex: 1;
+}
+
+/* What a row opens is said whole: what it is now is cut first, like a long name. */
+.opens > .name {
+  flex: none;
 }
 
 /* What is left of an account stays whole: its name is cut first. */

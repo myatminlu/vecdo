@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "330d4df7-1d52-459c-98c5-d6ceef171183",
+  "id": "9936714e-7466-478a-96d1-b1bc79131441",
   "prevIds": [
     "6083be4c-75e9-4176-8aa8-3fa7a6b3d192"
   ],
@@ -212,6 +212,16 @@
       "table": "account",
       "name": "budget",
       "type": "real",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "account",
+      "name": "budget_told",
+      "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -1701,16 +1711,6 @@
     {
       "table": "decision",
       "name": "way",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "decision",
-      "name": "on_phone",
       "type": "text",
       "notNull": false,
       "autoincrement": false,

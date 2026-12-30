@@ -6,14 +6,17 @@ import {
   isPaused,
   leftNow,
   type Turn,
+  type TurnEvent,
   type Woke,
   type WokeTask,
   type Workspace,
+  waitsWords,
 } from '@vecdo/protocol'
 import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
 import { familyNote, mainOf, managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store, Wake } from './store.ts'
+import { closedKeyIn, loginFirst } from './vecdo-bot-rules.ts'
 
 // Telling the lead, as the owner decided on 2026-12-19 (phase P0 of Vecdo Bot): a chat that split off tasks is told
 // when one of them finishes, asks or fails, so that neither its agent has to poll nor the user to carry the news.
@@ -21,9 +24,9 @@ import type { Store, Wake } from './store.ts'
 // What happened is stored in the wake queue before anything is sent, so it survives the end of the engine. Nothing in
 // it is taken from an agent: a row says only what happened where, and everything that is told is read from the database
 // again at the moment the chat is woken. What is no longer so by then, like a question that was answered or a task
-// that went on, is dropped. A wake-up is one turn in the lead chat for all that waits, with the login and model that
-// worked there last, never a key, another account or another model. It gives the lead no new right: questions and
-// permissions of its tasks still go to the user.
+// that went on, is dropped. A wake-up is one turn in the lead chat for all that waits, with the account and model that
+// worked there last, never another one, and with an API key only as far as its budget. It gives the lead no new right:
+// questions and permissions of its tasks still go to the user.
 //
 // Never woken: a chat that does not rest after a finished turn, so not one that works, that the user stopped or paused,
 // that failed or waits at a limit, which keep their own rules; a chat that is gone or put away; and a reviewer, the
@@ -48,7 +51,7 @@ const UNSOLVED_MS = 5 * 60_000
 const AGAIN_MS = 5_000
 /** How long it waits for that at most, before it tells what is so now. */
 const PATIENCE_MS = 30 * 60_000
-/** When it tries again after the login of the lead could not work, like one that is paused or has nothing left. */
+/** When it tries again after the account of the lead could not work, like one that is paused or has nothing left. */
 const LATER_MS = 5 * 60_000
 /** A turn that a shutdown cut off within this time was cut off by the shutdown before this start. */
 const JUST_NOW_MS = 5 * 60_000
@@ -64,7 +67,10 @@ export interface WakeDelays {
   laterMs: number
 }
 
-/** Whether Vecdo goes on with a chat by itself, like when its limit resets: it does, it still finds out, or it does not. */
+/**
+ * Whether Vecdo goes on with a chat by itself soon, like when its limit resets: it does, it still finds out, or it does not,
+ * also where the user can end the wait before that (`GoingOn.waitsForUser`).
+ */
 export type GoesOn = 'yes' | 'finding' | 'no'
 
 /** `inMs`: when to look again, a moment later unless it says so. */
@@ -250,7 +256,7 @@ export class Wakes {
     if (ofBot && (isTask || managesOf(this.#store, { chat, workspace }) === 'bot')) return WAKE_TELLS.lead
     if (!this.#store.getSettings().wakeLeads) return WAKE_TELLS.off
     if (isTask) return WAKE_TELLS.lead
-    return this.#store.getAccount(accountId).kind === 'key' ? WAKE_TELLS.key : WAKE_TELLS.here
+    return closedKeyIn(this.#store, chatId, this.#store.getAccount(accountId)) ? WAKE_TELLS.key : WAKE_TELLS.here
   }
 
   /** A task asks something. */
@@ -279,6 +285,9 @@ export class Wakes {
       const waits = turn?.status === 'interrupted' || (turn?.status === 'failed' && turn.failure?.reason === 'limit')
       return waits ? { kind: 'task.waits', id: `waits:${turnId}`, inMs: soonMs, again: true } : null
     }
+    // Vecdo goes on with it by itself, but only after a sign-in, or maybe days later, when a limit resets that leaves
+    // more than the user keeps for themselves. Another login or a word of the user lets it go on before that.
+    if (isLongWait(event)) return { kind: 'task.waits', id: `waits:${turnId}`, inMs: soonMs, again: true }
     return null
   }
 
@@ -441,7 +450,7 @@ export class Wakes {
     }
     const last = lead.lastTurn && this.#store.goesOnAs(lead.lastTurn)
     if (!last) {
-      this.#drop(waiting, 'Its chat never worked, so no login is known for it.')
+      this.#drop(waiting, 'Its chat never worked, so no account is known for it.')
       return false
     }
     // Only a chat that rests after a turn that finished: one that works is told when it ends, and one that the user
@@ -457,16 +466,19 @@ export class Wakes {
     // Nothing of it is due yet, like after the question that was due was answered: the rest waits for its own time.
     if (rows.every(({ dueAt }) => dueAt > now)) return true
 
-    // With who worked there last, and nobody else: never a key, which costs money, and never another account or model.
+    // With who worked there last, and nobody else: never another account or model, and a key only within its budget, and
+    // while it is ticked where it has to be. Else it waits until then, but where nobody chose that key and a login goes on
+    // in its place (`Runner.start`).
     const account = this.#store.getAccount(last.accountId)
-    if (account.kind === 'key' || account.removedAt !== null) {
-      const why =
-        account.kind === 'key' ? 'works with an API key, which Vecdo never uses by itself' : 'has no login any more'
+    const isUnlimited = account.kind === 'key' && account.budget === null
+    if (isUnlimited || account.removedAt !== null) {
+      const why = isUnlimited ? 'works with an API key that has no budget for a month' : 'has no account any more'
       this.#drop(rows, `Its chat ${why}.`)
       return true
     }
     const { left, sure } = leftNow(account, last.model)
-    if (isPaused(account, now) || (sure && left === 0)) {
+    const isClosed = closedKeyIn(this.#store, leadId, account) && !loginFirst(this.#store, leadId, account, last.model)
+    if (isPaused(account, now) || (sure && left === 0) || isClosed) {
       this.#later(rows, this.#delays.laterMs)
       return true
     }
@@ -552,10 +564,14 @@ export class Wakes {
       const goesOn = this.#goesOn(chatId)
       if (goesOn === 'yes') return { gone: 'Vecdo goes on with it by itself.' }
       if (goesOn === 'finding' && patient) return { later: true }
-      // What Vecdo said itself when it gave up, else what stopped the turn.
-      const said = this.#store.readTurn(turnId).findLast((event) => event.type === 'notice' && event.needsYou)
+      // What Vecdo said itself when it gave up or waits for the user, else what stopped the turn.
+      const said = this.#store
+        .readTurn(turnId)
+        .findLast((event) => (event.type === 'notice' && event.needsYou) || isLongWait(event))
+      if (said?.type === 'notice') return tell(said.text)
+      if (said?.type === 'turn.waits') return tell(waitsWords(said, this.#store.getAccount(said.accountId).label))
       const limit = last?.failure?.reason === 'limit' ? 'It stopped at a limit of its account.' : null
-      return tell(said?.type === 'notice' ? said.text : (limit ?? last?.failure?.message ?? 'It was cut off.'))
+      return tell(limit ?? last?.failure?.message ?? 'It was cut off.')
     }
     return { gone: `This engine does not tell of "${wake.kind}".` }
   }
@@ -597,6 +613,10 @@ export class Wakes {
 }
 
 type TurnParams = Pick<Turn, 'id' | 'chatId' | 'accountId' | 'model' | 'effort' | 'text'>
+
+/** A wait at a limit that the user can end, like with a new sign-in, and that may last for days without them. */
+const isLongWait = (event: TurnEvent): event is Extract<TurnEvent, { type: 'turn.waits' }> =>
+  event.type === 'turn.waits' && (event.waitsFor === 'kept' || event.waitsFor === 'signIn')
 
 /**
  * Where the words of the user are, for whoever judges a turn, like the Decider, a reviewer or the title: in the turn

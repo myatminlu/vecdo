@@ -1,3 +1,4 @@
+import type { InstallNow } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { agoText, pageVersion, restartQuestion, updateCard, updateRow } from '../src/renderer/shell/update-plan.ts'
 import { canScheduleAuto, createUpdateMachine, type Updater, type UpdaterEvent } from '../src/shared/update-machine.ts'
@@ -113,6 +114,27 @@ test('the card above Settings says that a new version is ready, then whom a rest
   }
   expect(updateCard(status({ kind: 'failed', message: 'offline' }))).toBeNull()
   expect(updateCard(null)).toBeNull()
+})
+
+test('a restart that waits says that it waits for what is installed or updated too', () => {
+  const codex = { what: 'codex', update: true } as const
+  const waits = (waitingFor: number, ...installing: InstallNow[]) =>
+    status({ kind: 'ready', version: '0.2.0' }, { waitingFor, installing })
+  // The tasks are done, and an update that waited for them runs now.
+  expect(updateCard(waits(0, codex))).toMatchObject({ title: 'Restarts after the update of Codex', button: 'Now' })
+  expect(updateRow(waits(0, codex), 0)).toMatchObject({
+    ...{ detail: 'It restarts after the update of Codex.', whatsNew: false, button: { label: 'Restart now' } },
+  })
+  expect(updateCard(waits(2, codex))).toMatchObject({ title: 'Restarts after 2 tasks and the update of Codex' })
+  const more = waits(0, codex, { what: 'git', update: false }, { what: 'claude', update: true })
+  expect(updateCard(more)).toMatchObject({
+    title: 'Restarts after the installation of Git and the updates of Codex and Claude Code',
+  })
+  const moves = status({ kind: 'elsewhere' }, { waitingFor: 0, installing: [codex] })
+  expect(updateCard(moves)).toMatchObject({ title: 'Moves after the update of Codex', button: 'Now' })
+  expect(updateRow(moves, 0)).toMatchObject({
+    ...{ detail: 'It moves to Applications after the update of Codex.', button: { label: 'Move now' } },
+  })
 })
 
 test('a restart while tasks work asks, and says how they go on, by the setting "Go on after a restart"', () => {

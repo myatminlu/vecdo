@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -35,12 +36,13 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
 import { onlyReads } from './adapters/servers.ts'
-import { cleanEnv } from './agent-process.ts'
+import { asSaid, cleanEnv } from './agent-process.ts'
 import { giveWay, givingWay } from './give-way.ts'
 import type { Guard } from './guard.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import { isWindows, startable } from './platform.ts'
 import type { Secrets } from './secrets.ts'
+import type { Asker } from './sign-ins.ts'
 import type { Store, StoredMcpServer } from './store.ts'
 import { cachesIn } from './task-caches.ts'
 
@@ -175,6 +177,14 @@ interface Signing {
   families: Set<Family> | null
 }
 
+/** The sign-in to a server that the engine connects to itself, while its page is open in the browser. */
+interface OpenSignIn {
+  by: Asker
+  stop: AbortController
+  /** Once nothing of it goes on any more, however it ended. */
+  ended: Promise<void>
+}
+
 /** What the engine knows about a server while it runs. */
 interface Live {
   status: McpServer['status']
@@ -242,6 +252,8 @@ export class McpServers {
   readonly #live = new Map<string, Live>()
   /** Sign-ins that wait for the browser, by their `state`. */
   readonly #logins = new Map<string, { resolve(code: string): void; reject(error: Error): void }>()
+  /** The same by server, one for each, with what ends it. */
+  readonly #open = new Map<string, OpenSignIn>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The automatic import that runs now, which another one joins, so that nothing is added twice. */
   #importing: Promise<McpServer[]> | null = null
@@ -466,6 +478,7 @@ export class McpServers {
     const server = this.#options.store.getMcpServer(id)
     // So that the automatic import does not bring it back from the settings of a CLI.
     this.#options.store.rememberMcpRemoved(mcpFingerprint(server), true)
+    await this.#endSignIn(server.id)
     await this.#disconnect(server.id)
     this.#live.delete(server.id)
     this.#options.store.removeMcpServer(server.id)
@@ -479,23 +492,60 @@ export class McpServers {
 
   /**
    * The sign-in of the server in the browser, for servers that want one. To one that the CLIs connect to themselves, each
-   * login of a CLI that can signs in with its own sign-in, one after the other.
+   * login of a CLI that can signs in with its own sign-in, one after the other. Taken back (`stopLogin`) or begun anew,
+   * it is no failure: the server is as it was before, with the connection and the sign-in that it had.
    */
-  async login(id: string, accountId?: string): Promise<McpServer> {
+  async login(id: string, accountId: string | undefined, by: Asker): Promise<McpServer> {
     const server = this.#options.store.getMcpServer(id)
     if (server.url && isDirect(server.url)) return this.#signInDirect(server, accountId)
     if (!server.url)
       throw new RequestError('invalid', `${server.name} is a program on this computer, it has no sign-in`)
-    await this.#disconnect(server.id)
+    // One at a time: a newer one takes the place of the one before, like after the user closed the page of that one.
+    const before = this.#open.get(id)
+    before?.stop.abort()
+    const stop = new AbortController()
+    const ended = Promise.withResolvers<void>()
+    const open: OpenSignIn = { by, stop, ended: ended.promise }
+    this.#open.set(id, open)
+    this.#changed(id)
+    const live = this.#liveOf(id)
+    let signedIn = false
+    try {
+      await before?.ended
+      await this.#signIn(server, stop.signal)
+      // From here on it works with the new sign-in, also where an attempt with the one of before still runs.
+      await live.connecting?.catch(() => {})
+      await this.#disconnect(id)
+      Object.assign(live, { status: 'waiting', error: null })
+      signedIn = true
+    } catch (error) {
+      if (!stop.signal.aborted) throw error
+    } finally {
+      if (this.#open.get(id) === open) this.#open.delete(id)
+      ended.resolve()
+      this.#changed(id)
+    }
+    if (this.#live.get(id) !== live) throw new RequestError('not_found', `${server.name} was removed`)
+    if (signedIn) await this.#connect(server).catch(() => {})
+    return this.#describe(server)
+  }
+
+  /** Signs in with the page of the server in the browser, until `signal` ends it. Only one that works is kept. */
+  async #signIn(server: StoredMcpServer, signal: AbortSignal): Promise<void> {
+    const headers = await this.#headers(server)
+    signal.throwIfAborted()
     const state = randomBytes(16).toString('base64url')
-    const auth = new Login(server, this.#options, state)
-    const transport = new StreamableHTTPClientTransport(new URL(server.url), {
-      authProvider: auth,
-      requestInit: { headers: await this.#headers(server) },
+    const transport = new StreamableHTTPClientTransport(new URL(server.url ?? ''), {
+      authProvider: new Login(server, this.#options, state, signal),
+      requestInit: { headers },
+      // Also for what the transport asks for the sign-in alone, which goes on when only the transport is closed.
+      fetch: (url, init) =>
+        fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }),
     })
     let timer: NodeJS.Timeout | undefined
     const code = new Promise<string>((resolve, reject) => {
       timer = setTimeout(() => reject(new RequestError('busy', 'The sign-in took too long')), LOGIN_TIMEOUT_MS)
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
       this.#logins.set(state, { resolve, reject })
     })
     code.catch(() => {}) // looked at below, or not needed because no sign-in was necessary
@@ -508,13 +558,15 @@ export class McpServers {
       if (refusedApp(error))
         throw new RequestError('unauthorized', `${server.name} lets only the apps on its own list sign in.`)
       if (!(error instanceof UnauthorizedError)) throw new RequestError('internal', short(error))
-      await transport.finishAuth(await code)
+      const given = await code
+      await transport.finishAuth(given).catch((error: Error) => {
+        const why = asSaid(error.message.replaceAll(given, '…'))
+        throw new RequestError('unauthorized', `${server.name} did not take the sign-in: “${why}”`)
+      })
     } finally {
       clearTimeout(timer)
       this.#logins.delete(state)
     }
-    await this.#connect(server).catch(() => {})
-    return this.#describe(server)
   }
 
   /**
@@ -532,7 +584,7 @@ export class McpServers {
         accountId ? account.id === accountId : this.#signInOf(server.id, account.id).state !== 'signedIn',
       )
       if (accountId && logins.length === 0)
-        throw new RequestError('invalid', `This login cannot sign in to ${server.name}`)
+        throw new RequestError('invalid', `This account cannot sign in to ${server.name}`)
       run.families = new Set(logins.map(({ family }) => family))
       for (const account of logins) {
         if (run.stopped) break
@@ -600,12 +652,27 @@ export class McpServers {
     return { signedIn: state === 'signedIn', error }
   }
 
-  /** Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. */
-  stopLogin(id: string, all: boolean): void {
+  /**
+   * Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. Answers once it has
+   * ended: what its page still sends counts no more. One that has worked in that moment stays.
+   */
+  async stopLogin(id: string, all: boolean): Promise<void> {
+    await this.#endSignIn(id)
     const run = this.#signing.get(id)
     if (!run) return
     run.stopped ||= all
     run.current?.abort()
+  }
+
+  async #endSignIn(id: string): Promise<void> {
+    const open = this.#open.get(id)
+    open?.stop.abort()
+    await open?.ended
+  }
+
+  /** Who asked for sign-ins is gone, like a terminal after Ctrl+C: nobody waits for them any more. */
+  left(by: Asker): void {
+    for (const open of this.#open.values()) if (open.by === by) open.stop.abort()
   }
 
   /** Asks the CLI of each login again whether it is signed in to a server that the CLIs connect to themselves. */
@@ -697,13 +764,12 @@ export class McpServers {
     if (!login) return false
     const code = params.get('code')
     if (code) login.resolve(code)
-    else
+    else {
+      const said = asSaid(params.get('error_description') ?? params.get('error')?.replaceAll('_', ' ') ?? '')
       login.reject(
-        new RequestError(
-          'unauthorized',
-          params.get('error_description') ?? params.get('error') ?? 'The sign-in was refused',
-        ),
+        new RequestError('unauthorized', said ? `The sign-in page said: “${said}”` : 'The sign-in was refused'),
       )
+    }
     return true
   }
 
@@ -785,7 +851,7 @@ export class McpServers {
   }
 
   async close(): Promise<void> {
-    for (const login of this.#logins.values()) login.reject(new RequestError('busy', 'The engine is shutting down'))
+    await Promise.all([...this.#open.keys()].map((id) => this.#endSignIn(id)))
     await Promise.all([...this.#live.keys()].map((id) => this.#disconnect(id)))
   }
 
@@ -831,7 +897,8 @@ export class McpServers {
       asks: asks(tool, server),
     }))
     const ownBrowser = bringsBrowser(server.command) ? { ownBrowser: true } : {}
-    return { ...server, status: live.status, error: live.error, tools, logins: [], ...ownBrowser }
+    const signingIn = this.#open.has(server.id) ? { signingIn: true } : {}
+    return { ...server, status: live.status, error: live.error, tools, logins: [], ...signingIn, ...ownBrowser }
   }
 
   #liveOf(id: string): Live {
@@ -1000,18 +1067,25 @@ const refusedApp = (error: unknown) =>
 
 class LoginNeeded extends Error {}
 
-/** What a server needs for OAuth, kept in the keychain. Without `state` it never opens the browser. */
+/**
+ * What a server needs for OAuth, kept in the keychain. Without `state` it never opens the browser. With it, it is a
+ * sign-in of the user, of which nothing is kept until it has worked, nor once `signal` has ended it.
+ */
 class Login implements OAuthClientProvider {
   readonly #server: StoredMcpServer
   readonly #options: Options
   readonly #state: string | null
+  readonly #signal: AbortSignal | undefined
   #verifier = ''
   #discovery: OAuthDiscoveryState | undefined
+  /** How the server knows Vecdo since this sign-in, which the tokens of the one before do not go with. */
+  #client: StoredOAuthClientInformation | undefined
 
-  constructor(server: StoredMcpServer, options: Options, state: string | null) {
+  constructor(server: StoredMcpServer, options: Options, state: string | null, signal?: AbortSignal) {
     this.#server = server
     this.#options = options
     this.#state = state
+    this.#signal = signal
   }
 
   get redirectUrl(): string {
@@ -1033,6 +1107,7 @@ class Login implements OAuthClientProvider {
   }
 
   async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
+    if (this.#client) return this.#client
     const saved = await this.#saved()
     // The engine listens on another port after a restart. A sign-in then needs a registration for the new address.
     if (this.#state && saved.redirectUrl !== this.redirectUrl) return undefined
@@ -1040,7 +1115,8 @@ class Login implements OAuthClientProvider {
   }
 
   async saveClientInformation(client: StoredOAuthClientInformation): Promise<void> {
-    await this.#save({ ...(await this.#saved()), client, redirectUrl: this.redirectUrl })
+    if (this.#state) this.#client = client
+    else await this.#save({ ...(await this.#saved()), client, redirectUrl: this.redirectUrl })
   }
 
   async tokens(): Promise<StoredOAuthTokens | undefined> {
@@ -1048,12 +1124,21 @@ class Login implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: StoredOAuthTokens): Promise<void> {
-    await this.#save({ ...(await this.#saved()), tokens })
+    const saved = await this.#saved()
+    this.#signal?.throwIfAborted()
+    // Those of before, on which the SDK only puts its mark: they do not go with what a sign-in that still runs has.
+    if (this.#state && tokens.access_token === saved.tokens?.access_token) return
+    const client = this.#client ? { client: this.#client, redirectUrl: this.redirectUrl } : {}
+    await this.#save({ ...saved, ...client, tokens })
   }
 
   async redirectToAuthorization(url: URL): Promise<void> {
-    if (!this.#state) throw new LoginNeeded()
-    await this.#options.openBrowser(url.href)
+    const signal = this.#signal
+    if (!this.#state || !signal) throw new LoginNeeded()
+    signal.throwIfAborted()
+    // What opens the browser can run for as long as that does, like `xdg-open` of Linux where none was open yet.
+    await Promise.race([this.#options.openBrowser(url.href), once(signal, 'abort')])
+    signal.throwIfAborted()
   }
 
   saveCodeVerifier(verifier: string): void {

@@ -24,10 +24,9 @@ import {
   type Passed,
   PERMISSION,
   SecretName,
-  todoOf,
+  STATE_NAMES,
   turningOn,
   type Workspace,
-  waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { asideNote, describeAside, describeAsides, describeLeftOut, findAside, leftOutNote } from './aside.ts'
@@ -70,9 +69,11 @@ import {
   defaultModel,
   findTask,
   listTasks,
+  needsOf,
   pauseTasks,
   projectAt,
   resumeTasks,
+  standsNow,
   startingChoice,
   taskName,
 } from './tasks.ts'
@@ -88,8 +89,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts add codex "Work"
   vecdo accounts add antigravity "Google" there is one login for this computer
   vecdo accounts add claude "Key" --key --budget 20
-                                          an API key, with US dollars per month. Never used unless you choose it
-  vecdo accounts budget <account> 30      change what may be spent with a key in a month
+                                          an API key, with its budget in US dollars a month. Used only where you choose
+                                          it. As far as its budget nobody is asked, and at the end of it its tasks stop
+  vecdo accounts budget <account> 30      change the monthly budget of a key
   vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
@@ -134,7 +136,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
                                           Questions are kept, and follow-ups and automations are held until you resume
   vecdo pause <task> [task...]            pause only these. With --anyway: also one with a command in the background
   vecdo resume                            go on with everything that is paused. With --key: also what works with an
-                                          API key. With --anyway: also when the internet is not there
+                                          API key without a budget. With --anyway: also when the internet is not there
   vecdo resume <task> [task...]
   vecdo undo <task>                       put the files back to before the last message
   vecdo apply <task>                      put the changes of a task into its folder without git
@@ -184,6 +186,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
   vecdo nonstop tell off                  a chat is not told about the tasks it split off. On: Vecdo wakes it when one finishes, asks or fails
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
+  vecdo nonstop docker off                Docker that is closed stays closed. On: Vecdo opens it when work needs it, and
+                                          starts what the project uses in it. Close: it also closes it again after the work
   vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
   vecdo automations run <name>            start one now, also while it is off. Its next time stays
@@ -235,7 +239,7 @@ Options
       --default          for "accounts add": the login you already have in the terminal
       --home <folder>    for "accounts add": a login folder you already have
       --key              for "accounts add": use an API key instead of a login
-      --budget <dollars> for "accounts add --key": what may be spent with it in a month
+      --budget <dollars> for "accounts add --key": its monthly budget, as far as which nobody is asked for money
       --from <branch>    for "new": the branch a new task starts from, instead of the current one
       --branch <name>    for "new": go on with this branch, instead of making a new one
       --also <folder>    for "new": another repository of the project that the task may change too (more than once for several)
@@ -612,12 +616,19 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(describeReview(settings, await client.request('account.list', {})))
   },
 
-  async nonstop(client, [what, value]) {
+  async nonstop(client, [what, value = '']) {
     const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake', tell: 'wakeLeads' } as const
-    if (what) {
+    const docker = {
+      on: { opens: true, closes: false },
+      off: { opens: false, closes: false },
+      close: { opens: true, closes: true },
+    }
+    if (what === 'docker' && Object.hasOwn(docker, value)) {
+      await client.request('settings.set', { docker: docker[value as keyof typeof docker] })
+    } else if (what) {
       if (!(Object.hasOwn(keys, what) || what === 'login') || (value !== 'on' && value !== 'off'))
         throw new Error(
-          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off" or "login on", or the other.',
+          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off", "docker off" or "login on", or the other.',
         )
       if (what === 'login') await client.request('service.set', { on: value === 'on' })
       else await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })
@@ -931,30 +942,28 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async decisions(client) {
-    const [waiting, chats, workspaces] = await Promise.all([
+    const [waiting, chats, workspaces, tasks] = await Promise.all([
       client.request('decision.list', { status: 'waiting' }),
       client.request('chat.list', {}),
       client.request('workspace.list', {}),
+      listTasks(client),
     ])
-    // Agents that have ended their answer and watch for something that the user does outside Vecdo: nothing to answer.
-    const todos = chats.flatMap((chat) => {
-      const todo = todoOf(chat)
-      return todo ? [{ chat, todo }] : []
-    })
+    const needs = needsOf(tasks)
     const { aside, leftOut } = await listAside(client).catch(() => ({ aside: [], leftOut: [] }))
-    if (waiting.length + todos.length === 0) console.log('Nobody waits for you.')
+    if (waiting.length + needs.length === 0) console.log('Nobody waits for you.')
     for (const decision of waiting) {
       const chat = chats.find((c) => c.id === decision.chatId)
       const workspace = workspaces.find((w) => w.id === chat?.workspaceId)
       console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(decision.title)}`)
       printDecision(decision)
     }
-    for (const { chat, todo } of todos) {
-      const workspace = workspaces.find((w) => w.id === chat.workspaceId)
-      console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(todo.text)}`)
-      console.log(dim(todo.count > 1 ? `For you to do, and ${todo.count - 1} more` : 'For you to do'))
+    for (const { task, text, about } of needs) {
+      console.log(`\n${dim(taskName(task.workspace))}\n${bold(text)}`)
+      if (about) console.log(dim(about))
     }
     if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
+    if (needs.some(({ task: { chat } }) => chat.status === 'finished'))
+      console.log(dim('\nAnswer what a task asked at the end of its answer with: vecdo say <task> "..."'))
     if (aside.length > 0) console.log(dim(asideNote(aside.length)))
     if (leftOut.length > 0) console.log(dim(leftOutNote(leftOut.length)))
   },
@@ -1113,15 +1122,18 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       const inProject = workspaces.filter((w) => w.projectId === project.id)
       if (inProject.length)
         console.log(`\n${bold(project.name)} ${dim(`${project.path}${project.git ? '' : ', no git'}`)}`)
-      const width = Math.max(...inProject.map((w) => taskName(w).length))
-      for (const workspace of inProject) {
+      const rows = inProject.map((workspace) => {
         const chat = chats.findLast((c) => c.workspaceId === workspace.id)
-        const turn = chat?.lastTurn
-        const status = chat && waitsForUser(chat) ? 'waiting' : chat?.lined ? 'goes on' : (chat?.status ?? 'new')
-        const account = accounts.find((a) => a.id === turn?.accountId)
-        const who = account ? `${account.family} ${account.label}` : ''
-        console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(11)}  ${dim(who)}`)
-      }
+        const account = accounts.find((a) => a.id === chat?.lastTurn?.accountId)
+        const { is, left } = chat ? standsNow(chat) : { is: STATE_NAMES.new.toLowerCase(), left: null }
+        return { name: taskName(workspace), is, who: account ? `${account.family} ${account.label}` : '', left }
+      })
+      const width = (of: 'name' | 'is' | 'who') => Math.max(...rows.map((row) => row[of].length))
+      const [names, states, accountsWide] = [width('name'), width('is'), width('who')]
+      for (const { name, is, who, left } of rows)
+        console.log(
+          `  ${name.padEnd(names)}  ${is.padEnd(states)}  ${dim(left ? `${who.padEnd(accountsWide)}  ${left}` : who)}`,
+        )
     }
     const soon = chats.filter(({ lined }) => lined).length
     if (soon > 0)
@@ -1316,6 +1328,7 @@ async function addKey(client: EngineClient, family: Family, label: string): Prom
   const account = await client.request('account.add', { id: randomUUID(), family, label, key: { secret, budget } })
   console.log(`Added ${family} ${label}. ${describeBudget(account).text}.`)
   console.log(dim('The key is in the keychain of this computer. Vecdo only uses it for tasks where you choose it.'))
+  console.log(dim('As far as its budget nobody is asked for money. At the end of it its tasks stop at a safe point.'))
   console.log(dim('What was spent is an estimate, so set a spend limit in the console of the provider as well.'))
 }
 

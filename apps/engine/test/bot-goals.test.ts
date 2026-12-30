@@ -15,6 +15,8 @@ const BEGAN = new Date(2026, 11, 26, 9).getTime()
 
 const FINISHED: TurnEvent = { type: 'turn.finished' }
 const check = (name: string, ok: boolean): TurnEvent => ({ type: 'check.finished', name, ok, seconds: 1, output: '' })
+/** One that failed because a service of the project was not there, which says nothing of the code. */
+const lacks = (name: string): TurnEvent => ({ ...check(name, false), needs: 'shop-db on port 5432' }) as TurnEvent
 const PASSED = [check('test', true), FINISHED]
 const failed = (reason: string, message: string) => ({ type: 'turn.failed', reason, message }) as TurnEvent
 const text = (words: string): TurnEvent => ({ type: 'text.delta', text: words })
@@ -157,6 +159,29 @@ test('a step is done only when the bot ticked it, its task ended and checks pass
   at(BEGAN + HOUR)
 })
 
+test('a check that lacked a service of the project is told as that, and never as one that did not pass', () => {
+  const { did, turn, pull, write, steps } = setup()
+  const lacking = did('Lacking', BEGAN, check('lint', true), lacks('test'), FINISHED)
+  const both = did('Both', BEGAN, check('lint', false), lacks('test'), FINISHED)
+  // Vecdo brought the database up, and the check ran again.
+  const again = did('Again', BEGAN, lacks('test'), check('test', true), FINISHED)
+  // Tested somewhere else, on exactly what it did.
+  const covered = did('Covered', BEGAN, lacks('test'), FINISHED)
+  pull(covered.workspaceId, 'green', BEGAN + 5 * MINUTE)
+  // Only a question since, so what stands is still what no check has seen.
+  const since = did('Since', BEGAN, lacks('test'), FINISHED)
+  turn(since.chatId, BEGAN + 2 * MINUTE, FINISHED)
+  const all = [lacking, both, again, covered, since]
+  write(['# Shop', ...all.map(({ id }, n) => `- [x] Step ${n} (${id})`)].join('\n'))
+  expect(steps(BEGAN + 10 * MINUTE)).toEqual([
+    'look: Finished, but its check test needs shop-db on port 5432',
+    'look: Finished, but its last checks did not pass, and its check test needs shop-db on port 5432',
+    'done: Checks passed',
+    'done: Checks passed on GitHub',
+    'untested: Not tested',
+  ])
+})
+
 test('a check of before proves nothing for what a turn did that was cut off after it', () => {
   const { did, turn, write, steps, pull, known } = setup()
   const { id, chatId, workspaceId } = did('API', BEGAN, ...PASSED)
@@ -202,8 +227,8 @@ test('a step says why it does not go on, and a goal why it takes long', () => {
   pull(workspaceId, 'green', BEGAN + 6 * HOUR + 10 * MINUTE)
   known.brakes.agents.used = 3
   expect(why()).toBe('As many agents of Vecdo Bot work now as you allow, which is 3')
-  known.problem = { what: 'Vecdo Bot has no login to work on', until: null }
-  expect(why()).toBe('Vecdo Bot has no login to work on')
+  known.problem = { what: 'Vecdo Bot has no account to work on', until: null }
+  expect(why()).toBe('Vecdo Bot has no account to work on')
   known.held = { what: 'You stopped Vecdo Bot, until you resume it', at: BEGAN }
   expect(why()).toBe('You stopped Vecdo Bot, until you resume it')
 })

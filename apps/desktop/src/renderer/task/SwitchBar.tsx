@@ -2,7 +2,7 @@ import { EFFORT_NAMES } from '@vecdo/protocol'
 import { useState } from 'react'
 import type { Choice } from '../composer/choice.ts'
 import { modelName } from '../new-conversation/plan.ts'
-import { Button, Tile } from '../parts/parts.tsx'
+import { AccountTile, Button, KeyMark } from '../parts/parts.tsx'
 import styles from './LimitCard.module.css'
 
 /**
@@ -23,7 +23,8 @@ export function SwitchBar({
   const name = [account.label, modelName(account, model), effort && EFFORT_NAMES[effort]].filter(Boolean).join(' · ')
   return (
     <section className={styles.switch} aria-label="Switch the account or model">
-      <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
+      <AccountTile account={account} />
+      {account.kind === 'key' && <KeyMark />}
       <span className={styles.quiet} aria-live="polite">
         {switching ? `Switches to ${name} once the step that runs is done` : `Go on with ${name}`}
       </span>

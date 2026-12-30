@@ -68,6 +68,7 @@ import {
 } from './own-files.ts'
 import { isInside, isWindows, realPath, sameIn, samePath, serverEnv, whatGitSaid } from './platform.ts'
 import { endingIn, execFile, goingOn, spawn } from './processes.ts'
+import type { ProjectFolder } from './project-containers.ts'
 import type { Store } from './store.ts'
 import { vecdoChanges } from './turn-git.ts'
 import { type Holder, holdersOf } from './windows-helper.ts'
@@ -1135,7 +1136,8 @@ export class Workspaces {
 
   /**
    * The repository of a task that `folder` is in, as the backups know it, for what a command takes away there
-   * (`Backups.keep`). `null` when the folder is of none of them, or of a copy of a folder without git.
+   * (`Backups.keep`): also one that the task has in its own folder. `null` when the folder is of none of them, or of a
+   * copy of a folder without git.
    */
   async keptOf(workspaceId: string, folder: string): Promise<KeptRepository | null> {
     const common = real(resolve(folder, await git(folder, 'rev-parse', '--git-common-dir')))
@@ -1145,7 +1147,27 @@ export class Workspaces {
       if (real(source) !== common) continue
       return { backup, source, plain, path, branch, main: (await mainOf(path))?.name ?? null }
     }
-    return null
+    return this.#insideOf(workspaceId, common)
+  }
+
+  /**
+   * A repository that a task has in its own folder, like a clone of one of a folder without git, by its git folder as
+   * the system finds it: that and its objects lie there themselves, never behind a link or in another repository.
+   */
+  async #insideOf(workspaceId: string, common: string): Promise<KeptRepository | null> {
+    const top = dirname(common)
+    const part = this.#parts(workspaceId).find(({ path }) => real(path) !== top && isInside(real(path), top))
+    if (!part || basename(common) !== '.git' || common.includes('\n')) return null
+    if (this.#store.getProject(part.workspace.projectId).computer) return null
+    const isFolder = (name: string) => lstatSync(join(common, name), { throwIfNoEntry: false })?.isDirectory() === true
+    const elsewhere = ['alternates', 'http-alternates'].some((name) =>
+      existsSync(join(common, 'objects', 'info', name)),
+    )
+    if (!isFolder('') || !isFolder('objects') || !isFolder('refs') || elsewhere) return null
+    // Only its name, which reads no commit: git fetches one that is missing, as the settings there say.
+    const head = await git(top, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').catch(() => '')
+    const main = /^refs\/remotes\/origin\/(.+)$/.exec(head)?.[1] ?? null
+    return { backup: '', source: common, plain: false, path: part.path, branch: '', main, inside: true }
   }
 
   /**
@@ -1157,6 +1179,18 @@ export class Workspaces {
     if (!project || project.computer) return []
     const tasks = this.#store.listWorkspaces(projectId).flatMap(taskFoldersOf)
     return [project.path, ...project.repositories, ...tasks]
+  }
+
+  /** The folders of every project, its own and those of its tasks, also of archived ones: for whose containers they are. */
+  foldersOfProjects(): ProjectFolder[] {
+    return this.#store.listProjects().flatMap(({ id: project, path, repositories, computer }) => {
+      if (computer) return []
+      const own = [path, ...repositories].map((folder) => ({ project, task: null, path: folder }))
+      const tasks = this.#store
+        .listWorkspaces(project)
+        .flatMap((task) => taskFoldersOf(task).map((folder) => ({ project, task: task.id, path: folder })))
+      return [...own, ...tasks]
+    })
   }
 
   /** The folders of all tasks. */
@@ -1205,9 +1239,12 @@ export class Workspaces {
     return this.#alone(part.queue, () => treeAfresh(part.path, this.#indexOf(part)))
   }
 
-  /** Where origin of the task's own folder is, like https://github.com/me/shop.git. `null` without one. */
-  async origin(workspaceId: string): Promise<string | null> {
-    const { path } = this.#part(workspaceId)
+  /**
+   * Where origin of the task's own folder is, like https://github.com/me/shop.git, or of its folder of another
+   * `repository`. `null` without one.
+   */
+  async origin(workspaceId: string, repository: string | null = null): Promise<string | null> {
+    const { path } = this.#part(workspaceId, repository)
     return (await git(path, 'remote', 'get-url', 'origin').catch(() => '')) || null
   }
 

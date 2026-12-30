@@ -2,6 +2,7 @@ import {
   type Change,
   type Chat,
   type ChatEvent,
+  type ChatPart,
   type Decision,
   type Device,
   type DeviceSigner,
@@ -18,6 +19,7 @@ import {
   ServerMessage,
   type Subject,
   type Turn,
+  type Wanted,
   WORDS,
   type Workspace,
 } from '@vecdo/protocol'
@@ -41,6 +43,8 @@ export class EngineClient {
   readonly #listeners = new Map<string, (event: ChatEvent) => void>()
   /** Whether the engine knows `chat.unwatch`. One from before it is asked once. */
   #unwatches = true
+  /** The same of `chat.part`. */
+  #parts = true
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   readonly #terminalListeners = new Set<(message: TerminalMessage) => void>()
@@ -147,9 +151,9 @@ export class EngineClient {
 
   /**
    * Sends a message that the user wrote themselves in the box of an app, with the signature of the app over their words
-   * (`WORDS`): what they ask for with it, Vecdo Bot and the tasks may do. Also for their answers to the points of an
-   * agent, which the engine finds in what that agent wrote and tells from their own words (whose-words.ts), but for no
-   * other message that the app puts together for them: `request` sends that one.
+   * (`WORDS`): what they ask for with it, Vecdo Bot and the tasks may do. Also for the answers that they gave in a card,
+   * of an agent or of the Decider: the engine finds what they answer in what that wrote, and tells it from their own
+   * words (whose-words.ts). But for no other message that the app puts together for them: `request` sends that one.
    */
   async write(params: Params<'turn.start'>): Promise<Turn> {
     const { id, chatId, text } = params
@@ -204,6 +208,21 @@ export class EngineClient {
       })
       this.#socket.send(JSON.stringify(proof ? { id, method, params, proof } : { id, method, params }))
     })
+  }
+
+  /**
+   * The part of a chat that ends with the event `until`, so that a long one opens with its end (`chat.part`). `watch`
+   * goes on after it. `null`: the engine is from before the parts, and gives a chat only with all of its events.
+   */
+  async part(chatId: string, until: number, wanted: Wanted): Promise<ChatPart | null> {
+    if (!this.#parts) return null
+    try {
+      return await this.request('chat.part', { chatId, until, wanted })
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'invalid') throw error
+      this.#parts = false
+      return null
+    }
   }
 
   /**

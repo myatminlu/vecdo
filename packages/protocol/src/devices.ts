@@ -152,6 +152,8 @@ export const wordsSubject = (messageId: string, text: string): Subject => ({ wha
  */
 export const GOVERNING = [
   'fullPermission',
+  // Full access for every project, and what stays the user's own then.
+  'fullAccess',
   'autoSwitch',
   'review',
   'goOnAtReset',
@@ -172,11 +174,13 @@ export const GOVERNING = [
   'vecdoBot',
   // How long Talk shows what it will do before it does it, and what Google gets.
   'voice',
+  // Whether Vecdo opens and closes an app of the user by itself.
+  'docker',
 ] as const
 export const isGoverning = (key: string): boolean => (GOVERNING as readonly string[]).includes(key)
 
 /** The settings of which each switch is granted by itself, since one request can change only some of them. */
-const IN_PARTS = new Set(['askBefore', 'decider', 'vecdoBot', 'voice'])
+const IN_PARTS = new Set(['askBefore', 'decider', 'fullAccess', 'vecdoBot', 'voice', 'docker'])
 
 /** What a value of a governing setting grants: one subject, or one for each of its switches. */
 export function settingSubjects(key: string, value: unknown): Subject[] {
@@ -277,6 +281,15 @@ export const CARD_SETTINGS = ['startsOn', 'defaults'] as const
 export const answerSubject = (decisionId: string, answer: string): Subject => ({
   what: `answer ${decisionId}`,
   value: answer,
+})
+
+/**
+ * A script that runs without a question for the rest of a task, in this chat of it. `mark`: a digest of what the script and
+ * all that it loads say, and of how it runs (script-for-task.ts of the engine).
+ */
+export const scriptSubject = (chatId: string, mark: string): Subject => ({
+  what: `script ${chatId} ${mark}`,
+  value: 'yes',
 })
 
 /** An app that an accepted device says is the user's. */

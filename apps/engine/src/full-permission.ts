@@ -1,4 +1,4 @@
-import { dollars, Way } from '@vecdo/protocol'
+import { type DoneBy, Way } from '@vecdo/protocol'
 import { readFromOutside, wordsOf } from './authority.ts'
 import { DELETES_IN_CODE, MORE, type MoreKind, STARTS_LATER } from './full-permission-lines.ts'
 import {
@@ -48,12 +48,16 @@ export type Critical =
   /** It decides or agrees as the user. */
   | 'asUser'
 
-/** What is the user's: the kind, why in words for them, and how the agent can do it so that it needs nobody. */
+/**
+ * What is the user's: the kind, why in words for them, and how the agent can do it so that it needs nobody. `by`: what
+ * gets it done all the same, where that is another thing than its kind says (`doneBy`).
+ */
 export interface IsTheirs {
   does: 'critical'
   kind: Critical
   why: string
   way?: Way
+  by?: DoneBy
 }
 
 /**
@@ -86,6 +90,19 @@ export const critical = (kind: Critical, why = WHY[kind], way?: Way): IsTheirs =
   ...(way ? { way } : {}),
 })
 
+/**
+ * What gets done what stays the user's, by its kind: their own words, where these may ask for it, and else what they do
+ * themselves. What runs outside every guard their words let only in the ways that `Decisions.outsideGuard` knows.
+ */
+export const DONE_BY: Record<Critical, DoneBy> = {
+  ...{ deploy: 'words', publish: 'words', main: 'words', unkept: 'words', send: 'words' },
+  ...{ outside: 'terminal', secret: 'secret', signIn: 'signIn', spend: 'spend', hidden: 'agent', asUser: 'self' },
+}
+
+/** The same for one thing that was found to be theirs. What its agent can do in another way it has to do so first. */
+export const doneBy = ({ kind, way, by }: IsTheirs): DoneBy =>
+  by ?? (way === 'plain' || way === 'alone' ? 'agent' : DONE_BY[kind])
+
 // ---- Commands ----
 
 /** `held`: the command runs in the data guard now, which keeps everything outside the task as it is. */
@@ -108,14 +125,10 @@ const heldElse =
     held ? RUNS : judge(concern, held)
 
 /** What Vecdo keeps first, when the command says itself exactly what goes. */
-const keptFirst: Judge = ({ goes }) =>
+const keptFirst: Judge = ({ goes, way = 'alone' }) =>
   goes
     ? KEPT
-    : critical(
-        'unkept',
-        'Vecdo cannot tell from the command alone exactly what goes, so it keeps nothing first.',
-        'alone',
-      )
+    : critical('unkept', 'Vecdo cannot tell from the command alone exactly what goes, so it keeps nothing first.', way)
 
 /** A forced push of the branch of the task, never one over a branch that others work on. */
 const forcedPush: Judge = (concern, held) =>
@@ -309,6 +322,10 @@ function isPreview(rule: string): boolean {
   return first === 'deploy' || (program === 'vercel' && (first === undefined || /^[./~]/.test(first)))
 }
 
+/** What runs on another computer or in a cluster: some of it may turn out to only read when it is written otherwise. */
+const runsThere: Judge = ({ way }) => critical('deploy', undefined, way)
+/** A copy to another computer: at once when it is a new file with data that writes over nothing there. */
+const copiesThere: Judge = ({ adds, way }) => (adds ? RUNS : critical('deploy', undefined, way))
 const deploys: Judge = ({ rule = '' }) => (isPreview(rule) ? RUNS : critical('deploy'))
 /** A script by its name, like `deploy:preview`. What Vecdo reads of it counts besides. */
 const byItsName: Judge = ({ rule = '' }) => {
@@ -319,6 +336,11 @@ const byItsName: Judge = ({ rule = '' }) => {
 }
 
 const cannotKeep = theirs('unkept')
+/** Of the history of a repository, but of one that is thrown away, where the command can say that it is one. */
+const ofRepository =
+  (kind: Critical, why?: string): Judge =>
+  ({ way }) =>
+    critical(kind, why, way)
 const COMMANDS: Record<string, Judge> = {
   [UNREADABLE]: unreadOne,
   [CHANGED_GIT]: unreadOne,
@@ -366,12 +388,12 @@ const COMMANDS: Record<string, Judge> = {
   'Delete stashed changes?': keptFirst,
   'Push and overwrite what is on the server?': forcedPush,
   'Delete or overwrite branches on the server?': cannotKeep,
-  'Rewrite the git history?': cannotKeep,
-  'Delete the git history that is needed to undo?': cannotKeep,
+  'Rewrite the git history?': ofRepository('unkept'),
+  'Delete the git history that is needed to undo?': ofRepository('unkept'),
   'Change or delete the git history of the project?': cannotKeep,
   'Change your own checkout of the project?': theirs('main', 'It changes your own checkout, where you may be working.'),
   'Change the main branch?': theirs('main', 'It changes the main branch.'),
-  'Work directly on the main branch?': theirs('main', 'It would work on the main branch itself.'),
+  'Work directly on the main branch?': ofRepository('main', 'It would work on the main branch itself.'),
   'Change where git sends the work?': theirs('main', 'Later pushes would go to another place.'),
   'Push its own branch?': runs,
   [PUSH_ELSEWHERE]: ({ apart }) =>
@@ -392,11 +414,11 @@ const COMMANDS: Record<string, Judge> = {
   // What runs or is seen elsewhere.
   'Deploy?': deploys,
   'Run this? By its name it deploys or publishes.': byItsName,
-  'Run this on another computer?': theirs('deploy'),
-  'Copy files to another computer?': theirs('deploy'),
+  'Run this on another computer?': runsThere,
+  'Copy files to another computer?': copiesThere,
   'Change something in the cloud?': theirs('deploy'),
   'Change the servers?': theirs('deploy'),
-  'Change the cluster?': theirs('deploy'),
+  'Change the cluster?': runsThere,
   'Publish a release?': theirs('publish'),
   'Publish a package?': theirs('publish'),
   'Change a package or its owners on the registry?': theirs('publish'),
@@ -438,7 +460,8 @@ const ELSEWHERE = [
   /^Delete data in a container on [\s\S]+\?$/,
   /^Delete data in [\s\S]+ of the cluster\?$/,
   /^Delete data on [\s\S]+\?$/,
-  /^Run [\s\S]+ on [\s\S]+\? Vecdo cannot read it first, and it may delete data there\.$/,
+  /^Change a database on [\s\S]+\?$/,
+  /^Run [\s\S]+ on [\s\S]+\? (?:Vecdo cannot read it first, and it may delete data|It may write over data) there\.$/,
 ]
 
 /** What is not in the table yet, by its category: never let through. */
@@ -453,10 +476,10 @@ export const isKnown = (title: string): boolean =>
 
 /** What becomes of one thing that a command is asked for. `held`: the command runs in the data guard. */
 export function fateOf(concern: Concern, held: boolean): Fate {
-  const { title, category, later } = concern
+  const { title, category, later, way } = concern
   const judge = Object.hasOwn(COMMANDS, title) ? COMMANDS[title] : undefined
   // What runs later runs outside every guard, whatever holds the command that keeps it.
-  return judge ? judge(concern, held && !later) : critical(OF_CATEGORY[category])
+  return judge ? judge(concern, held && !later) : critical(OF_CATEGORY[category], undefined, way)
 }
 
 /**
@@ -541,10 +564,7 @@ export function outsideFate(where: {
       'Every guard keeps closed what this needs, like Docker or the Simulator. Only you let it run without any.',
     )
   if (where.unguarded)
-    return critical(
-      'outside',
-      'The task works in the minimum guard already, and only you let something run without any.',
-    )
+    return critical('outside', 'The task works in the minimum guard already, and no agent gets out of that one.')
   if (!where.minimum)
     return critical('outside', 'This computer has no minimum guard, in which alone something runs outside without you.')
   if (where.outside) return critical('outside', readFromOutside(where.outside))
@@ -563,11 +583,9 @@ export const STARTS_MORE = 'It may start more than what Vecdo can take back, lik
 export const trashFate = (outside: string | null): Fate =>
   outside ? critical('outside', readFromOutside(outside)) : RUNS
 
-/** The budget of a key for a month is the limit that the user set: what is `left` of it needs nobody. */
-export const spendFate = (label: string, left: number, budget: number): Fate =>
-  left > 0
-    ? RUNS
-    : critical('spend', `Nothing is left of the ${dollars(budget)} that you set for "${label}" this month.`)
+/** The budget of a key for a month is the limit that the user set, within which nobody is asked. One without it asks. */
+export const spendFate = (label: string): Fate =>
+  critical('spend', `You set no budget for a month for "${label}", so only you decide how much it may spend.`)
 
 // ---- Tools ----
 

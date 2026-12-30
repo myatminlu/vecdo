@@ -442,7 +442,7 @@ test('while it is stopped or off, its page says so and what goes on, and an off 
 
   // It is on, but no login can carry it: said at the composer, with the way to its settings.
   const onSettings = vi.fn()
-  const problem = 'No Claude login is ticked for it.'
+  const problem = 'No Claude account is ticked for it.'
   const stuck = await draw(pageOf(world({ problem, worksOn: null }).data, engine().client, { onSettings }))
   expect(stuck.textContent).toContain(problem)
   await click(button('Settings › Vecdo Bot', stuck))

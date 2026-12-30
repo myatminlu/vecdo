@@ -7,6 +7,7 @@ import {
   BOT_DEFAULTS,
   type ChatEvent,
   DECIDER_DEFAULTS,
+  FULL_ACCESS_DEFAULTS,
   type Turn,
   TurnReviews,
   VOICE_DEFAULTS,
@@ -27,7 +28,16 @@ import {
 } from '../src/instructions.ts'
 import { conversation } from '../src/reports.ts'
 import { Workspaces } from '../src/workspaces.ts'
-import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+  withoutBudget,
+} from './helpers.ts'
 
 test('the verdict and the problems are read from the answer of a reviewer', () => {
   expect(readReview('VERDICT: OK\nAll fine.')).toEqual({ ok: true, findings: '' })
@@ -143,14 +153,30 @@ const isLeft = (input: TurnInput) => input.text.includes('they are left to the u
 async function setup(
   worker: ReturnType<typeof agent>,
   reviewer: ReturnType<typeof agent> = worker,
-  { checks = [] as { name: string; command: string }[] } = {},
+  {
+    checks = [] as { name: string; command: string }[],
+    /** With an API key that has no budget for a month, which only an older Vecdo could have made: `oldKey`. */
+    hasOldKey = false,
+  } = {},
 ) {
   const echo = echoAdapter({ delayMs: 0 })
-  const engine = await startEngine(
-    join(temporaryFolder(), 'data'),
-    { claude: worker.adapter, codex: reviewer.adapter, echo, antigravity: echo },
-    { guard: (command) => command, secrets: memorySecrets() },
-  )
+  const data = join(temporaryFolder(), 'data')
+  const secrets = memorySecrets()
+  const open = () =>
+    startEngine(
+      data,
+      { claude: worker.adapter, codex: reviewer.adapter, echo, antigravity: echo },
+      { guard: (command) => command, secrets },
+    )
+  const oldKey = randomUUID()
+  if (hasOldKey) {
+    const older = await open()
+    const key = { secret: 'sk-ant-api03-good', budget: 20 }
+    await (await connect(older)).request('account.add', { id: oldKey, family: 'claude', label: 'Key', key })
+    await older.close()
+    withoutBudget(data)
+  }
+  const engine = await open()
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   const workerId = await addAccount(client, 'claude', 'Worker', temporaryFolder())
@@ -161,9 +187,10 @@ async function setup(
   let turns = 0
   const say = async (text: string) => {
     await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: workerId, model: 'w1', text })
-    await ended(events, ++turns)
+    // Three checks, three reviews and three answers in one turn took 22 seconds on a busy Windows of GitHub.
+    await ended(events, ++turns, 50_000)
   }
-  return { client, events, say, workerId, reviewerId, workspace, project, chat }
+  return { client, events, say, workerId, reviewerId, workspace, project, chat, oldKey }
 }
 
 const kinds = (events: ChatEvent[]) =>
@@ -349,6 +376,7 @@ test('reviews are on at first, and only a login can review', async () => {
   expect(await client.request('settings.get', {})).toEqual({
     // Not on before the user was told the risk, also after an update.
     fullPermission: null,
+    fullAccess: FULL_ACCESS_DEFAULTS,
     ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
     ...{ cliAutoUpdate: true, cliSetupDone: false },
     ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, learnPreferences: true, wakeLeads: true },
@@ -358,13 +386,15 @@ test('reviews are on at first, and only a login can review', async () => {
     ...{ decider: DECIDER_DEFAULTS },
     vecdoBot: BOT_DEFAULTS,
     voice: VOICE_DEFAULTS,
+    // Docker that is closed is opened when work needs it, and stays open, as the owner asked on 2026-12-29.
+    docker: { opens: true, closes: false },
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },
     key: { secret: 'sk-ant-api03-good', budget: 5 },
   })
   await expect(client.request('settings.set', { reviewer: { accountId: key.id, model: 'x' } })).rejects.toThrow(
-    '"Key" is an API key. Choose a login.',
+    '"Key" is an API key. Choose an account that you sign in to.',
   )
   const reviewer = { accountId: reviewerId, model: 'r1' }
   expect((await client.request('settings.set', { reviewer })).reviewer).toEqual(reviewer)
@@ -591,7 +621,10 @@ test('a fix that is stopped is not reviewed, and nothing is left running', async
           yield { type: 'session.started', nativeSessionId: randomUUID() }
           if (input.readOnly) yield { type: 'text.delta', text: CHANGES }
           else if (isFix(input)) await new Promise<void>((resolve) => (release = resolve))
-          else writeFileSync(join(input.cwd, 'code.txt'), 'version 1')
+          else {
+            writeFileSync(join(input.cwd, 'code.txt'), 'version 1')
+            yield { type: 'text.delta', text: 'Written.' }
+          }
           yield { type: 'turn.finished' }
         })(),
       }
@@ -806,15 +839,11 @@ test('the work is done also when a key is at the cap of the task as the agent sh
     if (!isFixesReview(input)) return { say: CHANGES }
     return { say: STILL, meanwhile: ++fixesReviews === 2 ? write : null }
   })
-  const { client, events, chat, reviewerId } = await setup(worker, reviewer)
+  const { client, events, chat, reviewerId, oldKey: accountId } = await setup(worker, reviewer, { hasOldKey: true })
   await client.request('settings.set', { reviewer: { accountId: reviewerId, model: 'r1' } })
-  const key = await client.request('account.add', {
-    ...{ id: randomUUID(), family: 'claude', label: 'Key' },
-    key: { secret: 'sk-ant-api03-good', budget: 20 },
-  })
   const meanwhile = 'Also rename the button'
   write = () =>
-    client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: key.id, model: 'w1', text: meanwhile })
+    client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'w1', text: meanwhile })
   // A dollar for the task, and nothing more when it asks again.
   const answers = ['1', "Don't spend"]
   const asked: string[] = []
@@ -823,7 +852,7 @@ test('the work is done also when a key is at the cap of the task as the agent sh
     asked.push(decision.title)
     void client.request('decision.answer', { id: decision.id, answer: answers.shift() ?? "Don't spend" })
   })
-  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: key.id, model: 'w1', text: 'Go' })
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'w1', text: 'Go' })
   await ended(events, 1)
   // Asked once at the cap: what the user wrote meanwhile goes with their next message, not with a question again.
   expect(asked).toEqual([
@@ -841,15 +870,19 @@ test('the work is done also when a key is at the cap of the task as the agent sh
 
 /**
  * An engine where a key works on the task and reviews its own work, as without a reviewer in Settings, with what each
- * of its runs costs, and the answers of the user to the questions about money, which are kept in `asked`.
+ * of its runs costs, and the answers of the user to the questions about money, which are kept in `asked`. `budget`: what
+ * the key may spend in a month. `null`: it has no budget, so each task asks.
  */
-async function keySetup(plan: (input: TurnInput) => Plan, answers: string[]) {
+async function keySetup(plan: (input: TurnInput) => Plan, answers: string[], budget: number | null = null) {
   const worker = agent(plan)
-  const engine = await setup(worker)
-  const key = await engine.client.request('account.add', {
-    ...{ id: randomUUID(), family: 'claude', label: 'Key' },
-    key: { secret: 'sk-ant-api03-good', budget: 20 },
-  })
+  const engine = await setup(worker, worker, { hasOldKey: budget === null })
+  const key = { id: engine.oldKey }
+  if (budget !== null) {
+    await engine.client.request('account.add', {
+      ...{ ...key, family: 'claude', label: 'Key' },
+      key: { secret: 'sk-ant-api03-good', budget },
+    })
+  }
   const asked: string[] = []
   engine.client.onDecision((decision) => {
     if (decision.category !== 'spend' || decision.status !== 'waiting') return
@@ -941,7 +974,7 @@ test('a key at the cap of the task asks before a review of the fixes, and withou
   )
   expect(outcome(declined.events)).toEqual({ review: 'found' })
 
-  // With a dollar more it runs, with only what the task may spend now, though the month has $19 left.
+  // With a dollar more it runs, with only what the task may spend now.
   const allowed = await keySetup(plan, ['1', '1'])
   await allowed.go('Write version 3 into code.txt')
   expect(allowed.asked).toEqual([FIRST_ASKED, expect.stringMatching(AT_THE_CAP)])
@@ -988,7 +1021,7 @@ test('a reviewer with a key stopped at the cap of the task goes on in its own se
     expect.stringMatching(/^This task has spent the \$5 allowed with "Key"\. Spend up to \$5 more\?$/),
   ])
   const reviewers = worker.told.filter(({ readOnly }) => readOnly)
-  // Each run of the reviewer gets only what the task may spend, not what is left of the month.
+  // Each run of the reviewer gets only what the task may spend.
   expect(reviewers.map(({ key }) => key?.left)).toEqual([4.5, 5])
   // The same clean session of the reviewer, never the agent's, which is told why it goes on.
   expect(reviewers[1]?.session).toEqual({ id: 'review-1', account: expect.objectContaining({ id: key.id }) })
@@ -1022,6 +1055,45 @@ test('a rate limit or a billing error of a key is no cap of the task, and nobody
   const capped = await keySetup((input) => ({ say: '', fail: true, cost: input.key?.left ?? 0 }), ['5', "Don't spend"])
   await capped.go('Write version 1 into code.txt')
   expect(capped.asked).toEqual([FIRST_ASKED, expect.stringMatching(/^This task has spent the \$5 allowed/)])
+})
+
+test('a key with a budget works, is reviewed and fixes what was found, and nobody is asked for money', async () => {
+  const plan = (input: TurnInput): Plan => {
+    if (isFixesReview(input)) return { say: 'VERDICT: OK', cost: 3 }
+    if (input.readOnly) return { say: CHANGES, cost: 3 }
+    if (isFix(input)) return { files: { 'code.txt': 'version 3' }, say: 'Fixed.', cost: 3 }
+    return { files: { 'code.txt': 'version 1' }, say: 'Done.', cost: 3 }
+  }
+  const { asked, worker, events, go, spent } = await keySetup(plan, [], 100)
+  await go('Write version 3 into code.txt')
+  expect(asked).toEqual([])
+  expect(spent()).toBe(12)
+  // Each run has what is left of the month then.
+  expect(worker.told.map(({ key }) => key?.left)).toEqual([100, 97, 94, 91])
+  expect(outcome(events)).toEqual({ review: 'fixed' })
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+})
+
+test('a review ends where the budget of its key does, the work stays done, and nobody is asked for more', async () => {
+  // The work leaves room for one more step like it, and the reviewer takes more than that.
+  const { asked, worker, events, go, spent } = await keySetup(
+    (input) =>
+      input.readOnly
+        ? { say: 'I look at it.', cost: 3.5, fail: true }
+        : { files: { 'code.txt': 'version 1' }, say: 'Done.', cost: 1 },
+    [],
+    5,
+  )
+  await go('Write version 1 into code.txt')
+  expect(asked).toEqual([])
+  expect(spent()).toBe(4.5)
+  // It is not started a second time, because nothing that it could do has room any more.
+  expect(worker.told.filter(({ readOnly }) => readOnly)).toHaveLength(1)
+  expect(kinds(events)).toEqual(['review.started', 'notice', 'turn.finished'])
+  expect(notices(events).at(-1)).toBe(
+    'The review was skipped: The budget of "Key" for this month is used up: $4.50 of $5 is spent, and one more step could cost more than the rest',
+  )
+  expect(outcome(events)).toEqual({ review: 'skipped' })
 })
 
 test('a reviewer that says neither that the change is fine nor what is wrong has not reviewed it', async () => {

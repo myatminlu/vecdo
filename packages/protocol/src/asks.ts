@@ -49,10 +49,25 @@ export function askingPart({ points, items, ...section }: StatusSection, asks: b
  * user, writes its next answer behind the one before.
  */
 export function asksIn(answer: string | null): Ask[] {
-  const json = lastStatusJson(answer ?? '')
-  const decide = (json === null ? null : readStatus(json))?.find(({ kind }) => kind === 'decide')
+  const decide = sectionsOf(answer).find(({ kind }) => kind === 'decide')
   const asking = decide && askingPart(decide, true)
   return (asking?.items ?? []).map((text, n) => {
     return { ...(asking?.points?.[n] ?? { options: [], recommended: null, signIn: null }), text }
   })
+}
+
+/**
+ * How many things an answer only mentions, which nobody has to decide: what it left, and the notes of what it asks. They
+ * keep no task from being done.
+ */
+export function notesIn(answer: string | null): number {
+  const count = (part: StatusSection | null) => part?.items.length ?? 0
+  return sectionsOf(answer)
+    .map((part) => (part.kind === 'left' ? count(part) : part.kind === 'decide' ? count(askingPart(part, false)) : 0))
+    .reduce((sum, n) => sum + n, 0)
+}
+
+function sectionsOf(answer: string | null): StatusSection[] {
+  const json = lastStatusJson(answer ?? '')
+  return (json === null ? null : readStatus(json)) ?? []
 }

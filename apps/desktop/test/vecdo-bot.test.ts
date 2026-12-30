@@ -2,9 +2,9 @@ import {
   type Account,
   type Backup,
   type BotAnswer,
+  type BotAside,
   type BotTask,
   type Chat,
-  type ChatEvent,
   type Decision,
   PERMISSION,
   type Project,
@@ -15,6 +15,7 @@ import { expect, test } from 'vitest'
 import {
   actionName,
   answeredWords,
+  asideMeanwhile,
   awayLines,
   boardRows,
   botLogins,
@@ -23,7 +24,6 @@ import {
   botSaid,
   checkWords,
   daySummary,
-  fromWholeTurn,
   haltedWords,
   headWords,
   lasted,
@@ -47,6 +47,7 @@ import {
 import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
 import { applyChange, applyDecision, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { listsOf } from '../src/renderer/state/same.ts'
+import { stands } from './states.ts'
 
 // What the app shows of Vecdo Bot. The app decides nothing: what it leads, what it may and what it is told are the
 // engine's. These tests hold what the window makes of that: that its chat is no task, whose question it is, and what is
@@ -186,19 +187,19 @@ test('that it or a task of it is done is no news, unless the user asked it thems
 
 test('on its own settings page the problem says what to tick there, not on which page', () => {
   const { main } = world()
-  const problem = 'No Claude login is ticked in Settings › Vecdo Bot.'
+  const problem = 'No Claude account is ticked in Settings › Vecdo Bot.'
   const login = (id: string, more: Partial<Account> = {}) =>
     ({ id, label: id, family: 'claude', kind: 'login', ...more }) as Account
   const all = [login('work'), login('codex', { family: 'codex' }), login('key', { kind: 'key' })]
   const at = { ...main, problem }
   expect(problemHere(at, all, [])).toBe(
-    'It works itself only on a login of Claude, and none is ticked. Tick one below.',
+    'It works itself only on an account of Claude, and none is ticked. Tick one below.',
   )
   expect(problemHere(at, all, ['codex'])).toContain('Tick one below.')
-  expect(problemHere(at, all.slice(1), [])).toContain('Add one in Settings › Accounts, then tick it below.')
+  expect(problemHere(at, all.slice(1), [])).toContain('Connect one in Settings › Accounts, then tick it below.')
   // Just ticked, and the bot has not said yet that it can work: still nothing that sends the user to this page.
-  expect(problemHere(at, all, ['work'])).toBe('No Claude login is ticked.')
-  const full = 'It has no login to work on now: work is paused.'
+  expect(problemHere(at, all, ['work'])).toBe('No Claude account is ticked.')
+  const full = 'It has no account to work on now: work is paused.'
   expect(problemHere({ ...main, problem: full }, all, ['work'])).toBe(full)
   expect(problemHere({ ...at, on: false }, all, [])).toBeNull()
   expect(problemHere(main, all, ['work'])).toBeNull()
@@ -327,7 +328,7 @@ test('its row says first what the user has to do, then why it cannot work, then 
 })
 
 test('the row counts the questions and agents of its tasks, and tells of what it wrote once the user looks away', () => {
-  const { own, started, mine, data, computer, shop } = world()
+  const { own, started, mine, data, main, computer, shop } = world()
   expect(sideOf({ ...data, bot: null }, false)).toBeNull()
   expect(sideOf(data, false)).toMatchObject({ look: 'working', asks: 0, words: '1 agent of its tasks works' })
 
@@ -354,11 +355,15 @@ test('the row counts the questions and agents of its tasks, and tells of what it
     chat.id === started.chat.id ? { ...chat, status: 'interrupted' as const, lined } : chat,
   )
   expect(sideOf({ ...data, chats: soon }, false)).toMatchObject({ look: 'quiet', words: '1 task goes on soon' })
-  // What they dropped goes along for the Decision Box. An older engine says nothing of it.
-  expect(sideOf(data, false)?.dropped).toEqual([])
-  const dropped = [{ chatId: mine.chat.id, turnId: 't', asks: [1] }]
-  const bot = data.bot && { ...data.bot, board: { ...data.bot.board, dropped } }
-  expect(sideOf({ ...data, bot }, false)?.dropped).toEqual(dropped)
+
+  // What is set aside in a task that goes on meanwhile. One that has ended and only waits for their yes is in the Decision
+  // Box itself, so it does not count twice.
+  const step = (chat: Chat) => ({ chatId: chat.id }) as BotAside
+  const listed = { ...main, board: { ...board, aside: [step(started.chat), step(mine.chat), step(mine.chat)] } }
+  expect(asideMeanwhile(listed, data.chats)).toBe(3)
+  const waits = { ...mine.chat, state: stands('needs', { waitsFor: 'step', detail: 'Publish the page' }) }
+  expect(asideMeanwhile(listed, [own.chat, started.chat, waits])).toBe(1)
+  expect(asideMeanwhile(null, data.chats)).toBe(0)
 
   // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.
   expect(sideOf(data, false)?.hides).toBe(computer.id)
@@ -409,6 +414,20 @@ test('what the stop of the bot holds is not told or resumed with "Resume all"', 
   expect(pauseView(paused, NO_PAUSE).paused).toHaveLength(2)
 })
 
+test('a task whose turn ended is told on the board by what is still open in it, as in its lists', () => {
+  const ended = (is: 'done' | 'watches' | 'needs' | 'problem') =>
+    taskWord({ status: 'finished', state: { is, what: null, detail: null, at: AT } })
+  expect([ended('done'), ended('watches'), ended('needs'), ended('problem')]).toEqual([
+    { text: 'Done', tone: 'done' },
+    { text: 'Watching', tone: 'watching' },
+    { text: 'Waits for you', tone: 'waiting' },
+    { text: 'Failed', tone: 'failed' },
+  ])
+  // An older engine says only how its turn is.
+  expect(taskWord({ status: 'finished' }).text).toBe('Done')
+  expect(taskWord({ status: 'interrupted' })).toEqual({ text: 'Cut off', tone: 'failed' })
+})
+
 test('the board has a row for what is paused only while something is, or while the user stopped the bot', () => {
   const names = (bot: VecdoBot) => boardRows(bot).map(({ name }) => name)
   const { main } = world()
@@ -417,6 +436,10 @@ test('the board has a row for what is paused only while something is, or while t
   expect(names({ ...main, board: { ...board, paused: [one] } })).toContain('Paused')
   expect(names({ ...main, board: { ...board, lined: [one] } })).toEqual([
     ...['Working', 'Goes on soon', 'Waiting for you', 'Finished today', 'Failed'],
+  ])
+  // Those that only wait for their checks are on it too, and in no other row.
+  expect(names({ ...main, board: { ...board, watching: [one] } })).toEqual([
+    ...['Working', 'Watching', 'Waiting for you', 'Finished today', 'Failed'],
   ])
   const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
   expect(taskWord({ status: 'interrupted', lined })).toEqual({ text: 'Goes on soon', tone: 'next' })
@@ -480,16 +503,6 @@ test('the card after a sleep says how long nothing ran, what reset and what happ
   const card = awayLines({ tasks: [], away })
   expect(card.title).toBe('While the computer slept · 1:12 am – 7:40 am')
   expect(card.lines).toEqual(['Nothing ran for 6 h 28 min. 2 tasks went on since.', '1 limit reset in that time: Saya'])
-})
-
-test('a chat that is not read from its beginning begins with a whole turn', () => {
-  const event = (seq: number, type: string) => ({ seq, event: { type } }) as unknown as ChatEvent
-  const all = [event(1, 'user.message'), event(2, 'turn.started')]
-  expect(fromWholeTurn(all)).toBe(all)
-  const later = [event(40, 'assistant.text'), event(41, 'turn.ended'), event(42, 'turn.started'), event(43, 'x')]
-  expect(fromWholeTurn(later).map(({ seq }) => seq)).toEqual([42, 43])
-  expect(fromWholeTurn([event(40, 'assistant.text')])).toEqual([])
-  expect(fromWholeTurn([])).toEqual([])
 })
 
 test('its log has a name for every kind, also for one of a newer engine, and its settings take whole numbers', () => {

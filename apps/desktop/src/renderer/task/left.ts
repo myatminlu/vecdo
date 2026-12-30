@@ -37,10 +37,10 @@ export interface CardLeft {
 export type CardSource = 'decider' | 'agent'
 
 /**
- * Sends the answers of a card as one message, with its id. `isTheirs`: the user answered what an agent wrote in its
- * answer, so the app signs the message as words of theirs (`EngineClient.write`).
+ * Sends the answers of a card as one message, with its id. The user gave each of them, so the app signs it as words of
+ * theirs (`EngineClient.write`), whoever wrote what they answer: the engine tells that apart.
  */
-export type SendsAnswers = (words: string, id: string, isTheirs: boolean) => Promise<void>
+export type SendsAnswers = (words: string, id: string) => Promise<void>
 
 /** What happens with the answers to the points of the agent, on the button that sends them. */
 export const AGENT_NEXT = 'The agent goes on with your answers.'
@@ -162,7 +162,7 @@ export function signInProblem(server: McpServer, accountId: string | null): stri
   if (server.status === 'direct') {
     const login = server.logins.find((one) => one.accountId === accountId)
     if (login?.state === 'signedIn') return null
-    return login?.error ? `${name}: ${login.error}` : `The login of this task did not sign in to ${name}. ${later}`
+    return login?.error ? `${name}: ${login.error}` : `The account of this task did not sign in to ${name}. ${later}`
   }
   if (server.status === 'login' || server.status === 'failed') {
     return server.error ? `${name}: ${server.error}` : `Vecdo is not signed in to ${name}. ${later}`

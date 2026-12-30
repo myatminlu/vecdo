@@ -2,16 +2,20 @@ import { type Account, ago, type LimitCheck, type LimitWindow, type Usage, type 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { budgetRow, clock, limitRow } from '../composer/limits.ts'
-import { AgentLogo, Button, Icon, projectIcon, Segmented, Tile } from '../parts/parts.tsx'
+import { FilterButton } from '../parts/Filter.tsx'
+import { toggled } from '../parts/filtering.ts'
+import { AccountTile, AgentLogo, Button, Icon, projectIcon, Segmented, Tile } from '../parts/parts.tsx'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { secondLine } from './plan.ts'
 import { SettingsHeading, SettingsList } from './rows.tsx'
 import own from './UsagePage.module.css'
 import {
+  addedUp,
   amountOf,
   chargedOf,
   columnLabels,
+  columnOptions,
   columnTitle,
   costTick,
   dollarsApart,
@@ -22,6 +26,7 @@ import {
   GROUPS,
   groupColour,
   groupDollars,
+  hasWork,
   hoursText,
   isNow,
   type Line,
@@ -61,7 +66,8 @@ export function UsagePage({ state }: { state: EngineState }) {
   const [period, setPeriod] = useState<Period>(() => periodOf('days'))
   const [metric, setMetric] = useState<Metric>('time')
   const [by, setBy] = useState<By>('project')
-  const [picked, setPicked] = useState<number | null>(null)
+  /** The columns that the lists below are filtered to, by their places, in the order of time. None: the whole period. */
+  const [picked, setPicked] = useState<number[]>([])
   const [usage, setUsage] = useState<Usage | null>(null)
   const [detail, setDetail] = useState<Usage | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -86,14 +92,12 @@ export function UsagePage({ state }: { state: EngineState }) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: what agents do now is the reason to ask again
   useEffect(() => {
-    const from = picked === null ? undefined : edges[picked]
-    const to = picked === null ? undefined : edges[picked + 1]
-    if (from === undefined || to === undefined) {
+    if (picked.length === 0) {
       setDetail(null)
       return
     }
     let gone = false
-    client.request('usage.get', { edges: [from, to] }).then(
+    client.request('usage.get', { edges, columns: picked }).then(
       (answer) => !gone && setDetail(answer),
       (error: unknown) => !gone && setProblem(messageOf(error)),
     )
@@ -113,11 +117,14 @@ export function UsagePage({ state }: { state: EngineState }) {
   }
   const choose = (next: Period) => {
     setPeriod(next)
-    setPicked(null)
+    setPicked([])
   }
-  const shown = picked === null ? usage : detail
+  const pick = (columns: number[]) => setPicked(columns.toSorted((a, b) => a - b))
+  const shown = picked.length === 0 ? usage : detail
   const spent = keys.reduce((sum, key) => sum + key.spent, 0)
   const budgets = keys.reduce((sum, key) => sum + (key.budget ?? 0), 0)
+  // All of them together say nothing where one has none.
+  const ofBudgets = keys.every(({ budget }) => budget !== null) ? ` of ${dollarsText(budgets)}` : ''
   // The column of what keys were charged, when there are keys or they were charged then.
   const keysShown = keys.length > 0 || (usage !== null && chargedOf(usage.total) > 0)
 
@@ -187,7 +194,7 @@ export function UsagePage({ state }: { state: EngineState }) {
             picked={picked}
             keysShown={keysShown}
             onMetric={setMetric}
-            onPick={(index) => setPicked(index === picked ? null : index)}
+            onPick={(index) => pick(toggled(picked, index))}
           />
         ) : (
           <div className={own.card}>
@@ -197,22 +204,19 @@ export function UsagePage({ state }: { state: EngineState }) {
 
         <SettingsHeading
           title={by === 'project' ? 'By project' : by === 'account' ? 'By account' : 'By model'}
-          note={picked === null ? periodTitle(period) : ''}
+          note={picked.length === 0 ? periodTitle(period) : ''}
           action={
             <span className={own.controls}>
-              {picked !== null && (
-                <span className={own.chip}>
-                  {columnTitle(period, picked)}
-                  <button
-                    type="button"
-                    className={own.chipClose}
-                    aria-label="Show the whole period"
-                    onClick={() => setPicked(null)}
-                  >
-                    ×
-                  </button>
-                </span>
-              )}
+              <FilterButton
+                align="right"
+                filter={{
+                  ...(period.view === 'days' ? { one: 'day', many: 'days' } : { one: 'month', many: 'months' }),
+                  options: columnOptions(period, usage?.columns ?? []),
+                  chosen: picked.map(String),
+                  onChoose: (columns) => pick(columns.map(Number)),
+                  none: 'Nothing ran then.',
+                }}
+              />
               <Segmented
                 label="Group by"
                 value={by}
@@ -251,10 +255,10 @@ export function UsagePage({ state }: { state: EngineState }) {
 
         <SettingsHeading
           title="Limits now"
-          note={`${logins.length} ${logins.length === 1 ? 'login' : 'logins'} · a click shows the week of one`}
+          note={`${logins.length} ${logins.length === 1 ? 'account' : 'accounts'} · a click shows the week of one`}
         />
         <SettingsList label="Limits now">
-          {logins.length === 0 && <p className={own.empty}>No logins yet.</p>}
+          {logins.length === 0 && <p className={own.empty}>No accounts yet.</p>}
           {logins.map((account) => (
             <LoginRow
               key={account.id}
@@ -268,10 +272,7 @@ export function UsagePage({ state }: { state: EngineState }) {
 
         {keys.length > 0 && (
           <>
-            <SettingsHeading
-              title="API keys"
-              note={`This month · ${dollarsText(spent)} of ${dollarsText(budgets)} spent`}
-            />
+            <SettingsHeading title="API keys" note={`This month · ${dollarsText(spent)}${ofBudgets} spent`} />
             <SettingsList label="API keys">
               {keys.map((key) => (
                 <KeyRow key={key.id} account={key} />
@@ -284,7 +285,7 @@ export function UsagePage({ state }: { state: EngineState }) {
   )
 }
 
-/** The totals of the period or of the column picked, which of them the chart shows, and the chart. */
+/** The totals of the period or of the columns picked, which of them the chart shows, and the chart. */
 function WorkCard({
   usage,
   period,
@@ -297,17 +298,17 @@ function WorkCard({
   usage: Usage
   period: Period
   metric: Metric
-  picked: number | null
+  picked: readonly number[]
   keysShown: boolean
   onMetric: (metric: Metric) => void
   onPick: (index: number) => void
 }) {
-  const amount = (picked === null ? null : usage.columns[picked]) ?? usage.total
+  const amount = picked.length === 0 ? usage.total : addedUp(usage.columns.filter((_, index) => picked.includes(index)))
   const seconds = sumOf(amount.seconds)
   const priceless = GROUPS.filter(
     (group) => group !== 'key' && (amount.seconds[group] ?? 0) > 0 && !(amount.dollars[group] ?? 0),
   )
-  const besides = picked === null && (usage.reviews.count > 0 || usage.decider.count > 0)
+  const besides = picked.length === 0 && (usage.reviews.count > 0 || usage.decider.count > 0)
   return (
     <div className={own.card}>
       <div className={own.stats}>
@@ -390,7 +391,7 @@ const PAD_LEFT = 46
 const PAD_TOP = 8
 const PAD_BOTTOM = 24
 
-/** One bar a day or a month, stacked by agent and the API keys. A click picks one for the lists below. */
+/** One bar a day or a month, stacked by agent and the API keys. A click picks one more for the lists below, or lets it go. */
 function Chart({
   usage,
   period,
@@ -401,7 +402,7 @@ function Chart({
   usage: Usage
   period: Period
   metric: Metric
-  picked: number | null
+  picked: readonly number[]
   onPick: (index: number) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
@@ -440,7 +441,7 @@ function Chart({
         ))}
         {usage.columns.map((column, index) => {
           const x = PAD_LEFT + slot * index + (slot - barWidth) / 2
-          const dim = picked !== null && picked !== index
+          const dim = picked.length > 0 && !picked.includes(index)
           let bottom = y(0)
           const parts: ReactNode[] = []
           for (const group of GROUPS) {
@@ -485,13 +486,13 @@ function Chart({
                 y={PAD_TOP}
                 width={slot}
                 height={plotHeight}
-                className={picked === index || hover?.index === index ? own.hitOn : own.hit}
+                className={picked.includes(index) || hover?.index === index ? own.hitOn : own.hit}
                 onMouseMove={(event) => {
                   const bounds = box.current?.getBoundingClientRect()
                   if (bounds) setHover({ index, x: event.clientX - bounds.left, y: event.clientY - bounds.top })
                 }}
                 onClick={() => {
-                  if (!future(index) && (sumOf(column.seconds) > 0 || sumOf(column.dollars) > 0)) onPick(index)
+                  if (!future(index) && hasWork(column)) onPick(index)
                 }}
               />
             </g>
@@ -664,7 +665,7 @@ function Projects({
                         const account = accounts.find((each) => each.id === id)
                         return account ? (
                           <span key={id} title={account.label}>
-                            <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
+                            <AccountTile account={account} />
                           </span>
                         ) : null
                       })}
@@ -990,28 +991,29 @@ function WeekLine({ line, low }: { line: Line; low: boolean }) {
   )
 }
 
-/** An API key: what is left of its budget this month, and what it spent. */
+/** An API key: what is left of its budget this month, and what is spent of it. One without a budget asks first. */
 function KeyRow({ account }: { account: Account }) {
-  const budget = budgetRow(account)
-  const percent = account.budget ? (Math.max(0, account.budget - account.spent) / account.budget) * 100 : 0
+  const { left, word = 'left', low, when } = budgetRow(account)
+  const { budget, spent } = account
+  const percent = budget ? (Math.max(0, budget - spent) / budget) * 100 : null
+  // Both amounts stand in the column that is never cut, however narrow the window is.
+  const ofBudget = budget === null ? '' : ` of ${dollarsText(budget)}`
   return (
     <div className={own.keyRow}>
       <Tile name={account.label} family="echo" size="medium" />
       <span className={own.who}>
         <span className={own.whoName}>{account.label}</span>
-        <span
-          className={own.whoDetail}
-        >{`${secondLine(account)} · up to ${dollarsText(account.budget ?? 0)} a month`}</span>
+        <span className={own.whoDetail}>{secondLine(account)}</span>
       </span>
       <span className={own.keyLimit}>
         <span className={own.limitTop}>
           <span>This month</span>
-          <b className={budget.low ? own.limitLow : own.limitLeft}>{budget.left}</b>
-          <span>left</span>
+          <b className={low ? own.limitLow : own.limitLeft}>{left}</b>
+          {word && <span>{word}</span>}
         </span>
-        <Meter left={percent} low={budget.low} />
-        <span className={budget.low ? own.limitWhenLow : own.limitWhen}>
-          {`${dollarsText(account.spent)} spent · ${budget.when.replace('Resets', 'resets')}`}
+        {percent !== null && <Meter left={percent} low={low} />}
+        <span className={low ? own.limitWhenLow : own.limitWhen}>
+          {`${dollarsText(spent)}${ofBudget} spent · ${when.replace(/^./, (first) => first.toLowerCase())}`}
         </span>
       </span>
     </div>

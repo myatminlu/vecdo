@@ -6,11 +6,14 @@ import iconCopy from '../assets/icon-copy.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconShow from '../assets/icon-show.svg'
+import { folderSummary } from '../composer/attachments.ts'
 import chipStyles from '../composer/Chip.module.css'
 import { ChipPeek } from '../composer/ChipPeek.tsx'
 import {
   type Chip,
+  lookOf,
   pathOfSecret,
+  placeChip,
   plainOf,
   REF_SAYS,
   SECRET_SAYS,
@@ -47,7 +50,7 @@ function chipOf(
     return file ? { k: 'file', id: file.id, name: file.name } : null
   }
   const folder = folders.find(({ path }) => path === chip.folder)
-  return folder ? { k: 'folder', path: folder.path } : null
+  return folder ? placeChip(folder) : null
 }
 
 /** The files and folders that the words name in their places, which the bubble does not show above them again. */
@@ -217,9 +220,10 @@ function SecretMenu({
   )
 }
 
-const STYLES: Record<Chip['k'], string | undefined> = {
+const STYLES: Record<ReturnType<typeof lookOf>, string | undefined> = {
   file: chipStyles.chipFile,
   folder: chipStyles.chipFolder,
+  place: chipStyles.chipPlace,
   secret: chipStyles.chipSecret,
   ref: chipStyles.chipRef,
 }
@@ -247,7 +251,7 @@ function ChipOfWords({
         ? `${chip.name}\n${SECRET_SAYS}`
         : chip.k === 'ref'
           ? `${chip.name}\n${REF_SAYS[chip.ref.kind]}`
-          : `${chip.path}${detail ? `\n${detail.files} files · read where it is` : ''}`
+          : `${chip.path}${detail ? `\n${folderSummary(detail)} · read where it is` : ''}`
   // A copy takes the chip along for Vecdo's composers. One that is not whole, like a secret in a chat that does not know
   // its task, is copied as its words alone, so that it is never left out of what was selected.
   const copied = wholeChip(chip)
@@ -256,7 +260,7 @@ function ChipOfWords({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a chip that sits in the words like one of them, which a button cannot
     <span
-      className={`${chipStyles.chip} ${chipStyles.onBubble} ${STYLES[chip.k]} ${picture ? chipStyles.pictured : ''}`}
+      className={`${chipStyles.chip} ${chipStyles.onBubble} ${STYLES[lookOf(chip)]} ${picture ? chipStyles.pictured : ''}`}
       {...copied}
       data-ref={chip.k === 'ref' ? chip.ref.kind : undefined}
       role="button"

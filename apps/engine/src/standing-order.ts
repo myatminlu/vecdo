@@ -7,13 +7,14 @@ import { withoutSecrets } from './masking.ts'
 import { plainWords } from './open-here.ts'
 import { type Order, orderNow } from './order.ts'
 import type { Dialect } from './shell.ts'
+import { staysOfKinds, staysTheirs } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { stateOf } from './vecdo-bot-pulls.ts'
-import { answersTo, isOwners, mayAsk, ON_PHONE, ownWords, typedBy, whoseWords } from './whose-words.ts'
+import { answersTo, asShown, isOwners, mayAsk, ON_PHONE, ownWords, typedBy, whoseWords } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // "Do all that is needed until it is finished", as the owner asked on 2026-12-27: one sentence to Vecdo Bot that names no
@@ -122,12 +123,12 @@ export class StandingOrder {
       const no = this.#stoppedIn(chats)
       if (no !== null)
         return {
-          why: `You pressed Stop or said no there at ${clock(no)}, and your word for everything does not open that again. Name it to Vecdo Bot, or write in its chat, and it goes on.`,
+          why: `You pressed Stop or said no there at ${clock(no)}, and your word for everything does not open that again.`,
         }
     }
     if (!this.#isRead(order))
       return {
-        why: `You have written so much to Vecdo Bot since ${clock(order.at)} that Vecdo cannot be sure any more what of it still counts. Write once more that it finishes everything.`,
+        why: `You have written so much to Vecdo Bot since ${clock(order.at)} that Vecdo cannot be sure any more what of it still counts.`,
       }
     return order
   }
@@ -203,7 +204,7 @@ export class StandingOrder {
     const check = await this.#checker.orders(turn, {
       words: written.map(({ id, at, shown, own }) => ({ id, at, text: shown, own })),
       heard,
-      answered: answered ? withoutSecrets(answered).trim().slice(-1_500) : null,
+      answered: answered ? withoutSecrets(asShown(answered)).trim().slice(-1_500) : null,
     })
     const from = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
     if (!from)
@@ -356,13 +357,16 @@ export class StandingOrder {
     if (kinds.length === 0 || !kinds.every((kind) => GOES_OUT.has(kind))) return null
     const order = this.forTask(turn.chatId)
     if (!order || 'why' in order) return order
+    // An order that names nothing opens nothing that they keep for themselves.
+    const kept = staysTheirs(this.#store, turn.chatId, staysOfKinds(kinds, line), { text: line, folder })
+    if (kept !== null) return { why: `${kept} Your word to finish everything does not cover that.` }
     const out = folder !== null && isAbsolute(folder) ? null : goesOut(line, dialect)
     const { workspaceId } = this.#store.getChat(turn.chatId)
     if (!out)
       return this.#first(
         turn.id,
         'The owner ordered that everything is finished, and that covers what goes out from the main branch alone, in a line of its own: a workflow of the repository without inputs, as "gh workflow run <its file> --repo <owner/name>", or a release, as "gh release create <version> --repo <owner/name> --target <the newest commit of the main branch> --notes …", which makes the tag too. When one of these does what is needed here, ask for that. When none does, leave this step out, go on with the rest and say so at the end.',
-        'Your word to finish everything covers a workflow or a release of the main branch, and this is another way. For this one write in its chat, or to Vecdo Bot, that you want it, with the name of the project.',
+        'Your word to finish everything covers only a workflow or a release of the main branch, and this is another way.',
       )
     try {
       const remote = await this.#workspaces.origin(workspaceId)

@@ -54,6 +54,8 @@ export function setup({
     shells: [] as number[],
     busy: false,
     frees: (_: string): number | null => null,
+    /** What is open in each task, so that it is not done (task-states.ts). */
+    open: null as string | null,
   }
   const terminals = new Terminals(store, { shell: ['/bin/sh'] })
   onTestFinished(() => terminals.closeAll())
@@ -65,6 +67,7 @@ export function setup({
   )
   const storage = new StorageOfData(dataDir, store, workspaces, {
     terminalRuns: async (id) => (real ? terminals.busyTask(id) : here.busy),
+    open: () => here.open,
     removed: (id): ReturnType<CleanUp['goes']> => cleanUp.goes(id),
     ...{ finishedMs, lookMs },
   })
@@ -80,6 +83,7 @@ export function setup({
     eyes: real ? computerEyes() : pretended,
     docker: async () => here.containers,
     shells: (id) => (real ? terminals.shellsOf(id) : here.shells),
+    open: () => here.open,
     ...(real ? {} : { mounts: async () => here.mounts, frees: async (folder: string) => here.frees(folder) }),
   })
   const account = store.addAccount({ id: randomUUID(), family: 'echo', label: 'echo', home: null })

@@ -117,10 +117,39 @@
 /* What stands in it goes by its width, like the name of a chip that only its icon says where there is little room. */
 .controls {
   container-type: inline-size;
+  min-width: 0;
+}
+
+/* An API key says there what is left of its budget, which takes more room than the percent of a login. */
+.paid {
+  container-name: paid;
+}
+
+.row {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+/* Beside a wide panel the money gets a line of its own, so that nobody has to guess which key spends it. */
+@container paid (width < 560px) {
+  .row {
+    flex-wrap: wrap;
+  }
+
+  .row > .account {
+    max-width: calc(100% - 70px);
+  }
+
+  .row > .space {
+    flex: 1 0 100%;
+    margin-top: -6px;
+  }
+
+  .row > .space + * {
+    margin-left: auto;
+  }
 }
 
 /* Composer / Add */
@@ -154,10 +183,13 @@
   background: var(--bg-control);
 }
 
-/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+/*
+ * Burmese letters reach above and below the line, which what is cut at its sides must not cut. Where there is little
+ * room the name is cut before the model is, because its tile and the title of the button say it too.
+ */
 .accountName {
   composes: uiMedium main from "../type.module.css";
-  flex: 0 1 auto;
+  flex: 0 10000 auto;
   min-width: 0;
   margin-block: -5px;
   padding-block: 5px;

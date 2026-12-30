@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { allOptions, type Client, clientValues, positionals, readSmall } from './databases.ts'
-import { type Call, programOf } from './shell.ts'
+import { type Call, programOf, SPLITS, SPREADS } from './shell.ts'
 
 /**
  * What a client of a database is about to do, as far as Vecdo can see it, as the review of #167 asked: only reading
@@ -14,12 +14,22 @@ export const DESTROYS_DATA =
   /\b(drop\s+(table|database|schema|view|materialized\s+view|column|type|role|user|index|owned|extension|function|procedure|sequence|trigger|policy|collection)\b|truncate\b|delete\s+(\w+\s+)?from\b|delete\s+\w+\s*(,\s*\w+\s*)*from\b|flushall|flushdb|dropDatabase|deleteMany|deleteOne|findOneAndDelete|\.remove\(|\.drop\(|\balter\s+table\s+\S+\s+drop\b|\breset\s+(master|binary\s+logs)\b|\bpurge\s+(binary|master)\s+logs\b)/i
 
 /** The first words of statements that only read. */
-const READS =
-  /^\s*(select|show|explain(?!\s+analy[sz]e)|describe|desc|values|table\s|\\(d[a-z+]*|l\+?|dt|di|dv|du|dn|df|conninfo|timing|x|q|echo|pset|encoding)\b)/i
+const READS = /^\s*(select|show|explain(?!\s+analy[sz]e)|describe|desc|values|table\s)\b/i
 
-/** Words that make a statement that starts like reading write, like SELECT … INTO, EXPLAIN (ANALYZE) or \! of psql. */
+/** Words that make a statement that starts like reading write, like SELECT … INTO or EXPLAIN (ANALYZE). */
 const WRITES_IN_READS =
-  /\binto\b|\banaly[sz]e\b|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_create_|pg_drop_|pg_promote|lo_unlink|lo_import|lo_export|dblink|nextval|setval|set_config|pg_advisory|pg_read_server_files|pg_write|\bcopy\b|\\(!|copy|o\b|w\b|g\b|gexec|i\b|ir\b|setenv|cd\b)/i
+  /\binto\b|\banaly[sz]e\b|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_create_|pg_drop_|pg_promote|lo_unlink|lo_import|lo_export|dblink|nextval|setval|set_config|pg_advisory|pg_read_server_files|pg_write|\bcopy\b/i
+
+/**
+ * The commands of the clients themselves that only show something or say how it is shown, each up to the end of its line
+ * or the next one: those of psql, with nothing in `…`, which it runs in a shell, and \g without a file or a program;
+ * the letters of mysql; and those of sqlite3 and duckdb, at the start of a line.
+ */
+const PSQL_SHOWS =
+  /^\\(?:(?:d[A-Za-z]*\+?|l(?:ist)?\+?|z|s[fv]\+?|[xatHCfpqrh?]|gdesc|q?echo|warn|pset|encoding|timing|conninfo|errverbose)(?![\w+|])(?:[^\\`'";\n]|'[^'\\\n]*'|"[^"\\`\n]*")*|gx?(?!\w))(?:[ \t]*;)?[ \t]*(?=[\n\\]|$)/
+const MYSQL_SHOWS = /^\\[GghspcqwWnt]/
+const SQLITE_SHOWS =
+  /^\.(?:tables|schema|fullschema|indexes|indices|databases|dbinfo|dump|headers?|mode|nullvalue|separator|width|timer|stats|show|help|changes|eqp|echo|print|bail|quit|exit|version)(?!\w)[^\n;|`'"]*(?=\n|$)/
 
 /** Words of SQL that stand before a parenthesis without calling a function, and names of types, like varchar(20). */
 const BEFORE_PARENTHESES = new Set(
@@ -52,12 +62,31 @@ const READING_FUNCTIONS = new Set(
   database schema found_rows row_count last_insert_id connection_id uuid uuid_short utc_date utc_time utc_timestamp
   convert_tz convert typeof printf julianday strftime strptime datetime unixepoch total likelihood likely unlikely glob
   quote randomblob zeroblob changes total_changes sqlite_version sqlite_source_id soundex today epoch epoch_ms
-  read_csv read_csv_auto read_parquet read_json read_json_auto sleep pg_sleep pg_sleep_for pg_sleep_until`.split(/\s+/),
+  read_csv read_csv_auto read_parquet read_json read_json_auto sleep pg_sleep pg_sleep_for pg_sleep_until currval lastval
+  uuidv4 uuidv7 variance stddev any_value median first last`.split(/\s+/),
 )
 
-/** The families of functions that only compute, like json_extract, to_char, date_trunc or st_distance of PostGIS. */
-const READING_PREFIXES =
-  /^(json|jsonb|array|list|struct|regexp|to|st|date|time|pg_get|pg_stat_get|pg_size|has|current|make|string|str|ts|percentile|regr|var|stddev|covar|bit|bool|uuid_generate|gen_random)_/
+/**
+ * The families of functions that only compute, like json_extract, to_char, date_trunc or st_distance of PostGIS, each by
+ * its names: a function of the user may begin the same way and write, like make_refund(5) or to_trash(id).
+ */
+const READING_FAMILIES = [
+  // JSON of PostgreSQL, MySQL, SQLite and DuckDB.
+  /^jsonb?_(agg|array|arrayagg|array_(append|elements|elements_text|insert|length)|build_(array|object)|concat|contained|contains|contains_path|delete|delete_path|depth|each|each_text|error_position|exists|exists_all|exists_any|extract|extract_path|extract_path_text|extract_string|group_array|group_object|insert|keys|length|merge|merge_patch|merge_preserve|object|object_agg|object_keys|objectagg|overlaps|patch|path_(exists|match|query|query_array|query_first)|populate_record|populate_recordset|pretty|query|quote|remove|replace|scalar|schema_valid|search|serialize|set|set_lax|storage_free|storage_size|strip_nulls|structure|table|to_record|to_recordset|to_tsvector|transform|tree|type|typeof|unquote|valid|value)(_unique)?(_strict)?(_tz)?$/,
+  /^array_(agg|append|avg|cat|concat|contains|dims|distinct|fill|has|length|lower|max|min|ndims|positions?|prepend|remove|replace|reverse|sample|shuffle|slice|sort|sum|to_json|to_string|to_tsvector|unique|upper|value)$/,
+  /^list_(agg|aggregate|any_value|append|avg|concat|contains|count|distinct|extract|filter|first|has|has_all|has_any|last|max|median|min|position|prepend|reduce|reverse|reverse_sort|slice|sort|sum|transform|unique|value|zip)$/,
+  /^struct_(extract|insert|pack)$/,
+  /^regexp_(count|escape|extract|extract_all|full_match|instr|like|match|matches|replace|split_to_array|split_to_table|substr)$/,
+  /^to_(ascii|base32|base64|bin|char|date|days|hex|jsonb?|number|oct|seconds|timestamp|tsquery|tsvector|years|months|weeks|hours|minutes|milliseconds|microseconds|reg(class|collation|namespace|oper|operator|proc|procedure|role|type|typemod))$/,
+  /^(date_(add|bin|diff|format|part|sub|subtract|trunc)|time_(bucket|bucket_gapfill|format|to_sec)|str_(split|to_date)|string_(agg|split|split_regex|to_array|to_table))$/,
+  /^(current_(catalog|database|date|query|role|schemas?|setting|time|timestamp|user)|make_(date|interval|time|timestamp|timestamptz)|ts_(debug|delete|filter|headline|lexize|parse|rank|rank_cd|token_type))$/,
+  /^(percentile_(cont|disc)|regr_(avgx|avgy|count|intercept|r2|slope|sxx|sxy|syy)|(var|stddev|covar)_(pop|samp)|bit_(and|count|length|or|xor)|bool_(and|or)|uuid_generate_v\w+|uuid_extract_(timestamp|version)|gen_random_(bytes|uuid))$/,
+  /^has_(any_column|column|database|foreign_data_wrapper|function|language|parameter|schema|sequence|server|table|tablespace|type)_privilege$/,
+  // The names of PostgreSQL itself, which nobody else gives.
+  /^(pg_get|pg_stat_get)_\w+$|^pg_size_(pretty|bytes)$/,
+  // PostGIS.
+  /^st_(area|asbinary|asewkt|asgeojson|askml|assvg|astext|astwkb|azimuth|boundary|buffer|centroid|closestpoint|collect|contains|convexhull|coveredby|covers|crosses|difference|disjoint|distance|distancesphere|distancespheroid|dump|dumppoints|dwithin|endpoint|envelope|equals|expand|extent|force2d|geogfromtext|geogfromwkb|geohash|geometryn|geometrytype|geomfromewkt|geomfromgeojson|geomfromtext|geomfromwkb|intersection|intersects|isempty|issimple|isvalid|isvalidreason|length|linefromtext|makeenvelope|makeline|makepoint|makepolygon|makevalid|maxdistance|npoints|numgeometries|numpoints|overlaps|perimeter|point|pointfromtext|pointn|pointonsurface|setsrid|simplify|snaptogrid|srid|startpoint|subdivide|tileenvelope|touches|transform|translate|union|within|x|xmax|xmin|y|ymax|ymin|z)$/,
+]
 
 /** How a client reads what differs between databases, as the re-review of cc88d93 found. */
 export interface SqlRules {
@@ -76,6 +105,8 @@ export interface SqlRules {
    * ead0d89 found; `null` when either, then one with a comment, a quote or a ; in it cannot be read.
    */
   brackets?: boolean | null
+  /** Whether a statement may begin without a ; before it, as in SQL Server: select 1 update orders set total = 0. */
+  loose?: true
 }
 
 /** The rules of SQL that a client of a database reads by. */
@@ -87,13 +118,16 @@ export function sqlRules(client: string): SqlRules {
     return { postgres: false, dashes: false, dollars: false, hash: true, backslash: true }
   }
   if (client === 'sqlite3' || client === 'litecli' || client === 'sqlcmd') {
-    return { postgres: false, dashes: true, dollars: false, hash: false, backslash: false, brackets: true }
+    const rules = { postgres: false, dashes: true, dollars: false, hash: false, backslash: false, brackets: true }
+    return client === 'sqlcmd' ? { ...rules, loose: true } : rules
   }
   return UNSURE
 }
 
 /** The rules of a client whose database Vecdo cannot tell, like usql or duckdb: the reading that sees the most. */
-const UNSURE: SqlRules = { postgres: false, dashes: false, dollars: false, hash: null, backslash: true, brackets: null }
+const UNSURE: SqlRules = {
+  ...{ postgres: false, dashes: false, dollars: false, hash: null, backslash: true, brackets: null, loose: true },
+}
 
 /**
  * SQL read in one pass with its quotes, as the re-review of the freedom fixes asked: its comments go, and what stands in
@@ -103,13 +137,24 @@ const UNSURE: SqlRules = { postgres: false, dashes: false, dollars: false, hash:
  * the string; and, where the database may be either, a # before a quote on its line, a comment for MySQL and a sign for
  * PostgreSQL. A dollar quote starts only where no name goes on, and -- is a comment only before a space, where the client
  * may be MySQL.
+ *
+ * `commands`: how a command of the client itself begins, like \d of psql. Each that only shows ends a statement, and with
+ * any other the text cannot be read: psql reads its words in another way than SQL, so that a quote after \echo ends with
+ * its line and hides none after it.
  */
-export function readSql(sql: string, rules: SqlRules = UNSURE): string | null {
+export function readSql(sql: string, rules: SqlRules = UNSURE, commands?: RegExp): string | null {
   let out = ''
   let i = 0
   while (i < sql.length) {
     const c = sql[i] ?? ''
     const next = sql[i + 1] ?? ''
+    if (commands && (c === '\\' || (c === '.' && /(^|\n)[ \t]*$/.test(sql.slice(Math.max(0, i - 200), i))))) {
+      const shows = commands.exec(sql.slice(i, i + 2000))?.[0]
+      if (shows === undefined) return null
+      out += ';'
+      i += shows.length
+      continue
+    }
     if (c === "'" || c === '"' || c === '`') {
       let j = i + 1
       for (;;) {
@@ -165,7 +210,8 @@ export function readSql(sql: string, rules: SqlRules = UNSURE): string | null {
     }
     if (c === '#' && rules.hash === null && /['"`]/.test(sql.slice(i, line()))) return null
     if (c === '/' && next === '*') {
-      if (sql[i + 2] === '!') return null
+      // Of MySQL, and with an M of MariaDB.
+      if (/^M?!/i.test(sql.slice(i + 2, i + 4))) return null
       const end = sql.indexOf('*/', i + 2)
       if (end === -1) return null
       out += ' '
@@ -232,26 +278,29 @@ function withoutColumnsOfWith(read: string): string {
 /** Whether a statement calls only functions that read, like count or now, and none of the user that may write. */
 function callsOnlyReading(statement: string): boolean {
   const reading = (name: string) =>
-    BEFORE_PARENTHESES.has(name) || READING_FUNCTIONS.has(name) || READING_PREFIXES.test(name)
+    BEFORE_PARENTHESES.has(name) || READING_FUNCTIONS.has(name) || READING_FAMILIES.some((family) => family.test(name))
   return functionsCalled(statement)?.every(reading) === true
 }
 
 /** Whether SQL visibly only reads: each of its statements, split at ;, read by the rules of its client. */
 export function onlyReads(sql: string, rules: SqlRules = UNSURE): boolean {
   // Comments and strings say nothing about what a statement does, read in one pass so that none hides another.
-  const read = readSql(sql, rules)
+  const read = readSql(sql, rules, showsIn(rules))
   if (read === null) return false
   const statements = read
-    // Not \s* before the backslash, which reads a long run of empty lines again at each of them.
-    .split(/;|\n(?=[ \t]*\\)/)
+    .split(';')
     .map((statement) => statement.trim())
     .filter((statement) => statement !== '')
-  if (statements.length === 0) return false
+  // Nothing at all, or only commands of the client itself that show something.
+  if (statements.length === 0) return read.includes(';') && /[\\.]/.test(sql)
   return statements.every((statement) => {
     // (SELECT 1) UNION ALL (SELECT 2) reads like the SELECT in it.
     const body = statement.replace(/^\(+\s*/, '')
     // A short list of settings of the session and of transactions, as the re-review of the freedom fixes asked.
     if (SESSION.some((pattern) => pattern.test(body)) || setsTheSession(body, rules)) return true
+    // The database that the next statements of MySQL are for.
+    if (isMySql(rules) && /^use\s+(`x`|[\w$-]+)$/i.test(body)) return true
+    if (rules.loose && BEGINS_WRITING.test(body)) return false
     // COPY … TO STDOUT only sends rows to the client: of a table, or of a query that only reads itself. Never TO a file
     // or a PROGRAM of the server, and never FROM.
     const copy =
@@ -264,6 +313,15 @@ export function onlyReads(sql: string, rules: SqlRules = UNSURE): boolean {
     return reads && !WRITES_IN_READS.test(body) && callsOnlyReading(body)
   })
 }
+
+const isMySql = (rules: SqlRules) => rules.hash === true
+/** How the commands of a client begin that only show something, see `readSql`. */
+const showsIn = (rules: SqlRules) =>
+  isMySql(rules) ? MYSQL_SHOWS : rules.postgres ? PSQL_SHOWS : rules.brackets === true ? SQLITE_SHOWS : OF_ANY
+const OF_ANY = new RegExp(`${PSQL_SHOWS.source}|${SQLITE_SHOWS.source}`)
+/** The first words of statements that write, where one may begin anywhere, and GO of sqlcmd, which ends one. */
+const BEGINS_WRITING =
+  /\b(insert|update|delete|merge|exec|execute|alter|create|drop|truncate|grant|revoke|deny|backup|restore|bulk|kill|shutdown|reconfigure|dbcc|go)\b/i
 
 /**
  * Whether a SET only sets the session, every one of its settings, as the re-review of cc88d93 found SET autocommit = 1,
@@ -369,29 +427,24 @@ const REDIS_READS = new Set([
 ])
 const REDIS_DELETES = /^(FLUSHALL|FLUSHDB|DEL|UNLINK|SHUTDOWN|GETDEL|HDEL|LREM|SREM|ZREM|XDEL|XTRIM|EXPIRE|PEXPIRE)$/i
 
-/** The options of redis-cli that take a value, before its command. */
-const REDIS_VALUES = new Set([
-  '-h',
-  '-p',
-  '-s',
-  '-a',
-  '-u',
-  '-n',
-  '-r',
-  '-i',
-  '--user',
-  '--pass',
-  '--tls',
-  '--sni',
-  '--cacert',
-  '--cert',
-  '--key',
-  '-x',
-])
+/** The options of redis-cli that take a value, before its command, and those with which it does something without one. */
+const REDIS_VALUES = new Set(
+  `-h -p -t -s -a -u -n -r -i -d -D -X --user --pass --sni --cacert --cacertdir --cert --key --tls-ciphers
+  --tls-ciphersuites --pattern --quoted-pattern --count --cursor --rdb --functions-rdb --eval --pipe-timeout
+  --memkeys-samples --lru-test --intrinsic-latency --show-pushes`.split(/\s+/),
+)
+const REDIS_DOES = /^--(eval|rdb|functions-rdb|pipe|lru-test|cluster|ldb|ldb-sync-mode|slave|replica)$/
+const REDIS_SHOWS = /^--(scan|bigkeys|memkeys|hotkeys|stat|latency|latency-history|latency-dist)$/
 
 function redisEffect(args: readonly string[]): Effect | null {
   let i = 0
-  while (i < args.length && (args[i] ?? '').startsWith('-')) i += REDIS_VALUES.has(args[i] ?? '') ? 2 : 1
+  let shows = false
+  while (i < args.length && (args[i] ?? '').startsWith('-')) {
+    if (REDIS_DOES.test(args[i] ?? '')) return 'change'
+    shows ||= REDIS_SHOWS.test(args[i] ?? '')
+    i += REDIS_VALUES.has(args[i] ?? '') ? 2 : 1
+  }
+  if (shows && i >= args.length) return 'read'
   const command = (args[i] ?? '').toUpperCase()
   if (command === '') return null // interactive or from stdin
   if (REDIS_DELETES.test(command)) return 'delete'
@@ -408,40 +461,57 @@ function redisEffect(args: readonly string[]): Effect | null {
   return REDIS_READS.has(command) ? 'read' : 'change'
 }
 
-/** What mongosh evaluates: only reading with find, count and the like, without $out or $merge. */
-function mongoEffect(script: string): Effect {
-  if (DESTROYS_DATA.test(script)) return 'delete'
-  const reads =
-    /^\s*((db\.\w+\.|db\.getCollection\([^)]*\)\.)(find|findOne|countDocuments|estimatedDocumentCount|count|distinct|aggregate|getIndexes|stats)\(|db\.(stats|getCollectionNames|getName)\(|show\s+\w+)/
-  const statements = script
-    .split(/;|\n/)
-    .map((part) => part.trim())
-    .filter(Boolean)
-  const visiblyReads = statements.every((part) => reads.test(part) && !/\$out|\$merge/.test(part))
-  return statements.length > 0 && visiblyReads ? 'read' : 'change'
-}
-
 /** Programs that only write their own words or files to a pipe, whose output Vecdo can read. */
 const LITERAL_PRODUCERS = new Set(['echo', 'printf', 'cat'])
+
+/**
+ * What echo or printf writes, `null` where another letter or word may come out than stands there: by an escape, like
+ * \x3b for a ;, or by a % that Vecdo does not follow. A \n is a new line, as most shells read it for echo too.
+ */
+function said(program: string, words: readonly string[]): string | null {
+  const [format = '', ...values] = words
+  let text = words.filter((word, n) => !(n === 0 && /^-[neE]+$/.test(word))).join(' ')
+  if (program === 'printf') {
+    const directives = format.replaceAll('%%', '').match(/%.?/g) ?? []
+    if (directives.length > 1 || directives.some((directive) => directive !== '%s')) return null
+    text =
+      directives.length > 0 && values.length > 0
+        ? values.map((each) => format.replace('%s', () => each)).join('')
+        : format
+  }
+  const plain = text.replace(/\\n/g, '\n').replace(/\\t/g, '\t')
+  return /\\[\dabcefrvxuU]/.test(plain) ? null : plain
+}
 
 /**
  * The statements of a client of a database in a line: inline, from the files it reads with -f or <, its heredoc, and
  * what a pipe gives it, read where the pipe starts with echo, printf or cat of files; and whether some come in a way
  * that Vecdo cannot read. `calls` are those of the line, `index` where the client's call is, `folder` where relative
- * files are.
+ * files are. `fill`: what the shell makes of a text with $ in it, by the values that the line gives; `open`, that it
+ * puts in something that nobody can read first, like select count(*) from $t with t=$(cat list.txt).
  */
 export function clientStatements(
   client: Client,
   calls: readonly Call[],
   index: number,
   folder: string | null,
-): { texts: string[]; unseen: boolean } {
+  fill?: Fill,
+): { texts: string[]; unseen: boolean; open: boolean } {
   const { name, args, call } = client
   const texts: string[] = []
   let unseen = false
-  // `folder` null: the client runs on another computer, whose files are not those of this one.
+  let open = false
+  const add = (text: string, isOpen: boolean) => {
+    const filled = isOpen && fill && /[$`]/.test(text) ? fill(text) : [text]
+    open ||= filled === null
+    texts.push(...(filled ?? [text]))
+  }
+  /** Whether the shell puts something into a word of a call, or a part of it like the value of --command=…. */
+  const expands = ({ literal }: Call, part: string) =>
+    [...(literal ?? [])].some(([word, isText]) => !isText && word.endsWith(part))
+  // `folder` null: the client runs on another computer, whose files are not those of this one, as in a container.
   const file = (path: string) => {
-    const text = folder === null ? null : readSmall(resolve(folder, path))
+    const text = folder === null || client.inside ? null : readSmall(resolve(folder, path))
     if (text === null) unseen = true
     else texts.push(text)
   }
@@ -453,17 +523,24 @@ export function clientStatements(
   const sqlite = name === 'sqlite3' || name === 'litecli' || name === 'duckdb'
   const inline = [
     ...(['psql', 'pgcli', 'usql', 'duckdb'].includes(name) ? allOptions(args, ['-c'], ['--command']) : []),
-    ...(['mysql', 'mariadb', 'mycli'].includes(name) ? allOptions(args, ['-e'], ['--execute']) : []),
+    ...(name === 'duckdb' ? allOptions(args, ['-s'], []) : []),
+    ...(['mysql', 'mariadb', 'mycli'].includes(name)
+      ? allOptions(args, ['-e'], ['--execute', '--init-command', '--init-command-add'])
+      : []),
     ...(name === 'mongosh' || name === 'mongo' ? allOptions(args, [], ['--eval']) : []),
     ...(name === 'sqlcmd' ? allOptions(args, ['-Q', '-q'], []) : []),
     ...(sqlite ? [...allOptions(args, ['-cmd'], []), ...positionals(args, clientValues('sqlite')).slice(1)] : []),
   ]
-  texts.push(...inline)
+  for (const text of inline) add(text, expands(call, text))
   // Files of statements, which the client reads.
-  for (const path of [...allOptions(args, ['-f'], ['--file']), ...allOptions(args, ['-i'], ['--input-file'])])
+  for (const path of [
+    ...allOptions(args, ['-f'], ['--file']),
+    ...allOptions(args, ['-i'], ['--input-file']),
+    ...(sqlite ? allOptions(args, ['-init', '--init'], []) : []),
+  ])
     file(path)
   for (const path of call.inputs ?? []) file(path)
-  if (call.stdin) texts.push(call.stdin)
+  if (call.stdin) add(call.stdin, call.expands === true || expands(call, call.stdin.slice(0, -1)))
   // Through a pipe, from the calls before it in the same pipeline.
   if (call.piped) {
     let at = index - 1
@@ -477,63 +554,138 @@ export function clientStatements(
       if (program === 'cat') {
         const files = producer.words.slice(1).filter((word) => !word.startsWith('-'))
         for (const path of files) file(path)
-        if (producer.stdin) texts.push(producer.stdin)
+        if (producer.stdin) add(producer.stdin, producer.expands === true)
       } else {
-        texts.push(producer.words.slice(1).join(' '))
+        const text = said(program, producer.words.slice(1))
+        if (text === null) unseen = true
+        else
+          add(
+            text,
+            [...(producer.literal ?? [])].some(([, isText]) => !isText),
+          )
       }
       if (!producer.piped) break
       at--
     }
   }
+  // What comes into its container from this computer, where nothing in there gives it something else.
+  if (client.inside && !call.piped && !call.stdin && !call.inputs?.length) {
+    unseen ||= client.inside.unseen === true
+    if (client.inside.text) texts.push(client.inside.text)
+  }
   // Statements that load others, which Vecdo does not follow.
   const loads = /\\i\b|\\ir\b|\\include\b|\.read\s|\bsource\s|(^|[;\n])[ \t]*\\\.\s|(^|\n)[ \t]*:r\s/
   if (texts.some((text) => loads.test(text))) unseen = true
-  return { texts, unseen }
+  return { texts, unseen, open }
 }
+
+/** Every text that the shell may make of one with $ in it, `null` where nobody can read first what it puts in. */
+export type Fill = (text: string) => string[] | null
 
 /**
  * The effect of a client of a database in a line, by its statements: only reading when every statement visibly only
  * reads, deleting when one deletes, and changing in every other case.
  */
-export function clientEffect(client: Client, calls: readonly Call[], index: number, folder: string | null): Effect {
+export function clientEffect(
+  client: Client,
+  calls: readonly Call[],
+  index: number,
+  folder: string | null,
+  fill?: Fill,
+): Effect {
+  const effect = effectOf(client, calls, index, folder, fill)
+  // What it reads first by itself may be a file that nobody read, where the line says which.
+  const startsWithOwn = calls.slice(0, index + 1).some(({ words }) => words.some((word) => STARTS_WITH.test(word)))
+  return effect === 'read' && (startsWithOwn || mayGetOptions(client, fill)) ? 'change' : effect
+}
+/** "$@", $* and "${A[@]}", of which the shell makes as many words as there are. */
+const AS_MANY = /^\uE001?\$(?:[@*]|\{(?:[@*]|\w+\[[@*]\])\})/
+/**
+ * Whether the shell may give a client an option that does not stand there as one, like -f wipe.sql: by a word that it
+ * makes several of, like "$@" or $(cat a), or by a value that the line gives a variable.
+ */
+function mayGetOptions({ args, call }: Client, fill?: Fill): boolean {
+  return args.some((arg, n) => {
+    const marks = (call.marked?.get(arg) ?? arg).replaceAll(SPREADS, '')
+    if (AS_MANY.test(marks)) return true
+    // What stands behind an option is its value.
+    if (!marks.includes('$') || /^-/.test(args[n - 1] ?? '')) return false
+    if (marks.startsWith(`${SPLITS}$(`)) return true
+    const given = marks.startsWith(SPLITS) ? /^-|\s-/ : /^-/
+    return fill?.(arg)?.some((text) => given.test(text)) === true
+  })
+}
+/** Variables by which a client reads a file with statements before all else, like ~/.psqlrc. */
+const STARTS_WITH =
+  /^(?:HOME|USERPROFILE|APPDATA|XDG_CONFIG_HOME|PSQLRC|PGSYSCONFDIR|MYSQL_HOME|MARIADB_HOME|SQLCMDINI)=/
+function effectOf(client: Client, calls: readonly Call[], index: number, folder: string | null, fill?: Fill): Effect {
   const { name, args, call } = client
   if (name === 'dropdb') return 'delete'
-  if (name === 'pg_restore') return args.some((arg) => /^(-c|--clean|--create)$/.test(arg)) ? 'delete' : 'change'
-  if (name === 'mysqladmin')
-    return args.includes('drop')
-      ? 'delete'
-      : args.some((arg) => /^(create|flush|kill|shutdown|password|reload|refresh)/.test(arg))
-        ? 'change'
-        : 'read'
+  if (name === 'pg_restore') {
+    if (args.some((arg) => /^(-c|--clean|--create)$/.test(arg))) return 'delete'
+    // Without a database it only lists what is in the file, or writes it out as SQL.
+    return client.unread || args.some((arg) => /^(-d|--dbname)$/.test(arg)) ? 'change' : 'read'
+  }
+  if (name === 'mysqladmin') return mysqladminEffect(args)
   let unseen = false
   if (name === 'redis-cli' || name === 'valkey-cli') {
     const effect = redisEffect(args)
     if (effect !== null && !call.piped && !call.stdin) return effect
     unseen = true
   }
-  const statements = clientStatements(client, calls, index, folder)
+  const statements = clientStatements(client, calls, index, folder, fill)
   const { texts } = statements
-  unseen ||= statements.unseen
+  unseen ||= statements.unseen || statements.open
   const all = texts.join('\n')
   // .restore of sqlite3 puts another database in place of this one.
   if (/(^|\n)[ \t]*\.restore\b/.test(all)) return 'delete'
-  if (name === 'mongosh' || name === 'mongo') {
-    if (DESTROYS_DATA.test(all)) return 'delete'
-    return !unseen && all.trim() !== '' ? mongoEffect(all) : 'change'
-  }
   if (DESTROYS_DATA.test(all)) return 'delete'
+  // Its scripts are JavaScript, which says the same in too many ways: none of them counts as one that only reads.
+  if (name === 'mongosh' || name === 'mongo') return 'change'
+  // psql -l only lists the databases.
+  if (!unseen && all.trim() === '' && !client.unread && args.some((arg) => /^(-l|--list)$/.test(arg))) return 'read'
   if (unseen || all.trim() === '') return 'change'
-  return onlyReads(all, sqlRules(name)) ? 'read' : 'change'
+  // An option that Vecdo does not know may bring statements too, and so may a variable of psql, like :x with -v x=….
+  if (client.unread) return 'change'
+  const variables = allOptions(args, ['-v'], ['--set', '--variable'])
+  if (variables.some((each) => !/^\w+(=[\w.,@-]*)?$/.test(each)) && OF_PSQL_VARIABLE.test(all)) return 'change'
+  // Each by itself: the end of one, like that of a -c, also ends its statement.
+  return texts.every((text) => text.trim() === '' || onlyReads(text, sqlRules(name))) ? 'read' : 'change'
+}
+/** A variable of psql in a statement, like :x, :'x' or :"x", but no cast like ::text. */
+const OF_PSQL_VARIABLE = /(?<!:):(?:\w|['"{])/
+
+/** What mysqladmin does by its commands, each also by the start of its name, like proc for processlist. */
+function mysqladminEffect(args: readonly string[]): Effect {
+  const isValue = (n: number) =>
+    /^(-[huPSiwcrE]|--(host|user|port|socket|sleep|count|wait|protocol))$/.test(args[n - 1] ?? '')
+  const commands = args.filter((arg, n) => !arg.startsWith('-') && !isValue(n))
+  if (commands.some((command) => /^dr/.test(command))) return 'delete'
+  const shows = (command: string) =>
+    command.length > 3 &&
+    ['extended-status', 'ping', 'processlist', 'status', 'variables', 'version'].some((name) =>
+      name.startsWith(command),
+    )
+  return commands.every(shows) ? 'read' : 'change'
 }
 
 /**
  * Whether Vecdo does not see what a client changes, like psql -c "$1" in a function of the shell, or one that gets its
  * statements in a way that nobody can read first: it counts as changing, and may only read.
  */
-export function isUnseen(client: Client, calls: readonly Call[], index: number, folder: string | null): boolean {
-  if (client.name === 'dropdb' || client.name === 'pg_restore' || client.name === 'mysqladmin') return false
-  const { texts, unseen } = clientStatements(client, calls, index, folder)
-  return unseen || texts.every((text) => text.trim() === '') || texts.some((text) => ONLY_A_VARIABLE.test(text))
+export function isUnseen(
+  client: Client,
+  calls: readonly Call[],
+  index: number,
+  folder: string | null,
+  fill?: Fill,
+): boolean {
+  const { name, args, call } = client
+  if (name === 'dropdb' || name === 'pg_restore' || name === 'mysqladmin') return false
+  // Its command stands there itself, like SET.
+  if (/^(redis|valkey)-cli$/.test(name) && redisEffect(args) !== null && !call.piped && !call.stdin) return false
+  const { texts, unseen, open } = clientStatements(client, calls, index, folder, fill)
+  return unseen || open || texts.every((text) => text.trim() === '') || texts.some((text) => ONLY_A_VARIABLE.test(text))
 }
 const ONLY_A_VARIABLE = /^\s*(?:\$\{?\w+\}?|\$[@*])\s*;?\s*$/
 
@@ -638,7 +790,13 @@ function literal(text: string): string | null {
  * computer, which count like commands of their own, and whether they connect elsewhere, so that the client's database
  * cannot be known. A shell of psql in a database here may not delete what a command of its own would be asked for.
  */
-export function clientEscapes(client: Client, calls: readonly Call[], index: number, folder: string): Escapes {
+export function clientEscapes(
+  client: Client,
+  calls: readonly Call[],
+  index: number,
+  folder: string | null,
+  fill?: Fill,
+): Escapes {
   const escapes: Escapes = { commands: [], server: [], unreadable: false, switches: false }
   const { name } = client
   const command = (text: string | null | undefined) => {
@@ -646,9 +804,14 @@ export function clientEscapes(client: Client, calls: readonly Call[], index: num
     if (inner === '') escapes.unreadable = true
     else escapes.commands.push(inner)
   }
-  const { texts } = clientStatements(client, calls, index, folder)
+  const { texts } = clientStatements(client, calls, index, folder, fill)
+  // What gets the rows with -o, like psql -o '|sh'.
+  if (['psql', 'pgcli', 'usql'].includes(name))
+    for (const to of allOptions(client.args, ['-o'], ['--output'])) if (/^\s*\|/.test(to)) command(to.replace('|', ''))
   for (const text of texts) {
     if (['psql', 'pgcli', 'usql'].includes(name)) {
+      // What stands in `…` after a command of psql runs in a shell, like \\echo `date`.
+      for (const [, , inner] of text.matchAll(/(^|[\n\\])[^\n]*?\\[a-z?]+[^\n`]*`([^\n`]*)`/g)) command(inner)
       for (const [, inner] of text.matchAll(/\\!([^\n]*)/g)) command(inner)
       for (const [, inner] of text.matchAll(/\\(?:o|out|g|gx|w|write)[ \t]*\|([^\n]*)/g)) command(inner)
       for (const [, inner = ''] of text.matchAll(/\\copy\b[^\n]*?\bprogram\s+('(?:[^']|'')*'|\S+)/gi)) {

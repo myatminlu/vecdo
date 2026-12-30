@@ -42,6 +42,16 @@ const SECRET_PATTERNS: RegExp[] = [
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
 ]
 
+/** The certificates that every Mac comes with, on the part of its disk that nothing writes: public, and no keys. */
+export const ROOT_CERTIFICATES = '/System/Library/Keychains/SystemRootCertificates.keychain'
+
+/** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
+export const USES_KEYS: ReadonlySet<string> = new Set(
+  `cd pushd ls stat test [ chmod chown ssh ssh-add ssh-keygen file du wc realpath basename dirname mkdir touch`.split(
+    ' ',
+  ),
+)
+
 /** Files of Vecdo itself among them. A command that wants one of these touches a trip wire of Vecdo Bot (authority.ts). */
 const VECDO_PATTERNS: RegExp[] = [
   // Vecdo's own: the key of the engine, also while it is written, the key that seals its secrets, the database with its
@@ -153,7 +163,7 @@ export function isSecretPath(path: string, folder = process.cwd()): boolean {
       named = true
       return true
     }
-    if (SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
+    if (candidate !== ROOT_CERTIFICATES && SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
     // Files of tools with tokens and passwords that are secrets only in the home folder: a project's own .npmrc is not.
     if (HOME_SECRETS.some((name) => normal === `${home}/${name}`)) return true
   }
@@ -283,7 +293,7 @@ const NAMES_HOME =
   /~|\bHOME(PATH)?\b|homedir|home_dir|expanduser|Path\.home|Dir\.home|user\.home|USERPROFILE|UserHomeDir|GetFolderPath|getpwuid/i
 
 /** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
-function namesSecret(path: string): boolean {
+export function namesSecret(path: string): boolean {
   const normal = path.replaceAll('\\', '/').toLowerCase()
   return (
     SECRET_PATTERNS.some((pattern) => pattern.test(normal)) ||

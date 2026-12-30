@@ -17,6 +17,11 @@
   background: transparent;
 }
 
+/* How a sign-in in it ended, after its name. */
+.tab > :last-child {
+  margin-right: 0;
+}
+
 .tabSelected {
   composes: tab;
   border-bottom-color: var(--action-fill);
@@ -118,6 +123,11 @@
   white-space: nowrap;
 }
 
+.statusLow {
+  composes: statusText;
+  color: var(--status-waiting);
+}
+
 /* A login that is not connected: the dot without its green. */
 .dotOff {
   flex: none;
@@ -144,6 +154,11 @@
 .barGone {
   composes: bar;
   background: var(--line-card);
+}
+
+.barLow {
+  composes: bar;
+  background: var(--status-waiting);
 }
 
 /* What is left of the week, and when it starts again. */
@@ -252,6 +267,11 @@
   border-top: 1px solid var(--line-card);
 }
 
+/* The same in a row that is closed: why the last one did not work. */
+.failed {
+  padding: 0 16px 14px 54px;
+}
+
 /* Settings / Detail */
 .detail {
   display: flex;
@@ -261,10 +281,22 @@
   border-top: 1px solid var(--line-card);
 }
 
+/* With a field in it, like that of the budget, which has a line of its own under it. */
+.detailOpen {
+  composes: detail;
+  align-items: flex-start;
+  height: auto;
+  padding: 8px 0 10px;
+}
+
 .detailLabel {
   composes: ui quiet from "../type.module.css";
   flex: none;
   width: 150px;
+}
+
+.detailOpen > .detailLabel {
+  line-height: 30px;
 }
 
 .detailValue {

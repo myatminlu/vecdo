@@ -151,7 +151,7 @@ test('a project is renamed in Vecdo alone: the dialog says that the folder keeps
 })
 
 test('the check of a finished task has the colour of its account', async () => {
-  const { holder } = await draw(createElement(TaskMark, { status: 'finished', colour: 'var(--agent-codex)' }))
+  const { holder } = await draw(createElement(TaskMark, { is: 'done', colour: 'var(--agent-codex)' }))
   expect(holder.innerHTML).toContain('var(--agent-codex)')
   expect(holder.innerHTML).not.toContain('--status-done')
 })

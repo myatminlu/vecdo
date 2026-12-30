@@ -42,6 +42,7 @@ import type { Order } from './order.ts'
 import { MERGE_PULL, MERGES } from './policy.ts'
 import type { Dialect } from './shell.ts'
 import type { StandingOrder } from './standing-order.ts'
+import { staysTheirs } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { takesData } from './takes-data.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -497,7 +498,8 @@ export class OwnMerges {
   #over(turn: Turn, signal: AbortSignal, found: Found | null = null): Not | null {
     if (signal.aborted) return STOPPED
     if (!this.#store.withoutAsking(turn.chatId)) return TAKEN_BACK
-    const why = this.#whyNot(turn)
+    // What the user keeps for themselves is nobody's, however green it is.
+    const why = this.#whyNot(turn) ?? staysTheirs(this.#store, turn.chatId, ['merge'])
     if (why !== null) return { why }
     return found && this.#unwanted(turn.chatId, found) ? UNWANTED : null
   }
@@ -696,6 +698,9 @@ export class OwnMerges {
       return event ? [{ path: workflow.path, name: workflow.name, event }] : []
     })
     if (why === null) return { live: null, tip, why, from, needed }
+    // A merge that goes live deploys, whatever their order to finish everything covers.
+    const kept = staysTheirs(this.#store, turn.chatId, ['deploy'])
+    if (kept !== null) return { live: null, tip, why: `${why} ${kept}`, from, needed }
     const order = this.#order?.forTask(turn.chatId) ?? null
     if (!order || 'why' in order) return { live: null, tip, why: order ? `${why} ${order.why}` : why, from, needed }
     const taken = await takesData({
@@ -703,7 +708,7 @@ export class OwnMerges {
       textAt: (path, side) => this.#github.textAt(repo, path, side === 'head' ? head : commit),
     })
     if (taken === null) return { live: why, tip, why: null, from, needed }
-    const takes = `${why} And ${taken} changes a database, and Vecdo cannot tell that it only adds something: data that is gone or written over no revert brings back, so your word to finish everything does not cover it. Write in its chat that you want exactly this.`
+    const takes = `${why} And ${taken} changes a database, and Vecdo cannot tell that it only adds something: data that is gone or written over no revert brings back, so your word to finish everything does not cover it.`
     return { live: null, tip, why: takes, from, needed }
   }
 

@@ -43,7 +43,7 @@ export function KeepAccounts({
   const keepOne = async (account: Account): Promise<boolean> => {
     setProblem(null)
     try {
-      const signedIn = await signInTo(client, account.id, 'account.separate')
+      const signedIn = await signInTo(client, account, 'account.separate')
       if (!signedIn) return false
       setKept((now) => ({ ...now, [account.id]: signedIn.info?.email ?? '' }))
       return true
@@ -63,7 +63,7 @@ export function KeepAccounts({
       <div className={dialog.dialog} data-dialog role="dialog" aria-modal aria-label="Keep your accounts as they are">
         <h2 className={dialog.title}>Keep your accounts as they are</h2>
         <p className={styles.text}>
-          These accounts use the login of {[...new Set(shown.map(({ family }) => AGENT_NAMES[family]))].join(' and ')}{' '}
+          These accounts use the sign-in of {[...new Set(shown.map(({ family }) => AGENT_NAMES[family]))].join(' and ')}{' '}
           in your terminal, so they change whenever you sign in with another account there. Keep each with a folder of
           its own, one at a time or all at once, and then nothing in the terminal changes them.
         </p>

@@ -10,6 +10,7 @@ import {
   type Params,
   PERMISSION,
   type Project,
+  staysWords,
 } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
@@ -42,6 +43,7 @@ import { Lending } from '../bot/lending.ts'
 import { loginName } from '../bot/mentions.ts'
 import type { BotPages } from '../bot/panel.ts'
 import {
+  asideMeanwhile,
   BOT_NAME,
   botRoute,
   headWords,
@@ -57,14 +59,16 @@ import {
 import { PreparedCards, preparedCards } from '../bot/prepared.ts'
 import { Switching } from '../bot/switching.ts'
 import { uploadsOf } from '../composer/attachments.ts'
+import { Connecting } from '../composer/ConnectAccount.tsx'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
 import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
+import { onReturned } from '../composer/sending.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
-import { bridge } from '../engine.ts'
+import { bridge, pathOfFile } from '../engine.ts'
 import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
@@ -113,7 +117,7 @@ import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
-import { answeredSince, useAllKept } from '../task/left-answers.ts'
+import { answeredSince, skippedHere, useAllKept } from '../task/left-answers.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -126,7 +130,7 @@ import { BranchMenu } from './BranchMenu.tsx'
 import { CleanUpTasks } from './CleanUpTasks.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
 import { OFFERED_FROM } from './clean-up-plan.ts'
-import { membersOf } from './lead.ts'
+import { boxOf, membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
 import { PauseRow, PauseRowContext, SelectionContext, usePause } from './Pause.tsx'
 import {
@@ -149,10 +153,9 @@ import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
-import { MARK_NAMES, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
+import { nameOfTabMark, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
-import { useCuts } from './use-cuts.ts'
 import { useFinished } from './use-finished.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -496,6 +499,20 @@ export function Shell({ client }: { client: EngineClient }) {
   const { bot } = everything
   /** The chat of Vecdo Bot, while its page shows. */
   const botChat = route.kind === 'bot' ? everything.chats.find(({ id }) => id === bot?.chatId) : undefined
+  // A message that did not go is in the message box of its chat again, which says why. Where another chat is on the
+  // screen by then, the user hears of it here.
+  const nowShown = useRef<{ chatId: string | undefined; chats: Chat[] }>({ chatId: undefined, chats: [] })
+  nowShown.current = { chatId: task?.chat.id ?? botChat?.id, chats: everything.chats }
+  useEffect(
+    () =>
+      onReturned((key) => {
+        const { chatId, chats } = nowShown.current
+        if (key === `chat:${chatId}`) return
+        const title = chats.find(({ id }) => key === `chat:${id}`)?.title
+        setNote(`Your message to ${title ? `“${title}”` : 'a task'} was not sent. It is in its message box again.`)
+      }),
+    [],
+  )
   /** The chat on the screen lies under its panel now, so that nothing in it is seen. */
   const covered = wholeNow || (botTabs && !room)
   const seeing = !front || covered ? null : (botChat ?? (task && !keptOpenUnread ? task.chat : null))
@@ -607,6 +624,19 @@ export function Shell({ client }: { client: EngineClient }) {
   /** How it is, for the sidebar and for its character. */
   const keptAnswers = useAllKept()
   const left = listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at))
+  /** Takes what the last answer of a chat asked until a time out of the Decision Box, by the engine, for every device. */
+  const putAway = useStable((chatId: string, at: number) => {
+    void client.request('bot.dropLeft', { chatId, at }).catch((error: unknown) => setProblem(messageOf(error)))
+  })
+  // What the user skipped in the card of a chat, the engine hears of once.
+  const toldSkipped = useRef(new Set<string>())
+  useEffect(() => {
+    for (const { chatId, turnId, at } of skippedHere(keptAnswers, data.chats)) {
+      if (toldSkipped.current.has(turnId)) continue
+      toldSkipped.current.add(turnId)
+      client.request('bot.dropLeft', { chatId, at }).catch(() => {})
+    }
+  }, [client, keptAnswers, data.chats])
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, waitingLeft(left).length)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const paused = data.pause.all !== null
@@ -614,6 +644,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const bots = useBotActions({
     ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused, answering },
     deciderMerges: data.settings?.decider.mode === 'on' && data.settings.decider.merge,
+    stays: staysWords(data.settings?.fullAccess, null),
     onProblem: setProblem,
   })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
@@ -813,7 +844,7 @@ export function Shell({ client }: { client: EngineClient }) {
     try {
       const target = dataRef.current.projects.find(({ id }) => id === pending.projectId)
       if (!target) throw new Error('This folder is gone.')
-      const { chat } = await createTask(client, target, pending.outgoing.words, {
+      const { chat } = await createTask(client, target, pending.title, {
         ...placeParams(pending.place),
         repositories: [...pending.repositories],
         ids: { workspaceId: pending.workspaceId, chatId: pending.chatId },
@@ -1075,7 +1106,7 @@ export function Shell({ client }: { client: EngineClient }) {
     : botChat
       ? tabMark(botChat, botWorker ? accountColour(botWorker) : 'var(--status-running)', false)
       : tabItems.find(({ id }) => id === shown)?.mark
-  const wholeNews = wholeMark ? { icon: <TabMarkIcon mark={wholeMark} />, label: MARK_NAMES[wholeMark.kind] } : null
+  const wholeNews = wholeMark?.news ? { icon: <TabMarkIcon mark={wholeMark} />, label: nameOfTabMark(wholeMark) } : null
   const tabBar = shown && (
     <TabBar
       tabs={tabItems}
@@ -1116,6 +1147,7 @@ export function Shell({ client }: { client: EngineClient }) {
     const reads = {
       describe: (path: string) => client.request('folder.describe', { path }),
       readSent: (id: string) => client.request('attachment.read', { id }),
+      pathOf: pathOfFile,
     }
     const keep = async (dropped: Dropped) => {
       const { text, problem: wrong } = await textOfDropped(dropped, reads)
@@ -1124,7 +1156,7 @@ export function Shell({ client }: { client: EngineClient }) {
       setNote(idea ? IDEA_KEPT : null)
       if (wrong) setProblem(wrong)
     }
-    void keep(droppedOf(transfer, bridge?.pathOf ?? null)).catch((error: unknown) => setProblem(messageOf(error)))
+    void keep(droppedOf(transfer, pathOfFile)).catch((error: unknown) => setProblem(messageOf(error)))
   }
   const preferences = {
     list: data.preferences,
@@ -1249,13 +1281,21 @@ export function Shell({ client }: { client: EngineClient }) {
   // The same element always: the row draws itself again, and the marks of the tasks read the selection themselves.
   const pauseRow = useMemo(() => <PauseRow />, [])
   const goOnAfterRestart = data.settings?.goOnAfterRestart ?? true
-  const cuts = useCuts(client)
-  const notice = useMemo(() => <UpdateCard goOnAfterRestart={goOnAfterRestart} cuts={cuts} />, [goOnAfterRestart, cuts])
+  const notice = useMemo(
+    () => <UpdateCard goOnAfterRestart={goOnAfterRestart} client={client} />,
+    [goOnAfterRestart, client],
+  )
   const onStartTask = useStable(startTask)
   const onOpenTask = useStable((workspaceId: string) => go({ kind: 'task', workspaceId }))
   const onAddAccount = useStable(() => go({ kind: 'accounts', adding: true }))
   const onOpenAccounts = useStable(() => go({ kind: 'accounts', adding: false }))
   const onCommand = useStable(command)
+  // Every message box connects an account itself while there is none. The same object while the accounts are the same.
+  const { accounts } = lists.start
+  const connecting = useMemo(
+    () => ({ client, accounts, openAccounts: (adding: boolean) => (adding ? onAddAccount() : onOpenAccounts()) }),
+    [client, accounts, onAddAccount, onOpenAccounts],
+  )
 
   const screen = (
     <EditModels value={editModels}>
@@ -1291,7 +1331,8 @@ export function Shell({ client }: { client: EngineClient }) {
                       projectActions={projectActions}
                       onShowProject={onShowProject}
                       finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                      aside={listedAside(bot)?.length ?? 0}
+                      aside={asideMeanwhile(bot, lists.sidebar.chats)}
+                      onPutAway={putAway}
                       onCleanUp={onCleanUp}
                       notice={notice}
                       pause={pauseRow}
@@ -1316,7 +1357,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 {pausing.banner}
                 {problem && <p className={styles.problem}>{problem}</p>}
                 {note && (
-                  <p className={styles.note}>
+                  <p className={styles.note} role="status">
                     {note}{' '}
                     <button type="button" className={styles.noteClose} onClick={() => setNote(null)}>
                       OK
@@ -1348,6 +1389,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}
                     onSeeLog={(log) => go({ kind: 'decisions', ...(log === 'done' ? { tab: log } : { log }) })}
+                    onNote={setNote}
                   />
                 )}
                 {route.kind === 'bot' && everything.loaded && !bot && (
@@ -1426,10 +1468,12 @@ export function Shell({ client }: { client: EngineClient }) {
                     key={`${route.tab ?? ''}:${route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
                     state={state}
                     data={data}
+                    box={boxOf(lists.sidebar, lists.tasks)}
                     first={route.tab}
                     chatId={route.chatId}
                     part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+                    onPutAway={putAway}
                   />
                 )}
                 {route.kind === 'settings' && data.settings && route.page === 'general' && (
@@ -1569,6 +1613,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     }
                     tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
                     handOver={(one) => bots.taskRows(one)[0]}
+                    onNote={setNote}
                   />
                 )}
                 {route.kind === 'task' && !task && !activePending && data.loaded && (
@@ -1678,7 +1723,9 @@ export function Shell({ client }: { client: EngineClient }) {
                     <Switching value={switching}>
                       <AppAsked value={appAsked}>
                         <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                          <VoiceContext value={voice}>{screen}</VoiceContext>
+                          <VoiceContext value={voice}>
+                            <Connecting value={connecting}>{screen}</Connecting>
+                          </VoiceContext>
                         </BotMood>
                       </AppAsked>
                     </Switching>

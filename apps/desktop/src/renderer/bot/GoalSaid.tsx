@@ -1,7 +1,9 @@
 import { type GoalReport, isStepOver, lasted } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
+import { showOpened } from '../task/at-end.ts'
+import { GoalLine, GoalSign } from './GoalLine.tsx'
 import styles from './Goals.module.css'
-import { backWords, type GoalSaid, MADE, notDone, STEP_WORDS, saidChip, WHO, webPull } from './goals.ts'
+import { backWords, endedAs, type GoalSaid, MADE, notDone, STEP_WORDS, WHO, webPull } from './goals.ts'
 import { untilWord } from './plan.ts'
 
 type Picture = GoalReport['pictures'][number]
@@ -10,59 +12,70 @@ type Picture = GoalReport['pictures'][number]
 const FIRST = 5
 
 /**
- * What the chat of Vecdo Bot says of a goal, in the words of the engine: some of its steps are done, nothing goes on there
- * any more, or it is over, with a report of what came out of it. Only the last report is open by itself.
+ * What the chat of Vecdo Bot says of a goal, in the words of the engine: nothing goes on there any more, or it is over. Its
+ * report opens only when the user presses the line, however new it is, because one that was open filled the chat.
  */
 export function GoalSaidLine({
-  id,
   did,
   title,
   text,
   report,
-  last,
   picture,
   onOpenTask,
   onOpenLink,
 }: Pick<GoalSaid, 'did' | 'title' | 'text' | 'report'> & {
-  /** Names its report on the page, so that the chat can show it from its beginning. */
-  id: string
-  last: boolean
   /** Draws a picture that a task showed. */
   picture: (shown: Picture) => ReactNode
   onOpenTask?: ((workspaceId: string) => void) | undefined
   onOpenLink: (url: string) => void
 }) {
-  const [chosen, setChosen] = useState<boolean | null>(null)
-  const open = chosen ?? last
-  const chip = saidChip({ did, report })
-  const line = (
-    <div className={styles.said}>
-      <span className={styles.chip} data-is={chip.tone}>
-        {chip.text}
-      </span>
-      <span className={styles.words}>
-        <b>{title}</b> · {text}{' '}
-        {report && (
-          <button
-            type="button"
-            className={styles.link}
-            aria-expanded={open}
-            data-copy="skip"
-            data-shows
-            onClick={() => setChosen(!open)}
-          >
-            {open ? 'Hide the report' : 'Show the report'}
-          </button>
-        )}
-      </span>
-    </div>
-  )
-  if (!report || !open) return line
+  const [open, setOpen] = useState(false)
+  const { is, words } = endedAs({ did, report })
+  if (!report)
+    return (
+      <div className={styles.said}>
+        <GoalSign is={did === 'stuck' ? 'stuck' : is} />
+        <p className={styles.words}>
+          <b>{title}</b> · {text}
+        </p>
+      </div>
+    )
   return (
-    <section className={styles.card} aria-label={`Report: ${title}`} data-report={id}>
-      {line}
+    <GoalLine
+      is={is}
+      title={title}
+      words={words}
+      opens="Report"
+      label={`Report: ${title}`}
+      open={open}
+      onOpen={setOpen}
+      onOpened={showOpened}
+    >
+      <p className={styles.plain}>{text}</p>
       <Report report={report} picture={picture} onOpenTask={onOpenTask} onOpenLink={onOpenLink} />
-    </section>
+    </GoalLine>
+  )
+}
+
+/** Many goals in which nothing goes on any more, told at once: how many, and below that which ones and why. */
+export function StuckGoals({ goals }: { goals: readonly Pick<GoalSaid, 'goalId' | 'title' | 'text'>[] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <GoalLine
+      is="stuck"
+      title={`${goals.length} goals got stuck`}
+      opens="Why"
+      label="Why goals got stuck"
+      open={open}
+      onOpen={setOpen}
+      onOpened={showOpened}
+    >
+      {goals.map(({ goalId, title, text }) => (
+        <p key={goalId} className={styles.words}>
+          <b>{title}</b> · {text}
+        </p>
+      ))}
+    </GoalLine>
   )
 }
 

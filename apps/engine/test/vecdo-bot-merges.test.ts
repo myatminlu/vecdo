@@ -969,9 +969,7 @@ test('while the user leads it, their words merge exactly what GitHub shows, and 
   // One of somebody else has to be named.
   github({ pr: { author: { login: 'bob' }, isCrossRepository: true } })
   expect(await writes('Do all that is left.', `run ${whole()}`)).toContain(LEFT_OUT)
-  expect((await leftRows(world)).map(({ why }) => why).join()).toContain(
-    'write in its chat that you want pull request #12 merged',
-  )
+  expect((await leftRows(world)).map(({ why }) => why).join()).toContain('your words do not name pull request #12.')
   expect(await logOf(world, own.id)).toHaveLength(1)
   expect(merged()).toEqual([])
 })

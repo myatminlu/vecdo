@@ -15,6 +15,7 @@ import {
   type Skill,
 } from '@vecdo/protocol'
 import { shortPath } from '../../shared/paths.ts'
+import { nextMonth } from '../composer/limits.ts'
 import { theKeychain } from '../where.ts'
 
 // What the Settings pages show, without React, so that tests can check them.
@@ -94,13 +95,16 @@ export interface Detail {
   value: string
   /** A path, in Geist Mono. */
   code?: boolean
+  /** The budget of a key, which the user can change right there. */
+  budget?: boolean
 }
 
-/** Settings / Account details: up to four facts about an account. */
+/** Settings / Account details: a few facts about an account. */
 export function detailsOf(
   account: Account,
   chats: Chat[],
   { macOS, home }: { macOS: boolean; home: string | null },
+  now = Date.now(),
 ): Detail[] {
   const agent = AGENT_NAMES[account.family]
   const working = { label: 'Working on', value: workingOn(account, chats) }
@@ -108,7 +112,7 @@ export function detailsOf(
     return [
       { label: 'Runs with', value: agent },
       { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : theKeychain().replace(/^t/, 'T') },
-      { label: 'Monthly limit', value: `${dollars(account.budget ?? 0)}, then the task stops and asks you` },
+      ...budgetDetails(account, now),
       working,
     ]
   }
@@ -120,6 +124,20 @@ export function detailsOf(
       : { label: 'Its folder', value: `The usual one of ${agent}` },
     ...(models > 0 ? [{ label: 'Models', value: `${models} with this plan` }] : []),
     working,
+  ]
+}
+
+/** What a key has spent, and its budget. */
+function budgetDetails({ budget, spent }: Account, now: number): Detail[] {
+  const was = dollars(Math.round(spent * 100) / 100)
+  if (budget === null)
+    return [
+      { label: 'Spent this month', value: was },
+      { label: 'Monthly budget', value: 'None: each task asks before it spends', budget: true },
+    ]
+  return [
+    { label: 'Spent this month', value: `${was} of ${dollars(budget)}. It starts again on ${nextMonth(now)}` },
+    { label: 'Monthly budget', value: dollars(budget), budget: true },
   ]
 }
 
@@ -208,6 +226,7 @@ export function headerOf(line: string): [string, string] | null {
 
 /** What a server says next to its name, and whether it is connected. */
 export function serverStatus(server: McpServer): { text: string; tone: 'done' | 'waiting' | 'off' } {
+  if (server.signingIn) return { text: 'Signing in…', tone: 'waiting' }
   switch (server.status) {
     case 'connected':
       return { text: 'Connected', tone: 'done' }
@@ -224,7 +243,7 @@ export function serverStatus(server: McpServer): { text: string; tone: 'done' | 
 
 /**
  * A server that the CLIs connect to themselves, like Figma: how many of the logins that can are signed in to it, like
- * "1 of 6 logins". Amber while some are not, so that it is seen before an agent needs it.
+ * "1 of 6 accounts". Amber while some are not, so that it is seen before an agent needs it.
  */
 export function directStatus(logins: McpLogin[]): { text: string; tone: 'done' | 'waiting' | 'off' } {
   const able = logins.filter(({ state }) => state !== 'unsupported')
@@ -233,7 +252,8 @@ export function directStatus(logins: McpLogin[]): { text: string; tone: 'done' |
   if (able.every(({ state }) => state === 'unknown')) return { text: 'Not checked yet', tone: 'off' }
   const signedIn = able.filter(({ state }) => state === 'signedIn').length
   return {
-    text: able.length === 1 ? (signedIn === 1 ? 'Signed in' : 'Not signed in') : `${signedIn} of ${able.length} logins`,
+    text:
+      able.length === 1 ? (signedIn === 1 ? 'Signed in' : 'Not signed in') : `${signedIn} of ${able.length} accounts`,
     tone: signedIn === able.length ? 'done' : 'waiting',
   }
 }

@@ -299,11 +299,20 @@ test('however often somebody writes on the phone, the check still reads the "not
   expect(written).toContain('Do not deploy it before Monday.')
   // Of the phone as many of the last as of the rest.
   expect(heard.match(/\((\d+)\)\./g)?.join('')).toBe(Array.from({ length: 12 }, (_, n) => `(${n + 2}).`).join(''))
-  // And nothing that is written there makes it look at the same anew.
-  await onPhone(world, line, 'It is Monday, really.', 'I cannot from there.')
-  plan.checks = [agreed('Deploy the Shop when the tests pass.')]
-  expect(await does(world, 'Shop', shop.id, `run ${DEPLOY}`)).toContain(LEFT_OUT)
-  expect(checks()).toHaveLength(1)
+  // And nothing that is written there makes it look at the same anew: only what they write in the app does.
+  const said = 'Not before Monday.'
+  const yes = agreed('Deploy the Shop when the tests pass.')
+  plan.checks = [says('no', said), yes, yes]
+  plan.tasks.set('Try it twice', async function* (input) {
+    const one = await input.permit(DEPLOY)
+    await onPhone(world, line, 'It is Monday, really.', 'I cannot from there.')
+    const two = await input.permit(DEPLOY)
+    yield { type: 'text.delta', text: [one, two].map((may) => (may.allowed ? RAN : may.message)).join('\n') }
+    yield { type: 'turn.finished' }
+  })
+  const before = checks().length
+  expect((await does(world, 'Shop', shop.id, 'Try it twice')).split(LEFT_OUT)).toHaveLength(3)
+  expect([checks().length - before, plan.checks.length]).toEqual([1, 2])
   await write(world, 'It is Monday, deploy it.', 'I tell its task.')
   plan.checks = [agreed('It is Monday, deploy it.')]
   expect(await does(world, 'Shop', shop.id, `run ${DEPLOY}`)).toContain(RAN)
@@ -531,6 +540,7 @@ const READS: Record<string, string> = {
   'checker.ts': 'are heard apart from what was written in an app, in a room of their own',
   'bot-app.ts': 'open no place by themselves',
   'vecdo-bot-switch.ts': 'do not do a switch again that was taken back',
+  'passed-on.ts': 'go along to no task',
   'store.ts': 'are given with `onPhone`, hide none of the app, take back no "no" and answer no question of an agent',
   // Where a "no" stands until they write again: not on a phone (`lastWordAt`).
   'own-merges.ts': 'take back no "no", of theirs or of the check, and are read before a merge that it agreed to',
@@ -543,14 +553,17 @@ const READS: Record<string, string> = {
   'bot-rounds.ts': 'are not there',
   'decider.ts': 'are not there: it never thinks about the chat of the bot',
   'going-on.ts': 'are not there',
+  'left-steps.ts': 'are not there: a yes to what it showed is judged in their-words.ts',
+  'limit-wait.ts': 'are not there',
   'open-here.ts': 'are not there: the bot shows no file',
   'preferences.ts': 'are not there: the bot has no tool that remembers how they like to work',
+  'task-states.ts': 'are not there',
   'vecdo-bot-rules.ts': 'are not there',
   'wakes.ts': 'are not there',
   // The bot does with them no more than it may by itself.
   'managing.ts': 'let the bot write to a task that it leads and a main chat manages',
   'vecdo-bot-tools.ts':
-    'let it start a task, while that phone is theirs, and bring up a card, which only the app presses',
+    'let it start a task, while that phone is theirs, and bring up a card, which only the app presses. They are a yes to no step that Vecdo showed, and go along to no task',
   'vecdo-bot-files.ts': 'bring nothing that it could hand on: a phone adds no file',
   'cards.ts': 'let it bring up a card, which only the app presses',
   // What is said, counted or shown.
@@ -570,7 +583,7 @@ test('every module that reads the words of the user says what those from a phone
   const src = join(import.meta.dirname, '..', 'src')
   // What tells who wrote something, and the events in which it stands.
   const reads =
-    /\b(?:isOwners|mayAsk|ownerWords|ownersWords|afterOwner|lastWordAt|addedIn|writerOf|userWrote(?:In|To|Since)?)\(|\bsome\(isOwners\)|'(?:turn\.started|message\.added)'/
+    /\b(?:isOwners|mayAsk|ownerWords|ownersWords|afterOwner|lastWordAt|addedIn|writerOf|userWrote(?:In|To|Since)?)\(|\.(?:ownerWordAt|passedOn|wroteBefore)\(|\bsome\(isOwners\)|'(?:turn\.started|message\.added)'/
   const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts'))
   const found = files.filter((name) =>
     reads.test(readFileSync(join(src, name), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')),

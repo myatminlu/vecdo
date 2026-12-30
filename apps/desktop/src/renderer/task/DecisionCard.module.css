@@ -674,7 +674,8 @@
   outline: none;
 }
 
-.ownField::placeholder {
+.ownField::placeholder,
+.ownField:read-only {
   color: var(--text-quiet);
 }
 

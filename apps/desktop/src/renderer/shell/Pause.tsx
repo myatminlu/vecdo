@@ -37,6 +37,9 @@ export const SelectionContext = createContext<Selection | null>(null)
 /** The row of the sidebar as it is now, for `PauseRow`. */
 export const PauseRowContext = createContext<ReactNode>(null)
 
+/** The tasks that the list above the row does not show, like those that its filters leave out, by their workspaces. */
+export const NotListedContext = createContext<ReadonlySet<string>>(new Set())
+
 /**
  * The row of the sidebar, where the sidebar puts it. It reads what it shows itself, so that the sidebar, which is drawn
  * again only for what it shows (state/same.ts), gets one element that stays the same and is left alone while the row
@@ -44,6 +47,41 @@ export const PauseRowContext = createContext<ReactNode>(null)
  */
 export function PauseRow() {
   return useContext(PauseRowContext)
+}
+
+/**
+ * "Pause all" and "Resume all" of the row: every task, also those that the list above it does not show while it is
+ * filtered. Then the button says how many they are, so that nobody takes them for only the ones in the list.
+ */
+function AllButton({
+  words,
+  tasks,
+  look,
+  title = '',
+  disabled,
+  onClick,
+}: {
+  words: string
+  tasks: readonly Task[]
+  look: string | undefined
+  title?: string
+  disabled: boolean
+  onClick: () => void
+}) {
+  const notListed = useContext(NotListedContext)
+  const more = tasks.filter(({ workspace }) => notListed.has(workspace.id)).length
+  const also = more > 0 ? `Also ${more} that the filtered list does not show.` : ''
+  return (
+    <button
+      type="button"
+      className={`${styles.action} ${look}`}
+      title={[title, also].filter(Boolean).join('\n') || undefined}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {more > 0 ? `${words} ${tasks.length}` : words}
+    </button>
+  )
 }
 
 /**
@@ -71,7 +109,7 @@ type Asking =
   | { kind: 'jobs'; chatIds: string[] | null; tasks: PauseLook[] }
   /** The internet is not there. */
   | { kind: 'offline'; id: string; chatIds: string[] | null; keys?: boolean }
-  /** Tasks that work with an API key, which costs money. */
+  /** Tasks that work with an API key that has no budget for a month. */
   | { kind: 'keys'; id: string; chatIds: string[] | null; tasks: Resumed['keys'] }
 
 export interface Pausing {
@@ -167,14 +205,13 @@ export function usePause({
       {isPaused(view) && (
         <div className={styles.row} data-pause="paused">
           <span className={`${styles.words} ${styles.paused}`}>{pausedWords(view)}</span>
-          <button
-            type="button"
-            className={`${styles.action} ${styles.primary}`}
+          <AllButton
+            words="Resume all"
+            tasks={view.paused}
+            look={styles.primary}
             disabled={busy}
             onClick={() => resumeNow(null)}
-          >
-            Resume all
-          </button>
+          />
         </div>
       )}
       {view.pausing.length > 0 && (
@@ -213,15 +250,14 @@ export function usePause({
             >
               Select
             </button>
-            <button
-              type="button"
-              className={`${styles.action} ${styles.secondary}`}
+            <AllButton
+              words="Pause all"
+              tasks={pausable}
+              look={styles.secondary}
               title="Each agent ends the step that runs first. Questions are kept, and follow-ups and automations are held until you resume."
               disabled={busy}
               onClick={() => void pauseNow(null)}
-            >
-              Pause all
-            </button>
+            />
           </div>
         )
       )}
@@ -313,7 +349,8 @@ export function usePause({
               },
             })}
       >
-        An API key costs money for what the agent uses. Its budget and the cap of the task still count.
+        An API key costs money for what the agent uses. With a monthly budget, in Settings › Accounts, Vecdo does not
+        ask this.
         <ul className={styles.jobs}>
           {withKeys.map(({ chatId, title, account }) => (
             <li key={chatId}>

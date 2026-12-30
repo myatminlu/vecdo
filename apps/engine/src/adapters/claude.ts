@@ -17,6 +17,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { stripVTControlCharacters } from 'node:util'
 import {
   type Account,
   type AccountInfo,
@@ -38,7 +39,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
-  guardFor,
+  inGuard,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -263,7 +264,9 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
       process = new AgentProcess(
-        guardFor(this.#options.guard, input)(
+        inGuard(
+          this.#options.guard,
+          input,
           whole,
           writable,
           claudeSettings(input.account),
@@ -898,10 +901,16 @@ const userMessage = (uuid: string, content: string | object[]) => ({
 
 /**
  * The messages of a run in the queue of the CLI. It takes the user's messages that come while Claude works in at its
- * next step, and answers those that came too late for that in another round of the same process. The message that starts
- * the run can wait in the queue too: a conversation that goes on first reports the commands that the run before left
- * running in the background, in a round of its own without the message (seen with 2.1.339). The CLI says what becomes of
- * each message with `command_lifecycle`.
+ * next step, and answers those that came too late for that in another round of the same process. The CLI says what becomes
+ * of each message with `command_lifecycle`.
+ *
+ * The message that starts the run may have to wait too: a conversation that goes on first reports the commands that the
+ * run before left running in the background, like one that was stopped or paused, in a round of its own without the
+ * message. That round can be over before the CLI has read the message and said anything of it, because the message stands
+ * behind `get_usage`, for which the CLI asks Anthropic with a login, and that takes seconds (measured with 2.1.354 to
+ * 2.1.358). A run that took the end of that round for its own closed the input of an agent that had not begun, and after
+ * Resume the task said "Done" and had done nothing (seen from 2026-12-23 on). So once the CLI has named
+ * `msg_lifecycle_v1`, which it does at the start of each round, a message counts from the moment in which it was sent.
  */
 export class Inbox {
   /** After the end, a message would come too late. */
@@ -965,6 +974,7 @@ export class Inbox {
 
   /** The id of a message of the user that the CLI has taken in, from one of its lines. */
   read(line: string): string | null {
+    if (line.startsWith('{"type":"system"') && line.includes('"msg_lifecycle_v1"')) this.#reports = true
     if (!line.includes('"command_lifecycle"')) return null
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     let frame: any
@@ -979,7 +989,17 @@ export class Inbox {
     const id = this.#waiting.get(frame.command_uuid) ?? null
     this.#waiting.delete(frame.command_uuid)
     // Also "cancelled", "discarded" and "refused": then it never got it, and the engine gives it after the run.
-    return frame.state === 'started' || frame.state === 'completed' ? id : null
+    const isTaken = frame.state === 'started' || frame.state === 'completed'
+    this.#begun ||= isTaken && id === null
+    return isTaken ? id : null
+  }
+
+  /** The CLI has taken in the message that starts the run. */
+  #begun = false
+
+  /** Whether that message is in the conversation. An older CLI, which does not say it, is taken to begin with it. */
+  get begun(): boolean {
+    return this.#begun || !this.#reports
   }
 
   /** Whether the CLI still answers a message after the end of this round. */
@@ -1147,8 +1167,8 @@ async function* follow(
 ): AsyncGenerator<AgentEvent> {
   const { process, isLost, fresh } = start()
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
-  const parse = claudeParser(input.cwd)
-  const costs = input.key && new CostMeter()
+  const parse = claudeParser(input.cwd, input.text)
+  const costs = input.key && new CostMeter(fresh)
   const usage = new UsageMeter(fresh)
   const shell = new ShellFolder(input.cwd)
   // A reviewer or the Decider only looks: what it left running ends with it.
@@ -1161,6 +1181,8 @@ async function* follow(
     keychain = true
     return [{ type: 'notice', text: KEYCHAIN_CLOSED }]
   }
+  /** The start of the conversation, which the CLI said before it had read the message of the run. */
+  let early: AgentEvent | null = null
   /** The end of an answer after which the run waits for another round of the CLI. */
   let answered: AgentEvent | null = null
   /** The CLI has begun none and is not idle: its input is ended, so that it ends too. */
@@ -1224,8 +1246,19 @@ async function* follow(
         yield { type: 'turn.failed', reason: 'auth', message: `The API key "${input.account.label}" was not accepted` }
         return
       }
+      // Nobody is asked about the money any more, so a CLI that does not say what it costs may not spend any.
+      if (isNoCost(line)) {
+        process.kill()
+        const message = `Claude Code does not say what it costs, so Vecdo cannot keep the budget of "${input.account.label}". Update Vecdo, or go on with an account that you sign in to.`
+        yield { type: 'turn.failed', reason: 'other', message }
+        return
+      }
     }
     const taken = inbox.read(line)
+    if (early && inbox.begun) {
+      yield early
+      early = null
+    }
     if (taken) {
       yield { type: 'message.read', id: taken }
       continue
@@ -1236,6 +1269,12 @@ async function* follow(
     watchTheClock()
     for (const { tool, ok, printed } of claudeResults(line)) input.ended?.(tool, ok, printed)
     for (const event of parse(line)) {
+      // From this event on the engine takes the message for read. A task that is paused, stopped or cut off in the round
+      // of the CLI before that would lose it: the agent has no word of it, and nothing would say it again.
+      if (event.type === 'session.started' && !inbox.begun) {
+        early = event
+        continue
+      }
       // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
       if (event.type === 'turn.finished' && inbox.pending) continue
       // The CLI wakes the agent when one of them ends, in another round of the same process.
@@ -1253,9 +1292,16 @@ async function* follow(
   throw process.ended('Claude ended without a result')
 }
 
-/** Turns the running total of the CLI into what was added each time. */
+/**
+ * Turns the running total of the CLI into what was added each time. A conversation that goes on has cost something before,
+ * which the CLI says first. `fresh`: a new one, which has cost nothing yet.
+ */
 class CostMeter {
-  #total: number | null = null
+  #total: number | null
+
+  constructor(fresh: boolean) {
+    this.#total = fresh ? 0 : null
+  }
 
   read(line: string): AgentEvent[] {
     if (!line.includes('"total_cost_usd"')) return []
@@ -1306,6 +1352,12 @@ export class UsageMeter {
     }
     return [{ type: 'usage', tokens, usd }]
   }
+}
+
+/** The answer to `COST_SO_FAR` without what it costs, like that of a CLI that does not know the question any more. */
+function isNoCost(line: string): boolean {
+  if (!line.includes('"control_response"') || line.includes('"total_cost_usd"')) return false
+  return JSON.parse(line).response?.request_id === COST_SO_FAR.request_id
 }
 
 /** Claude tries for minutes with a key that is wrong. */
@@ -1452,13 +1504,35 @@ const printedIn = (content: unknown): string =>
       ? content.map((block) => (typeof block?.text === 'string' ? block.text : '')).join('\n')
       : ''
 
-/** Translates the output of `claude --output-format stream-json`. */
-export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
+/** What a command of Claude Code itself says that it did, like /compact, which has no words in its result (2.1.358). */
+const COMMAND_SAID = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/
+/** After /clear, which says nothing at all. */
+const CLEARED = 'Cleared. The agent begins anew and does not know any more what was said here before.'
+
+/**
+ * Translates the output of `claude --output-format stream-json`. `asked`: the message of the run, which may be a command
+ * of Claude Code itself.
+ */
+export function claudeParser(cwd: string, asked = ''): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
+  /** What such a command did, where its result does not say it. */
+  let did = ''
+  /**
+   * The words of a round that asked no model. A command of Claude Code itself, like /cost, gives them only in its result,
+   * so nothing of it was shown, and the task said "Done". Not a round that the CLI began by itself (`origin`).
+   */
+  const withoutModel = ({ num_turns, origin, result }: Json): AgentEvent[] => {
+    if (num_turns !== 0 || origin) return []
+    const text = String(result ?? '').trim() || did || (/^\/\w/.test(asked) ? 'Claude Code did this itself.' : '')
+    did = ''
+    return text ? [{ type: 'text.delta', text }] : []
+  }
   /** Questions, which the user sees themselves, so their results show nowhere either. */
   const hidden = new Set<string>()
   let session: string | undefined
   let failure: AgentEvent | undefined
+  /** The last answer was whole, without a tool after which the agent goes on. */
+  let whole = false
   /** The last request of the turn: what it sent and got back is what the context window holds now. */
   // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
   let last: { usage: any; model: string } | undefined
@@ -1466,6 +1540,8 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const windows = new Map<string, number>()
   /** What was said last about the window, so that the same is not said again. */
   let told = ''
+  /** When the limit resets that refused the last request, which the CLI says exactly before its words of it (2.1.358). */
+  let resetsAt: number | undefined
   /** How full the context window is after the last request, said after every request, not only at the end. */
   const context = (): AgentEvent[] => {
     if (!last) return []
@@ -1495,8 +1571,14 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         session = message.session_id
         return [{ type: 'session.started', nativeSessionId: message.session_id }]
 
+      case 'conversation_reset':
+        did = CLEARED
+        return []
+
       case 'stream_event': {
         const { event } = message
+        if (event.type === 'message_start') whole = false
+        if (event.type === 'message_delta') whole = event.delta?.stop_reason === 'end_turn'
         if (event.type === 'content_block_start' && event.content_block.type === 'text') blocks.start()
         if (event.type === 'content_block_delta' && event.delta.type === 'text_delta')
           return blocks.delta(event.delta.text)
@@ -1510,7 +1592,13 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
       case 'assistant':
         if (message.error) {
           const text: string = message.message.content.find((c: { type: string }) => c.type === 'text')?.text ?? ''
-          failure = { type: 'turn.failed', reason: reasonOf(message.error, text), message: text || message.error }
+          const reason = reasonOf(message.error, text)
+          failure = {
+            type: 'turn.failed',
+            reason,
+            message: text || message.error,
+            ...(reason === 'limit' ? { resetsAt } : {}),
+          }
           return []
         }
         // The CLI makes some messages itself, without asking a model.
@@ -1534,7 +1622,18 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
             }),
         ]
 
+      case 'rate_limit_event': {
+        // Also said while something is left, with the window that is the fullest then.
+        const { status, resetsAt: at } = message.rate_limit_info ?? {}
+        resetsAt = status === 'rejected' && Number.isSafeInteger(at) && at > 0 ? at * 1000 : undefined
+        return []
+      }
+
       case 'user':
+        if (typeof message.message.content === 'string') {
+          const [, said = ''] = COMMAND_SAID.exec(message.message.content) ?? []
+          did = stripVTControlCharacters(said).trim() || did
+        }
         if (!Array.isArray(message.message.content)) return []
         return message.message.content
           .filter((c: { type: string; tool_use_id: string }) => c.type === 'tool_result' && !hidden.has(c.tool_use_id))
@@ -1552,14 +1651,17 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         }
         const said = context()
         // "subtype" is "success" even when the account has reached its limit.
-        if (!message.is_error) return [...said, { type: 'turn.finished' }]
+        if (!message.is_error) return [...withoutModel(message), ...said, { type: 'turn.finished' }]
         if (message.subtype === 'error_max_budget_usd') {
+          // The CLI looks after each answer, so also after the last one, of which nothing is missing (2.1.358).
+          if (whole) return [...said, { type: 'turn.finished' }]
           return [...said, { type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
         }
         if (failure) return [...said, failure]
         const why = String(message.result ?? message.errors ?? 'Unknown error')
         // Like a login whose token could not be renewed, because the data guard keeps the keychain closed.
-        return [...said, { type: 'turn.failed', reason: reasonOf(undefined, why), message: why }]
+        const reason = reasonOf(undefined, why)
+        return [...said, { type: 'turn.failed', reason, message: why, ...(reason === 'limit' ? { resetsAt } : {}) }]
       }
     }
     return []

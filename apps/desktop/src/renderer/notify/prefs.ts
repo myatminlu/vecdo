@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { type BotToldLast, DEFAULT_PREFS, type NoteKind, type NotePrefs } from './plan.ts'
+import { type BotToldLast, type BudgetsTold, DEFAULT_PREFS, type NoteKind, type NotePrefs } from './plan.ts'
 
 // The notifications are a matter of this app on this computer, so the choices stay here, like the folded projects.
 
@@ -53,6 +53,32 @@ export function keepBotTold(told: BotToldLast): void {
   toldLast = told
   try {
     localStorage.setItem(TOLD, JSON.stringify(told))
+  } catch {
+    // Told once in this window all the same.
+  }
+}
+
+const BUDGETS = 'vecdo.budgetsTold'
+let budgets = readBudgets()
+
+function readBudgets(): BudgetsTold {
+  try {
+    const kept = JSON.parse(localStorage.getItem(BUDGETS) ?? '{}') as Record<string, unknown>
+    return Object.fromEntries(Object.entries(kept).filter((one): one is [string, number] => typeof one[1] === 'number'))
+  } catch {
+    return {}
+  }
+}
+
+/** What was told of the budgets of keys on this computer. */
+export const budgetsTold = (): BudgetsTold => budgets
+
+export function keepBudgetsTold(told: BudgetsTold): void {
+  const [now, before] = [JSON.stringify(told), JSON.stringify(budgets)]
+  if (now === before) return
+  budgets = told
+  try {
+    localStorage.setItem(BUDGETS, now)
   } catch {
     // Told once in this window all the same.
   }

@@ -5,7 +5,7 @@ import { type BotSettings, MESSAGE_FILES, type Reference, type TextChip } from '
 import { expect, test, vi } from 'vitest'
 import { OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import { temporaryFolder, temporaryRepository, withServer } from './helpers.ts'
-import { PATIENTLY, setup, tool, type World } from './vecdo-bot-setup.ts'
+import { PATIENTLY, says, setup, tool, type World } from './vecdo-bot-setup.ts'
 
 // What the user picks with "@" and "/" in a message to Vecdo Bot, the files that they add, and with what the bot itself
 // works, as the owner asked on 2026-12-23. Only what was picked counts, by its id, and it goes around no brake.
@@ -43,11 +43,13 @@ function message(...parts: (string | [string, Reference])[]): { text: string; ch
 /**
  * The user sends this to the bot, which does `does` with it. What the bot read, and what it said. When Vecdo had just
  * woken it, the message joins that turn, which has its own things to do: then they send it once more, as in `tell`.
+ * `signed`: their app signs it, as in `write`, so that it counts as their words.
  */
 async function send(
   world: World,
   params: { text: string; chips?: TextChip[]; attachments?: object[]; folders?: string[] },
   does = 'Nothing to do.',
+  signed = false,
 ) {
   const { client, chat, plan, botInputs, idOf } = world
   const started = async (): Promise<string> => {
@@ -58,10 +60,11 @@ async function send(
     )
     plan.owner = [does]
     const id = randomUUID()
-    const turn = await client().request('turn.start', {
+    const message = {
       ...{ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet' },
       ...(params as { text: string }),
-    })
+    }
+    const turn = await (signed ? client().write(message) : client().request('turn.start', message))
     return turn.id === id ? id : started()
   }
   const id = await started()
@@ -123,6 +126,28 @@ test('what was picked is a fact with its id beside the words, also with spaces, 
   expect(lines[3]).toContain("It is the owner's own: you only see it.")
   expect(lines[4]).toContain('You lead it.')
   expect(lines[5]).toContain(`is the skill "review" of the project "${project.name}"`)
+})
+
+test('an API key that the user picks is told as one, with what is left of its budget, and is no word that it be spent', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, checks, chats, project } = world
+  const id = await world.key('Work key', 20)
+  const words = message('What did ', ['@Work key', { kind: 'login', id }], ' cost?')
+  const lineOf = async (...does: string[]) => picked((await send(world, words, ...does)).text)
+  // Not ticked, it stays closed although they named it.
+  expect(await lineOf()).toBe(
+    `- "@Work key" is the API key Work key (Claude), id ${id}. Nothing of yours may start on it now: it is an API key that is not ticked in Settings › Vecdo Bot. That the owner named it changes nothing about that.`,
+  )
+  await client().request('settings.set', { vecdoBot: { keys: [id] } })
+  expect(await lineOf()).toBe(
+    `- "@Work key" is the API key Work key (Claude), id ${id}, $20 of $20 left of its budget for this month. It costs money, so your tasks may work with it when the words of the owner in this turn ask for that.`,
+  )
+  // Picked from the list is no word: whoever checks it hears what they wrote themselves, which asks for nothing.
+  world.plan.checks = [says('no', 'They only asked what it cost.')]
+  const does = tool('new_task', { project: project.name, name: 'Search', task: 'Search now', login: 'Work key' })
+  expect((await send(world, words, does, true)).said).toContain('They only asked what it cost.')
+  expect(checks()).toHaveLength(1)
+  expect((await chats()).map(({ title }) => title)).not.toContain('Search')
 })
 
 test('what only looks like a mention names nothing: typed, pasted, in the words of a task, or a chip over other words', async () => {
@@ -301,6 +326,27 @@ test('files and folders reach the bot as content and go on to a task, but only w
   const given = inputs.find((one) => !one.onlyHub && one.text.includes('Read them'))
   expect(given?.attachments.map(({ name }) => name)).toEqual(['kit.zip'])
   expect(given?.text).toContain(path)
+})
+
+test('a file that came by its place reaches the bot as that, and goes on to a task by its path', async () => {
+  const world = await setup()
+  const { project, inputs, has } = world
+  const path = join(temporaryFolder(), 'huge.mov')
+  writeFileSync(path, 'x'.repeat(3_000))
+  const { text } = await send(world, { text: 'Cut this', folders: [path] })
+  expect(text).toContain(
+    `- The file ${path} (3.0 KB), which is only given by its place: you cannot open it. A task can.`,
+  )
+
+  await send(
+    world,
+    { text: 'Give it on' },
+    tool('new_task', { project: project.id, name: 'With its place', task: 'Read it', files: [path] }),
+  )
+  await has('With its place', 'finished')
+  const given = inputs.find((one) => !one.onlyHub && one.text.includes('Read it'))
+  expect(given?.attachments).toEqual([])
+  expect(given?.text).toContain(`to come with the message:\n- ${path} (3.0 KB)\n`)
 })
 
 test('as many files go on to a task as a message takes, and more are refused, never left out without a word', async () => {

@@ -1,4 +1,4 @@
-import { isGoverning, type Method, type Params } from '@vecdo/protocol'
+import { type Chat, isGoverning, type Method, type Params } from '@vecdo/protocol'
 import { PAUSE, RESUME, wordsOf } from './vecdo-bot-owner.ts'
 
 // What Vecdo Bot may do in the place of the user, as the owner asked on 2026-12-26: all that they could press in the app,
@@ -25,6 +25,8 @@ export interface Row<P = unknown> {
   place: Place | ((params: P) => Place)
   /** What it does, for the bot, the log and the check, like "Archive a task". */
   does: string
+  /** What else is in it, for the bot that looks for that in the list. */
+  has?: string
   /** How it is taken back, for the log and the report. */
   back?: string
   /** Where in the app only the user does it. */
@@ -43,8 +45,14 @@ export interface Row<P = unknown> {
   against?: RegExp
   /** It only stops something, so that "wait" asks for it. */
   stops?: true
-  /** Whether it is done to everything in the app, which their words have to say then. */
+  /** Whether it is done to everything in the app, which their words have to say then. `all`: what that is. */
   toAll?: (params: P) => boolean
+  all?: string
+  /**
+   * Whether it is done to a task, or `null` when it cannot be now, like letting one go on that is not paused: "all that I
+   * started today" names none, so who reads the words has to see which ones it takes and which ones it leaves alone.
+   */
+  takes?: (params: P, chat: Chat, isPausing: boolean) => boolean | null
   /** What of the request it is done to, where something else in it names what is left out. */
   to?: (params: P) => unknown
   /** Whether `says` is enough for it. Not when it has something besides that the user has to have said too. */
@@ -64,11 +72,15 @@ const inside = (does: string): Row => ({ place: 'inside', does })
 const ARCHIVE = wordsOf('archive|put (?:it |them |all )?away|clean (?:it |them |all )?up', 'သိမ်း(?:လိုက်|ပေး|ပါ)|archive')
 const RESTORE = wordsOf('restore|unarchive|bring (?:it |them )?back', 'ပြန်(?:ယူ|ထုတ်)')
 
-/** Tasks that work with an API key cost money when they go on, so only they themselves say yes to those. */
+/** Tasks with an API key that has no budget for a month cost any money when they go on, so only they say yes to those. */
 const WITH_KEYS = {
   place: ({ keys }: { keys?: boolean | undefined }): Place => (keys ? 'person' : 'askedNow'),
   where: 'the button Resume of the app',
 }
+
+/** Which API keys the tasks of the bot may spend, and when. No words of theirs let it change that itself: they tick them. */
+const SPENDS = ({ vecdoBot }: Params<'settings.set'>): boolean =>
+  vecdoBot?.keys !== undefined || vecdoBot?.keysAtLimit !== undefined
 
 /** Every request of a client. */
 export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
@@ -85,7 +97,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'confirmation.list': looks('List what a terminal asks the app'),
   'confirmation.answer': person('Answer what a terminal asks', 'the app'),
   'engine.watch': inside('Hear about every change'),
-  'engine.status': looks('Say how many turns run'),
+  'engine.status': looks('Say how many turns run, and what is installed or updated now'),
   'engine.quit': person('Quit Vecdo', 'the menu of Vecdo'),
   'diagnostics.task': looks('Say which task the diagnostics would have'),
   'diagnostics.collect': reads('Collect diagnostics'),
@@ -93,8 +105,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'settings.get': looks('Read the settings'),
   // How the app looks can be taken back and lets nobody do more. All else says what agents may do.
   'settings.set': {
-    place: (params) => (Object.keys(params).some(isGoverning) ? 'askedNow' : 'asked'),
+    place: (params) => (SPENDS(params) ? 'person' : Object.keys(params).some(isGoverning) ? 'askedNow' : 'asked'),
     does: 'Change settings',
+    has: 'fullAccess: Full access for every project at once, also those added later, and what stays the owner’s own',
+    where: 'Settings › Vecdo Bot, for the API keys that its tasks may use',
     back: 'the values from before, which the log has',
   },
   'permission.begin': inside('Turn full permission on once after an update, and tell the user'),
@@ -147,6 +161,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'branch.switch': askedNow("Switch the branch of the owner's own folder", 'the branch from before'),
   'project.connectGit': asked('Connect a project with its repository'),
   'project.access': askedNow('Give a project Full access, or take it away', 'the same switch'),
+  'project.frontends': looks('Say which projects have a web frontend, where some steps can stay the owner’s own'),
   // Off only takes something away.
   'project.fullPermission': {
     place: ({ on }) => (on === false ? 'asked' : 'askedNow'),
@@ -212,6 +227,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'chat.read': asked('Mark a chat as read', 'Mark it as unread'),
   'chat.unread': asked('Mark a chat as unread', 'Mark it as read'),
   'chat.search': reads('Search in all chats'),
+  'chat.part': inside('Read a part of a chat'),
+  'chat.pages': inside('Read which pages a chat showed'),
   'chat.watch': inside('Follow a chat'),
   'chat.unwatch': inside('Stop following a chat'),
   'turn.start': { ...itself('Write to a task', 'Stop it'), own: true },
@@ -224,6 +241,11 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     ...itself('Pause tasks', 'Resume them'),
     ...{ says: PAUSE, against: RESUME, stops: true, own: true },
     toAll: ({ chatIds }) => chatIds === null,
+    all: 'all that work, in every project, and nothing else begins by itself until everything goes on again',
+    takes: ({ chatIds, except = [] }, { id, status, lined }, isPausing) =>
+      (status === 'running' || status === 'waiting' || lined) && !isPausing
+        ? (chatIds?.includes(id) ?? true) && !except.includes(id)
+        : null,
     to: ({ chatIds }) => chatIds,
     plain: ({ except = [] }) => except.length === 0,
   },
@@ -233,6 +255,9 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     ...WITH_KEYS,
     ...{ says: RESUME, against: PAUSE, whileStopped: true, own: true },
     toAll: ({ chatIds }) => chatIds === null,
+    all: 'all of them, in every project, whoever paused them and whenever that was',
+    takes: ({ chatIds }, { id, status }, isPausing) =>
+      status === 'paused' || isPausing ? (chatIds?.includes(id) ?? true) : null,
   },
   'computer.now': looks('Say how this computer is'),
   'computer.look': looks('Look at what uses this computer'),
@@ -279,7 +304,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'context.readMemoryDay': reads('Read a day of the memory of a project'),
   'agent.list': looks('List the CLIs of the agents'),
   'agent.install': askedNow('Install or update a CLI'),
-  'agent.cancelUpdate': asked('Take back an update of a CLI that waits'),
+  'agent.cancelUpdate': asked('Cancel the installation or the update of a CLI'),
   'git.find': looks('Say which git there is'),
   'import.scan': looks('Look for chats of the CLIs'),
   'import.chats': reads('List the chats of the CLIs in a project'),
@@ -368,13 +393,15 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
 }
 
 /**
- * What only the app itself does and no request reaches, so that a tool gives the work (`InTheirPlace.do`). A name is added
- * here with the tool that brings it.
+ * What only the app itself does and no request reaches, or no request says by itself, so that a tool gives the work
+ * (`InTheirPlace.do`). A name is added here with the tool that brings it.
  */
 export const APP = {
   'app.open': looks('Open a place in the app'),
   'app.update': askedNow('Update Vecdo and start it again'),
   'app.settings': asked('Change how the app looks and notifies, like its theme', 'Undo in the chat'),
+  // `new_task` with a key that it names: which one is spent only they say, now.
+  'task.withKey': askedNow('Start a new task with an API key, which costs money', 'Stop the task'),
 } satisfies Record<string, Row>
 
 export type AppThing = keyof typeof APP

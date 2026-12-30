@@ -1,4 +1,5 @@
 import type { Chat, Storage, StorageLeft, TaskStorage, Workspace } from '@vecdo/protocol'
+import { hasNothingOpen } from '../parts/task-marks.ts'
 
 /** Like the Finder: 1.2 GB, 640 MB, 12 KB, in powers of 1000. */
 export function formatBytes(bytes: number): string {
@@ -73,23 +74,39 @@ export function storageLines(storage: Storage): StorageLine[] {
   return lines.filter(({ bytes }) => bytes > 0).toSorted((a, b) => b.bytes - a.bytes)
 }
 
-/** The tasks that have folders and nobody has used for 30 days, which archiving frees. */
+/**
+ * The tasks that have folders and nobody has used for 30 days, which archiving frees. `open`: how many of them stay,
+ * because they are not done: one that still asks something would go out of sight with the others.
+ */
 export function unusedTasks(
   storage: Storage,
   workspaces: Workspace[],
   chats: Chat[],
   now = Date.now(),
   after = 30 * 24 * 60 * 60_000,
-): TaskStorage[] {
-  return storage.projects
+): { tasks: TaskStorage[]; open: number } {
+  const chatsOf = (id: string) => chats.filter(({ workspaceId }) => workspaceId === id)
+  const unused = storage.projects
     .flatMap(({ tasks }) => tasks)
     .filter((task) => {
       if (task.busy) return false
       const workspace = workspaces.find(({ id }) => id === task.workspaceId)
       if (!workspace) return false
-      const own = chats.filter(({ workspaceId }) => workspaceId === workspace.id)
-      return now - Math.max(workspace.createdAt, ...own.map(({ updatedAt }) => updatedAt)) >= after
+      return now - Math.max(workspace.createdAt, ...chatsOf(workspace.id).map(({ updatedAt }) => updatedAt)) >= after
     })
+  const tasks = unused.filter(({ workspaceId }) => chatsOf(workspaceId).every(hasNothingOpen))
+  return { tasks, open: unused.length - tasks.length }
+}
+
+/** What archiving these does, and which of them stay. */
+export function unusedDetail({ tasks, open }: { tasks: readonly TaskStorage[]; open: number }): string {
+  const one = tasks.length === 1
+  const go =
+    tasks.length > 0
+      ? `${tasks.length} ${one ? 'task is' : 'tasks are'} archived: their folders go, their chats, branches and changes stay, and Restore brings them back.`
+      : 'None. Archived tasks have no folders.'
+  if (open === 0) return go
+  return `${go} ${open} more ${open === 1 ? 'is not done, so it stays' : 'are not done, so they stay'}.`
 }
 
 /** Names of projects or tasks in a sentence: "A", "A and B", or "A, B and 3 more". */

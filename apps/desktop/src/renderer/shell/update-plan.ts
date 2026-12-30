@@ -1,9 +1,28 @@
+import { AGENT_NAMES, type InstallNow } from '@vecdo/protocol'
 import type { DownloadProgress, UpdateStatus } from '../../shared/updates.ts'
 import { formatBytes } from '../settings/storage.ts'
 
 // What the window says about the updates of Vecdo, without React, so that tests can check it.
 
 const tasks = (count: number) => (count === 1 ? '1 task' : `${count} tasks`)
+
+/** The names of what is updated now, or installed for the first time. */
+const namesOf = (installing: InstallNow[], update: boolean) =>
+  installing.filter((one) => one.update === update).map(({ what }) => (what === 'git' ? 'Git' : AGENT_NAMES[what]))
+
+/** What a restart waits for after "When they are done", like "2 tasks and the update of Codex". `null`: none waits. */
+export function waitsFor({ waitingFor, installing = [] }: UpdateStatus): string | null {
+  if (waitingFor === null) return null
+  const of = (what: string, names: string[]) =>
+    names.length > 0 && `the ${what}${names.length === 1 ? '' : 's'} of ${names.join(' and ')}`
+  return [
+    waitingFor > 0 && tasks(waitingFor),
+    of('installation', namesOf(installing, false)),
+    of('update', namesOf(installing, true)),
+  ]
+    .filter(Boolean)
+    .join(' and ')
+}
 
 /** The card above Settings in the sidebar, or `null` for none. `close` puts an × in it instead of a button. */
 export interface UpdateCardText {
@@ -29,14 +48,15 @@ export const pageVersion = ({ state, notInstalled, version }: UpdateStatus): str
 
 export function updateCard(status: UpdateStatus | null): UpdateCardText | null {
   if (!status) return null
-  const { state, waitingFor, updatedFrom, notInstalled, version } = status
+  const { state, updatedFrom, notInstalled, version } = status
+  const waits = waitsFor(status)
   const missed = { title: `Vecdo ${notInstalled} was not installed`, detail: BY_HAND, whatsNew: true }
-  if (state.kind === 'ready' && state.version === notInstalled && !waitingFor)
+  if (state.kind === 'ready' && state.version === notInstalled && !waits)
     return { ...missed, button: 'Try again', close: false }
   if (state.kind === 'ready') {
-    return waitingFor
+    return waits
       ? {
-          title: `Restarts after ${tasks(waitingFor)}`,
+          title: `Restarts after ${waits}`,
           detail: `Vecdo ${state.version} is ready`,
           whatsNew: false,
           button: 'Now',
@@ -51,9 +71,9 @@ export function updateCard(status: UpdateStatus | null): UpdateCardText | null {
         }
   }
   if (state.kind === 'elsewhere') {
-    return waitingFor
+    return waits
       ? {
-          title: `Moves after ${tasks(waitingFor)}`,
+          title: `Moves after ${waits}`,
           detail: 'Vecdo updates only in Applications',
           whatsNew: false,
           button: 'Now',
@@ -100,16 +120,29 @@ export function restartQuestion(
 
 /**
  * What a restart would cut off besides the tasks, which nobody is asked about else: a sign-in that waits in the browser,
- * or an agent that is being installed. `null` for nothing.
+ * or an agent that is being installed or updated. `later`: the answer that waits for that, `null` with a sign-in, of
+ * which nobody knows when it ends. `null` for nothing.
  */
-export function cutsOff({ signIns, installs }: { signIns: number; installs: string[] }): string | null {
+export function cutsOff({
+  signIns,
+  installing,
+}: {
+  signIns: number
+  installing: InstallNow[]
+}): { text: string; later: string | null } | null {
+  const [installs, updates] = [namesOf(installing, false), namesOf(installing, true)]
+  const still = (names: string[]) => `${names.join(' and ')} ${names.length === 1 ? 'is' : 'are'} still being`
   const said = [
     signIns > 0 &&
       `${signIns === 1 ? 'A sign-in still waits' : `${signIns} sign-ins still wait`} for your browser. Restarting now ends ${signIns === 1 ? 'it' : 'them'}, and you sign in again when Vecdo is back.`,
     installs.length > 0 &&
-      `${installs.join(' and ')} ${installs.length === 1 ? 'is' : 'are'} still being installed. Restarting now stops that, and you install again when Vecdo is back.`,
+      `${still(installs)} installed. Restarting now stops that, and you install again when Vecdo is back.`,
+    updates.length > 0 &&
+      `${still(updates)} updated. Restarting now stops that: the version that you have stays, and you can update again when Vecdo is back.`,
   ].filter(Boolean)
-  return said.length > 0 ? said.join(' ') : null
+  if (said.length === 0) return null
+  const later = signIns > 0 ? null : installing.length === 1 ? 'When it is done' : 'When they are done'
+  return { text: said.join(' '), later }
 }
 
 /** How long ago something was, like "12 minutes ago". */
@@ -156,7 +189,8 @@ const stillHere = (version: string) =>
   `You still use ${version}, and nothing is lost. Something on this computer stopped the installation, like a virus scanner, or a program that uses files of Vecdo.`
 
 export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
-  const { state, version, checkedAt, waitingFor, notInstalled } = status
+  const { state, version, checkedAt, notInstalled } = status
+  const waits = waitsFor(status)
   const plain = { name: `Vecdo ${version}`, whatsNew: false, wrap: false }
   const check = () => ({ label: 'Check now', disabled: false, does: 'check' as const })
   /** The button says itself what goes on, where the user just clicked. */
@@ -174,10 +208,10 @@ export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
     case 'elsewhere':
       return {
         ...plain,
-        detail: waitingFor
-          ? `It moves to Applications after ${tasks(waitingFor)}.`
+        detail: waits
+          ? `It moves to Applications after ${waits}.`
           : 'It updates itself only from the Applications folder.',
-        button: { label: waitingFor ? 'Move now' : 'Move to Applications', disabled: false, does: 'move' },
+        button: { label: waits ? 'Move now' : 'Move to Applications', disabled: false, does: 'move' },
       }
     case 'idle':
       if (notInstalled) {
@@ -206,7 +240,7 @@ export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
         wrap: true,
       }
     case 'ready':
-      if (state.version === notInstalled && !waitingFor) {
+      if (state.version === notInstalled && !waits) {
         return {
           name: `Vecdo ${state.version} was not installed`,
           detail: stillHere(version),
@@ -216,9 +250,9 @@ export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
       }
       return {
         name: `Vecdo ${state.version} is ready`,
-        detail: waitingFor ? `It restarts after ${tasks(waitingFor)}.` : `You use ${version}.`,
-        whatsNew: !waitingFor,
-        button: { label: waitingFor ? 'Restart now' : 'Restart', disabled: false, does: 'restart' },
+        detail: waits ? `It restarts after ${waits}.` : `You use ${version}.`,
+        whatsNew: !waits,
+        button: { label: waits ? 'Restart now' : 'Restart', disabled: false, does: 'restart' },
         wrap: false,
       }
   }

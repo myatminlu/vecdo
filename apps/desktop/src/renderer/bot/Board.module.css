@@ -70,12 +70,28 @@ button.line:enabled:hover {
   background: var(--bg-raised);
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
 .name {
   flex: 1;
   min-width: 0;
+  margin-block: -5px;
+  padding-block: 5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The name of a key and its mark, which stays beside the name also when that is cut. */
+.keyName {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.keyName > .name {
+  flex: 0 1 auto;
 }
 
 .number {

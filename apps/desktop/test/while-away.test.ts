@@ -27,7 +27,7 @@ import {
   withoutAnswered,
 } from '../src/renderer/bot/away.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
-import { setAside } from '../src/renderer/task/left-answers.ts'
+import { keep } from '../src/renderer/task/left-answers.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // "While you were away" (page "vecdo-bot-do-not-ask", scene 3): what the user comes back to after everything was handed
@@ -139,7 +139,7 @@ test('good news waits until some time went by, and what went wrong does not', ()
   expect(showsAway(GOOD)).toBe(true)
   expect(showsAway({ ...GOOD, ...minute, open: false })).toBe(true)
   expect(showsAway(withTrouble([trouble({ tone: 'look' })], minute))).toBe(true)
-  const bot = { what: 'Vecdo Bot has no login to work on', detail: null, at: NOW }
+  const bot = { what: 'Vecdo Bot has no account to work on', detail: null, at: NOW }
   expect(showsAway({ ...NOTHING, ...minute, bot })).toBe(true)
 })
 
@@ -368,7 +368,8 @@ test('a thing that they skip in the app leaves the card at once', async () => {
   const { client } = engine({ 'bot.away': () => withTrouble([asks]) })
   const holder = await draw(pageOf(data, client))
   expect(card(holder)?.textContent).toContain('1 waits for your decision')
-  await act(async () => setAside(talk.id, crypto.randomUUID()))
+  // As its card in the chat keeps it, once nothing in it was answered.
+  await act(async () => keep(`${talk.id}:9:agent`, { answers: [], sent: true }))
   expect(card(holder)?.textContent).toContain('7 tasks')
   expect(card(holder)?.textContent).not.toContain('decision')
 })
@@ -586,7 +587,7 @@ test('what fails as they are about to press "Got it" is not put away with the re
     await again(holder, pageOf({ ...data, bot: { ...(data.bot as VecdoBot) } }, client))
   }
   const seen = () => of('bot.awaySeen')
-  const bot = { what: 'Vecdo Bot has no login to work on', detail: null, at: NOW }
+  const bot = { what: 'Vecdo Bot has no account to work on', detail: null, at: NOW }
   const both = [first, trouble({ name: 'Deploy' })]
   // Each time one thing alone is another one, like only the number where there are more than are told one by one.
   const more: [Partial<BotAway>, string][] = [

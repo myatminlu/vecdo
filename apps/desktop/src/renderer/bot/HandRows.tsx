@@ -24,7 +24,8 @@ export function HandRows({
   /** Whether it has Full access, or which of several projects have it, in words like "Web has it". */
   full: boolean | string
 }) {
-  const merges = mergesNow(useContext(Everything))
+  const everything = useContext(Everything)
+  const merges = mergesNow(everything)
   const words = one
     ? {
         does: 'It watches the task, writes to it and answers what can be undone.',
@@ -46,7 +47,7 @@ export function HandRows({
       </HandRow>
       <HandRow name="From now on">{answering ? words.does : words.doesLess}</HandRow>
       <HandRow name="Stays yours">
-        {neverList(merges)}, {BUT}.
+        {neverList(merges)}, {BUT}. {everything?.stays}
       </HandRow>
       {full && (
         <HandRow name="Full access">

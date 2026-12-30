@@ -21,6 +21,13 @@ test('the unsent words of each chat are kept until they are sent, the oldest go 
   expect(readDraft('chat:99')).toBe('Draft 99')
 })
 
+test('a very long draft is whole in this window, and only its beginning is in the storage', () => {
+  const long = 'ဈေးနှုန်း '.repeat(20_000)
+  saveDraft('chat:a', long)
+  expect(readDraft('chat:a')).toBe(long)
+  expect(JSON.parse(localStorage.getItem('vecdo.drafts') ?? '{}')['chat:a'].text).toBe(long.slice(0, 100_000))
+})
+
 test('a choice survives navigation and editing even without words and stays local to the draft', () => {
   const pick = { accountId: 'a', model: 'model', effort: 'high' as const }
   savePick('chat:a', pick)

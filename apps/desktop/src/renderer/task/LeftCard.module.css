@@ -342,12 +342,12 @@
   outline-offset: 2px;
 }
 
-.action:disabled {
+.action[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }
 
-.action:hover:enabled {
+.action:hover:not([aria-disabled="true"]) {
   background: var(--line-card);
 }
 

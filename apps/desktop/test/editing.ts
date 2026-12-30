@@ -1,3 +1,5 @@
+import { act } from 'react'
+
 // jsdom has no editing of its own, so what the window does with the words that the composer puts in is done here, as
 // Chromium does it: a <div> for each line after the first. A test gives it to the page as `document.execCommand`.
 
@@ -36,4 +38,29 @@ export function edit(command: string, _ui?: boolean, value = ''): boolean {
     selection.addRange(after)
   }
   return true
+}
+
+/** ⌘V in a box with these files, or these words, on the clipboard. */
+export function pasteInto(box: HTMLElement, files: File[], words = '') {
+  box.focus()
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  const items = files.map((file) => ({
+    kind: 'file',
+    getAsFile: () => file,
+    webkitGetAsEntry: () => ({ isDirectory: false }),
+  }))
+  const data = { getData: (type: string) => (type === 'text/plain' ? words : ''), items }
+  Object.defineProperty(event, 'clipboardData', { value: data })
+  box.dispatchEvent(event)
+}
+
+/** A file that is read when the test says so. */
+export function slowFile(name: string) {
+  const file = new File(['x'], name)
+  let read = () => {}
+  const bytes = new Promise<ArrayBuffer>((resolve) => {
+    read = () => resolve(new ArrayBuffer(1))
+  })
+  Object.defineProperty(file, 'arrayBuffer', { value: () => bytes })
+  return { file, read: () => act(async () => read()) }
 }

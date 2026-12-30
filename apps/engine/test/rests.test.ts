@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { type AgentEvent, type Change, type Chat, PERMISSION, todoOf, waitsForUser } from '@vecdo/protocol'
+import { type AgentEvent, asksIn, type Change, type Chat, PERMISSION, todoOf, waitsForUser } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { todoIn } from '../src/store.ts'
+import { todoOfAsks } from '../src/store.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 // A turn whose agent has ended its answer and only waits for its commands in the background: the engine says so of the
@@ -18,6 +18,7 @@ const status = (...points: (string | object)[]) =>
 const job = (id: string) => ({ id, title: `Job ${id}`, since: 1 })
 const waits = (...ids: string[]): AgentEvent => ({ type: 'jobs', jobs: ids.map(job), waiting: ids.length > 0 })
 const says = (text: string): AgentEvent => ({ type: 'text.delta', text })
+const todoIn = (answer: string | null) => todoOfAsks(asksIn(answer))
 
 /** An agent that does what the test says, when it says it. */
 function played() {

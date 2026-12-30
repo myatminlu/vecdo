@@ -1,5 +1,6 @@
 import { LineParts, type Part } from './parts.ts'
 import { readPowerShell } from './powershell.ts'
+import { countAt, cutAt, inBrackets, LONGEST } from './shell-sums.ts'
 
 /** One program call inside a shell command, with the text that a heredoc feeds to it. */
 export interface Call {
@@ -19,6 +20,8 @@ export interface Call {
   appends?: string[]
   /** Its heredoc has a word without quotes after <<, so that $ and ` in it run when the line runs. */
   expands?: boolean
+  /** `stdin` is of more than one heredoc or herestring: sh gives it the last of them alone, and zsh all. */
+  several?: true
   /**
    * Its words with $ or ` in sh: true for one whose $ and ` are text wherever it is, as they came from single quotes or
    * after a \, like 'export PATH=$HOME/bin:$PATH', and false for one that the shell expands somewhere. $HOME and
@@ -27,6 +30,12 @@ export interface Call {
    */
   literal?: Map<string, boolean>
   /**
+   * Its words of sh with $, `, *, ?, [ or { as the shell reads them: `SPLITS` stands before a $ outside quotes, whose value
+   * it parts into words, `SPREADS` before what it makes other words of, and `AS_TEXT` before a $ or ` that is text, like
+   * that of '$x' or \$x. `null` for one that stands there twice, each time in other quotes.
+   */
+  marked?: Map<string, string | null>
+  /**
    * The calls of the group ( … ) or { …; } that it ends or follows, whose output its > and >> get, like the echo calls
    * of ( echo; echo 'export PATH=…' ) >> ~/.zshrc; only on such a call.
    */
@@ -34,10 +43,17 @@ export interface Call {
   /** The calls of the group whose output a pipe gives it, like (crontab -l; echo '…') | crontab -. */
   fromGroup?: Call[]
   /**
+   * The other calls of a group whose heredoc or herestring it reads: one that reads some of it leaves this one the rest,
+   * like head -1 in { head -1; sh; } <<'EOF'.
+   */
+  shares?: Call[]
+  /**
    * Its output goes elsewhere than where the line takes it: into a file with > or >>, or into another stream, like >&2
    * or >&-; not with 2> alone, like crontab -l 2>/dev/null.
    */
   redirected?: boolean
+  /** It stands in $(…), `…` or <(…) of sh: what it prints is a word or a file of another call, which is not said here. */
+  inside?: true
   /** In PowerShell, a variable that the line only shows, like $x: nothing of it runs, but what another shell puts there. */
   shown?: true
   /** The part of the line in which it stands; missing where all of the line runs in its order. */
@@ -45,6 +61,25 @@ export interface Call {
   /** The folder in which what runs it starts it, like start /d of cmd, from where the line is. */
   from?: string
 }
+
+/** The words of a call without the files of its < and >, which come last. */
+export function ownWords({ words, inputs = [], outputs = [] }: Call): string[] {
+  const files = inputs.length + outputs.length
+  return files > 0 ? words.slice(0, -files) : words
+}
+
+/** What stands in `Call.marked` before a letter: no line that Vecdo reads has them itself. */
+export const SPREADS = '\uE000'
+export const SPLITS = '\uE001'
+export const AS_TEXT = '\uE003'
+/** What stands for a {, a comma, a } and a . outside quotes in a word while it is read, see `wordsOfBraces`. */
+const OPENS = '\uE004'
+const PARTS = '\uE005'
+const CLOSES = '\uE006'
+const DOT = '\uE007'
+const BRACES: Record<string, string> = { '{': OPENS, ',': PARTS, '}': CLOSES, '.': DOT }
+/** Text whose $ and ` the shell leaves as they are, with its marks. */
+export const asText = (text: string) => text.replace(/[$`]/g, `${AS_TEXT}$&`)
 
 /** $HOME and ${HOME}, see `Call.literal`. */
 export const HOME_WORD = /\$(?:HOME(?!\w)|\{HOME\})/g
@@ -90,6 +125,13 @@ function callsInSh(text: string, outer?: LineParts): Call[] {
   return nested(() => readSh(text, outer))
 }
 
+/** The calls of what stands in $(…), `…` or <(…), see `Call.inside`. */
+function callsInside(text: string, outer: LineParts): Call[] {
+  const calls = callsInSh(text, outer)
+  for (const call of calls) call.inside = true
+  return calls
+}
+
 /** The words of sh after which a command begins, so that if, for, case and { are words of its own there too. */
 const BEFORE = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!'])
 
@@ -103,7 +145,12 @@ function readSh(text: string, outer?: LineParts): Call[] {
   let isShort = false
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
-  let heredocs: { end: string; tabs: boolean; call: Call }[] = []
+  /** The word with its marks, see `Call.marked`, and with its braces, see `wordsOfBraces`. */
+  let marked = ''
+  let braced = ''
+  /** How deep the word so far stands in the braces of a ${…}, which make no words. */
+  let ofDollar = 0
+  let heredocs: (Heredoc & { call: Call })[] = []
   /** Where the next word goes besides the words: the file of a < or of a >, or the text of a <<<, its input. */
   let redirect: 'in' | 'out' | 'string' | null = null
   /** The redirect is >>, which adds to its file. */
@@ -148,8 +195,10 @@ function readSh(text: string, outer?: LineParts): Call[] {
 
   const endWord = () => {
     if (word !== null) {
-      if (redirect === 'string') call.stdin += `${word}\n`
-      else {
+      if (redirect === 'string') {
+        if (call.stdin !== '' || heredocs.some((heredoc) => heredoc.call === call)) call.several = true
+        call.stdin += `${word}\n`
+      } else {
         // { as the first word starts a group, and } as the first word ends one; so do if, while, until, for, case and
         // select with fi, done and esac, whose calls all get the pipe into them, as the re-review of 65dbce5 found
         // echo '…' | if true; then sh; fi free (S-11).
@@ -203,6 +252,24 @@ function readSh(text: string, outer?: LineParts): Call[] {
           pattern = null
           parts.close()
         }
+        // Not in X={a,b} and [[ … ]], where these make no words.
+        const mayBeMore = braced.includes(OPENS) && redirect === null && !ASSIGNMENT.test(word)
+        const isTest = mayBeMore && call.words.find((each) => !RESERVED.has(each)) === '[['
+        const made = mayBeMore && !isTest ? wordsOfBraces(braced) : null
+        if (made) {
+          for (const each of made) {
+            call.words.push(each)
+            files.push(false)
+            // A shell without braces of this kind, like dash, leaves the word as it stands there.
+            call.marked = (call.marked ?? new Map()).set(each, null)
+            if (/[$`]/.test(each)) call.literal = (call.literal ?? new Map()).set(each, !expanding)
+          }
+          word = null
+          marked = braced = ''
+          ofDollar = 0
+          expanding = false
+          return
+        }
         call.words.push(word)
         if (word === 'in' && redirect === null && groups.at(-1)?.cases && call.words.at(-3) === 'case')
           pattern = call.words.length
@@ -215,10 +282,17 @@ function readSh(text: string, outer?: LineParts): Call[] {
         call.literal ??= new Map()
         call.literal.set(word, !expanding && call.literal.get(word) !== false)
       }
+      if (/[$`*?[{]/.test(word)) {
+        call.marked ??= new Map()
+        const before = call.marked.get(word)
+        call.marked.set(word, before === undefined || before === marked ? marked : null)
+      }
       redirect = null
       appending = false
     }
     word = null
+    marked = braced = ''
+    ofDollar = 0
     expanding = false
   }
   /** In the pattern of a case, and not at the esac that ends it, like esac|cat. */
@@ -264,6 +338,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
     if (group && (ended.outputs?.length ?? 0) > 0) ended.group = group
     // The } that ends a group is no program.
     if (call.words.length && !(call.words.length === 1 && call.words[0] === '}')) calls.push(call)
+    for (const inner of inBrackets(call)) calls.push(...callsInside(inner, parts))
     call = { words: [], stdin: '' }
     if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
     else if (ended.words.length === 0 && ended.piped) call = carried(ended)
@@ -275,12 +350,19 @@ function readSh(text: string, outer?: LineParts): Call[] {
   let quoted = false
   /** The word so far has a $ or ` that the shell expands, see `Call.literal`. */
   let expanding = false
-  const add = (more: string, fromQuotes = false) => {
+  /** `marks`: the same with what stands before its letters in `Call.marked`, and `braces`, with those of `BRACES`. */
+  const add = (more: string, fromQuotes = false, marks = asText(more), braces = more) => {
     if (!fromQuotes && /[$`]/.test(more)) expanding = true
     // The name of a variable ends where quotes or a \ start or end, like f of "$f"test, $f'test' or $f\x, which the shell
     // reads as ${f}test, as the review of c8796fd found scripts/"$f"test.sh read as $ftest, one never tried as empty.
-    if (word !== null && (fromQuotes || quoted) && /^\w/.test(more)) word = word.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
+    if (word !== null && (fromQuotes || quoted) && /^\w/.test(more)) {
+      word = word.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
+      marked = marked.replace(/(?<!\uE003)\$([A-Za-z_]\w*)$/, '$${$1}')
+      braced = braced.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
+    }
     word = (word ?? '') + more
+    marked += marks
+    braced += braces
     quoted = fromQuotes
   }
   /** The word so far ends with a $, like $$ before '…', the number of the shell. */
@@ -298,7 +380,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
       const end = endOfAnsiQuotes(text, i + 1)
       const ansi = ansiText(text.slice(i + 2, end))
       if (ansi === null) expanding = true
-      add(ansi ?? '$()', true)
+      add(ansi ?? '$()', true, ansi === null ? '$()' : asText(ansi))
       i = end
     } else if (c === '$' && next === '"' && !afterDollar()) {
       // $"…" of bash, text in the language of the user, is that of the quotes after it.
@@ -308,29 +390,46 @@ function readSh(text: string, outer?: LineParts): Call[] {
       i = end
     } else if (c === '"') {
       const end = endOfDoubleQuotes(text, i)
-      const inside = text.slice(i + 1, end)
+      let inside = text.slice(i + 1, end)
       if (/[$`]/.test(inside.replace(/\\./g, '').replace(HOME_WORD, ''))) expanding = true
-      for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner, parts))
-      add(inside.replace(/\\(["\\$`])/g, '$1'), true)
+      for (const inner of substitutionsIn(inside)) calls.push(...callsInside(inner, parts))
+      inside = inside.replace(SPLIT_IN_QUOTES, '$${$2}')
+      const marks = inside.replace(/\\(["\\$`])/g, (_, letter: string) => asText(letter))
+      add(inside.replace(/\\(["\\$`])/g, '$1'), true, marks)
       i = end
+    } else if (RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
+      throw new UnreadableLine('The line runs commands in the braces after a $.')
+    } else if (c === '$' && !afterDollar() && ofZsh(text, i)) {
+      // ${=NAME} and the like, whose ( and = are no words of the line.
+      const value = ofZsh(text, i)
+      add(value?.word ?? '', false, SPLITS + value?.word)
+      i += (value?.length ?? 1) - 1
+    } else if (c === '$' && !afterDollar() && cutAt(text, i)) {
+      // ${name%% *}: one word, in which nothing runs.
+      const cut = cutAt(text, i) ?? ''
+      add(cut, false, SPLITS + cut)
+      i += cut.length - 1
     } else if (c === '$' && next === '(') {
-      const end = endOfParentheses(text, i + 1)
-      calls.push(...callsInSh(text.slice(i + 2, end), parts))
-      add('$()')
+      // $((n + 1)) is a number, in which only a $( … ) runs.
+      const count = afterDollar() ? null : countAt(text, i, callsInSh)
+      const end = count ? i + count.length - 1 : endOfParentheses(text, i + 1)
+      for (const inner of count?.runs ?? [text.slice(i + 2, end)]) calls.push(...callsInside(inner, parts))
+      add('$()', false, `${SPLITS}${text.slice(i, end + 1)}`)
       i = end
     } else if ((c === '<' || c === '>') && next === '(' && word === null) {
       // A file made by a command, like bash <(curl …) or tee >(sh): what goes into >( … ) comes through a pipe of its own.
       const end = endOfParentheses(text, i + 1)
-      const inner = callsInSh(text.slice(i + 2, end), parts)
-      calls.push(...(c === '>' ? inner.map((found, n) => (n === 0 ? { ...found, piped: true } : found)) : inner))
-      add('$()')
+      const inner = (c === '>' ? callsInSh : callsInside)(text.slice(i + 2, end), parts)
+      if (c === '>' && inner[0]) inner[0].piped = true
+      calls.push(...inner)
+      add('$()', false, `${SPLITS}$()`)
       i = end
     } else if (c === '`') {
-      const end = indexOrEnd(text, '`', i + 1)
-      calls.push(...callsInSh(text.slice(i + 1, end), parts))
-      add('$()')
+      const end = endOfBackticks(text, i)
+      calls.push(...callsInside(inBackticks(text.slice(i + 1, end)), parts))
+      add('$()', false, `${SPLITS}$()`)
       i = end
-    } else if (c === '#' && word === null) {
+    } else if (c === '#' && word === null && !ONLY_LIKE_SPACE.test(text.charAt(i - 1))) {
       i = indexOrEnd(text, '\n', i) - 1
     } else if (c === '<' && next === '<' && text.charAt(i + 2) === '<') {
       // A herestring, like bash <<< '…': the next word is its input.
@@ -338,23 +437,26 @@ function readSh(text: string, outer?: LineParts): Call[] {
       redirect = 'string'
       i += 2
     } else if (c === '<' && next === '<' && text.charAt(i + 2) !== '<') {
-      const match = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(text.slice(i))
+      const found = heredocAt(text, i)
       endWord()
-      if (match) heredocs.push({ end: match[3] ?? '', tabs: match[1] === '-', call })
-      if (match && match[2] === '') call.expands = true
-      i += (match?.[0].length ?? 2) - 1
+      if (found && (call.stdin !== '' || heredocs.some((heredoc) => heredoc.call === call))) call.several = true
+      if (found) heredocs.push({ ...found, call })
+      if (found?.expands) call.expands = true
+      i += (found?.length ?? 2) - 1
     } else if (c === '\n') {
       endWord()
       const looks = pattern === call.words.length
       endCall()
       parts.endLine()
       if (looks) pattern = 0
-      for (const { end, tabs, call: reader } of heredocs) {
-        const lines = text.slice(i + 1).split('\n')
-        const last = lines.findIndex((line) => (tabs ? line.trimStart() : line) === end)
-        const body = lines.slice(0, last === -1 ? undefined : last)
-        reader.stdin += body.join('\n')
-        i += [...body, end].join('\n').length + 1
+      for (const { end, tabs, expands, call: reader } of heredocs) {
+        const last = endOfHeredoc(text, i, end, tabs)
+        const body = text.slice(i + 1, last?.from ?? text.length).replace(/\n$/, '')
+        reader.stdin += body
+        // What the shell runs in it while it makes the text, like $(…) after << without quotes.
+        for (const inner of expands ? substitutionsIn(body) : []) calls.push(...callsInside(inner, parts))
+        // Without its end it may be none, like the << of (( 1 << 2 )), and what comes after it is of the line.
+        if (last) i = last.at
       }
       heredocs = []
     } else if (isPattern() && (c === '|' || (c === '(' && word === null && call.words.length === pattern))) {
@@ -439,7 +541,11 @@ function readSh(text: string, outer?: LineParts): Call[] {
     } else if (/\s/.test(c)) {
       endWord()
     } else {
-      add(c)
+      const spreads = /[*?[]/.test(c) || (c === '{' && next !== '}')
+      const isOfDollar = ofDollar > 0 || (c === '{' && afterDollar())
+      if (isOfDollar && (c === '{' || c === '}')) ofDollar += c === '{' ? 1 : -1
+      const marks = spreads ? SPREADS + c : /[$`]/.test(c) ? SPLITS + c : c
+      add(c, false, marks, isOfDollar ? c : (BRACES[c] ?? c))
     }
   }
   endCall()
@@ -454,10 +560,74 @@ function readSh(text: string, outer?: LineParts): Call[] {
       } else {
         inner.stdin = from.stdin
         if (from.expands) inner.expands = true
+        if (from.several) inner.several = true
+        if (to.length > 1) inner.shares = to.filter((other) => other !== inner)
       }
     }
   if (parts.isPlain) for (const each of calls) delete each.part
   return calls
+}
+
+/** The most words that the braces of one may make, and the most braces in it: a line with more counts as unreadable. */
+const MOST_OF_BRACES = 1000
+const MOST_BRACES = 200
+
+/**
+ * The words that bash and zsh make of one before anything runs, like git push of {git,push} and of git p{u..u}sh: `null`
+ * for one that they leave as it is, like {} or HEAD@{1}. `word` has the letters of `BRACES` for those outside quotes.
+ * One that counts, like v{1..30}, stays as it is: numbers make no command.
+ */
+function wordsOfBraces(word: string): string[] | null {
+  if (!word.includes(CLOSES) || !/\uE005|\uE007\uE007/.test(word)) return null
+  if (word.split(OPENS).length > MOST_BRACES) throw new UnreadableLine('The line has too many braces to read.')
+  const made = spread(word)
+  if (made.length === 1 && made[0] === word) return null
+  const asWritten = (one: string) => Object.entries(BRACES).reduce((text, [c, own]) => text.replaceAll(own, c), one)
+  return made.map(asWritten).filter((one) => one !== '')
+}
+
+/** As bash does it: a } ends only braces with a comma or a .. of their own, so that {a},b} is a} and b. */
+function spread(word: string): string[] {
+  for (let at = word.indexOf(OPENS); at !== -1; at = word.indexOf(OPENS, at + 1)) {
+    const parts: string[] = []
+    let from = at + 1
+    let depth = 0
+    let isRange = false
+    // A word that begins with {} is none.
+    if (at === 0 && word[1] === CLOSES) continue
+    for (let n = from; n < word.length; n++) {
+      if (word[n] === OPENS) depth++
+      else if (depth > 0) depth -= word[n] === CLOSES ? 1 : 0
+      else if (word[n] === PARTS) {
+        parts.push(word.slice(from, n))
+        from = n + 1
+      } else if (word[n] === DOT && word[n + 1] === DOT && word[n + 2] !== CLOSES) isRange = true
+      else if (word[n] === CLOSES && (isRange || parts.length > 0)) {
+        parts.push(word.slice(from, n))
+        const inside = word.slice(at + 1, n)
+        // Also with a comma of others in them, or one in quotes, it takes these away.
+        const made = /[,\uE005]/.test(inside) ? parts.flatMap(spread) : lettersOf(inside)
+        const inner = made.length > 0 ? made : [word.slice(at, n + 1)]
+        const rest = spread(word.slice(n + 1))
+        if (inner.length * rest.length > MOST_OF_BRACES)
+          throw new UnreadableLine('The braces of the line make too many words to read.')
+        return inner.flatMap((one) => rest.map((more) => `${word.slice(0, at)}${one}${more}`))
+      }
+    }
+  }
+  return [word]
+}
+
+const OF_LETTERS = new RegExp(`^([A-Za-z])${DOT}{2}([A-Za-z])(?:${DOT}{2}-?(\\d+))?$`)
+/** The letters of a..e or a..e..2 in braces. */
+function lettersOf(range: string): string[] {
+  const [, first, last, step = '1'] = OF_LETTERS.exec(range) ?? []
+  if (first === undefined || last === undefined) return []
+  const [from, to] = [first.charCodeAt(0), last.charCodeAt(0)]
+  const letters: string[] = []
+  for (let n = 0; n <= Math.abs(to - from); n += Number(step) || 1)
+    letters.push(String.fromCharCode(from + (to < from ? -n : n)))
+  return letters
 }
 
 /**
@@ -475,6 +645,14 @@ function carried({ producer }: Call): Call {
  */
 export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)$/s
 
+/** Names of variables that only a script itself looks at: small letters, but those of zsh, and one or two capitals. */
+export const isScriptName = (name: string): boolean =>
+  (/^[a-z_][a-z\d_]*$/.test(name) &&
+    !/^(f?path|cdpath|mailpath|manpath|module_path|fignore|prompt|psvar|watch|histchars|\w*aliases|functions|commands|options|parameters|dis_\w+|\w*_proxy|ps\d)$/.test(
+      name,
+    )) ||
+  /^[A-Z]{1,2}\d?$/.test(name)
+
 /** Words of sh and zsh that only shape the line in front of the program of a call, like then in if …; then psql …; fi. */
 const RESERVED = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'coproc'])
 
@@ -486,7 +664,9 @@ const RESERVED = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while',
  * - with the files of < and > after the other words, wherever they stood, so that 2>/dev/null git push … is git push,
  *   also after sudo, and >nul git push … of cmd too; before, the first file was taken for the program;
  * - and only files, with one to read, like $(< ~/.npmrc), which bash reads like $(cat ~/.npmrc), or < ~/.npmrc alone,
- *   which zsh shows, are read by cat, as the re-review of cc88d93 found.
+ *   which zsh shows, are read by cat, as the re-review of cc88d93 found;
+ * - and only files to write, like ( npm test ) > test.log or > test.log alone, are : > test.log, which runs nothing:
+ *   before, the log of the last time was read as a script that the line runs.
  */
 function asRun(all: string[], allFiles: boolean[], reads: boolean, sh: boolean): string[] {
   let start = 0
@@ -501,6 +681,7 @@ function asRun(all: string[], allFiles: boolean[], reads: boolean, sh: boolean):
   const others = words.filter((_, n) => files[n] !== true)
   const ordered = [...others, ...words.filter((_, n) => files[n] === true)]
   const program = others.some((word) => !(sh && ASSIGNMENT.test(word)))
+  if (sh && !reads && others.length === 0 && ordered.length > 0) return [':', ...ordered]
   return program || !reads ? ordered : ['cat', ...ordered]
 }
 
@@ -576,17 +757,90 @@ function endOfDoubleQuotes(text: string, start: number): number {
     if (text[i] === '\\') i++
     else if (text[i] === '"') return i
     else if (text[i] === '$' && text[i + 1] === '(') i = endOfParentheses(text, i + 1)
+    else if (text[i] === '`') {
+      // The quotes in `…` are of its own command, like in "`echo "'"`".
+      const end = endOfBackticks(text, i)
+      if (end < text.length) i = end
+    }
   }
   return text.length
+}
+
+/** The index of the ` that ends `…`, whose first ` is at `start`: one after a \ is of the command in it. */
+function endOfBackticks(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++
+    else if (text[i] === '`') return i
+  }
+  return text.length
+}
+
+/** The command in `…`, where a \ in front of `, $ or \ only says that they are of it, like in `echo \`date\``. */
+const inBackticks = (text: string) => text.replace(/\\([`$\\])/g, '$1')
+
+/** In braces a variable of zsh whose value is split into words, like =NAME, (z)NAME or (s: :)NAME, or NAME alone. */
+const SPLIT = String.raw`\{(?:\((?:[zf@]|s([:,.|/])[^(){}"'\`$\\]{0,3}\1)+\))?[=~^]*([A-Za-z_]\w*)\}`
+const SPLIT_IN_QUOTES = new RegExp(`\\$${SPLIT}`, 'g')
+const SPLITS_VALUE = new RegExp(`^\\$(?:${SPLIT}|[~^]{0,2}=[~^]{0,2}([A-Za-z_]\\w*))`)
+/** One that zsh changes otherwise, like ${(U)NAME}, or that of the variable whose name another one has. */
+const CHANGED = /^\$\{\([^(){}"'`$\\]*\)[^(){}"'`$\\\s]*\}/
+/**
+ * What stands in a text at a $ that begins a variable as only zsh writes it: `word` as sh calls it, which splits the
+ * value of $NAME too, or as it stands there, where nobody can tell its value.
+ */
+function ofZsh(text: string, at: number): { word: string; length: number } | undefined {
+  const rest = text.slice(at, at + LONGEST)
+  const [split, , braced, bare] = SPLITS_VALUE.exec(rest) ?? []
+  const word = `\${${braced ?? bare}}`
+  if (split !== undefined && split !== word) return { word, length: split.length }
+  const [changed] = CHANGED.exec(rest) ?? []
+  return changed === undefined ? undefined : { word: changed, length: changed.length }
+}
+/** ${ …; } and ${| …; } of bash 5.3 and zsh, which run what stands in them like $( … ). */
+const RUNS_IN_BRACES = /^\$\{[\s|]/
+
+/** A letter that only looks like a space: after it no # begins a comment, which would hide what comes, like a no-break space. */
+const ONLY_LIKE_SPACE = /[^\S \t\n]/
+
+/** A heredoc: the line that ends its text, whether the tabs in front of each line go, and whether the shell expands it. */
+interface Heredoc {
+  end: string
+  tabs: boolean
+  expands: boolean
+}
+
+/**
+ * The heredoc whose << is at `start`, with the length of << and its word: a quote or a \ anywhere in the word is no
+ * letter of it, like <<EO\F and <<"E"OF, and leaves the text as it is. `null` where no word comes after it.
+ */
+function heredocAt(text: string, start: number): (Heredoc & { length: number }) | null {
+  const tabs = text[start + 2] === '-'
+  let at = start + (tabs ? 3 : 2)
+  while (text[at] === ' ' || text[at] === '\t') at++
+  const from = at
+  let end = ''
+  let expands = true
+  for (; at < text.length && !/[ \t\n;&|<>()]/.test(text.charAt(at)); at++) {
+    const c = text.charAt(at)
+    if (/['"\\]/.test(c)) expands = false
+    if (c === '\\') end += text.charAt(++at)
+    else if (c === "'" || c === '"') {
+      const stop = c === '"' ? endOfDoubleQuotes(text, at) : indexOrEnd(text, "'", at + 1)
+      const inside = text.slice(at + 1, stop)
+      end += c === '"' ? inside.replace(/\\(["\\$`])/g, '$1') : inside
+      at = stop
+    } else end += c
+  }
+  return at === from ? null : { end, tabs, expands, length: at - start }
 }
 
 /**
  * The index of the ) that ends ( … ), whose ( is at `start`. The text of a heredoc in it and a comment are no words, so
  * their quotes end nothing: git commit -m "$(cat <<'EOF' … It's … EOF )" && git push hid everything after it.
  */
-function endOfParentheses(text: string, start: number): number {
+export function endOfParentheses(text: string, start: number): number {
   let depth = 0
-  let heredocs: { end: string; tabs: boolean }[] = []
+  let heredocs: Heredoc[] = []
   for (let i = start; i < text.length; i++) {
     const c = text[i]
     if (c === '\\') i++
@@ -594,17 +848,16 @@ function endOfParentheses(text: string, start: number): number {
     else if (c === '"') i = endOfDoubleQuotes(text, i)
     else if (c === '(') depth++
     else if (c === ')' && --depth === 0) return i
-    else if (c === '#' && /[\s;&|(]/.test(text[i - 1] ?? '') && text.includes('\n', i)) i = text.indexOf('\n', i) - 1
+    else if (c === '#' && /[ \t\n;&|(]/.test(text[i - 1] ?? '') && text.includes('\n', i)) i = text.indexOf('\n', i) - 1
     else if (c === '<' && text.startsWith('<<<', i)) i += 2
     else if (c === '<' && text[i + 1] === '<') {
-      const match = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(text.slice(i, i + 200))
-      if (match) heredocs.push({ end: match[3] ?? '', tabs: match[1] === '-' })
-      i += (match?.[0].length ?? 2) - 1
+      const found = heredocAt(text, i)
+      if (found) heredocs.push(found)
+      i += (found?.length ?? 2) - 1
     } else if (c === '\n' && heredocs.length > 0) {
       for (const { end, tabs } of heredocs) {
-        const after = endOfHeredoc(text, i, end, tabs)
         // Without its end it is none, like the << of $((1 << 2)).
-        if (after !== null) i = after
+        i = endOfHeredoc(text, i, end, tabs)?.at ?? i
       }
       heredocs = []
     }
@@ -612,32 +865,49 @@ function endOfParentheses(text: string, start: number): number {
   return text.length
 }
 
-/** The index of the last letter of the line that ends a heredoc whose text begins after the line end at `from`. */
-function endOfHeredoc(text: string, from: number, end: string, tabs: boolean): number | null {
-  for (let at = from + 1; at <= text.length; ) {
-    const stop = indexOrEnd(text, '\n', at)
-    const line = text.slice(at, stop)
-    if ((tabs ? line.trimStart() : line) === end) return stop - 1
-    at = stop + 1
+/** Where the line begins that ends a heredoc whose text begins after the line end at `start`, and its last letter. */
+function endOfHeredoc(text: string, start: number, end: string, tabs: boolean): { from: number; at: number } | null {
+  for (let from = start + 1; from <= text.length; ) {
+    const stop = indexOrEnd(text, '\n', from)
+    const line = text.slice(from, stop)
+    if ((tabs ? line.replace(/^\t+/, '') : line) === end) return { from, at: stop - 1 }
+    from = stop + 1
   }
   return null
 }
 
 function substitutionsIn(text: string): string[] {
   const found: string[] = []
+  withSubstitutions(text, (inside) => {
+    found.push(inside)
+    return ''
+  })
+  return found
+}
+
+/** A text with what `make` gives in the place of each $( … ) and ` … ` in it, as the shell finds them there. */
+export function withSubstitutions(text: string, make: (inside: string) => string): string {
+  let made = ''
+  let from = 0
   for (let i = 0; i < text.length; i++) {
+    const isNew = text[i] === '$' && text[i + 1] === '('
     if (text[i] === '\\') i++
-    else if (text[i] === '$' && text[i + 1] === '(') {
-      const end = endOfParentheses(text, i + 1)
-      found.push(text.slice(i + 2, end))
+    else if (RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
+      throw new UnreadableLine('The line runs commands in the braces after a $.')
+    } else if (isNew || text[i] === '`') {
+      const count = isNew && text[i - 1] !== '$' ? countAt(text, i, callsInSh) : null
+      const end = count ? i + count.length - 1 : isNew ? endOfParentheses(text, i + 1) : endOfBackticks(text, i)
+      made += text.slice(from, i)
+      // A sum stays as it stands, because only the shell knows what comes out of it, but what runs in it is given too.
+      if (count) {
+        for (const run of count.runs) make(run)
+        made += text.slice(i, end + 1)
+      } else made += make(isNew ? text.slice(i + 2, end) : inBackticks(text.slice(i + 1, end)))
       i = end
-    } else if (text[i] === '`') {
-      const end = indexOrEnd(text, '`', i + 1)
-      found.push(text.slice(i + 1, end))
-      i = end
+      from = end + 1
     }
   }
-  return found
+  return made + text.slice(from)
 }
 
 /** Codex wraps every command in a shell. The user wants to see the command. */
@@ -778,6 +1048,43 @@ export function programOf(path: string): string {
   const name = path.split(/[\\/]/).at(-1) ?? ''
   const bare = name.replace(/\.(exe|cmd|bat|com|ps1)$/i, '')
   return bare === name ? name : bare.toLowerCase()
+}
+
+/** The shells of macOS and Linux, by their names. */
+export const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'mksh', 'ash', 'csh', 'tcsh'])
+
+/**
+ * What a shell runs by its words: the line of -c, a file, or its input, like sh -s, sh - or sh with nothing else. The
+ * line of -c is the first word that is not an option, also after others like -x. 'nothing' with -n or -o noexec, which
+ * only read the line or the file, like bash -n deploy.sh, as the re-review of 65dbce5 asked (R5-3); not for what comes
+ * in, nor with -i, where a shell that talks to a person runs it anyway.
+ */
+export function shellRuns(args: readonly string[]): { line: string } | { file: string } | 'input' | 'nothing' {
+  let line = false
+  let noexec = false
+  let interactive = false
+  const runs = (takes: { line: string } | { file: string } | 'input') =>
+    noexec && !interactive && takes !== 'input' ? 'nothing' : takes
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--') {
+      const next = args[i + 1]
+      return runs(line ? { line: next ?? '' } : next === undefined || next === '-' ? 'input' : { file: next })
+    }
+    if (arg === '-') return runs(line ? { line: '' } : 'input')
+    // Options with a value, like -o pipefail, also after others in their word, like -euo pipefail.
+    const isValued = /^[-+][a-zA-Z]*[oO]$|^--(rcfile|init-file)$/.test(arg)
+    if (/^-[a-zA-Z]+$/.test(arg)) {
+      noexec ||= arg.includes('n') || (/o$/.test(arg) && args[i + 1] === 'noexec')
+      interactive ||= arg.includes('i')
+      if (arg.includes('c')) line = true
+      else if (arg.includes('s') && !line) return runs('input')
+    } else if (/^\+[a-zA-Z]+$/.test(arg)) {
+      if (arg.includes('n') || (/o$/.test(arg) && args[i + 1] === 'noexec')) noexec = false
+    } else if (!/^[-+]/.test(arg)) return runs(line ? { line: arg } : { file: arg })
+    if (isValued) i++
+  }
+  return runs(line ? { line: '' } : 'input')
 }
 
 /** A command of cmd itself and what stands right behind it, but not a file like start.bat. */

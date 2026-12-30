@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { type ChatEvent, leftText, type TurnEvent } from '@vecdo/protocol'
 import type { ReactElement } from 'react'
 import { afterEach, beforeAll, expect, test } from 'vitest'
@@ -54,6 +56,12 @@ function button(container: HTMLElement, words: string): HTMLElement {
   if (!found) throw new Error(`no button "${words}" in:\n${textOf(container)}`)
   return found
 }
+/** What the mark of what goes on says to who points at it and who hears the screen. */
+const mark = (container: HTMLElement) =>
+  container
+    .all()
+    .find((element) => element.getAttribute('role') === 'img' && element.hasAttribute('title'))
+    ?.getAttribute('aria-label')
 const click = (element: HTMLElement) => React.act(() => void dispatch(element, new FakeEvent('click')))
 function dot(container: HTMLElement, n: number) {
   const found = container.all().filter((element) => element.hasAttribute('data-dot'))[n]
@@ -118,31 +126,42 @@ const deciderCard = (...whats: string[]): CardLeft => ({
   decisionId: null,
 })
 
-/** An agent's card with a sign-in that waits, and what went to the agent. */
-function signingCard(id: string, wrap: (element: ReactElement) => ReactElement = (element) => element) {
+/** An agent's card with a sign-in that waits, and what went to the agent. `signals`: what ended each sign-in. */
+function signingCard(
+  id: string,
+  wrap: (element: ReactElement) => ReactElement = (element) => element,
+  left = agentCard('Figma'),
+) {
   const signing = deferred()
   const sent: string[] = []
+  const signals: AbortSignal[] = []
   const view = mount(
     wrap(
       card({
-        ...{ id, left: agentCard('Figma'), text: '', open: true, answered: null, source: 'agent' },
+        ...{ id, left, text: '', open: true, answered: null, source: 'agent' },
         onAnswers: async (words: string) => void sent.push(words),
-        onSignIn: () => signing.promise,
+        onSignIn: (_, signal) => {
+          signals.push(signal)
+          return signing.promise
+        },
       }),
     ),
   )
-  return { ...view, signing, sent }
+  return { ...view, signing, sent, signals }
 }
 
 test('under StrictMode, as `pnpm app` runs it, a sign-in that worked answers its thing and the card goes on', async () => {
   const id = `strict:${crypto.randomUUID()}`
   const view = signingCard(id, strict)
   click(button(view.container, 'Sign in to Figma'))
-  expect(view.text()).toContain('Signing in to Figma…')
+  // One button for both, and that it goes on is a mark, which takes no room.
+  expect(view.text()).toContain('[Cancel]')
+  expect(view.text()).not.toMatch(/sign(ing)? in to Figma/i)
+  expect(mark(view.container)).toBe('Signing in to Figma…')
   view.signing.resolve()
   await settle()
   expect(store.keptOf(id)?.answers).toEqual(['Signed in to Figma', null])
-  expect(view.text()).not.toContain('Signing in to Figma…')
+  expect(mark(view.container)).toBeUndefined()
   expect(view.text()).toContain(PRICE)
   expect(view.sent).toEqual([])
 })
@@ -180,6 +199,42 @@ test('under StrictMode, a sign-in that did not work says why in the card, and ca
   expect(view.text()).toContain('[Sign in to Figma]')
 })
 
+test('a sign-in is cancelled in the card, also after going to another thing, and that is no failure', async () => {
+  const id = `cancel:${crypto.randomUUID()}`
+  const view = signingCard(id, strict)
+  click(button(view.container, 'Sign in to Figma'))
+  click(dot(view.container, 1))
+  expect(view.text()).not.toContain('[Cancel]')
+  click(dot(view.container, 0))
+  click(button(view.container, 'Cancel'))
+  expect(view.signals.map(({ aborted }) => aborted)).toEqual([true])
+  // Until it has ended, no other one can begin.
+  expect(view.text()).toContain('Cancelling…')
+  expect(view.text()).not.toContain('Sign in to Figma')
+  view.signing.reject(new Error('Vecdo is not signed in to Figma.'))
+  await settle()
+  expect(view.text()).toContain('[Sign in to Figma]')
+  expect(view.text()).not.toContain('is not signed in')
+  expect(store.keptOf(id)?.answers ?? []).toEqual([])
+  click(button(view.container, 'Sign in to Figma'))
+  expect(view.signals.map(({ aborted }) => aborted)).toEqual([true, false])
+})
+
+test('a sign-in that worked in the moment of the Cancel is shown, and goes to the agent only with Send', async () => {
+  const id = `late:${crypto.randomUUID()}`
+  const { items, ...rest } = agentCard('Figma')
+  const view = signingCard(id, strict, { ...rest, items: items.slice(0, 1) })
+  click(button(view.container, 'Sign in to Figma'))
+  click(button(view.container, 'Cancel'))
+  view.signing.resolve()
+  await settle()
+  expect(store.keptOf(id)?.answers).toEqual(['Signed in to Figma'])
+  expect(view.sent).toEqual([])
+  click(button(view.container, 'Send the answer'))
+  await settle()
+  expect(view.sent).toEqual([`${FIGMA} — Signed in to Figma`])
+})
+
 test('a sign-in answers its thing by its place while another thing shows, and nothing goes early', async () => {
   const id = `place:${crypto.randomUUID()}`
   const view = signingCard(id)
@@ -188,7 +243,7 @@ test('a sign-in answers its thing by its place while another thing shows, and no
   click(dot(view.container, 1))
   expect(view.text()).toContain(PRICE)
   click(dot(view.container, 0))
-  expect(view.text()).toContain('Signing in to Figma…')
+  expect(mark(view.container)).toBe('Signing in to Figma…')
   click(dot(view.container, 1))
   view.signing.resolve()
   await settle()
@@ -325,21 +380,44 @@ test('the card that asks again takes the focus at the same thing, in its field a
   expect(field(second as HTMLElement).value).toBe('အခုမဝယ်ပါနဲ့')
 })
 
-test('answers to what an agent wrote go as words of the user, and those to words of the Decider do not', async () => {
-  const signed: boolean[] = []
+test('their answers go as words of the user, whoever wrote what they answer', async () => {
+  const sent: unknown[][] = []
   for (const source of ['agent', 'decider'] as const) {
     const view = mount(
       card({
         ...{ id: `signed:${crypto.randomUUID()}`, left: deciderCard('Merge #549?'), text: '', open: true },
         ...{ answered: null, source },
-        onAnswers: async (_words: string, _id: string, isTheirs: boolean) => void signed.push(isTheirs),
+        onAnswers: async (...all: unknown[]) => void sent.push(all),
       }),
     )
     type(view.container, 'ခွင့်ပြုတယ်')
     enter(view.container)
     await settle()
   }
-  expect(signed).toEqual([true, false])
+  const same = ['Merge #549? — ခွင့်ပြုတယ်', expect.any(String)]
+  expect(sent).toEqual([same, same])
+  // What the app puts together itself is all that goes without its signature (`EngineClient.write`): what says "go on",
+  // and the button that has the agent bring in the main branch.
+  const at = join(import.meta.dirname, '../src/renderer')
+  const starts = readdirSync(at, { recursive: true, encoding: 'utf8' })
+    .filter((path) => /\.tsx?$/.test(path))
+    .flatMap((path) =>
+      readFileSync(join(at, path), 'utf8')
+        .split('\n')
+        .filter((line) => /request\(\s*['"`]turn\.start/.test(line))
+        .map((line) => `${path.replaceAll('\\', '/')}: ${line.trim()}`),
+    )
+  expect(starts.toSorted()).toEqual([
+    "task/LimitCard.tsx: return state.client.request('turn.start', { ...turn, text: CONTINUE })",
+    "task/TaskView.tsx: await client.request('turn.start', { id, ...toItself(wordsOnly(words)) })",
+  ])
+  const task = readFileSync(join(at, 'task/TaskView.tsx'), 'utf8').split('\n')
+  const lines = task.map((line) => line.trim()).filter((line) => !/^(\/|\*)/.test(line))
+  expect(lines.filter((line) => /(?<![\w.])say\b/.test(line))).toEqual([
+    'const say = async (words: string) => {',
+    expect.stringMatching(/^say\(CONTINUE\)\.catch\(/),
+    'onAskAgent={say}',
+  ])
 })
 
 test('a failed send waits for a click; Change after it goes with a new id', async () => {

@@ -2,9 +2,12 @@ import {
   type Account,
   ago,
   BEFORE_RESET_MS,
+  budgetLeft,
   type Chat,
+  dollars,
   type Family,
   isPaused,
+  isUsedUp,
   type LimitWindow,
   LOW_LEFT,
   leftIsKnown,
@@ -18,8 +21,9 @@ import {
   percentLeft,
   runsOutAt,
   weekResetsAt,
+  wholeCents,
 } from '@vecdo/protocol'
-import { budgetRow, clock, moment } from '../composer/limits.ts'
+import { budgetName, budgetRow, clock, keyLeft, moment, nextMonth } from '../composer/limits.ts'
 import { missingLogins } from '../settings/plan.ts'
 
 // What the Accounts page shows, without React, so that tests can check it.
@@ -67,7 +71,7 @@ const countsFor = (window: LimitWindow, model: string | null) =>
  */
 export function resetOf(account: Account, model: string | null, now = Date.now()): string | null {
   if (account.kind === 'key') {
-    if (account.spent <= 0) return '—'
+    if (account.spent <= 0 || account.budget === null) return '—'
     const next = new Date(now)
     next.setMonth(next.getMonth() + 1, 1)
     return next.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
@@ -169,15 +173,15 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
   const count = workingOn(account, chats)
   const working = count === 0 ? 'None' : count === 1 ? '1 task' : `${count} tasks`
   if (account.kind === 'key') {
-    const budget = budgetRow(account, now)
-    const percent = account.budget ? (Math.max(0, account.budget - account.spent) / account.budget) * 100 : 0
+    const { left, low, when } = budgetRow(account, now)
+    const none = account.budget === null
     return {
-      plan: `Up to $${account.budget ?? 0} a month`,
+      plan: budgetName(account.budget),
       email: '',
-      bars: Math.ceil(percent / (100 / BARS)),
-      left: budget.left,
-      low: budget.low,
-      resets: budget.when.replace('Resets', 'resets'),
+      bars: none ? 0 : Math.ceil(((budgetLeft(account) ?? 0) / (account.budget ?? 1)) * BARS),
+      left: none ? 'Asks' : left,
+      low,
+      resets: none ? 'before it spends' : when.replace('Resets', 'resets'),
       week: '–',
       working,
       signedIn: true,
@@ -222,6 +226,75 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     working,
     signedIn: true,
   }
+}
+
+/**
+ * What is left of an API key, for a row to tick or pick it: always the amounts, also at the end of its budget. `why`:
+ * nothing starts on it by itself now.
+ */
+export function keyState(
+  account: Account,
+  now = Date.now(),
+): { text: string; low: boolean; closed: boolean; why: string | null } {
+  if (account.budget === null) return { text: 'No monthly budget', low: false, closed: true, why: null }
+  const why = isUsedUp(account) ? `Used up until ${nextMonth(now)}` : isPaused(account, now) ? 'Paused' : null
+  return { text: `${keyLeft(account)} this month`, low: budgetRow(account, now).low, closed: why !== null, why }
+}
+
+/** For the mark beside the amounts of a key: until when its budget is used up, and what became of its tasks. */
+export const usedUpWords = (now = Date.now()): string =>
+  `Used up until ${nextMonth(now)}. What worked with it stopped at a safe point, and nothing is lost.`
+
+/** What a key begins with, in US dollars a month, until the user types something else. */
+export const FIRST_BUDGET = 20
+/** The most that the engine takes. */
+const MOST_BUDGET = 100_000
+
+/**
+ * The budget that the user typed, in US dollars: also like "$20", "1,000", "7,50" or with Burmese digits. `null`: it says
+ * no amount that a budget can be.
+ */
+export function typedBudget(typed: string): number | null {
+  const plain = typed
+    .replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))
+    .replace(/[\s$]/g, '')
+    .replace(/,(?=\d{3}(\D|$))/g, '')
+    .replace(',', '.')
+  if (!/^\d+(\.\d*)?$/.test(plain)) return null
+  const usd = Math.floor(Number(plain) * 100 + 1e-6) / 100
+  return usd > 0 && usd <= MOST_BUDGET ? usd : null
+}
+
+/** What a new budget means now, under the field of it. `null` while it says no amount. */
+export function budgetMeans({ spent }: Pick<Account, 'spent'>, budget: number | null): string | null {
+  if (budget === null) return null
+  const left = budgetLeft({ budget, spent })
+  return left
+    ? `${dollars(wholeCents(left))} is left for this month then, and nobody is asked for it.`
+    : `${dollars(wholeCents(spent))} is spent this month already, so its tasks stop at a safe point.`
+}
+
+/**
+ * The end of the budget of a key, under words that say already that it is used up: how much was spent and when the budget
+ * starts again. `more`, for the title: the new month begins with the whole budget, but what had stopped waits for the user
+ * then too, or goes on with a login.
+ */
+export const budgetEnded = (
+  { budget, spent }: Pick<Account, 'budget' | 'spent'>,
+  now = Date.now(),
+): { text: string; more: string } => ({
+  text: `${dollars(wholeCents(spent))} of ${dollars(budget ?? 0)} spent · starts again on ${nextMonth(now)}`,
+  more: 'It stopped at a safe point, and nothing is lost. It does not go on with this key by itself, also not in the new month.',
+})
+
+/**
+ * What the tasks of Vecdo Bot may cost at most in this month while they may take a ticked key by themselves: all that is
+ * left of the budgets of these. `null`: no ticked key has anything left.
+ */
+export function mostWith(keys: readonly Account[], ticked: readonly string[]): string | null {
+  const open = keys.filter((key) => ticked.includes(key.id) && !isUsedUp(key))
+  const left = open.reduce((sum, key) => sum + (budgetLeft(key) ?? 0), 0)
+  return wholeCents(left) > 0 ? dollars(wholeCents(left)) : null
 }
 
 /**
