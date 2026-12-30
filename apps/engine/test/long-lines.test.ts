@@ -38,7 +38,8 @@ test('a path of very many folders, and a line with very many places', () => {
   const many = each(5_000, (n) => `/srv/a/f${n}`).join(' ')
   expect(unnamed(`cat ${many}`)).toEqual(['more than 100 places in one line'])
   expect(unnamed('bash ship.sh', [`cat ${many}`])).toEqual(['more than 100 places in one line'])
-  expect(unnamed(`cat ${each(100, (n) => `/srv/a/f${n}`).join(' ')}`)).toEqual([])
+  // These they name, also on Windows, where /srv/a would be one of a drive.
+  expect(unnamed(`cat ${each(100, (n) => `~/Library/Fonts/f${n}`).join(' ')}`)).toEqual([])
 })
 
 test('a script with very many commands, or with what looks like the value of a variable in very many ways', () => {
