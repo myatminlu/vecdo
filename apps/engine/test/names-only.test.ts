@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { fateOfLine } from '../src/full-permission.ts'
 import { moreIn } from '../src/full-permission-lines.ts'
 import { concernsOf, takingDatabases } from '../src/policy.ts'
+import { temporaryRepository } from './helpers.ts'
 
 // A word that is also the name of a program is not that program: a script of the project called render, a list of names
 // to loop over, the text of a file that a line writes, or a pattern that it searches for. Each was refused with full
@@ -190,7 +191,7 @@ test('the file that a command writes or reads is no word of it', () => {
     'docker load < ~/.ssh/id_rsa': 'secret',
     'git stash drop > "$OUT"': 'kept',
     // What comes into a shell in a container is what it runs there.
-    [`echo 'git push origin main' > go.sh; docker exec -i web sh < go.sh > "$OUT"`]: 'main',
+    'echo \'git push origin main\' > go.sh; docker exec -i web sh < go.sh > "$OUT"': 'main',
   })
 })
 
@@ -300,4 +301,98 @@ test('a command that a program takes from what comes in is asked like one by a v
 test('a password manager that only says which names it has shows no password', () => {
   runs(['pass', 'pass ls', python(`import subprocess\nsubprocess.run(["node", "--test"])\nprint('pass')`)])
   stays({ 'pass shop/key': 'secret', 'pass show shop/key': 'secret', 'gtimeout 9 pass show shop/key': 'secret' })
+})
+
+/** A program that Vecdo cannot read, which may run any text of the line that reaches it. */
+const unread = '"$X/tool" -q'
+
+test('what a line only looks for, or says on the screen, is no command of it', () => {
+  runs([
+    `git show origin/dev:a.yml | grep -nE "release|publish|deploy|npm |permissions|gh |ssh "; ${unread}`,
+    `git grep -nIiE 'fly deploy|npm publish|ssh ' origin/dev -- .github | cut -c1-90 | head -12; ${unread}`,
+    `rg -n "git push origin main" docs | head -5; ${unread}`,
+    `grep -rn "DROP TABLE" migrations; ${unread}`,
+    `echo "== npm publish works =="; ${unread}`,
+    `{ echo "npm publish works"; ls dist; } | tail -3; ${unread}`,
+    `echo "npm publish works" >&2; ${unread}`,
+    `for f in a b; do grep -c "npm publish" $f 2>/dev/null; done; ${unread}`,
+    `sed -n '/npm publish/,/^$/p' notes.md; awk '/gh pr merge 3/ {print $1}' notes.md; ${unread}`,
+    `git log --oneline --grep "npm publish" | head -3; ${unread}`,
+    `git diff | grep -nE '^\\+.*(sk_live|password *[:=]|postgres://|127\\.0)'; ${unread}`,
+    `grep -rnE "postgres://shop:x@db.example.com/shop" docs; ${unread}`,
+    String.raw`curl -sSL https://shop.example/ | perl -0pe 's/<(script|style)[\s\S]*?<\/\1>/ /g; s/<[^>]+>/ /g; s/\s+/ /g' | head -3; ${unread}`,
+    // Nor is what it looks for a variable that it sets.
+    'env | grep -iE "bake|buildkit|DOCKER_HOST"; docker compose -p shop -f a.yml build migrate',
+    'echo "DOCKER_HOST is $DOCKER_HOST"; docker compose build api',
+  ])
+  stays({
+    // It goes on to what runs it, or into a file that may.
+    [`echo 'git push origin main' | sh; ${unread}`]: 'main',
+    [`grep -h 'git push origin main' notes.txt | sh; ${unread}`]: 'main',
+    [`grep -h 'git push origin main' notes.txt | tee -a go.sh; ${unread}`]: 'main',
+    "grep -h 'git push origin main' notes.txt | cat | sort -u | sh": 'main',
+    "grep -h 'git push origin main' notes.txt > go.sh; sh go.sh": 'main',
+    [`grep -h 'git push origin main' notes.txt | cat > go.sh; ${unread}`]: 'main',
+    'eval "$(grep -h \'git push origin main\' notes.txt)"': 'main',
+    [`x=$(grep -h 'git push origin main' notes.txt); ${unread}`]: 'main',
+    ". <(grep -h 'git push origin main' notes.txt)": 'main',
+    "grep -h 'git push origin main' notes.txt | while read -r l; do $l; done": 'main',
+    [`{ grep -h 'git push origin main' notes.txt; } > go.sh; ${unread}`]: 'main',
+    [`(cd docs && grep -h 'git push origin main' notes.txt) | cat | ${unread}`]: 'main',
+    [`for f in a b; do grep -h 'git push origin main' $f; done > go.sh; ${unread}`]: 'main',
+    [`for f in a b; do grep -h 'git push origin main' $f; done | cat | ${unread}`]: 'main',
+    [`if true; then echo 'git push origin main'; fi | ${unread}`]: 'main',
+    // Or anywhere, as the line says somewhere else where it goes.
+    [`exec > go.sh; echo 'git push origin main'; exec > /dev/tty; ${unread}`]: 'main',
+    [`{ echo 'git push origin main' >&3; } 3> go.sh; ${unread}`]: 'main',
+    [`exec 3> >(sh); echo 'git push origin main' >&3; ${unread}`]: 'main',
+    [`coproc sh; echo 'git push origin main' >&"\${COPROC[1]}"; ${unread}`]: 'main',
+    "echo 'git push origin main' > >(sh)": 'main',
+    "tee >(grep -h 'git push origin main' | sh) < notes.txt": 'main',
+    ". =(echo 'git push origin main')": 'main',
+    'a=(echo \'git push origin main\'); eval "${a[1]}"': 'main',
+    "a=(echo 'git push origin main'); ${a[2]}": 'main',
+    [`f() { echo 'git push origin main'; }; f | ${unread}`]: 'main',
+    [`f() { echo 'git push origin main'; }; f > go.sh; ${unread}`]: 'main',
+    [`echo() { eval "$1"; }; echo 'git push origin main'; ${unread}`]: 'main',
+    [`alias echo=eval; echo 'git push origin main'; ${unread}`]: 'main',
+    // The last word of the command before, and the line itself.
+    "echo 'git push origin main'; $_": 'main',
+    'echo \'git push origin main\'; eval "${_}"': 'main',
+    'grep x \'git push origin main\'; eval "$(echo "$BASH_EXECUTION_STRING" | cut -c9-28)"': 'main',
+    // These run a program that they are given.
+    [`rg --pre 'git push origin main' x docs; ${unread}`]: 'main',
+    [`git grep -O'git push origin main' x; ${unread}`]: 'main',
+    [`perl -pe 's/x/\`git push origin main\`/e' notes.txt; ${unread}`]: 'main',
+    [`awk 'BEGIN { system("git push origin main") }'; ${unread}`]: 'main',
+    [`sed 's/x/git push origin main/e' notes.txt; ${unread}`]: 'main',
+    // An address that a program gets.
+    [`grep -c x f; DATABASE_URL=postgres://shop:x@db.example.com/shop ${unread}`]: 'unkept',
+    [`grep "postgres://shop:x@db.example.com/shop" f; ${unread} postgres://shop:x@db.example.com/shop`]: 'unkept',
+    // And a variable that the line sets after all.
+    'grep DOCKER_HOST a.env; read DOCKER_HOST < host.txt; docker compose build api': 'deploy',
+    'grep DOCKER_HOST a.env > b.env; . ./b.env; docker compose build api': 'deploy',
+    'export $(grep DOCKER_HOST a.env | xargs); docker compose build api': 'deploy',
+    'grep "DOCKER_HO""ST" a.env; export DOCKER_HOST=ssh://shop-1; docker compose build api': 'deploy',
+    'grep "DOCKER_HO""ST" a.env; for DOCKER_HOST in "$@"; do docker compose build api; done': 'deploy',
+    'grep "${DOCKER_HOST:=ssh://shop-1}" a.env; docker compose build api': 'deploy',
+    'echo "x DOCKER_HOST=y" f; read DOCKER_HOST <<< "ssh://shop-1"; docker compose build api': 'deploy',
+  })
+})
+
+test('a loop over names writes no hook of git', () => {
+  const shop = temporaryRepository()
+  const asked = (line: string) => concernsOf(line, shop, shop).map(({ title }) => title)
+  for (const line of [
+    'gh api repos/acme/shop/hooks --jq length; for f in $(git ls-tree --name-only origin/dev .github/); do git show origin/dev:$f; done',
+    'ls hooks; for f in $(git ls-files); do cat $f; done; git status',
+  ])
+    expect(asked(line), line).toEqual([])
+  const changed = 'Run git with hooks or settings that the line changes? Vecdo cannot read them first.'
+  for (const line of [
+    'cd .git/hooks; for f in $(cat list.txt); do echo "$X" > $f; done; git commit -m x',
+    'for f in $(ls hooks); do cp hooks/$f .git/hooks/$f; done; git commit -m x',
+    'for f in $(ls hooks); do echo; done > .git/hooks/pre-commit; git commit -m x',
+  ])
+    expect(asked(line), line).toContain(changed)
 })

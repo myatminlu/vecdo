@@ -36,6 +36,7 @@ import { isEnvFile } from './env-files.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { hooksInSettings, pathInSettings, settingsFrom } from './git-settings.ts'
 import { programFolders } from './guard.ts'
+import { onlyLookedFor, onlyShown, textsShown } from './only-shown.ts'
 import { askedOfSsh, isGitServer, isHost } from './over-ssh.ts'
 import {
   type Done,
@@ -810,12 +811,13 @@ const runsThen = (concern: Concern): Concern => ({ ...alwaysAsked(concern, {}), 
  */
 function stillAsked(command: string, placed: readonly Placed[], dialect: Dialect, asked: boolean): Still | null {
   const lines = [...(judging?.lineList ?? []), command]
-  const [comes, live] = [comesIn(lines), namesLive(lines)]
+  const shown = shownIn(command, placed, dialect)
+  const [comes, live] = [comesIn(lines), namesLive(lines, command, textsShown(shown))]
   const anyway = asked || comes || live
   // `null` where its texts are too many to read, or take longer than there is time for: they are in the line, so what they
   // say may be asked, and nobody can tell.
   let says: Concern[] | null = null
-  const { texts, rests } = textsIn(command, placed)
+  const { texts, rests } = textsIn(command, placed, shown)
   try {
     says = placed.some(({ call }) => hidesInWords(call, command))
       ? null
@@ -859,15 +861,33 @@ function comesIn(lines: readonly string[]): boolean {
 
 /**
  * Whether lines name a database elsewhere or an environment that people use, which what runs unread may change, like
- * DATABASE_URL=postgres://db.example.com/shop "$X", asked as before.
+ * DATABASE_URL=postgres://db.example.com/shop "$X", asked as before. Not an address that the line of the agent only looks
+ * for or shows, like postgres:// of grep, see `shownIn`.
  */
-function namesLive(lines: readonly string[]): boolean {
-  return lines.some((line) =>
-    once(
-      'names live',
-      line,
-      () => LIVE_FILE.test(line) || (line.match(DATABASE_ADDRESS) ?? []).some((address) => !FROM_HERE.test(address)),
-    ),
+function namesLive(lines: readonly string[], own: string, shown: readonly string[]): boolean {
+  const addressesIn = (text: string) => (text.match(DATABASE_ADDRESS) ?? []).filter((each) => !FROM_HERE.test(each))
+  return lines.some((line) => {
+    if (LIVE_FILE.test(line)) return true
+    const addresses = once('addresses', line, () => addressesIn(line))
+    if (line !== own || addresses.length === 0) return addresses.length > 0
+    const left = [...addresses]
+    for (const address of shown.flatMap(addressesIn)) {
+      const at = left.indexOf(address)
+      if (at >= 0) left.splice(at, 1)
+    }
+    return left.length > 0
+  })
+}
+
+/**
+ * The calls of a line whose words are only looked for or shown, see `onlyShown`: none where the line may give their
+ * programs another meaning, like after PATH=./bin:$PATH.
+ */
+function shownIn(line: string, placed: readonly Placed[], dialect: Dialect): ReadonlySet<Call> {
+  if (dialect !== 'sh' || buildsNames(line) || touches('PATH', line)) return new Set()
+  return onlyShown(
+    placed.map(({ call }) => call),
+    line,
   )
 }
 
@@ -891,14 +911,21 @@ function hidesInWords({ words }: Call, line: string): boolean {
 
 /**
  * The texts of a line that may be commands: words with blanks, what follows the name of a program, and values. `rests`:
- * those that Vecdo knows as such, which are no sign that the line has too many to read.
+ * those that Vecdo knows as such, which are no sign that the line has too many to read. Not what only looks for them or
+ * says them on the screen (`shown`).
  */
-function textsIn(command: string, placed: readonly Placed[]): { texts: Set<string>; rests: Set<string> } {
+function textsIn(
+  command: string,
+  placed: readonly Placed[],
+  shown: ReadonlySet<Call>,
+): { texts: Set<string>; rests: Set<string> } {
   const texts = new Set<string>()
   const rests = new Set<string>()
   for (const { call } of placed) {
     const isOwn = definesFunction(call.words[0] ?? '', [command])
+    const onlyTexts = new Set(shown.has(call) ? textsShown(new Set([call])) : [])
     for (const [n, word] of call.words.entries()) {
+      if (onlyTexts.has(word)) continue
       const text = word.replace(/^[A-Za-z_]\w*\+?=/, '')
       if (/\s/.test(text.trim())) texts.add(text)
       // A program with commands after another word, which may run it.
@@ -1574,6 +1601,8 @@ let judging: {
   written: Map<string, { placed: Placed; write: Write | undefined; varies: boolean }[]>
   /** The whole paths of the words of a call, see `placeOf`, for each place. */
   places: WeakMap<Place, Map<string, string>>
+  /** Each line judged so far is one of sh. */
+  allSh: boolean
 } | null = null
 
 /**
@@ -1681,8 +1710,10 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     written: new Map<string, { placed: Placed; write: Write | undefined; varies: boolean }[]>(),
     autostart: new WeakMap<Place, Set<string>>(),
     order: new WeakMap<Call, { line: { straight: boolean }; index: number }>(),
+    allSh: true,
   }
   judging = context
+  context.allSh &&= placed.every(({ at }) => at.dialect === 'sh')
   context.calls.push(...eachPlace(placed))
   const first = placed[0]?.at
   const order = { straight: first !== undefined && first.dialect === 'sh' && runsInOrder(first.line ?? '') }
@@ -4133,8 +4164,19 @@ function setsHome(at: Place): boolean {
 function touches(name: string, line: string): boolean {
   // Once for each name of a line, as each call of a long line looked at all of it again for HOME and IFS, as the review
   // of 9b42fc4 found.
-  return once(`touches ${name}`, line, () => buildsNames(line) || touchesByName(name, line))
+  return once(
+    `touches ${name}`,
+    line,
+    () => buildsNames(line) || (touchesByName(name, line) && !isLookedFor(name, line)),
+  )
 }
+
+/**
+ * Whether lines of sh name a variable only where they look for it or show its name, like env | grep DOCKER_HOST, which
+ * sets nothing (`onlyLookedFor`).
+ */
+const isLookedFor = (name: string, line: string): boolean =>
+  judging?.allSh === true && once(`looked for ${name}`, line, () => onlyLookedFor(name, line))
 
 /**
  * The same, by the name as the line spells it. A line that names variables in a way that the text does not show, like
@@ -4165,7 +4207,8 @@ function setsOtherwise(name: string, line: string): boolean {
   return once(
     `sets ${name}`,
     line,
-    () => buildsNames(line) || touchesByName(name, line.replace(assignmentsOf(name), ' ')),
+    () =>
+      buildsNames(line) || (touchesByName(name, line.replace(assignmentsOf(name), ' ')) && !isLookedFor(name, line)),
   )
 }
 
@@ -8671,8 +8714,10 @@ function writeOf(
   // The output of an older build says nothing of what the line itself builds before it runs it.
   if (standing && buildsInto(program, args, path, at)) return { text: null, append: false }
   // A program that may write a file that it names, like python -c "open('x.sh', 'w')…", curl -o x.sh or go build -o.
-  // For whoever is shown the file as it is now, nor one that can write none, see `writesNone`.
-  if (KEEPS_FILES.has(program) || (standing && writesNone(program, args))) return undefined
+  // For whoever is shown the file as it is now, nor one that can write none, see `writesNone`. Nor what a loop goes over,
+  // like f of for f in $(git ls-files): what stands in the loop is a call of its own.
+  const isLoop = at.dialect === 'sh' && /^(?:for|select|case|esac|done|fi)$/.test(program)
+  if (KEEPS_FILES.has(program) || isLoop || (standing && writesNone(program, args))) return undefined
   // What a script or a program of npm run and pnpm vitest writes, their own lines tell.
   if (standing && /^(npm|pnpm|yarn)$/.test(program) && isLineOfItsOwn(program, args, at)) return undefined
   // Nor eval of what a tool prints to set up a shell, like eval "$(direnv export bash)", which only sets variables and

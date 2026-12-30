@@ -51,6 +51,8 @@ export interface Call {
    * or >&-; not with 2> alone, like crontab -l 2>/dev/null.
    */
   redirected?: boolean
+  /** It stands in $(…), `…` or <(…) of sh: what it prints is a word or a file of another call, which is not said here. */
+  inside?: true
   /** In PowerShell, a variable that the line only shows, like $x: nothing of it runs, but what another shell puts there. */
   shown?: true
   /** The part of the line in which it stands; missing where all of the line runs in its order. */
@@ -114,6 +116,13 @@ function nested<T>(read: () => T): T {
 
 function callsInSh(text: string, outer?: LineParts): Call[] {
   return nested(() => readSh(text, outer))
+}
+
+/** The calls of what stands in $(…), `…` or <(…), see `Call.inside`. */
+function callsInside(text: string, outer: LineParts): Call[] {
+  const calls = callsInSh(text, outer)
+  for (const call of calls) call.inside = true
+  return calls
 }
 
 /** The words of sh after which a command begins, so that if, for, case and { are words of its own there too. */
@@ -351,7 +360,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
       const end = endOfDoubleQuotes(text, i)
       const inside = text.slice(i + 1, end)
       if (/[$`]/.test(inside.replace(/\\./g, '').replace(HOME_WORD, ''))) expanding = true
-      for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner, parts))
+      for (const inner of substitutionsIn(inside)) calls.push(...callsInside(inner, parts))
       const marks = inside.replace(/\\(["\\$`])/g, (_, letter: string) => asText(letter))
       add(inside.replace(/\\(["\\$`])/g, '$1'), true, marks)
       i = end
@@ -365,19 +374,20 @@ function readSh(text: string, outer?: LineParts): Call[] {
       i += all.length - 1
     } else if (c === '$' && next === '(') {
       const end = endOfParentheses(text, i + 1)
-      calls.push(...callsInSh(text.slice(i + 2, end), parts))
+      calls.push(...callsInside(text.slice(i + 2, end), parts))
       add('$()', false, `${SPLITS}${text.slice(i, end + 1)}`)
       i = end
     } else if ((c === '<' || c === '>') && next === '(' && word === null) {
       // A file made by a command, like bash <(curl …) or tee >(sh): what goes into >( … ) comes through a pipe of its own.
       const end = endOfParentheses(text, i + 1)
-      const inner = callsInSh(text.slice(i + 2, end), parts)
-      calls.push(...(c === '>' ? inner.map((found, n) => (n === 0 ? { ...found, piped: true } : found)) : inner))
+      const inner = (c === '>' ? callsInSh : callsInside)(text.slice(i + 2, end), parts)
+      if (c === '>' && inner[0]) inner[0].piped = true
+      calls.push(...inner)
       add('$()', false, `${SPLITS}$()`)
       i = end
     } else if (c === '`') {
       const end = endOfBackticks(text, i)
-      calls.push(...callsInSh(inBackticks(text.slice(i + 1, end)), parts))
+      calls.push(...callsInside(inBackticks(text.slice(i + 1, end)), parts))
       add('$()', false, `${SPLITS}$()`)
       i = end
     } else if (c === '#' && word === null && !ONLY_LIKE_SPACE.test(text.charAt(i - 1))) {
@@ -405,7 +415,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
         const body = text.slice(i + 1, last?.from ?? text.length).replace(/\n$/, '')
         reader.stdin += body
         // What the shell runs in it while it makes the text, like $(…) after << without quotes.
-        for (const inner of expands ? substitutionsIn(body) : []) calls.push(...callsInSh(inner, parts))
+        for (const inner of expands ? substitutionsIn(body) : []) calls.push(...callsInside(inner, parts))
         // Without its end it may be none, like the << of (( 1 << 2 )), and what comes after it is of the line.
         if (last) i = last.at
       }

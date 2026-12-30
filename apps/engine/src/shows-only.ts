@@ -1,4 +1,5 @@
 import { composeStart, dockerGlobals } from './databases.ts'
+import { perlShows } from './shows-perl.ts'
 
 // Programs that only show something, as a line for another computer runs them (`over-there.ts`): each with the words with
 // which it neither writes a file, nor changes anything, nor runs another program. By lists of what is known, never of
@@ -159,6 +160,9 @@ const git: Shows = (args) => {
       return /^(list|show)$/.test(rest[0] ?? '')
     case 'worktree':
       return rest[0] === 'list'
+    case 'grep':
+      // -O opens what it finds in a program.
+      return known(rest) && !rest.some((arg) => /^-[a-zA-Z]*O|^--op/.test(arg))
     case 'config':
       return /^(--get|--get-all|--list|-l)$/.test(rest[0] ?? '')
     default:
@@ -248,6 +252,17 @@ const awk: Shows = (args) => {
     else return false
   }
   return args[n] !== undefined && awkShows(args[n] ?? '')
+}
+
+/** perl for each line of a file or of what comes in: it opens a file of the name x| as a program, so each is plain. */
+const perl: Shows = (args) => {
+  const codes: string[] = []
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    if (/^-(?:0[0-7]*|[pnlw])*[eE]$/.test(arg)) codes.push(args[++n] ?? '')
+    else if (!/^-(?:(?:0[0-7]*|[pnlw])+|C[A-Za-z\d]*|Mutf8)$|^[\w./~][\w./~@%+:,=-]*$/.test(arg)) return false
+  }
+  return codes.length > 0 && codes.every(perlShows)
 }
 
 /** What gzip and the like only show: from what comes in, or with -c, -l or -t. */
@@ -428,7 +443,7 @@ const SHOWS: Record<string, Shows> = {
     ),
   jq: (args) =>
     known(args) && !args.some((arg) => /^-[a-zA-Z]*[fL]|^--(from-file|library-path)|\$ENV|\benv\b/.test(arg)),
-  ...{ sed, awk, gawk: awk, mawk: awk },
+  ...{ sed, awk, gawk: awk, mawk: awk, perl },
   // A number in its format is computed by some shells, like the words beside -eq.
   printf: (args) =>
     known(args.slice(0, 1)) &&
