@@ -722,12 +722,14 @@ export class Store {
       fullPermission: null,
       autoSwitch: false,
       review: true,
-      // The owner asked for work that goes on day and night. All with the same login, and none of it costs money.
+      // The owner asked for work that goes on day and night: with the same login, which costs no money by use, and after a
+      // restart also with the same API key, as far as its budget.
       goOnAtReset: true,
       goOnAfterRestart: true,
       keepAwake: true,
       learnPreferences: true,
-      // A chat hears of the tasks it started, as the owner chose on 2026-12-19: the same login, and never a key.
+      // A chat hears of the tasks it started, as the owner chose on 2026-12-19: with the same login, or the same API key as
+      // far as its budget.
       wakeLeads: true,
       // Folders go only when the user said so.
       cleanUpFinished: false,
