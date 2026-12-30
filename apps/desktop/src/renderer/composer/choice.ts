@@ -56,26 +56,49 @@ export function activeChoice(picked: Picked | null, accounts: Account[], fallbac
 const usableAccount = (account: Account) =>
   account.removedAt === null && !loginChanged(account) && (account.kind === 'key' || account.info?.signedIn === true)
 
-/** Whether at least one account currently offers a model that can be chosen in the picker. */
-export function hasSelectableChoice(accounts: Account[]): boolean {
-  const models = modelChoices(accounts, [])
-  return accounts.some((account) => models.some((choice) => offers(account, choice)))
+/**
+ * Why no account can be chosen. `none`: nobody has ever signed in to one here, also where a sign-in was begun and
+ * cancelled, so the box offers to connect the first. `out`: there are some, but each is signed out, or somebody else is
+ * signed in with it since. `null`: there is one, also when it is paused or has nothing left, which is not the same as none.
+ */
+export function noAccount(accounts: Account[]): 'none' | 'out' | null {
+  const kept = accounts.filter((account) => account.removedAt === null)
+  if (kept.some(usableAccount)) return null
+  return kept.some(({ email, info }) => email || info?.signedIn) ? 'out' : 'none'
 }
+
+/** The accounts that somebody signed in to once and that cannot be used until they sign in again, for `out`. */
+export const signedOut = (accounts: Account[]) =>
+  accounts.filter(
+    (account) => account.removedAt === null && !usableAccount(account) && (account.email || account.info?.signedIn),
+  )
+
+/** Whether at least one account currently offers a model that can be chosen in the picker. */
+export const hasSelectableChoice = (accounts: Account[]): boolean => modelChoices(accounts, []).length > 0
 
 /** One model in the menu. The first account that offers it says its name and its efforts. */
 export interface ModelChoice {
   key: string
   family: Family
   model: Model
+  /** What the menu is for cannot use it, like Vecdo Bot itself one that is no Opus: it is seen there, and not chosen. */
+  barred?: true
 }
 
 const FAMILIES: Family[] = ['claude', 'codex', 'antigravity', 'echo']
 
 /**
- * Every model that the accounts offer, in the order the user gave them, then the others: the usual model of each agent
- * first, then as the CLIs list them.
+ * Every model that works now, because an account that can be used runs it, in the order the user gave them, then the
+ * others: the usual model of each agent first, then as the CLIs list them. Some CLIs list their models also while nobody
+ * is signed in, which the menu offered before although nothing could run them.
  */
 export function modelChoices(accounts: Account[], order: string[]): ModelChoice[] {
+  const able = accounts.filter(usableAccount)
+  return listedModels([...able, ...accounts], order).filter((model) => able.some((account) => offers(account, model)))
+}
+
+/** The same with those that no account can run now, like for the names of what the user chose for the menu. */
+export function listedModels(accounts: Account[], order: string[]): ModelChoice[] {
   const found = new Map<string, ModelChoice>()
   for (const family of FAMILIES) {
     for (const account of accounts) {
@@ -108,15 +131,39 @@ export function menuOf(
   return { main, more: models.filter((model) => !main.includes(model)) }
 }
 
+/**
+ * The models of a menu for something that can use only some of them (`offered`), like Vecdo Bot itself: the same list in
+ * the same order as in a chat, each with the efforts that it can work with there, and the others barred.
+ */
+export function modelsFor(accounts: Account[], order: string[], offered?: Account[]): ModelChoice[] {
+  const all = modelChoices(accounts, order)
+  if (!offered) return all
+  const able = new Map(modelChoices(offered, order).map((model) => [model.key, model]))
+  return all.map((model) => able.get(model.key) ?? { ...model, barred: true })
+}
+
 /** The models of the menu, for its shortcuts and its order. */
-export const shownModels = (accounts: Account[], settings: Pick<Settings, 'modelOrder' | 'menuModels'>) =>
-  menuOf(modelChoices(accounts, settings.modelOrder), settings.menuModels, undefined).main
+export const shownModels = (
+  accounts: Account[],
+  settings: Pick<Settings, 'modelOrder' | 'menuModels'>,
+  offered?: Account[],
+) => menuOf(modelsFor(accounts, settings.modelOrder, offered), settings.menuModels, undefined).main
 
 /**
  * The shortcut of a place in the menu. The first nine have one on a Mac, and it never chooses a model by itself. Elsewhere
  * its keys are not free: Ctrl and Win with a number are the system's own.
  */
 export const shortcutOf = (index: number, mac: boolean) => (mac && index < 9 ? `⌃⌘${index + 1}` : null)
+
+/**
+ * The keys of models as the user kept them, after they gave those that the menu shows (`shown`) a new order. The others
+ * stay where they were, like those of an account that is signed out for now, which come back with it.
+ */
+export function reordered(kept: string[], shown: string[]): string[] {
+  const next = [...shown]
+  const places = kept.map((key) => (shown.includes(key) ? (next.shift() ?? key) : key))
+  return [...places, ...next]
+}
 
 /** The order of the menu after the model at `from` is moved to `to`. */
 export function moved(choices: ModelChoice[], from: number, to: number): string[] {
@@ -188,7 +235,7 @@ export function effortFor(model: Model, remembered: Effort | undefined): Effort 
 /**
  * The choice when the user picks a model: the same account while it runs the model, else the login of its agent with
  * the most left. Never an API key, which costs money and is only used when the user picks it. `null` when no login of
- * the agent can run it, so that the user picks an account first.
+ * the agent can run it, so that the user picks an account first, and for one that is barred.
  */
 export function pickModel(
   current: Choice | null,
@@ -196,6 +243,7 @@ export function pickModel(
   choice: ModelChoice,
   remembered: Effort | undefined,
 ): Choice | null {
+  if (choice.barred) return null
   const effort = effortFor(choice.model, remembered)
   if (current && offers(current.account, choice)) return { account: current.account, model: choice.model.id, effort }
   const [login] = loginsByLeft(accounts, choice.family, choice.model.id).filter((a) => offers(a, choice))

@@ -441,7 +441,7 @@ export class Wakes {
     }
     const last = lead.lastTurn && this.#store.goesOnAs(lead.lastTurn)
     if (!last) {
-      this.#drop(waiting, 'Its chat never worked, so no login is known for it.')
+      this.#drop(waiting, 'Its chat never worked, so no account is known for it.')
       return false
     }
     // Only a chat that rests after a turn that finished: one that works is told when it ends, and one that the user
@@ -461,7 +461,7 @@ export class Wakes {
     const account = this.#store.getAccount(last.accountId)
     if (account.kind === 'key' || account.removedAt !== null) {
       const why =
-        account.kind === 'key' ? 'works with an API key, which Vecdo never uses by itself' : 'has no login any more'
+        account.kind === 'key' ? 'works with an API key, which Vecdo never uses by itself' : 'has no account any more'
       this.#drop(rows, `Its chat ${why}.`)
       return true
     }

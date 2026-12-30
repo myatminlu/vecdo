@@ -11,8 +11,6 @@ import { outsideGuard, PATIENTLY, says, setup } from './vecdo-bot-setup.ts'
 // Vecdo Bot and the databases of this computer (R4): what it lets go on is kept first and proven, whatever else the
 // question is about, and what cannot be kept is the user's.
 
-vi.setConfig({ testTimeout: 60_000 })
-
 const ONCE = PERMISSION.once
 const yes = { answer: ONCE, why: 'You asked to begin with an empty table.' }
 const PSQL = 'psql -h localhost -p 5499 -U app -d shop -c'

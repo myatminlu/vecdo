@@ -207,7 +207,7 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Stopped by a task: Stopped by the agent of another task',
     'stands Stopped: Stopped by Vecdo Bot',
     'stands Mine: Paused by you, until you resume it',
-    'stands Login: Paused with its login',
+    'stands Login: Paused with its account',
     'stands Flood: Paused by Vecdo, until you let it go on',
     'stands Stays: Stopped at a limit, and does not go on by itself',
     // Its limit has reset, and that is not what it waits for any more.
@@ -255,9 +255,9 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   store.setPause({ all: null, pausing: {} })
 
   // Each way in which the bot itself does nothing.
-  known.problem = 'It has no login to work on now: Saya has 0% left.'
+  known.problem = 'It has no account to work on now: Saya has 0% left.'
   expect(report(at + 5 * MINUTE).bot).toMatchObject({
-    what: 'Vecdo Bot has no login to work on',
+    what: 'Vecdo Bot has no account to work on',
     detail: known.problem,
   })
   store.changeBot({ halted: { at, why: 'it allowed 15 things within 10 minutes.' } })
@@ -548,14 +548,14 @@ test('only what was handed over with everything counts, also after it is over', 
   turn(bot.chatId, BEGAN + 13 * HOUR, FINISHED)
   expect(report(BEGAN + 14 * HOUR).bot).toBeNull()
   // That it has no login now is nothing of the night. That it had none then is still told once it has one.
-  known.problem = 'It has no login to work on now: Saya has 0% left.'
+  known.problem = 'It has no account to work on now: Saya has 0% left.'
   expect(report(BEGAN + 14 * HOUR).bot).toBeNull()
   const { time } = store.getAway()
   store.changeAway({ time: time && { ...time, problem: known.problem } })
   known.problem = null
   expect(report(BEGAN + 14 * HOUR).bot).toEqual({
-    ...{ what: 'Vecdo Bot had no login to work on', at: BEGAN + 6 * HOUR + MINUTE },
-    detail: 'It has no login to work on now: Saya has 0% left.',
+    ...{ what: 'Vecdo Bot had no account to work on', at: BEGAN + 6 * HOUR + MINUTE },
+    detail: 'It has no account to work on now: Saya has 0% left.',
   })
   store.changeAway({ time: null })
   expect(look(BEGAN + 12 * HOUR)).toBeNull()

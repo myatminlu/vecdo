@@ -475,7 +475,7 @@ test('Figma shows the own sign-in of each login as its CLI says it, and signs in
   expect(opened).toEqual(['Home', 'Team', 'Work'])
   await expect(
     client.request('mcp.login', { id: figma.id, accountId: after.logins[0]?.accountId ?? '' }),
-  ).rejects.toThrow('This login cannot sign in to figma')
+  ).rejects.toThrow('This account cannot sign in to figma')
 })
 
 test('a sign-in that the user skips goes on with the next login, and stopping ends the rest', async () => {

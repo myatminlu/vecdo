@@ -624,7 +624,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ on: true, logins: [one, two], keep: 30 })
   await saysNo(
     terminal.request('settings.set', { vecdoBot: { keep: 0, agents: 30 } }),
-    'keep 0 percent of every login from Vecdo Bot, let 30 agents of Vecdo Bot work at once at most',
+    'keep 0 percent of every account from Vecdo Bot, let 30 agents of Vecdo Bot work at once at most',
     true,
   )
   expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ keep: 30, agents: null })
@@ -695,7 +695,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   expect(await app.request('bot.get', {})).toMatchObject({ everything: null })
   await saysNo(
     terminal.request('bot.lend', { accountId: one, until: Date.now() + 60_000 }),
-    'let Vecdo Bot use what is kept for you of a login until its limit resets',
+    'let Vecdo Bot use what is kept for you of an account until its limit resets',
     true,
   )
   await saysNo(
@@ -739,7 +739,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await expect(app.request('bot.hand', { workspaceId: workspace.id, to: true })).rejects.toThrow('Vecdo Bot is off')
   const unproven = (await app.request('grant.unproven', {})).map(({ label }) => label)
   expect(unproven).toEqual(
-    expect.arrayContaining(['Turn Vecdo Bot on', 'Keep 0 percent of every login from Vecdo Bot']),
+    expect.arrayContaining(['Turn Vecdo Bot on', 'Keep 0 percent of every account from Vecdo Bot']),
   )
   // Turning it off puts the row right, and turning it on again is the word of the app.
   const lentUntil = async () => (await app.request('bot.get', {})).board.logins.map((login) => login.lentUntil)

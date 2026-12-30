@@ -89,6 +89,7 @@ import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SetAside } from './set-aside.ts'
+import { sharedWith } from './shared-folders.ts'
 import type { Asker } from './sign-ins.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
@@ -521,7 +522,7 @@ export async function startEngine(
   })
   const pauses = new Pauses({ store, runner, adapters, online })
   const preferences = new Preferences(store)
-  const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
+  const ideas = new Ideas({ store, attachments, look: () => sharedWith(dataDir) })
   const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
   // Work goes on while the user is away, with the same login: after a limit has reset and after a shutdown.
   const goingOn = new GoingOn({
@@ -756,7 +757,8 @@ export async function startEngine(
   }
   const changeAccount = async ({ id, budget, secret }: Params<'account.change'>): Promise<Account> => {
     const account = store.usableAccount(id)
-    if (account.kind !== 'key') throw new RequestError('invalid', `"${account.label}" is a login and has no budget`)
+    if (account.kind !== 'key')
+      throw new RequestError('invalid', `"${account.label}" is no API key, so it has no budget`)
     if (secret) {
       await saveKey(account, secret)
       store.setKeyHint(id, hintOf(secret))
@@ -775,7 +777,10 @@ export async function startEngine(
       const other = store.listAccounts().find((a) => a.family === account.family && a.id !== account.id)
       if (!other) return store.addAccount({ ...account, home: ownFolderOf(account) })
       const name = FAMILY_NAMES[account.family]
-      throw new RequestError('invalid', `${name} has one login for this computer, and that is "${other.label}" already`)
+      throw new RequestError(
+        'invalid',
+        `${name} has one account for this computer, and that is "${other.label}" already`,
+      )
     }
     if (home && !existsSync(home)) throw new RequestError('not_found', `No folder ${home}`)
     const folder = home === undefined ? join(dataDir, 'accounts', account.id) : home
@@ -817,7 +822,7 @@ export async function startEngine(
     if (account.home) return account // a repeated request
     const adapter = adapters[account.family]
     if (account.kind !== 'login' || adapter.hasOneLogin) {
-      throw new RequestError('invalid', `${FAMILY_NAMES[account.family]} has one login for the whole computer`)
+      throw new RequestError('invalid', `${FAMILY_NAMES[account.family]} has one account for the whole computer`)
     }
     const working = store
       .listChats()

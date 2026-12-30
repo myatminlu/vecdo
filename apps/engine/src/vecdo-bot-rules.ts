@@ -136,7 +136,7 @@ export function botWorker(
   const settings = botRules(store, now)
   const rules = { ...settings, keep: byUser ? 0 : settings.keep }
   const ticked = store.listAccounts().filter((a) => a.family === BOT_FAMILY && settings.logins.includes(a.id))
-  if (ticked.length === 0) return { problem: 'No Claude login is ticked in Settings › Vecdo Bot.' }
+  if (ticked.length === 0) return { problem: 'No Claude account is ticked in Settings › Vecdo Bot.' }
   const looked = ticked.map((account) => {
     const wanted = settings.worksOn?.accountId === account.id ? settings.worksOn : null
     const listed = account.info?.models.find((one) => one.id === wanted?.model && isBotModel(one))
@@ -157,7 +157,7 @@ export function botWorker(
       const chosen = store.listAccounts().find(({ id }) => id === wanted.accountId)
       const why =
         chosen && (looked.find((one) => one.account.id === chosen.id)?.closed ?? closedFor(chosen, null, rules))
-      const instead = chosen ? `${chosen.label} ${why ?? 'cannot be used now'}.` : 'The login that you chose is gone.'
+      const instead = chosen ? `${chosen.label} ${why ?? 'cannot be used now'}.` : 'The account that you chose is gone.'
       return { account, model, effort, instead: instead.replace('kept for the owner', 'kept for you') }
     }
     const missing =
@@ -169,7 +169,7 @@ export function botWorker(
     return { account, model, effort, instead: missing && `${account.label} does not offer ${missing} any more.` }
   }
   const why = looked.map(({ account, closed }) => `${account.label} ${closed ?? 'was tried already'}`)
-  return { problem: `It has no login to work on now: ${why.join('; ')}.` }
+  return { problem: `It has no account to work on now: ${why.join('; ')}.` }
 }
 
 /** The model and effort with which a task of Vecdo Bot starts on an account, as the user set it for split-off tasks. */

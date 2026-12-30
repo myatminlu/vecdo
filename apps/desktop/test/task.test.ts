@@ -1,7 +1,7 @@
 import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
 import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy, waitsWords } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
+import { draftOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
 import { isDraft, projectTabs, sentTab, type Task, tabMark, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
 import {
@@ -715,11 +715,10 @@ test('a message says when it was sent', () => {
   expect(sentAt(new Date(2026, 11, 5, 21, 30).getTime(), now)).toBe('Dec 5, 9:30 pm')
 })
 
-test('files of a message: pictures get a preview, and too large ones are refused', async () => {
+test('files of a message: pictures get a preview, and each says how large it is', async () => {
   const picture = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
   const notes = new File(['hello'], 'notes.txt', { type: 'text/plain' })
-  const { drafts, problem } = await draftsOf([picture, notes], [])
-  expect(problem).toBeNull()
+  const drafts = [await draftOf(picture), await draftOf(notes)]
   expect(drafts.map(({ name, mediaType, size, data }) => [name, mediaType, size, data])).toEqual([
     ['shot.png', 'image/png', 4, 'iVBORw=='],
     ['notes.txt', 'text/plain', 5, 'aGVsbG8='],
@@ -732,11 +731,10 @@ test('files of a message: pictures get a preview, and too large ones are refused
     mediaType: 'image/png',
     data: 'iVBORw==',
   })
-  const huge = new File([new Uint8Array(11 * 1024 * 1024)], 'huge.mov', { type: 'video/quicktime' })
-  expect((await draftsOf([huge], [])).problem).toBe('huge.mov is larger than 10 MB')
   expect(sizeOf(5)).toBe('5 B')
   expect(sizeOf(2048)).toBe('2 KB')
   expect(sizeOf(3 * 1024 * 1024)).toBe('3.0 MB')
+  expect(sizeOf(1.25 * 1024 ** 3)).toBe('1.3 GB')
 
   // In the chat, the files stay with their message.
   const file = { id: crypto.randomUUID(), name: 'shot.png', mediaType: 'image/png', size: 4 }

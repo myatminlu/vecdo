@@ -16,8 +16,8 @@ export class WindowList<T> {
     return () => this.#listeners.delete(listener)
   }
 
-  of(client: EngineClient): readonly T[] {
-    return this.#lists.get(client) ?? NOTHING
+  of(client: EngineClient | null): readonly T[] {
+    return (client && this.#lists.get(client)) ?? NOTHING
   }
 
   add(client: EngineClient, one: T): void {
@@ -46,5 +46,5 @@ export class WindowList<T> {
   }
 }
 
-export const useWindowList = <T>(list: WindowList<T>, client: EngineClient): readonly T[] =>
+export const useWindowList = <T>(list: WindowList<T>, client: EngineClient | null): readonly T[] =>
   useSyncExternalStore(list.subscribe, () => list.of(client))

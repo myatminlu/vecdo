@@ -254,8 +254,8 @@ function AccountRow({
           <span className={styles.accountName}>
             <span className={styles.accountLabel}>{account.label}</span>
             {isShared(account) && (
-              <span className={styles.badge} title="It uses the login of your terminal, which can change it">
-                Terminal login
+              <span className={styles.badge} title="It uses the sign-in of your terminal, which can change it">
+                Terminal account
               </span>
             )}
             {starts && (
@@ -364,7 +364,7 @@ function AccountRow({
                 disabled={busy !== null}
                 title={
                   starts
-                    ? 'New tasks start on the login of your last message again'
+                    ? 'New tasks start on the account of your last message again'
                     : 'New tasks start on it, also after a message on another one'
                 }
                 onClick={() =>

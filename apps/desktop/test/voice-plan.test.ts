@@ -102,11 +102,11 @@ test('what came of it, also of what waited behind it', () => {
   expect(resultOf(action({ state: 'done', what: 'new' }), 0)).toBe('Started “Login page”')
   expect(resultOf(action({ state: 'cancelled', what: 'stop' }), 0)).toBe('Not stopped')
   expect(resultOf(action({ state: 'cancelled' }), 1)).toBe('Not sent. 1 more was not done.')
-  expect(resultOf(action({ state: 'failed', why: 'The login "Work" is paused.' }), 0)).toBe(
-    'Not sent: The login "Work" is paused.',
+  expect(resultOf(action({ state: 'failed', why: 'The account "Work" is paused.' }), 0)).toBe(
+    'Not sent: The account "Work" is paused.',
   )
-  expect(resultOf(action({ state: 'failed', why: 'The login "Work" is paused.' }), 2)).toBe(
-    'Not sent: The login "Work" is paused. 2 more were not done.',
+  expect(resultOf(action({ state: 'failed', why: 'The account "Work" is paused.' }), 2)).toBe(
+    'Not sent: The account "Work" is paused. 2 more were not done.',
   )
 })
 
