@@ -1,5 +1,6 @@
 import { LineParts, type Part } from './parts.ts'
 import { readPowerShell } from './powershell.ts'
+import { countAt, cutAt, inBrackets, LONGEST } from './shell-sums.ts'
 
 /** One program call inside a shell command, with the text that a heredoc feeds to it. */
 export interface Call {
@@ -309,6 +310,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
     if (group && (ended.outputs?.length ?? 0) > 0) ended.group = group
     // The } that ends a group is no program.
     if (call.words.length && !(call.words.length === 1 && call.words[0] === '}')) calls.push(call)
+    for (const inner of inBrackets(call)) calls.push(...callsInside(inner, parts))
     call = { words: [], stdin: '' }
     if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
     else if (ended.words.length === 0 && ended.piped) call = carried(ended)
@@ -372,15 +374,16 @@ function readSh(text: string, outer?: LineParts): Call[] {
       const value = ofZsh(text, i)
       add(value?.word ?? '', false, SPLITS + value?.word)
       i += (value?.length ?? 1) - 1
-    } else if (c === '$' && !afterDollar() && (cutAt(text, i) ?? sumAt(text, i))) {
-      // ${name%% *} and $((n + 1)): one word, in which nothing runs.
-      const cut = cutAt(text, i)
-      const all = cut ?? sumAt(text, i)?.text ?? ''
-      add(cut ?? '$()', false, SPLITS + all)
-      i += all.length - 1
+    } else if (c === '$' && !afterDollar() && cutAt(text, i)) {
+      // ${name%% *}: one word, in which nothing runs.
+      const cut = cutAt(text, i) ?? ''
+      add(cut, false, SPLITS + cut)
+      i += cut.length - 1
     } else if (c === '$' && next === '(') {
-      const end = endOfParentheses(text, i + 1)
-      calls.push(...callsInside(text.slice(i + 2, end), parts))
+      // $((n + 1)) is a number, in which only a $( … ) runs.
+      const count = afterDollar() ? null : countAt(text, i, callsInSh)
+      const end = count ? i + count.length - 1 : endOfParentheses(text, i + 1)
+      for (const inner of count?.runs ?? [text.slice(i + 2, end)]) calls.push(...callsInside(inner, parts))
       add('$()', false, `${SPLITS}${text.slice(i, end + 1)}`)
       i = end
     } else if ((c === '<' || c === '>') && next === '(' && word === null) {
@@ -669,16 +672,6 @@ function endOfBackticks(text: string, start: number): number {
 /** The command in `…`, where a \ in front of `, $ or \ only says that they are of it, like in `echo \`date\``. */
 const inBackticks = (text: string) => text.replace(/\\([`$\\])/g, '$1')
 
-/** The name of a variable and the pattern of what is cut off its value, whose spaces and * are of no word and no file. */
-export const CUT = String.raw`[A-Za-z_]\w*(?:%%?|##?)[\w !#%*+,./:=?@[\]^~-]*`
-const CUTS = new RegExp(`^\\$\\{${CUT}\\}`)
-/** Numbers and names with what computes them between, and nothing else: no shell takes it for the commands of $( (…) ). */
-const SUM = /^\$\(\(\s*(\w+(?:\s*[-+*/%]\s*\w+)*)\s*\)\)/
-/** How far such a word may go. */
-const LONGEST = 200
-/** What stands in a text at a $ that begins ${name%% *}: the value of a variable without a part of it. */
-const cutAt = (text: string, at: number): string | undefined => CUTS.exec(text.slice(at, at + LONGEST))?.[0]
-
 /** In braces a variable of zsh whose value is split into words, like =NAME, (z)NAME or (s: :)NAME, or NAME alone. */
 const SPLIT = String.raw`\{(?:\((?:[zf@]|s([:,.|/])[^(){}"'\`$\\]{0,3}\1)+\))?[=~^]*([A-Za-z_]\w*)\}`
 const SPLIT_IN_QUOTES = new RegExp(`\\$${SPLIT}`, 'g')
@@ -696,11 +689,6 @@ function ofZsh(text: string, at: number): { word: string; length: number } | und
   if (split !== undefined && split !== word) return { word, length: split.length }
   const [changed] = CHANGED.exec(rest) ?? []
   return changed === undefined ? undefined : { word: changed, length: changed.length }
-}
-/** What stands in a text at a $ that begins $((n + 1)), with the names in it, whose values some shells compute too. */
-export function sumAt(text: string, at: number): { text: string; names: string[] } | null {
-  const [all, sum = ''] = SUM.exec(text.slice(at, at + LONGEST)) ?? []
-  return all === undefined ? null : { text: all, names: sum.match(/\b[A-Za-z_]\w*/g) ?? [] }
 }
 /** ${ …; } and ${| …; } of bash 5.3 and zsh, which run what stands in them like $( … ). */
 const RUNS_IN_BRACES = /^\$\{[\s|]/
@@ -788,11 +776,10 @@ function substitutionsIn(text: string): string[] {
     if (text[i] === '\\') i++
     else if (RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
       throw new UnreadableLine('The line runs commands in the braces after a $.')
-    } else if (text[i] === '$' && text[i - 1] !== '$' && sumAt(text, i)) {
-      i += (sumAt(text, i)?.text.length ?? 1) - 1
     } else if (text[i] === '$' && text[i + 1] === '(') {
-      const end = endOfParentheses(text, i + 1)
-      found.push(text.slice(i + 2, end))
+      const count = text[i - 1] === '$' ? null : countAt(text, i, callsInSh)
+      const end = count ? i + count.length - 1 : endOfParentheses(text, i + 1)
+      found.push(...(count?.runs ?? [text.slice(i + 2, end)]))
       i = end
     } else if (text[i] === '`') {
       const end = endOfBackticks(text, i)

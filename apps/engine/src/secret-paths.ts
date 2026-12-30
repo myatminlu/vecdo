@@ -42,6 +42,9 @@ const SECRET_PATTERNS: RegExp[] = [
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
 ]
 
+/** The certificates that every Mac comes with, on the part of its disk that nothing writes: public, and no keys. */
+export const ROOT_CERTIFICATES = '/System/Library/Keychains/SystemRootCertificates.keychain'
+
 /** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
 export const USES_KEYS: ReadonlySet<string> = new Set(
   `cd pushd ls stat test [ chmod chown ssh ssh-add ssh-keygen file du wc realpath basename dirname mkdir touch`.split(
@@ -160,7 +163,7 @@ export function isSecretPath(path: string, folder = process.cwd()): boolean {
       named = true
       return true
     }
-    if (SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
+    if (candidate !== ROOT_CERTIFICATES && SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
     // Files of tools with tokens and passwords that are secrets only in the home folder: a project's own .npmrc is not.
     if (HOME_SECRETS.some((name) => normal === `${home}/${name}`)) return true
   }

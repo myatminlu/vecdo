@@ -6,7 +6,6 @@ import {
   ASSIGNMENT,
   asText,
   type Call,
-  CUT,
   callsIn,
   endOfParentheses,
   ownWords,
@@ -15,8 +14,8 @@ import {
   SPLITS,
   SPREADS,
   shellRuns,
-  sumAt,
 } from './shell.ts'
+import { CUT, sumAt } from './shell-sums.ts'
 import {
   isHarmlessName,
   knowsWords,

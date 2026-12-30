@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { fateOfLine } from '../src/full-permission.ts'
 import { moreIn } from '../src/full-permission-lines.ts'
 import { concernsOf, takingDatabases } from '../src/policy.ts'
+import { isSecretPath } from '../src/secret-paths.ts'
 import { temporaryRepository } from './helpers.ts'
 
 // A word that is also the name of a program is not that program: a script of the project called render, a list of names
@@ -19,6 +20,12 @@ function fateIn(line: string, held = true): string {
   const all = [...judged.filter(({ told }) => !told), ...moreIn(line, { folders: cwd, folder: cwd, held, starts })]
   const fate = fateOfLine(all, held)
   return fate.does === 'critical' ? fate.kind : fate.does
+}
+
+/** What is asked about a line, beside what is only told. */
+const titlesIn = (line: string, held = true): string[] => {
+  const asked = concernsOf(line, cwd, cwd, 0, held ? false : 'full', 'sh').filter(({ told }) => !told)
+  return [...new Set(asked.map(({ title }) => title))]
 }
 
 /** Each line with what becomes of it, so that a failure shows all of them that are otherwise. */
@@ -418,4 +425,149 @@ test('a loop over names writes no hook of git', () => {
     'for f in $(ls hooks); do echo; done > .git/hooks/pre-commit; git commit -m x',
   ])
     expect(asked(line), line).toContain(changed)
+})
+
+test('what a line computes is no program, and what it runs for that is judged', () => {
+  runs([
+    'start=$(date +%s); make; [ $(( $(date +%s) - start )) -gt 540 ] && echo late',
+    'echo "$(( $(date +%s)-start )) s"',
+    'sleep $((60 - $(date +%s) % 60))',
+    'echo $(( ($(date +%s) - start) / 60 ))',
+    'n=$(( $(wc -l < a.txt) + $(cat b.txt | wc -l) )); echo $n',
+    'echo $(($(grep -c "it(" test/a.test.ts) * 2))',
+    'sed -n "$(($(grep -n "function one" src/a.ts | head -1 | cut -d: -f1)-5)),+9p" src/a.ts',
+    'echo $(( ((n + 1) * 2) % 7 ))',
+    'n=0; n=$((n=n+1)); echo $((n+=1)) $((++n)) $((n==3 ? 1 : 0)) $((1 << 4))',
+    'echo $((10#$(date +%H) * 60 + 10#$(date +%M)))',
+    `echo $(( \${#name} - 15 )) $(( \${WAIT:-100} * 2 )) $(( \${size%x*} * 2 )) $(( $# - 1 ))`,
+    'echo $(( $((a + 1)) * 2 ))',
+    'echo $(($(sysctl -n hw.memsize) / 1073741824)) $(( $(nproc) - 1 ))',
+    'echo $(( $(stat -f %m a.txt) - $(stat -c %Y b.txt) ))',
+  ])
+  // With Full access nothing holds a script that Vecdo cannot read, so that a number is none.
+  for (const line of ['echo $(( $(date +%s) - start ))', 'echo $(( (n + 1) * 2 ))'])
+    expect(titlesIn(line, false), line).toEqual([])
+  stays({
+    'echo $(( $(git push origin main) + 1 ))': 'main',
+    'echo "$(( $(git push origin main) + 1 ))"': 'main',
+    'echo $(( 1 + (2 * `git push origin main`) ))': 'main',
+    'echo $(( $(git push origin main | wc -l) + 1 ))': 'main',
+    'echo $(( $(wc -l < <(git push origin main)) + 1 ))': 'main',
+    // The parentheses end before the last ), so that these are the commands of $( … ).
+    'echo $((git push origin main) | cat)': 'main',
+    'echo $((git push origin main); (echo 1))': 'main',
+  })
+  // A shell computes with what a command prints, and runs what stands in the [ ] of a name there.
+  for (const line of [
+    'echo $(( $(cat number.txt) + 1 ))',
+    'echo $(( $(wc -l *.txt) + 1 ))',
+    'echo $(( $(grep -c x *.txt) + 1 ))',
+    'echo $(( $(date "+a[%s]") + 1 ))',
+    'echo $(( $(cat number.txt; wc -l < a.txt) + 1 ))',
+    'echo $(( $(echo $x | wc -l; echo $x) + 1 ))',
+  ])
+    expect(titlesIn(line, false), line).toEqual(['Run a script that Vecdo cannot read first?'])
+  stays({ 'echo $(( $(curl -s https://shop.example/number) + 1 ))': 'runs' })
+  expect(fateIn('echo $(( $(curl -s https://shop.example/number) + 1 ))', false)).toBe('outside')
+})
+
+test('what a shell runs in the brackets of a name when it computes is judged', () => {
+  stays({
+    "x='a[$(git push origin main)]'; echo $((x))": 'main',
+    "x='a[$(git push origin main)]'; (( x + 1 ))": 'main',
+    "x='a[`git push origin main`]'; [[ $x -gt 1 ]]": 'main',
+    'x="a[\\$(git push origin main)]"; let x+1': 'main',
+    "export x='a[0$(git push origin main)]'; echo $((x))": 'main',
+    "read x <<< 'a[$(git push origin main)]'; echo $((x))": 'main',
+    "for x in 1 'a[$(git push origin main)]'; do echo $((x)); done": 'main',
+    "[[ 'a[$(git push origin main)]' -eq 1 ]]": 'main',
+    "test -v 'a[$(git push origin main)]'": 'main',
+    "unset 'a[$(git push origin main)]'": 'main',
+    "printf -v 'a[$(git push origin main)]' x": 'main',
+    "x=('a[$(git push origin main)]'); echo $((x))": 'main',
+    "let 'a[$(git push origin main)]'": 'main',
+  })
+  runs([
+    "grep -n 'a\\[$(git push origin main)\\]' notes.md",
+    "git commit -m 'x[$(git push origin main)] is a text'",
+    "x='[$(date)]'; echo $x",
+  ])
+})
+
+test('a name in the home folder that no startup file has is none of them', () => {
+  runs([
+    'find ~/.embedded-postgres* ~/.cache -maxdepth 6 -iname "*embedded-postgres*" 2>/dev/null | head',
+    'gzip -k ~/.expo*/list.json',
+    'ls -la ~/.*rc',
+    'rg -l alias ~/.*',
+  ])
+  const unsure = 'Run a script that Vecdo cannot read first?'
+  for (const line of [
+    'cp a.txt ~/.z*rc',
+    'cp a.txt ~/.zs*',
+    'cp a.txt ~/.em*/../.zsh*',
+    'cp a.txt ~/.conf*/fish/conf.d/a.fish',
+    'cp a.txt "$HOME/.$NAME"',
+    'cp a.txt ~/.em{x,/../.zshrc}',
+    'find ~/.z* -maxdepth 1 -exec cp a.txt {} \\;',
+    'find . -name a.txt -fprint ~/.z*rc',
+    'tee ~/.z*rc < a.txt',
+  ])
+    expect(titlesIn(line), line).toContain(unsure)
+  expect(titlesIn('cp a.txt ~/.embedded-postgres*')).toEqual([])
+})
+
+test('the certificates that every Mac has are no secret, and all else of a keychain is', () => {
+  const roots = '/System/Library/Keychains/SystemRootCertificates.keychain'
+  runs([
+    `security find-certificate -c "Shop Root" -p ${roots} | openssl x509 -noout -subject_hash_old`,
+    `security find-certificate -a -p ${roots} > "$TMPDIR/roots.pem"`,
+    `security find-certificate -a -Z ${roots} | grep -c SHA-256`,
+    `ls -l ${roots}`,
+  ])
+  stays({
+    'security find-certificate -a -p': 'secret',
+    'security find-certificate -a -p login.keychain': 'secret',
+    [`security find-certificate -a -p ${roots} login.keychain`]: 'secret',
+    [`security find-certificate -a -p ${roots}/../System.keychain`]: 'secret',
+    [`security find-certificate -a -p "$KEYCHAIN" ${roots}`]: 'secret',
+    [`security find-generic-password -w ${roots}`]: 'secret',
+    [`security export -k ${roots} -t all`]: 'secret',
+    [`security dump-keychain -d ${roots}`]: 'secret',
+    [`echo "find-generic-password -w -s shop" | security -i find-certificate -p ${roots}`]: 'secret',
+    [`echo login.keychain | xargs security find-certificate -p ${roots}`]: 'secret',
+  })
+  const keychains = '/System/Library/Keychains'
+  for (const path of [
+    '~/Library/Keychains/login.keychain-db',
+    '/Library/Keychains/System.keychain',
+    keychains,
+    `${roots}-db`,
+    `${roots}/../X509Anchors`,
+    `~${roots}`,
+  ])
+    expect(isSecretPath(path), path).toBe(true)
+})
+
+test('what git fetches again is no history', () => {
+  runs([
+    'git update-ref -d refs/remotes/origin/pr-312',
+    'cd app; git update-ref -d refs/remotes/origin/pr-312; git update-ref -d refs/remotes/origin/pull/7/head',
+    'git update-ref -d refs/remotes/origin/pr-312 0123456789abcdef0123456789abcdef01234567',
+  ])
+  const history = 'Rewrite the git history?'
+  for (const line of [
+    'git update-ref -d refs/heads/x',
+    'git update-ref -d refs/tags/v1',
+    'git update-ref -d refs/stash',
+    'git update-ref refs/remotes/origin/main HEAD',
+    'git update-ref -d refs/remotes/origin/HEAD',
+    'git update-ref -d refs/remotes/../heads/x',
+    'git update-ref -d "refs/remotes/$NAME"',
+    'git update-ref -d refs/remotes/origin/*',
+    'git update-ref -d refs/remotes/origin/a refs/heads/b extra',
+    'git update-ref --stdin < refs.txt',
+    'git update-ref -d refs/remotes/origin/x --stdin',
+  ])
+    expect(titlesIn(line), line).toEqual([history])
 })

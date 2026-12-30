@@ -53,7 +53,7 @@ import {
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
-import { holdsSecrets, secretWords, USES_KEYS } from './secret-paths.ts'
+import { holdsSecrets, ROOT_CERTIFICATES, secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   ASSIGNMENT,
   type Call,
@@ -6529,11 +6529,29 @@ function asWritten(text: string, call: Call, at: Place): string | null {
   return inQuotes + inHere > 0 && count(text) <= inQuotes + inHere ? text : null
 }
 
+/** security find-certificate of the certificates that every Mac has, and no other keychain, which has names of people. */
+function readsRootCertificates([verb, ...args]: readonly string[]): boolean {
+  const keychains = args.filter((arg, n) => !arg.startsWith('-') && !/^-[ce]$/.test(args[n - 1] ?? ''))
+  return (
+    verb === 'find-certificate' &&
+    args.every((arg) => !arg.startsWith('-') || /^-[aceZpm]$/.test(arg)) &&
+    keychains.length === 1 &&
+    keychains[0] === ROOT_CERTIFICATES
+  )
+}
+
 /** The names of the startup files of the shells of the user, see `startupFiles`. */
 const STARTUP_NAME =
   /(^|[\\/])(\.(zshenv|zprofile|zshrc|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|mkshrc|cshrc|tcshrc|login|logout)|[^\\/]*\.fish)$/
-/** A word that may name one, as Vecdo cannot read its name, like ~/.z*rc or "$HOME/$F". */
-const STARTUP_UNKNOWN = /^(~|\$HOME|\$\{HOME\})[\\/]([^\\/]*|\.config[\\/]fish[\\/].*)[$`*?[{]/
+/** A word that may name one, as Vecdo cannot read its name, like ~/.z*rc or "$HOME/$F", but not ~/.cargo*. */
+const mayBeStartup = (word: string): boolean =>
+  /^(~|\$HOME|\$\{HOME\})[\\/]([^\\/]*|\.config[\\/]fish[\\/].*)[$`*?[{]/.test(word) &&
+  (/[$`{]|\.\./.test(word.replace(/^\$(?:HOME|\{HOME\})/, '')) ||
+    IN_HOME.some((name) => name.startsWith(/^[^\\/]*[\\/]([^\\/*?[]*)/.exec(word)?.[1] ?? '')))
+/** What the startup files are called in the home folder, and the folder of those of fish. */
+const IN_HOME =
+  `.zshenv .zprofile .zshrc .zlogin .zlogout .bashrc .bash_profile .bash_login .bash_logout .profile .kshrc
+  .mkshrc .cshrc .tcshrc .login .logout .config`.split(/\s+/)
 /** The folder of zsh in a word, like $ZDOTDIR/.zshrc or ${ZDOTDIR:-$HOME}/.zshrc, see `withZdotdir`. */
 const ZDOTDIR_WORD = /^(?:\$ZDOTDIR|\$\{ZDOTDIR\}|\$\{ZDOTDIR:?-([^}]*)\})(?=[\\/]|$)/
 
@@ -6616,7 +6634,7 @@ function startupWrites(call: Call, at: Place, program: string): Jobs | null {
   // Where it writes, besides what it copies.
   const ends = [...(target === undefined ? [] : [target]), ...outputs].map(withZdotdir)
   const words = [...(keeps ? [] : sources.map(withZdotdir)), ...ends]
-  const named = (word: string) => STARTUP_NAME.test(word) || STARTUP_UNKNOWN.test(word)
+  const named = (word: string) => STARTUP_NAME.test(word) || mayBeStartup(word)
   // The real paths of the startup files, only for a call that writes to a file that is there, as only such a file can
   // be the one that a startup file links to, like ~/dotfiles/bashrc.
   const there = ends.some((end) => !/[$`]/.test(end) && !end.startsWith('/dev/') && exists(placeOf(end, at)))
@@ -6632,7 +6650,7 @@ function startupWrites(call: Call, at: Place, program: string): Jobs | null {
   }
   // A startup file that a word names, `null` for one that Vecdo cannot tell, like ~/.z*rc or "$D/.zshrc".
   const startup = (word: string, end = false): string | null | undefined => {
-    if (STARTUP_UNKNOWN.test(word)) return null
+    if (mayBeStartup(word)) return null
     if (STARTUP_NAME.test(word)) {
       const folder = word.replace(STARTUP_NAME, '').replace(/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/, '')
       if (/[$`]/.test(folder)) return null
@@ -10788,6 +10806,12 @@ const git: Rule = (all, start) => {
         ? kept(history('Delete or move a branch?'), branchesGone(rest, at))
         : null
     case 'update-ref':
+      // What git knows of a server, which the next fetch brings again, like git branch -rd: not the main branch of it.
+      return rest[0] === '-d' &&
+        /^refs\/remotes\/(?!.*\.\.)(?!.*\/HEAD$)[\w./+-]+$/.test(rest[1] ?? '') &&
+        (rest.length === 2 || (rest.length === 3 && /^[0-9a-f]{40,64}$/.test(rest[2] ?? '')))
+        ? null
+        : history('Rewrite the git history?')
     case 'filter-branch':
     case 'filter-repo':
       return history('Rewrite the git history?')
@@ -12377,11 +12401,12 @@ const RULES: Record<string, Rule> = {
     // Its commands may come through a pipe or after <<, like echo … | security -i.
     at.piped === true ||
     at.stdin === true ||
-    args.some((arg) =>
+    (args.some((arg) =>
       /^(find-(generic|internet)-password|dump-keychain|export|find-key|find-certificate|show-keychain-info)$/.test(
         arg,
       ),
-    )
+    ) &&
+      !readsRootCertificates(args))
       ? secret('Read a password from the keychain?')
       : null,
   scp: copy,
