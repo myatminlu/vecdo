@@ -415,7 +415,7 @@ export class ProjectServices {
     }
     if (now.is === 'none') return NONE
     if (now.is === 'other') return OTHER
-    if (!this.opens) return `Docker is closed. ${OFF}.`
+    if (!this.opens) return `Docker ${AWAY[now.is]}. ${OFF}.`
     if (this.#opening) {
       need.tell(`Vecdo opens ${now.app} already, and this task waits for it too, because ${need.why}.`)
     } else if (now.is === 'starting') {

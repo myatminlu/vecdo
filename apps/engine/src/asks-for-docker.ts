@@ -11,21 +11,19 @@ const either = (all: string[], flags = '') => new RegExp(all.join('|').normalize
 const APP = '(?:docker(?: (?:desktop|engine))?|orbstack|rancher(?: desktop)?|ဒေါ့?ကာ)'
 const NAME = `(?:${APP}|containers?)(?: (?:app|compose|containers?))?`
 
-/** That it is closed says why it is to be opened, or when, and what "it" is in the words right after. */
+/** That it is closed or needed says why it is to be opened, or when, and what "it" is in the words right after. */
 const SHUT = either(
   [
     String.raw`(?: (?:if|when|in case) (?:it|they))?(?:'s| is| are| was| were)(?: (?:still|now))? (?:closed|stopped|off|down|not (?:open|up|running|started))(?: yet)?\b`,
     String.raw`(?: (?:if|when|in case) (?:it|they))? (?:isn't|aren't|wasn't) (?:open|up|running|started)(?: yet)?\b`,
     String.raw` ?(?:ပိတ်|ရပ်|မပွင့်|မဖွင့်)[\u1000-\u109f]{0,12}?(?:ရင်|လို့|တယ်|ပြီ|ဘူး)`,
+    ' ?လို(?:အပ်)?(?:နေ|လာ|ပါ)*(?:ရင်|လို့|တယ်|ပြီ)',
   ],
   'g',
 )
 const CUT = '¦'
 /** That it is needed is no condition: nobody would open it else. */
-const NEEDED = either(
-  [String.raw`\b(?:if|when) (?:it is )?(?:needed|necessary|you need (?:it|to))\b`, 'လို(?:အပ်)?(?:နေ|လာ)?ရင်'],
-  'g',
-)
+const NEEDED = /\b(?:if|when) (?:it is )?(?:needed|necessary|you need (?:it|to))\b/g
 
 const KINDLY = '(?:(?:please|pls|just|now|first|also|ok|okay|yes|hi|hey|vecdo|and|then|so|but) )*'
 const FIRST = `^${KINDLY}(?:(?:(?:can|could|would|will) you|you (?:can|may|should)|i (?:want|need) you to|go ahead and) ${KINDLY})?`
@@ -33,8 +31,8 @@ const FIRST = `^${KINDLY}(?:(?:(?:can|could|would|will) you|you (?:can|may|shoul
 const SOME = String.raw`(?:(?!(?:no|not|of|about|in|on|with|without|for|from|to|that|which|or|\w+ing) )[\w'-]+ ){0,4}`
 const REST = String.raw`(?: (?:again|now|please|pls|first|here|up|too|for|to|because|of|before)\b.*)?$`
 const opened = (it: string) => [
-  `${FIRST}(?:(?:re-?)?(?:open|start|launch)|run|turn on|bring up) ${it}${REST}`,
-  `${FIRST}(?:turn|bring|get) ${it} (?:on|up|back up|running|started)${REST}`,
+  `${FIRST}(?:(?:re-?)?(?:open|start|launch)|run|(?:turn|switch) on|(?:bring|fire|spin) up) ${it}${REST}`,
+  `${FIRST}(?:turn|switch|bring|get) ${it} (?:on|up|back up|running|started)${REST}`,
 ]
 const IT = either(opened('(?:it|them)'))
 const ASKS = either([
@@ -60,7 +58,10 @@ const ELSEWHERE = either([
   String.raw`\bssh\b|\b(?:on|at|in|to) (?:\w+ ){0,2}(?:server|vps|cluster)\b`,
   '(?:server|vps|ဆာဗာ) ?(?:ပေါ်|မှာ|ထဲ)',
 ])
-const NAMED = either([`${NAME}${BETWEEN}${CUT}$`])
+const NAMED = either([
+  `${NAME}${BETWEEN}${CUT}$`,
+  `^${KINDLY}(?:(?:if|when) )?(?:i|we|you|they|the (?:tests?|checks?)) needs? ${SOME}${NAME}$`,
+])
 /** What takes it back, and says nothing else. */
 const TAKES_BACK = either([
   '^(?:no|nope|(?:no )?wait|stop|never ?mind|hold on|hang on|(?:cancel|forget|leave) (?:it|that))$',

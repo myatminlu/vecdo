@@ -260,7 +260,9 @@ test('with the switch off nothing is opened and nothing is started', async () =>
   // Nor does anybody wait for one that the user opens.
   docker.opens()
   const from = docker.now
-  expect((await services.bringUp(need())).ok).toBe(false)
+  const { ok, text } = await services.bringUp(need())
+  expect(ok).toBe(false)
+  expect(text).toMatch(/^Docker is not ready yet\. You turned off in Settings/)
   expect(docker.now).toBe(from)
   await docker.wait(MINUTE)
   expect((await services.bringUp(need())).text).toContain('shop-postgres is stopped. You turned off in Settings')
