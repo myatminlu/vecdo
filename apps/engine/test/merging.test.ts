@@ -9,6 +9,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { GitHub, repositoryOf } from '../src/github.ts'
 import { DECIDER_INSTRUCTIONS, DECIDER_NEXT_INSTRUCTIONS, REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
+import { Workspaces } from '../src/workspaces.ts'
 import { addAccount, collect, connect, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
 import { container, PretendDocker } from './pretend-docker.ts'
 
@@ -634,6 +635,31 @@ test('nor does that CI go on with files that somebody changed while it waited fo
   expect(left.merge).toMatchObject({ state: 'left' })
   expect(left.merge?.why).toMatch(/, and the files of the task changed meanwhile\.$/)
   expect(stepOf(left.merge, 'local')).toMatchObject({ state: 'failed', text: 'the files changed' })
+  const ran = events.flatMap(({ event }) => (event.type === 'check.started' ? [event.name] : []))
+  expect(ran).toEqual(['test', 'ci (CI here)'])
+  expect(merges()).toEqual([])
+})
+
+test('nor does it run again for a merge that was stopped right before that', async () => {
+  const { docker, command } = withServices()
+  const ci = [{ name: 'ci', command, container: false }]
+  const { say, runs, events, merges } = await setup({ plan: NO_RUNNER, docker, ci })
+  // The database is there, and Vecdo looks whether the files are still the same. In that moment the user writes.
+  const { tree } = Workspaces.prototype
+  let wrote = false
+  const looks = vi.spyOn(Workspaces.prototype, 'tree').mockImplementation(async function (this: Workspaces, ...of) {
+    const files = await tree.apply(this, of)
+    if (!wrote && docker.done.includes('start shop-postgres')) {
+      wrote = true
+      await say('Wait, do not merge yet')
+    }
+    return files
+  })
+  onTestFinished(() => looks.mockRestore())
+  await say('Build the login API')
+  await vi.waitFor(async () => expect((await runs()).at(-1)?.merge?.state).toBe('left'), { timeout: THOUGHT_MS })
+  expect((await runs()).at(-1)?.merge?.why).toBe('You wrote in the chat meanwhile, so the merge is yours.')
+  expect(wrote).toBe(true)
   const ran = events.flatMap(({ event }) => (event.type === 'check.started' ? [event.name] : []))
   expect(ran).toEqual(['test', 'ci (CI here)'])
   expect(merges()).toEqual([])

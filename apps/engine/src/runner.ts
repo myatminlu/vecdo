@@ -3130,6 +3130,8 @@ export class Runner {
           step({ kind: 'local', state: 'failed', text: 'the files changed' })
           return { ok: false, why: 'the files of the task changed meanwhile.' }
         }
+        // A stop that came while Vecdo looked at them: it does not run again.
+        if (signal.aborted) break
         ended = await run()
       }
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
