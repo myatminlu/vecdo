@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { STATUS_FENCE, todoOf, waitsForUser } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
+import { free } from './full-permission-setup.ts'
 import { shop as shopWithPull } from './merges-setup.ts'
 import {
   afterTurns,
@@ -512,6 +513,26 @@ test('what the user dropped is gone for every device, and nothing that the bot w
   await start(shop.id, 'Again')
   await afterTurns(world, shop.id, 4)
   await eventually(world, [['Shop', 'May it cost $10?', 'Allow the dialog of macOS']])
+})
+
+test('a question that stands only in the Decision Box goes too when the user asks the bot for it', async () => {
+  // They lead this task themselves and handed nothing over, so the bot has no list of what it asks.
+  const world = await free({ on: true })
+  const { plan, task, has, checks, eventsOf } = world
+  const asked = 'Which colour should the button get?'
+  plan.tasks.set('Ask them', ends({ text: asked, options: ['Blue', 'Red'] }))
+  const own = await task('Shop', 'Ask them')
+  await has('Shop', 'finished')
+  const words = 'Shop ရဲ့ ခလုတ်အရောင် မေးခွန်းကို ဖယ်ပါ'
+  plan.checks = [agreed(words)]
+  const drop = tool('do_in_vecdo', { request: 'bot.dropLeft', params: { chatId: 'Shop', at: Date.now() } })
+  expect(await write(world, words, drop)).toContain('It is done because the owner asked for it.')
+  // The check was told of just what went.
+  expect(checks().at(-1)?.text).toContain(asked)
+  const settled = (await eventsOf(own.id)).flatMap(({ event }) =>
+    event.type === 'notice' ? (event.settles ?? []) : [],
+  )
+  expect(settled).toEqual([expect.stringContaining(asked)])
 })
 
 test('the question of a merged pull request goes from the list when the user names that one, and no other one does', async () => {

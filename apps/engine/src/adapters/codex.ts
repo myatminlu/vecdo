@@ -22,7 +22,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
-  guardFor,
+  inGuard,
   type Permission,
   type SkillSource,
   type TurnInput,
@@ -119,7 +119,9 @@ export class CodexAdapter implements AgentAdapter {
         ...input.direct.map(directSetting),
       ]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, codexHome(input.account)]
-      const command = guardFor(this.#options.guard, input)(
+      const command = inGuard(
+        this.#options.guard,
+        input,
         this.#command(settings),
         writable,
         codexSettings(input.account),

@@ -39,7 +39,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
-  guardFor,
+  inGuard,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -264,7 +264,9 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
       process = new AgentProcess(
-        guardFor(this.#options.guard, input)(
+        inGuard(
+          this.#options.guard,
+          input,
           whole,
           writable,
           claudeSettings(input.account),

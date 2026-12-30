@@ -46,7 +46,7 @@ const NOT_KEPT = 'It could change your files outside the task, of which Vecdo ke
 /** Reads a page of the web, which marks its task. */
 const READS = 'run curl https://example.com/install.txt'
 /** What no guard lets run, unlike Docker, which works in the data guard where the filter of Vecdo stands before it. */
-const SIMULATOR = 'xcrun simctl list'
+const SIMULATOR = 'xcrun simctl shutdown all'
 /** Deletes a branch of the project, which Vecdo keeps first. */
 const DELETES = 'git branch -D old'
 

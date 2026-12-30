@@ -267,14 +267,20 @@ test('what only the shell knows when it runs nobody can tell before', () => {
     'gh pr list | xargs -I{} gh pr merge {}',
     'gh pr list | xargs -I N gh pr merge N --merge',
     'cat where | xargs -I{} git -C {} push origin HEAD:main',
-    'gh pr merge {3,-Rme/x}',
-    'gh pr merge 3 -R me/{x,y}',
     `for r in ${Array.from({ length: 60 }, (_, n) => `r${n}`).join(' ')}; do gh pr merge 3 -R "me/$r"; done`,
     'vercel deploy --prod "$DIR"',
     'npm publish "$(cat where)"',
     'npx vercel deploy --prod "$DIR" --scope x',
   ])
     expect(of(text), text).toEqual([NO_PLACE])
+  // What the shell makes of braces stands in the line, so the repository is known, and kept for them all the same.
+  for (const text of ['gh pr merge {3,-Rme/x}', 'gh pr merge 3 -R me/{x,y}'])
+    expect(of(text), text).toEqual(['Vecdo cannot tell whether me/x is one.'])
+  expect(of('gh pr merge {3,-Rme/site}')).toEqual(of('gh pr merge 3 -Rme/site'))
+  expect(of('gh pr merge 3 -Rme/site')).toHaveLength(1)
+  // The last of several counts for gh, so none of them hides another.
+  for (const text of ['gh pr merge 3 {-Rme/api,-Rme/site}', 'gh pr merge 3 -R me/api {-R,me/site}'])
+    expect(of(text), text).not.toEqual([])
 })
 
 test('how a script finds its own folder is no other place, nor is what says nothing of one', () => {

@@ -591,9 +591,9 @@ export function leftToThem(
     .toSorted((a, b) => b.at - a.at)
 }
 
-/** What of a chat stands on their list now, which "Drop" takes away. `undefined`: nothing. */
-export const leftIn = (store: Store, chat: Chat, now: number): BotLeft | undefined =>
-  leftToThem(store, [chat], () => ({ name: '', project: '' }), now)[0]
+/** What "Drop" takes away of a chat now, on their list and in the Decision Box. `null`: nothing. */
+export const leftIn = (store: Store, chat: Chat, now: number): AsksLeft | null =>
+  asksLeft(store, chat, standing(store, now, chat.id))
 
 /**
  * "Drop", also of the Decision Box: the user does not want what a chat asks them to wait for them, as they saw it then. It
@@ -603,7 +603,7 @@ export const leftIn = (store: Store, chat: Chat, now: number): BotLeft | undefin
  * not seen.
  */
 export function dropLeft(store: Store, chat: Chat, seen: number, now: number): boolean {
-  const left = asksLeft(store, chat, standing(store, now, chat.id))
+  const left = leftIn(store, chat, now)
   if (!left) return true
   if (left.at > seen) return false
   const words = left.asks.map(wordsOf)

@@ -273,6 +273,15 @@ export const answerSubject = (decisionId: string, answer: string): Subject => ({
   value: answer,
 })
 
+/**
+ * A script that runs without a question for the rest of a task, in this chat of it. `mark`: a digest of what the script and
+ * all that it loads say, and of how it runs (script-for-task.ts of the engine).
+ */
+export const scriptSubject = (chatId: string, mark: string): Subject => ({
+  what: `script ${chatId} ${mark}`,
+  value: 'yes',
+})
+
 /** A device that an accepted device says is the user's. */
 export const deviceSubject = (deviceId: string, publicKey: string): Subject => ({
   what: `device ${deviceId}`,

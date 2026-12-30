@@ -189,7 +189,7 @@ function ofCurl({ given, words }: Line): WebRequest[] {
     if (long === 'next') parts.push([])
     else parts.at(-1)?.push({ name: long, value })
   }
-  const addresses = [...words.map(({ text }) => text), ...urlsOf(given)]
+  const addresses = [...words.map(({ text }) => text), ...urlsOf(given)].map((address) => broughtHere(address, given))
   const requests = parts.map((options) => {
     const value = (name: string) => options.findLast((one) => one.name === name)?.value
     const has = (pattern: RegExp) => options.some(({ name }) => pattern.test(name))
@@ -204,6 +204,32 @@ function ofCurl({ given, words }: Line): WebRequest[] {
   return eachOnce(requests)
 }
 const urlsOf = (given: readonly Given[]) => given.flatMap(({ name, value }) => (name === 'url' ? [value] : []))
+
+const THIS_COMPUTER = /^(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)$/i
+
+/**
+ * An address of curl as it is where --resolve or --connect-to says that its name is this computer, and nothing else that
+ * it is another one. Not through another server, which finds the name itself, nor with settings from a file.
+ */
+function broughtHere(address: string, given: readonly Given[]): string {
+  const [all = '', scheme = '', name = '', port = /^https$/i.test(scheme) ? '443' : '80'] =
+    /^["']?(https?):\/\/([\w.-]+)(?::(\d+))?(?=[/?#]|$)/i.exec(address) ?? []
+  if (all === '' || given.some(({ name }) => /^(?:[xK]|config|(?:pre)?proxy|socks.*|doh-url)$/.test(name)))
+    return address
+  const isIt = (host: string, at: string) =>
+    (host === '*' || host.toLowerCase() === name.toLowerCase()) && (at === '*' || at === port)
+  const places = given.flatMap(({ name: option, value }) => {
+    if (option === 'resolve') {
+      const [, host = '', at = '', to = ''] = /^\+?([^:]+):(\d+):(.+)$/.exec(value) ?? []
+      return isIt(host, at) ? to.split(',') : []
+    }
+    if (option !== 'connect-to') return []
+    const [, host = '', at = '', to = ''] = /^([^:]*):(\d*):(\[[^\]]*\]|[^:]*):\d*$/.exec(value) ?? []
+    return to !== '' && isIt(host || '*', at || '*') ? [to] : []
+  })
+  const isHere = places.length > 0 && places.every((place) => THIS_COMPUTER.test(place))
+  return isHere ? `${scheme}://localhost:${port}${address.slice(all.length)}` : address
+}
 
 function ofWget(args: readonly string[]): WebRequest[] {
   // -nv, -nH and the like are options of their own.
@@ -438,10 +464,36 @@ export function webRequests(program: string, args: readonly string[], beside: Be
   const { hasInput = false, line = '' } = beside
   const isElsewhere = hasInput || args.some((arg) => ELSEWHERE.test(arg))
   const isSigned = namesKey(args.join(' ')) || (isElsewhere && namesKey(line))
-  return requestsOf(program, args, hasInput).map((request) => ({
+  const requests = waysOf(args).flatMap((words) => requestsOf(program, words, hasInput))
+  return requests.map((request) => ({
     ...request,
     signed: request.signed || isSigned || request.addresses.some((address) => NAMES_USER.test(address)),
   }))
+}
+
+/** The most ways to read a line with words like ${name:+-d x}: each once with what stands in it, and once without. */
+const MOST_WAYS = 16
+
+/** The words of a command as it gets them: as they stand there where nobody can say which words are of a ${name:+…}. */
+function waysOf(args: readonly string[]): (readonly string[])[] {
+  const opened = (text: string) => text.split('{').length - text.split('}').length
+  let ways: string[][] = [[]]
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    const [, first] = /^\$\{\w+:?\+(.*)$/s.exec(arg) ?? []
+    if (first === undefined) {
+      for (const way of ways) way.push(arg)
+      continue
+    }
+    const words = [first]
+    for (let open = 1 + opened(first); open > 0 && n + 1 < args.length; open += opened(words.at(-1) ?? ''))
+      words.push(args[++n] ?? '')
+    const last = words.pop() ?? ''
+    if (!last.endsWith('}') || ways.length === MOST_WAYS) return [args]
+    const inside = [...words, last.slice(0, -1)].filter((word) => word !== '')
+    ways = ways.flatMap((way) => [way, [...way, ...inside]])
+  }
+  return ways
 }
 
 function requestsOf(program: string, args: readonly string[], hasInput: boolean): WebRequest[] {

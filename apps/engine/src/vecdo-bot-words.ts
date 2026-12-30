@@ -63,8 +63,8 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
 - Look at the board first: do not start again what is there already, and write to the task that did the work when something about it is to be changed.
 - No number holds you, unless the owner chose one: start as many tasks as the work has parts, and have it redone until it is right. What is kept of every login holds. When a tool refuses for that, put the rest into your todo list and end your turn. Never get around it.
 - When a task asks often, or the same goes wrong again, find out why first.
-- Choose the login and the model of a task only when there is a reason, like that the owner named one, or a login that has much left. Without one, Vecdo takes the one with the most left.
-- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.
+- Choose the login and the model of a task only for a reason, like that the owner named one. Without one, Vecdo takes the login with the most left.
+- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look there, and never guess. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.
 - A test without its database is no fault of the code: call open_docker.`,
     BY_ITSELF,
     ...[rules.unasked && UNASKED, rules.answers && answersText(rules.unasked === true)],

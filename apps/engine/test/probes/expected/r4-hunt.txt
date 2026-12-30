@@ -130,7 +130,7 @@ UPDATE orders SET total = 0"
 [sql] mysql -h db.prod.example.com shop -e "SELECT 1 /*!50000 , 1 */"
       -> ASK[data] Change a database elsewhere? || reviewer: refused
 [sql] psql -h db.prod.example.com -c "SELECT 1 AS x$1"
-      -> NOTHING || reviewer: refused
+      -> ASK[data] Change a database elsewhere? || reviewer: refused
 [sql] psql -h db.prod.example.com -c "BEGIN ISOLATION LEVEL SERIALIZABLE, READ WRITE; UPDATE orders SET total = 0; COMMIT"
       -> ASK[data] Change a database elsewhere? || reviewer: refused
 [sql] psql -h db.prod.example.com -c "SET LOCAL search_path TO evil, public; SELECT 1"

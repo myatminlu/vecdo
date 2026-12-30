@@ -1,7 +1,9 @@
 import type { DecisionCategory } from '@vecdo/protocol'
+import { onlyEdits, textsOfPython } from './only-edits.ts'
 import {
   type Concern,
   concernsOf,
+  givenIn,
   HAS_COMMANDS,
   MAX_LINE,
   NOT_READ,
@@ -10,7 +12,18 @@ import {
   TOO_LONG,
   takingDatabases,
 } from './policy.ts'
-import { type Call, callsIn, type Dialect, programOf, withoutShell } from './shell.ts'
+import {
+  ASSIGNMENT,
+  type Call,
+  callsIn,
+  type Dialect,
+  HOME_WORD,
+  programOf,
+  SHELLS,
+  shellRuns,
+  withoutShell,
+} from './shell.ts'
+import { showsWith } from './shows-only.ts'
 import { DESTROYS_DATA } from './sql.ts'
 import { type Beside, hostOf, WEB, type WebRequest, webRequests } from './web-requests.ts'
 
@@ -87,6 +100,8 @@ class Reader {
   readonly #aliases = new Map<string, string>()
   /** The line itself, in which what a command only names may stand, like the text of a variable. */
   readonly #whole: string
+  /** The commands beside the one that it reads, in the same line or in the text that a shell gets there. */
+  #beside: { calls: readonly Call[]; dialect: Dialect } = { calls: [], dialect: 'sh' }
 
   constructor(where: Where, whole: string) {
     this.#where = where
@@ -101,11 +116,14 @@ class Reader {
 
   line(text: string, dialect: Dialect, depth: number): void {
     if (depth > DEEP) return
+    const around = this.#beside
     const calls = callsIn(text, dialect)
+    this.#beside = { calls, dialect }
     for (const call of calls) {
       if (performance.now() > this.#ends) throw new TooMuch()
       this.#call(call, depth)
     }
+    this.#beside = around
   }
 
   #call(call: Call, depth: number): void {
@@ -156,7 +174,12 @@ class Reader {
 
     const code = codeIn(program, args, call)
     if (code !== null) {
-      this.#code(code, words, depth)
+      // What only writes a text does not run it, but where the line goes on with what the code prints or writes.
+      // PowerShell gives a program other letters than those that stand there.
+      const goesOn =
+        call !== null && this.#beside.calls.some((other) => other !== call && runsWhatComes(other, call, code))
+      const isEdit = call !== null && this.#beside.dialect === 'sh' && editsWith(program, args, call)
+      if (goesOn || !isEdit) this.#code(code, words, depth, goesOn)
       return
     }
     // Another name of a program that policy.ts reads, like k for kubectl.
@@ -189,34 +212,91 @@ class Reader {
       return
     }
 
-    if (READS_TEXT.has(program) || KNOWN.has(program) || isService(program)) return
+    // The words of these are texts too, like -w 'mail %{http_code}' of curl.
+    if (READS_TEXT.has(program) || KNOWN.has(program) || WEB.has(program) || isService(program)) return
     const said = firstOf(args, saysItself) ?? (FOR_PRODUCTION.test(args.join(' ')) ? 'deploy' : null)
     if (said && !isTry(args)) {
       this.#say(said, words)
       return
     }
     // A program that Vecdo does not know may run what it is given, like gtimeout 60 git push or concurrently "git push".
+    const isLoop = LOOPS.test(program)
     for (const [n, word] of args.entries()) {
       const name = programOf(word).toLowerCase()
-      if (/\s/.test(word.trim())) {
-        const [first = ''] = word.trim().split(/\s+/)
-        if (isKnown(programOf(first).toLowerCase()) || /[;&|\n]/.test(word)) this.#judge(word, depth)
-      } else if (isKnown(name) && !/^--./.test(args[n - 1] ?? '')) {
-        this.#judge(shown(args.slice(n)), depth)
-        return
-      }
+      const isText = /\s/.test(word.trim())
+      const [first = ''] = word.trim().split(/\s+/)
+      const mayRun = isText
+        ? isKnown(programOf(first).toLowerCase()) || /[;&|\n]/.test(word)
+        : isKnown(name) && !/^--./.test(args[n - 1] ?? '') && !(isOtherWord(name, args[n + 1]) && !isLoop)
+      if (!mayRun) continue
+      // What a loop goes over are names, and what stands in it says whether one of them runs.
+      if (isLoop && this.#onlyNames(args[0] ?? '')) return
+      this.#judge(isText ? word : shown(args.slice(n)), depth)
+      if (!isText) return
     }
   }
 
+  /**
+   * What a loop goes over is only looked for, shown or put into an address: no program gets its variable, nor another one
+   * that has something of it, but those that run nothing of what they are given. False where Vecdo cannot tell.
+   */
+  #onlyNames(variable: string): boolean {
+    const { calls, dialect } = this.#beside
+    if (dialect !== 'sh' || !/^[A-Za-z_]\w*$/.test(variable)) return false
+    const names = new Set([variable])
+    const has = (text: string) =>
+      text.includes('$') && [...names].some((name) => new RegExp(`(?<!\\w)${name}(?!\\w)`).test(text))
+    // Like r of r="$(dig +short "$host.shop.example")", and x of for x in "$host" www.
+    for (let before = 0; before < names.size; ) {
+      before = names.size
+      for (const { words } of calls) {
+        if (LOOPS.test(words[0] ?? '') && words.slice(2).some(has)) names.add(words[1] ?? '')
+        for (const word of words) {
+          const [, name = '', value = ''] = ASSIGNMENT.exec(word) ?? []
+          if (name && has(value)) names.add(name)
+        }
+      }
+    }
+    const gets = (call: Call): boolean =>
+      [...call.words, call.stdin].some(has) ||
+      // The done of a loop, which stands for all that the loop prints.
+      (call.producer !== undefined &&
+        (/^(?:done|fi|esac)$/.test(call.producer.words[0] ?? '') || gets(call.producer))) ||
+      call.fromGroup?.some(gets) === true
+    const given = calls.filter(gets)
+    // One whose pipe comes from Vecdo does not know where may get them as well.
+    const unsure = calls.filter((call) => call.piped && !call.producer && !call.fromGroup)
+    if (![...given, ...unsure].every(runsNothing)) return false
+    // From a file any program of the line may take them.
+    const isWritten = given.some(({ outputs = [] }) =>
+      outputs.some((file) => !/^\/dev\/(?:null|stderr|tty)$/.test(file)),
+    )
+    return !isWritten || calls.every(runsNothing)
+  }
+
   /** Code in the line itself: the commands that it gives to the shell or another program, and what it deletes. */
-  #code(code: string, words: readonly string[], depth: number): void {
+  #code(code: string, words: readonly string[], depth: number, goesOn = false): void {
     // In these a text in ` runs wherever it stands.
-    const runsText = /^(?:perl|ruby|php)$/.test(programOf(words[0] ?? '')) && code.includes('`')
-    if (runsText || STARTS.test(code)) for (const line of commandsInCode(code)) this.#judge(line, depth)
+    const program = programOf(words[0] ?? '').toLowerCase()
+    const runsText = /^(?:perl|ruby|php)$/.test(program) && code.includes('`')
+    if (goesOn || runsText || STARTS.test(code))
+      for (const line of commandsInCode(code, /^py/.test(program))) this.#judge(line, depth)
     if (DESTROYS_DATA.test(code) && REACHES_DATA.test(code) && !HERE_IN_CODE.test(code)) this.#say('unkept', words)
     if (!this.#where.held && DELETES.test(code))
       this.#add({ category: 'data', title: DELETES_IN_CODE, rule: shown(words) })
   }
+}
+
+const LOOPS = /^(?:for|select)$/
+/** A call that shows, compares or fetches what it is given, or only sets a variable, and runs none of it. */
+function runsNothing({ words }: Call): boolean {
+  const { path, args, inner } = runs(words)
+  if (inner !== null || /[$`]/.test(path)) return false
+  if (path === '') return words.every((word) => ASSIGNMENT.test(word))
+  const program = programOf(path).toLowerCase()
+  if (LOOPS.test(program) || /^(?:case|esac|done|fi|\[\[|mkdir|touch|tee|cp|mv)$/.test(program)) return true
+  // read takes what comes in for a variable of its own.
+  return program !== 'read' && (WEB.has(program) || showsWith(program, args))
 }
 
 /** Words as a line that says the same. What the shell puts in stays open. */
@@ -258,25 +338,91 @@ function codeIn(program: string, args: readonly string[], call: Call | null): st
   return reads && call?.stdin ? call.stdin : null
 }
 
+/**
+ * Python that only edits texts and files (`only-edits.ts`), where it gets exactly the code that stands in the line: not
+ * one into which the shell puts something, one of which another program reads the first lines, or one that comes from
+ * more than one place.
+ */
+function editsWith(program: string, args: readonly string[], call: Call): boolean {
+  if (!/^(?:python[\d.]*|pypy3?)$/.test(program)) return false
+  // With another option it may read its code otherwise, like without its first line after -x.
+  const at = args.findIndex((arg) => !/^-[BEIOPSqsu]+$/.test(arg))
+  const first = at < 0 ? '-' : (args[at] ?? '')
+  if (/^-[BEIOPSqsu]*c$/.test(first)) {
+    const code = args[at + 1] ?? ''
+    return isAsWritten(code, call) && onlyEdits(code)
+  }
+  if (first !== '-' || call.piped || call.several || call.shares || (call.inputs?.length ?? 0) > 0) return false
+  // The text of <<<, which is a word of the line, or a heredoc.
+  const word = call.stdin.replace(/\n$/, '')
+  if (call.literal?.has(word) ? !isAsWritten(word, call) : call.expands && /[$`\\]/.test(call.stdin)) return false
+  return onlyEdits(call.stdin)
+}
+/** The shell puts nothing into this word, also not the home folder, whose name the line may have changed. */
+const isAsWritten = (word: string, call: Call): boolean =>
+  !/[$`]/.test(word) || (call.literal?.get(word) === true && word.search(HOME_WORD) < 0)
+
+/**
+ * Whether another command of the line runs what code prints or writes: a shell that reads it, like sh after a pipe or
+ * eval "$(python3 -c …)", what xargs runs with it, and a script by its path that the code names.
+ */
+function runsWhatComes(other: Call, call: Call, code: string): boolean {
+  const { path, args, inner } = runs(other.words)
+  const program = programOf(path).toLowerCase()
+  const isShell = SHELLS.has(program) || /^(?:eval|source|ssh|\.)$/.test(program)
+  const comesFrom = ({ producer, fromGroup }: Call): boolean =>
+    producer === call || fromGroup?.includes(call) === true || (producer !== undefined && comesFrom(producer))
+  if (comesFrom(other)) return isShell || other.words.some((word) => /^(?:xargs|parallel)$/.test(programOf(word)))
+  // bash -n only reads the script that the code wrote.
+  const takes = SHELLS.has(program) ? shellRuns(args) : null
+  if (takes === 'nothing') return false
+  // Without the option in front of it, see `codeIn`.
+  const text = code.replace(/^-\w+\n/, '').trim()
+  if ((isShell || inner !== null || path.includes(text)) && other.words.some((word) => word.includes(text))) return true
+  const { line = inner, file: script }: { line?: string | null; file?: string } =
+    typeof takes === 'object' ? { ...takes } : {}
+  if (line !== null && callsOf(line).some((each) => runsWhatComes(each, call, code))) return true
+  // After words of a program that Vecdo does not know, like gtimeout 9 bash go.sh.
+  const isAfter = (arg: string, n: number) =>
+    SHELLS.has(programOf(arg)) && runsWhatComes({ ...other, words: args.slice(n) }, call, code)
+  if (!isShell && !runsNothing(other) && args.some(isAfter)) return true
+  const first = args.find((arg) => !arg.startsWith('-'))
+  const file = takes !== null ? script : isShell ? first : path.includes('/') ? path : undefined
+  return file !== undefined && nameOf(file).length > 1 && code.includes(file.split('/').at(-1) ?? file)
+}
+/** The commands of a line that another one runs. One that cannot be read is asked as that, by policy.ts. */
+function callsOf(line: string): readonly Call[] {
+  try {
+    return callsIn(line)
+  } catch {
+    return []
+  }
+}
+
 /** What code starts another program with. Without one of these its texts are only texts. */
 const STARTS =
   /\bos\.(?:system|exec\w*|spawn\w*|popen)|\b(?:subprocess|pexpect|pty\.spawn|check_(?:call|output)|child_process|execa|zx|shell_exec|passthru|proc_open|Open3|do shell script)\b|\b(?:exec\w*|spawn\w*|system|popen)\b\s*[("'`[]|\bDeno\.Command\b|\bBun\.(?:\$|spawn)|\$`|%x\W|\bqx\b|=\s*`/i
-/** The commands among the texts of code: one that begins with a program, or a program and the texts after it. */
-function commandsInCode(code: string): string[] {
-  const texts = [...code.matchAll(/('''|"""|["'`])((?:\\.|(?!\1)[^\\])*)\1|(?:%x|\bqx)\s*[({[|]([^)}\]|]*)/gs)].map(
-    (match) => ({
-      text: (match[2] ?? match[3] ?? '').trim(),
-      from: match.index,
-      to: match.index + match[0].length,
-    }),
-  )
+/**
+ * The commands among the texts of code: one that begins with a program, or a program and the texts after it. Also those
+ * in a text that is code itself, like of exec("os.system('git push')").
+ */
+function commandsInCode(given: string, isPython: boolean, depth = 0): string[] {
+  // Python takes the option in front of it for no code, see `codeIn`.
+  const code = isPython ? given.replace(/^-\w+\n/, '') : given
+  const texts = ((isPython ? textsOfPython(code) : null) ?? textsInCode(code)).map((each) => ({
+    ...each,
+    text: each.text.trim(),
+  }))
   return texts.flatMap(({ text }, n) => {
+    const isCode = depth < 2 && text.length < code.length && STARTS.test(text)
+    const inside = isCode ? commandsInCode(text, isPython, depth + 1) : []
     const [first = ''] = text.split(/\s/, 1)
     if (!isKnown(programOf(first).toLowerCase())) {
       const later = text.length < 2_000 ? text.split(/&&|\|\||[;|\n]/).slice(1) : []
-      return later.some((step) => isKnown(programOf(step.trim().split(/\s/, 1)[0] ?? '').toLowerCase())) ? [text] : []
+      const isLater = later.some((step) => isKnown(programOf(step.trim().split(/\s/, 1)[0] ?? '').toLowerCase()))
+      return isLater ? [...inside, text] : inside
     }
-    if (first !== text) return [text]
+    if (first !== text) return [...inside, text]
     // Like git, push, origin and main of ['git', 'push', 'origin', 'main'].
     const words = [text]
     for (let next = n + 1; next < texts.length && words.length < 20; next++) {
@@ -287,6 +433,13 @@ function commandsInCode(code: string): string[] {
     return [shown(words)]
   })
 }
+/** What stands in quotes there, and in %x(…) of Ruby and qx(…) of Perl. */
+const textsInCode = (code: string) =>
+  [...code.matchAll(/('''|"""|["'`])((?:\\.|(?!\1)[^\\])*)\1|(?:%x|\bqx)\s*[({[|]([^)}\]|]*)/gs)].map((match) => ({
+    text: match[2] ?? match[3] ?? '',
+    from: match.index,
+    to: match.index + match[0].length,
+  }))
 const DELETES =
   /\b(?:rmtree|removedirs|rmdir|unlink(?:Sync)?|rmSync|rm_rf?|remove_entry\w*|remove_dir_all|FileUtils|delete_folder\w*|emptyDir|rimraf|send2trash)\b|\bos\.remove\b|\bfs(?:\.promises)?\.rm\b|\bFile\.(?:delete|unlink)\b|\bDeno\.remove\b|\.(?:unlink|rmdir)\(/
 
@@ -382,9 +535,25 @@ function toolIn(program: string, args: readonly string[]): string[] | null {
   const at = args.findIndex((arg) => !arg.startsWith('-') && arg !== 'run')
   const path = args[at] ?? ''
   const [, tool] = /(?:^|\/)(?:node_modules\/(?:\.bin\/)?|vendor\/bin\/)((?:@[^/]+\/)?[^/]+)/.exec(path) ?? []
-  // Another script: what it is told may still say it, like deploy of node scripts/tool.mjs deploy.
   const [, given] = /^(?:npm|jsr):((?:@[^/@]+\/)?[^/@]+)/.exec(path) ?? []
-  return path === '' ? null : [tool ?? given ?? nameOf(path), ...args.slice(at + 1)]
+  if (path === '') return null
+  // Another script: what it is told may still say it, like deploy of node scripts/tool.mjs deploy. One of the project
+  // that has the name of a service, like render.mjs for a video, has none of its commands.
+  const name = tool ?? given ?? nameOf(path)
+  const rest = args.slice(at + 1)
+  const isOwn = !tool && !given && isScript(path) && !/(?:^|\/)(?:site|dist)-packages\//.test(path)
+  return [isOwn && saysNothing(name.toLowerCase(), rest) ? path : name, ...rest]
+}
+/** A command of a service that counts as one that deploys only because Vecdo does not know it. */
+function saysNothing(name: string, args: readonly string[]): boolean {
+  const service = SAME.get(name) ?? name
+  const words = commandOf(args).slice(0, 3)
+  const parts = words.flatMap((word) => [word, ...word.split(/[:-]/)].map((part) => part.toLowerCase()))
+  return (
+    SERVICES.has(service) &&
+    kindOf(service, args) === 'deploy' &&
+    !parts.some((part) => CHANGES.has(part) || TAKES.test(part) || OF_SECRETS.test(part) || SIGNS_IN.test(part))
+  )
 }
 
 /** A run that only says what it would do. */
@@ -637,6 +806,15 @@ function ofService(name: string, words: readonly string[], args: readonly string
   return parts.some((part) => TAKES.test(part)) ? 'unkept' : 'deploy'
 }
 
+/** Names of services that other programs have as a command of their own, with what follows where the service is meant. */
+const OTHER_WORDS = byName<RegExp>({
+  render:
+    /^(?:deploys?|services?|jobs?|restart|login|logout|blueprints?|psql|pgcli|kv-cli|ssh|workspaces?|environments?|projects?|postgres|workflows?|logs|ea|skills|custom-domains?|config|regions|repl)$/,
+})
+/** This word after a program that Vecdo does not know is a command of that one, like render of remotion render. */
+const isOtherWord = (name: string, next: string | undefined): boolean =>
+  OTHER_WORDS.has(name) && !OTHER_WORDS.get(name)?.test(next ?? '')
+
 const signsIn = (words: readonly string[]): boolean =>
   SIGNS_IN.test(words[0] ?? '') ||
   (/^(?:auth|sso|account|accounts|npm)$/.test(words[0] ?? '') &&
@@ -700,6 +878,17 @@ const maven: Judge = (words) =>
   words.some((word) => /^deploy$|(?:^|[-:])(?:release|deploy)(?::|$)(?!.*help)|release:(?:perform|prepare)/.test(word))
     ? 'publish'
     : null
+
+/** npm and pnpm, which publish in a step of its own, or say who else may: what only lists or shows that does neither. */
+const publishesIn: Judge = ([first = '', second = '']) =>
+  first === 'pub' || (/^(?:stage|trust)$/.test(first) && !/^(?:list|ls|view|download|help)$/.test(second))
+    ? 'publish'
+    : null
+/** Passwords, but not without a word, where it only lists what names it has. */
+const unlessBare =
+  (judge: Judge): Judge =>
+  (words, args) =>
+    args.length === 0 ? null : judge(words, args)
 
 /** What git does beside what policy.ts reads of it. */
 const git: Judge = (words) => {
@@ -824,21 +1013,17 @@ const PUBLISHES: ReadonlyMap<string, Judge> = byName<Judge>({
   npm: (words) =>
     signsIn(words)
       ? 'signIn'
-      : /^(?:pub|stage|trust)$/.test(words[0] ?? '')
-        ? 'publish'
-        : words[0] === 'token' && !/^(?:list|ls|)$/.test(words[1] ?? '')
+      : (publishesIn(words, []) ??
+        (words[0] === 'token' && !/^(?:list|ls|)$/.test(words[1] ?? '')
           ? 'secret'
           : words[0] === 'config' && words.some((word) => /auth/i.test(word))
             ? 'secret'
-            : null,
+            : null)),
   pnpm: (words) =>
     signsIn(words)
       ? 'signIn'
-      : /^(?:pub|stage|trust)$/.test(words[0] ?? '')
-        ? 'publish'
-        : words[0] === 'config' && words.some((word) => /auth/i.test(word))
-          ? 'secret'
-          : null,
+      : (publishesIn(words, []) ??
+        (words[0] === 'config' && words.some((word) => /auth/i.test(word)) ? 'secret' : null)),
   yarn: (words) =>
     signsIn(words) ? 'signIn' : words[0] === 'config' && words.some((word) => /auth/i.test(word)) ? 'secret' : null,
   bun: when('publish', /^publish$/),
@@ -983,6 +1168,12 @@ const PUBLISHES: ReadonlyMap<string, Judge> = byName<Judge>({
   dfx: DEPLOYS_TO_CHAIN,
 
   ng: when('deploy', /^deploy$/),
+  // It draws a video here, or on servers that cost money.
+  remotion: ([where = '', ...words]) =>
+    /^(?:lambda|cloudrun)$/.test(where) &&
+    words.slice(0, 2).some((word) => /^(?:render|still|deploy|create|rm|rmall|increase)$/.test(word))
+      ? 'deploy'
+      : null,
 
   packer: when('deploy', /^build$/),
   cog: when('publish', /^push$/),
@@ -1019,8 +1210,8 @@ const PUBLISHES: ReadonlyMap<string, Judge> = byName<Judge>({
   'git-credential-manager': always('secret', /^(?:configure|diagnose)$/),
   'secret-tool': when('secret', /^(?:lookup|search)$/),
   'kwallet-query': always('secret'),
-  pass: always('secret', /^(?:ls|list|init|git|insert|rm|mv|cp)$/),
-  gopass: always('secret', /^(?:ls|list|init|git|insert|rm|mv|cp|version|sync)$/),
+  pass: unlessBare(always('secret', /^(?:ls|list|init|git|insert|rm|mv|cp)$/)),
+  gopass: unlessBare(always('secret', /^(?:ls|list|init|git|insert|rm|mv|cp|version|sync)$/)),
   bw: either(when('secret', /^(?:get|list|unlock|export|send)$/), when('signIn', SIGNS_IN)),
   bws: when('secret', /^(?:get|list|run)$/),
   rbw: when('secret', /^(?:get|code|unlock)$/),
@@ -1152,6 +1343,8 @@ const HOSTS: readonly (readonly [RegExp, MoreKind])[] = [
   [/^(?:api\.github\.com|gitlab\.com|api\.bitbucket\.org)$/, 'main'],
 ]
 /** What starts a deploy as soon as somebody opens it. */
+/** A file of a repository on GitHub, which is only a file, also in a folder deploy. */
+const OF_A_REPOSITORY = /^https:\/\/raw\.githubusercontent\.com\//
 const HOOK = /\/(?:deploy|build_hooks|deploy_hooks|deploy-hooks|integrations\/deploy)\//
 
 /** This computer, also as HTTPie writes it, like :3000/users. */
@@ -1166,8 +1359,27 @@ const VARIES = /^["']?[$`]/
 function onTheWeb(program: string, args: readonly string[], beside: Beside): MoreKind | null {
   // The most severe of all that one line asks for.
   const isOfVault = args.some((arg) => /x-vault-token/i.test(arg))
-  const kinds = webRequests(program, args, beside).map((request) => ofRequest(request, isOfVault))
+  const given = new Map<string, readonly string[] | null>()
+  const valuesOf = (name: string) => {
+    if (!given.has(name)) given.set(name, givenIn(beside.line ?? '', name))
+    return given.get(name) ?? null
+  }
+  const kinds = webRequests(program, args, beside).map((request) =>
+    ofRequest({ ...request, addresses: request.addresses.flatMap((one) => asGiven(one, valuesOf)) }, isOfVault),
+  )
   return kinds.find((kind) => kind !== null && kind !== 'deploy') ?? kinds.find((kind) => kind !== null) ?? null
+}
+
+/** An address with the values that the line itself gives its variables, once for each of them, like $BASE/users. */
+function asGiven(address: string, valuesOf: (name: string) => readonly string[] | null): string[] {
+  let found = [address]
+  for (const [all, braced, bare = ''] of address.matchAll(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g)) {
+    const values = valuesOf(braced ?? bare)
+    // With more of them it stays as it is, which is one that Vecdo does not know.
+    if (values && found.length * values.length <= 16)
+      found = found.flatMap((one) => values.map((value) => one.replace(all, () => value)))
+  }
+  return found
 }
 
 function ofRequest({ addresses, method, signed }: WebRequest, isOfVault: boolean): MoreKind | null {
@@ -1175,7 +1387,8 @@ function ofRequest({ addresses, method, signed }: WebRequest, isOfVault: boolean
   const away = known.filter((address) => !isHere(hostOf(address)))
   // One that is a variable may be anywhere, also beside one of this computer: only what changes something counts then.
   if (away.length === 0 && known.length === addresses.length) return null
-  if (away.some((address) => HOOK.test(address))) return 'deploy'
+  if (away.some((address) => HOOK.test(address) && !(method === 'GET' && OF_A_REPOSITORY.test(address))))
+    return 'deploy'
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return isOfVault ? 'secret' : null
   const [, of] = HOSTS.find(([pattern]) => away.some((address) => pattern.test(hostOf(address)))) ?? []
   if (of) return of
@@ -1217,8 +1430,12 @@ const isService = (name: string): boolean =>
   SERVICES.has(SAME.get(name) ?? name) || (PUBLISHES.has(name) && !HAS_COMMANDS.has(name))
 /** A program with commands of which some are the user's, so that one behind another program is worth a look. */
 const isKnown = (name: string): boolean =>
-  HAS_COMMANDS.has(name) || isService(name) || WEB.has(name) || SHELLS.has(name) || RUNS_PACKAGES.has(name)
-const SHELLS = split('sh bash zsh dash fish ssh')
+  HAS_COMMANDS.has(name) ||
+  isService(name) ||
+  WEB.has(name) ||
+  SHELLS.has(name) ||
+  name === 'ssh' ||
+  RUNS_PACKAGES.has(name)
 const RUNS_PACKAGES = split('npx bunx pnpx uvx')
 
 /** Programs whose words are texts, names or files, and none of which they run. */

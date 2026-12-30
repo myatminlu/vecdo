@@ -5,7 +5,6 @@ import {
   BOT_DEFAULTS,
   type BotAction,
   type BotAway,
-  type BotLeft,
   type BotNote,
   type BotSettings,
   type BotTask,
@@ -44,6 +43,7 @@ import {
 } from '@vecdo/protocol'
 import {
   type Answered,
+  type AsksLeft,
   asksSinceBack,
   asksText,
   dropLeft,
@@ -525,10 +525,10 @@ export class VecdoBot implements BotWakes {
     return this.get()
   }
 
-  /** What the task of a chat asked and stands on their list now, which "Drop" takes away. */
-  leftIn(chatId: string): BotLeft | undefined {
+  /** What the task of a chat asks the user now, which "Drop" takes away: the check is told of just that. */
+  leftIn(chatId: string): AsksLeft | null {
     const chat = this.#store.findChat(chatId)
-    return chat && leftIn(this.#store, chat, this.#now())
+    return chat ? leftIn(this.#store, chat, this.#now()) : null
   }
 
   /**
