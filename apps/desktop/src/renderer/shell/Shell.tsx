@@ -765,51 +765,51 @@ export function Shell({ client }: { client: EngineClient }) {
                     }
                   : undefined,
               }
-            : route.kind === 'board'
-              ? {
-                  kind: 'page',
-                  icon: iconBoard,
-                  title: 'Board',
-                  action: (
-                    <BoardBar
-                      data={lists.sidebar}
-                      tasks={lists.tasks}
-                      goals={bot?.board.goals}
-                      onLog={() => go({ kind: 'decisions' })}
-                    />
-                  ),
-                }
-              : route.kind === 'project'
-                ? (() => {
-                    const home = data.projects.find(({ id }) => id === route.projectId)
-                    return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
-                  })()
-                : route.kind === 'ideas'
-                  ? { kind: 'page', icon: iconIdea, title: 'Ideas' }
-                  : route.kind === 'automations'
-                    ? { kind: 'page', icon: iconClock, title: 'Automations' }
-                    : route.kind === 'automation'
-                      ? {
-                          kind: 'page',
-                          icon: iconClock,
-                          parent: 'Automations',
-                          title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
-                        }
-                      : route.kind === 'accounts'
-                        ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-                        : route.kind === 'decisions'
+            : route.kind === 'project'
+              ? (() => {
+                  const home = data.projects.find(({ id }) => id === route.projectId)
+                  return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
+                })()
+              : route.kind === 'ideas'
+                ? { kind: 'page', icon: iconIdea, title: 'Ideas' }
+                : route.kind === 'automations'
+                  ? { kind: 'page', icon: iconClock, title: 'Automations' }
+                  : route.kind === 'automation'
+                    ? {
+                        kind: 'page',
+                        icon: iconClock,
+                        parent: 'Automations',
+                        title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
+                      }
+                    : route.kind === 'accounts'
+                      ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+                      : route.kind === 'decisions'
+                        ? {
+                            ...{ kind: 'page', icon: iconInbox, title: 'Decision Box' },
+                            ...{ parent: 'Board', onParent: () => go({ kind: 'board' }) },
+                          }
+                        : route.kind === 'settings'
                           ? {
-                              ...{ kind: 'page', icon: iconInbox, title: 'Decision Box' },
-                              ...{ parent: 'Board', onParent: () => go({ kind: 'board' }) },
+                              kind: 'page',
+                              icon: iconSettings,
+                              parent: 'Settings',
+                              title: route.page.startsWith('project:')
+                                ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                                : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
                             }
-                          : route.kind === 'settings'
+                          : route.kind === 'board'
                             ? {
                                 kind: 'page',
-                                icon: iconSettings,
-                                parent: 'Settings',
-                                title: route.page.startsWith('project:')
-                                  ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                                  : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                                icon: iconBoard,
+                                title: 'Board',
+                                action: (
+                                  <BoardBar
+                                    data={lists.sidebar}
+                                    tasks={lists.tasks}
+                                    goals={bot?.board.goals}
+                                    onLog={() => go({ kind: 'decisions' })}
+                                  />
+                                ),
                               }
                             : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
