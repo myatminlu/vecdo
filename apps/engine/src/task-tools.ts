@@ -22,6 +22,7 @@ import {
 } from '@vecdo/protocol'
 import { asidesOfTask } from './around-aside.ts'
 import { isElsewhere } from './as-agent.ts'
+import { asksForDocker } from './asks-for-docker.ts'
 import type { Attachments } from './attachments.ts'
 import { type Authority, BEYOND, type Judged, WITHIN } from './authority.ts'
 import type { Context } from './context.ts'
@@ -46,7 +47,7 @@ import { namedByAgent } from './locate.ts'
 import { GOES_ON_ITSELF, notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
-import { asksForDocker, inItsWords, openDocker } from './open-docker.ts'
+import { inItsWords, openDocker } from './open-docker.ts'
 import type { OpenHere } from './open-here.ts'
 import { gitAsksNobody, inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
 import type { Preferences } from './preferences.ts'
@@ -715,7 +716,9 @@ export class TaskTools {
     const { computer } = this.#store.getProject(projectId)
     const byUser = asksForDocker(ownWords(ownersWords(this.#store.readTurn(turn.id)).words))
     if (computer && !byUser)
-      throw new Refused('In a chat of This computer Vecdo opens Docker only when the user asks for it in this turn.')
+      throw new Refused(
+        'In a chat of This computer Vecdo opens Docker only when the user asks for it in this turn, in words like "open Docker". A question about Docker is none. Where the work needs it, tell them so with these words.',
+      )
     return openDocker(this.#services, this.#store, {
       ...{ turn, project: computer ? null : projectId, byUser },
       task: this.#store.getChat(turn.chatId).workspaceId,

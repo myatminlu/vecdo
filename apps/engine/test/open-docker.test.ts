@@ -5,7 +5,6 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { asksForDocker } from '../src/open-docker.ts'
 import type { ServiceContainer } from '../src/project-containers.ts'
 import { TOOLS } from '../src/task-tools.ts'
 import {
@@ -160,6 +159,10 @@ test('what the user closed while the work used it no agent has opened again, and
   expect(closed.text).toMatch(/Docker Desktop was closed after Vecdo had opened it, so Vecdo leaves it closed until/)
   expect(closed.text).toContain('Go on with what does not need it')
   expect((await say('Go on', opens({ why: 'open docker' }))).text).toContain('leaves it closed until')
+  // A question and a remark are no such word.
+  for (const words of ['Is Docker running?', 'Docker is running all day, I closed it']) {
+    expect((await say(words, opens({ why: 'open docker' }))).text).toContain('leaves it closed until')
+  }
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
   await say('Docker ကို ဖွင့်ပြီး ဆက်လုပ်ပါ', opens())
   expect(docker.done).toEqual(['open', 'start shop-postgres', 'open', 'start shop-postgres'])
@@ -211,9 +214,12 @@ test('without a reason, with the switch off or with no container of the project 
 test('in a chat of This computer it opens only Docker itself, and only when the user asks for it', async () => {
   const { docker, chatOf, inputs } = await setup()
   const { say } = await chatOf(true)
-  expect((await say('Why is my disk full?', opens({ why: 'docker system df' }))).text).toContain(
-    'Failed: In a chat of This computer',
-  )
+  for (const words of ['Why is my disk full?', 'Is Docker running?', 'Close Docker, it is running all day']) {
+    const { text } = await say(words, opens({ why: 'docker system df' }))
+    expect(text).toContain('Failed: In a chat of This computer')
+    // What brings it is said, so that nobody has to guess the words.
+    expect(text).toContain('"open Docker"')
+  }
   expect(docker.done).toEqual([])
   expect((await say('Please open Docker', opens())).text).toContain('Docker is ready.')
   expect(docker.done).toEqual(['open'])
@@ -223,22 +229,4 @@ test('in a chat of This computer it opens only Docker itself, and only when the 
   await sayIn('Hello')
   expect(inputs.at(-1)?.instructions).toContain('# Docker and the services of the project')
   expect(inputs.at(-1)?.instructions).toContain('never change code, a test or its settings for it')
-})
-
-test.each([
-  ['Open Docker and run the tests', true],
-  ['docker ဖွင့်ပေးပါ', true],
-  ['ဒေါ့ကာ ပိတ်နေရင် ဖွင့်လိုက်', true],
-  ['Start the containers again', true],
-  ['orbstack ကို စတင်ပေး', true],
-  ['Fix the tests. They need Docker.', false],
-  ['Do not open Docker', false],
-  ["Don't start docker, use the other database", false],
-  ['Never open docker again', false],
-  ['docker ကို မဖွင့်ပါနဲ့', false],
-  ['docker မလိုဘူး၊ test ကိုပဲ run', false],
-  ['Docker is closed. Open the pull request.', false],
-  ['', false],
-])('whether the user asks for Docker themselves: %s', (words, asks) => {
-  expect(asksForDocker(words)).toBe(asks)
 })

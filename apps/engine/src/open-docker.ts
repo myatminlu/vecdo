@@ -57,14 +57,3 @@ export async function openDocker(
     clearInterval(looks)
   }
 }
-
-const NAMES = /docker|orbstack|rancher|container|ဒေါ့?ကာ/i
-const OPENS = /\b(?:re)?(?:open|start|run|launch)|\bturn(?:ed)? on\b|ဖွင့်|စတင်|စပေး/i
-const NOT = /\b(?:not|never|no|without)\b|n['’]t\b|မဖွင့်|မစ|မ\S*(?:နဲ့|နှင့်)|မလို/i
-
-/**
- * Whether the user asks for Docker themselves in these words: a sentence that names it and says to open it, and nothing
- * that says not to. Then it opens also when they had closed it before, which is all that this decides.
- */
-export const asksForDocker = (words: string): boolean =>
-  words.split(/[.!?။၊\n]+/).some((said) => NAMES.test(said) && OPENS.test(said) && !NOT.test(said))
