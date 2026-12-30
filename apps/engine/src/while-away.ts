@@ -303,7 +303,7 @@ function troubleOf(
         ? notFine(events, at, pull, left, hasPassed(pull, turn.id))
         : status === 'stopped'
           ? stopOf(byAgent.get(chat.id), stops.get(chat.id), at)
-          : endedAs(turn, events, at, now)
+          : endedAs(turn, events, at, now, store.held(chat.id))
     if (!is) continue
     // Also where it only got worse while they were there, like a pull request that is red since: they never put it away.
     if (isNew(is.at) || isNew(at)) found.push({ task, is, known: is.at })
@@ -354,12 +354,16 @@ export const GOES_ON_CHOSEN = 'Goes on with the account that was chosen for it'
 /** So long after that moment it may still wait for others that go on before it. */
 const CHOSEN_LATE_MS = 10 * 60_000
 
-/** How a turn ended that is not finished, from what the engine wrote then. `is`: what its task counts as (task-states.ts). */
+/**
+ * How a turn ended that is not finished, from what the engine wrote then. `is`: what its task counts as (task-states.ts).
+ * `isHeld`: the user paused it, or all, so it is not late that it does not go on.
+ */
 export function endedAs(
   { status, failure }: Turn,
   events: TurnEvent[],
   at: number,
   now: number,
+  isHeld = false,
 ): (Stands & { is: TaskIs }) | null {
   const failed = { tone: 'failed', is: 'problem', at } as const
   const stands = { tone: 'stands', at } as const
@@ -387,7 +391,7 @@ export function endedAs(
   // It waits for no limit any more, only for a moment.
   if (waits.waitsFor === 'soon') {
     const until = waits.until === null ? null : waits.until + AFTER_RESET_MS
-    if (until !== null && until + CHOSEN_LATE_MS < now)
+    if (!isHeld && until !== null && until + CHOSEN_LATE_MS < now)
       return { ...stands, is: 'needs', what: 'Should have gone on by now with the account that was chosen for it' }
     return { ...stands, is: 'watches', what: GOES_ON_CHOSEN, until }
   }

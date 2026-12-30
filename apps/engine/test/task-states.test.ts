@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { type Chat, stateLine, type TaskState, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { dropLeft, forgetLog, leftToThem, noteAsks, openAsks } from '../src/asks.ts'
+import { endedAs } from '../src/while-away.ts'
 import { shop as shopWith } from './merges-setup.ts'
 import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, says, setup, type World } from './states-setup.ts'
 import { setup as engineWith, hands, PATIENTLY, works } from './vecdo-bot-setup.ts'
@@ -589,6 +590,22 @@ test('what is paused says by whom, and "Pause all" holds what would go on by its
   store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until: clock.now + HOUR })
   store.setPause({ all: clock.now, pausing: {} })
   expect(line(world, limited.chatId)).toBe('paused: You paused everything, until you resume it')
+  // However long they hold it, it does not look as if it had failed to go on, also not where an account was chosen for it.
+  const chosen = did('Chosen', failed('limit'))
+  store.append(chosen.turn, {
+    ...{ type: 'turn.waits', accountId: chosen.turn.accountId, until: clock.now, waitsFor: 'soon' },
+  })
+  clock.now += 2 * HOUR
+  for (const { chatId } of [chosen, limited])
+    expect(line(world, chatId)).toBe('paused: You paused everything, until you resume it')
+  const { lastTurn } = store.getChat(chosen.chatId)
+  const events = store.endsOf([chosen.turn.id]).get(chosen.turn.id) ?? []
+  const told = (isHeld: boolean) => lastTurn && endedAs(lastTurn, events, clock.now, clock.now, isHeld)?.what
+  expect(told(true)).toBe('Goes on with the account that was chosen for it')
+  expect(told(false)).toBe('Should have gone on by now with the account that was chosen for it')
+  // Once they let it, it is late like any other.
+  store.setPause({ all: null, pausing: {} })
+  for (const { chatId } of [limited, chosen]) expect(world.stands(chatId).is).toBe('needs')
 })
 
 test('clients hear a task again only when it stands otherwise, and never of an archived one or of the chat of the bot', () => {

@@ -412,15 +412,17 @@ class Look {
   #cutShort(chat: Chat, turn: Turn, at: number): TaskState {
     const { now, awakeSince } = this.#facts
     const events = this.#ends()(chat)
-    // What should have gone on by now has a while for it, and so has a computer that just woke up.
-    const ended = endedAs(turn, events, at, now - awakeSince < LATE_MS ? 0 : now - LATE_MS)
+    // What should have gone on by now has a while for it, and so has a computer that just woke up. What the user holds is
+    // never late.
+    const isHeld = this.#store.held(chat.id)
+    const ended = endedAs(turn, events, at, isHeld || now - awakeSince < LATE_MS ? 0 : now - LATE_MS, isHeld)
     const { is = 'problem', what = 'Failed', until } = ended ?? {}
     // The chat says why it does not go on by itself and what to press.
     const stays = events.findLast((event) => event.type === 'notice' && event.stays)
     const detail = (stays?.type === 'notice' && stays.text) || (ended?.detail ?? null)
     if (is === 'needs' && turn.failure?.reason === 'limit' && this.#facts.goesOn(chat.id) === 'finding')
       return this.#is('watches', at, 'Finds out when its limit resets', { waitsFor: 'limit' })
-    if (is === 'watches' && this.#store.held(chat.id)) return this.#is('paused', at, this.#whyHeld())
+    if (is === 'watches' && isHeld) return this.#is('paused', at, this.#whyHeld())
     const waits = is === 'needs' ? { waitsFor: 'you' as const } : is === 'watches' ? { waitsFor: 'limit' as const } : {}
     // Beside the time when it goes on, few words say why it waits.
     const why = (until && SHORT[what]) || what
