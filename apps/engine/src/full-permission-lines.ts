@@ -1342,9 +1342,9 @@ const HOSTS: readonly (readonly [RegExp, MoreKind])[] = [
   ],
   [/^(?:api\.github\.com|gitlab\.com|api\.bitbucket\.org)$/, 'main'],
 ]
-/** What starts a deploy as soon as somebody opens it. */
 /** A file of a repository on GitHub, which is only a file, also in a folder deploy. */
 const OF_A_REPOSITORY = /^https:\/\/raw\.githubusercontent\.com\//
+/** What starts a deploy as soon as somebody opens it. */
 const HOOK = /\/(?:deploy|build_hooks|deploy_hooks|deploy-hooks|integrations\/deploy)\//
 
 /** This computer, also as HTTPie writes it, like :3000/users. */

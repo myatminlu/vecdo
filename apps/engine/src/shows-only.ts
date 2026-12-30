@@ -318,7 +318,7 @@ export const isHarmlessName = (name: string): boolean =>
   )
 
 const reads: Shows = (args) =>
-  args.every((arg, n) => /^-[rs]*[ptnd]?$/.test(arg) || isHarmlessName(arg) || /^-[rs]*[ptnd]$/.test(args[n - 1] ?? ''))
+  args.every((arg, n) => /^-[rs]*[ptnd]?$/.test(arg) || isScriptName(arg) || /^-[rs]*[ptnd]$/.test(args[n - 1] ?? ''))
 const SET_OPTIONS = /^(pipefail|errexit|nounset|xtrace|verbose|noglob|noclobber)$/
 const sets: Shows = (args) =>
   args.length > 0 &&
@@ -350,7 +350,14 @@ const ip: Shows = (args) => {
  */
 const ASKS_ANOTHER = split('curl wget dig host nslookup ping traceroute getent openssl ss lsof snap apk')
 const asksAnother = (program: string, args: readonly string[]) =>
-  ASKS_ANOTHER.has(program) && (program !== 'openssl' || args[0] === 's_client')
+  (ASKS_ANOTHER.has(program) && (program !== 'openssl' || args[0] === 's_client')) || namesAnother(program, args)
+/** Whether docker or kubectl is told in the line itself which engine, which cluster or which page it asks. */
+export function namesAnother(program: string, args: readonly string[]): boolean {
+  if (/^(kubectl|oc)$/.test(program)) return args.some((arg) => /^(-s|--server(=|$))|:\/\//.test(arg))
+  if (!/^(docker|podman|nerdctl)$/.test(program)) return false
+  const { options } = dockerGlobals(args, 0)
+  return options.some((word, n) => /^(-H|--host)/.test(word) && !/unix:/.test(`${word} ${options[n + 1] ?? ''}`))
+}
 /** Whether a text has a variable of the server in it, but for what every system says of itself. */
 export const isOfServer = (text: string): boolean =>
   /\$(?!\{?(?:HOME|USER|LOGNAME|HOSTNAME|PWD|OLDPWD)\b)\{?\w/.test(text)
@@ -359,8 +366,8 @@ export const tellsMore = (program: string, args: readonly string[]): boolean =>
   (asksAnother(program, args) && args.some((arg) => arg.includes('{}') || isOfServer(arg) || !known([arg]))) ||
   // A file of awk may be a connection.
   (/awk$/.test(program) && !known(args)) ||
-  (program === 'curl' && !pagesOf(args)?.every(showsPage)) ||
-  (program === 'wget' && !others(args).every(showsPage))
+  (program === 'curl' && (!pagesOf(args)?.every(showsPage) || args.some((arg) => /^-[^-]*L|^--loc/.test(arg)))) ||
+  (program === 'wget' && !others(args).every((page) => showsPage(page) && IS_NEAR.test(page)))
 /** Whether a program sends what comes in to another computer. */
 export const sendsInput = (program: string, args: readonly string[]): boolean =>
   asksAnother(program, args) && takesInput(program, args)
@@ -374,30 +381,15 @@ const CURL_FILES = /^--(output|dump-header)$/
 /** The addresses of pages, also without http://, where curl guesses from these first names that it is no page. */
 const CURL_PAGE =
   /^(?:https?:\/\/\S+|(?!(?:ftp|dict|ldap|imap|smtp|pop3)\.)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?(?:\/\S*)?)$/i
-/** Where a cloud tells each of its servers their own keys, also by the number of that address in another form. */
-const TELLS_KEYS =
-  /^(?:https?:\/\/)?(?:[^/?#]*@)?(?:169\.254\.|100\.100\.100\.200|\[(?!::1\])|0[x\d]|\d+(?:[:/?#]|$)|metadata\b|instance-data\b)/i
-/** Words with which an address says itself that asking for it does something, or shows a password or a key. */
-const SAYS_MORE = split(
-  `abort approve cancel charge clean cleanup clear delete deploy destroy disable drain drop enable erase exec execute
-  flush install kill logout migrate nuke overwrite pause pay publish purge quit reboot redeploy refund reload remove
-  reset restart restore resume revoke rollback rotate send shutdown signout stop suspend terminate trigger truncate
-  uninstall wipe apikey apikeys credential credentials env passwd password passwords secret secrets token tokens`,
-)
-/** Whether the address of a page only shows it, by what stands behind its server. */
-function showsPage(address: string): boolean {
-  // Files of a repository, whatever these are called.
-  if (/^https:\/\/raw\.githubusercontent\.com\//.test(address)) return true
-  if (TELLS_KEYS.test(address)) return false
-  const behind = address.replace(/^(?:https?:\/\/)?[^/?#]*/i, '')
-  // A letter that is written as its number hides a word.
-  if (/%[4-7][\da-f]/i.test(behind)) return false
-  const words = behind
-    .replace(/([a-z])(?=[A-Z])/g, '$1 ')
-    .toLowerCase()
-    .split(/[^a-z]+/)
-  return !words.some((word) => SAYS_MORE.has(word) || /^(?:quit|abort){2,}$/.test(word))
-}
+/** The pages that every server has to say how it is, or who it is, with nothing behind them. */
+const SHOWS_ITSELF =
+  /^(?:https?:\/\/)?[^/?#\s@]+(?:\/(?:api|v\d{1,2}|(?:health|ready|live)(?:z|check)?|alive|status|up|ping|version|metrics|sign-?in|login|robots\.txt|sitemap\.xml|favicon\.ico|index\.html))*\/?$/i
+/** What GitHub gives for a GET is only to read. */
+const OF_GITHUB = /^https:\/\/(?:raw\.githubusercontent|api\.github)\.com\/[\w./?=&:@+,-]*$/
+/** Whether an address is known to only show something: what another one does as soon as it is asked, nobody can tell. */
+const showsPage = (address: string) => SHOWS_ITSELF.test(address) || OF_GITHUB.test(address)
+/** A server that is near: a page of another one may send wget on to any address, like the one with the keys of a cloud. */
+const IS_NEAR = /^https?:\/\/(?:localhost|127\.[\d.]+|\[::1\]|[\w-]+)(?::\d+)?(?:\/|$)/i
 /** The pages of curl, whose answer it shows or throws away: `null` where it sends or saves something, or reads options. */
 function pagesOf(args: readonly string[]): string[] | null {
   const pages: string[] = []

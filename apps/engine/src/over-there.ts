@@ -21,6 +21,7 @@ import {
   isOfServer,
   knowsWords,
   kubectlWords,
+  namesAnother,
   sendsInput,
   showsAlways,
   showsSome,
@@ -678,7 +679,7 @@ function programAt(words: readonly string[]): number | null {
     const word = words[n]
     if (word === undefined) return words.length
     if (ASSIGNMENT.test(word)) {
-      if (!isHarmlessName(/^(\w+)=/.exec(word)?.[1] ?? '')) return null
+      if (!isHarmlessSetting(word)) return null
       n++
       continue
     }
@@ -726,17 +727,14 @@ function inContainer(
     if (end < 0) return { at: words.length, passes: true, clear: false, isNamed: false }
     const asGet = before.map((word) => (word === 'exec' ? 'get' : word))
     const passes = before.some((word) => /^(--stdin(=true)?|-[a-z]*i[a-z]*)$/.test(word))
-    const isNamed = before.some((word) => /^(-s|--server(=|$))/.test(word))
-    return { at: end + 1, passes, clear: showsWith('kubectl', asGet), isNamed }
+    return { at: end + 1, passes, clear: showsWith('kubectl', asGet), isNamed: namesAnother('kubectl', before) }
   }
   if (!/^(docker|podman|nerdctl|docker-compose)$/.test(program)) return null
   const globals = dockerGlobals(words, start + 1)
   const isOld = program === 'docker-compose'
   let n = isOld ? start + 1 : globals.next
   const isCompose = isOld || words[n] === 'compose'
-  const isNamed = globals.options.some(
-    (word, at) => /^(-H|--host)/.test(word) && !/unix:/.test(`${word} ${globals.options[at + 1] ?? ''}`),
-  )
+  const isNamed = !isOld && namesAnother('docker', globals.options)
   let clear = isOld || showsWith('docker', [...globals.options, 'ps'])
   if (isCompose) {
     const compose = composeStart(words, isOld ? n : n + 1)
@@ -749,7 +747,7 @@ function inContainer(
   for (; /^-/.test(words[n] ?? ''); n++) {
     const word = words[n] ?? ''
     if (/^-[itT]+$|^--(interactive|tty|no-tty|no-TTY|rm)$/.test(word)) passes ||= /^-\w*i|^--interactive/.test(word)
-    else if (/^(-e|--env)$/.test(word)) clear &&= isHarmlessName((words[++n] ?? '').replace(/=.*/s, ''))
+    else if (/^(-e|--env)$/.test(word)) clear &&= isHarmlessSetting(words[++n] ?? '')
     else if (/^(-u|--user|-w|--workdir|--index|--network|--net)$/.test(word)) n++
     else if (!/^(-u\S+|--(user|workdir|index|network|net)=\S+)$/.test(word)) clear = false
   }
@@ -768,6 +766,7 @@ function runs(line: Line, words: readonly string[], call: Call, input: Comes): v
   const wrappers = words.slice(0, start).filter((word) => !ASSIGNMENT.test(word))
   if (strict === null || given(line, wrappers, call) === null) found.unclear ??= shown
   const [path = '', ...args] = words.slice(start)
+  if (path === 'for' && /^PG/.test(args[0] ?? '')) found.unclear ??= shown
   if (path === '' || SHAPES.has(path)) return
   const inner = inContainer(words)
   // A script there by its name.
@@ -1011,7 +1010,7 @@ function ofXargs(found: Done, args: readonly string[], shown: string): void {
     n += /^-[nILPdsE]$/.test(args[n] ?? '') ? 2 : 1
   const [path = 'echo', ...rest] = args.slice(n)
   const program = isScript(path) ? '' : programOf(path)
-  if (showsAlways(program) || (/^(docker|podman)$/.test(program) && showsWith(program, [...rest, UNKNOWN]))) return
+  if (showsAlways(program) || (/^(docker|podman)$/.test(program) && showsThere(program, [...rest, UNKNOWN]))) return
   if (deletesThere(program, rest)) found.deletes ??= shown
   else found.unread ??= shown
 }
@@ -1074,6 +1073,56 @@ function showsOnly({ name, args, unread }: Client): boolean {
   })
 }
 
+/** The hosts that the words of a client of a database name: by an option, in an address, or in pairs like host=db. */
+function hostsIn(args: readonly string[]): string[] {
+  return args.flatMap((arg, n) => {
+    if (/^(-h|--host)$/.test(args[n - 1] ?? '')) return [arg]
+    const [, own] = /^(?:-h|--host=)(.+)$/s.exec(arg) ?? []
+    const [, inAddress] =
+      /:\/\/(?:[^/?#]*@)?([^/?#]*)/.exec(arg) ?? /(?:^|[\s?&])host(?:addr)?\s*=\s*([^\s&]+)/.exec(arg) ?? []
+    return [own, inAddress].filter((host) => host !== undefined)
+  })
+}
+/** A variable of the server that says by its name that it is a password or a key. */
+const OF_A_KEY = /\$\{?\w*(?:PASS|PWD|SECRET|TOKEN|KEY)/i
+/** A host that the server itself gives, whole, and one of its own network: itself, a socket or a service of compose. */
+const OWN_HOST = /^\$\{?\w+\}?(?::[\w${}]*)?$/
+const NEAR =
+  /^(?:[\w-]*|\/.*|127\.[\d.]+|\[?::1\]?|[\w.-]+\.localhost|(?:host|gateway)\.(?:docker|containers)\.internal)(?::\d+)?$/
+/**
+ * Whether name=value in front of a program, or for a container, changes nothing of what it does. Those of the clients of
+ * PostgreSQL say where these go and as whom, so they stand there as they are, but for the password.
+ */
+function isHarmlessSetting(word: string): boolean {
+  const [, name = '', value = ''] = /^(\w+)(?:=(.*))?$/s.exec(word) ?? []
+  if (!isHarmlessName(name)) return false
+  if (!/^PG(?!PASSWORD$)/.test(name)) return true
+  return word.includes('=') && !/[$`]/.test(value) && (name !== 'PGHOST' || NEAR.test(value))
+}
+/** Where a client is told its user or its database, and its password. */
+const LOGIN = /^(-[UudDnp]|--(username|user|dbname|database|port))$|^(-[UudD].|--(username|user|dbname|database|port)=)/
+const PASSWORD = /^(-p.|--pass(word)?=)/
+
+/**
+ * Whether a client tells a computer that the line names something that only the server has: in its statements, or in the
+ * name of that computer or of its user. It gets the login, because without one it says nothing.
+ */
+function tellsDatabase({ name, args }: Client, input: Comes): boolean {
+  const has = (text: string) => isOfServer(text) || text.includes(UNKNOWN)
+  const isPlain = (text: string) => !OF_A_KEY.test(text) && !text.includes(UNKNOWN)
+  const named = hostsIn(args).filter((host) => !NEAR.test(host) && host !== UNKNOWN)
+  if (named.some((host) => has(host) && !(OWN_HOST.test(host) && isPlain(host)))) return true
+  if (named.every(has)) return false
+  if (typeof input === 'object' && isOfServer(input.text)) return true
+  return args.some((arg, n) => {
+    const before = args[n - 1] ?? ''
+    if (!has(arg) || PASSWORD.test(arg) || (/^(redis|valkey)-cli$/.test(name) && /^(-a|--pass)$/.test(before)))
+      return false
+    const [, behind] = /^\w+:\/\/(?:[^/?#]*@)?(.*)$/s.exec(arg) ?? []
+    return !isPlain(behind ?? arg) || (behind === undefined && !LOGIN.test(before) && !LOGIN.test(arg))
+  })
+}
+
 /** A client of a database, by its statements. */
 function ofClient(line: Line, words: readonly string[], call: Call, input: Comes, shown: string): void {
   const { found } = line
@@ -1086,6 +1135,7 @@ function ofClient(line: Line, words: readonly string[], call: Call, input: Comes
       found.other ??= shown
       return
     }
+    if (tellsDatabase(client, input)) found.other ??= shown
     // What it runs besides its statements, like \! of psql.
     const { commands, server, unreadable } = clientEscapes(client, [asked], 0, null)
     for (const command of [...commands, ...server]) join(found, doneBy(command, 'nothing', line.depth + 1))
