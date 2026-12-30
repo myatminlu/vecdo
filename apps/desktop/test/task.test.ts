@@ -246,6 +246,19 @@ test('a check that lacked a service is not told as failed, and no more once it r
   ])
   const fails = activity(...run('test', false, { needs }), ...run('test', false))
   expect(fails).toMatchObject({ line: 'Test fails', look: 'fails' })
+  // One that failed beside it ran again with it, because it had not reached something here either.
+  const [first, then] = [
+    [...run('e2e', false), ...run('test', false, { needs })],
+    [...run('e2e', true), ...run('test', true)],
+  ]
+  expect(activity(...first, ...then)).toMatchObject({ line: 'E2e and test pass', look: null })
+  const panel = (...list: TurnEvent[]) => lastChecks(transcript(events(...list))).map(({ name, ok }) => `${name} ${ok}`)
+  expect(panel(...first, ...then)).toEqual(['e2e true', 'test true'])
+  const started: TurnEvent = { type: 'notice', text: 'Vecdo started shop-postgres of this project.' }
+  expect(panel(...run('lint', true), ...first, started, ...then)).toEqual(['lint true', 'e2e true', 'test true'])
+  // Between these the agent worked, so what failed before that stands there too, but for what lacked a service.
+  const fixes: TurnEvent = { type: 'tool.started', id: 'e', kind: 'edit', title: 'cart.ts' }
+  expect(panel(...first, started, fixes, ...then)).toEqual(['e2e false', 'e2e true', 'test true'])
 })
 
 test('stops, failures and undoing are notes, and a finished turn says how long it worked', () => {

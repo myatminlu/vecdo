@@ -939,13 +939,13 @@ export const notRunNote = ({ instead }: ToolStep): string | null =>
         ? 'Not run: Vecdo told the agent what to do instead, so that nobody has to be asked'
         : null
 
-/** Without those that lacked a service and ran once more, like after Vecdo had started it: only that one counts. */
-const notYetAgain = (checks: CheckStep[]): CheckStep[] =>
-  checks.filter(({ name, needs }, at) => !needs || !checks.slice(at + 1).some((later) => later.name === name))
+/** Those of one activity by their last run: one that ran again there did so without any work, like with its service. */
+const lastOfEach = (checks: CheckStep[]): CheckStep[] =>
+  checks.filter(({ name }, at) => !checks.slice(at + 1).some((later) => later.name === name))
 
 /** For the mark of an activity: whether a check of it failed, or only lacked a service, which is no failure. */
 export function checksLook({ checks }: { checks: CheckStep[] }): 'fails' | 'lacks' | null {
-  const last = notYetAgain(checks)
+  const last = lastOfEach(checks)
   if (last.some(({ ok, needs }) => ok === false && !needs)) return 'fails'
   return last.some(({ needs }) => needs) ? 'lacks' : null
 }
@@ -975,7 +975,7 @@ export function activityLine(
   ].flatMap(([times, how]) => (times > 0 ? [`${did ? times : plural(times, 'command')} ${how}`] : []))
   const sentences = [[thinks, did, ...left].filter(Boolean).join(', ')]
   if (checks.length) {
-    const last = notYetAgain(checks)
+    const last = lastOfEach(checks)
     const named = (some: CheckStep[]) => list(some.map((check) => check.name))
     const failing = last.filter((check) => check.ok === false && !check.needs)
     const lacking = last.filter((check) => check.needs)
@@ -1225,15 +1225,20 @@ export function sentAt(at: number, now = Date.now()): string {
 
 /**
  * The checks of the last turn, for the tool panel: those after the last message of the user, and those that wait for
- * their turn, also when the user has written since they began to wait.
+ * their turn, also when the user has written since they began to wait. One that lacked a service says nothing any more
+ * once it ran again, and neither does one that ran again without any work between, like beside that.
  */
 export function lastChecks(blocks: Block[]): CheckStep[] {
   const start = blocks.findLastIndex((block) => block.type === 'user')
-  return notYetAgain(
-    blocks.flatMap((block, n) =>
-      block.type === 'activity' ? checksIn(n > start ? block : { ...block, checks: [] }) : [],
-    ),
-  )
+  let shown: CheckStep[] = []
+  for (const [n, block] of blocks.entries()) {
+    if (block.type !== 'activity') continue
+    const next = lastOfEach(checksIn(n > start ? block : { ...block, checks: [] }))
+    const isAgain = ({ name }: CheckStep) => next.some((later) => later.name === name)
+    shown = shown.filter((one) => !((one.needs || block.tools.length === 0) && isAgain(one)))
+    shown.push(...next)
+  }
+  return shown
 }
 
 /**

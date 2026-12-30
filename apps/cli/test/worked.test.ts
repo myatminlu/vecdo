@@ -112,7 +112,7 @@ test('a check that lacked a service is not told as failed, but with what it need
     { type: 'check.started', name: 'test', command: 'npm test' },
     { type: 'check.finished', name: 'test', ok: false, seconds: 9, output: 'connect ECONNREFUSED', needs },
   ]
-  const words = `It needs ${needs}. That is no failure of the code.`
+  const words = `It needs ${needs}. Without that it says nothing of the code.`
   const screen = new Transcript(() => 'Parrot')
   for (const event of events) screen.show({ event, at: 0 })
   const lines = screen.render(160).map((line) => line.replace(ANSI, '').trim())
