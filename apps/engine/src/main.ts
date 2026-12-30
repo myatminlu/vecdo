@@ -12,12 +12,13 @@ import { closesInTime, ENDS_WITHIN_MS } from './closing.ts'
 import { computerEyes } from './computer-look.ts'
 import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
-import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
+import { hostGuard, sshAgent, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
 import { localEyes } from './local-look.ts'
 import { Network } from './network.ts'
 import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
 import { gitRelease } from './own-git.ts'
 import { hostService } from './service.ts'
+import { SshKeys } from './ssh-keys.ts'
 import { guardBin, windowsHelper } from './windows-helper.ts'
 
 // Before anything else: an engine that a signal could open a debugger in starts again without that.
@@ -41,6 +42,13 @@ const windows =
     : null
 // Whether git in the guard can sign with ssh-agent, so that the keys it holds can be closed, asked in the background.
 if (windows) void windowsSshAgentInGuard(windows)
+// On a Mac the keys of ssh without a passphrase are in an agent of Vecdo before the first guard is made, which closes
+// their files then.
+const sshKeys = process.platform === 'darwin' ? new SshKeys({ folder: join(dataDir, 'ssh') }) : null
+if (sshKeys) {
+  await sshKeys.start()
+  sshAgent.own = () => sshKeys.now()
+}
 const guard = hostGuard(windows)
 const adapters = {
   claude: new ClaudeAdapter({
@@ -89,6 +97,7 @@ const engine = await startEngine(dataDir, adapters, {
   // Started by the session while one runs already, like one that the app started: that one goes on.
   if (/Another engine is already using/.test(error.message)) {
     console.log(error.message)
+    void sshKeys?.close()
     process.exit(0)
   }
   throw error
@@ -103,6 +112,7 @@ async function stop(): Promise<void> {
   if (!(await closesInTime(engine.close()))) {
     console.error(`The engine still waited for ${engine.closingAt()} after ${ENDS_WITHIN_MS / 1_000} s, so it ended.`)
   }
+  await sshKeys?.close()
   process.exit(0)
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void stop())
