@@ -63,6 +63,7 @@ import {
 } from './instructions.ts'
 import { isKeptByUser, type Lesson } from './learned.ts'
 import type { LetDo } from './let-do.ts'
+import { listingIn } from './lists-here.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { maskedIn } from './masking.ts'
 import type { Answer as Merged, OwnMerges } from './own-merges.ts'
@@ -1239,6 +1240,15 @@ export class Decisions {
     // Before anything runs outside or anybody is asked: it was tried in the guard, or its agent does that now.
     const tried = tries(line.open.length > 0)
     if (typeof tried === 'string') return { refused: tried }
+    // What only lists what Docker or the Simulator has, the engine looks up itself: nothing of its agent runs outside for
+    // it. But not what the user decided about already.
+    const listing = line.open.length === 0 && !this.#store.isOutsideDecided(turn.chatId, command) && listingIn(command)
+    if (listing) {
+      this.#mustRun(turn)
+      const row = { category: 'guard' as const, title: listing.title, detail: this.#hidden(turn, command, IN_SHELL) }
+      this.#store.pass(turn, { ...row, by: 'here' }, full ? 'passed' : null)
+      return { ran: 'once', minimum: false, listing: listing.command, told: [], used: [] }
+    }
     const outside = this.#store.outsideOf(turn.chatId)?.what ?? null
     const closed = full && (noGuard || closedInEveryGuard(command))
     const ofLine = line.fate && theirsOf(line.fate)
@@ -1897,7 +1907,8 @@ interface Pass {
 
 /**
  * How a line runs outside the data guard: `once`, or without that guard from now on. `minimum`: in the minimum guard.
- * `noHooks`: without the hooks of a git that works in this folder, as nobody let one of them run.
+ * `noHooks`: without the hooks of a git that works in this folder, as nobody let one of them run. `listing`: the engine
+ * starts this program with these words itself, and nothing of the line (lists-here.ts).
  */
 interface Outside {
   ran: 'once' | 'full'
@@ -1905,6 +1916,7 @@ interface Outside {
   used: string[]
   minimum: boolean
   noHooks?: string
+  listing?: string[]
 }
 
 /** What a line does, as `#judge` says it. */

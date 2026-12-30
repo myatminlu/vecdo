@@ -1417,6 +1417,15 @@ function reachKept(own: string[], open: string[]): string {
 }
 
 /**
+ * macOS: the cache in which xcrun keeps where each tool of Xcode is. /usr/bin/git, python3, make and the like are only
+ * names there, which run what it says, also for the engine and in the user's own terminal, and it is in the temporary
+ * folder of the system for the user, which the guards leave open. A cache with another path in it ran that program
+ * (measured on 2026-12-30). So nothing in a guard writes it or puts one in its place, and a command has a cache of its
+ * own in its temporary folder (`withTemporary`): what it writes there, only its own guard runs.
+ */
+const XCRUN_CACHE = `(deny ${WRITES} (regex ${JSON.stringify('^/private/var/folders/[^/]+/[^/]+/T/xcrun_db')}))`
+
+/**
  * A command with its own temporary folder, with Docker through the filter of its task, where it has one, and with `more`
  * variables: env takes a first word with `=` for a variable, so then it is run by sh.
  */
@@ -1427,7 +1436,7 @@ function withTemporary(
   more: Record<string, string> = {},
 ): string[] {
   const variables = [
-    ...(folder === null ? [] : [`TMPDIR=${folder}/`]),
+    ...(folder === null ? [] : [`TMPDIR=${folder}/`, `xcrun_db=${folder}/xcrun_db`]),
     ...(docker === null ? [] : dockerVariables(docker, folder)),
     ...Object.entries(more).map(([name, value]) => `${name}=${value}`),
   ]
@@ -1528,6 +1537,7 @@ export const macGuard: Guard = (
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
+    XCRUN_CACHE,
     // What the open git folders keep of the history of their repositories.
     ...keptHistory(gits, opened, branches),
     // Nor a socket of another app taken away, nor the folder of an app with its sockets, also in the temporary folders.
@@ -2880,6 +2890,7 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = [], _
     // From here on as in the data guard, in the same order, so that each rule wins over the open folders as it does there.
     closedData(opened),
     pinned(open, gits),
+    XCRUN_CACHE,
     // Nor a socket of another app taken away, nor the folder of an app with its sockets, in the temporary folders.
     socketsKept(sockets, engines.sockets),
     // Nor its named pipe, nor a folder elsewhere moved into a place of the command's own, with what is in it.
