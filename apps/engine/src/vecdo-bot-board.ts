@@ -484,6 +484,10 @@ function familyLines({ main, tasks, of, done, manages, chosen }: BotFamily): str
   ]
 }
 
+/** In the app the address of one is its number with a mark of how it stands now, also in an answer from long ago. */
+const THEIR_PULLS =
+  'Their pull requests, as GitHub says. In an answer write one as its address alone: the owner sees its number there and how it stands at that moment, also much later, so never write only that it changed.'
+
 /**
  * The board in words, for the bot: what it leads first, then what waits, failed or changed of the others, and of the
  * rest only how many. It never takes more than its tokens, whatever the number of tasks. What tasks ask or why they
@@ -545,7 +549,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     `${count(board.tasks, 'task')} in ${count(board.projects, 'project')}.`,
     '## Yours, which you lead',
     ...(mine.length > 0 ? mine : ['None now.']),
-    ...(ofPulls.length > 0 ? ['Their pull requests, as GitHub says:', ...ofPulls] : []),
+    ...(ofPulls.length > 0 ? [THEIR_PULLS, ...ofPulls] : []),
     ...asideLines(board),
     ...leftLines(board.left ?? []),
     ...leftOutLines(board),

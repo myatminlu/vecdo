@@ -55,7 +55,7 @@ There is more below, like [Vecdo Bot](#vecdo-bot), which leads tasks in all your
 
 - **The sidebar** has your projects, their tasks and what waits for you. ⌘K finds tasks, projects and what was said in them.
 - **A new conversation** starts a task in a folder and from a branch of your choice, or a chat about anything without a folder ([This computer](#this-computer)), with the account, model and effort that you choose.
-- **The chat** of a task shows the work as it happens, with the pages that its agent draws. Files and folders that the agent names are links. At the end of a turn stands what it handed over, like files, its pull request and its pages, each in a row that opens it. **Copy** there takes all that the agent said, ready for any app, and with ⌥ its Markdown.
+- **The chat** of a task shows the work as it happens, with the pages that its agent draws. Files and folders that the agent names are links, and a link to a pull request is its number with a mark of how it stands now, also in a message from long ago. At the end of a turn stands what it handed over, like files, its pull request and its pages, each in a row that opens it. **Copy** there takes all that the agent said, ready for any app, and with ⌥ its Markdown.
 - **Files** (⌘U) and whole folders (⇧⌘U) go along with a message as chips in its words. The agent reads them where they are.
 - **Tabs** say which tasks work and which have something that you have not seen yet.
 - **The panel** beside the chat has what the task has changed, where you can ask about lines, its files, a terminal in its folder and [a browser](#the-browser). ⇧⌘ with Return lays it over the whole window.

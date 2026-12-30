@@ -7,9 +7,11 @@ import iconHandedOver from '../assets/icon-handed-over.svg'
 import iconLink from '../assets/icon-link-14.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import { bridge } from '../engine.ts'
+import { PullMark } from '../parts/Pull.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile, pictureType, textBadge } from '../parts/viewer.ts'
+import { pullTip, pullWords, useAsked, useLinkedPull } from '../state/pulls.ts'
 import styles from './Delivered.module.css'
 import { factsOf, type HandedOver, keptFiles, keyOf, nameOf, pathsOf, titleOf } from './delivered.ts'
 import { useFileViewer } from './file-preview.ts'
@@ -203,6 +205,7 @@ export function DeliveredList({
 
 /** What a thing is, in front of its name: its picture, the kind of its file, or an icon. */
 function Badge({ item, read }: { item: Delivered; read?: Read | undefined }) {
+  if (item.kind === 'link') return <LinkBadge url={item.url} />
   if (item.kind === 'file') {
     const kind = kindOfFile(item.file.mediaType, item.file.name)
     if (kind === 'picture') return <Thumb file={item.file} read={read} />
@@ -210,10 +213,29 @@ function Badge({ item, read }: { item: Delivered; read?: Read | undefined }) {
     const letters = badge === 'MD' || badge === 'TXT' ? badge : { pdf: 'PDF', audio: '♪', video: '▶' }[kind as string]
     if (letters) return <span className={styles.badge}>{letters}</span>
   }
-  const icon = { folder: iconFolder, link: iconLink, missing: iconProblem }[item.kind as string] ?? iconFile
+  const icon = { folder: iconFolder, missing: iconProblem }[item.kind as string] ?? iconFile
   return (
     <span className={styles.badge}>
       <Icon src={icon} size={item.kind === 'missing' ? 12 : 14} colour="var(--text-soft)" />
+    </span>
+  )
+}
+
+/** Where a link leads: for a pull request the mark of how that stands now, as in the words of a chat. */
+function LinkBadge({ url }: { url: string }) {
+  const pull = useLinkedPull(url)
+  const [at, asked] = useAsked()
+  return (
+    <span
+      className={styles.badge}
+      title={pull ? pullTip(pull, url, at) : undefined}
+      onPointerEnter={pull ? asked : undefined}
+    >
+      {pull ? (
+        <PullMark pull={pull.now} size={15} label={pullWords(pull, at)} />
+      ) : (
+        <Icon src={iconLink} size={14} colour="var(--text-soft)" />
+      )}
     </span>
   )
 }

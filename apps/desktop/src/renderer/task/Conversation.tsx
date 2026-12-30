@@ -642,7 +642,6 @@ export function Conversation({
                     <AgentFile file={file} title={title} from={null} read={readAttachment} />
                   )}
                   onOpenTask={onOpenTask}
-                  onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                 />
               )
             case 'followup':

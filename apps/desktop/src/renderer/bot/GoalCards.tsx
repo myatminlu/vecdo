@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { PullChip } from '../parts/Pull.tsx'
 import { useEveryMinute } from '../state/same.ts'
 import { showOpened } from '../task/at-end.ts'
 import { useGoalsOpen } from './aside-fold.ts'
@@ -35,13 +36,11 @@ export function GoalCards({
   goals,
   onSize,
   onOpenTask,
-  onOpenLink,
 }: {
   goals: readonly KnownBotGoal[]
   /** They are higher or lower than before, by what happened or by what the user opened. */
   onSize: () => void
   onOpenTask: (workspaceId: string) => void
-  onOpenLink: (url: string) => void
 }) {
   const [opened, setOpened] = useGoalsOpen()
   /** Those of which all steps show. */
@@ -94,7 +93,6 @@ export function GoalCards({
               listed={listed.has(id)}
               onList={() => setListed(changed(listed, id, !listed.has(id)))}
               onOpenTask={onOpenTask}
-              onOpenLink={onOpenLink}
             />
           </GoalLine>
         )
@@ -153,7 +151,6 @@ function GoalCard({
   listed,
   onList,
   onOpenTask,
-  onOpenLink,
 }: {
   goal: KnownBotGoal
   now: number
@@ -161,7 +158,6 @@ function GoalCard({
   listed: boolean
   onList: () => void
   onOpenTask: (workspaceId: string) => void
-  onOpenLink: (url: string) => void
 }) {
   const { steps } = goal
   const many = steps.length > FEW_STEPS
@@ -223,15 +219,9 @@ function GoalCard({
                   <div className={styles.open}>{words}</div>
                 )}
                 {pull && (
-                  <button
-                    type="button"
-                    className={styles.pull}
-                    title="Open its pull request on GitHub"
-                    data-copy="skip"
-                    onClick={() => onOpenLink(pull.url)}
-                  >
-                    #{pull.number}
-                  </button>
+                  <span className={styles.pull} data-copy="skip">
+                    <PullChip url={pull.url} number={pull.number} />
+                  </span>
                 )}
               </li>
             )

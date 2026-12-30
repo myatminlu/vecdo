@@ -1,5 +1,6 @@
-import { type GoalReport, isStepOver, lasted } from '@vecdo/protocol'
+import { type GoalPull, type GoalReport, isStepOver, lasted } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
+import { PullChip } from '../parts/Pull.tsx'
 import { showOpened } from '../task/at-end.ts'
 import { GoalLine, GoalSign } from './GoalLine.tsx'
 import styles from './Goals.module.css'
@@ -22,12 +23,10 @@ export function GoalSaidLine({
   report,
   picture,
   onOpenTask,
-  onOpenLink,
 }: Pick<GoalSaid, 'did' | 'title' | 'text' | 'report'> & {
   /** Draws a picture that a task showed. */
   picture: (shown: Picture) => ReactNode
   onOpenTask?: ((workspaceId: string) => void) | undefined
-  onOpenLink: (url: string) => void
 }) {
   const [open, setOpen] = useState(false)
   const { is, words } = endedAs({ did, report })
@@ -52,7 +51,7 @@ export function GoalSaidLine({
       onOpened={showOpened}
     >
       <p className={styles.plain}>{text}</p>
-      <Report report={report} picture={picture} onOpenTask={onOpenTask} onOpenLink={onOpenLink} />
+      <Report report={report} picture={picture} onOpenTask={onOpenTask} />
     </GoalLine>
   )
 }
@@ -84,12 +83,10 @@ function Report({
   report,
   picture,
   onOpenTask,
-  onOpenLink,
 }: {
   report: GoalReport
   picture: (shown: Picture) => ReactNode
   onOpenTask?: ((workspaceId: string) => void) | undefined
-  onOpenLink: (url: string) => void
 }) {
   const { from, to, steps, pictures, made, decided, decidedOf } = report
   const over = steps.filter(({ is }) => isStepOver(is))
@@ -104,18 +101,17 @@ function Report({
         <Part
           name="What was done"
           of={over.map(({ text, is, what, pull, workspaceId }) => {
-            const known = webPull(pull)
-            const link = known && { text: `#${known.number}`, url: known.url }
-            return { mark: is, text, what: is === 'untested' ? what : `${STEP_WORDS[is]} · ${what}`, link, workspaceId }
+            const words = is === 'untested' ? what : `${STEP_WORDS[is]} · ${what}`
+            return { mark: is, text, what: words, pull: webPull(pull), workspaceId }
           })}
-          {...{ onOpenTask, onOpenLink }}
+          onOpenTask={onOpenTask}
         />
       )}
       {left.length > 0 && (
         <Part
           name="Not done"
           of={left.map(({ text, why, workspaceId }) => ({ mark: 'look', text, what: why, workspaceId }))}
-          {...{ onOpenTask, onOpenLink }}
+          onOpenTask={onOpenTask}
         />
       )}
       {pictures.length > 0 && (
@@ -135,7 +131,7 @@ function Report({
             ...{ text: title, workspaceId },
             what: workspaceId ? `${MADE[kind]}, in the chat of its task` : MADE[kind],
           }))}
-          {...{ onOpenTask, onOpenLink }}
+          onOpenTask={onOpenTask}
         />
       )}
       {decided.length > 0 && (
@@ -154,7 +150,7 @@ function Report({
             workspaceId,
           }))}
           note={more > 0 ? `and ${more} earlier, which stand in the chats of its tasks` : null}
-          {...{ onOpenTask, onOpenLink }}
+          onOpenTask={onOpenTask}
         />
       )}
       <div className={styles.part}>
@@ -173,8 +169,7 @@ interface Line {
   mark?: keyof typeof STEP_WORDS
   text: string
   what: string
-  /** An address that the engine has from GitHub. */
-  link?: { text: string; url: string } | null
+  pull?: GoalPull | null
   workspaceId: string | null
 }
 
@@ -184,13 +179,11 @@ function Part({
   of,
   note = null,
   onOpenTask,
-  onOpenLink,
 }: {
   name: string
   of: Line[]
   note?: string | null
   onOpenTask: ((workspaceId: string) => void) | undefined
-  onOpenLink: (url: string) => void
 }) {
   const [all, setAll] = useState(false)
   const shown = all ? of : of.slice(0, FIRST)
@@ -198,7 +191,7 @@ function Part({
     <div className={styles.part}>
       <h4 className={styles.partName}>{name}</h4>
       <ul className={styles.list}>
-        {shown.map(({ mark, text, what, link, workspaceId }, index) => {
+        {shown.map(({ mark, text, what, pull, workspaceId }, index) => {
           const words = (
             <>
               {mark && <span className={styles.mark} data-is={mark} role="img" aria-label={STEP_WORDS[mark]} />}
@@ -224,16 +217,10 @@ function Part({
               ) : (
                 <div className={styles.open}>{words}</div>
               )}
-              {link && (
-                <button
-                  type="button"
-                  className={styles.pull}
-                  title="Open its pull request on GitHub"
-                  data-copy="skip"
-                  onClick={() => onOpenLink(link.url)}
-                >
-                  {link.text}
-                </button>
+              {pull && (
+                <span className={styles.pull} data-copy="skip">
+                  <PullChip url={pull.url} number={pull.number} />
+                </span>
               )}
             </li>
           )

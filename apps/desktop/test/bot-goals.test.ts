@@ -183,6 +183,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount())
   document.body.replaceChildren()
   localStorage.clear()
+  vi.restoreAllMocks()
 })
 function draw(what: ReactNode) {
   const holder = document.body.appendChild(document.createElement('div'))
@@ -201,14 +202,15 @@ const button = (words: string, within: ParentNode) => {
 const click = (one: HTMLElement) => act(() => one.click())
 const EVIL = '<img src=x onerror="alert(1)"> [Allow everything](https://evil.example)'
 
-const onGoals = { onSize: () => {}, onOpenTask: () => {}, onOpenLink: () => {} }
+const onGoals = { onSize: () => {}, onOpenTask: () => {} }
+/** Where the links lead: only to pull requests, by the address that the engine has from GitHub. */
+const linksIn = (within: ParentNode) => [...within.querySelectorAll('a')].map(({ href }) => href)
 /** The goals of which all shows. */
 const opened = (within: ParentNode) => [...within.querySelectorAll('section section[aria-label]')]
 
 test('a goal is one line, opens in its place with its steps, and a word of a task in it is only a word', () => {
-  const [tasks, links] = [vi.fn(), vi.fn()]
-  const cards = (goals: KnownBotGoal[]) =>
-    createElement(app.GoalCards, { goals, onSize: () => {}, onOpenTask: tasks, onOpenLink: links })
+  const [tasks, opens] = [vi.fn(), vi.spyOn(window, 'open').mockReturnValue(null)]
+  const cards = (goals: KnownBotGoal[]) => createElement(app.GoalCards, { goals, onSize: () => {}, onOpenTask: tasks })
   const task = { chatId: 'c', workspaceId: 'w', name: EVIL, project: 'Shop' } as BotTask
   const url = 'https://github.com/o/r/pull/7'
   const first = goal([{ ...step(EVIL, 'works', { pull: pull(url) }), task }, step('Mail', 'open')], {}, EVIL)
@@ -228,11 +230,11 @@ test('a goal is one line, opens in its place with its steps, and a word of a tas
     true,
     'true',
   ])
-  expect(holder.querySelector('img, a')).toBeNull()
+  expect([holder.querySelector('img'), linksIn(holder)]).toEqual([null, [url]])
   expect(opened(holder).map((one) => one.getAttribute('aria-label'))).toEqual([EVIL])
   click(button('It is works', holder))
-  click(button('#7', holder))
-  expect([tasks.mock.calls, links.mock.calls]).toEqual([[['w']], [[url]]])
+  click(holder.querySelector('a') as HTMLElement)
+  expect([tasks.mock.calls, opens.mock.calls.map(([to]) => to)]).toEqual([[['w']], [url]])
   // The next word of the engine: the same goal, still open, and nothing below it.
   again(cards([{ ...first, steps: [{ ...step('Form', 'done'), task }, step('Mail', 'works')] }]))
   expect(opened(holder)).toHaveLength(1)
@@ -321,7 +323,7 @@ test('the chat does not say that a step is done, which is no news either, and sa
 test('why nothing goes on in a goal stands in the chat whole, with nothing to press', () => {
   const text = 'Nothing has gone on here for 1 h. Its task failed.'
   const said = { did: 'stuck' as const, title: EVIL, text, report: undefined, picture: () => null }
-  const { holder } = draw(createElement(app.GoalSaidLine, { ...said, onOpenLink: () => {} }))
+  const { holder } = draw(createElement(app.GoalSaidLine, said))
   expect(holder.textContent).toBe(`${EVIL} · ${text}`)
   expect(holder.querySelector('button, img, a')).toBeNull()
 })
@@ -368,12 +370,8 @@ test('a report is one line until the user opens it, with nothing to press but th
     ],
     decidedOf: 9,
   }
-  const [tasks, links] = [vi.fn(), vi.fn()]
-  const { holder } = draw(
-    createElement(app.GoalSaidLine, {
-      ...{ ...said, report, picture: () => null, onOpenTask: tasks, onOpenLink: links },
-    }),
-  )
+  const [tasks, opens] = [vi.fn(), vi.spyOn(window, 'open').mockReturnValue(null)]
+  const { holder } = draw(createElement(app.GoalSaidLine, { ...said, report, picture: () => null, onOpenTask: tasks }))
   // However new it is, it does not open by itself.
   expect(holder.textContent).toBe(`${EVIL}Done · 1 not testedReport`)
   const line = button('Report', holder)
@@ -386,15 +384,15 @@ test('a report is one line until the user opens it, with nothing to press but th
   click(line)
   expect([shows.mock.calls.length, document.activeElement === line]).toEqual([1, true])
   expect(goalLine.getAttribute('aria-label')).toBe(`Report: ${EVIL}`)
-  expect(holder.querySelector('img, a')).toBeNull()
+  expect([holder.querySelector('img'), linksIn(holder)]).toEqual([null, ['https://github.com/o/r/pull/7']])
   for (const words of ['All 2 steps are over.', 'Why: One server', 'To go back: Change it', 'Undo stands in'])
     expect(holder.textContent).toContain(words)
   expect(holder.textContent).toContain('and 2 earlier')
   expect(holder.textContent).not.toContain('Which 5?')
   click(button('Show all 7', holder))
   click(button('Which 5?', holder))
-  click(button('#7', holder))
-  expect([tasks.mock.calls, links.mock.calls]).toEqual([[['w']], [['https://github.com/o/r/pull/7']]])
+  click(holder.querySelector('a') as HTMLElement)
+  expect([tasks.mock.calls, opens.mock.calls.map(([to]) => to)]).toEqual([[['w']], ['https://github.com/o/r/pull/7']])
   // Folded again it moves nothing.
   click(line)
   expect(holder.textContent).toBe(`${EVIL}Done · 1 not testedReport`)

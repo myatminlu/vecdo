@@ -26,6 +26,7 @@ import type {
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import { bridge } from '../engine.ts'
 import { Browsed } from '../panel/browsed.ts'
+import { KnownPulls } from './pulls.ts'
 
 /** What the screens show of the engine. Its changes keep it up to date, so nothing is asked twice. */
 export interface EngineData {
@@ -267,6 +268,8 @@ export class EngineState {
   readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
   /** The tasks whose browser an agent used while the user did not see it, for a dot on the tab Browser of their panel. */
   readonly browsed = new Browsed()
+  /** How the pull requests of the tasks stand, for whatever links to one. */
+  readonly pulls = new KnownPulls()
 
   /** How long a chat that nothing shows is still followed. */
   readonly #restAfterMs: number
@@ -626,6 +629,7 @@ export class EngineState {
 
   #change(update: (data: EngineData) => EngineData): void {
     this.#data = update(this.#data)
+    this.pulls.take(this.#data.chats)
     for (const listener of this.#listeners) listener()
   }
 }

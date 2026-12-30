@@ -8,7 +8,9 @@ import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
+import { PullChip, PullMark } from '../parts/Pull.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { namesAnother, pullTip, pullWords, useAsked, useLinkedPull } from '../state/pulls.ts'
 import { DeliveredList } from './Delivered.tsx'
 import type { HandedOver } from './delivered.ts'
 import styles from './Markdown.module.css'
@@ -25,19 +27,39 @@ import { StatusCard, StatusComing } from './StatusCard.tsx'
  * A link to a page of the web, which opens in the browser: the window never leaves the app. Its tip says where it leads,
  * with the letters of the address, like Burmese, and not their codes, and always through `readableUrl`: a letter that
  * does not show or that turns the words around is its codes there, however the address was written.
+ *
+ * One to a pull request shows how that stands now, also in a message from long ago, as the owner asked on 2026-12-30: its
+ * address alone is a chip with its number, and words of their own have its mark before them. What the mark means is in the
+ * tip and for who hears the screen, never a word that takes the room of a sentence.
  */
 export function WebLink({ url, children }: { url: string; children: ReactNode }) {
+  const linked = useLinkedPull(url)
+  const [at, asked] = useAsked()
+  const words = linked ? textOf(children) : ''
+  // As it was written, also where it is only its number, so that a copy has the same.
+  if (linked?.whole && (words === `#${linked.number}` || decodedUrl(words) === decodedUrl(url)))
+    return <PullChip url={url} number={linked.number} copied={words} />
+  const pull = linked && !namesAnother(words, linked) ? linked : null
   return (
     <a
       className={styles.link}
       href={url}
-      title={readableUrl(url)}
+      title={pull ? pullTip(pull, url, at) : readableUrl(url)}
+      aria-label={pull ? `${words}: ${pullWords(pull, at)}` : undefined}
+      onPointerEnter={pull ? asked : undefined}
+      onFocus={pull ? asked : undefined}
       onClick={(event) => {
         event.preventDefault()
         if (bridge) void bridge.open(url)
         else window.open(url, '_blank', 'noopener')
       }}
     >
+      {pull && (
+        <span className={styles.mark} data-copy="skip">
+          <PullMark pull={pull.now} inWords />
+          {'\u2060'}
+        </span>
+      )}
       <InLink.Provider value>{children}</InLink.Provider>
     </a>
   )

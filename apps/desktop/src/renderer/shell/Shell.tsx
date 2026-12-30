@@ -112,6 +112,7 @@ import { UsagePage } from '../settings/UsagePage.tsx'
 import { VecdoBotPage } from '../settings/VecdoBotPage.tsx'
 import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
+import { Pulls } from '../state/pulls.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
 import { answeredSince, useAllKept } from '../task/left-answers.ts'
@@ -1687,7 +1688,9 @@ export function Shell({ client }: { client: EngineClient }) {
                       <AppAsked value={appAsked}>
                         <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
                           <VoiceContext value={voice}>
-                            <Connecting value={connecting}>{screen}</Connecting>
+                            <Connecting value={connecting}>
+                              <Pulls value={state.pulls}>{screen}</Pulls>
+                            </Connecting>
                           </VoiceContext>
                         </BotMood>
                       </AppAsked>

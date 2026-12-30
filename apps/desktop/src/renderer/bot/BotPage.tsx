@@ -700,7 +700,7 @@ function BotChat({
           )}
           <AsideList onDecide={() => setDecidedHere(true)} />
           {/* The last, so that how the goals stand is what the end of the chat shows. */}
-          <GoalCards goals={goals} onSize={goalsGrew} onOpenTask={onOpenTask} onOpenLink={openLink} />
+          <GoalCards goals={goals} onSize={goalsGrew} onOpenTask={onOpenTask} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}

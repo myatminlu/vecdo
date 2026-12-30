@@ -36,6 +36,8 @@
   --status-running: #7fa7f8;
   --status-done: #4cc38a;
   --status-danger: #f2716b;
+  /* A pull request that went into its branch, as GitHub shows it. */
+  --status-merged: #bba7f2;
   /* The kinds of points of a status at the end of an answer, besides done and the quiet grey of what is left. */
   --status-progress: #e8c547;
   /* What waits for the user's decision: the colour of waiting, because Ember, the brand's own, is never a status. */
@@ -99,6 +101,7 @@
   --status-running: #2f6fe4;
   --status-done: #13804f;
   --status-danger: #d13f37;
+  --status-merged: #7656d6;
   --status-progress: #8a6c00;
   --status-decide: #a35e00;
   --status-info: #2f6fe4;
