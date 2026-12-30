@@ -54,10 +54,11 @@ function setup({
     { id: OURS.chat, workspaceId: OURS.workspace, title: 'Fix the login' },
     { id: THEIRS.chat, workspaceId: THEIRS.workspace, title: 'Voice' },
     { id: BOT_CHAT, workspaceId: id(3), title: 'Vecdo Bot' },
-  ].map((chat, n) => ({
-    ...{ ...chat, createdAt: NOW - n, status: paused.includes(chat.id) ? 'paused' : 'running' },
-    lastTurn: { ...by, createdAt: NOW, endedAt: null },
-  }))
+  ].map((chat, n) => {
+    const status = paused.includes(chat.id) ? 'paused' : 'running'
+    const lastTurn = { ...by, id: chat.id, status, createdAt: NOW, endedAt: null }
+    return { ...chat, status, lastTurn, createdAt: NOW - n }
+  })
   const workspaces = [
     { id: OURS.workspace, name: 'Fix the login', projectId: SHOP, archivedAt: null },
     { id: THEIRS.workspace, name: 'Voice of the app', projectId: SHOP, archivedAt: null },
@@ -99,6 +100,13 @@ function setup({
     ledChats: () => new Set([OURS.chat]),
     getPause: () => ({ all: null, pausing: {} }),
     goesOnAs: (turn: object) => turn,
+    readTurn: (one: string) => [
+      {
+        type: 'turn.paused',
+        kept: 0,
+        ...(one === OURS.chat ? { by: 'account' } : { by: 'user', why: 'It asked too often.' }),
+      },
+    ],
     getAccount: () => ({ id: LOGIN, label: 'Work', family: 'claude' }),
     listBotLog: () => [{ at: NOW, text: 'Give the voice task another name' }],
   }
@@ -619,7 +627,8 @@ test('of words that may mean fewer than all the check sees which tasks it takes,
   const facts = some.checked.mock.calls[0]?.[1].facts.join('\n') ?? ''
   expect(facts).toContain(`which it takes: 1\n${theirs}`)
   expect(facts).toContain(`which it leaves alone: 1\n${ours}`)
-  expect(facts).toContain('with Work (Claude), opus, last turn ')
+  expect(facts).toMatch(/^- .*"Voice of the app".* with Work \(Claude\), opus, last turn .* to now, paused by Vecdo$/m)
+  expect(facts).toMatch(/^- .*"Fix the login".*, paused by Vecdo, with its login$/m)
   expect(work.mock.lastCall?.[0]).toEqual({ by: 'words', messageId: TURN, words, at: NOW })
   // What works is nothing that could go on, and the bot itself is none of its tasks.
   const none = setup({ events: [wrote(words)], paused: [BOT_CHAT] })
@@ -639,6 +648,8 @@ test('of words that may mean fewer than all the check sees which tasks it takes,
   const stop = setup({ events: [wrote('Pause all tasks but the login')], says: 'no' })
   const but = { ...all, except: [OURS.chat] }
   const left = await refused(stop.place.do(stop.turn, 'pause.start', but, { work }))
+  const leaves = stop.checked.mock.calls[0]?.[1] as (Told & { what: string }) | undefined
+  expect(leaves?.what).toMatch(/^Pause tasks: all that work, .* goes on again, but for the task “Fix the login”$/)
   expect(left.why).toContain('also wrote “but the login”')
   expect(left.why).toMatch(/which it takes: 1\n.*"Voice of the app"[\s\S]*which it leaves alone: 1\n.*"Fix the login"/)
   // Where the user presses it, they hear which ones it is about.

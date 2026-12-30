@@ -40,11 +40,13 @@ async function pausedWorld({ settings = {}, account = 'Saya' } = {}) {
     expect(asked, text).toHaveLength(answers.length)
     return { said, seen: asked.map((one) => one.text) }
   }
-  return { ...world, fresh, now, pauses, tellWith }
+  return { ...world, fresh, now, begins, pauses, tellWith }
 }
 
 test('of "all tasks started today" exactly those go on, and what the user paused before stays paused', async () => {
-  const { now, pauses, fresh, tellWith, log } = await pausedWorld()
+  const { client, now, begins, pauses, fresh, tellWith, log } = await pausedWorld()
+  // One that was put away while it was paused does not go on, so it is not among them.
+  await client().request('workspace.archive', { id: (await begins('Shut', 'Saya')).workspaceId })
   for (const [words, beside] of [
     ['Resume all tasks started today', 'started today'],
     ['ဒီနေ့စထားတဲ့ task အားလုံး ပြန်စပါ', 'ဒီနေ့စထားတဲ့'],
@@ -65,7 +67,7 @@ test('of "all tasks started today" exactly those go on, and what the user paused
     expect(all).toContain('which it leaves alone: 0')
     expect(one).toContain('Let paused tasks go on: the task “Fresh”')
     expect(one).toMatch(
-      /which it takes: 1\n> - \w{8} "Fresh" in "[^"]+", led by the owner, begun .*with Saya \(Claude\)/,
+      /which it takes: 1\n> - \w{8} "Fresh" in "[^"]+", led by the owner, begun .*with Saya \(Claude\).*paused by the owner\n/,
     )
     expect(one).toMatch(/which it leaves alone: 1\n> - \w{8} "Old" in /)
     const begun = [...one.matchAll(/begun ([\d-]{10} [\d:]{5})/g)].map(([, at]) => Date.parse(at ?? ''))

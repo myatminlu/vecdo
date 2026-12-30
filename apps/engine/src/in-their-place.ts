@@ -458,9 +458,12 @@ export class InTheirPlace {
   /** What is done, in the words of the engine, with what it is done to. */
   #what(does: Does, params: unknown): string {
     const { does: what, toAll, all } = rowOf(does)
-    if (all && toAll?.(params as never)) return `${what}: ${all}`
-    const names = this.#targetsOf(does, params).map(({ kind, name }) => `the ${kind} “${inLine(name, 80)}”`)
-    return [what, ...(names.length > 0 ? [names.join(', ')] : [])].join(': ')
+    const isAll = all !== undefined && toAll?.(params as never) === true
+    // What a request for all of them names is what it leaves out.
+    const things = isAll ? this.#thingsIn(params) : this.#targetsOf(does, params)
+    const names = things.map(({ kind, name }) => `the ${kind} “${inLine(name, 80)}”`).join(', ')
+    if (isAll) return `${what}: ${all}${names && `, but for ${names}`}`
+    return names ? `${what}: ${names}` : what
   }
 
   /** The line of the log: what, for which words, and how it is taken back. */
@@ -506,7 +509,7 @@ export class InTheirPlace {
 
   /**
    * Which of the tasks that it can be done to now it takes, and which it leaves alone, the newest first. Each with what the
-   * words of the user may go by, like "started today", "on YEC" or "mine".
+   * words of the user may go by, like "started today", "on YEC" or "all but those that I paused".
    */
   #taken({ takes, toAll }: Row<never>, params: unknown): string[] {
     const store = this.#store
@@ -519,16 +522,22 @@ export class InTheirPlace {
     const line = ({ id, workspaceId, createdAt, lastTurn }: Chat) => {
       const { name, projectId } = store.getWorkspace(workspaceId)
       const turn = lastTurn && store.goesOnAs(lastTurn)
+      const events = turn?.status === 'paused' ? store.readTurn(turn.id) : []
+      const pause = events.findLast((event) => event.type === 'turn.paused')
+      const pausedBy = pause?.why ? 'Vecdo' : pause?.by === 'account' ? 'Vecdo, with its login' : 'the owner'
       return [
         `- ${id.slice(0, 8)} ${quote(name)} in ${quote(store.getProject(projectId).name)}`,
         `led by ${led.has(id) ? 'Vecdo Bot' : 'the owner'}`,
         `begun ${clock(createdAt)}`,
         ...(turn ? [`with ${loginName(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
         ...(turn ? [`last turn ${clock(turn.createdAt)} to ${turn.endedAt ? clock(turn.endedAt) : 'now'}`] : []),
+        ...(pause ? [`paused by ${pausedBy}`] : []),
       ].join(', ')
     }
     const isTaken = (chat: Chat): boolean | null => {
       const is = chat.id === botId ? null : (takes?.(params as never, chat, chat.id in pausing) ?? null)
+      // One that they put away while it was paused goes on only after they brought it back.
+      if (is === null || store.getWorkspace(chat.workspaceId).archivedAt !== null) return null
       return is && !held.has(chat.id)
     }
     const all = store.listChats().toSorted((one, other) => other.createdAt - one.createdAt)
