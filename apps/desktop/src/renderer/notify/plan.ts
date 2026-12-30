@@ -404,19 +404,20 @@ export function answerOf(
   return { decisionId: decision.id, answer }
 }
 
-/** Where a click on a notification goes: the task, what waits, the accounts, an automation, or Vecdo Bot. */
+/** Where a click on a notification goes: the task, the Board for what waits, the accounts, an automation, or Vecdo Bot. */
 export function placeOf(
   id: string,
   chats: Chat[],
 ):
   | { kind: 'task'; workspaceId: string }
-  | { kind: 'decisions'; tab?: 'aside' }
+  | { kind: 'board' }
+  | { kind: 'decisions'; tab: 'aside' }
   | { kind: 'accounts' }
   | { kind: 'automation'; id: string }
   | { kind: 'bot' }
   | null {
   const [kind, chatId] = id.split(':')
-  if (kind === 'waiting') return { kind: 'decisions' }
+  if (kind === 'waiting') return { kind: 'board' }
   if (kind === 'aside') return { kind: 'decisions', tab: 'aside' }
   if (kind === 'budget') return { kind: 'accounts' }
   if (kind === 'bot') return { kind: 'bot' }

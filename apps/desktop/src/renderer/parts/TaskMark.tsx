@@ -16,7 +16,8 @@ import { type MarkIs, NAME_OF_MARK } from './task-marks.ts'
  * and a check when it is done. Each has a shape of its own, so that no two differ by their colour alone.
  *
  * The check has the colour of the account that worked on the task last too, as the owner asked on 2026-12-23; `done` is
- * another colour for it, where no account stands behind it. `says`: what it says in words, where that is more than its name.
+ * another colour for it, where no account stands behind it. `says`: what it says in words, where that is more than its name,
+ * or nothing where the words stand beside it.
  */
 export function TaskMark({
   is,
@@ -30,7 +31,10 @@ export function TaskMark({
   says?: string
 }) {
   return (
-    <span className={styles.mark} role="img" aria-label={says} title={says}>
+    <span
+      className={styles.mark}
+      {...(says ? { role: 'img', 'aria-label': says, title: says } : { 'aria-hidden': true })}
+    >
       {is === 'works' && <PixelV colour={colour} size={12} />}
       {is === 'next' && <Icon src={iconNext} size={12} colour="var(--status-running)" />}
       {is === 'needs' && <span className={styles.needs} />}

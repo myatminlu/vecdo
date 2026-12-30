@@ -13,6 +13,7 @@ import {
 } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
+import iconBoard from '../assets/icon-board.svg'
 import iconBranch from '../assets/icon-branch-14.svg'
 import iconClock from '../assets/icon-clock.svg'
 import iconClose from '../assets/icon-close-12.svg'
@@ -28,6 +29,7 @@ import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
+import { BoardFilters, BoardPage } from '../board/BoardPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
 import { AppAsked } from '../bot/app-asked.ts'
 import { SetAside } from '../bot/aside.ts'
@@ -610,7 +612,7 @@ export function Shell({ client }: { client: EngineClient }) {
   /** How it is, for the sidebar and for its character. */
   const keptAnswers = useAllKept()
   const left = listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at))
-  /** Takes what the last answer of a chat asked until a time out of the Decision Box, by the engine, for every device. */
+  /** Takes what the last answer of a chat asked until a time out of what needs the user, by the engine, for every device. */
   const putAway = useStable((chatId: string, at: number) => {
     void client.request('bot.dropLeft', { chatId, at }).catch((error: unknown) => setProblem(messageOf(error)))
   })
@@ -624,6 +626,12 @@ export function Shell({ client }: { client: EngineClient }) {
     }
   }, [client, keptAnswers, data.chats])
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, waitingLeft(left).length)
+  // The sidebar, the Board and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay
+  // the same objects until a list would show them differently, and what they call stays the same functions. Before, every
+  // change that the engine said, several a second while agents work, drew all of them again under the keys.
+  // What Vecdo Bot looks at first waits for nobody yet, so it is not in what needs the user.
+  const calm = useMemo(() => whileBotLooks(data), [data])
+  const lists = useLists(calm, tasks, side)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const paused = data.pause.all !== null
   const answering = answersAsked(bot, data.settings?.vecdoBot?.answers === true, paused)
@@ -757,36 +765,43 @@ export function Shell({ client }: { client: EngineClient }) {
                     }
                   : undefined,
               }
-            : route.kind === 'project'
-              ? (() => {
-                  const home = data.projects.find(({ id }) => id === route.projectId)
-                  return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
-                })()
-              : route.kind === 'ideas'
-                ? { kind: 'page', icon: iconIdea, title: 'Ideas' }
-                : route.kind === 'automations'
-                  ? { kind: 'page', icon: iconClock, title: 'Automations' }
-                  : route.kind === 'automation'
-                    ? {
-                        kind: 'page',
-                        icon: iconClock,
-                        parent: 'Automations',
-                        title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
-                      }
-                    : route.kind === 'accounts'
-                      ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-                      : route.kind === 'decisions'
-                        ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-                        : route.kind === 'settings'
-                          ? {
-                              kind: 'page',
-                              icon: iconSettings,
-                              parent: 'Settings',
-                              title: route.page.startsWith('project:')
-                                ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                                : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-                            }
-                          : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+            : route.kind === 'board'
+              ? {
+                  kind: 'page',
+                  icon: iconBoard,
+                  title: 'Board',
+                  action: <BoardFilters data={lists.sidebar} tasks={lists.tasks} goals={bot?.board.goals} />,
+                }
+              : route.kind === 'project'
+                ? (() => {
+                    const home = data.projects.find(({ id }) => id === route.projectId)
+                    return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
+                  })()
+                : route.kind === 'ideas'
+                  ? { kind: 'page', icon: iconIdea, title: 'Ideas' }
+                  : route.kind === 'automations'
+                    ? { kind: 'page', icon: iconClock, title: 'Automations' }
+                    : route.kind === 'automation'
+                      ? {
+                          kind: 'page',
+                          icon: iconClock,
+                          parent: 'Automations',
+                          title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
+                        }
+                      : route.kind === 'accounts'
+                        ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+                        : route.kind === 'decisions'
+                          ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+                          : route.kind === 'settings'
+                            ? {
+                                kind: 'page',
+                                icon: iconSettings,
+                                parent: 'Settings',
+                                title: route.page.startsWith('project:')
+                                  ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                                  : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                              }
+                            : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (to: Route) => {
@@ -1019,7 +1034,7 @@ export function Shell({ client }: { client: EngineClient }) {
       else if (shortcut === 'newScreen') open({ kind: 'new', projectId: null })
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
-      else if (shortcut === 'decisions') open({ kind: 'decisions' })
+      else if (shortcut === 'board') open({ kind: 'board' })
       else if (shortcut === 'idea') {
         // What is selected, like feedback on an answer in the chat, is in it already.
         const selected = window.getSelection()?.toString().trim() ?? ''
@@ -1230,7 +1245,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const setAside = {
     list: listedAside(bot),
     left,
-    // By the engine, which tells every device, also for the Decision Box.
+    // By the engine, which tells every device, also for the Board.
     dropLeft: ({ chatId, at }: Pick<BotLeft, 'chatId' | 'at'>) => client.request('bot.dropLeft', { chatId, at }),
     decisionOf: (decisionId: string) =>
       [everything.byBot, everything.setAside].flatMap((all) => all.find(({ id }) => id === decisionId) ?? [])[0] ??
@@ -1242,12 +1257,6 @@ export function Shell({ client }: { client: EngineClient }) {
   }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
-  // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
-  // same objects until a list would show them differently, and what they call stays the same functions. Before, every
-  // change that the engine said, several a second while agents work, drew all of them again under the keys.
-  // What Vecdo Bot looks at first waits for nobody yet, so it is not in the Decision Box of the sidebar.
-  const calm = useMemo(() => whileBotLooks(data), [data])
-  const lists = useLists(calm, tasks, side)
   // While tasks are selected to pause, a click on a task of the sidebar selects it.
   const onRoute = useStable((to: Route) =>
     pausing.selection && to.kind === 'task' ? pausing.selection.toggle(to.workspaceId) : go(to),
@@ -1315,7 +1324,6 @@ export function Shell({ client }: { client: EngineClient }) {
                       onShowProject={onShowProject}
                       finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
                       aside={asideMeanwhile(bot, lists.sidebar.chats)}
-                      onPutAway={putAway}
                       onCleanUp={onCleanUp}
                       notice={notice}
                       pause={pauseRow}
@@ -1378,6 +1386,18 @@ export function Shell({ client }: { client: EngineClient }) {
                   <p className={styles.gone}>
                     The engine of Vecdo is older than this window and does not know Vecdo Bot yet.
                   </p>
+                )}
+                {route.kind === 'board' && data.loaded && (
+                  <BoardPage
+                    data={lists.sidebar}
+                    tasks={lists.tasks}
+                    goals={bot?.board.goals}
+                    aside={listedAside(bot) ?? undefined}
+                    taskActions={taskActions}
+                    onOpen={onOpenTask}
+                    onPutAway={putAway}
+                    onNew={() => go({ kind: 'new', projectId: null })}
+                  />
                 )}
                 {route.kind === 'ideas' && data.loaded && (
                   <IdeasPage
@@ -1450,12 +1470,12 @@ export function Shell({ client }: { client: EngineClient }) {
                     key={`${route.tab ?? ''}:${route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
                     state={state}
                     data={data}
-                    box={boxOf(lists.sidebar, lists.tasks)}
+                    needs={boxOf(lists.sidebar, lists.tasks).length}
                     first={route.tab}
                     chatId={route.chatId}
                     part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onPutAway={putAway}
+                    onBoard={() => go({ kind: 'board' })}
                   />
                 )}
                 {route.kind === 'settings' && data.settings && route.page === 'general' && (

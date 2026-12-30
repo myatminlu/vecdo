@@ -1,0 +1,388 @@
+import type { BotAside, BotGoal, Chat, Decision, PullIs, TaskPull, TaskState } from '@vecdo/protocol'
+import { describe, expect, test } from 'vitest'
+import {
+  type Board,
+  type BoardCard,
+  boardOf,
+  type ColumnIs,
+  DEFAULT_BOARD,
+  goalsOf,
+  KINDS,
+  type KindIs,
+  keptBoard,
+  shownBy,
+} from '../src/renderer/board/plan.ts'
+import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
+import type { Task } from '../src/renderer/shell/plan.ts'
+import { asking, stands } from './states.ts'
+
+// What stands where on the Board (board/plan.ts). How it looks is in board.test.ts.
+
+const HOUR = 60 * 60_000
+const DAY = 24 * HOUR
+const NOW = new Date(2026, 11, 30, 15, 0).getTime()
+
+const pull = (number: number, is: PullIs, more: Partial<TaskPull> = {}): TaskPull => ({
+  ...{ number, is, at: NOW - HOUR, title: `Pull ${number}`, url: `https://github.com/acme/shop/pull/${number}` },
+  ...more,
+})
+
+interface About extends Partial<Chat> {
+  project?: string
+  lead?: string | null
+  archivedAt?: number | null
+}
+
+/** A task that stands as `state` says, whose chat is `c-` and its id. */
+function task(id: string, state: TaskState, { project = 'shop', lead = null, archivedAt = null, ...chat }: About = {}) {
+  const made: Task = {
+    workspace: {
+      ...{ id, projectId: project, name: id, branch: 'b', path: '/t', base: null, copy: false, repositories: [] },
+      ...{ leadChatId: lead ? `c-${lead}` : null, automationId: null, createdAt: 0, archivedAt },
+    },
+    chat: {
+      ...{ id: `c-${id}`, workspaceId: id, title: `Task ${id}`, createdAt: 0, lastTurn: null, lastSeq: 1 },
+      ...{ status: 'finished', waitingFor: null, updatedAt: state.at, context: null, continues: null, state },
+      ...chat,
+    },
+  }
+  return made
+}
+
+/** One whose agent waits for an answer, as `decisionBoxOf` finds it too. */
+const waits = (id: string, title: string, at = NOW - HOUR, about: About = {}) =>
+  task(id, stands('needs', { waitsFor: 'answer', what: 'Waits for your answer', detail: title, at }), {
+    ...{ status: 'waiting', updatedAt: at, waitingFor: { decisionId: `d-${id}`, title, category: 'question' } },
+    ...about,
+  })
+
+const questionOf = ({ chat }: Task): Decision =>
+  ({
+    id: `d-${chat.workspaceId}`,
+    chatId: chat.id,
+    title: chat.waitingFor?.title,
+    createdAt: chat.updatedAt,
+  }) as Decision
+
+/** The Board of these tasks, with what the sidebar counts of them. */
+function board(tasks: Task[], more: Partial<Parameters<typeof boardOf>[0]> = {}): Board {
+  const waiting = tasks.filter(({ chat }) => chat.status === 'waiting').map(questionOf)
+  const box = decisionBoxOf(
+    tasks,
+    tasks.map(({ chat }) => chat),
+    waiting,
+  )
+  return boardOf({ tasks, box, ...more }, NOW)
+}
+
+const columnOf = ({ columns }: Board, is: ColumnIs) => {
+  const column = columns.find((one) => one.is === is)
+  if (!column) throw new Error(`No column ${is}`)
+  return column
+}
+const idsOf = (cards: readonly BoardCard[]) => cards.map(({ id }) => id)
+/** The groups of a column with the ids of their cards, like `{ now: ['a'] }`. */
+const groupsOf = (made: Board, is: ColumnIs) =>
+  Object.fromEntries(columnOf(made, is).groups.map((group) => [group.is, idsOf(group.cards)]))
+const linesOf = (made: Board, is: ColumnIs) =>
+  columnOf(made, is).groups.flatMap(({ cards }) => cards.map(({ line }) => line))
+
+describe('whose turn it is', () => {
+  test('each task stands once, in the column that the engine says, and an archived one nowhere', () => {
+    const made = board([
+      waits('asks', 'Which colour?'),
+      task('red', stands('problem', { what: 'Checks failed on #12', at: NOW }), { pulls: [pull(12, 'red')] }),
+      task('writes', stands('works', { at: NOW }), { status: 'running' }),
+      task('checked', stands('watches', { waitsFor: 'checks', what: 'Checks run on #13', at: NOW }), {
+        pulls: [pull(13, 'running')],
+      }),
+      task('over', stands('done', { at: NOW })),
+      task('away', stands('done', { at: NOW }), { archivedAt: NOW }),
+    ])
+    expect(groupsOf(made, 'needs')).toEqual({ now: ['asks'], problem: ['red'] })
+    expect(groupsOf(made, 'works')).toEqual({ works: ['writes'] })
+    expect(groupsOf(made, 'watches')).toEqual({ checks: ['checked'] })
+    expect(groupsOf(made, 'done')).toEqual({ finished: ['over'] })
+    expect(made).toMatchObject({ all: 5, out: 0, needs: 1, beyond: [] })
+  })
+
+  test('"Needs you" counts what the sidebar counts, and a problem stands under it without being counted', () => {
+    const made = board([
+      waits('asks', 'Which colour?'),
+      task('end', asking('Merge #12?', NOW - HOUR)),
+      task('red', stands('problem', { what: 'Failed', at: NOW })),
+    ])
+    expect(columnOf(made, 'needs').count).toBe(2)
+    expect(made.needs).toBe(2)
+    expect(groupsOf(made, 'needs').problem).toEqual(['red'])
+  })
+
+  test('what needs the user is told apart by what it needs, and an agent that waits is first', () => {
+    const made = board([
+      task('step', stands('needs', { waitsFor: 'step', what: 'A step waits for your yes', detail: 'Push', at: NOW })),
+      task('hands', {
+        ...asking('Sign in to the shop', NOW),
+        ...{ waitsFor: 'you', what: 'Waits for something that only you can do' },
+      }),
+      task('end', asking('Merge #12?', NOW, 3)),
+      waits('asks', 'Which colour?'),
+    ])
+    expect(Object.keys(groupsOf(made, 'needs'))).toEqual(['now', 'you', 'answer', 'step'])
+    expect(columnOf(made, 'needs').groups.flatMap(({ cards }) => cards.map(({ line, more }) => [line, more]))).toEqual([
+      ['Which colour?', 0],
+      ['Sign in to the shop', 0],
+      ['Merge #12?', 2],
+      ['Push', 0],
+    ])
+  })
+
+  test('what waits by itself is told apart by what it waits for', () => {
+    const waiting = (id: string, waitsFor: TaskState['waitsFor'], what: string, more: About = {}) =>
+      task(id, stands('watches', { waitsFor, what, at: NOW }), more)
+    const made = board([
+      waiting('green', 'pull', '#1 is green, not merged yet', { pulls: [pull(1, 'green')] }),
+      waiting('draft', 'pull', '#2 is a draft', { pulls: [pull(2, 'draft')] }),
+      waiting('none', 'pull', '#3 is open, without checks', { pulls: [pull(3, 'none')] }),
+      waiting('limit', 'limit', 'Finds out when its limit resets'),
+      waiting('main', 'tasks', '2 of its 5 tasks go on'),
+      waiting('bot', 'bot', 'Vecdo Bot looks at it first'),
+      waiting('decider', 'decider', 'The Decider looks at it first'),
+      waiting('old', undefined, 'Waits for something new'),
+      task('held', stands('paused', { at: NOW })),
+      task('ended', stands('stopped', { at: NOW })),
+      task('fresh', stands('new', { at: NOW }), { status: 'new' }),
+    ])
+    expect(groupsOf(made, 'watches')).toEqual({
+      ...{ green: ['green'], limit: ['limit'], tasks: ['main'], first: ['bot', 'decider'], unchecked: ['none'] },
+      ...{ draft: ['draft'], other: ['old'], paused: ['held'], stopped: ['ended'], new: ['fresh'] },
+    })
+  })
+
+  test('what is over is told apart by its pull request, and merged never means that users have it', () => {
+    const made = board([
+      task('in', stands('done', { what: '#4 was merged', at: NOW }), { pulls: [pull(4, 'merged')] }),
+      task('out', stands('done', { what: '#5 was closed without being merged', at: NOW }), {
+        pulls: [pull(5, 'closed')],
+      }),
+      task('words', stands('done', { at: NOW })),
+    ])
+    expect(groupsOf(made, 'done')).toEqual({ merged: ['in'], closed: ['out'], finished: ['words'] })
+    expect(columnOf(made, 'done').groups[0]?.name).toBe('Merged, maybe not released yet')
+  })
+
+  test('a task that goes on soon, and one whose question Vecdo Bot looks at, do not look as if they worked', () => {
+    const made = board([
+      task('writes', stands('works', { at: NOW }), { status: 'running' }),
+      task('soon', stands('works', { what: 'Goes on soon', at: NOW }), {
+        lined: { since: NOW, before: 1, waitsFor: 'turn' } as never,
+      }),
+      task('looked', stands('works', { waitsFor: 'bot', what: 'Vecdo Bot looks at what it asks', detail: 'Which?' })),
+    ])
+    expect(groupsOf(made, 'works')).toEqual({ works: ['writes'], looks: ['looked'], next: ['soon'] })
+    expect(linesOf(made, 'works')).toEqual([null, 'Which?', null])
+  })
+})
+
+describe('a main chat', () => {
+  test('stands there once for the questions of its tasks, which stand nowhere else', () => {
+    const made = board([
+      task('main', stands('needs', { waitsFor: 'answer', what: 'A question from one of its tasks', at: NOW })),
+      waits('one', 'Which colour?', NOW, { lead: 'main' }),
+      task('two', stands('works', { at: NOW }), { lead: 'main', status: 'running' }),
+    ])
+    expect(groupsOf(made, 'needs')).toEqual({ now: ['main'] })
+    expect(linesOf(made, 'needs')).toEqual(['1 · Which colour?'])
+    expect(groupsOf(made, 'works')).toEqual({ works: ['two'] })
+    expect(columnOf(made, 'needs').count).toBe(1)
+  })
+})
+
+describe('what a card says', () => {
+  test('nothing twice: not what its group is called, nor what the mark of its pull request shows', () => {
+    const made = board([
+      task('red', stands('problem', { what: 'Checks failed on #12', at: NOW }), { pulls: [pull(12, 'red')] }),
+      task('other', stands('problem', { what: 'Checks failed on #12', at: NOW }), { pulls: [pull(1, 'red')] }),
+      task('broke', stands('problem', { what: 'Failed', detail: 'No room on the disk', at: NOW })),
+      task('same', stands('problem', { what: 'Failed', detail: 'Failed', at: NOW })),
+      task('runs', stands('watches', { waitsFor: 'command', what: 'A command still runs', at: NOW })),
+    ])
+    expect(linesOf(made, 'needs')).toEqual([null, 'Checks failed on #12', 'Failed · No room on the disk', 'Failed'])
+    expect(linesOf(made, 'watches')).toEqual([null])
+  })
+
+  test('when it goes on, the next one first, and once above those that go on together', () => {
+    const at = (hour: number) => new Date(2026, 11, 30, hour, 0).getTime()
+    const limit = (id: string, until: number) =>
+      task(id, stands('watches', { waitsFor: 'limit', what: 'At its limit', until, at: NOW }))
+    const apart = board([limit('late', at(22)), limit('early', at(17))])
+    expect(groupsOf(apart, 'watches')).toEqual({ limit: ['early', 'late'] })
+    expect(linesOf(apart, 'watches')).toEqual(['Goes on at 5:00 pm', 'Goes on at 10:00 pm'])
+
+    const together = board([limit('a', at(17)), limit('b', at(17))])
+    expect(columnOf(together, 'watches').groups[0]?.says).toBe('Goes on at 5:00 pm')
+    expect(linesOf(together, 'watches')).toEqual([null, null])
+
+    const later = board([
+      task('plan', stands('watches', { waitsFor: 'time', what: 'Looks again later', until: at(17), at: NOW })),
+    ])
+    expect(linesOf(later, 'watches')).toEqual(['Looks again at 5:00 pm'])
+  })
+
+  test('questions stay on their cards, also when they are the same words', () => {
+    const made = board([waits('a', 'Merge it?'), waits('b', 'Merge it?')])
+    expect(columnOf(made, 'needs').groups[0]?.says).toBeNull()
+    expect(linesOf(made, 'needs')).toEqual(['Merge it?', 'Merge it?'])
+  })
+
+  test('only what an ended answer asks can be put away: an agent that waits cannot', () => {
+    const made = board([waits('waits', 'Which?'), task('end', asking('Merge it?', NOW - HOUR))])
+    const cards = columnOf(made, 'needs').groups.flatMap((group) => group.cards)
+    expect(cards.map(({ id, askedAt }) => [id, askedAt])).toEqual([
+      ['waits', undefined],
+      ['end', NOW - HOUR],
+    ])
+  })
+})
+
+describe('what nobody touched for a week', () => {
+  const old = NOW - 8 * DAY
+
+  test('is folded where nothing goes on by itself, and still counted', () => {
+    const made = board([
+      ...[1, 2, 3].map((n) => task(`new-${n}`, stands('done', { at: NOW - n }))),
+      task('old', stands('done', { at: old })),
+      task('older', stands('done', { at: old - DAY })),
+    ])
+    const done = columnOf(made, 'done')
+    expect(idsOf(done.older)).toEqual(['old', 'older'])
+    expect(done.count).toBe(5)
+  })
+
+  test('never is what goes on, an agent that waits, or a green pull request that nobody merged', () => {
+    const green = (n: number) =>
+      task(`green-${n}`, stands('watches', { waitsFor: 'pull', what: `#${n} is green`, at: old }), {
+        pulls: [pull(n, 'green')],
+      })
+    const made = board([
+      ...[1, 2, 3, 4].map(green),
+      ...[1, 2, 3, 4].map((n) => waits(`waits-${n}`, 'Which?', old)),
+      ...[1, 2, 3, 4].map((n) => task(`asked-${n}`, asking('Merge it?', old))),
+    ])
+    expect(columnOf(made, 'watches').older).toEqual([])
+    expect(groupsOf(made, 'needs')).toEqual({ now: ['waits-1', 'waits-2', 'waits-3', 'waits-4'] })
+    expect(columnOf(made, 'needs').older).toHaveLength(4)
+    // The number in the sidebar has them all.
+    expect(columnOf(made, 'needs').count).toBe(8)
+  })
+
+  test('a column of three has nothing to fold', () => {
+    const made = board([1, 2, 3].map((n) => task(`old-${n}`, stands('done', { at: old - n }))))
+    expect(columnOf(made, 'done').older).toEqual([])
+  })
+})
+
+describe('steps that were set aside', () => {
+  const step = (decisionId: string, workspaceId: string): BotAside =>
+    ({
+      ...{ decisionId, workspaceId, chatId: `c-${workspaceId}`, name: 'Task', project: 'shop', category: 'push' },
+      ...{ title: 'Push to main?', detail: 'git push', about: null, consequence: null, backup: null, why: null },
+      ...{ times: 1, at: NOW },
+    }) as BotAside
+
+  test('stand with what needs the user while their tasks go on, and once where the task itself waits for the yes', () => {
+    const made = board(
+      [
+        task('goes', stands('works', { at: NOW }), { status: 'running' }),
+        task(
+          'ended',
+          stands('needs', { waitsFor: 'step', what: 'A step waits for your yes', detail: 'Push', at: NOW }),
+        ),
+      ],
+      { aside: [step('s-1', 'goes'), step('s-2', 'ended'), step('s-3', 'gone')] },
+    )
+    expect(groupsOf(made, 'needs')).toEqual({ step: ['ended'], aside: ['s-1'] })
+    expect(linesOf(made, 'needs')).toEqual(['Push', 'Push to main'])
+    // Its task works on, and nobody waits for that yes.
+    expect(columnOf(made, 'needs').count).toBe(1)
+    expect(groupsOf(made, 'works')).toEqual({ works: ['goes'] })
+  })
+})
+
+describe('filters', () => {
+  const tasks = [
+    waits('shop-asks', 'Which?'),
+    waits('app-asks', 'Which one?', NOW, { project: 'app' }),
+    task('shop-works', stands('works', { at: NOW }), { status: 'running' }),
+    task('app-works', stands('works', { at: NOW }), { status: 'running', project: 'app' }),
+    task('web-works', stands('works', { at: NOW }), { status: 'running', project: 'web' }),
+  ]
+  const goal = (title: string, ...ids: string[]) =>
+    ({ title, steps: ids.map((id) => ({ text: id, done: false, task: { workspaceId: id } })) }) as unknown as BotGoal
+  const chats = tasks.map(({ chat }) => chat)
+
+  test('several projects can be chosen, and what needs the user elsewhere is not hidden', () => {
+    const made = board(tasks, { isShown: shownBy({ projects: ['shop', 'web'], goals: [] }, []) })
+    expect(groupsOf(made, 'works')).toEqual({ works: ['shop-works', 'web-works'] })
+    expect(groupsOf(made, 'needs')).toEqual({ now: ['shop-asks'] })
+    expect(idsOf(made.beyond)).toEqual(['app-asks'])
+    expect(made.out).toBe(1)
+    // The number of the sidebar has it all the same.
+    expect([columnOf(made, 'needs').count, made.needs]).toEqual([1, 2])
+  })
+
+  test('several goals are "or", and a goal and a project are "and"', () => {
+    const goals = goalsOf([goal('Checkout', 'shop-works', 'app-works'), goal('Site', 'web-works')], tasks, chats)
+    const both = board(tasks, { isShown: shownBy({ projects: [], goals: ['Checkout', 'Site'] }, goals) })
+    expect(groupsOf(both, 'works')).toEqual({ works: ['shop-works', 'app-works', 'web-works'] })
+    const one = board(tasks, { isShown: shownBy({ projects: ['app'], goals: ['Checkout'] }, goals) })
+    expect(groupsOf(one, 'works')).toEqual({ works: ['app-works'] })
+  })
+
+  test('a goal has the tasks that its tasks split off too, and one without a task there is no choice', () => {
+    const more = [
+      ...tasks,
+      task('part', stands('works', { at: NOW }), { lead: 'shop-works' }),
+      task('part-of-it', stands('works', { at: NOW }), { lead: 'part' }),
+      task('put-away', stands('done', { at: NOW }), { archivedAt: NOW }),
+    ]
+    const known = goalsOf(
+      [goal('Checkout', 'shop-works'), goal('Over', 'put-away'), goal('Checkout', 'web-works')],
+      more,
+      more.map(({ chat }) => chat),
+    )
+    expect(known.map(({ id, tasks }) => [id, [...tasks].toSorted()])).toEqual([
+      ['Checkout', ['part', 'part-of-it', 'shop-works', 'web-works']],
+    ])
+  })
+
+  test('tasks that belong to each other in a circle end nothing in a loop', () => {
+    const round = [
+      task('a', stands('works', { at: NOW }), { lead: 'b' }),
+      task('b', stands('works', { at: NOW }), { lead: 'a' }),
+    ]
+    expect(
+      goalsOf(
+        [goal('Other', 'c')],
+        round,
+        round.map(({ chat }) => chat),
+      ),
+    ).toEqual([])
+  })
+})
+
+test('the view of the Board is read back, and what is not one is as at the start', () => {
+  expect(keptBoard(null)).toEqual(DEFAULT_BOARD)
+  expect(keptBoard('nonsense')).toEqual(DEFAULT_BOARD)
+  expect(keptBoard({ projects: ['a', 'a', 1], goals: 'One', folded: ['done', 'gone'], beside: 'done' })).toEqual({
+    ...{ projects: ['a'], goals: ['One'], folded: ['done'], beside: 'done' },
+  })
+  // Not one column would be left to look at.
+  expect(keptBoard({ folded: ['needs', 'works', 'watches', 'done'], beside: 'needs' })).toEqual(DEFAULT_BOARD)
+})
+
+test('every group says what it is, but for the one that is what its column is called', () => {
+  const unnamed = (Object.keys(KINDS) as KindIs[]).filter((is) => KINDS[is].name === null)
+  expect(unnamed).toEqual(['works'])
+  const names = Object.values(KINDS).flatMap(({ name }) => name ?? [])
+  expect(new Set(names).size).toBe(names.length)
+})

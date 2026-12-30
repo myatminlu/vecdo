@@ -89,3 +89,21 @@ export function PullChip({ url, number, copied }: { url: string; number: number;
     </a>
   )
 }
+
+/**
+ * The same where it stands on something that is pressed itself, like a card of the Board, whose words name it: it opens
+ * nothing.
+ */
+export function PullTag({ pull }: { pull: TaskPull }) {
+  const [at, asked] = useAsked()
+  return (
+    <span
+      className={styles.tag}
+      {...lookOf(pull)}
+      title={pullTip({ number: pull.number, now: pull }, pull.url, at)}
+      onPointerEnter={asked}
+    >
+      <PullMark pull={pull} inWords />#{pull.number}
+    </span>
+  )
+}

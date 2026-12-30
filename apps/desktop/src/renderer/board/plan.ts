@@ -1,0 +1,377 @@
+import {
+  atTime,
+  type BotAside,
+  type BotGoal,
+  type Chat,
+  GOES_ON_SOON,
+  PULL_NAMES,
+  STATE_NAMES,
+  stateLine,
+  stateOf,
+  type WaitsFor,
+} from '@vecdo/protocol'
+import { asideName } from '../bot/aside.ts'
+import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
+import { type MarkIs, markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
+import { type BoxEntry, leadOf } from '../shell/lead.ts'
+import type { Task } from '../shell/plan.ts'
+import { pullWords } from '../state/pulls.ts'
+
+// What the Board shows, as the owner chose on 2026-12-30: every task once, by whose turn it is. How a task stands is what the
+// engine says of it (`stateOf`), never what an agent claims, and what is the same for several tasks is said once above them.
+// Nothing here says how it is laid out (Columns.tsx), so that another layout shows the same. No React here, so that tests
+// can check it.
+
+/** Whose turn it is: the user's, an agent's, nobody's for now, or nobody's any more. */
+export type ColumnIs = 'needs' | 'works' | 'watches' | 'done'
+
+export const COLUMNS: readonly ColumnIs[] = ['needs', 'works', 'watches', 'done']
+
+interface Kind {
+  column: ColumnIs
+  /** What all of its cards have in common. `null`: the name of the column says it. */
+  name: string | null
+  /** The mark that each of them has in front of it in every other list. */
+  mark: MarkIs
+  /** Nothing goes on in these by itself, so that an old one is folded away. What goes on never is, however old. */
+  rests?: true
+}
+
+/** The groups of the columns, in their order: what is nearest to go on or to be over is first. */
+export const KINDS = {
+  now: { column: 'needs', name: 'An agent waits', mark: 'needs' },
+  you: { column: 'needs', name: 'Only you can do it', mark: 'asks', rests: true },
+  answer: { column: 'needs', name: 'Questions', mark: 'asks', rests: true },
+  step: { column: 'needs', name: 'Steps for your yes', mark: 'asks', rests: true },
+  aside: { column: 'needs', name: 'Set aside, their tasks go on', mark: 'asks', rests: true },
+  problem: { column: 'needs', name: STATE_NAMES.problem, mark: 'problem', rests: true },
+
+  works: { column: 'works', name: null, mark: 'works' },
+  looks: { column: 'works', name: 'Vecdo Bot looks at what they ask', mark: 'works' },
+  next: { column: 'works', name: GOES_ON_SOON, mark: 'next' },
+
+  green: { column: 'watches', name: 'Green, not merged yet', mark: 'watches' },
+  checks: { column: 'watches', name: PULL_NAMES.running, mark: 'watches' },
+  limit: { column: 'watches', name: 'At a limit', mark: 'watches' },
+  command: { column: 'watches', name: 'A command still runs', mark: 'watches' },
+  tasks: { column: 'watches', name: 'Their own tasks go on', mark: 'watches' },
+  first: { column: 'watches', name: 'Looked at before you are asked', mark: 'watches' },
+  github: { column: 'watches', name: 'Vecdo asks GitHub', mark: 'watches' },
+  time: { column: 'watches', name: 'Later', mark: 'watches' },
+  unchecked: { column: 'watches', name: PULL_NAMES.none, mark: 'watches' },
+  draft: { column: 'watches', name: 'Drafts', mark: 'watches' },
+  other: { column: 'watches', name: 'Something else', mark: 'watches' },
+  paused: { column: 'watches', name: STATE_NAMES.paused, mark: 'paused', rests: true },
+  stopped: { column: 'watches', name: STATE_NAMES.stopped, mark: 'stopped', rests: true },
+  new: { column: 'watches', name: STATE_NAMES.new, mark: 'new', rests: true },
+
+  merged: { column: 'done', name: 'Merged, maybe not released yet', mark: 'done', rests: true },
+  closed: { column: 'done', name: PULL_NAMES.closed, mark: 'done', rests: true },
+  finished: { column: 'done', name: 'Without a pull request', mark: 'done', rests: true },
+} as const satisfies Record<string, Kind>
+
+export type KindIs = keyof typeof KINDS
+
+/** One task on the Board, or one step of it that was set aside for the user. */
+export interface BoardCard {
+  /** The workspace of its task, or the decision of the step. */
+  id: string
+  task: Task
+  /** What it needs, waits for or was stopped by, where neither its group nor the mark of its pull request says that. */
+  line: string | null
+  /** How many more things it asks. */
+  more: number
+  /** Since when it stands so. */
+  at: number
+  /** When it goes on by itself, where that is known: the next one is first. */
+  until?: number
+  /** Since when the last answer of its agent asks something, by which the user takes it off (`bot.dropLeft`). */
+  askedAt?: number
+}
+
+export interface BoardGroup extends Pick<Kind, 'name' | 'mark'> {
+  is: KindIs
+  /** What the cards would all say, like when each of them goes on. */
+  says: string | null
+  cards: BoardCard[]
+}
+
+export interface BoardColumn {
+  is: ColumnIs
+  name: string
+  /** How many tasks stand there. Under "Needs you" only those that need the user, the same number as in the sidebar. */
+  count: number
+  groups: BoardGroup[]
+  /** Those that nothing happened in for a week, the newest first. They are counted, and the user opens them. */
+  older: BoardCard[]
+}
+
+export interface Board {
+  columns: BoardColumn[]
+  /** How many tasks need the user, whatever the filters leave out: the number of the sidebar. */
+  needs: number
+  /** What needs the user in tasks that the filters leave out: a filter never hides that. */
+  beyond: BoardCard[]
+  /** How many other tasks the filters leave out. */
+  out: number
+  /** How many tasks there are at all. */
+  all: number
+}
+
+/** So long a task of which nothing goes on by itself stands open. After that it is one of the older ones. */
+const OPEN_MS = 7 * 24 * 60 * 60_000
+/** With no more cards than these in a column there is nothing to fold. */
+const FITS = 3
+
+const WAITS: Partial<Record<WaitsFor, KindIs>> = {
+  ...{ checks: 'checks', limit: 'limit', command: 'command', tasks: 'tasks', github: 'github', time: 'time' },
+  ...{ bot: 'first', decider: 'first', main: 'first' },
+}
+
+/** In which group a task stands that is not one of those that need the user. `null`: its main chat asks for it. */
+function kindOf(chat: Chat): KindIs | null {
+  const { is, waitsFor } = stateOf(chat)
+  const [pull] = chat.pulls ?? []
+  if (is === 'needs') return null
+  if (is === 'works') return chat.lined ? 'next' : waitsFor === 'bot' ? 'looks' : 'works'
+  if (is === 'watches') {
+    if (waitsFor !== 'pull' || !pull) return (waitsFor && WAITS[waitsFor]) || 'other'
+    return pull.is === 'draft' ? 'draft' : pull.is === 'none' ? 'unchecked' : 'green'
+  }
+  if (is !== 'done') return is
+  return !pull ? 'finished' : pull.is === 'closed' ? 'closed' : 'merged'
+}
+
+/** The same for one that needs the user. */
+function kindOfNeed({ task, left }: BoxEntry): KindIs {
+  const { waitsFor } = stateOf(task.chat)
+  if (waitsFor === 'you' || waitsFor === 'step') return waitsFor
+  return left === undefined ? 'now' : 'answer'
+}
+
+/** Whether these words are about its pull request, whose mark on the card says the same by its shape and its colour. */
+const isOnMark = (words: string, [pull]: NonNullable<Chat['pulls']>): boolean =>
+  pull !== undefined && new RegExp(`#${pull.number}(?!\\d)`).test(words)
+
+/** What a card says besides its title: never what the name of its group or the mark of its pull request says already. */
+function lineOf(is: KindIs, chat: Chat, now: number): string | null {
+  const { what, detail, until, waitsFor } = stateOf(chat)
+  const says = what && what !== KINDS[is].name && !isOnMark(what, chat.pulls ?? []) ? what : null
+  const own = detail === what ? null : detail
+  const when = until !== undefined && until > now ? stateLine({ what: null, until, waitsFor }, now) : null
+  if (is === 'problem') return [says, own].filter(Boolean).join(' · ') || null
+  // What is asked, and what it looks at again, say more than that it waits.
+  if (is === 'looks' || is === 'first') return own ?? says
+  if (is === 'time') return [when, own].filter(Boolean).join(' · ') || says
+  return when ?? says
+}
+
+/** What goes on next is first, and else what changed last. */
+const byTurn = (a: BoardCard, b: BoardCard) => (a.until ?? 0) - (b.until ?? 0) || b.at - a.at
+const newestFirst = (a: BoardCard, b: BoardCard) => b.at - a.at
+
+/**
+ * The tasks as the Board shows them. `box`: what needs the user (`boxOf`), the same entries that the sidebar counts, so that
+ * the two numbers never differ. `aside`: the steps that wait for their yes in tasks that go on without them. `isShown`:
+ * whether the filters leave a task.
+ */
+export function boardOf(
+  {
+    tasks,
+    box,
+    aside = [],
+    isShown = () => true,
+  }: {
+    tasks: readonly Task[]
+    box: readonly BoxEntry[]
+    aside?: readonly BotAside[] | undefined
+    isShown?: (task: Task) => boolean
+  },
+  now = Date.now(),
+): Board {
+  const there = new Map(tasks.map((task) => [task.workspace.id, task]))
+  const open = tasks.filter(({ workspace }) => workspace.archivedAt === null)
+  const needs = new Set(box.map(({ task }) => task.workspace.id))
+  const kinds = new Map<KindIs, BoardCard[]>()
+  const beyond: BoardCard[] = []
+  const put = (is: KindIs, card: BoardCard) => kinds.set(is, [...(kinds.get(is) ?? []), card])
+  /** Or beside the columns, where the filters leave its task out. */
+  const putNeed = (is: KindIs, card: BoardCard) => {
+    if (isShown(card.task)) put(is, card)
+    else beyond.push(card)
+  }
+  for (const entry of box) {
+    const { task, need, updatedAt, left } = entry
+    const asks = stateOf(task.chat).asks
+    putNeed(kindOfNeed(entry), {
+      ...{ id: task.workspace.id, task, line: need || null, more: (left ?? 1) - 1, at: updatedAt },
+      ...(left !== undefined && asks ? { askedAt: asks.at } : {}),
+    })
+  }
+  for (const step of aside) {
+    const task = there.get(step.workspaceId)
+    // One whose task has ended needs the user, and stands with those.
+    if (!task || needs.has(step.workspaceId)) continue
+    const { name, which } = asideName(step)
+    putNeed('aside', { id: step.decisionId, task, line: which ? `${name}: ${which}` : name, more: 0, at: step.at })
+  }
+  let out = 0
+  for (const task of open) {
+    if (needs.has(task.workspace.id)) continue
+    const is = kindOf(task.chat)
+    if (is === null) continue
+    if (!isShown(task)) {
+      out += 1
+      continue
+    }
+    const { at, until } = stateOf(task.chat)
+    const line = lineOf(is, task.chat, now)
+    const goesOn = until !== undefined && until > now ? { until } : {}
+    put(is, { ...{ id: task.workspace.id, task, line, more: 0, at }, ...goesOn })
+  }
+  return {
+    columns: COLUMNS.map((is) => columnOf(is, kinds, now)),
+    ...{ needs: box.length, beyond: beyond.toSorted(newestFirst), out, all: open.length },
+  }
+}
+
+function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now: number): BoardColumn {
+  const own = (Object.keys(KINDS) as KindIs[]).filter((is) => KINDS[is].column === column && kinds.has(is))
+  const all = own.reduce((sum, is) => sum + (kinds.get(is)?.length ?? 0), 0)
+  const older: BoardCard[] = []
+  const groups = own.flatMap((is): BoardGroup[] => {
+    const kind: Kind = KINDS[is]
+    const cards = (kinds.get(is) ?? []).filter((card) => {
+      const isOld = kind.rests === true && all > FITS && now - card.at > OPEN_MS
+      if (isOld) older.push(card)
+      return !isOld
+    })
+    if (cards.length === 0) return []
+    const says = column === 'needs' ? null : sharedLine(cards)
+    const shown = says === null ? cards : cards.map((card) => ({ ...card, line: null }))
+    return [{ ...{ is, name: kind.name, mark: kind.mark, says }, cards: shown.toSorted(byTurn) }]
+  })
+  const besides = column === 'needs' ? (kinds.get('problem')?.length ?? 0) + (kinds.get('aside')?.length ?? 0) : 0
+  return {
+    ...{ is: column, name: STATE_NAMES[column], count: all - besides, groups },
+    older: older.toSorted(newestFirst),
+  }
+}
+
+/** What all of several cards say, so that it is said once. */
+function sharedLine(cards: readonly BoardCard[]): string | null {
+  const [first] = cards
+  return cards.length > 1 && first?.line && cards.every(({ line }) => line === first.line) ? first.line : null
+}
+
+/** Since when a card stands so, for the pointer that rests on how long ago that is: like "Since Dec 28 at 9:12 am". */
+export const sinceWords = (at: number, now = Date.now()): string =>
+  `Since ${atTime(at, now).replace(/^(?:at|on) /, '')}`
+
+/**
+ * All that a card shows, for who hears the screen: its title first, and in words what its marks and its place on the Board
+ * say to the eye. `project`: the name of that.
+ */
+export function cardWords(
+  { task: { chat }, line, more, at }: BoardCard,
+  { project, led, unread }: { project: string; led: boolean; unread: boolean },
+  now = Date.now(),
+): string {
+  const pulls = chat.pulls ?? []
+  const { what } = stateOf(chat)
+  // Its pull request says itself how it stands, after this.
+  const says = what && isOnMark(what, pulls) ? NAME_OF_MARK[markOf(chat)] : standsWords(chat, now)
+  // What is not in that yet: a step that was set aside is not what its task says of itself.
+  const besides = (line ?? '')
+    .split(' · ')
+    .filter((part) => !says.includes(part) && !(isOnMark(part, pulls) && part === what))
+    .join(' · ')
+  return [
+    ...[chat.title, project, says],
+    besides && more > 0 ? `${besides} +${more}` : besides,
+    ...pulls.map((pull) => pullWords({ number: pull.number, now: pull }, now)),
+    ...[sinceWords(at, now), led ? 'Led by Vecdo Bot' : '', unread ? 'Unread' : ''],
+  ]
+    .filter(Boolean)
+    .join('. ')
+}
+
+/** A goal of Vecdo Bot with its tasks on the Board, by which the user looks at only those. */
+export interface BoardGoal {
+  /** Its title, because the engine gives it no other name. */
+  id: string
+  /** The workspaces of the tasks of its steps, and of those that these split off. */
+  tasks: ReadonlySet<string>
+}
+
+/** The goals that have tasks there. One of which all tasks were put away filters nothing. */
+export function goalsOf(goals: readonly BotGoal[], tasks: readonly Task[], chats: Chat[]): BoardGoal[] {
+  const open = tasks.filter(({ workspace }) => workspace.archivedAt === null)
+  const mainOf = new Map(open.map((task) => [task.workspace.id, leadOf(task, chats)]))
+  const byTitle = new Map<string, Set<string>>()
+  for (const { title, steps } of goals) {
+    const own = byTitle.get(title) ?? new Set()
+    for (const { task } of steps) if (task) own.add(task.workspaceId)
+    byTitle.set(title, own)
+  }
+  return [...byTitle].flatMap(([id, steps]) => {
+    const belongs = (task: string): boolean => {
+      // A task that was split off can split off others, but none belongs to itself.
+      const seen = new Set<string>()
+      let at: string | null = task
+      while (at !== null && !seen.has(at)) {
+        if (steps.has(at)) return true
+        seen.add(at)
+        at = mainOf.get(at) ?? null
+      }
+      return false
+    }
+    const own = new Set([...mainOf.keys()].filter(belongs))
+    return own.size > 0 ? [{ id, tasks: own }] : []
+  })
+}
+
+/** What the user chose to see on the Board, and how: kept in the window, like the view of the sidebar. */
+export interface BoardView {
+  projects: string[]
+  /** The titles of goals. */
+  goals: string[]
+  /** The columns that are folded to their names. */
+  folded: ColumnIs[]
+  /** In a narrow window there is room for "Needs you" and one other column: which one. */
+  beside: Exclude<ColumnIs, 'needs'>
+}
+
+export const DEFAULT_BOARD: BoardView = { projects: [], goals: [], folded: [], beside: 'works' }
+
+/** The view as it was kept. What this version does not know is as at the start. */
+export function keptBoard(kept: unknown): BoardView {
+  if (!kept || typeof kept !== 'object') return DEFAULT_BOARD
+  const { projects, goals, folded, beside } = kept as Partial<Record<keyof BoardView, unknown>>
+  const known = COLUMNS.filter((is) => Array.isArray(folded) && folded.includes(is))
+  return {
+    ...{ projects: keptChoice(projects), goals: keptChoice(goals) },
+    // One column always stays open.
+    folded: known.length < COLUMNS.length ? known : [],
+    beside: beside === 'watches' || beside === 'done' ? beside : 'works',
+  }
+}
+
+/**
+ * The view as it can be shown: a project without a task and a goal that is over filter nothing, so that what the user
+ * cannot choose in the list never empties the Board.
+ */
+export function viewOf(view: BoardView, projects: readonly { id: string }[], goals: readonly BoardGoal[]): BoardView {
+  const there = { projects: stillThere(view.projects, projects), goals: stillThere(view.goals, goals) }
+  return there.projects === view.projects && there.goals === view.goals ? view : { ...view, ...there }
+}
+
+/** Whether the filters leave a task: one of these projects, and of one of these goals. */
+export function shownBy(
+  { projects, goals }: Pick<BoardView, 'projects' | 'goals'>,
+  known: readonly BoardGoal[],
+): (task: Task) => boolean {
+  const chosen = known.filter(({ id }) => goals.includes(id))
+  return ({ workspace }) =>
+    lets(projects, workspace.projectId) && (goals.length === 0 || chosen.some(({ tasks }) => tasks.has(workspace.id)))
+}

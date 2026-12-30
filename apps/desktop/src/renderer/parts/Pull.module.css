@@ -79,6 +79,16 @@
   background: color-mix(in srgb, var(--pull) 26%, transparent);
 }
 
+/* On a card, which is what opens. */
+.tag {
+  composes: chip;
+  cursor: inherit;
+}
+
+.tag:hover {
+  background: color-mix(in srgb, var(--pull) 15%, transparent);
+}
+
 .chip:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 1px;

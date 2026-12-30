@@ -8,7 +8,8 @@ export type Shortcut =
   | 'newScreen'
   | 'search'
   | 'settings'
-  | 'decisions'
+  /** The Board, which stands in the place of the Decision Box: what needs the user is there. */
+  | 'board'
   /** Keeps an idea, from anywhere, with the words that are selected. */
   | 'idea'
   | 'sidebar'
@@ -49,7 +50,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
   }
   if (is('n')) return 'new'
   if (is('k')) return 'search'
-  if (is('i')) return 'decisions'
+  if (is('i')) return 'board'
   if (is('b')) return 'sidebar'
   if (is('l')) return 'focus'
   if (is('u')) return 'files'
@@ -84,7 +85,7 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'New conversation in a tab, in the project of this chat', keys: '⌘N' },
   { name: 'New conversation', keys: '⇧⌘N' },
   { name: 'Search tasks, projects and what was said', keys: '⌘K' },
-  { name: 'Decision Box', keys: '⌘I' },
+  { name: 'Board, with what needs you', keys: '⌘I' },
   { name: 'Keep an idea, with the words that are selected', keys: '⇧⌘I' },
   { name: 'Settings', keys: '⌘,' },
   { name: 'Show or hide the sidebar', keys: '⌘B' },
