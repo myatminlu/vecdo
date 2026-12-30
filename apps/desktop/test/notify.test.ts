@@ -174,7 +174,7 @@ test('a key says once that 80% of its budget is used, and once that all of it is
       {
         id: 'budget:key:80',
         title: 'Main key has used 80% of its budget',
-        body: '$41 of $50 this month. At the end of it, its tasks stop at a safe point.',
+        body: '$41 of $50 spent this month.',
         ...{ sound: true, actions: [], reply: false, group: 'budget' },
       },
     ],
@@ -191,7 +191,7 @@ test('a key says once that 80% of its budget is used, and once that all of it is
     {
       id: 'budget:key:100',
       title: 'Main key has used its budget',
-      body: '$49.12 of $50 this month. Its tasks stopped at a safe point, and nothing is lost.',
+      body: '$49.12 of $50 spent this month. Its tasks stopped, and nothing is lost.',
       ...{ sound: true, actions: [], reply: false, group: 'budget' },
     },
   ])

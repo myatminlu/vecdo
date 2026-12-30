@@ -1,7 +1,7 @@
 import { type Account, type Chat, dollars, type Settings, wholeCents } from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Tile } from '../parts/parts.tsx'
+import { AccountTile, KeyMark, Tile } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
 import { leftLabel } from './choice.ts'
 import styles from './LimitsMenu.module.css'
@@ -103,10 +103,9 @@ export function LimitsMenu({
       )}
       <div className={styles.heading}>
         <span className={styles.name}>
-          <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
-          <span className={styles.accountName}>
-            {account.kind === 'key' ? `API key ${account.label}` : account.label}
-          </span>
+          <AccountTile account={account} />
+          <span className={styles.accountName}>{account.label}</span>
+          {account.kind === 'key' && <KeyMark />}
         </span>
         <span className={styles.quiet}>{planOf(account)}</span>
       </div>

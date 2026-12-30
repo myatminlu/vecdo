@@ -1,4 +1,13 @@
-import { type Account, AGENT_NAMES, FAMILY_NAMES, isPaused, loginChanged, type Pause, pausesAt } from '@vecdo/protocol'
+import {
+  type Account,
+  AGENT_NAMES,
+  FAMILY_NAMES,
+  isPaused,
+  isUsedUp,
+  loginChanged,
+  type Pause,
+  pausesAt,
+} from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import headingAntigravity from '../assets/heading-antigravity.svg'
@@ -13,7 +22,7 @@ import iconReload from '../assets/icon-reload.svg'
 import iconSwitch from '../assets/icon-switch.svg'
 import { moment } from '../composer/limits.ts'
 import { bridge } from '../engine.ts'
-import { Button, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
+import { AccountTile, Button, Icon, logoColour, Toggle, WarnMark } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
 import { RenameField } from '../parts/RenameField.tsx'
 import { shortPath } from '../settings/plan.ts'
@@ -28,7 +37,6 @@ import { KeepAccounts } from './KeepAccounts.tsx'
 import { PauseAt } from './PauseAt.tsx'
 import {
   BARS,
-  budgetNeeds,
   checkedText,
   type Group,
   goOnWithout,
@@ -39,6 +47,7 @@ import {
   pauseTitle,
   planAndEmail,
   sharedLogins,
+  usedUpWords,
   workingOn,
 } from './plan.ts'
 import { SigningIn } from './SigningIn.tsx'
@@ -260,6 +269,7 @@ function AccountLine({
   const [menu, setMenu] = useState(false)
   const [pausing, setPausing] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
+  const budgetButton = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState(false)
   const [budgeting, setBudgeting] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -300,12 +310,11 @@ function AccountLine({
     moreButton.current?.focus()
   }
   const changed = loginChanged(account)
-  const needs = budgetNeeds(account, now)
   const setsBudget = account.budget === null ? 'Set a budget' : 'Change the budget'
   return (
     <div className={styles.entry}>
       <div className={styles.line} data-paused={line.pause?.now || undefined}>
-        <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
+        <AccountTile account={account} size="medium" />
         <div
           className={styles.names}
           data-pause={(!busy && !renaming && pauses) || undefined}
@@ -351,7 +360,24 @@ function AccountLine({
               )}
             </span>
           )}
-          <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? planAndEmail(line)}</p>
+          {account.kind === 'key' && !busy ? (
+            <span className={styles.budget}>
+              <span className={styles.plan}>{planAndEmail(line)}</span>
+              <button
+                ref={budgetButton}
+                type="button"
+                className={styles.resume}
+                aria-expanded={budgeting}
+                aria-label={`${setsBudget} for ${account.label}`}
+                title="Nobody is asked for money as far as its budget"
+                onClick={() => setBudgeting(!budgeting)}
+              >
+                {account.budget === null ? 'Set a budget' : 'Change'}
+              </button>
+            </span>
+          ) : (
+            <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? planAndEmail(line)}</p>
+          )}
         </div>
         <div className={styles.now}>
           {line.signedIn ? (
@@ -376,6 +402,7 @@ function AccountLine({
               <span className={line.unsure ? styles.leftUnsure : line.low ? styles.leftLow : styles.left}>
                 {line.left}
               </span>
+              {isUsedUp(account) && <WarnMark words={usedUpWords(now)} />}
               <span className={styles.resets}>{line.resets}</span>
             </>
           ) : (
@@ -480,26 +507,17 @@ function AccountLine({
           />
         </div>
       )}
-      {budgeting ? (
+      {budgeting && (
         <div className={styles.budgeting}>
           <BudgetField
             client={client}
             account={account}
             onClose={() => {
               setBudgeting(false)
-              moreButton.current?.focus()
+              budgetButton.current?.focus()
             }}
           />
         </div>
-      ) : (
-        needs && (
-          <div className={account.budget === null ? styles.shared : styles.changed}>
-            <p className={account.budget === null ? styles.sharedText : styles.changedText}>{needs}</p>
-            <Button look="secondary" onClick={() => setBudgeting(true)}>
-              {setsBudget}
-            </Button>
-          </div>
-        )
       )}
       {!changed && !signIn && isShared(account) && (
         <div className={styles.shared}>

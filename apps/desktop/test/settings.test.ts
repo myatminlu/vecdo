@@ -139,8 +139,7 @@ test('the details of an account: how it signs in, its folder, its models and its
     { label: 'Runs with', value: 'Claude Code' },
     { label: 'Kept in', value: 'The Keychain on this Mac' },
     { label: 'Spent this month', value: '$12.35 of $50. It starts again on 1 January' },
-    { label: 'Monthly budget', value: '$50. Nobody is asked as far as that', budget: true },
-    { label: 'At the end of it', value: 'Its tasks stop at a safe point, and nothing is lost' },
+    { label: 'Monthly budget', value: '$50', budget: true },
     { label: 'Working on', value: 'Nothing now' },
   ])
   // One that an older version of Vecdo saved without a budget: it asks as before.
@@ -149,7 +148,7 @@ test('the details of an account: how it signs in, its folder, its models and its
     'Runs with: Claude Code',
     'Kept in: The Keychain on this Mac',
     'Spent this month: $12.35',
-    'Monthly budget: None, so each task asks before it spends',
+    'Monthly budget: None: each task asks before it spends',
     'Working on: Nothing now',
   ])
   expect(shortPath('/Users/me/.local/bin/claude', '/Users/me/')).toBe('~/.local/bin/claude')

@@ -36,7 +36,7 @@ import iconLogin from '../assets/icon-you.svg'
 import { bridge, pathOfFile } from '../engine.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
+import { AccountTile, Icon, KeyMark, PauseMark, Tile } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { keysOf, shortcutOf } from '../shell/shortcuts.ts'
@@ -87,6 +87,7 @@ import { readDraft, saveDraft } from './drafts.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
+import { keyLeft } from './limits.ts'
 import { composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu, type OwnChoice } from './ModelMenu.tsx'
 import { chipParts, inserted, rowKey, type Suggestion, typedAt } from './mentions.ts'
@@ -288,6 +289,15 @@ export interface ComposerProps {
   permission?: ReactNode
 }
 
+/** The row of buttons under the message. How wide it is decides what it says, and `paid` that an API key pays. */
+function Controls({ paid, children }: { paid: boolean; children: ReactNode }) {
+  return (
+    <div className={`${styles.controls} ${paid ? styles.paid : ''}`}>
+      <div className={styles.row}>{children}</div>
+    </div>
+  )
+}
+
 /**
  * Composer of the design, the same on every screen: the message, a button to add files, the account and the model, what
  * is left, and Send or Stop. Enter sends, Shift+Enter starts a new line, and Enter that ends a word being typed in an
@@ -352,6 +362,8 @@ export function Composer({
   const [keepingAll, setKeepingAll] = useState(false)
   const keepingNow = useRef(false)
   const low = lowProp ?? (left !== null && left <= LOW_LEFT)
+  /** A key costs money, so it shows dollars where a login shows a percent, also when it has no budget. */
+  const money = account?.kind === 'key' ? keyLeft(account) : null
   const accountButton = useRef<HTMLButtonElement>(null)
   const usageButton = useRef<HTMLButtonElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -1011,7 +1023,7 @@ export function Composer({
       )}
       {dictate?.strip}
       {here.strip}
-      <div className={styles.controls}>
+      <Controls paid={money !== null && !instead}>
         <button
           ref={addButton}
           type="button"
@@ -1101,8 +1113,11 @@ export function Composer({
             onClick={() => picker && setMenuOpen(!menuOpen)}
           >
             {picker?.own && <span className={styles.own}>{picker.own.label}</span>}
-            {account && <Tile name={account.label} family={account.family} />}
-            <span className={styles.accountName}>{account?.label ?? 'Choose account'}</span>
+            {account && <AccountTile account={account} />}
+            <span className={styles.accountName} title={account?.label}>
+              {account?.label ?? 'Choose account'}
+            </span>
+            {account?.kind === 'key' && <KeyMark />}
             {account && isPaused(account) && <PauseMark />}
             {model && <span className={styles.model}>{model}</span>}
             {effort && <span className={styles.effort}>{effort}</span>}
@@ -1136,18 +1151,19 @@ export function Composer({
         {dictate?.button}
         {talk?.button}
         {instead}
-        {left !== null && (
+        {(left !== null || money !== null) && (
           <button
             key={bounces}
             ref={usageButton}
             type="button"
             className={`${styles.usage} ${low ? styles.low : ''} ${bounces > 0 ? styles.bounce : ''}`}
-            aria-label={`${Math.round(left)}% left`}
+            aria-label={money ? `API key: ${money}` : `${Math.round(left ?? 0)}% left`}
+            title={money ? 'What is left of the budget of this API key for this month' : undefined}
             aria-expanded={usage !== null}
             onClick={() => limits && setUsage(usage ? null : 'limits')}
           >
-            <Ring left={left} low={low} />
-            <span className={styles.percent}>{Math.round(left)}%</span>
+            {left !== null && <Ring left={left} low={low} />}
+            <span className={styles.percent}>{money ?? `${Math.round(left ?? 0)}%`}</span>
           </button>
         )}
         {usage && limits && account && (
@@ -1197,7 +1213,7 @@ export function Composer({
             <Icon src={iconArrowUp} colour="var(--on-ember)" />
           </button>
         )}
-      </div>
+      </Controls>
     </section>
   )
   // Talk shows over the box. It comes and goes without a change to the words in it.

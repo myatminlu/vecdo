@@ -79,7 +79,7 @@ import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
-import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { AccountTile, Button, Icon } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
@@ -1682,11 +1682,7 @@ function Note({ account = null, children }: { account?: Account | null; children
   const [open, setOpen] = useState(false)
   const [first = '', ...rest] = children.split('\n')
   const more = rest.join('\n').trim()
-  const icon = (
-    <span className={styles.noteIcon}>
-      {account ? <Tile name={account.label} family={account.family} /> : <StillV />}
-    </span>
-  )
+  const icon = <span className={styles.noteIcon}>{account ? <AccountTile account={account} /> : <StillV />}</span>
   if (!more) {
     return (
       <div className={styles.note}>

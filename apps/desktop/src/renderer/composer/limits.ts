@@ -8,7 +8,7 @@ import {
   isUsedUp,
   LIMITS_FRESH_MS,
   type LimitWindow,
-  LOW_LEFT,
+  leftOfBudget,
   loginsByLeft,
   nextAccount,
   percentLeft,
@@ -146,6 +146,9 @@ export function nextMonth(now = Date.now()): string {
   return `${next.getDate()} ${next.toLocaleDateString('en-US', { month: 'long' })}`
 }
 
+/** A key turns amber where Vecdo tells the user of its budget, once 80% of it is spent, so that both say the same. */
+export const LOW_BUDGET = 20
+
 /**
  * What a key may still spend in this calendar month. An agent stops before the last of it is spent, where one more step
  * could cost more than that, so a budget that is used up can have something left (`isUsedUp`).
@@ -160,12 +163,21 @@ export function budgetRow(account: Account, now = Date.now()): Row {
   const left = budgetLeft(account) ?? 0
   const percent = (left / budget) * 100
   const used = isUsedUp(account)
-  const low = used || percent <= LOW_LEFT
+  const low = used || percent <= LOW_BUDGET
   return {
     ...{ name, left: dollars(wholeCents(left)), low, ticks: meter(percent, 0, low) },
     happens: used ? `Used up at ${was}` : `${was} spent so far`,
     when: `Resets ${nextMonth(now)}`,
   }
+}
+
+/**
+ * What is left of the budget of a key, always with the whole of it and never as a percent, like "$0.35 of $20 left":
+ * wherever a key stands, the user sees that it is money, and how far it goes.
+ */
+export function keyLeft(account: Pick<Account, 'budget' | 'spent'>): string {
+  const left = leftOfBudget(account)
+  return left === null ? 'No budget' : `${left} left`
 }
 
 /** What the heading of an account says on the right: its plan, or the budget of a key. */

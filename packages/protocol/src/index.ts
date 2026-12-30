@@ -1707,8 +1707,9 @@ export type ProjectAccess = z.infer<typeof ProjectAccess>
 /** The answer to a `spend` decision that allows nothing. */
 export const DONT_SPEND = "Don't spend"
 
-/** "$5", or "$4.50". */
-export const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`
+/** "$5", "$4.50", or "$1,250", so that nobody reads a nought too many or too few in a budget. */
+export const dollars = (usd: number) =>
+  `$${(Number.isInteger(usd) ? String(usd) : usd.toFixed(2)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
 
 /** Less than half a cent is nothing. */
 export const NOTHING_USD = 0.005

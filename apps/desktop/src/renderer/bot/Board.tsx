@@ -10,7 +10,7 @@ import {
 } from '@vecdo/protocol'
 import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
-import { Button } from '../parts/parts.tsx'
+import { Button, KeyMark, WarnMark } from '../parts/parts.tsx'
 import { asideName, byWeight, SetAside } from './aside.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
@@ -204,20 +204,22 @@ export function Board({
           )
         })}
         {(board.keys ?? []).map((key) => {
-          const { text, percent, closed, why } = keyWord(key)
+          const { text, percent, low, why } = keyWord(key)
           return (
-            <div key={key.accountId} title={why ?? 'Its tasks may use it as far as its budget for this month'}>
+            <div key={key.accountId}>
               <div className={styles.line}>
-                <span className={styles.name}>
-                  {key.label} <span className={styles.kind}>· API key</span>
+                <span className={styles.keyName}>
+                  <span className={styles.name}>{key.label}</span>
+                  <KeyMark />
                 </span>
-                <span className={styles.word} data-tone={closed ? 'waiting' : undefined}>
+                {why && <WarnMark words={why} />}
+                <span className={styles.word} data-tone={low ? 'waiting' : undefined}>
                   {text}
                 </span>
               </div>
               {percent !== null && (
                 <div className={styles.bar} aria-hidden>
-                  <span className={styles.left} data-closed={closed || undefined} style={{ width: `${percent}%` }} />
+                  <span className={styles.left} data-closed={low || undefined} style={{ width: `${percent}%` }} />
                 </div>
               )}
             </div>

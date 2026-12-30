@@ -28,7 +28,7 @@ import { stillHanded } from '../bot/everything.ts'
 import { endOfTask, ledUntil } from '../bot/hand-overs.ts'
 import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { accountColour, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { AccountTile, accountColour, Dot, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
@@ -1137,7 +1137,7 @@ function viewMenu(
                 note: 'No task has run on an account yet',
                 rows: filters.accounts.map((account) => ({
                   key: account.id,
-                  lead: <Tile name={account.label} family={account.family} />,
+                  lead: <AccountTile account={account} />,
                   name: account.label,
                   detail: FAMILY_NAMES[account.family],
                   selected: byAccount?.id === account.id,

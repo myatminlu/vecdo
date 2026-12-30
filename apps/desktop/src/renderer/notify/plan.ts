@@ -255,14 +255,11 @@ export function budgetNotes(
     told[id] = at
     if (!budgetTold || at === before || now - at >= OLD_MS || unasked || !prefs.kinds.budget) continue
     const { part, budget } = budgetTold
-    const used = `${dollars(wholeCents(spent))} of ${dollars(budget)} this month.`
+    const used = `${dollars(wholeCents(spent))} of ${dollars(budget)} spent this month.`
     show.push({
       id: `budget:${id}:${part}`,
       title: part === 100 ? `${label} has used its budget` : `${label} has used 80% of its budget`,
-      body:
-        part === 100
-          ? `${used} Its tasks stopped at a safe point, and nothing is lost.`
-          : `${used} At the end of it, its tasks stop at a safe point.`,
+      body: part === 100 ? `${used} Its tasks stopped, and nothing is lost.` : used,
       ...{ sound: prefs.sound, actions: [], reply: false, group: 'budget' },
     })
   }

@@ -63,4 +63,5 @@ test('an answer about spending gives its amount, also in Burmese digits', () => 
   expect(amountIn('no')).toBeNull()
   expect(dollars(5)).toBe('$5')
   expect(dollars(4.5)).toBe('$4.50')
+  expect([999, 1250, 2000.5, 10_000].map(dollars)).toEqual(['$999', '$1,250', '$2,000.50', '$10,000'])
 })

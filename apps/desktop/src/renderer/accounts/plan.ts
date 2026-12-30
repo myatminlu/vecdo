@@ -12,7 +12,6 @@ import {
   LOW_LEFT,
   leftIsKnown,
   leftNow,
-  leftOfBudget,
   loginChanged,
   type McpServer,
   nextAccounts,
@@ -24,7 +23,7 @@ import {
   weekResetsAt,
   wholeCents,
 } from '@vecdo/protocol'
-import { budgetName, budgetRow, clock, moment, nextMonth } from '../composer/limits.ts'
+import { budgetName, budgetRow, clock, keyLeft, moment, nextMonth } from '../composer/limits.ts'
 import { missingLogins } from '../settings/plan.ts'
 
 // What the Accounts page shows, without React, so that tests can check it.
@@ -229,14 +228,22 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
   }
 }
 
-/** What is left of an API key in words, and whether nothing starts on it by itself now, for a row to tick or pick it. */
-export function keyState(account: Account, now = Date.now()): { text: string; low: boolean; closed: boolean } {
-  const left = leftOfBudget(account)
-  if (left === null) return { text: 'No monthly budget', low: false, closed: true }
-  if (isUsedUp(account)) return { text: `Its budget is used up until ${nextMonth(now)}`, low: true, closed: true }
-  const paused = isPaused(account, now)
-  return { text: `${left} left this month${paused ? ' · Paused' : ''}`, low: false, closed: paused }
+/**
+ * What is left of an API key, for a row to tick or pick it: always the amounts, also at the end of its budget. `why`:
+ * nothing starts on it by itself now.
+ */
+export function keyState(
+  account: Account,
+  now = Date.now(),
+): { text: string; low: boolean; closed: boolean; why: string | null } {
+  if (account.budget === null) return { text: 'No monthly budget', low: false, closed: true, why: null }
+  const why = isUsedUp(account) ? `Used up until ${nextMonth(now)}` : isPaused(account, now) ? 'Paused' : null
+  return { text: `${keyLeft(account)} this month`, low: budgetRow(account, now).low, closed: why !== null, why }
 }
+
+/** For the mark beside the amounts of a key: until when its budget is used up, and what became of its tasks. */
+export const usedUpWords = (now = Date.now()): string =>
+  `Used up until ${nextMonth(now)}. What worked with it stopped at a safe point, and nothing is lost.`
 
 /** What a key begins with, in US dollars a month, until the user types something else. */
 export const FIRST_BUDGET = 20
@@ -263,24 +270,32 @@ export function budgetMeans({ spent }: Pick<Account, 'spent'>, budget: number | 
   if (budget === null) return null
   const left = budgetLeft({ budget, spent })
   return left
-    ? `${dollars(wholeCents(left))} is left for this month then. Nobody is asked as far as that.`
+    ? `${dollars(wholeCents(left))} is left for this month then, and nobody is asked for it.`
     : `${dollars(wholeCents(spent))} is spent this month already, so its tasks stop at a safe point.`
 }
 
-/** Under a key that nothing goes on with: why, and what a budget changes. `null`: nothing is in the way. */
-export function budgetNeeds(account: Account, now = Date.now()): string | null {
-  if (account.kind !== 'key') return null
-  if (account.budget === null)
-    return 'It has no budget for a month, so each task stops and asks before it spends, and again after each $5. With a budget nobody is asked as far as that.'
-  return isUsedUp(account) ? `Its budget for this month is used up: ${budgetEnded(account, now)}` : null
-}
+/**
+ * The end of the budget of a key, under words that say already that it is used up: how much was spent and when the budget
+ * starts again. `more`, for the title: the new month begins with the whole budget, but what had stopped waits for the user
+ * then too, or goes on with a login.
+ */
+export const budgetEnded = (
+  { budget, spent }: Pick<Account, 'budget' | 'spent'>,
+  now = Date.now(),
+): { text: string; more: string } => ({
+  text: `${dollars(wholeCents(spent))} of ${dollars(budget ?? 0)} spent · starts again on ${nextMonth(now)}`,
+  more: 'It stopped at a safe point, and nothing is lost. It does not go on with this key by itself, also not in the new month.',
+})
 
 /**
- * What the end of the budget of a key means, under words that say already that it is used up. The new month begins with
- * the whole budget, but what had stopped waits for the user then too, or goes on with a login.
+ * What the tasks of Vecdo Bot may cost at most in this month while they may take a ticked key by themselves: all that is
+ * left of the budgets of these. `null`: no ticked key has anything left.
  */
-export const budgetEnded = ({ budget, spent }: Pick<Account, 'budget' | 'spent'>, now = Date.now()): string =>
-  `${dollars(wholeCents(spent))} of ${dollars(budget ?? 0)} is spent. What worked with it stopped at a safe point, and nothing is lost. The budget starts again on ${nextMonth(now)}, but what stopped does not go on with it by itself.`
+export function mostWith(keys: readonly Account[], ticked: readonly string[]): string | null {
+  const open = keys.filter((key) => ticked.includes(key.id) && !isUsedUp(key))
+  const left = open.reduce((sum, key) => sum + (budgetLeft(key) ?? 0), 0)
+  return wholeCents(left) > 0 ? dollars(wholeCents(left)) : null
+}
 
 /**
  * The logins that share the folder of the terminal's CLI, which change whenever the terminal signs in with another

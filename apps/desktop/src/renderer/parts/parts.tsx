@@ -2,7 +2,9 @@ import type { Account, Family, Project } from '@vecdo/protocol'
 import { type ButtonHTMLAttributes, type ReactNode, type Ref, useId } from 'react'
 import iconComputer from '../assets/icon-computer.svg'
 import iconFolder from '../assets/icon-folder.svg'
+import iconKey from '../assets/icon-key.svg'
 import iconPause from '../assets/icon-pause-12.svg'
+import iconProblem from '../assets/icon-problem-12.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import logoAntigravity from '../assets/logo-antigravity.svg'
 import logoClaude from '../assets/logo-claude.svg'
@@ -60,12 +62,33 @@ export function PauseMark() {
   )
 }
 
+/** After the name of an API key where logins stand too: what works with it costs money. Its words are in the title. */
+export function KeyMark() {
+  const words = 'API key: it costs money, as far as its monthly budget'
+  return (
+    <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
+      <Icon src={iconKey} size={12} colour={agentColour('echo')} />
+    </span>
+  )
+}
+
+/** Beside what is wrong with a row: a small amber icon, whose title says why, because a sentence would take its room. */
+export function WarnMark({ words }: { words: string }) {
+  return (
+    <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
+      <Icon src={iconProblem} size={12} colour="var(--status-waiting)" />
+    </span>
+  )
+}
+
 export function CheckBox({
   id,
   checked,
   mixed = false,
   disabled = false,
   label,
+  about,
+  title,
   onChange,
 }: {
   /** For a label around a row that names it. */
@@ -76,6 +99,10 @@ export function CheckBox({
   disabled?: boolean
   /** For screen readers, when no text next to it says it. */
   label?: string
+  /** The id of the text that says more of it, which a screen reader reads after its name. */
+  about?: string
+  /** Why it cannot be ticked now. */
+  title?: string
   onChange?: (checked: boolean) => void
 }) {
   return (
@@ -89,6 +116,8 @@ export function CheckBox({
       checked={checked}
       disabled={disabled}
       aria-label={label}
+      aria-describedby={about}
+      title={title}
       onChange={(event) => onChange?.(event.target.checked)}
     />
   )
@@ -135,11 +164,14 @@ export const logoColour = (family: Family) => (family === 'claude' ? null : 'var
 export function Toggle({
   on,
   label,
+  about,
   onChange,
   disabled = false,
 }: {
   on: boolean
   label: string
+  /** The id of the text that says what it does, which a screen reader reads after its name. */
+  about?: string
   onChange: (on: boolean) => void
   disabled?: boolean
 }) {
@@ -149,6 +181,7 @@ export function Toggle({
       role="switch"
       aria-checked={on}
       aria-label={label}
+      aria-describedby={about}
       className={styles.toggle}
       disabled={disabled}
       onClick={() => onChange(!on)}
@@ -216,6 +249,15 @@ export function Tile({ name, family, size = 'small' }: { name: string; family: F
     </span>
   )
 }
+
+/** The letter tile of an account wherever a key can stand: in the colour of keys then, so that it never looks like a login. */
+export const AccountTile = ({
+  account,
+  size,
+}: {
+  account: Pick<Account, 'label' | 'family' | 'kind'>
+  size?: 'small' | 'medium'
+}) => <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size={size} />
 
 /** The top of the window, which moves it. On macOS its own three buttons sit at the left. */
 export function WindowBar({ macOS }: { macOS: boolean }) {

@@ -6,6 +6,7 @@ import {
   clock,
   contextRow,
   endsWith,
+  keyLeft,
   limitRow,
   meter,
   nextMonth,
@@ -99,14 +100,19 @@ test('the budget of a key: what is left, what is spent, and when it begins again
   })
   expect(budgetRow(key, now).ticks.filter((tick) => tick === 'left')).toHaveLength(31)
   expect(planOf(key)).toBe('Up to $50 a month')
-  expect(leftLabel(key, null)).toEqual({ text: '$31', low: false })
+  // Always with the whole of it, so that nobody has to know the budget to read what is left.
+  expect(leftLabel(key, null)).toEqual({ text: '$31 of $50 left', low: false })
   // What is left is rounded down, so that it never looks like more than there is.
   expect(budgetRow(keyOf(20, 7.556), now)).toMatchObject({ left: '$12.44', happens: '$7.56 spent so far' })
-  // At a tenth of it, it is low.
-  expect(budgetRow(keyOf(20, 17.9), now).low).toBe(false)
-  expect(budgetRow(keyOf(20, 18), now)).toMatchObject({ left: '$2', low: true })
-  expect(leftLabel(keyOf(20, 18), null)).toEqual({ text: '$2', low: true })
-  expect(leftLabel(keyOf(5, 4.4), null)).toEqual({ text: '$0.60', low: false })
+  expect(leftLabel(keyOf(2000, 7.556), null).text).toBe('$1,992.44 of $2,000 left')
+})
+
+test('a key is amber from the moment at which Vecdo tells the user of its budget, when 80% of it is spent', () => {
+  expect(budgetRow(keyOf(20, 15.99), now).low).toBe(false)
+  expect(budgetRow(keyOf(20, 16), now)).toMatchObject({ left: '$4', low: true })
+  expect(leftLabel(keyOf(20, 15.99), null)).toEqual({ text: '$4.01 of $20 left', low: false })
+  expect(leftLabel(keyOf(20, 18), null)).toEqual({ text: '$2 of $20 left', low: true })
+  expect(leftLabel(keyOf(5, 4.4), null)).toEqual({ text: '$0.60 of $5 left', low: true })
 })
 
 test('a budget that is used up says so, also where an agent stopped before the last of it', () => {
@@ -114,7 +120,7 @@ test('a budget that is used up says so, also where an agent stopped before the l
   // One more step could have cost more than the rest, so the engine said that it is used up (`budgetTold`).
   const stopped = { ...keyOf(20, 19.1), budgetTold: { part: 100, at: now, month: now, budget: 20 } } as Account
   expect(budgetRow(stopped, now)).toMatchObject({ left: '$0.90', low: true, happens: 'Used up at $19.10' })
-  expect(leftLabel(stopped, null)).toEqual({ text: '$0.90', low: true })
+  expect(leftLabel(stopped, null)).toEqual({ text: '$0.90 of $20 left', low: true })
   // Once the user has raised it, the engine has told nothing of the new one yet.
   const raised = { ...stopped, budget: 60, budgetTold: null }
   expect(budgetRow(raised, now)).toMatchObject({ left: '$40.90', low: false, happens: '$19.10 spent so far' })
@@ -128,6 +134,7 @@ test('a key without a budget has no meter, and says that it asks', () => {
   })
   expect(planOf(none)).toBe('No monthly budget')
   expect(leftLabel(none, null)).toEqual({ text: 'Asks first', low: false })
+  expect(keyLeft(none)).toBe('No budget')
 })
 
 test('what happens at the end of an account that no other one follows', () => {

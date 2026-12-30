@@ -4,7 +4,7 @@ import iconRepository from '../assets/icon-repository.svg'
 import { AsideList } from '../bot/AsideList.tsx'
 import { SetAside } from '../bot/aside.ts'
 import { whoAnswered } from '../bot/plan.ts'
-import { Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { AccountTile, Icon, projectIcon } from '../parts/parts.tsx'
 import { knowsFullPermission } from '../permission/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { LazyPicture } from '../task/ShownFiles.tsx'
@@ -161,11 +161,7 @@ export function DecisionsPage({
                     title={[decision.about && decision.title, decision.detail].filter(Boolean).join('\n') || undefined}
                     onClick={() => workspaceId && onOpen(workspaceId)}
                   >
-                    {account ? (
-                      <Tile name={account.label} family={account.family} />
-                    ) : (
-                      <span className={styles.noTile} />
-                    )}
+                    {account ? <AccountTile account={account} /> : <span className={styles.noTile} />}
                     {picture && (
                       <span className={styles.picked} title={picture.title ?? undefined}>
                         <LazyPicture file={picture.file} read={read} className={styles.pickedFrame} />

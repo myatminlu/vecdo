@@ -8,7 +8,7 @@ import { BotMark } from '../bot/BotMark.tsx'
 import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Button, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { AccountTile, Button, Dot, Icon, projectIcon } from '../parts/parts.tsx'
 import { PermissionHere } from '../permission/FullPermission.tsx'
 import { isUnreadChat, type Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
@@ -136,7 +136,7 @@ export function ProjectHome({
                     open(task.workspace.id, taskActions(task), event.currentTarget)
                   }}
                 >
-                  {account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />}
+                  {account ? <AccountTile account={account} /> : <span className={styles.noTile} />}
                   <span className={styles.what}>{task.chat.title}</span>
                   {unread && <Dot colour="var(--status-running)" size={7} />}
                   {state.text && <span className={styles[state.tone]}>{state.text}</span>}

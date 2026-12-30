@@ -1,15 +1,22 @@
-import { CONTINUE, EFFORT_NAMES, FAMILY_NAMES, leftOfBudget, type Settings } from '@vecdo/protocol'
+import { CONTINUE, EFFORT_NAMES, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useState } from 'react'
 import { BudgetField } from '../accounts/BudgetField.tsx'
 import { budgetEnded } from '../accounts/plan.ts'
 import { leftLabel } from '../composer/choice.ts'
 import { modelName } from '../new-conversation/plan.ts'
-import { Button, CheckBox, Tile } from '../parts/parts.tsx'
+import { AccountTile, Button, CheckBox, KeyMark } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './LimitCard.module.css'
 import { goesOnWith, type LimitMove, limitTitle, movesTo } from './moving.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** What is left of an account that could go on, amber when it is little. */
+const Left = ({ text, low }: { text: string; low: boolean }) => (
+  <span className={styles.left} data-low={low || undefined}>
+    {text}
+  </span>
+)
 
 /**
  * Above the composer when a limit stopped this chat or tasks that it split off: who goes on, also of another agent, and
@@ -36,8 +43,7 @@ export function LimitCard({
   const moving = chosen ? movesTo(move, chosen.account) : []
   const going = moving.filter(({ chatId }) => !left.includes(chatId))
   const { key } = move
-  // A key that stopped is offered again once its budget has room, like when the user has just changed it here.
-  const room = move.to.find(({ account }) => account.kind === 'key')?.account
+  const ended = key && budgetEnded(key)
   const go = async () => {
     if (!chosen) return
     setBusy(true)
@@ -62,10 +68,9 @@ export function LimitCard({
           Not now
         </button>
       </div>
-      {key && <p className={styles.heading}>{budgetEnded(key)}</p>}
-      {!key && room && (
-        <p className={styles.heading}>
-          {leftOfBudget(room)} is left of its budget for this month, so its task can go on.
+      {ended && (
+        <p className={styles.heading} title={ended.more}>
+          {ended.text}
         </p>
       )}
       {move.to.length > 0 && <p className={styles.heading}>Go on with</p>}
@@ -80,18 +85,19 @@ export function LimitCard({
               checked={account.id === chosen?.account.id}
               onChange={() => setTo(account.id)}
             />
-            <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
+            <AccountTile account={account} />
             <span className={styles.name}>{account.label}</span>
+            {account.kind === 'key' && <KeyMark />}
             <span className={styles.quiet}>
               {[
-                account.kind === 'key' ? 'API key, costs money' : FAMILY_NAMES[account.family],
+                `${FAMILY_NAMES[account.family]}${account.kind === 'key' ? ' API' : ''}`,
                 modelName(account, model),
                 effort && EFFORT_NAMES[effort],
               ]
                 .filter(Boolean)
                 .join(' · ')}
             </span>
-            <span className={styles.left}>{leftLabel(account, model).text}</span>
+            <Left {...leftLabel(account, model)} />
           </label>
         ))}
       </fieldset>
@@ -133,7 +139,11 @@ export function LimitCard({
                 : 'It goes on in the same conversation.'}
           </span>
           {key && (
-            <Button look="secondary" onClick={() => setBudgeting(true)}>
+            <Button
+              look="secondary"
+              aria-label={`Change the budget for ${key.label}`}
+              onClick={() => setBudgeting(true)}
+            >
               Change the budget
             </Button>
           )}

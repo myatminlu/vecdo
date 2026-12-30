@@ -143,7 +143,7 @@ test('"@" has an API key as one of its tasks can start on it: ticked, with room 
   const of = ({ id }: Account) => rows.find(({ ref }) => ref?.id === id)
   expect(of(ticked)).toMatchObject({ detail: 'Claude · API key · $12.40 of $20 left this month', closed: false })
   expect(of(none)).toMatchObject({ detail: 'Claude · API key · No monthly budget', closed: true })
-  expect(of(used)?.detail).toMatch(/^Claude · API key · Its budget is used up until 1 \w+$/)
+  expect(of(used)?.detail).toMatch(/^Claude · API key · \$0 of \$5 left this month · Used up until 1 \w+$/)
   expect(of(used)?.closed).toBe(true)
   expect(of(paused)).toMatchObject({ detail: 'Claude · API key · $5 of $5 left this month · Paused', closed: true })
   expect(of(other)).toMatchObject({ closed: true })

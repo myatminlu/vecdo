@@ -16,7 +16,16 @@ import {
 import { act, createElement, createRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
-import { budgetMeans, budgetNeeds, keyState, lineOf, resetOf, typedBudget } from '../src/renderer/accounts/plan.ts'
+import {
+  budgetEnded,
+  budgetMeans,
+  keyState,
+  lineOf,
+  mostWith,
+  resetOf,
+  typedBudget,
+  usedUpWords,
+} from '../src/renderer/accounts/plan.ts'
 import { keyWord } from '../src/renderer/bot/plan.ts'
 import type { Member } from '../src/renderer/shell/lead.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
@@ -111,30 +120,47 @@ test('the budget that the user types: with a sign, a thousands separator, a comm
 })
 
 test('under the field of a budget stands what it means now, also when more than that is spent already', () => {
-  expect(budgetMeans({ spent: 7.556 }, 20)).toBe('$12.44 is left for this month then. Nobody is asked as far as that.')
+  expect(budgetMeans({ spent: 7.556 }, 20)).toBe('$12.44 is left for this month then, and nobody is asked for it.')
+  // One nought too many is seen while it is typed.
+  expect(budgetMeans({ spent: 0 }, 2000)).toBe('$2,000 is left for this month then, and nobody is asked for it.')
   expect(budgetMeans({ spent: 7.5 }, 5)).toBe('$7.50 is spent this month already, so its tasks stop at a safe point.')
   expect(budgetMeans({ spent: 7.5 }, null)).toBeNull()
 })
 
-test('a key says why nothing goes on with it, and nothing while its budget has room', () => {
-  expect(budgetNeeds(login('Saya', 0), NOW)).toBeNull()
-  expect(budgetNeeds(keyOf('Work key', 20, 19), NOW)).toBeNull()
-  expect(budgetNeeds(keyOf('Work key', null, 3), NOW)).toContain('With a budget nobody is asked as far as that.')
-  expect(budgetNeeds(usedUp('Work key', 20, 19.1), NOW)).toBe(
-    'Its budget for this month is used up: $19.10 of $20 is spent. What worked with it stopped at a safe point, and nothing is lost. The budget starts again on 1 January, but what stopped does not go on with it by itself.',
-  )
+test('at the end of a budget the amounts and the day of the new one stand there, and why nothing goes on by itself', () => {
+  expect(budgetEnded(usedUp('Work key', 20, 19.108), NOW)).toEqual({
+    text: '$19.10 of $20 spent · starts again on 1 January',
+    more: expect.stringMatching(
+      /nothing is lost\. It does not go on with this key by itself, also not in the new month\./,
+    ),
+  })
+  expect(usedUpWords(NOW)).toMatch(/^Used up until 1 January\. .*nothing is lost\.$/)
 })
 
-test('to tick or pick a key: what is left, or why nothing starts on it', () => {
+test('what the switch of Vecdo Bot may cost at most: all that is left of the ticked keys, and nothing of the others', () => {
+  const [work, shop, none] = [keyOf('Work key', 40, 19.6), keyOf('Shop key', 12, 9.8), keyOf('Old key', null, 3)]
+  const ended = usedUp('Client key', 5, 4.5)
+  const keys = [work, shop, none, ended]
+  expect(mostWith(keys, [work.id])).toBe('$20.40')
+  expect(mostWith(keys, [work.id, shop.id])).toBe('$22.60')
+  // What an agent left over at the end of a budget is not spent any more, and a key without a budget has no amount.
+  expect(mostWith(keys, [ended.id, none.id])).toBeNull()
+  expect(mostWith(keys, [])).toBeNull()
+})
+
+test('to tick or pick a key: always the amounts, amber once 80% is spent, and why nothing starts on it', () => {
   expect(keyState(keyOf('Work key', 20, 7.6), NOW)).toEqual({
-    ...{ text: '$12.40 of $20 left this month', low: false, closed: false },
+    ...{ text: '$12.40 of $20 left this month', low: false, closed: false, why: null },
   })
+  expect(keyState(keyOf('Work key', 20, 16), NOW)).toMatchObject({ low: true, closed: false, why: null })
   expect(keyState(usedUp('Work key', 20, 19.1), NOW)).toEqual({
-    ...{ text: 'Its budget is used up until 1 January', low: true, closed: true },
+    ...{ text: '$0.90 of $20 left this month', low: true, closed: true, why: 'Used up until 1 January' },
   })
-  expect(keyState(keyOf('Work key', null, 3), NOW)).toEqual({ text: 'No monthly budget', low: false, closed: true })
+  expect(keyState(keyOf('Work key', null, 3), NOW)).toEqual({
+    ...{ text: 'No monthly budget', low: false, closed: true, why: null },
+  })
   const paused = keyOf('Work key', 20, 0, { pause: { from: NOW - 1, until: null } })
-  expect(keyState(paused, NOW)).toMatchObject({ text: '$20 of $20 left this month · Paused', closed: true })
+  expect(keyState(paused, NOW)).toMatchObject({ text: '$20 of $20 left this month', closed: true, why: 'Paused' })
 })
 
 test('the line of a key without a budget has no bars, and one that is used up is low', () => {
@@ -149,15 +175,17 @@ test('the line of a key without a budget has no bars, and one that is used up is
   expect(resetOf(keyOf('Work key', 20, 3), null, NOW)).toBe('Jan 1')
 })
 
-test('the board says of a key that is ticked what is left in dollars, and why nothing new starts on it', () => {
+test('the board says of a ticked key what is left of how much, and why nothing new starts on it', () => {
   expect(keyWord({ left: 12.409, budget: 20, closed: null })).toEqual({
-    ...{ text: '$12.40 left', percent: expect.closeTo(62, 0), closed: false, why: null },
+    ...{ text: '$12.40 of $20 left', percent: expect.closeTo(62, 0), low: false, why: null },
   })
-  expect(keyWord({ left: 0, budget: 20, closed: 'has used its budget for this month' })).toEqual({
-    ...{ text: 'used up', percent: 0, closed: true, why: 'It has used its budget for this month' },
+  expect(keyWord({ left: 4, budget: 20, closed: null })).toMatchObject({ low: true, why: null })
+  expect(keyWord({ left: 0.9, budget: 20, closed: 'has used up its budget for this month' })).toEqual({
+    ...{ text: '$0.90 of $20 left', percent: expect.closeTo(4.5, 1), low: true },
+    why: 'It has used up its budget for this month',
   })
   expect(keyWord({ left: null, budget: null, closed: 'has no budget' })).toMatchObject({
-    ...{ text: 'no budget', percent: null, closed: true },
+    ...{ text: 'No budget', percent: null, low: true },
   })
 })
 
@@ -282,7 +310,7 @@ test('the field of a budget saves with Return, says what it means while the user
   const { holder } = await draw(createElement(app.BudgetField, field))
   expect(budgetField().value).toBe('20')
   expect(document.activeElement).toBe(budgetField())
-  expect(holder.textContent).toContain('$12.50 is left for this month then.')
+  expect(holder.textContent).toContain('$12.50 is left for this month then, and nobody is asked for it.')
   await type('5')
   expect(holder.textContent).toContain('$7.50 is spent this month already')
   await type('a lot')
@@ -323,7 +351,16 @@ test('Esc leaves the budget as it was and closes nothing else, and a refusal of 
   ])
   await press('Escape')
   expect(closed).toEqual([true, false])
-  expect(above.mock.calls.map(([event]) => [event.key, event.defaultPrevented])).toEqual([['Escape', true]])
+  // Also from its buttons, to which Tab brings the user.
+  const cancel = button('Cancel')
+  await act(async () =>
+    cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+  )
+  expect(closed).toEqual([true, false, false])
+  expect(above.mock.calls.map(([event]) => [event.key, event.defaultPrevented])).toEqual([
+    ['Escape', true],
+    ['Escape', true],
+  ])
 })
 
 const dataOf = (accounts: Account[], more: Partial<EngineData> = {}): EngineData => ({
@@ -332,22 +369,33 @@ const dataOf = (accounts: Account[], more: Partial<EngineData> = {}): EngineData
   ...more,
 })
 
-test('the page Accounts: a key that stopped says so under its line, and its budget is changed there or in its menu', async () => {
+/** What only its icon shows, and its title says. */
+const marks = (within: ParentNode) =>
+  [...within.querySelectorAll('[role="img"]')].map((one) => one.getAttribute('title'))
+const labelled = (words: string, within: ParentNode = document.body) =>
+  within.querySelector<HTMLElement>(`[aria-label="${words}"]`) as HTMLElement
+
+test('the page Accounts: a key says when it is used up with an icon, and its budget is changed in its line or its menu', async () => {
   const { client, asked } = engine()
   const [key, quiet] = [usedUp('Work key', 20, 19.1), keyOf('Shop key', 5, 1)]
   const page = { state: new EngineState(client), adding: false, onAdding: () => {} }
   const { holder, again } = await draw(createElement(app.AccountsPage, { ...page, data: dataOf([key, quiet]) }))
-  expect(holder.textContent).toContain('Its budget for this month is used up: $19.10 of $20 is spent.')
-  await click(button('Change the budget', holder))
+  // How much and of how much always stand there in words. That it is used up is an icon, not one more line.
+  expect(holder.textContent).toContain('Up to $20 a month')
+  expect(holder.textContent).toContain('$0.90')
+  expect(holder.textContent).not.toContain('Used up')
+  expect(marks(holder)).toEqual([expect.stringMatching(/^Used up until 1 \w+\. .*nothing is lost\.$/)])
+  await click(labelled('Change the budget for Work key', holder))
   await type('60')
   await submit()
   expect(asked).toContainEqual(['account.change', { id: key.id, budget: 60 }])
-  // The strip is still there until the engine says what is so now, and then it is gone.
+  // The keys go on where they were, and the icon is gone once the engine says what is so now.
+  expect(document.activeElement).toBe(labelled('Change the budget for Work key', holder))
   await again(createElement(app.AccountsPage, { ...page, data: dataOf([keyOf('Work key', 60, 19.1), quiet]) }))
-  expect(holder.textContent).not.toContain('used up')
+  expect(marks(holder)).toEqual([])
   expect(holder.querySelector('input')).toBeNull()
 
-  // One that has room says nothing of it, and has it in its menu.
+  // It is in the menu of the key too.
   await click(document.querySelector('[aria-label="More for Shop key"]') as HTMLElement)
   const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
   expect(items.map(({ textContent }) => textContent)).toContain('Change the budget…')
@@ -355,7 +403,7 @@ test('the page Accounts: a key that stopped says so under its line, and its budg
   expect(budgetField().value).toBe('5')
   await press('Escape')
   expect(document.querySelector('input')).toBeNull()
-  expect(document.activeElement?.getAttribute('aria-label')).toBe('More for Shop key')
+  expect(document.activeElement).toBe(labelled('Change the budget for Shop key', holder))
 })
 
 test('Settings › Accounts › API keys says what is spent, and sets a budget for a key that has none', async () => {
@@ -368,6 +416,8 @@ test('Settings › Accounts › API keys says what is spent, and sets a budget f
   expect(holder.textContent).toContain('Old keyClaude APIAsks firstNo budget')
   for (const words of ['Only when you choose it', 'Within its monthly budget', 'Without a budget'])
     expect(holder.textContent).toContain(words)
+  // Both buttons say the same on the screen, so a screen reader hears of which key each is.
+  expect(marks(holder)).toEqual([])
   const row = (name: string) =>
     buttons(holder).find((one) => one.hasAttribute('aria-expanded') && one.textContent?.includes(name)) as HTMLElement
   await click(row('Work key'))
@@ -421,15 +471,18 @@ test('a task that stopped at the end of a budget goes on with the same key once 
   }
   const { holder, again } = await draw(card([key]))
   expect(holder.textContent).toContain('Work key has used its budget for this month')
-  expect(holder.textContent).toMatch(/Not now\$19\.10 of \$20 is spent\..*nothing is lost\./)
+  // The amounts in one line. What became of the task stands in its title.
+  expect(holder.textContent).toMatch(/Not now\$19\.10 of \$20 spent · starts again on 1 \w+Change the budget$/)
+  expect(holder.querySelector('p[title]')?.getAttribute('title')).toContain('nothing is lost')
   // Nobody has anything left, so there is nothing to go on with, only the budget to change.
   expect(buttons(holder).map(({ textContent }) => textContent)).toEqual(['Not now', 'Change the budget'])
   await click(button('Change the budget', holder))
   await type('60')
   await submit()
   await again(card([{ ...key, budget: 60, budgetTold: null }]))
-  expect(holder.textContent).toContain('$40.90 of $60 is left of its budget for this month, so its task can go on.')
-  expect(holder.textContent).toContain('Work keyAPI key, costs money · opus · High$40')
+  // It costs money: the icon of a key says that, and the amounts how much there is.
+  expect(holder.textContent).toContain('Work keyClaude API · opus · High$40.90 of $60 left')
+  expect(marks(holder)).toEqual(['API key: it costs money, as far as its monthly budget'])
   // It goes on only when they press it.
   expect(asked.map(([method]) => method)).toEqual(['account.change'])
   await click(button('Go on', holder))
@@ -489,7 +542,11 @@ function botPage(accounts: Account[], own: Partial<BotSettings>, board: Partial<
       data: dataOf(accounts, { bot }),
       settings: { ...settings, askBefore, vecdoBot: { ...BOT_DEFAULTS, ...own, ...more } } as unknown as Settings,
     })
-  return { page, sent: () => asked.filter(([method]) => method === 'settings.set').map(([, params]) => params) }
+  return {
+    page,
+    sent: () => asked.filter(([method]) => method === 'settings.set').map(([, params]) => params),
+    changed: () => asked.filter(([method]) => method !== 'bot.notes'),
+  }
 }
 
 test('the user ticks API keys for the tasks of Vecdo Bot like logins, but none that has no budget', async () => {
@@ -500,28 +557,61 @@ test('the user ticks API keys for the tasks of Vecdo Bot like logins, but none t
   const { holder, again } = await draw(page())
   expect(holder.textContent).toContain('API keys its tasks may use0 of 2 ticked')
   expect(holder.textContent).toContain('Claude API · $12.40 of $20 left this month')
-  expect(holder.textContent).toContain('Claude API · No monthly budget. Set one in Settings › Accounts first')
+  expect(holder.textContent).toContain('Claude API · No monthly budget')
   expect(holder.textContent).toContain('A ticked account always comes first.')
   const box = (one: Account) => holder.querySelector<HTMLInputElement>(`[id="bot-key-${one.id}"]`) as HTMLInputElement
   expect([box(key).disabled, box(none).disabled]).toEqual([false, true])
+  expect(box(none).title).toBe('Set a budget first')
   // A key is not in the list of the logins, on which the bot works itself.
   expect(holder.querySelector(`[id="bot-${key.id}"]`)).toBeNull()
   const byItself = () =>
     holder.querySelector(
       '[role="switch"][aria-label="Use a key by itself when no account is left"]',
     ) as HTMLButtonElement
+  // What the switch does and may cost is read after its name.
+  const costs = () => document.getElementById(byItself().getAttribute('aria-describedby') ?? '')?.textContent
   expect(byItself().disabled).toBe(true)
+  expect(costs()).toBe('Tick a key first.')
   await click(box(key))
   expect(sent()).toEqual([{ vecdoBot: { keys: [key.id] } }])
   await again(page({ keys: [key.id] }))
   expect(holder.textContent).toContain('1 of 2 ticked')
-  // Off until the user turns it on: then it says that it costs money.
+  // Off until the user turns it on, and it says before that what it may cost at most.
   expect(byItself().getAttribute('aria-checked')).toBe('false')
   expect(byItself().disabled).toBe(false)
+  expect(costs()).toBe('Its tasks wait then. Turned on, it may cost up to $12.40 more this month.')
   await click(byItself())
   expect(sent().at(-1)).toEqual({ vecdoBot: { keysAtLimit: true } })
   await again(page({ keys: [key.id], keysAtLimit: true }))
-  expect(holder.textContent).toContain('It costs money, as far as the budget of the key.')
+  expect(costs()).toBe('It may cost up to $12.40 more this month.')
+})
+
+test('a budget is set right in the row of a key there, and the keys go on at the tick that it made possible', async () => {
+  const saya = login('Saya', 60)
+  const [none, ended, quiet] = [keyOf('Old key', null, 3), usedUp('Client key', 5, 4.5), keyOf('Work key', 20, 1)]
+  const { page, changed } = botPage([saya, none, ended, quiet], { keys: [ended.id, quiet.id] })
+  const { holder } = await draw(page())
+  // Only where there is something to do. Both amounts stay in words also when it is used up, which is an icon.
+  expect(labelled('Change the budget for Work key', holder)).toBeNull()
+  expect(labelled('Change the budget for Client key', holder).textContent).toBe('Change the budget')
+  expect(holder.textContent).toContain('Claude API · $0.50 of $5 left this month')
+  expect(marks(holder)).toEqual([expect.stringMatching(/^Used up until 1 /)])
+  const sets = labelled('Set a budget for Old key', holder)
+  expect(sets.textContent).toBe('Set a budget')
+  await click(sets)
+  expect(document.activeElement).toBe(budgetField())
+  await press('Escape')
+  expect(changed()).toEqual([])
+  await vi.waitFor(() => expect(document.activeElement).toBe(labelled('Set a budget for Old key', holder)))
+  // One field at a time.
+  await click(labelled('Set a budget for Old key', holder))
+  await click(labelled('Change the budget for Client key', holder))
+  expect(holder.querySelectorAll('input[aria-label^="Monthly budget of"]')).toHaveLength(1)
+  expect(budgetField().getAttribute('aria-label')).toBe('Monthly budget of Client key, in US dollars')
+  await type('၂၀')
+  await submit()
+  // Nothing is ticked by it: that stays a press of its own.
+  expect(changed()).toEqual([['account.change', { id: ended.id, budget: 20 }]])
 })
 
 test('without keys, or with an engine from before, there is no list of keys, and a ticked one without a budget can be taken off', async () => {
@@ -551,7 +641,11 @@ test('the board has the ticked keys below the logins, and none with an older eng
   const key = { accountId: id, label: 'Work key', family: 'claude' as const, left: 12.4, budget: 20, closed: null }
   const { holder, again } = await draw(board({ logins: [saya], keys: [key] }))
   expect(holder.textContent).toContain('Saya60% left')
-  expect(holder.textContent).toContain('Work key · API key$12.40 left')
+  expect(holder.textContent).toContain('Work key$12.40 of $20 left')
+  expect(marks(holder)).toEqual(['API key: it costs money, as far as its monthly budget'])
+  const used = { ...key, left: 0.9, closed: 'has used up its budget for this month' }
+  await again(board({ logins: [saya], keys: [used] }))
+  expect(marks(holder)).toEqual([expect.any(String), 'It has used up its budget for this month'])
   await again(board({ logins: [saya] }))
-  expect(holder.textContent).not.toContain('API key')
+  expect(marks(holder)).toEqual([])
 })

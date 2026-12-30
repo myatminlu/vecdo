@@ -1,10 +1,7 @@
 import {
   type Account,
-  budgetLeft,
-  dollars,
   type Effort,
   type Family,
-  isUsedUp,
   LOW_LEFT,
   leftNow,
   loginChanged,
@@ -14,8 +11,8 @@ import {
   modelKey,
   newTaskStart,
   type Settings,
-  wholeCents,
 } from '@vecdo/protocol'
+import { budgetRow, keyLeft } from './limits.ts'
 
 // What the account and model menu offers, without React, so that tests can check it.
 
@@ -254,14 +251,10 @@ export function pickModel(
   return login ? { account: login, model: choice.model.id, effort } : null
 }
 
-/** What is left of an account, for its row: the percent of a login for the model, or the dollars of a key. */
+/** What is left of an account, for its row: the percent of a login for the model, or the dollars of a key and its budget. */
 export function leftLabel(account: Account, model: string | null): { text: string; low: boolean } {
-  if (account.kind === 'key') {
-    const left = budgetLeft(account)
-    if (left === null || account.budget === null) return { text: 'Asks first', low: false }
-    const text = left > 0 && left < 1 ? dollars(wholeCents(left)) : `$${Math.floor(left)}`
-    return { text, low: isUsedUp(account) || left <= (account.budget * LOW_LEFT) / 100 }
-  }
+  if (account.kind === 'key')
+    return { text: account.budget === null ? 'Asks first' : keyLeft(account), low: budgetRow(account).low }
   if (!account.info?.signedIn) return { text: 'Not signed in', low: true }
   if (loginChanged(account)) return { text: 'Someone else now', low: true }
   const { left: known, sure } = leftNow(account, model)

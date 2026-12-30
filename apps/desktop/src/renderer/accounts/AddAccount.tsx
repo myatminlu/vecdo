@@ -227,7 +227,7 @@ export function AddAccount({
           {signIn ? (
             <WaitingText signIn={signIn} family={familyOf(kind)} />
           ) : kind === 'key' ? (
-            `The key goes into ${theKeychain()} on ${thisComputer()}. Every message with a key costs money, so Vecdo only uses it when you choose it. As far as this budget nobody is asked, and at the end of it its tasks stop at a safe point. You can change it anytime.`
+            `The key goes into ${theKeychain()} on ${thisComputer()}, and Vecdo only uses it when you choose it. Its tasks spend up to this budget without asking, then they stop at a safe point.`
           ) : (
             <>
               {kind === 'antigravity'

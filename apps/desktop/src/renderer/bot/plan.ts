@@ -10,10 +10,10 @@ import {
   type BotLogin,
   type BotPull,
   type BotTask,
+  budgetWords,
   type Chat,
   type ChatEvent,
   type Decision,
-  dollars,
   doneAnyway,
   GOES_ON_SOON,
   isPaused,
@@ -29,9 +29,9 @@ import {
   type VecdoBot,
   type Woke,
   type Workspace,
-  wholeCents,
   wokeLine,
 } from '@vecdo/protocol'
+import { LOW_BUDGET } from '../composer/limits.ts'
 import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
@@ -626,22 +626,19 @@ export function loginWord(
 }
 
 /**
- * An API key that its tasks may use: what is left of its budget in dollars, how much of it that is in percent, and why
- * nothing new starts on it now.
+ * An API key that its tasks may use: what is left of its budget in dollars, always with the whole of it, how much of it
+ * that is in percent, whether that is little, and why nothing new starts on it now.
  */
 export function keyWord({ left, budget, closed }: Pick<BotKey, 'left' | 'budget' | 'closed'>): {
   text: string
   percent: number | null
-  closed: boolean
+  low: boolean
   why: string | null
 } {
-  if (left === null || !budget) return { text: 'no budget', percent: null, closed: true, why: closed && `It ${closed}` }
-  return {
-    text: left > 0 ? `${dollars(wholeCents(left))} left` : 'used up',
-    percent: Math.min(100, Math.max(0, (left / budget) * 100)),
-    closed: closed !== null,
-    why: closed && `It ${closed}`,
-  }
+  const why = closed && `It ${closed}`
+  if (left === null || !budget) return { text: 'No budget', percent: null, low: true, why }
+  const percent = Math.min(100, Math.max(0, (left / budget) * 100))
+  return { text: `${budgetWords(left, budget)} left`, percent, low: closed !== null || percent <= LOW_BUDGET, why }
 }
 
 /**

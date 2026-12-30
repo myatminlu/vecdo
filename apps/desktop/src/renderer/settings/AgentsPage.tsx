@@ -5,6 +5,7 @@ import {
   type Effort,
   FAMILY_NAMES,
   type Family,
+  isUsedUp,
   type Settings,
 } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
@@ -12,7 +13,7 @@ import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
 import { BudgetField } from '../accounts/BudgetField.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
 import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
-import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
+import { isShared, lineOf, usedUpWords, weekOf } from '../accounts/plan.ts'
 import { SigningIn } from '../accounts/SigningIn.tsx'
 import { cancelSignIn, type SignInMethod, signInTo, useSignIns } from '../accounts/sign-ins.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
@@ -26,7 +27,7 @@ import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Dot, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
+import { AccountTile, Button, Dot, Icon, logoColour, Toggle, WarnMark } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AgentsPage.module.css'
 import page from './page.module.css'
@@ -171,22 +172,24 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             <SettingsList>
               <SettingsRow
                 name="Only when you choose it"
-                detail="Keys cost money, so a task never moves to one by itself. Vecdo Bot uses only those that you tick for it in Settings › Vecdo Bot."
+                detail="A task never moves to a key by itself. Vecdo Bot uses only those that you tick in Settings › Vecdo Bot."
                 wrap
                 control={<FixedValue>Always on</FixedValue>}
               />
               <SettingsRow
                 name="Within its monthly budget"
-                detail="You set the budget, so nobody is asked for money as far as that. Vecdo tells you at 80%, and at the end of it the tasks of the key stop at a safe point."
+                detail="You hear of it at 80%, and at its end the tasks of the key stop at a safe point."
                 wrap
                 control={<FixedValue>Does not ask</FixedValue>}
               />
-              <SettingsRow
-                name="Without a budget"
-                detail="Each task stops and asks before it spends, and again after each $5."
-                wrap
-                control={<FixedValue>Asks</FixedValue>}
-              />
+              {accounts.some(({ budget }) => budget === null) && (
+                <SettingsRow
+                  name="Without a budget"
+                  detail="Each task stops and asks before it spends, and again after each $5."
+                  wrap
+                  control={<FixedValue>Asks</FixedValue>}
+                />
+              )}
             </SettingsList>
           </>
         )}
@@ -266,7 +269,7 @@ function AccountRow({
   return (
     <div className={open ? styles.accountOpen : styles.account}>
       <button type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
-        <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
+        <AccountTile account={account} size="medium" />
         <span className={styles.accountText}>
           <span className={styles.accountName}>
             <span className={styles.accountLabel}>{account.label}</span>
@@ -298,6 +301,7 @@ function AccountRow({
               <span className={line.low ? styles.statusLow : styles.statusText}>
                 {account.budget === null ? 'Asks first' : `${line.left} left`}
               </span>
+              {isUsedUp(account) && <WarnMark words={usedUpWords()} />}
             </>
           ) : (
             <>
@@ -335,7 +339,12 @@ function AccountRow({
                   {detail.value}
                 </span>
                 {detail.budget && (
-                  <Button ref={changeBudget} look="secondary" onClick={() => setBudgeting(true)}>
+                  <Button
+                    ref={changeBudget}
+                    look="secondary"
+                    aria-label={`${account.budget === null ? 'Set a budget' : 'Change the budget'} for ${account.label}`}
+                    onClick={() => setBudgeting(true)}
+                  >
                     {account.budget === null ? 'Set a budget' : 'Change'}
                   </Button>
                 )}

@@ -2,7 +2,7 @@ import { type Account, ago, type LimitCheck, type LimitWindow, type Usage, type 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { budgetRow, clock, limitRow } from '../composer/limits.ts'
-import { AgentLogo, Button, Icon, projectIcon, Segmented, Tile } from '../parts/parts.tsx'
+import { AccountTile, AgentLogo, Button, Icon, projectIcon, Segmented, Tile } from '../parts/parts.tsx'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { secondLine } from './plan.ts'
@@ -663,7 +663,7 @@ function Projects({
                         const account = accounts.find((each) => each.id === id)
                         return account ? (
                           <span key={id} title={account.label}>
-                            <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
+                            <AccountTile account={account} />
                           </span>
                         ) : null
                       })}

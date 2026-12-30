@@ -175,3 +175,14 @@
     display: none;
   }
 }
+
+/* Earlier where an API key pays, because what is left of its budget stands in the same row. */
+@container paid (width < 660px) {
+  .chip {
+    padding: 0 7px;
+  }
+
+  .chipName {
+    display: none;
+  }
+}

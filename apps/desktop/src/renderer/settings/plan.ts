@@ -127,18 +127,17 @@ export function detailsOf(
   ]
 }
 
-/** What a key has spent, its budget, and what happens at the end of it. */
+/** What a key has spent, and its budget. */
 function budgetDetails({ budget, spent }: Account, now: number): Detail[] {
   const was = dollars(Math.round(spent * 100) / 100)
   if (budget === null)
     return [
       { label: 'Spent this month', value: was },
-      { label: 'Monthly budget', value: 'None, so each task asks before it spends', budget: true },
+      { label: 'Monthly budget', value: 'None: each task asks before it spends', budget: true },
     ]
   return [
     { label: 'Spent this month', value: `${was} of ${dollars(budget)}. It starts again on ${nextMonth(now)}` },
-    { label: 'Monthly budget', value: `${dollars(budget)}. Nobody is asked as far as that`, budget: true },
-    { label: 'At the end of it', value: 'Its tasks stop at a safe point, and nothing is lost' },
+    { label: 'Monthly budget', value: dollars(budget), budget: true },
   ]
 }
 

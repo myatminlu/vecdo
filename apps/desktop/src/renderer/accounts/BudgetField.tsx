@@ -46,6 +46,11 @@ export function BudgetField({
         event.preventDefault()
         void save()
       }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        onClose(false)
+      }}
     >
       <span className={styles.line}>
         <span className={styles.field}>
@@ -63,11 +68,6 @@ export function BudgetField({
             onChange={(event) => {
               setTyped(event.target.value)
               setProblem(null)
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== 'Escape') return
-              event.preventDefault()
-              onClose(false)
             }}
           />
         </span>

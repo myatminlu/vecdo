@@ -42,9 +42,9 @@ function loginState(account: Account, bot: VecdoBot, { logins, keys, keep }: Rul
   if (account.kind === 'key') {
     // An engine from before the owner let its tasks use them.
     if (keys === undefined) return { detail: 'An API key, which Vecdo Bot never uses', closed: true }
-    const { text, closed } = keyState(account)
+    const { text, closed, why } = keyState(account)
     return keys.includes(account.id)
-      ? { detail: `API key · ${text}`, closed }
+      ? { detail: ['API key', text, why].filter(Boolean).join(' · '), closed }
       : { detail: 'An API key that is not ticked in Settings › Vecdo Bot, so no task starts on it', closed: true }
   }
   if (!logins.includes(account.id))
