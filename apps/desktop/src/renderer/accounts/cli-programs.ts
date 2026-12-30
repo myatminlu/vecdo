@@ -1,7 +1,6 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Agent, Family, Settings } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
-import { runInstall } from './installs.ts'
 
 export type CliAction = 'install' | 'update'
 type CliFamily = Exclude<Family, 'echo'>
@@ -73,16 +72,17 @@ export function useCliPrograms(client: EngineClient, paths: Settings['cliPaths']
 
   /**
    * Installs or updates. An update whose CLI works now is not refused: the engine lets it wait until the agents of that
-   * CLI have finished their turn, and the row says what it waits for (`updateNote`).
+   * CLI have finished their turn, and the row says what it waits for (`updateNote`). One that was cancelled did not fail.
    */
   const maintain = async (family: CliFamily, action: CliAction) => {
     setMaintenance((now) => ({ ...now, [family]: action }))
     setCliProblems((now) => ({ ...now, [family]: undefined }))
     try {
-      const { ok, output, help } = await (action === 'install'
-        ? runInstall(client, family)
-        : client.request('agent.install', { what: family, update: true }))
-      if (!ok) {
+      const { ok, cancelled, output, help } = await client.request('agent.install', {
+        what: family,
+        ...(action === 'update' && { update: true }),
+      })
+      if (!ok && !cancelled) {
         const reason = [output.split('\n').filter(Boolean).at(-1), help].filter(Boolean).join(' ')
         throw new Error(reason || 'The installer stopped before finishing.')
       }
@@ -94,10 +94,11 @@ export function useCliPrograms(client: EngineClient, paths: Settings['cliPaths']
       setReload((now) => now + 1)
     }
   }
-  /** Takes back an update that waits. */
+  /** Ends an installation or an update that runs, or takes back one that waits. Done once the row knows how it ended. */
   const cancel = async (family: CliFamily) => {
     try {
       await client.request('agent.cancelUpdate', { what: family })
+      setAgents(await client.request('agent.list', { programsOnly: true }))
     } catch (error) {
       setCliProblems((now) => ({ ...now, [family]: messageOf(error) }))
     } finally {
@@ -108,8 +109,8 @@ export function useCliPrograms(client: EngineClient, paths: Settings['cliPaths']
 }
 
 /**
- * What the row of a CLI says about an update of it, as the owner chose on 2026-12-19 (E1), in the place of where it is:
- * that it waits and what for, that it runs, and how it ended. Never "failed" for an update that only waits, and a real
+ * What the row of a CLI says about an update of it, as the owner chose on 2026-12-19 (E1), or about its installation, in
+ * the place of where it is: that it waits and what for, that it runs, and how it ended. Never "failed" for an update that only waits, and a real
  * failure with what the installer said last. `problem`: what the page itself was told when the button was pressed.
  * `null`: nothing to say.
  */
@@ -125,7 +126,8 @@ export function updateNote(
     const text = `${version}Updating… New turns wait for it and start on the new version. No restart is needed.`
     return { text, failed: false }
   }
-  if (doing === 'install') return null
+  if (doing === 'install')
+    return { text: 'Installing… It can take a few minutes, and nothing waits for it.', failed: false }
   if (problem) return { text: problem, failed: true }
   const update = agent?.update
   if (!update) return null

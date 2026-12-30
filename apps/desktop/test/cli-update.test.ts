@@ -47,7 +47,13 @@ test('while it runs, new turns wait for it, and afterwards they use the new vers
   // Not for ever: later the row says where the program is again.
   expect(updateNote(done, undefined, undefined, 1_000 + 11 * 60_000)).toBeNull()
   expect(updateNote(claude, undefined, undefined)).toBeNull()
-  expect(updateNote(claude, 'install', undefined)).toBeNull()
+})
+
+test('an install that runs says how long it can take, and what a button was told before is over', () => {
+  const missing: Agent = { family: 'claude', path: null, version: null, defaultLogin: null, installable: true }
+  const running = { text: 'Installing… It can take a few minutes, and nothing waits for it.', failed: false }
+  expect(updateNote(missing, 'install', 'Install failed. No space left on device')).toEqual(running)
+  expect(updateNote({ ...missing, maintenance: 'install' }, undefined, undefined)).toEqual(running)
 })
 
 test('only a real failure says failed, with what the installer said last', () => {

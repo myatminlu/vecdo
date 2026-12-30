@@ -167,7 +167,9 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             maintenance={programs.maintenance[tab] ?? agent?.maintenance}
             cliProblem={programs.cliProblems[tab]}
             onMaintain={(action) => tab !== 'echo' && void programs.maintain(tab, action)}
-            onCancelUpdate={() => tab !== 'echo' && void programs.cancel(tab)}
+            onCancel={async () => {
+              if (tab !== 'echo') await programs.cancel(tab)
+            }}
             onChange={change}
             onProblem={setProblem}
           />
@@ -455,7 +457,7 @@ function AgentSettings({
   maintenance,
   cliProblem,
   onMaintain,
-  onCancelUpdate,
+  onCancel,
   onChange,
   onProblem,
 }: {
@@ -468,7 +470,7 @@ function AgentSettings({
   maintenance: Agent['maintenance']
   cliProblem: string | undefined
   onMaintain: (action: CliAction) => void
-  onCancelUpdate: () => void
+  onCancel: () => Promise<void>
   onChange: (changes: Partial<Settings>) => void
   onProblem: (problem: string | null) => void
 }) {
@@ -608,12 +610,7 @@ function AgentSettings({
           }
           control={
             <span className={styles.programButtons}>
-              <CliProgramAction
-                agent={agent}
-                maintenance={maintenance}
-                onMaintain={onMaintain}
-                onCancel={onCancelUpdate}
-              />
+              <CliProgramAction agent={agent} maintenance={maintenance} onMaintain={onMaintain} onCancel={onCancel} />
               {custom && (
                 <Button
                   look="ghost"

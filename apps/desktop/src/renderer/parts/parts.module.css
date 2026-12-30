@@ -54,8 +54,15 @@
   overflow-wrap: anywhere;
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled="true"] {
   opacity: 0.4;
+}
+
+/* Around buttons of which each press has to be meant (`useMeant`): they stand as they would without it. */
+.held {
+  flex: none;
+  display: flex;
 }
 
 /* Check box: a real one, drawn like the design. Off: a frame. On: filled, with a tick in the colour of its words. */

@@ -169,7 +169,9 @@ export function AccountsPage({
                     agent={agent}
                     maintenance={programs.maintenance[family]}
                     onMaintain={(action) => family !== 'echo' && void programs.maintain(family, action)}
-                    onCancel={() => family !== 'echo' && void programs.cancel(family)}
+                    onCancel={async () => {
+                      if (family !== 'echo') await programs.cancel(family)
+                    }}
                   />
                 }
               />

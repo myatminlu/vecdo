@@ -191,6 +191,10 @@
   border-top: 1px solid var(--line-card);
 }
 
+.waiting {
+  composes: ui quiet from "../type.module.css";
+}
+
 .space {
   flex: 1;
 }

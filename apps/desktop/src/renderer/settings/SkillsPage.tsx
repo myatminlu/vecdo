@@ -4,6 +4,7 @@ import { isSamePath } from '../../shared/paths.ts'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
+import { BeginOrCancel } from '../parts/BeginOrCancel.tsx'
 import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
 import { PermissionHere } from '../permission/FullPermission.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -229,6 +230,8 @@ function ServerRow({
   const [busy, setBusy] = useState<string | null>(null)
   const [sure, setSure] = useState(false)
   const status = serverStatus(server)
+  /** Its page is open in the browser, whoever began that, like another window. */
+  const signingIn = server.signingIn || busy === 'login'
   // With full permission none of them asks: what a tool may do says more then.
   const full = useContext(PermissionHere)?.settings?.fullPermission === true
 
@@ -377,17 +380,23 @@ function ServerRow({
           {server.status !== 'direct' && (
             <div className={styles.buttons}>
               {hasSignIn(server) && (
-                <Button
-                  look="secondary"
+                <BeginOrCancel
+                  runs={signingIn}
+                  begin={server.status === 'login' ? 'Sign in' : 'Sign in again'}
                   disabled={busy !== null}
-                  onClick={() => void act('login', () => client.request('mcp.login', { id: server.id }))}
-                >
-                  {busy === 'login'
-                    ? 'Waiting for the browser…'
-                    : server.status === 'login'
-                      ? 'Sign in'
-                      : 'Sign in again'}
-                </Button>
+                  onBegin={() => void act('login', () => client.request('mcp.login', { id: server.id }))}
+                  onCancel={() =>
+                    client.request('mcp.stopLogin', { id: server.id, all: true }).then(
+                      () => {},
+                      (error: unknown) => onProblem(messageOf(error)),
+                    )
+                  }
+                />
+              )}
+              {signingIn && (
+                <span className={styles.waiting} role="status">
+                  Waiting for the browser…
+                </span>
               )}
               <span className={styles.space} />
               {removeButton}

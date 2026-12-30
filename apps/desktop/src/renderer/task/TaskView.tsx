@@ -645,13 +645,17 @@ export function TaskView({
 
   /**
    * Signs the login of the task in to an MCP server, by the name an agent gave it in its status, like Settings › MCP and
-   * skills does: the sign-in page opens in the browser, and this answers when the user is done.
+   * skills does: the sign-in page opens in the browser, and this answers when the user is done, or has cancelled it.
    */
-  const signIn = useSteady(async (name: string) => {
+  const signIn = useSteady(async (name: string, signal: AbortSignal) => {
     const server = data.servers.find((one) => one.name.toLowerCase() === name.toLowerCase())
     if (!server) throw new Error(`${name} is not among the MCP servers of Settings › MCP and skills.`)
     const accountId = chat.lastTurn?.accountId ?? next?.account.id
-    const after = await client.request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
+    const stop = () => void client.request('mcp.stopLogin', { id: server.id, all: true }).catch(() => {})
+    signal.addEventListener('abort', stop, { once: true })
+    const after = await client
+      .request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
+      .finally(() => signal.removeEventListener('abort', stop))
     // Done in the browser is not yet signed in: only what the engine says now counts, like when an account is added.
     const problem = signInProblem(after, accountId ?? null)
     if (problem) throw new Error(problem)
