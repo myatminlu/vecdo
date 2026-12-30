@@ -318,7 +318,7 @@ export const isHarmlessName = (name: string): boolean =>
   )
 
 const reads: Shows = (args) =>
-  args.every((arg, n) => /^-[rs]*[ptnd]?$/.test(arg) || isHarmlessName(arg) || /^-[rs]*[ptnd]$/.test(args[n - 1] ?? ''))
+  args.every((arg, n) => /^-[rs]*[ptnd]?$/.test(arg) || isScriptName(arg) || /^-[rs]*[ptnd]$/.test(args[n - 1] ?? ''))
 const SET_OPTIONS = /^(pipefail|errexit|nounset|xtrace|verbose|noglob|noclobber)$/
 const sets: Shows = (args) =>
   args.length > 0 &&

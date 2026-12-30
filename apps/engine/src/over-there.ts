@@ -679,7 +679,7 @@ function programAt(words: readonly string[]): number | null {
     const word = words[n]
     if (word === undefined) return words.length
     if (ASSIGNMENT.test(word)) {
-      if (!isHarmlessName(/^(\w+)=/.exec(word)?.[1] ?? '')) return null
+      if (!isHarmlessSetting(word)) return null
       n++
       continue
     }
@@ -747,7 +747,7 @@ function inContainer(
   for (; /^-/.test(words[n] ?? ''); n++) {
     const word = words[n] ?? ''
     if (/^-[itT]+$|^--(interactive|tty|no-tty|no-TTY|rm)$/.test(word)) passes ||= /^-\w*i|^--interactive/.test(word)
-    else if (/^(-e|--env)$/.test(word)) clear &&= isHarmlessName((words[++n] ?? '').replace(/=.*/s, ''))
+    else if (/^(-e|--env)$/.test(word)) clear &&= isHarmlessSetting(words[++n] ?? '')
     else if (/^(-u|--user|-w|--workdir|--index|--network|--net)$/.test(word)) n++
     else if (!/^(-u\S+|--(user|workdir|index|network|net)=\S+)$/.test(word)) clear = false
   }
@@ -766,6 +766,7 @@ function runs(line: Line, words: readonly string[], call: Call, input: Comes): v
   const wrappers = words.slice(0, start).filter((word) => !ASSIGNMENT.test(word))
   if (strict === null || given(line, wrappers, call) === null) found.unclear ??= shown
   const [path = '', ...args] = words.slice(start)
+  if (path === 'for' && /^PG/.test(args[0] ?? '')) found.unclear ??= shown
   if (path === '' || SHAPES.has(path)) return
   const inner = inContainer(words)
   // A script there by its name.
@@ -1088,6 +1089,16 @@ const OF_A_KEY = /\$\{?\w*(?:PASS|PWD|SECRET|TOKEN|KEY)/i
 const OWN_HOST = /^\$\{?\w+\}?(?::[\w${}]*)?$/
 const NEAR =
   /^(?:[\w-]*|\/.*|127\.[\d.]+|\[?::1\]?|[\w.-]+\.localhost|(?:host|gateway)\.(?:docker|containers)\.internal)(?::\d+)?$/
+/**
+ * Whether name=value in front of a program, or for a container, changes nothing of what it does. Those of the clients of
+ * PostgreSQL say where these go and as whom, so they stand there as they are, but for the password.
+ */
+function isHarmlessSetting(word: string): boolean {
+  const [, name = '', value = ''] = /^(\w+)(?:=(.*))?$/s.exec(word) ?? []
+  if (!isHarmlessName(name)) return false
+  if (!/^PG(?!PASSWORD$)/.test(name)) return true
+  return word.includes('=') && !/[$`]/.test(value) && (name !== 'PGHOST' || NEAR.test(value))
+}
 /** Where a client is told its user or its database, and its password. */
 const LOGIN = /^(-[UudDnp]|--(username|user|dbname|database|port))$|^(-[UudD].|--(username|user|dbname|database|port)=)/
 const PASSWORD = /^(-p.|--pass(word)?=)/

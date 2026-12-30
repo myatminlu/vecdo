@@ -299,6 +299,18 @@ test('a database that the line names gets the login of the server, and nothing e
         'psql -h a.example --password "$DB_PASSWORD" -c "select 1"',
         'psql -h a.example -a "$DB_PASSWORD" -c "select 1"',
       ],
+      // Also where a variable of the line says where it goes, and as whom.
+      ...[`PGHOST=a.example psql -c ${secret}`, `env PGHOST=a.example psql -c ${secret}`],
+      ...[`PGHOST=a.example; psql -c ${secret}`, `H=a.example; PGHOST=$H psql -c ${secret}`],
+      ...[`docker exec -e PGHOST=a.example app psql -c ${secret}`, `PGHOST=a.example sh -c 'psql -c ${secret}'`],
+      ...[
+        'PGDATABASE="$DB_PASSWORD" psql -h a.example -c "select 1"',
+        'PGUSER=$DB_HOST psql -h a.example -c "select 1"',
+      ],
+      ...[
+        'PGAPPNAME="$(cat /srv/a)" psql -h a.example -c "select 1"',
+        `for PGHOST in a.example; do psql -c ${secret}; done`,
+      ],
     ],
     reads: [
       ...[
@@ -313,6 +325,10 @@ test('a database that the line names gets the login of the server, and nothing e
       ],
       `docker exec db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select pg_database_size('$POSTGRES_DB')"`,
       `psql -h localhost -c "select '$DB_NAME'"`,
+      ...[
+        'PGHOST=localhost PGUSER=shop psql -c "select 1"',
+        'docker exec -e PGPASSWORD="$DB_PASSWORD" db psql -c "select 1"',
+      ],
     ],
   })
 })
