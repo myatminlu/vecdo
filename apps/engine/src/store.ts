@@ -1390,11 +1390,7 @@ export class Store {
     const { [chatId]: before, ...others } = this.#ofChats<T>(key)
     if (of === null && before === undefined) return
     const value = of === null ? others : { ...others, [chatId]: of }
-    this.#db
-      .insert(settings)
-      .values({ key, value })
-      .onConflictDoUpdate({ target: settings.key, set: { value } })
-      .run()
+    this.#db.insert(settings).values({ key, value }).onConflictDoUpdate({ target: settings.key, set: { value } }).run()
     this.#kept.set(key, value)
   }
 
