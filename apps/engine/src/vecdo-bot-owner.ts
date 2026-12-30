@@ -452,7 +452,9 @@ function knownOfAll(says: RegExp, stops: boolean): RegExp {
   const you = String.raw`(?<=^|[,.!:] ?|\b(?:now|ok|okay|so|and|please|back|hey|hi|hello) )(?:you (?:can|may)|i(?:'d| would)? (?:like|need|want) (?:you )?to)`
   const can = String.raw`(?:${you}|\b(?:can|may))(?= \S)(?<!(?:${says.source})[^,.:;!?]{0,60})`
   const rest = [POLITE, GESTURE, stops ? ALL : ALL_PAUSED].map(({ source }) => source)
-  return new RegExp([KINDLY.source, says.source, can, ...rest].join('|'), 'gu')
+  // A syllable of Burmese is known as a whole: "လေ" is not in "လေးခု", nor "ပြန်စ" in "ပြန်စစ်ပါ", which is "check again".
+  const whole = String.raw`(?![\u102b-\u103e]|[\u1000-\u1021]\u1037?\u103a)`
+  return new RegExp(`(?:${[KINDLY.source, says.source, can, ...rest].join('|')})${whole}`, 'gu')
 }
 
 const HELLO =
@@ -461,7 +463,7 @@ const HELLO_IN_BURMESE = 'ဟေ့|မင်္ဂလာပါ|ကျေးဇ�
 /** How soon, and in what way. */
 const SOON =
   '(?:(?:right|for) )?now|(?:right|straight) away|at (?:once|the same time(?! as))|immediately|quickly|asap|again|as before|everywhere'
-const SOON_IN_BURMESE = '(?:အ|ယ)?ခု|ချက်ချင်း|အမြန်(?:ဆုံး)?|မြန်မြန်|ခဏ(?:လေး)?|ခေတ္တ|(?:တစ်|တ)(?:ခါတည်း|ပြိုင်နက်)'
+const SOON_IN_BURMESE = '(?:အ|ယ)?ခု|ချက်ချင်း|အမြန်(?:ဆုံး)?|မြန်မြန်|ခဏ(?:လေး|လောက်)?|ခေတ္တ|(?:တစ်|တ)(?:ခါတည်း|ပြိုင်နက်)'
 /** What stands around a verb in Burmese, or after a word like "now". */
 const PARTICLES = 'ကို|တွေ|များ|လည်း|ပဲ|ပေး|လိုက်|တော့|ဦး|အုံး|ကြ|ခိုင်း|လုပ်|ပြန်|လေ'
 /** "Sir" and "madam" after what they say, but "you" and "your" before the rest. */
@@ -476,7 +478,7 @@ const POLITE = wordsOf(
     String.raw`${SOON}|hang on|(?<=\bhold )on|on(?= hold\b)|put(?= (?:all|every))|let(?:'s| us|(?= (?:all|every)))`,
   ].join('|'),
   [
-    `${PARTICLES}|${SIR}|ပါ|(?<=စ)တင်|ရအောင်|လို့ရ(?:ပါ)?ပြီ|စမ်း(?=ပါ|ကွာ?|[!။]*$)`,
+    `${PARTICLES}|${SIR}|ပါ|(?<=စ)တင်|ရအောင်|လို့ရ(?:ပါ)?ပြီ|(?<!ပြန်)စမ်း(?=ပါ|ကွာ?|[!။]*$)`,
     // Only after a verb: "ထားလိုက်ပါတော့" by itself is "never mind", and "အားလုံးကို ထား" leaves them as they are.
     '(?<!^|[,.!၊] ?|ပါ|လိုက်|တော့|လုံး|ကုန်|ကို|တွေ|များ)ထား|အလုပ်(?=(?:ပြန်|ဆက်)?လုပ်)',
     `${HELLO_IN_BURMESE}|ကျေးဇူး(?:ပြုပြီး|ပြု၍)?|နော်|ဗျာ?|ကွာ?|ရေ`,

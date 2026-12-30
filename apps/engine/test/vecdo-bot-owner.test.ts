@@ -270,6 +270,7 @@ test('who plainly asks for all of them gets all, in the words that people use fo
     အားလုံး ရပ်
     အကုန်ရပ်!!
     အားလုံး ခဏရပ်ထားလိုက်ပါ
+    task အားလုံးကို ခဏလောက် ရပ်ထားပေးပါ
     task တွေ အားလုံးကို ရပ်ထားပေးပါ
     အလုပ်တွေ အကုန် ရပ်ခိုင်းထားပါ
     app တစ်ခုလုံး ရပ်ထားလိုက်`)
@@ -335,6 +336,9 @@ test('a word that may mean fewer of them never means all: it is told, wherever i
     'ရှင် ရပ်ထားတာတွေ အားလုံး ပြန်စပါ': 'ရှင်ရပ်ထားတာ',
     'ရှင့် task တွေ အားလုံး ပြန်စပါ': 'ရှင့် task',
     'အခု task တွေ အားလုံး ပြန်စပါ': 'အခု task',
+    'task လေးခု အားလုံး ပြန်စပါ': 'task လေး',
+    'task အားလုံး ပြန်စစ်ပါ': 'စစ်',
+    'အားလုံး ပြန်စမ်းပါ': 'စမ်း',
   }
   const names = ['Vecdo', 'Vecdo Bot', 'Shop', 'App']
   for (const [text, beside] of Object.entries(fewer)) {
