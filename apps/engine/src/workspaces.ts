@@ -1218,9 +1218,12 @@ export class Workspaces {
     return this.#alone(part.queue, () => treeAfresh(part.path, this.#indexOf(part)))
   }
 
-  /** Where origin of the task's own folder is, like https://github.com/me/shop.git. `null` without one. */
-  async origin(workspaceId: string): Promise<string | null> {
-    const { path } = this.#part(workspaceId)
+  /**
+   * Where origin of the task's own folder is, like https://github.com/me/shop.git, or of its folder of another
+   * `repository`. `null` without one.
+   */
+  async origin(workspaceId: string, repository: string | null = null): Promise<string | null> {
+    const { path } = this.#part(workspaceId, repository)
     return (await git(path, 'remote', 'get-url', 'origin').catch(() => '')) || null
   }
 

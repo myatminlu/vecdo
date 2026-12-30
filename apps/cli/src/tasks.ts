@@ -8,16 +8,20 @@ import {
   type Chat,
   type Effort,
   type Family,
+  GOES_ON_SOON,
   newTaskModel,
   newTaskStart,
   type Project,
   mostLeft as protocolMostLeft,
   startWith as protocolStartWith,
+  STATE_NAMES,
   type Start,
   type StartSettings,
+  stateOf,
   taskName,
   usualAccounts,
   type Workspace,
+  whatIsLeft,
 } from '@vecdo/protocol'
 
 // What the commands and the interactive screen have in common. The rules that every client follows are in
@@ -58,6 +62,37 @@ export async function listTasks(client: EngineClient): Promise<Task[]> {
     const chat = chats.findLast((c) => c.workspaceId === workspace.id)
     return chat ? [{ workspace, chat }] : []
   })
+}
+
+/** How a task stands in words, as the app shows it by a mark (`stateOf`), and what is left of it in one line. */
+export function standsNow(chat: Chat): { is: string; left: string | null } {
+  const { text, more } = whatIsLeft(chat) ?? { text: null, more: 0 }
+  const left = text && `${text.replace(/\s+/g, ' ').trim()}${more > 0 ? ` +${more}` : ''}`
+  return { is: (chat.lined ? GOES_ON_SOON : STATE_NAMES[stateOf(chat).is]).toLowerCase(), left }
+}
+
+/** What a task needs from the user, with what it is about, like how many more things it asks. */
+export interface Need {
+  task: Task
+  text: string
+  about: string
+}
+
+/**
+ * What needs the user besides the decisions for which an agent waits, which are asked by themselves: what the last answer
+ * of a task asks, what only they can do, and what does not go on without them. It is what the Decision Box of the app
+ * has too, with what holds an agent up first. What is set aside for them has a list of its own: `vecdo aside`.
+ */
+export function needsOf(tasks: Task[]): Need[] {
+  const needs = tasks.flatMap((task): (Need & { last: boolean })[] => {
+    const { is, waitsFor, what, detail, asks } = stateOf(task.chat)
+    if (is !== 'needs' || waitsFor === 'step' || (waitsFor === 'answer' && !asks)) return []
+    if (!asks) return [{ task, text: what ?? STATE_NAMES.needs, about: detail ?? '', last: false }]
+    const more = asks.count > 1 ? `, and ${asks.count - 1} more` : ''
+    const about = `${waitsFor === 'you' ? 'For you to do' : 'Asked at the end of its answer'}${more}`
+    return [{ task, text: detail ?? what ?? '', about, last: task.chat.status !== 'running' }]
+  })
+  return needs.toSorted((a, b) => Number(a.last) - Number(b.last))
 }
 
 export async function findTask(client: EngineClient, name?: string): Promise<Task> {

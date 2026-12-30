@@ -37,7 +37,7 @@ import type { Runner } from './runner.ts'
 import { numbersOther, sameWork, type Work } from './same-work.ts'
 import type { Skills } from './skills.ts'
 import type { StandingOrder } from './standing-order.ts'
-import type { Found, Store } from './store.ts'
+import type { Found, KnownPull, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -580,7 +580,10 @@ export class BotTools {
   /** The repository of a project on GitHub, by what its tasks say. */
   async #repositoryOf(projectId: string): Promise<string> {
     const tasks = this.#store.listWorkspaces().filter((one) => one.projectId === projectId && one.archivedAt === null)
-    const known = this.#bot.pulls().find(({ workspaceId, repo }) => repo && tasks.some(({ id }) => id === workspaceId))
+    // Not one of another repository in which a task has a folder too (`beside`).
+    const isOfIt = ({ workspaceId, repo, beside }: KnownPull) =>
+      repo !== undefined && beside === undefined && tasks.some(({ id }) => id === workspaceId)
+    const known = this.#bot.pulls().find(isOfIt)
     if (known?.repo) return known.repo
     for (const { id } of tasks.toReversed()) {
       const origin = await this.#workspaces.origin(id).catch(() => null)

@@ -21,6 +21,9 @@ import {
   PERMISSION,
   type Project,
   type Settings,
+  stateOf,
+  type TaskIs,
+  taskIs,
   unaskedTasks,
   unguardedWords,
   type VecdoBot,
@@ -185,8 +188,6 @@ export interface BotSide {
   led: string[]
   /** Everything as it is handed over at once, for the mark on the projects that came with it. */
   everything: VecdoBot['everything']
-  /** What the user dropped of what the last answers of tasks ask, which the Decision Box leaves out. */
-  dropped: NonNullable<VecdoBot['board']['dropped']>
   /** This computer while only the bot has its chat there: an empty project that the user never asked for. */
   hides: string | null
 }
@@ -230,8 +231,7 @@ export function sideOf(
   const used = data.workspaces.some(({ id, projectId }) => projectId === computer && id !== bot.workspaceId)
   const hides = bot.workspaceId && !used ? computer : null
   const all = bot.on ? (bot.everything ?? null) : null
-  const dropped = bot.board?.dropped ?? []
-  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, dropped, hides }
+  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, hides }
 }
 
 /** The quiet words beside its name, like "Saya · Opus 5.5 · 31 wake-ups today". */
@@ -287,6 +287,15 @@ export function haltedWords(
  * every screen read this, and the window never fails for it.
  */
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
+
+/**
+ * How much is set aside for the user in tasks that go on meanwhile. A task that has ended and only waits for their yes
+ * needs them, so it stands in the Decision Box itself.
+ */
+export function asideMeanwhile(bot: VecdoBot | null, chats: readonly Chat[]): number {
+  const needs = new Set(chats.flatMap((chat) => (stateOf(chat).is === 'needs' ? [chat.id] : [])))
+  return (listedAside(bot) ?? []).filter(({ chatId }) => !needs.has(chatId)).length
+}
 
 /**
  * What tasks ask at the end of an answer and Vecdo Bot left to the user, on the same list, without what they took off it
@@ -449,7 +458,7 @@ const inFull = (allowed: Allowed): readonly MayDo[] => [
 export const mayDo = (allowed: Allowed): readonly MayDo[] => (allowed.full ? inFull(allowed) : whenAsked(allowed))
 
 /** The colour of a state on the board, one of the status colours of the app. */
-export type Tone = 'working' | 'next' | 'paused' | 'waiting' | 'done' | 'failed'
+export type Tone = 'working' | 'next' | 'watching' | 'paused' | 'waiting' | 'done' | 'failed'
 
 export interface BoardRow {
   key: Tone
@@ -462,48 +471,45 @@ export function boardRows({ board, stopped }: VecdoBot): BoardRow[] {
   const rows: BoardRow[] = [
     { key: 'working', name: 'Working', tasks: board.working },
     { key: 'next', name: GOES_ON_SOON, tasks: board.lined ?? [] },
+    // Nobody has to do anything for these, like for one whose pull request is being checked.
+    { key: 'watching', name: 'Watching', tasks: board.watching ?? [] },
     { key: 'paused', name: 'Paused', tasks: board.paused },
     { key: 'waiting', name: 'Waiting for you', tasks: board.waiting },
     { key: 'done', name: 'Finished today', tasks: board.finished },
     { key: 'failed', name: 'Failed', tasks: board.failed },
   ]
+  const isQuiet = (key: Tone) => key === 'next' || key === 'watching' || key === 'paused'
   return rows.filter(
-    ({ key, tasks }) =>
-      tasks.length > 0 || (key !== 'next' && key !== 'paused') || (key === 'paused' && stopped?.by === 'user'),
+    ({ key, tasks }) => tasks.length > 0 || !isQuiet(key) || (key === 'paused' && stopped?.by === 'user'),
   )
 }
 
-/** How a task on the board stands, in a word, and its colour. */
-export function taskWord({ status, asksBot, lined }: Pick<BotTask, 'status' | 'asksBot' | 'lined'>): {
+const TASK_WORDS: Record<TaskIs, { text: string; tone: Tone | null }> = {
+  new: { text: 'New', tone: null },
+  works: { text: 'Working', tone: 'working' },
+  needs: { text: 'Waits for you', tone: 'waiting' },
+  watches: { text: 'Watching', tone: 'watching' },
+  problem: { text: 'Failed', tone: 'failed' },
+  paused: { text: 'Paused', tone: 'paused' },
+  stopped: { text: 'Stopped', tone: null },
+  done: { text: 'Done', tone: 'done' },
+}
+
+/** How a task on the board stands, in a word, and its colour: as the lists of the board have it. */
+export function taskWord(task: Pick<BotTask, 'status' | 'state' | 'asksBot' | 'lined'>): {
   text: string
   tone: Tone | null
 } {
   // What only the bot is asked waits for nobody yet, as in the lines of the board.
-  if (asksBot) return { text: 'Working', tone: 'working' }
+  if (task.asksBot) return TASK_WORDS.works
   // Also one that a turn runs in already, whose agent waits until this computer has room for it.
-  if (lined) return { text: GOES_ON_SOON, tone: 'next' }
-  switch (status) {
-    case 'running':
-      return { text: 'Working', tone: 'working' }
-    case 'waiting':
-      return { text: 'Waits for you', tone: 'waiting' }
-    case 'failed':
-      return { text: 'Failed', tone: 'failed' }
-    case 'interrupted':
-      return { text: 'Cut off', tone: 'failed' }
-    case 'finished':
-      return { text: 'Done', tone: 'done' }
-    case 'paused':
-      return { text: 'Paused', tone: 'paused' }
-    case 'stopped':
-      return { text: 'Stopped', tone: null }
-    default:
-      return { text: 'New', tone: null }
-  }
+  if (task.lined) return { text: GOES_ON_SOON, tone: 'next' }
+  const is = taskIs(task)
+  return is === 'problem' && task.status === 'interrupted' ? { text: 'Cut off', tone: 'failed' } : TASK_WORDS[is]
 }
 
 /** Which state of a main chat and its tasks shows for all of them: what needs someone first. */
-const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'next', 'paused', 'done']
+const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'next', 'watching', 'paused', 'done']
 
 /** How a main chat stands with all of its tasks: like "1 / 3 done", in the colour of what needs someone first. */
 export function familyWord({ main, tasks, done, of }: BotFamily): { text: string; tone: Tone | null } {

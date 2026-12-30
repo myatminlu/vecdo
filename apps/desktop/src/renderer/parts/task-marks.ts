@@ -1,0 +1,84 @@
+import {
+  type Chat,
+  GOES_ON_SOON,
+  STATE_NAMES,
+  type Stood,
+  stateOf,
+  type TaskIs,
+  type WhatIsLeft,
+  whatIsLeft,
+} from '@vecdo/protocol'
+import { urlIn, withoutUrl } from '../task/left.ts'
+
+// How a task looks in a list: the mark in front of it, and what is left of it in one line. Both say what the engine says
+// of the task (`stateOf`), so that no two places of the app disagree. No React here, so that tests can check it.
+
+/**
+ * What the mark in front of a task shows: how it stands, with two of these told apart. `asks`: it needs the user, but it
+ * holds no agent up, like a question at the end of an answer. `next`: it works in a moment, at its turn (`Chat.lined`).
+ */
+export type MarkIs = TaskIs | 'asks' | 'next'
+
+/** What each mark says, for the pointer that rests on it and for who hears the screen: the mark itself has no words. */
+export const NAME_OF_MARK: Record<MarkIs, string> = {
+  ...STATE_NAMES,
+  // Told apart in words too, like by the two marks.
+  needs: `${STATE_NAMES.needs} now`,
+  asks: STATE_NAMES.needs,
+  next: GOES_ON_SOON,
+}
+
+/** The colour of how a task stands, for what shows it besides its mark, like its number. */
+export type MarkTone = 'waiting' | 'running' | 'failed' | 'done' | 'quiet'
+
+export function toneOfMark(is: MarkIs): MarkTone {
+  if (is === 'needs' || is === 'asks') return 'waiting'
+  if (is === 'works') return 'running'
+  if (is === 'problem') return 'failed'
+  return is === 'done' ? 'done' : 'quiet'
+}
+
+/** Whether an agent waits for the user, or a task cannot go on without them: not for what an ended answer asks. */
+export function holdsUp(chat: Stood): boolean {
+  const { is, waitsFor, asks } = stateOf(chat)
+  return is === 'needs' && waitsFor !== 'step' && (asks === undefined || chat.status === 'running')
+}
+
+export function markOf(chat: Stood): MarkIs {
+  const { is } = stateOf(chat)
+  if (is === 'needs') return holdsUp(chat) ? 'needs' : 'asks'
+  return is === 'works' && chat.lined ? 'next' : is
+}
+
+/** Whether nothing is open in a task, so that it may be put away with others. Also one in which nobody wrote yet. */
+export function hasNothingOpen(chat: Stood): boolean {
+  const { is } = stateOf(chat)
+  return is === 'done' || is === 'new'
+}
+
+/** A question as one line of a list: without its address, and without the marks of Markdown. */
+const inOneLine = (text: string) =>
+  withoutUrl(text, urlIn(text)).replace(/[*`]+/g, '').replace(/\s+/g, ' ').trim() || text
+
+/**
+ * What is left of a task, for the line under its title. `null` where its mark says all, so that a list stays as short as
+ * it was.
+ */
+export function leftLine(chat: Stood, now = Date.now()): WhatIsLeft | null {
+  const left = whatIsLeft(chat, now)
+  return left && stateOf(chat).is === 'needs' ? { ...left, text: inOneLine(left.text) } : left
+}
+
+/** The same in words with the name of its state, like "Watching: Checks run on #12", for where no line shows it. */
+export function standsWords(chat: Stood, now = Date.now()): string {
+  const left = leftLine(chat, now)
+  const { is, what } = stateOf(chat)
+  const says = left ? `${left.text}${left.more > 0 ? ` +${left.more}` : ''}` : is === 'works' ? null : what
+  const name = NAME_OF_MARK[markOf(chat)]
+  return says ? `${name}: ${says}` : name
+}
+
+/** Whether the last answer of a task that is done only mentions something, which nobody has to do: how many things. */
+export function notesOf(chat: Pick<Chat, 'state'>): number {
+  return chat.state?.is === 'done' ? (chat.state.notes ?? 0) : 0
+}

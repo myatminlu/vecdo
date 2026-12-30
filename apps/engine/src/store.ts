@@ -402,13 +402,17 @@ const awaySince = (from: number, since = from, between: AwayTime['between'] = []
  * A pull request as GitHub said it at the last look, and since when it is so. `passed`: its checks were green on this
  * commit, which its state does not say any more once it is merged. `covers`: the last turn of its task, when the folders
  * of the task then had exactly this commit and nothing besides, so that the word of GitHub is about all that it did.
- * `repo` and `branch`: where it is and from what branch. `files`: what it changes (bot-pull-line.ts).
+ * `repo` and `branch`: where it is and from what branch. `beside`: the name of its repository, where that is another one
+ * than the task's own folder has. `files`: what it changes (bot-pull-line.ts). `endedAt`: when it was merged or closed, as
+ * GitHub says.
  */
 export type KnownPull = BotPull & {
   since: number
+  endedAt?: number
   passed?: boolean
   covers?: string
   repo?: string
+  beside?: string
   branch?: string
   files?: { count: number; paths: string[] }
 }
@@ -520,8 +524,6 @@ const ENDS_REST = new Set<TurnEvent['type']>([
 ])
 
 /** The first thing that an answer asks the user in one line, and how many there are. `null` when it asks nothing. */
-export const todoIn = (answer: string | null) => todoOfAsks(asksIn(answer))
-
 export function todoOfAsks(asks: readonly Ask[]): { text: string; count: number } | null {
   const [first] = asks
   if (first === undefined) return null
@@ -529,7 +531,7 @@ export function todoOfAsks(asks: readonly Ask[]): { text: string; count: number 
   return { text: line.length > TODO_CHARS ? `${line.slice(0, TODO_CHARS - 1)}…` : line, count: asks.length }
 }
 
-/** How long the point of `todoIn` is at most: it is for one line of a list, and goes with every change of its chat. */
+/** How long that point is at most: it is for one line of a list, and goes with every change of its chat. */
 const TODO_CHARS = 300
 
 /**
@@ -954,9 +956,12 @@ export class Store {
     return this.#db.select({ id: botLog.id }).from(botLog).where(eq(botLog.id, id)).get() !== undefined
   }
 
-  /** Forgets what Vecdo Bot did before a time. */
-  forgetBotLog(before: number): void {
-    this.#db.delete(botLog).where(lt(botLog.at, before)).run()
+  /** Forgets what Vecdo Bot did before a time, but for the rows with these ids (`keeps`). */
+  forgetBotLog(before: number, keeps: string[]): void {
+    this.#db
+      .delete(botLog)
+      .where(and(lt(botLog.at, before), notInArray(botLog.id, keeps)))
+      .run()
   }
 
   /**
@@ -1054,6 +1059,11 @@ export class Store {
       .map((task) => (task.handedAt === null || this.#isHanded(task, now) ? task : { ...task, handedAt: null }))
     const projects = everything ? this.listProjects() : this.handedProjects(now)
     return [tasks, { botId, projects, placeOf: (chatId) => places.get(chatId), everything }]
+  }
+
+  /** The tasks of these chats, by their workspaces. */
+  placesOf(chatIds: ReadonlySet<string>): Set<string> {
+    return new Set([...this.#places()].flatMap(([id, workspaceId]) => (chatIds.has(id) ? [workspaceId] : [])))
   }
 
   /** The task of each chat. */
@@ -2687,21 +2697,53 @@ export class Store {
     return known.unasked ? { ...known.rests, todo: null } : known.rests
   }
 
-  /** What of these questions waits for the user, in one line: without what they dropped. */
-  #todoOf(chatId: string, asks: readonly Ask[]): ReturnType<typeof todoOfAsks> {
-    const dropped = droppedOf(this, chatId, asks, Date.now())
+  /** What of these questions waits for the user, in one line: without what they dropped and what is settled. */
+  #todoOf(chatId: string, turnId: string, asks: readonly Ask[]): ReturnType<typeof todoOfAsks> {
+    const dropped = droppedOf(this, chatId, { turnId, asks: [...asks] })
     return todoOfAsks(asks.filter((_, n) => !dropped.has(n + 1)))
   }
 
-  /** The user dropped something of what a chat asks: while its agent only waits, clients hear what is left of it. */
-  asksDropped(chatId: string): void {
+  /**
+   * Something of what the last answer of a chat asks waits for the user no more (`settles`, each in its words), which its
+   * history says, with why: the user put it away, or the engine saw itself that it is settled (settled-asks.ts). A chat
+   * that they have read stays read, because nothing in it is new for them. While its agent only waits for its commands,
+   * clients hear what is left of it.
+   */
+  settles(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, why: string, settles: string[]): void {
+    const { chatId } = turn
+    const { lastSeq, readSeq } = this.getChat(chatId)
+    const text = [why, ...settles.map((one) => `“${one}”`)].join(settles.length === 1 ? ' ' : '\n')
+    this.append(turn, { type: 'notice', text, settles })
     const known = this.#resting.get(chatId)
-    if (!known?.rests?.todo) return
-    const left = this.#todoOf(chatId, known.asks ?? [])
-    const todo = left && { ...left, at: known.rests.todo.at }
-    this.#resting.set(chatId, { ...known, rests: { ...known.rests, todo }, asked: todo })
-    this.#chatChanged(chatId)
+    if (known?.rests?.todo) {
+      const left = this.#todoOf(chatId, known.turnId, known.asks ?? [])
+      const todo = left && { ...left, at: known.rests.todo.at }
+      this.#resting.set(chatId, { ...known, rests: { ...known.rests, todo }, asked: todo })
+      this.#chatChanged(chatId)
+    }
+    if (readSeq !== undefined && readSeq >= lastSeq) this.readChat(chatId, this.getChat(chatId).lastSeq)
   }
+
+  /** What the history of a turn says that is settled of what it asks, and since when (`settles`). */
+  settledIn(turnId: string): readonly { text: string; at: number }[] {
+    const known = this.#settled.get(turnId)
+    if (known) return known
+    const isSettled = sql`${events.event} like ${'{"type":"notice"%"settles":%'}`
+    const rows = this.#db
+      .select({ at: events.at, event: events.event })
+      .from(events)
+      .where(and(eq(events.turnId, turnId), isSettled))
+      .all()
+    const settled = rows.flatMap(({ at, event }) =>
+      event.type === 'notice' ? (event.settles ?? []).map((text) => ({ text, at })) : [],
+    )
+    if (this.#settled.size >= 1_000) this.#settled.delete(this.#settled.keys().next().value ?? '')
+    this.#settled.set(turnId, settled)
+    return settled
+  }
+
+  /** What `settledIn` read before, by the turn, until something more of it is settled. */
+  readonly #settled = new Map<string, readonly { text: string; at: number }[]>()
 
   /**
    * What a chat asks the user while its agent only waits, also where they are not asked now, with what they dropped of
@@ -2728,9 +2770,9 @@ export class Store {
     return passed
   }
 
-  /** How many points the last answer of a chat left to the user (`decide` of its status). */
-  asksOf({ lastTurn }: Pick<Chat, 'lastTurn'>): number {
-    return (lastTurn && todoIn(lastWords(this.readTurn(lastTurn.id)))?.count) ?? 0
+  /** How many points the last answer of a chat left to the user and nobody settled (`decide` of its status). */
+  asksOf({ id, lastTurn }: Pick<Chat, 'id' | 'lastTurn'>): number {
+    return (lastTurn && this.#todoOf(id, lastTurn.id, asksIn(lastWords(this.readTurn(lastTurn.id))))?.count) ?? 0
   }
 
   /**
@@ -2751,7 +2793,7 @@ export class Store {
       }
       const now = Date.now()
       const asks = asksIn(lastWords(this.readTurn(turnId)))
-      const left = this.#todoOf(chatId, asks)
+      const left = this.#todoOf(chatId, turnId, asks)
       const todo = left && { ...left, at: before?.asked?.text === left.text ? before.asked.at : now }
       const unasked = todo !== null && this.withoutAsking(chatId)
       this.#resting.set(chatId, { turnId, rests: { since: now, seq, jobs, todo }, asked: todo, asks, unasked })
@@ -3367,6 +3409,7 @@ export class Store {
       if (row) tx.insert(passed).values(row).run()
       return this.#insertEvent(tx, turn, event)
     })
+    if (event.type === 'notice' && event.settles) this.#settled.delete(turn.id)
     // Its agent ended its answer without what waited for the user: what it wants later is new. But what they refused
     // stays refused until they write there.
     if (event.type === 'turn.finished' && !hasRefused(this, turn.chatId)) this.asksNoMore(turn.chatId)
@@ -5039,9 +5082,15 @@ export class Store {
     return first?.event.type === 'turn.started' ? first.event : null
   }
 
-  /** Forgets what was sent or dropped before a time. */
+  /**
+   * Forgets what was sent or dropped before a time, but not that a main chat heard of the last turn of a task: only that
+   * says that what the task asks was passed on (`readBy` in while-away.ts).
+   */
   forgetWakes(before: number): void {
-    const done = and(inArray(wakes.status, ['sent', 'dropped']), lt(wakes.endedAt, before))
+    const last = this.listChats().flatMap(({ lastTurn }) => lastTurn?.id ?? [])
+    const about = sql`json_extract(${wakes.about}, '$.turnId')`
+    const isOver = or(eq(wakes.status, 'dropped'), ne(wakes.kind, 'task.finished'), notInArray(about, last))
+    const done = and(inArray(wakes.status, ['sent', 'dropped']), lt(wakes.endedAt, before), isOver)
     this.#db.delete(wakes).where(done).run()
   }
 

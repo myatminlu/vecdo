@@ -5,7 +5,7 @@ import { placeWords, pullLine } from './bot-pull-line.ts'
 import { isOpen, isUnderWay, mainOf, managesOf } from './managing.ts'
 import { type KnownPull, pointsOf, type RoundState, type Store } from './store.ts'
 import { clock, dayStart, goalsOf } from './vecdo-bot-board.ts'
-import { count, inLine, shortId } from './vecdo-bot-lines.ts'
+import { count, inLine, lowerFirst, shortId } from './vecdo-bot-lines.ts'
 import { endedAs, hasPassed, notFine } from './while-away.ts'
 
 // The round of Vecdo Bot, as the owner asked on 2026-12-26: what was left open in the tasks that it leads, and that nobody
@@ -186,8 +186,6 @@ function restingTasks(store: Store, known: OpenNow, now: number): Task[] {
 
 /** A question for which the bot has neither tried an answer nor left it to the user. */
 const isLeft = (question: Decision): boolean => !triedBefore(question) && !question.suggestion
-
-const lowerFirst = (text: string): string => `${text.charAt(0).toLowerCase()}${text.slice(1)}`
 
 /** What is open about a pull request, `null` when nothing is: it ended, or its checks still run. */
 function pullLeft(pull: KnownPull, place: PullPlace | undefined, now: number): { key: string; what: string } | null {

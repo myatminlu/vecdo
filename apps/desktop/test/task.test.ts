@@ -1,4 +1,4 @@
-import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, Decision, LeftToYou, Stood, TurnEvent } from '@vecdo/protocol'
 import { leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
@@ -40,6 +40,7 @@ import {
   withoutFolder,
   workedFor,
 } from '../src/renderer/task/transcript.ts'
+import { asking, stands, stood } from './states.ts'
 
 const chatId = crypto.randomUUID()
 const turnId = crypto.randomUUID()
@@ -716,28 +717,40 @@ test('tabs: an opened task is added once, as many as the user likes, and closing
   expect(withoutTab(['a'], 'a')).toEqual({ tabs: [], next: null })
 })
 
-test('a tab shows Pixel V while its agent works, and else a dot only for what the user has not seen yet', () => {
-  const claude = 'var(--agent-claude)'
+test('a tab shows Pixel V while its agent works, a dot for what the user has not seen yet, and else what is open in it', () => {
+  const colour = 'var(--agent-claude)'
+  const mark = (chat: Stood, readSeq: number | undefined, seen = false) =>
+    tabMark({ ...chat, lastSeq: 9, readSeq }, colour, seen)
   // Pixel V in the colour of its agent while it works, also when it is shown.
-  expect(tabMark({ status: 'running', lastSeq: 9, readSeq: 2 }, claude, false)).toEqual({
-    kind: 'working',
-    colour: claude,
-  })
-  expect(tabMark({ status: 'running', lastSeq: 9, readSeq: 9 }, claude, true)).toEqual({
-    kind: 'working',
-    colour: claude,
-  })
-  // Something new: blue, amber when it asks the user something.
-  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'answer' })
-  expect(tabMark({ status: 'failed', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'answer' })
-  expect(tabMark({ status: 'waiting', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'question' })
-  // Seen: nothing, also a question that still waits, and while it is shown in front before the engine has kept it.
-  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 9 }, claude, false)).toBeNull()
-  expect(tabMark({ status: 'waiting', lastSeq: 9, readSeq: 9 }, claude, false)).toBeNull()
-  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 4 }, claude, true)).toBeNull()
-  expect(tabMark({ status: 'new', lastSeq: 0, readSeq: 0 }, claude, false)).toBeNull()
+  const works = { is: 'works', colour, news: 'working' }
+  expect(mark(stood('running'), 2)).toEqual(works)
+  expect(mark(stood('running'), 9, true)).toEqual(works)
+  // Something new: a blue dot.
+  const fresh = { is: 'fresh', colour, news: 'answer' }
+  expect(mark(stood('finished'), 4)).toEqual(fresh)
+  expect(mark(stood('failed'), 4)).toEqual(fresh)
+  // What needs the user is amber until it is done: that they have seen it answers nothing.
+  const needs = { is: 'needs', colour, news: 'question' }
+  expect([mark(stood('waiting'), 4), mark(stood('waiting'), 9), mark(stood('waiting'), 9, true)]).toEqual([
+    ...[needs, needs, needs],
+  ])
+  const asks = stood('finished', { state: asking('Which green?') })
+  expect([mark(asks, 4), mark(asks, 9)]).toEqual([
+    { is: 'asks', colour, news: 'question' },
+    { is: 'asks', colour, news: 'question' },
+  ])
+  // Seen, and nothing is open in it: no mark, also while it is shown in front before the engine has kept that.
+  expect(mark(stood('finished'), 9)).toBeNull()
+  expect(mark(stood('finished'), 4, true)).toBeNull()
+  expect(mark(stood('stopped'), 9)).toBeNull()
+  expect(tabMark({ ...stood('new'), lastSeq: 0, readSeq: 0 }, colour, false)).toBeNull()
+  // Seen, and something is: that. Closing such a tab loses sight of no news.
+  expect(mark(stood('failed'), 9)).toEqual({ is: 'problem', colour, news: null })
+  const watched = stood('finished', { state: stands('watches', { waitsFor: 'checks', what: 'Checks run on #12' }) })
+  expect(mark(watched, 9)).toEqual({ is: 'watches', colour, news: null })
+  expect(mark(watched, 4)).toEqual(fresh)
   // An engine that does not keep what was seen: no dots.
-  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: undefined }, claude, false)).toBeNull()
+  expect(mark(stood('finished'), undefined)).toBeNull()
 })
 
 test('a new conversation opens in a tab right after the one shown, and its task takes that place when it is sent', () => {

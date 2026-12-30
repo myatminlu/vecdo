@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import type { Account, Family, Model } from '@vecdo/protocol'
+import type { Account, Chat, Family, Model, TaskState } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { cutOffTasks, startingFamilies, startWith, type Task } from '../src/tasks.ts'
+import { cutOffTasks, needsOf, standsNow, startingFamilies, startWith, type Task } from '../src/tasks.ts'
 
 /** A login that is signed in, with this much left of its plan. */
 function login(label: string, left: number, family: Family = 'claude'): Account {
@@ -125,4 +125,54 @@ test('going on with everything that was cut off leaves out what goes on by itsel
     ...{ cutOff: [mine], soon: 1 },
   })
   expect(cutOffTasks([])).toEqual({ cutOff: [], soon: 0 })
+})
+
+/** A task as the engine says that it stands. */
+const stands = (name: string, status: Chat['status'], state?: Partial<TaskState>): Task =>
+  ({
+    workspace: { id: name, name, branch: `vecdo/${name}` },
+    chat: {
+      ...{ id: name, status, title: name, lastTurn: null, waitingFor: null, updatedAt: 1 },
+      ...(state && { state: { is: 'done', what: null, detail: null, at: 1, ...state } }),
+    },
+  }) as unknown as Task
+
+test('a task stands in words as the app shows it by a mark, with what is left of it in one line', () => {
+  const says = (...task: Parameters<typeof stands>) => {
+    const { is, left } = standsNow(stands(...task).chat)
+    return left === null ? is : `${is}: ${left}`
+  }
+  const asks = { is: 'needs', waitsFor: 'answer', detail: 'Which\n runner?', asks: { count: 3, at: 1 } } as const
+  expect(says('a', 'finished', asks)).toBe('needs you: Which runner? +2')
+  expect(says('a', 'finished', { is: 'watches', what: 'Checks run on #12' })).toBe('watching: Checks run on #12')
+  expect(says('a', 'finished', { is: 'problem', what: 'Checks failed on #12' })).toBe(
+    'stopped by a problem: Checks failed on #12',
+  )
+  // Its turn has ended, and nothing is open: only then it is done.
+  expect(says('a', 'finished', { is: 'done', what: '#12 was merged' })).toBe('done')
+  expect(says('a', 'running')).toBe('working')
+  const lined = stands('a', 'interrupted')
+  lined.chat.lined = { since: 1, before: 0, waitsFor: 'turn' }
+  expect(standsNow(lined.chat)).toEqual({ is: 'goes on soon', left: null })
+})
+
+test('besides the decisions, what an answer asks and what only the user can do need them, what holds a task up first', () => {
+  const asks = (count: number) => ({ asks: { count, at: 1 } })
+  const tasks = [
+    stands('asks', 'finished', { is: 'needs', waitsFor: 'answer', detail: 'Which runner?', ...asks(3) }),
+    stands('one', 'finished', { is: 'needs', waitsFor: 'answer', detail: 'Merge #12?', ...asks(1) }),
+    stands('todo', 'running', { is: 'needs', waitsFor: 'you', detail: 'Allow the dialog', ...asks(1) }),
+    stands('limit', 'failed', { is: 'needs', waitsFor: 'you', what: 'At its limit, and does not go on by itself' }),
+    // These have their own lists: `vecdo decisions` asks what waits for an answer, and `vecdo aside` what is set aside.
+    stands('waits', 'waiting', { is: 'needs', waitsFor: 'answer', detail: 'Red?' }),
+    stands('step', 'finished', { is: 'needs', waitsFor: 'step', detail: 'Publish the page' }),
+    stands('watches', 'finished', { is: 'watches', what: 'Checks run on #12' }),
+    stands('done', 'finished', { is: 'done', notes: 2 }),
+  ]
+  expect(needsOf(tasks).map(({ task, text, about }) => [task.workspace.name, text, about])).toEqual([
+    ['todo', 'Allow the dialog', 'For you to do'],
+    ['limit', 'At its limit, and does not go on by itself', ''],
+    ['asks', 'Which runner?', 'Asked at the end of its answer, and 2 more'],
+    ['one', 'Merge #12?', 'Asked at the end of its answer'],
+  ])
 })

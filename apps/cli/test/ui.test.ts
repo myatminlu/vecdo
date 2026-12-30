@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
-import type { Family } from '@vecdo/protocol'
+import { type Family, stateOf } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../../engine/src/adapter.ts'
 import { ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
@@ -32,6 +32,16 @@ const wrapped = (text: string) =>
       .split(' ')
       .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
       .join('\\s+'),
+  )
+
+/** Until Vecdo knows that nothing is open in any task, like whether their project is on GitHub. */
+const allDone = (client: EngineClient) =>
+  vi.waitFor(
+    async () => {
+      const chats = await client.request('chat.list', {})
+      expect(new Set(chats.map((chat) => stateOf(chat).is))).toEqual(new Set(['done']))
+    },
+    { timeout: 20_000, interval: 100 },
   )
 
 /** An engine with two accounts that repeat what they hear, and a repository. */
@@ -349,14 +359,15 @@ test('a task keeps its account after a switch at a limit, and what was written w
   }
   await vi.waitFor(failed, { timeout: 20_000, interval: 100 }) // with every account
   await send('/tasks')
-  await sees(/please-fail +failed/)
+  // It has not failed for good, and the list says when it goes on, or what it waits for.
+  await sees(/please-fail +watching · shop · Claude \w+ · Waits until its limit resets/)
   terminal.type('please')
   terminal.type(ENTER)
   await sees(/── please-fail ─.*❯ and then this.*Limit reached/s)
 })
 
 test('another account, another model and another task are chosen from lists', async () => {
-  const { open, add } = await setup()
+  const { open, add, connect } = await setup()
   await add('claude', 'Claude 1')
   const { terminal, sees, send, text } = await open()
   await sees('Echo Parrot · Echo')
@@ -385,8 +396,9 @@ test('another account, another model and another task are chosen from lists', as
   await send('/new third')
   await sees(/── third ─.*Done in/s)
 
+  await allDone(await connect())
   await send('/tasks')
-  await sees(/→ third +finished · shop · Echo Magpie\n +first +finished · shop · Claude 1/)
+  await sees(/→ third +done · shop · Echo Magpie\n +first +done · shop · Claude 1/)
   terminal.type(ESC)
   await sees('What next?')
   await send('/tasks')
@@ -699,7 +711,7 @@ test('/exit is one command that "quit" finds too, and the task keeps running', a
   // Another word for a command completes its argument like the command itself.
   const { terminal, sees } = await open()
   terminal.type('/resume long-q')
-  await sees(/→ long-quit-one-two-three +running/)
+  await sees(/→ long-quit-one-two-three +working/)
 })
 
 test('/pause holds the open task at a safe point and /unpause goes on with it', async () => {
@@ -763,12 +775,14 @@ test('/status and /diff show what the task has changed, also what is not committ
   await sees('Done in')
   await send('/diff')
   await sees('Nothing has changed yet.')
-  const [workspace] = await (await connect()).request('workspace.list', {})
+  const client = await connect()
+  const [workspace] = await client.request('workspace.list', {})
+  await allDone(client)
   writeFileSync(join(workspace?.path ?? '', 'README.md'), 'x\ny\n')
   writeFileSync(join(workspace?.path ?? '', 'new.txt'), 'new\n')
   await send('/status')
   await sees(
-    /Task +make-changes · finished\s+Branch +vecdo\/make-changes\s.*Changed +2 files, \+3 −1 · \/diff\s+Account +Echo Parrot/s,
+    /Task +make-changes · done\s+Branch +vecdo\/make-changes\s.*Changed +2 files, \+3 −1 · \/diff\s+Account +Echo Parrot/s,
   )
   await sees(/At a limit +stop and wait for you/)
   await send('/diff')

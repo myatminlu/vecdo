@@ -142,6 +142,18 @@ test('tasks nobody uses are archived, which frees their folders and keeps their 
   expect(existsSync(join(workspace.path, 'notes.txt'))).toBe(true)
 })
 
+test('a task that is not done stays, however long nobody used it, and the others go', async () => {
+  const { client, task, say } = await setup({ unusedMs: 0 })
+  const [open, idle] = [await task('Open'), await task('Idle')]
+  const asks = { decide: { items: [{ text: 'Which runner?', options: ['Vitest', 'Jest'], recommended: 'Vitest' }] } }
+  await say(open.chat.id, `Do it\n\n\`\`\`vecdo-status\n${JSON.stringify(asks)}\n\`\`\``)
+  const stands = async () => (await client.request('chat.list', {})).find(({ id }) => id === open.chat.id)?.state?.is
+  await expect.poll(stands, { timeout: 10_000 }).toBe('needs')
+  await client.request('storage.clean', { what: 'unused' })
+  expect(existsSync(open.workspace.path)).toBe(true)
+  expect(existsSync(idle.workspace.path)).toBe(false)
+})
+
 /** What a task did, merged into the main branch of the repository as GitHub does: all its commits as one. */
 function merge(repository: string, branch: string) {
   git(repository, 'merge', '--quiet', '--squash', branch)
