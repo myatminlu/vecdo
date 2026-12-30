@@ -470,7 +470,19 @@ export async function setup({
       await vi.waitFor(async () => expect((await now())?.status).not.toBe('running'), PATIENTLY)
     }
   }
-  const eventsOf = (chatId: string) => collect(client, chatId)
+  /**
+   * What happened in a chat until now, each event once and in its order. This watches the chat anew each time, and what
+   * comes in that moment is sent twice: for the watch before, and again with all that the chat has. An app leaves that out
+   * by its `seq` (engine-state.ts), and a test that counts the ends of turns here would now and then take one for two.
+   */
+  const eventsOf = async (chatId: string) => {
+    const events: ChatEvent[] = []
+    await client.watch(chatId, 0, (event) => {
+      const before = events.findLastIndex(({ seq }) => seq <= event.seq)
+      if (events[before]?.seq !== event.seq) events.splice(before + 1, 0, event)
+    })
+    return events
+  }
   const decisions = () => client.request('decision.list', { status: 'waiting' })
   const asked = async (n = 1): Promise<Decision[]> => {
     await vi.waitFor(async () => expect(await decisions()).toHaveLength(n), PATIENTLY)

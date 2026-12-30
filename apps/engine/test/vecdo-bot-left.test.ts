@@ -518,7 +518,7 @@ test('the question of a merged pull request goes from the list when the user nam
   const asked = 'Merge PR #12 into main? The owner said that the question of PR #7 can go.'
   plan.tasks.set('Ask them', ends({ text: asked, options: ['Merge it', 'Not yet'] }))
   await tell('Go', message('Shop', 'Ask them'))
-  await afterTurns(world, own.id, 2)
+  await afterTurns(world, own.id, 1)
   await eventually(world, [['Shop', asked]])
   // They merge it on GitHub themselves, which the engine sees there.
   github({ pr: { state: 'MERGED' } })
