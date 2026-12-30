@@ -9056,6 +9056,10 @@ function writeOf(
   // like f of for f in $(git ls-files): what stands in the loop is a call of its own.
   const isLoop = at.dialect === 'sh' && /^(?:for|select|case|esac|done|fi)$/.test(program)
   if (KEEPS_FILES.has(program) || isLoop || (standing && writesNone(program, args))) return undefined
+  // Nor one that only prints what it reads, like sed -n 1,9p x.sh before sh x.sh. But awk may write a file whose name it
+  // makes, like print $2 > $1.
+  const prints = at.dialect === 'sh' && !standing ? onlyPrints(call, program, args, own) : false
+  if (prints !== false) return prints ? undefined : { text: null, append: false }
   // What a script or a program of npm run and pnpm vitest writes, their own lines tell.
   if (standing && /^(npm|pnpm|yarn)$/.test(program) && isLineOfItsOwn(program, args, at)) return undefined
   // Nor eval of what a tool prints to set up a shell, like eval "$(direnv export bash)", which only sets variables and
@@ -9208,8 +9212,10 @@ function codeStandsInLine(call: Call, program: string, args: string[], at: Place
 
 /** Whether all commands of a code of sed only change lines by what stands in it, never by another file, like r and w. */
 function onlyEdits(code: string): boolean {
-  const address = String.raw`(?:\d+|\$|/(?:\\.|[^/\\])*/I?)`
-  const change = String.raw`s([^\w\s\\])(?:\\[^]|(?!\1)[^\\])*\1(?:\\[^]|(?!\1)[^\\])*\1[gIipm\d]*`
+  // Not where a / stands in brackets, like [/], which ends the pattern for one sed and not for another.
+  const address = String.raw`(?:\d+|\$|/(?:\\.|\[(?:\\.|[^\]/\\\n])*\]|[^/\\[])*/I?)`
+  const pattern = String.raw`(?:\\[^]|\[(?:\\[^]|(?!\1)[^\]\\\n])*\]|(?!\1)[^\\[])*`
+  const change = String.raw`s([^\w\s\\])${pattern}\1(?:\\[^]|(?!\1)[^\\])*\1[gIipm\d]*`
   const one = new RegExp(
     String.raw`(?:${address}(?:,(?:${address}|\+\d+))?\s*!?\s*)?(?:${change}|[aic]\\?[^\n]*(?:\\\n[^\n]*)*|[dpnNGhHxDP=q]|\{|\})?[\s;]*`,
     'y',
@@ -9346,9 +9352,119 @@ function writesNone(program: string, args: string[]): boolean {
     )
   if (AWK.test(program)) {
     const { lines, unread } = codeLines(program, args, false)
-    return lines.length === 0 && !unread && !args.some((arg) => arg.includes('>'))
+    // -o, -p and -d of gawk write its code or its variables to a file.
+    const writes = (arg: string) => arg.includes('>') || /^(-[opdD]|--(pretty|prof|dump|debug))/.test(arg)
+    return lines.length === 0 && !unread && !args.some(writes)
   }
   return WRITES_NONE.has(program)
+}
+
+/** Programs that write no file but by > and >>, whatever their words are. */
+const ONLY_PRINTS = new Set(
+  `cut tr comm paste join nl fold column tac rev date seq ps pgrep kill pkill sleep wait df id whoami uname uptime
+  sw_vers vm_stat pdfinfo pdffonts otool`.split(/\s+/),
+)
+/** The options with which these only print too. Any other one may write a file, like -o of sort and -i of sed. */
+const PRINTS_WITH: Record<string, RegExp> = {
+  sort: /^-([bcCdfghiMnRrsuVz]*([ktS].*)?|-(reverse|unique|check|stable|ignore-case|(numeric|general-numeric|human-numeric|version|month|random)-sort|zero-terminated|(key|field-separator|buffer-size|parallel)=.*))$/s,
+  uniq: /^-([cdDiuz]+|[fsw]\d+|-(count|repeated|unique|ignore-case|zero-terminated))$/,
+  sed: /^-([Enrsuz]*e?|-(quiet|silent|regexp-extended|null-data|separate|unbuffered|posix|expression(=.*)?))$/s,
+  find: /^-(?!delete|exec|ok|fprint|fls)/,
+  jq: /^-(?![a-zA-Z]*i|-in-?place)/,
+}
+
+/**
+ * Whether a call only prints what it reads, by its options and its code, so that no file is another one after it, but
+ * one that its > names. `null`: awk that writes a file whose name it makes, which may be any. `false` where Vecdo cannot
+ * tell, like of a word that may be an option: "$x" and what comes in through xargs.
+ */
+function onlyPrints(call: Call, program: string, args: string[], own: readonly string[]): boolean | null {
+  if (ONLY_PRINTS.has(program)) return true
+  if (own.slice(0, own.length - args.length - 1).some((word) => programOf(word) === 'xargs')) return false
+  const isText = (word: string) => !/[$`]/.test(word) || call.literal?.get(word) === true
+  if (AWK.test(program)) return awkPrints(args, isText)
+  const name = program === 'gsed' ? 'sed' : program
+  const known = Object.hasOwn(PRINTS_WITH, name) ? PRINTS_WITH[name] : undefined
+  const isNoOption = (word: string) => !/^[$`*?[{]/.test(word) || call.literal?.get(word) === true
+  if (!known || !args.every((arg) => (arg.startsWith('-') ? isText(arg) && known.test(arg) : isNoOption(arg))))
+    return false
+  // Its second word is the file that uniq writes.
+  if (name === 'uniq') return args.filter((arg) => !arg.startsWith('-')).length < 2
+  return name !== 'sed' || (sedCode(args)?.every((code) => isText(code) && onlyEdits(code)) ?? false)
+}
+
+/** The same of awk, whose first word is its code: `null` where that may print into a file whose name is no text in it. */
+function awkPrints(args: string[], isText: (word: string) => boolean): boolean | null {
+  let at = 0
+  for (; args[at]?.startsWith('-'); at++) {
+    const [, joined] = /^-[Fv](.*)$/s.exec(args[at] ?? '') ?? []
+    if (joined === undefined) return false
+    if (joined === '') at++
+  }
+  const code = args.slice(0, at + 1).every(isText) ? bareAwk(args[at] ?? '') : null
+  if (code === null) return /\bprintf?\b[\s\S]*>/.test(args[at] ?? '') ? null : false
+  // After one of these signs a statement goes on in the next line.
+  const lines = code.replace(/([,?:{]|&&|\|\|)\s*\n\s*/g, '$1 ')
+  const targets = [...lines.matchAll(/\bprintf?\b[^;}\n]*?>>?\s*([^;}\n]*)/g)].map(([, target = '']) => target.trim())
+  if (!targets.every((target) => target === '""')) return null
+  // A command that it runs is a line of its own, and what it loads may be any.
+  return targets.length === 0 && !/\bsystem\b|\||@/.test(code.replaceAll('||', ''))
+}
+
+/**
+ * Code of awk with "" and // in the place of its texts and its regular expressions, and without its comments. `null`
+ * where Vecdo cannot tell whether a / divides or begins a regular expression, where one has a / in brackets, like [/],
+ * which ends it for one awk and not for another, and where a text does not end: code could be hidden behind these.
+ */
+function bareAwk(code: string): string | null {
+  let bare = ''
+  for (let n = 0; n < code.length; n++) {
+    const letter = code[n] ?? ''
+    const [goesOn] = /^\\\r?\n/.exec(code.slice(n, n + 3)) ?? []
+    if (goesOn) {
+      bare += ' '
+      n += goesOn.length - 1
+      continue
+    }
+    if (letter === '#') {
+      const end = code.indexOf('\n', n)
+      n = (end < 0 ? code.length : end) - 1
+      continue
+    }
+    const divides = letter === '/' && dividesInAwk(bare)
+    if (divides === null) return null
+    if (letter !== '"' && (letter !== '/' || divides)) {
+      bare += letter
+      continue
+    }
+    let end = n + 1
+    while (end < code.length && code[end] !== letter && code[end] !== '\n') end += code[end] === '\\' ? 2 : 1
+    const inside = code.slice(n + 1, end)
+    if (code[end] !== letter || (letter === '/' && /\[[^\]]*$/.test(inside.replace(/\\./g, '')))) return null
+    bare += letter + letter
+    n = end
+  }
+  return bare
+}
+
+/** Whether a / after this bare code of awk divides, as after a value. `null` where that cannot be told, like after `if (x)`. */
+function dividesInAwk(bare: string): boolean | null {
+  const before = bare.replace(/[ \t]+$/, '')
+  if (/(?:^|&&|\|\||[{};,(!~?:=<>\n])$/.test(before)) return false
+  if (/(?:[\]"]|\/\/|\+\+|--)$/.test(before)) return true
+  if (before.endsWith(')')) {
+    let depth = 0
+    let from = before.length - 1
+    for (; from >= 0; from--) {
+      if (before[from] === ')') depth++
+      else if (before[from] === '(' && --depth === 0) break
+    }
+    return from < 0 || /\b(?:if|while|for|switch)\s*$/.test(before.slice(0, from)) ? null : true
+  }
+  const [word] = /\w+$/.exec(before) ?? []
+  const isWordOfAwk =
+    /^(?:printf?|return|in|case|default|else|do|exit|delete|getline|next|nextfile|break|continue|BEGIN|END)$/
+  return word === undefined || isWordOfAwk.test(word) ? null : true
 }
 
 /** Programs that run a file of code that they are given, like node x.mjs or npx tsx x.ts. */
