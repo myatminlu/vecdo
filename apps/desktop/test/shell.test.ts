@@ -504,22 +504,22 @@ test('This computer is ordered and dragged like a folder, used last by its newes
 test('the sidebar keeps how it was set up, also the order of before, and a project that is gone filters nothing', () => {
   expect(keptView({ sort: 'name', manual: ['a', 1] })).toEqual({ ...DEFAULT_VIEW, sort: 'name', manual: ['a'] })
   expect(keptView('nonsense')).toEqual(DEFAULT_VIEW)
-  expect(keptView({ group: 'cards', sort: 'size', reversed: 'yes', project: 3 })).toEqual(DEFAULT_VIEW)
-  const kept = keptView({ group: 'date', sort: 'created', reversed: true, manual: [], project: 'gone' })
+  expect(keptView({ group: 'cards', sort: 'size', reversed: 'yes', projects: 3 })).toEqual(DEFAULT_VIEW)
+  const kept = keptView({ group: 'date', sort: 'created', reversed: true, manual: [], projects: ['gone'] })
   expect(kept).toEqual({
     group: 'date',
     sort: 'created',
     reversed: true,
     manual: [],
-    project: 'gone',
-    account: null,
-    model: null,
+    projects: ['gone'],
+    accounts: [],
+    models: [],
     unreadOnly: false,
   })
   expect(keptView({ unreadOnly: true })).toEqual({ ...DEFAULT_VIEW, unreadOnly: true })
   const shop = project('shop', 1)
-  expect(viewOf(kept, [shop]).project).toBeNull()
-  expect(viewOf({ ...kept, project: shop.id }, [shop]).project).toBe(shop.id)
+  expect(viewOf(kept, [shop]).projects).toEqual([])
+  expect(viewOf({ ...kept, projects: ['gone', shop.id] }, [shop]).projects).toEqual([shop.id])
   // Reset to defaults keeps the own order of the projects.
   expect(isDefaultView(DEFAULT_VIEW)).toBe(true)
   expect(isDefaultView({ ...DEFAULT_VIEW, manual: [shop.id] })).toBe(true)
@@ -575,24 +575,25 @@ test('unread completed chats are detected, counted per project including sub-tas
   const all = [doneUnread, failedUnread, running, waiting, fresh, doneRead, lead, subUnread]
   expect(unreadTasksOf(all).map(({ chat: c }) => c.title)).toEqual(['Failed unread', 'Sub unread', 'Done unread'])
   expect(unreadTasksOf(all, failedUnread.chat.id).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
-  expect(unreadTasksOf(all, null, shop.id).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
-  expect(unreadTasksOf(all, null, null, { sort: 'name', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, null, [shop.id]).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
+  expect(unreadTasksOf(all, null, [docs.id, shop.id])).toEqual(unreadTasksOf(all))
+  expect(unreadTasksOf(all, null, [], { sort: 'name', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
     'Done unread',
     'Failed unread',
     'Sub unread',
   ])
-  expect(unreadTasksOf(all, null, null, { sort: 'name', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, null, [], { sort: 'name', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
     'Sub unread',
     'Failed unread',
     'Done unread',
   ])
-  expect(unreadTasksOf(all, null, null, { sort: 'created', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, null, [], { sort: 'created', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
     'Done unread',
     'Sub unread',
     'Failed unread',
   ])
   // `manual` project order falls back to newest-first activity without reversing.
-  expect(unreadTasksOf(all, null, null, { sort: 'manual', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, null, [], { sort: 'manual', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
     'Failed unread',
     'Sub unread',
     'Done unread',
@@ -611,7 +612,7 @@ test('unread completed chats are detected, counted per project including sub-tas
   ])
 })
 
-test('the tasks of the sidebar can go by day, by what they do, or in one list, of one project or of all', () => {
+test('the tasks of the sidebar can go by day, by what they do, or in one list, of some projects or of all', () => {
   const now = new Date(2026, 11, 8, 12).getTime()
   const day = (date: number, hour: number) => new Date(2026, 11, date, hour).getTime()
   const [shop, docs] = [project('shop', 2), project('docs', 1)]
@@ -669,9 +670,10 @@ test('the tasks of the sidebar can go by day, by what they do, or in one list, o
   expect(shown({ group: 'none', sort: 'manual', reversed: true })).toEqual([
     [null, ['Coupons', 'Translate', 'Login', 'Archive']],
   ])
-  expect(shown({ group: 'none', project: docs.id })).toEqual([[null, ['Translate']]])
-  expect(shown({ group: 'status', project: 'nothing' })).toEqual([])
-  // Under their projects, a filter leaves only its project, with all its tasks counted.
-  const filtered = sidebarProjects([shop, docs], tasks, { ...DEFAULT_VIEW, project: docs.id })
+  expect(shown({ group: 'none', projects: [docs.id] })).toEqual([[null, ['Translate']]])
+  expect(shown({ group: 'none', projects: [docs.id, shop.id] })).toEqual(shown({ group: 'none' }))
+  expect(shown({ group: 'status', projects: ['nothing'] })).toEqual([])
+  // Under their projects, a filter leaves only its projects, with all their tasks counted.
+  const filtered = sidebarProjects([shop, docs], tasks, { ...DEFAULT_VIEW, projects: [docs.id] })
   expect(filtered.map(({ project: of, count }) => [of.name, count])).toEqual([['docs', 2]])
 })
