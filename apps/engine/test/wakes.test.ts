@@ -484,6 +484,7 @@ test('a task that failed is told, and one at a limit only when Vecdo does not go
 })
 
 test('nothing limits how often a lead is woken, and what an engine before that held back is told', async () => {
+  // 31 of them, each two turns, one after the other: together 120 to 182 s on the Windows of GitHub.
   const data = join(temporaryFolder(), 'data')
   const { task, say, wakes, woken, restart } = await setup({ data, delays: { soonMs: 10, finishedMs: 20 } })
   const lead = await task('Lead')
@@ -505,7 +506,7 @@ test('nothing limits how often a lead is woken, and what an engine before that h
   await woken(lead, many + 1)
   expect(wakes(lead).at(-1)?.tasks).toMatchObject([{ name: 'Child', kind: 'task.finished' }])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-}, 180_000)
+}, 360_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {
   const { task, say, wakes, woken, client } = await setup()
