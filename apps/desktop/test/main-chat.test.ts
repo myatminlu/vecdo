@@ -62,7 +62,7 @@ test('the tasks of a main chat are numbered in the order they were made, and sit
   expect(membersOf(plan.workspace.id, tasks, chats)).toEqual([])
   const [shop] = sidebarProjects([project], tasks, undefined, chats)
   // The members are not there by themselves, also not the one that waits. A task that waits alone is.
-  expect(shop?.tasks.map(({ chat }) => chat.title)).toEqual(['Add login', 'Fix the footer'])
+  expect(shop?.tasks.map(({ chat }) => chat.title)).toEqual(['Fix the footer', 'Add login'])
   expect(shop?.members.get(main.workspace.id)?.map(({ task: t }) => t.workspace.id)).toEqual([
     plan.workspace.id,
     api.workspace.id,
@@ -72,7 +72,7 @@ test('the tasks of a main chat are numbered in the order they were made, and sit
   // A main chat stays in the sidebar also while it waits, with its tasks.
   const waiting = { ...main, chat: { ...main.chat, status: 'waiting' as const } }
   const [still] = sidebarProjects([project], [waiting, plan, api, screen, other], undefined, chats)
-  expect(still?.tasks.map(({ chat }) => chat.title)).toEqual(['Add login', 'Fix the footer'])
+  expect(still?.tasks.map(({ chat }) => chat.title)).toEqual(['Fix the footer', 'Add login'])
   // When the main chat is gone, its tasks stand by themselves.
   const [alone] = sidebarProjects([project], [plan, api], undefined, [plan.chat, api.chat])
   expect(alone?.tasks.map(({ chat }) => chat.title).toSorted()).toEqual(['API endpoints', 'Plan and design'])
@@ -86,7 +86,7 @@ test('a task whose main chat is a task of another one stands by itself in the si
   const all = [...tasks, deeper, deepest]
   const chats = all.map(({ chat }) => chat)
   const [shop] = sidebarProjects([project], all, undefined, chats)
-  expect(shop?.tasks.map(({ chat }) => chat.title)).toEqual(['Write the endpoints', 'Add login', 'Fix the footer'])
+  expect(shop?.tasks.map(({ chat }) => chat.title)).toEqual(['Write the endpoints', 'Fix the footer', 'Add login'])
   const under = (of: Task) => shop?.members.get(of.workspace.id)?.map(({ task: t }) => t.chat.title)
   expect(under(main)).toEqual(['Plan and design', 'API endpoints', 'Login screen'])
   expect(under(deeper)).toEqual(['Test the endpoints'])
@@ -115,9 +115,11 @@ test('the questions of the tasks wait in the main chat, the first asked first, a
     ['Add login', '2 questions from its tasks'],
     ['Fix the footer', 'Fix the footer: may I?'],
   ])
-  // One question says itself, with the number of its task.
+  // One question says itself, with the name of its task.
   const one = decisionBoxOf(tasks, chats, [push, footer])
-  expect(one.find(({ task: t }) => t.workspace.id === main.workspace.id)?.need).toBe('3 · Push the branch to GitHub?')
+  expect(one.find(({ task: t }) => t.workspace.id === main.workspace.id)?.need).toBe(
+    'Login screen: Push the branch to GitHub?',
+  )
 })
 
 /** The same task after its turn, as the engine says that it stands (`TaskState`). */
@@ -127,7 +129,7 @@ const over = (of: Task, state: Chat['state'], endedAt = 1): Task => {
 }
 
 test('every task that needs the user is in the Decision Box, those that hold an agent up first', () => {
-  const now = 100 * DAY
+  const now = 100 * 24 * 60 * MINUTE
   const { main, api, other } = family()
   const pr = over(
     task('Footer', 'finished', 0),

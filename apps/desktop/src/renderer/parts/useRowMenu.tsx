@@ -33,7 +33,11 @@ export function useRowMenu(width = 230): {
           })),
         },
       ]}
-      onClose={() => setShown(null)}
+      onClose={(by) => {
+        setShown(null)
+        // Who closed it with a key goes on from its row.
+        if (by === 'keys') anchor.current?.focus()
+      }}
     />
   )
   return { open, openKey: shown?.key ?? null, menu }

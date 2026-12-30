@@ -79,8 +79,9 @@ export interface BoxEntry {
 
 /**
  * Every task that needs the user, by what the engine says of it (`stateOf`): the number beside "Board" in the sidebar, and
- * what stands in its first column (board/plan.ts). So its number is how many there are, also while Vecdo Bot leads them and while everything is handed over to it. What holds an agent up is
- * first, and of each the newest. It only shows: an answer counts where it is given, in the chat of the task.
+ * what stands in its first column (board/plan.ts), also while Vecdo Bot leads them and while everything is handed over to
+ * it. What holds an agent up is first, and of each the newest. It only shows: an answer counts where it is given, in the
+ * chat of the task.
  *
  * A task of a main chat that waits for an answer is not there by itself: its main chat stands there once for all of them,
  * so that they are answered there, in the order they were asked. What else such a task needs its main chat cannot do for the
@@ -111,8 +112,9 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
     const count = Math.max(questions.length, waits.length + (main.chat.status === 'waiting' ? 1 : 0))
     const need =
       count === 1 && first
-        ? first.member
-          ? `${first.member.number} · ${first.decision.title}`
+        ? // Which of its tasks asks, by its name: the Board does not number them.
+          first.member
+          ? `${first.member.task.chat.title}: ${first.decision.title}`
           : first.decision.title
         : questions.every(({ member }) => member)
           ? `${count} questions from its tasks`

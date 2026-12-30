@@ -50,7 +50,7 @@ export const KINDS = {
   looks: { column: 'works', name: 'Vecdo Bot looks at what they ask', mark: 'works' },
   next: { column: 'works', name: GOES_ON_SOON, mark: 'next' },
 
-  green: { column: 'watches', name: 'Green, not merged yet', mark: 'watches' },
+  green: { column: 'watches', name: PULL_NAMES.green, mark: 'watches' },
   checks: { column: 'watches', name: PULL_NAMES.running, mark: 'watches' },
   limit: { column: 'watches', name: 'At a limit', mark: 'watches' },
   command: { column: 'watches', name: 'A command still runs', mark: 'watches' },
@@ -65,7 +65,7 @@ export const KINDS = {
   stopped: { column: 'watches', name: STATE_NAMES.stopped, mark: 'stopped', rests: true },
   new: { column: 'watches', name: STATE_NAMES.new, mark: 'new', rests: true },
 
-  merged: { column: 'done', name: 'Merged, maybe not released yet', mark: 'done', rests: true },
+  merged: { column: 'done', name: PULL_NAMES.merged, mark: 'done', rests: true },
   closed: { column: 'done', name: PULL_NAMES.closed, mark: 'done', rests: true },
   finished: { column: 'done', name: 'Without a pull request', mark: 'done', rests: true },
 } as const satisfies Record<string, Kind>

@@ -5,12 +5,15 @@ import {
   type BoardCard,
   boardOf,
   type ColumnIs,
+  cardWords,
   DEFAULT_BOARD,
   goalsOf,
   KINDS,
   type KindIs,
   keptBoard,
   shownBy,
+  sinceWords,
+  viewOf,
 } from '../src/renderer/board/plan.ts'
 import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
@@ -191,7 +194,7 @@ describe('a main chat', () => {
       task('two', stands('works', { at: NOW }), { lead: 'main', status: 'running' }),
     ])
     expect(groupsOf(made, 'needs')).toEqual({ now: ['main'] })
-    expect(linesOf(made, 'needs')).toEqual(['1 · Which colour?'])
+    expect(linesOf(made, 'needs')).toEqual(['Task one: Which colour?'])
     expect(groupsOf(made, 'works')).toEqual({ works: ['two'] })
     expect(columnOf(made, 'needs').count).toBe(1)
   })
@@ -222,10 +225,26 @@ describe('what a card says', () => {
     expect(columnOf(together, 'watches').groups[0]?.says).toBe('Goes on at 5:00 pm')
     expect(linesOf(together, 'watches')).toEqual([null, null])
 
+    const looks = (detail: string | null, until = at(17)) =>
+      stands('watches', { waitsFor: 'time', what: 'Looks again later', detail, until, at: NOW })
     const later = board([
-      task('plan', stands('watches', { waitsFor: 'time', what: 'Looks again later', until: at(17), at: NOW })),
+      task('plain', looks(null)),
+      task('named', looks('Count the carts', at(18))),
+      // Its time is over, and it begins in a moment.
+      task('over', looks('Look at the logs', at(14))),
     ])
-    expect(linesOf(later, 'watches')).toEqual(['Looks again at 5:00 pm'])
+    expect(linesOf(later, 'watches')).toEqual([
+      'Look at the logs',
+      'Looks again at 5:00 pm',
+      'Looks again at 6:00 pm · Count the carts',
+    ])
+  })
+
+  test('what is asked, where Vecdo Bot, the Decider or a main chat looks at it first', () => {
+    const first = (id: string, waitsFor: TaskState['waitsFor'], detail: string | null) =>
+      task(id, stands('watches', { waitsFor, what: 'Vecdo Bot looks at it first', detail, at: NOW }))
+    const made = board([first('a', 'bot', 'Which runner?'), first('b', 'decider', null)])
+    expect(linesOf(made, 'watches')).toEqual(['Which runner?', 'Vecdo Bot looks at it first'])
   })
 
   test('questions stay on their cards, also when they are the same words', () => {
@@ -241,6 +260,46 @@ describe('what a card says', () => {
       ['waits', undefined],
       ['end', NOW - HOUR],
     ])
+  })
+})
+
+describe('what a card says to who hears the screen', () => {
+  const about = { project: 'shop', led: false, unread: false }
+  const only = (made: Board) => {
+    const cards = made.columns.flatMap(({ groups }) => groups.flatMap((group) => group.cards))
+    if (cards.length !== 1 || !cards[0]) throw new Error(`${cards.length} cards`)
+    return cards[0]
+  }
+  const wordsOf = (one: Task, more: Partial<Parameters<typeof cardWords>[1]> = {}) =>
+    cardWords(only(board([one])), { ...about, ...more }, NOW)
+
+  test('all that its marks and its place say to the eye, each once', () => {
+    const green = task(
+      'green',
+      stands('watches', { waitsFor: 'pull', what: '#12 is green, not merged yet', at: NOW }),
+      {
+        pulls: [pull(12, 'green'), pull(13, 'draft')],
+      },
+    )
+    expect(wordsOf(green, { led: true, unread: true })).toBe(
+      [
+        ...['Task green', 'shop', 'Watching'],
+        'Pull request #12 · Checks passed, not merged yet · since 2:00 pm',
+        ...['Pull request #13 · A draft · since 2:00 pm', 'Since 3:00 pm', 'Led by Vecdo Bot', 'Unread'],
+      ].join('. '),
+    )
+    expect(wordsOf(waits('asks', 'Which colour?'))).toBe('Task asks. shop. Needs you now: Which colour?. Since 2:00 pm')
+    expect(wordsOf(task('end', asking('Merge it?', NOW - 26 * HOUR, 3)))).toBe(
+      'Task end. shop. Needs you: Merge it? +2. Since Dec 29 at 1:00 pm',
+    )
+    expect(wordsOf(task('writes', stands('works', { at: NOW }), { status: 'running' }))).toBe(
+      'Task writes. shop. Working. Since 3:00 pm',
+    )
+  })
+
+  test('since when, with the day where that is not today', () => {
+    expect(sinceWords(NOW - HOUR, NOW)).toBe('Since 2:00 pm')
+    expect(sinceWords(NOW - 5 * DAY, NOW)).toBe('Since Dec 25 at 3:00 pm')
   })
 })
 
@@ -301,7 +360,8 @@ describe('steps that were set aside', () => {
       { aside: [step('s-1', 'goes'), step('s-2', 'ended'), step('s-3', 'gone')] },
     )
     expect(groupsOf(made, 'needs')).toEqual({ step: ['ended'], aside: ['s-1'] })
-    expect(linesOf(made, 'needs')).toEqual(['Push', 'Push to main'])
+    // What it is, and its command, so that no two look the same.
+    expect(linesOf(made, 'needs')).toEqual(['Push', 'Push to main: git push'])
     // Its task works on, and nobody waits for that yes.
     expect(columnOf(made, 'needs').count).toBe(1)
     expect(groupsOf(made, 'works')).toEqual({ works: ['goes'] })
@@ -368,6 +428,15 @@ describe('filters', () => {
       ),
     ).toEqual([])
   })
+})
+
+test('a project or a goal that is gone filters nothing, and what is still there stays chosen', () => {
+  const goals = [{ id: 'Checkout', tasks: new Set(['a']) }]
+  const view = { ...DEFAULT_BOARD, projects: ['shop', 'gone'], goals: ['Over'] }
+  expect(viewOf(view, [{ id: 'shop' }], goals)).toEqual({ ...DEFAULT_BOARD, projects: ['shop'], goals: [] })
+  // Nothing to change: the same one, so that nothing is drawn again for it.
+  const kept = { ...DEFAULT_BOARD, projects: ['shop'], goals: ['Checkout'] }
+  expect(viewOf(kept, [{ id: 'shop' }, { id: 'app' }], goals)).toBe(kept)
 })
 
 test('the view of the Board is read back, and what is not one is as at the start', () => {
