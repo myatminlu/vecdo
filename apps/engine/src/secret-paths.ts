@@ -42,6 +42,13 @@ const SECRET_PATTERNS: RegExp[] = [
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
 ]
 
+/** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
+export const USES_KEYS: ReadonlySet<string> = new Set(
+  `cd pushd ls stat test [ chmod chown ssh ssh-add ssh-keygen file du wc realpath basename dirname mkdir touch`.split(
+    ' ',
+  ),
+)
+
 /** Files of Vecdo itself among them. A command that wants one of these touches a trip wire of Vecdo Bot (authority.ts). */
 const VECDO_PATTERNS: RegExp[] = [
   // Vecdo's own: the key of the engine, also while it is written, the key that seals its secrets, the database with its

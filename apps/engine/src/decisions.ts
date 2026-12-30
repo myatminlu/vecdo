@@ -1464,12 +1464,12 @@ export class Decisions {
    * aside for them. `null` where somebody decided it.
    */
   #insteadOf(id: string, others = ''): string | null {
-    const { chatId, bot, aside, authority, way } = this.#store.getDecision(id)
+    const { chatId, bot, aside, authority, way, title } = this.#store.getDecision(id)
     // Without the bot, only full permission sets something aside.
     const full = bot === null || this.#store.fullPermissionIn(chatId)
     // Its other parts are said there already, each in a line of its own.
     const other = bot?.way ?? way
-    if (other) return wayWords(other, full)
+    if (other) return wayWords(other, full, title)
     // Decided by the user, who was asked when its task came to it once more.
     if (!aside || (aside.state !== 'open' && aside.state !== 'left' && aside.state !== 'same')) return null
     const left = this.#store.isLeftOut(id)
@@ -1930,7 +1930,8 @@ const toldOf = (passes: readonly Pass[]): string[] => [
 ]
 
 /** How the agent can do something so that nobody has to be asked, as far as Vecdo can tell. `open`: how much is asked. */
-function wayOf({ category, title, notAlone, goes, varies }: Concern, open: number): Way | undefined {
+function wayOf({ category, title, notAlone, goes, varies, way }: Concern, open: number): Way | undefined {
+  if (way) return way
   // What it does in a database, too: it may only read there.
   if (title === UNREADABLE || (varies && category === 'data')) return 'plain'
   if (notAlone || (goes && open > 1)) return 'alone'

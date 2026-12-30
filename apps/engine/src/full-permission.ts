@@ -309,6 +309,10 @@ function isPreview(rule: string): boolean {
   return first === 'deploy' || (program === 'vercel' && (first === undefined || /^[./~]/.test(first)))
 }
 
+/** What runs on another computer or in a cluster: some of it may turn out to only read when it is written otherwise. */
+const runsThere: Judge = ({ way }) => critical('deploy', undefined, way)
+/** A copy to another computer: at once when it is a new file with data that writes over nothing there. */
+const copiesThere: Judge = ({ adds, way }) => (adds ? RUNS : critical('deploy', undefined, way))
 const deploys: Judge = ({ rule = '' }) => (isPreview(rule) ? RUNS : critical('deploy'))
 /** A script by its name, like `deploy:preview`. What Vecdo reads of it counts besides. */
 const byItsName: Judge = ({ rule = '' }) => {
@@ -392,11 +396,11 @@ const COMMANDS: Record<string, Judge> = {
   // What runs or is seen elsewhere.
   'Deploy?': deploys,
   'Run this? By its name it deploys or publishes.': byItsName,
-  'Run this on another computer?': theirs('deploy'),
-  'Copy files to another computer?': theirs('deploy'),
+  'Run this on another computer?': runsThere,
+  'Copy files to another computer?': copiesThere,
   'Change something in the cloud?': theirs('deploy'),
   'Change the servers?': theirs('deploy'),
-  'Change the cluster?': theirs('deploy'),
+  'Change the cluster?': runsThere,
   'Publish a release?': theirs('publish'),
   'Publish a package?': theirs('publish'),
   'Change a package or its owners on the registry?': theirs('publish'),
@@ -438,7 +442,8 @@ const ELSEWHERE = [
   /^Delete data in a container on [\s\S]+\?$/,
   /^Delete data in [\s\S]+ of the cluster\?$/,
   /^Delete data on [\s\S]+\?$/,
-  /^Run [\s\S]+ on [\s\S]+\? Vecdo cannot read it first, and it may delete data there\.$/,
+  /^Change a database on [\s\S]+\?$/,
+  /^Run [\s\S]+ on [\s\S]+\? (?:Vecdo cannot read it first, and it may delete data|It may write over data) there\.$/,
 ]
 
 /** What is not in the table yet, by its category: never let through. */
@@ -453,10 +458,10 @@ export const isKnown = (title: string): boolean =>
 
 /** What becomes of one thing that a command is asked for. `held`: the command runs in the data guard. */
 export function fateOf(concern: Concern, held: boolean): Fate {
-  const { title, category, later } = concern
+  const { title, category, later, way } = concern
   const judge = Object.hasOwn(COMMANDS, title) ? COMMANDS[title] : undefined
   // What runs later runs outside every guard, whatever holds the command that keeps it.
-  return judge ? judge(concern, held && !later) : critical(OF_CATEGORY[category])
+  return judge ? judge(concern, held && !later) : critical(OF_CATEGORY[category], undefined, way)
 }
 
 /**

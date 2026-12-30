@@ -1,7 +1,7 @@
 import { type Dirent, existsSync, lstatSync, readdirSync, readlinkSync, type Stats, statSync } from 'node:fs'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { DecisionCategory } from '@vecdo/protocol'
+import type { DecisionCategory, Way } from '@vecdo/protocol'
 import {
   builtImage,
   changesEnv,
@@ -32,13 +32,27 @@ import {
   takenByClient,
   takenByTool,
 } from './databases-taken.ts'
+import { isEnvFile } from './env-files.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { hooksInSettings, pathInSettings, settingsFrom } from './git-settings.ts'
 import { programFolders } from './guard.ts'
+import { askedOfSsh, isGitServer, isHost } from './over-ssh.ts'
+import {
+  type Done,
+  dockerDeletes,
+  doneThere,
+  doneWith,
+  type Input,
+  inputsHere,
+  isForData,
+  mayRead,
+  type ValuesHere,
+  waysHere,
+} from './over-there.ts'
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
-import { holdsSecrets, secretWords } from './secret-paths.ts'
+import { holdsSecrets, secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   ASSIGNMENT,
   type Call,
@@ -48,9 +62,13 @@ import {
   HOME_WORD,
   powerShellRuns,
   programOf,
+  SHELLS,
+  shellRuns,
   spacedOut,
 } from './shell.ts'
-import { clientEffect, clientEscapes, DESTROYS_DATA, isUnseen } from './sql.ts'
+import { kubectlWords, UNKNOWN } from './shows-only.ts'
+import { clientEffect, clientEscapes, DESTROYS_DATA, type Fill, isUnseen } from './sql.ts'
+import { knowsHost } from './ssh-hosts.ts'
 import {
   keptForLater,
   REGISTERED,
@@ -108,6 +126,13 @@ export interface Concern {
   notAlone?: true
   /** Why nothing of it is ever kept first, where the command itself says so, like a push over the main branch. */
   never?: string
+  /**
+   * A copy to another computer that writes over nothing there: a new file with data, in a place for copies of a computer
+   * that the ssh of the user knows, by a line in which `set -C` keeps each file that is there (`over-there.ts`).
+   */
+  adds?: true
+  /** How the same can be done so that Vecdo can tell more of it, and it may need nobody (`wayWords`). */
+  way?: Way
   /**
    * What the answer brings about, in exact words, where those of its category would be wrong, like what deleting
    * stashed changes or a worktree loses.
@@ -790,7 +815,7 @@ function stillAsked(command: string, placed: readonly Placed[], dialect: Dialect
   let says: Concern[] | null = null
   const texts = textsIn(command, placed)
   try {
-    says = saysAsked(texts, placed, dialect)
+    says = placed.some(({ call }) => hidesInWords(call, command)) ? null : saysAsked(texts, placed, dialect)
   } catch (error) {
     if (!anyway) throw error
   }
@@ -851,6 +876,15 @@ const MOST_TEXTS = 600
 const MANY_TEXTS = 40
 const MOST_IN_CODE = 40
 
+/**
+ * Whether a function of the line gets a program with commands of which Vecdo cannot tell which one, like
+ * f push git $n origin main: what it runs then is asked every time, as git $n is by itself.
+ */
+function hidesInWords({ words }: Call, line: string): boolean {
+  if (!definesFunction(words[0] ?? '', [line])) return false
+  return words.some((word, n) => n > 0 && /[$`]/.test(verbOf(programOf(word), words.slice(n + 1)) ?? ''))
+}
+
 /** The texts of a line that may be commands: words with blanks, what follows the name of a program, and values. */
 function textsIn(command: string, placed: readonly Placed[]): Set<string> {
   const texts = new Set<string>()
@@ -858,8 +892,10 @@ function textsIn(command: string, placed: readonly Placed[]): Set<string> {
     for (const [n, word] of call.words.entries()) {
       const text = word.replace(/^[A-Za-z_]\w*\+?=/, '')
       if (/\s/.test(text.trim())) texts.add(text)
-      // A program with commands after another word, which may run it.
-      if (n > 0 && HAS_COMMANDS.has(programOf(word))) texts.add(wordsShown(call.words.slice(n)))
+      // A program with commands after another word, which may run it. A function of the line may run any of its words,
+      // like run rm -rf dist of run() { "$@"; }.
+      if (n > 0 && (HAS_COMMANDS.has(programOf(word)) || definesFunction(call.words[0] ?? '', [command])))
+        texts.add(wordsShown(call.words.slice(n)))
     }
   }
   for (const [, , one, other] of command.matchAll(/(?<![\w$])[A-Za-z_]\w*\+?=(["'])((?:(?!\1).)*)\1/gs)) {
@@ -1883,7 +1919,9 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
     // What its statements do besides SQL: a shell of the client, like \! of psql or .shell of sqlite3, counts like a
     // command of its own, also COPY … TO PROGRAM of a server here; connecting elsewhere, like \c, makes it unknown.
     const escapes = clientEscapes(client, calls, index, at.folder)
-    const effect = clientEffect(client, calls, index, at.folder)
+    // With the values that the line gives its variables, like x in x='; update …' && psql -c "select 1 $x".
+    const fill = textsBy(at)
+    const effect = clientEffect(client, calls, index, at.folder, fill)
     // Where a client that only reads goes does not matter, so it is not looked for, as the re-review of the freedom
     // fixes asked: finding out what listens on a port takes a moment.
     const where: Where = at.elsewhere
@@ -1912,7 +1950,7 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
       const here = () => clientWhere(client, place) === 'here'
       reaching?.push(...reachedByClient(client, calls, index, at.folder, here, project))
     }
-    const unseen = effect === 'change' && isUnseen(client, calls, index, at.folder)
+    const unseen = effect === 'change' && isUnseen(client, calls, index, at.folder, fill)
     return [{ client, at, where, effect, taken, unseen }]
   })
   // createdb and mysqladmin create ask nothing and are no client above, but what they make belongs into the list.
@@ -1958,6 +1996,39 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
   }
   return concerns
 }
+
+/** The most texts that are looked at for one with more than one value in it. */
+const MAX_FILLED = 64
+/** What a text of the shell is made of: \$, a variable, the date or a word of the system, a number, and all else. */
+const PARTS_OF_TEXT =
+  /(?<sign>\\[$`\\]|\$(?=[\s"'),.;:/|%]|$))|\$(?:(?<name>[A-Za-z_]\w*)|\{(?<braced>[A-Za-z_]\w*)\})|(?<number>\$\((?:date|hostname|whoami|nproc|uname)\b[^()$`;|&<>]*\)|\$[?#$!])|(?<text>[^$`\\]+|\\)|[\s\S]/g
+
+/**
+ * What the shell makes of a text with $ in it, by the values that the line gives its variables: `null` where it puts in
+ * something that nobody can read first, like what another command prints.
+ */
+const textsBy =
+  (at: Place): Fill =>
+  (text) => {
+    let texts = ['']
+    for (const [part, sign, name, braced, number, plain] of text.matchAll(PARTS_OF_TEXT)) {
+      const variable = name ?? braced
+      const values =
+        variable !== undefined
+          ? valuesFor(variable, at, text)
+          : sign !== undefined
+            ? [part.slice(-1)]
+            : number !== undefined
+              ? ['1']
+              : plain !== undefined
+                ? [part]
+                : null
+      if (values === null) return null
+      texts = texts.flatMap((before) => values.map((value) => before + value))
+      if (texts.length > MAX_FILLED) return null
+    }
+    return texts
+  }
 
 /** The notice of data on this computer that goes without a question: what, and how the project makes it again. */
 function toldDeleting(what: string, command: string, at: Place): string {
@@ -2007,6 +2078,8 @@ interface Place {
   stdin?: boolean
   /** The file that the call reads as its input, after <. */
   input?: string
+  /** The call itself, for rules that look at how its words stand in the line, like ssh. */
+  call?: Call
 }
 
 /** Whether cd may look in the folders of CDPATH, or cdpath of zsh: set by the line, around it, or for the engine. */
@@ -2096,7 +2169,6 @@ const RUNNERS = new Set([
   'hatch run',
   'rye run',
 ])
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'mksh', 'ash', 'csh', 'tcsh'])
 /** A config or environment of production, like prd of doppler run -c prd or prod-eu of infisical --env. */
 const PRODUCTION = /^(prd|prod|production|live)([-_.]|$)/i
 
@@ -2631,6 +2703,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     stdin: stdin !== '',
     fed: fedOf(call, path, at),
     ...(call.inputs?.length ? { input: call.inputs.at(-1) } : {}),
+    call,
   }
   // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked; or all of
   // a folder that holds such files, like grep -r … ~ or tar of the home folder. Besides what the program does itself,
@@ -2639,9 +2712,17 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   // cc88d93 found docker compose exec api sh -c 'cat ~/.npmrc' judged by the home folder of this computer.
   const container = CONTAINER_PROGRAMS.has(program)
   // The variables that a container gets, like -e AWS_SHARED_CREDENTIALS_FILE=/root/.aws/credentials, read nothing.
-  const checked = container ? withoutEnvOfContainers(args) : program === 'git' ? withoutSshCommand(args) : args
+  // The key that ssh itself uses goes nowhere, but what comes in after < does, like the .env of ssh shop-1 'cat > x' < .env.
+  const sent = program === 'ssh' ? (call.inputs ?? []) : []
+  const checked = container
+    ? withoutEnvOfContainers(args)
+    : program === 'git'
+      ? withoutSshCommand(args)
+      : program === 'ssh'
+        ? sent
+        : args
   const secrets =
-    !USES_KEYS.has(program) &&
+    (!USES_KEYS.has(program) || sent.length > 0) &&
     secretWords(checked, at.folder, {
       program,
       unsure: at.unsure,
@@ -4973,6 +5054,8 @@ function namedByVariableOf(call: Call, line: string): string | null | undefined 
   const words = call.words.map((word) => {
     if (word === named) {
       const found = value(word, true)
+      // Nothing of it is known, like "$@" of a function.
+      if (found === word && variable.test(word)) unknown = true
       if (glob.test(found)) {
         // A program by a glob is one of the files that it names, which Vecdo finds where it can.
         const matches = word === ran.path ? programsOf(found) : null
@@ -4986,7 +5069,11 @@ function namedByVariableOf(call: Call, line: string): string | null | undefined 
     return found !== word && safe.test(found) ? found : wordsShown([word])
   })
   if (named === undefined && !changed) return undefined
-  return unknown ? null : words.join(' ')
+  if (unknown) return null
+  const said = words.join(' ')
+  // Where the line tells nothing of these words, judging them once more would say the same, again and again until they
+  // are too deep, as the owner found on 2026-12-28.
+  return said === wordsShown(call.words) ? undefined : said
 }
 
 /** The programs that a glob of a path names, like /usr/bin/git of /usr/bin/gi?: `null` where Vecdo cannot list them. */
@@ -5015,41 +5102,6 @@ function wholeIsUnknown(text: string, dialect: Dialect): boolean {
   if (dialect === 'cmd') return /^(%[^%]+%|![^!]+!)$/.test(whole)
   if (dialect === 'powershell') return /^(\$[\w:]+|\$\{[^}]*\}|\$\(.*\)|&\s*\$[\w:]+)$/s.test(whole)
   return /^(\$\w+|\$\{[^}]*\}|\$\(.*\)|`[^`]*`)$/s.test(whole)
-}
-
-/**
- * What a shell runs by its words: the line of -c, a file, or its input, like sh -s, sh - or sh with nothing else. The
- * line of -c is the first word that is not an option, also after others like -x. 'nothing' with -n or -o noexec, which
- * only read the line or the file, like bash -n deploy.sh, as the re-review of 65dbce5 asked (R5-3); not for what comes
- * in, nor with -i, where a shell that talks to a person runs it anyway.
- */
-function shellRuns(args: string[]): { line: string } | { file: string } | 'input' | 'nothing' {
-  let line = false
-  let noexec = false
-  let interactive = false
-  const runs = (takes: { line: string } | { file: string } | 'input') =>
-    noexec && !interactive && takes !== 'input' ? 'nothing' : takes
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? ''
-    if (arg === '--') {
-      const next = args[i + 1]
-      return runs(line ? { line: next ?? '' } : next === undefined || next === '-' ? 'input' : { file: next })
-    }
-    if (arg === '-') return runs(line ? { line: '' } : 'input')
-    if (/^[-+][oO]$|^--(rcfile|init-file)$/.test(arg)) {
-      // Options with a value, like -o pipefail.
-      if (/^[-+]o$/.test(arg) && args[i + 1] === 'noexec') noexec = arg === '-o'
-      i++
-    } else if (/^-[a-zA-Z]+$/.test(arg)) {
-      noexec ||= arg.includes('n')
-      interactive ||= arg.includes('i')
-      if (arg.includes('c')) line = true
-      else if (arg.includes('s') && !line) return runs('input')
-    } else if (/^\+[a-zA-Z]+$/.test(arg)) {
-      if (arg.includes('n')) noexec = false
-    } else if (!/^[-+]/.test(arg)) return runs(line ? { line: arg } : { file: arg })
-  }
-  return runs(line ? { line: '' } : 'input')
 }
 
 /**
@@ -6877,6 +6929,8 @@ function fdLines(args: string[]): string[] {
   const end = rest.indexOf(';')
   const words = [...joined, ...(end < 0 ? rest : rest.slice(0, end))]
   if (words.length === 0) return []
+  const elsewhere = readElsewhere(words)
+  if (elsewhere !== null) return [elsewhere]
   const placeholder = /\{(\/\/|\/\.|\/|\.)?\}/
   const named = words.some((word) => placeholder.test(word))
     ? words.flatMap((word) =>
@@ -7687,17 +7741,19 @@ function mayGive(names: readonly string[], at: Place): boolean {
  * The values that a variable of sh may have in a word of a call, as the re-review of ad28958 asked (R6-4): those that
  * the line, and the lines judged with it, give it, like n of n=c or the words of for n in …, and that of the environment
  * of the engine, which no turn sets. `null` when Vecdo cannot tell, like after read n, or in a line that builds names
- * (`buildsNames`).
+ * (`buildsNames`). `text`: one of the line whose own words set nothing, like id in the SQL … where id = $id.
  */
-function valuesFor(name: string, at: Place): readonly string[] | null {
+function valuesFor(name: string, at: Place, text = ''): readonly string[] | null {
   const line = at.line ?? ''
   if (!/^[A-Za-z_]\w*$/.test(name) || UNKNOWN_VARIABLES.test(name)) return null
   if (buildsNames(line) || linesAbout('') > 0) return null
   if (name === 'HOME') return setsHome(at) ? null : [homedir()]
   if (name === 'PWD') return at.unsure || touches('PWD', line) ? null : [at.folder]
   // Found once for the lines judged so far that may change it, see `linesAbout`, as each call of a long line asks.
-  return once(`values ${name} ${linesAbout(name)}`, line, () => {
-    const lines = [line, ...(judgedNow()?.lines ?? [])]
+  return once(`values ${name} ${linesAbout(name)} ${text}`, line, () => {
+    const reads = text.match(/\$\{?[A-Za-z_]\w*\}?/g)?.join(' ') ?? ''
+    const all = [line, ...(judgedNow()?.lines ?? [])]
+    const lines = text === '' ? all : all.map((each) => each.replaceAll(text, () => ` ${reads} `))
     // A loop over words, like for f in src/*.ts, gives the variable each of them, globs and all, as the review of
     // c8796fd found sed -i "$f" in such a loop asked of every script (S4).
     const loops = lines.map((each) => forLists(name, each))
@@ -9547,7 +9603,10 @@ const ownWordsOf = new WeakMap<Call, { own: string[]; ran: ReturnType<typeof run
  * or what a pipe gives it from echo or printf whose words say it all, as the re-review of cc88d93 asked. `null` when
  * Vecdo cannot read it first, like a variable, $(…), a file or what curl downloads. '' when nothing comes in.
  */
-function inputOf({ stdin, piped, producer, inputs = [], expands }: Call, dialect: Dialect, at: Place): string | null {
+function inputOf(call: Call, dialect: Dialect, at: Place): string | null {
+  const { stdin, piped, producer, inputs = [], expands, shares } = call
+  // The others of its group read from it too, like head of { head -1; sh; } <<EOF, and nobody can tell what is left.
+  if (stdin !== '' && shares?.some(mayRead)) return null
   // A heredoc that expands, like tee -a ~/.zshrc <<EOF with $X in it, as the review of #267 found (A4).
   if (stdin !== '') return heredocText(stdin, expands, at)
   // A file after <, like sh -s < deploy.sh, which runs it like sh deploy.sh.
@@ -11347,7 +11406,8 @@ const containersOf =
       engine !== 'here' &&
       rest.length > 0 &&
       !looks.test(line) &&
-      !/^compose\b.*\b(ps|logs|config|ls|images|top|version)\b/.test(line) &&
+      // By its own command, never by a word that comes later, like logs of compose exec web rm -rf /srv/logs.
+      !/^(ps|logs|config|convert|ls|images|top|version|events|port|stats|volumes)$/.test(compose?.sub ?? '') &&
       !switchesContext(program, line, globals.options, at)
     ) {
       // Deleting data there is asked also with Full access, as deleting data always is, with where (C-1).
@@ -11355,9 +11415,12 @@ const containersOf =
       const name = engineName(globals.options, at.env ?? {})
       if (deletes) return [there, data(`Delete Docker data on ${name}?`)]
       // What exec and run start there, also of compose: what deletes, or a script that Vecdo cannot read (C-1, the rest).
+      const where = { there, deletes: `Delete data in a container on ${name}?`, place: name }
+      if ((compose?.sub ?? line.replace(/^container /, '').split(' ')[0]) === 'exec')
+        return ofContainer(program, args, at, where)
       const started = containerRuns(rest)
-      if (started === 'deletes') return [there, data(`Delete data in a container on ${name}?`)]
-      return started !== null ? [there, data(unreadQuestion(started, name))] : there
+      if (typeof started === 'string') return [there, data(unreadQuestion(started, name))]
+      return started === null ? there : (askedThere([started], { ...where, sure: true }) ?? there)
     }
     if (!deletes) return null
     const asked = data('Delete Docker data?')
@@ -11392,17 +11455,31 @@ const RUN_VALUED = new Set(
 /** Options of docker run that give the container a folder, a volume or a device of the computer, or its processes. */
 const MOUNTS = /^(-v|--volume|--mount|--volumes-from|--device|--privileged|--pid|--ipc|--userns|--cap-add)(=|$)/
 
+/** What exec of docker, compose or kubectl runs in a container elsewhere, by what it does there, see `askedThere`. */
+function ofContainer(
+  program: string,
+  args: readonly string[],
+  at: Place,
+  where: { there: Concern; deletes: string; place: string },
+): Concern[] | null {
+  const { ways, sure, inputs, unseen } = givenHere(args, at)
+  const done = ways.flatMap((way) => inputs.map((input) => doneWith([program, ...way], input)))
+  if (unseen) done.push(UNSEEN_THERE)
+  const asked = askedThere(done, { ...where, sure })
+  return asked === null && inputs.includes('unknown') ? [where.there] : asked
+}
+
 /**
- * What docker exec or run, also of compose, starts on an engine: 'deletes' where its command visibly deletes data, the
- * words of a script that Vecdo cannot read first, like ./cleanup.sh or what an image runs by itself with a folder or a
- * volume of that computer, and `null` for a command that only does other things, or a container of run without any.
+ * What docker run or create, also of compose, starts on an engine: what its command does, or the words of what Vecdo
+ * cannot read first, like what an image runs by itself with a folder or a volume of that computer, and `null` for a
+ * container of run without any.
  */
-function containerRuns(rest: readonly string[]): 'deletes' | string | null {
+function containerRuns(rest: readonly string[]): Done | string | null {
   const compose = rest[0] === 'compose' ? composeStart(rest, 1) : null
   const plain = rest[0] === 'container' ? rest.slice(1) : rest
   const sub = compose ? compose.sub : (plain[0] ?? '')
   const after = compose ? rest.slice(compose.next) : plain.slice(1)
-  if (sub !== 'exec' && sub !== 'run' && sub !== 'create') return null
+  if (sub !== 'run' && sub !== 'create') return null
   // Its options, then the container, service or image, then the command.
   let n = 0
   let mounts = compose !== null && sub === 'run' // the volumes of a service are in the files of compose
@@ -11424,30 +11501,8 @@ function containerRuns(rest: readonly string[]): 'deletes' | string | null {
   const target = after[n]
   if (target === undefined) return null
   const command = [...(entrypoint ? [entrypoint] : []), ...after.slice(n + 1)]
-  if (sub !== 'exec' && !mounts) return null
-  if (command.length === 0) return sub === 'exec' ? null : `what ${target} runs by itself`
-  const line = wordsShown(command)
-  if (deletesThere(line, false)) return 'deletes'
-  return unreadThere(line)
-}
-
-/**
- * What a command of Docker or Podman deletes, from its words after its own options: pruning, the volumes of compose down
- * -v, volume rm, or a container with its anonymous volumes, like rm -v.
- */
-function dockerDeletes(rest: readonly string[]) {
-  const line = rest.join(' ')
-  const prunes = /^(volume prune|system prune)\b/.test(line)
-  const compose = rest[0] === 'compose' ? composeStart(rest, 1) : null
-  const withVolumes = (words: readonly string[]) =>
-    words.some((arg) => /^--volumes(=(true|1))?$/.test(arg) || /^-[a-z]*v/.test(arg))
-  const downWithVolumes = compose?.sub === 'down' && withVolumes(rest.slice(compose.next))
-  const removesVolumes = /^volume (rm|remove)\b/.test(line)
-  // A container with its anonymous volumes, often the data folder of a database.
-  const removesWithVolumes =
-    (compose?.sub === 'rm' && withVolumes(rest.slice(compose.next))) ||
-    (/^(container )?(rm|remove)\b/.test(line) && withVolumes(rest.slice(1)))
-  return { prunes, compose, downWithVolumes, removesVolumes, removesWithVolumes }
+  if (!mounts) return null
+  return command.length === 0 ? `what ${target} runs by itself` : doneWith(command)
 }
 
 /**
@@ -11692,260 +11747,185 @@ const cloud: Rule = (args) => {
   const verbs = args.filter((arg) => !arg.startsWith('-') && !arg.includes('/')).slice(0, 4)
   return verbs.length === 0 || verbs.some((verb) => reads.test(verb)) ? null : deploy('Change something in the cloud?')
 }
-/**
- * ssh. A command on the other computer that visibly only reads, like tail of a log, needs no permission, as the owner
- * decided on 2026-12-10. Everything else is asked: a shell without a command, a tunnel, a command that gets something
- * through the pipe, and anything that may write, as the review of #167 asked.
- */
 const erasesDisk: Rule = () => data('Erase a disk?')
 const deletesInRegistry: Rule = () => data('Delete data?')
-const otherComputer: Rule = (args, at) => {
-  const withValue = /^-[bcDEeFIiJLlmOopQRSWw]$/
-  let i = 0
-  while (i < args.length && args[i]?.startsWith('-')) i += withValue.test(args[i] ?? '') ? 2 : 1
-  // Or of -o RemoteCommand=…, as the review of c8796fd found it free with Full access (B8).
-  const setting = args.flatMap((arg, n) => {
-    const value = /^-o./.test(arg) ? arg.slice(2) : arg === '-o' ? (args[n + 1] ?? '') : ''
-    const match = /^\s*RemoteCommand\s*[=\s]\s*(.*)$/is.exec(value)
-    return match ? [match[1] ?? ''] : []
-  })
-  const remote = args.slice(i + 1).join(' ') || setting.join('; ')
-  const there = deploy('Run this on another computer?')
-  // Deleting data there is asked also with Full access, as deleting data always is, with where (C-1).
-  const input = at.piped === true || at.stdin === true
-  const host = /^[\w.@:[\]-]+$/.test(args[i] ?? '') ? (args[i] ?? '') : 'another computer'
-  if (remote ? deletesThere(remote, input) : input) return [there, data(`Delete data on ${host}?`)]
-  // A script there by its name, which Vecdo cannot read first (C-1, the rest).
-  const unread = remote ? unreadThere(remote) : null
-  if (unread !== null) return [there, data(unreadQuestion(unread, host))]
-  if (args.some((arg) => /^-[A-Za-z]*[LRDWwN]/.test(arg))) return there
-  return remote && !at.piped && readsOnly(remote) ? null : there
+/** What a call here gives a program, once for each way in which its shell may fill the words, see `waysHere`. */
+interface GivenHere {
+  ways: string[][]
+  /** They are all of them, and Vecdo knows each word. */
+  sure: boolean
+  inputs: Input[]
+  /** Its words, or the line that it runs, come in through xargs, and Vecdo cannot read them first. */
+  unseen: boolean
 }
+
+/**
+ * What a call gives its program: `args`, the words after it, as far as they stand in the call itself, with the values
+ * that the line gives its variables, and what comes in.
+ */
+function givenHere(args: readonly string[], at: Place): GivenHere {
+  const { call, dialect, fed } = at
+  const own = call ? ownWords(call).ran.args : args
+  // xargs adds words to its own, or puts them into these, and gives its programs no input.
+  const unseen = fed === null || (call !== undefined && xargsOf(call, ownWords(call).ran.path)?.replaces === true)
+  const added = unseen ? [UNKNOWN] : (fed ?? [])
+  if (dialect !== 'sh' || !call) {
+    const text = call ? inputOf(call, dialect, at) : at.piped || at.stdin ? null : ''
+    const input: Input = text === null ? 'unknown' : text === '' ? 'nothing' : { text: `${text}\n` }
+    // What cmd or PowerShell puts in, or takes out of the quotes for a program of its own.
+    const sure = !unseen && !own.some((word) => /["%!^$`\\]/.test(word))
+    return { ways: [[...own, ...added]], sure, inputs: [fed === undefined ? input : 'nothing'], unseen }
+  }
+  const values: ValuesHere = (name) => valuesNow(name, at)
+  const { ways, sure } = waysHere(call, own, values)
+  const piped = call.producer ? literalOf(call.producer, dialect, at) : null
+  // Letters that only some shells take for a space, or that stand for something in what Vecdo reads (`Call.marked`).
+  const isPlain = !/[^\S \t\n]|[\uE000-\uF8FF]/.test(at.line ?? '')
+  return {
+    ways: ways.map((way) => [...way, ...added]),
+    sure: sure && isPlain && !unseen,
+    inputs: fed === undefined ? inputsHere(call, values, piped) : ['nothing'],
+    unseen,
+  }
+}
+
+/**
+ * The values of a variable where the line uses it: without the one that it had before, as `valuesFor` counts it, where the
+ * line begins with what sets it, like H=shop-1 in `H=shop-1; ssh $H uptime`.
+ */
+function valuesNow(name: string, at: Place): readonly string[] | null {
+  const values = valuesFor(name, at)
+  if (values === null || !setsAtOnce(name, at.line ?? '')) return values
+  const set = values.filter((value) => value !== (process.env[name] ?? ''))
+  return set.length > 0 ? set : values
+}
+
+/** Whether a line begins with name=…, after nothing but others of these, each with a value that stands there itself. */
+function setsAtOnce(name: string, line: string): boolean {
+  const first = /^\s*(?:export[ \t]+)?([A-Za-z_]\w*)=(?:'[^']*'|"[^"$`\\]*"|[\w@%+=:,./~-]*)[ \t]*(?:;(?!;)|&&|\n)/
+  let rest = line
+  for (let found = first.exec(rest); found; found = first.exec(rest)) {
+    if (found[1] === name) return true
+    rest = rest.slice(found[0].length)
+  }
+  return false
+}
+
+/** What runs there is what comes in, and Vecdo cannot read that first. */
+const UNSEEN_THERE: Done = { ...doneThere(':'), reads: false, unread: 'what comes in' }
+
+/**
+ * What is asked of a command that runs on another computer, or in a container of a cluster, by what `over-there.ts` finds
+ * that it does, as the owner asked on 2026-12-29, so that the question names the real thing: nothing where it visibly
+ * only reads, and else that it runs there, with the worst of what it does to data there, which is asked also with Full
+ * access, as deleting data always is (C-1). `there`: the question that it runs there. `deletes`: the one that it deletes.
+ * `place`: where, as in the words of the others. `sure`: Vecdo knows all of its words.
+ */
+function askedThere(
+  done: readonly Done[],
+  { there, deletes, place, sure }: { there: Concern; deletes: string; place: string; sure: boolean },
+): Concern[] | null {
+  const first = (what: 'deletes' | 'unread' | 'database' | 'over' | 'other') =>
+    done.map((one) => one[what]).find((found) => found !== null) ?? null
+  const secrets = done.some((one) => one.secrets) ? [secret('Read a password or key?')] : []
+  if (sure && done.every(({ reads }) => reads)) return secrets.length > 0 ? secrets : null
+  const [gone, unread, database, over] = [first('deletes'), first('unread'), first('database'), first('over')]
+  const title =
+    gone !== null
+      ? deletes
+      : unread !== null
+        ? unreadQuestion(unread, place)
+        : database !== null
+          ? `Change a database on ${place}?`
+          : over !== null
+            ? `Run ${shortly(over)} on ${place}? It may write over data there.`
+            : null
+  // What only cannot be told, and what would be a new file with set -C, may need nobody when it is written so.
+  const changes = gone ?? database ?? first('other') ?? done.find((one) => one.over !== null && !one.couldAdd)?.over
+  const isUnclear = !sure || unread !== null || over !== null || done.some((one) => one.unclear !== null)
+  const way = changes == null && isUnclear ? { way: 'plain' as const } : {}
+  return [{ ...there, ...way }, ...(title === null ? [] : [{ ...data(title), ...way }]), ...secrets]
+}
+
+/**
+ * ssh. A command on the other computer that visibly only reads, like tail of a log, needs no permission, as the owner
+ * decided on 2026-12-10, nor does one whose text comes in with the line, like `ssh shop-1 sh <<'EOF'`. Everything else is
+ * asked: a shell without a command, a tunnel, a command that gets something that Vecdo cannot read, and anything that may
+ * write, as the review of #167 asked. A new file with data that writes over nothing is told apart (`Concern.adds`).
+ */
+const otherComputer: Rule = (args, at) => {
+  const { ways, sure, inputs, unseen } = givenHere(args, at)
+  const visible = commandsOfOptions('ssh', args)
+  const done: Done[] = []
+  const hosts = new Set<string>()
+  /** Something is asked whatever the line does there: a tunnel, a shell, or what Vecdo does not know of ssh itself. */
+  let more = false
+  /** What comes in may be anything, and goes there. */
+  let isSent = false
+  /** Its files go to a computer that the user knows. */
+  let isKnown = true
+  for (const way of ways) {
+    const asked = askedOfSsh(way)
+    const { host, line, settings } = asked
+    // What none of its options names, or what ssh takes for no host, runs nowhere.
+    if (host === null || !isHost(host)) continue
+    const own = settings === null || /^(\/dev\/null|none)$/.test(settings) ? '' : scriptFile(settings, at)
+    const isPlain =
+      asked.known &&
+      asked.runsHere.every((command) => visible.includes(command)) &&
+      own !== null &&
+      !/^\s*(match|include|proxycommand|localcommand|knownhostscommand|remotecommand)\b/im.test(own)
+    if (!isPlain || asked.opens) more = true
+    if (asked.shows) continue
+    hosts.add(host)
+    if (!asked.direct || !knowsHost(host)) isKnown = false
+    for (const input of asked.closed ? (['nothing'] as const) : inputs) {
+      if (input === 'unknown') isSent = true
+      if (line !== null) done.push(doneThere(line, input))
+      // It says who is known there, and runs nothing.
+      else if (isGitServer(host) && input === 'nothing') continue
+      else if (input === 'nothing') more = true
+      else done.push(input === 'unknown' ? UNSEEN_THERE : doneThere('sh', input))
+    }
+  }
+  const there = deploy('Run this on another computer?')
+  if (unseen) done.push(UNSEEN_THERE)
+  if (done.length === 0)
+    return more || !sure || (hosts.size === 0 && !args.some((arg) => /^-[VQ]/.test(arg))) ? there : null
+  const isAlone = sure && !more
+  if (isAlone && done.every(({ reads, adds }) => reads || adds !== null) && done.some(({ adds }) => adds !== null))
+    return {
+      ...deploy('Copy files to another computer?'),
+      ...(isKnown && !sendsKeys(at) ? { adds: true as const } : {}),
+    }
+  const names = [...hosts]
+  const place = names.length === 0 ? 'another computer' : names.length > 3 ? `${names.length} computers` : listed(names)
+  const asked = askedThere(done, { there, deletes: `Delete data on ${place}?`, place, sure: isAlone })
+  // Data that Vecdo cannot see goes there, though the line there only reads.
+  return asked === null && isSent ? there : asked
+}
+
+/**
+ * Whether a line names an env file, or one with passwords or keys, anywhere in it but as the key with which ssh signs in:
+ * what it sends may be that one.
+ */
+const sendsKeys = (at: Place): boolean =>
+  (at.line ?? '')
+    .replace(/(\s-i\s*|\bIdentityFile[= ])\S+/gi, ' ')
+    .split(/[\s'"`()=,:;|&<>]+/)
+    .some((word) => isEnvFile(word) || secretWords([word], at.folder, { onDisk: false }).length > 0)
+
+/** Names in a sentence, like a, b and c. */
+const listed = (names: readonly string[]) =>
+  names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 
 /** The question about a script on another computer that Vecdo cannot read first, with what and where. */
 function unreadQuestion(what: string, where: string): string {
-  const shown = what.length > 80 ? `${what.slice(0, 79)}…` : what
-  return `Run ${shown} on ${where}? Vecdo cannot read it first, and it may delete data there.`
+  return `Run ${shortly(what)} on ${where}? Vecdo cannot read it first, and it may delete data there.`
 }
-
-/** Programs of the system, by a whole path, which are no script of a project, like /usr/bin/systemctl. */
-const SYSTEM_FOLDERS = /^\/(usr\/(local\/)?)?s?bin\//
-
-/** Commands of package managers and the like that only install or build, which delete no data of their own. */
-const INSTALLS =
-  /^(npm (ci|install|i|update|prune|rebuild)|pnpm (install|i|add|update|prune|fetch)|yarn( install)?|bun (install|i|add)|pip3? install|bundle install|composer install|go (build|mod \w+|get)|cargo (build|fetch)|mix (deps\.get|compile))(\s|$)/
-
-/**
- * The first call of a command line for another computer that runs a script there that Vecdo cannot read first: by its
- * name, like ./restart.sh or bin/cleanup, a file of a language, like python3 manage.py flush, a script of a package or
- * task runner, like npm run reset, make clean-db or rake db:drop, or a tool of migrations, like prisma migrate reset,
- * as the comparison of #180 left it (C-1, the rest): its words, `null` where there is none. Programs of the system,
- * installs and builds are no such script.
- */
-function unreadThere(command: string): string | null {
-  let calls: Call[]
-  try {
-    calls = callsIn(command)
-  } catch {
-    return command
-  }
-  for (const call of calls) {
-    const { start } = withoutWrappers(call.words)
-    const words = call.words.slice(start)
-    const [path = '', ...rest] = words
-    const program = programOf(path)
-    const line = [program, ...rest].join(' ')
-    const shown = wordsShown(words)
-    if (path.includes('/') && !SYSTEM_FOLDERS.test(path)) return shown
-    if (INSTALLS.test(line)) continue
-    const file = rest.find((arg) => !arg.startsWith('-'))
-    // A version or a list only shows.
-    if (/^(-v|-V|--version|version|ls|list|outdated|view|info|why|status|help|--help|-h)$/.test(file ?? '')) continue
-    if (/^(python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|lua|Rscript)$/.test(program) && file) return shown
-    if (
-      /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|make|gmake|just|task|rake|rails|bundle|composer|mix|artisan|prisma|knex|sequelize|alembic|flyway|liquibase|dbmate|migrate|diesel|sqlx)$/.test(
-        program,
-      )
-    )
-      return shown
-  }
-  return null
-}
-
-/** Programs that delete data wherever they run, see `deletesThere`. */
-const DELETES_THERE =
-  /^(rm|rmdir|unlink|srm|shred|wipe|truncate|dd|mkfs(\.\w+)?|wipefs|blkdiscard|fdisk|sfdisk|parted|mv|trash|trash-put|zfs|zpool|lvremove|vgremove|pvremove)$/
-
-/**
- * Whether a command line that runs on another computer, through ssh, kubectl exec or a shell there, may delete data
- * there, as the comparison of #180 with v0.1.2 found (C-1): a program that deletes, like rm, find -delete, git clean or
- * docker volume rm; a client of a database whose statements Vecdo cannot tell to only read, like psql -f reset.sql; a
- * > that empties a file; code that Vecdo cannot read, like a shell of its input, sh -c "$X" or python -c; or what
- * comes in through a pipe or after <<, which may be anything (`input`). Then Full access asks too. A script there by its
- * name, like ./restart.sh, is not read, as a program of this computer that Vecdo cannot read is not either.
- */
-function deletesThere(command: string, input: boolean): boolean {
-  if (input) return true
-  let calls: Call[]
-  try {
-    calls = callsIn(command)
-  } catch {
-    return true
-  }
-  const unquoted = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''")
-  if (/(^|[^>])>(?!>)/.test(unquoted.replace(/\d*>&\d+/g, '').replace(/\d*>>?\s*\/dev\/null/g, ''))) return true
-  return calls.some((call, index) => {
-    const { start } = withoutWrappers(call.words)
-    const [path = '', ...rest] = call.words.slice(start)
-    const program = programOf(path)
-    const client = clientIn(call)
-    if (client) return clientEffect(client, calls, index, null) !== 'read'
-    if (DELETES_THERE.test(program)) return true
-    if (program === 'find') return rest.some((arg) => /^-(delete|exec|execdir|ok|okdir)$/.test(arg))
-    if (program === 'rsync') return rest.some((arg) => /^--(delete|del)(-[\w-]+)?$|^--remove-source-files$/.test(arg))
-    if (program === 'git')
-      return /^(clean|reset|restore|rm|stash|branch|push|filter-branch|filter-repo|gc|prune|reflog|update-ref|worktree|checkout)$/.test(
-        rest.find((arg) => !arg.startsWith('-')) ?? '',
-      )
-    if (program === 'docker' || program === 'podman' || program === 'docker-compose') {
-      const words = program === 'docker-compose' ? ['compose', ...rest] : rest.slice(dockerGlobals(rest, 0).next)
-      const found = dockerDeletes(words)
-      return found.prunes || found.downWithVolumes || found.removesVolumes || found.removesWithVolumes
-    }
-    if (program === 'kubectl' || program === 'oc') return /^(delete|exec|drain)\b/.test(kubectlWords(rest).join(' '))
-    if (SHELLS.has(program)) {
-      const takes = shellRuns(rest)
-      if (takes === 'nothing') return false
-      return typeof takes === 'object' && 'line' in takes ? deletesThere(takes.line, false) : true
-    }
-    if (/^(eval|xargs|source|\.)$/.test(program)) return true
-    return (
-      /^(python[\d.]*|node|ruby|perl|php|deno|bun|osascript|lua|Rscript)$/.test(program) &&
-      rest.some((arg) => /^-(c|e|r|E|-eval|-command)$/.test(arg))
-    )
-  })
-}
-
-const always = () => true
-/** Programs that only show something, here or on another computer, with the arguments with which they only show. */
-const READERS: Record<string, (args: string[]) => boolean> = {
-  cat: always,
-  head: always,
-  tail: always,
-  ls: always,
-  df: always,
-  du: always,
-  free: always,
-  uptime: always,
-  uname: always,
-  whoami: always,
-  id: always,
-  pwd: always,
-  wc: always,
-  stat: always,
-  which: always,
-  echo: always,
-  cut: always,
-  ps: always,
-  grep: always,
-  egrep: always,
-  fgrep: always,
-  hostname: (args) => args.every((arg) => /^-[sfidaAI]+$/.test(arg)),
-  date: (args) => args.every((arg) => arg.startsWith('+') || /^-(u|R|j|-utc|-rfc-\w+|-iso-\w+)$/.test(arg)),
-  file: (args) => !args.some((arg) => /^-[A-Za-z]*C|^--compile/.test(arg)),
-  rg: (args) => !args.some((arg) => /^--pre(-glob)?(=|$)/.test(arg)),
-  sort: (args) => !args.some((arg) => /^--output(=|$)/.test(arg) || /^-[A-Za-z]*o/.test(arg)),
-  uniq: (args) => args.filter((arg) => !arg.startsWith('-')).length <= 1,
-  journalctl: (args) =>
-    !args.some((arg) => /^--(vacuum|rotate|flush|sync|relinquish-var|setup-keys|update-catalog)/.test(arg)),
-  find: (args) => !args.some((arg) => /^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(arg)),
-  systemctl: (args) =>
-    /^(status|is-active|is-enabled|is-failed|list-units|list-timers|list-unit-files|show|cat)$/.test(
-      args.find((arg) => !arg.startsWith('-')) ?? '',
-    ),
-  docker: (args) => {
-    const globals = dockerGlobals(args, 0)
-    const line = args.slice(globals.next).join(' ')
-    return /^((container|image) )?(ps|logs|inspect|images|ls|stats|top|version|info|port)\b/.test(line)
-  },
-  kubectl: (args) => {
-    const line = kubectlWords(args).join(' ')
-    return (
-      /^(get|describe|logs|top|version|explain|api-resources|api-versions|cluster-info)\b/.test(line) &&
-      !/^(get|describe)\s+secrets?\b/.test(line)
-    )
-  },
-  git: (args) => {
-    const [verb = '', ...rest] = args
-    if (!/^(log|status|show|diff|rev-parse|describe|blame|branch|remote|tag|shortlog)$/.test(verb)) return false
-    if (rest.some((arg) => /^(-o|--output)(=|$)/.test(arg))) return false
-    if (
-      verb === 'branch' &&
-      rest.some((arg) => /^-[A-Za-z]*[dDmMcCf]|^--(delete|move|copy|force|set-upstream)/.test(arg))
-    ) {
-      return false
-    }
-    return !((verb === 'remote' || verb === 'tag') && rest.some((arg) => !arg.startsWith('-') || arg === '-d'))
-  },
-}
-
-/** The words of kubectl without its options, like -n prod, so that its verb comes first. */
-function kubectlWords(args: readonly string[]): string[] {
-  const valued = new Set([
-    '-n',
-    '--namespace',
-    '--context',
-    '--kubeconfig',
-    '--cluster',
-    '--user',
-    '-s',
-    '--server',
-    '--as',
-    '--as-group',
-    '--request-timeout',
-    '-c',
-    '--container',
-    '-l',
-    '--selector',
-    '-o',
-    '--output',
-    '-f',
-    '--filename',
-  ])
-  const words: string[] = []
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? ''
-    if (arg === '--') {
-      words.push(...args.slice(i))
-      break
-    }
-    if (valued.has(arg)) i++
-    else if (!arg.startsWith('-')) words.push(arg)
-  }
-  return words
-}
-
-/**
- * Whether a command, like one for another computer, visibly only reads: each of its programs, after sudo with its own
- * options only, is a reader with arguments that only show, nothing is written into a file, no path has secrets, and a
- * client of a database gets only statements that read, inline. A file or a pipe that Vecdo cannot read is not reading.
- */
-function readsOnly(command: string): boolean {
-  // A > in quotes, like in SQL that compares, writes no file, as the re-review of the freedom fixes found.
-  const unquoted = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''")
-  const writes = unquoted.replace(/\d*>&\d+/g, '').replace(/\d*>\s*\/dev\/null/g, '')
-  if (/>/.test(writes)) return false
-  const calls = callsIn(command)
-  return calls.every((call, index) => {
-    const { start } = withoutWrappers(call.words)
-    const [path = '', ...rest] = call.words.slice(start)
-    if (secretWords(rest, '/', { program: programOf(path), onDisk: false }).length > 0) return false
-    const client = clientIn(call)
-    // Files there are not those of this computer, as the re-review of the freedom fixes found.
-    if (client) return clientEffect(client, calls, index, null) === 'read'
-    const reader = READERS[programOf(path)]
-    return reader?.(rest) === true
-  })
+const shortly = (what: string) => {
+  const line = what.replace(/\s+/g, ' ')
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line
 }
 
 /**
@@ -11964,7 +11944,10 @@ const copy: Rule = (args) => {
   const target = words.at(-1)
   if (target === undefined || !words.some(isRemote)) return null
   if (isRemote(target) || args.some((arg) => arg.startsWith('--remove-source-files'))) {
-    return deploy('Copy files to another computer?')
+    // It writes over what is there. What may be a new file with data can go there in a way that does not (`wayWords`).
+    const path = /^[^/:]+:([^:]+)$/.exec(target)?.[1] ?? ''
+    const isCopy = words.length === 2 && isForData(path.endsWith('/') ? `${path}copy.gz` : path)
+    return { ...deploy('Copy files to another computer?'), ...(isCopy ? { way: 'plain' as const } : {}) }
   }
   return null
 }
@@ -12093,29 +12076,6 @@ const keys = (title: string, ...cases: RegExp[]): Rule => {
  */
 const withoutSshCommand = (args: string[]) => args.filter((arg) => !/^(core\.sshcommand=)?ssh\s/i.test(arg))
 
-/** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
-const USES_KEYS = new Set([
-  'cd',
-  'pushd',
-  'ls',
-  'stat',
-  'test',
-  '[',
-  'chmod',
-  'chown',
-  'ssh',
-  'ssh-add',
-  'ssh-keygen',
-  'file',
-  'du',
-  'wc',
-  'realpath',
-  'basename',
-  'dirname',
-  'mkdir',
-  'touch',
-])
-
 /** The question for envchain, see `envchainShows`. */
 const ENVCHAIN_SHOWS = 'Show or change the secrets of envchain?'
 
@@ -12220,25 +12180,15 @@ const RULES: Record<string, Rule> = {
       return secret('Show the keys of Kubernetes?')
     }
     if (/^(get\s+secrets?|create\s+token)\b/.test(line)) return secret('Show the keys of Kubernetes?')
-    // What runs in a container of the cluster, after --, needs no permission when it visibly only reads, and gets
-    // nothing through a pipe.
-    const end = args.indexOf('--')
-    const takesInput = args.slice(0, end).some((arg) => /^(--stdin|-[a-z]*i[a-z]*)$/.test(arg))
-    const input = takesInput && (at.piped === true || at.stdin === true)
-    if (words[0] === 'exec' && end > 0 && !input) {
-      // kubectl exec gives the words as they are, with no shell between: quoted again, so that a > in them stays a word.
-      if (readsOnly(wordsShown(args.slice(end + 1)))) return null
+    // What runs in a container of the cluster needs no permission when it visibly only reads. Deleting data there is
+    // asked also with Full access, as deleting data always is, with where (C-1).
+    if (words[0] === 'exec') {
+      const pod = words[1] ?? 'a container'
+      const deletes = `Delete data in ${pod} of the cluster?`
+      return ofContainer('kubectl', args, at, {
+        ...{ there: deploy('Change the cluster?'), deletes, place: `${pod} of the cluster` },
+      })
     }
-    // Deleting data in a container is asked also with Full access, as deleting data always is, with where (C-1).
-    if (words[0] === 'exec' && (end < 0 || deletesThere(wordsShown(args.slice(end + 1)), input))) {
-      return [deploy('Change the cluster?'), data(`Delete data in ${words[1] ?? 'a container'} of the cluster?`)]
-    }
-    const unread = words[0] === 'exec' ? unreadThere(wordsShown(args.slice(end + 1))) : null
-    if (unread !== null)
-      return [
-        deploy('Change the cluster?'),
-        data(unreadQuestion(unread, `${words[1] ?? 'a container'} of the cluster`)),
-      ]
     return /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec|cp|debug|attach|run|annotate|label|taint|cordon|uncordon)\b/.test(
       line,
     )
@@ -12473,6 +12423,27 @@ function gone(concern: Concern, words: string[], at: Place): Concern {
  */
 const GOES_IN = /[\\/]\.?$/
 
+/** What takes a line that a shell elsewhere reads, or a command of another computer, like docker of an engine there. */
+const TAKES_LINES_ELSEWHERE = /^(ssh|autossh|sshpass|docker|podman|nerdctl|docker-compose|kubectl|oc)$/
+/** Where find and fd put the name of a file: {} and, for fd, a part of it. */
+const NAME_OF_FILE = /\{(?:\/\/|\/\.|\/|\.)?\}/g
+
+/**
+ * The command that find or fd runs for each file, where the name of one comes into a line that another shell reads, like
+ * find . -exec ssh shop-1 cat {} ;: a file may be called `x; rm -rf ~`, so nobody can read that name first. `null` for
+ * all else.
+ */
+function readElsewhere(words: readonly string[]): string | null {
+  const program = programOf(words[withoutWrappers(words).start] ?? '')
+  if (!TAKES_LINES_ELSEWHERE.test(program)) return null
+  const takes = words.some(
+    (word) => word.search(NAME_OF_FILE) >= 0 && (program.endsWith('ssh') || !/^\{[^}]*\}$/.test(word)),
+  )
+  if (!takes) return null
+  const name = 'VECDO_NAME_OF_FILE'
+  return wordsShown(words.map((word) => word.replace(NAME_OF_FILE, name))).replaceAll(name, () => '$(ls)')
+}
+
 /**
  * What find runs for each file that it finds, after -exec, -execdir, -ok or -okdir up to ; or +, with the folders that
  * it looks in for {}, like shred -u ~/Documents of find ~/Documents -exec shred -u {} \;, as the re-review of 65dbce5
@@ -12487,7 +12458,7 @@ function findCommands(program: string, args: readonly string[]): string[] {
     const end = args.findIndex((arg, at) => at > n && (arg === ';' || arg === '+'))
     const words = args.slice(n + 1, end < 0 ? undefined : end)
     const named = words.flatMap((word) => (word === '{}' ? roots : [word.replaceAll('{}', roots[0] ?? '.')]))
-    if (named.length > 0) commands.push(wordsShown(named))
+    if (named.length > 0) commands.push(readElsewhere(words) ?? wordsShown(named))
     // In the folder of each file that it finds, where its other words name something else.
     if (/dir$/.test(args[n] ?? '') && words.slice(1).some((word) => word !== '{}' && !word.startsWith('-')))
       for (const root of roots) commands.push(`cd ${wordsShown([root])} && ${wordsShown(words)}`)

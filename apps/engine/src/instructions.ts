@@ -1482,9 +1482,19 @@ const THIS_WAY: Record<Way, string> = {
   own: 'Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use changes only when the user asked for it, so say in your final answer what was left out.',
 }
 
-/** How an agent is told to do something in another way first, so that nobody has to be asked. `full`: with full permission. */
-export const wayWords = (way: Way, full = false): string =>
-  `Nothing of this has run: ${NOT_THIS_WAY[way][full ? 'full' : 'else']}. ${THIS_WAY[way]}`
+/** What the questions of a > and of a copy to another computer say (policy.ts), and how a new file needs neither. */
+const WRITES_OVER = /\? It may write over data there\.$|^Copy files to another computer\?$/
+const AS_NEW_FILE =
+  "Nothing of this has run: it may write over a file on the other computer, and nothing brings back what was in it. Where it is a new file with data, like a backup, let the shell there keep each file that is there already, with its path written out, in a folder for copies, and with nothing else in the line: ssh shop-1 'set -C && cat > /srv/backups/2026-12-30.sql.gz' < shop.sql.gz. What has to change a file that is there is the user's: leave it out, go on with the rest, and say so in your final answer."
+
+/**
+ * How an agent is told to do something in another way first, so that nobody has to be asked. `full`: with full
+ * permission. `title`: what the question is.
+ */
+export const wayWords = (way: Way, full = false, title = ''): string =>
+  way === 'plain' && WRITES_OVER.test(title)
+    ? AS_NEW_FILE
+    : `Nothing of this has run: ${NOT_THIS_WAY[way][full ? 'full' : 'else']}. ${THIS_WAY[way]}`
 
 /**
  * What an agent reads as the answer to its question when it is not the user's, so that it does not tell them that they

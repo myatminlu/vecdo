@@ -1,0 +1,533 @@
+import { composeStart, dockerGlobals } from './databases.ts'
+
+// Programs that only show something, as a line for another computer runs them (`over-there.ts`): each with the words with
+// which it neither writes a file, nor changes anything, nor runs another program. By lists of what is known, never of
+// what is not: GNU programs take a long option by the start of its name too, like sort --outp=x, so no list here says
+// which options are refused where one that is not in it could write.
+
+/** Stands in a word for what nobody can read before the line runs, like "$X" in quotes: one word, but any. */
+export const UNKNOWN = '\uE002'
+
+/** Whether a program only shows something with these words. */
+type Shows = (args: readonly string[]) => boolean
+
+export const split = (words: string) => new Set(words.split(/\s+/))
+const isOption = (arg: string) => /^-./.test(arg)
+const others = (args: readonly string[]) => args.filter((arg) => !isOption(arg))
+const known = (args: readonly string[]) => !args.some((arg) => arg.includes(UNKNOWN))
+
+/** Its options are all of this kind, the words after them any, and at most `most` of these. */
+const only =
+  (pattern: RegExp, most = Number.POSITIVE_INFINITY): Shows =>
+  (args) =>
+    known(args) && args.every((arg) => !isOption(arg) || pattern.test(arg)) && others(args).length <= most
+/** Its first word is one of these verbs, after options of `front` alone, so that it is the value of none of them. */
+const verb =
+  (verbs: RegExp, front: RegExp = /^$/): Shows =>
+  (args) => {
+    const at = args.findIndex((arg) => !front.test(arg))
+    return verbs.test(args[at] ?? '')
+  }
+
+/** Programs that only show something whatever words they get. */
+const ALWAYS = split(
+  `cat head tail ls df du free uptime uname whoami id pwd wc stat which whereis type echo cut ps grep egrep fgrep tr nl
+  tac rev paste join comm cmp diff fold expand unexpand column sha1sum sha224sum sha256sum sha384sum sha512sum shasum
+  md5sum md5 b2sum cksum basename dirname realpath readlink seq nproc lscpu lsblk lsmem lsmod getconf vmstat mpstat w
+  who users groups last locale zcat gzcat xzcat bzcat strings od hexdump netstat findmnt true false : sleep cd pushd
+  popd wait`,
+)
+/** Whether a program only shows something whatever words it gets, also those that nobody can read first. */
+export const showsAlways = (program: string) => ALWAYS.has(program)
+
+/** Programs of which one option alone tells their version. */
+const VERSIONS = split(
+  `node nodejs npm npx pnpm yarn bun deno python python3 pip pip3 ruby gem bundle go java javac php composer perl nginx
+  caddy traefik psql pg_dump mysql mysqldump mariadb mongod mongosh redis-server redis-cli sqlite3 docker docker-compose
+  podman git curl wget openssl rsync tar make gcc cc cargo rustc helm kubectl terraform tofu ffmpeg certbot pm2
+  systemctl supervisorctl bash zsh dash sudo ssh sshd ufw jq awk gawk sed grep restic rclone borg age sops wg k3s nft
+  iptables`,
+)
+
+// ---- Containers ----
+
+/** The options of docker in front of its command that only say which engine. Not --config, whose folder has programs. */
+const ENGINE = /^(-H|--host|-c|--context|-l|--log-level|-D|--debug|--tls\w*)(=|$)/
+const DOCKER = new RegExp(
+  `^(${[
+    'ps|logs|inspect|images|stats|top|version|info|port|history|diff|events|-v|--version',
+    'container (ls|list|ps|logs|inspect|stats|top|port|diff)',
+    'image (ls|list|inspect|history)',
+    '(network|volume|context|node|service) (ls|list|inspect)',
+    'context show|node ps|service (ps|logs)|stack (ls|ps|services)',
+    'system (df|info|events)|buildx (ls|version|du)|builder du|plugin ls',
+  ].join('|')})(\\s|$)`,
+)
+const COMPOSE = /^(ls|ps|logs|images|top|port|version|events|stats)$/
+/** What config of compose shows without the values of its variables, which can be passwords. */
+const COMPOSE_CONFIG = /^(--(services|images|volumes|profiles|quiet|no-interpolate|hash=.*)|-q)$/
+const COMPOSE_OPTIONS =
+  /^(-f|--file|-p|--project-name|--project-directory|--env-file|--profile|--ansi|--progress|--parallel|--compatibility|--all-resources)(=|$)/
+
+const docker: Shows = (args) => {
+  const { options, next } = dockerGlobals(args, 0)
+  const isValue = (n: number) =>
+    /^(-H|--host|-c|--context|-l|--log-level|--tls(cacert|cert|key))$/.test(options[n] ?? '')
+  if (options.some((word, n) => !ENGINE.test(word) && !isValue(n - 1))) return false
+  const words = args.slice(next)
+  return words[0] === 'compose' ? compose(words.slice(1)) : DOCKER.test(words.join(' '))
+}
+const compose: Shows = (args) => {
+  const { sub, next, options } = composeStart(args, 0)
+  if (sub === '') return /^(-v|--version)$/.test(args.join(' '))
+  if (options.some((word, n) => !COMPOSE_OPTIONS.test(word) && !COMPOSE_OPTIONS.test(options[n - 1] ?? '')))
+    return false
+  const rest = args.slice(next)
+  if (sub === 'config') return rest.length > 0 && rest.every((word) => COMPOSE_CONFIG.test(word))
+  return COMPOSE.test(sub)
+}
+
+const KUBECTL_VALUED = split(
+  `-n --namespace --context --kubeconfig --cluster --user -s --server --as --as-group --as-uid --request-timeout -c
+  --container -l --selector -o --output -f --filename --cache-dir --certificate-authority --client-certificate
+  --client-key --log-flush-frequency --password --profile --profile-output --tls-server-name --token --username -v --v
+  --vmodule --kuberc`,
+)
+/** The words of kubectl without its options, like -n prod, so that its verb comes first. */
+export function kubectlWords(args: readonly string[]): string[] {
+  const words: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--') {
+      words.push(...args.slice(i))
+      break
+    }
+    if (KUBECTL_VALUED.has(arg)) i++
+    else if (!arg.startsWith('-')) words.push(arg)
+  }
+  return words
+}
+const kubectl: Shows = (args) => {
+  const [first = '', ...rest] = kubectlWords(args)
+  // In front of its verb only options whose values Vecdo knows, so that no value is taken for the verb.
+  const front = args.slice(0, args.indexOf(first))
+  if (
+    !front.every(
+      (arg, n) => /^--?\w[\w-]*=/.test(arg) || KUBECTL_VALUED.has(arg) || KUBECTL_VALUED.has(front[n - 1] ?? ''),
+    )
+  )
+    return false
+  // A file of settings may name a program that gives the login: only those in their own places.
+  const settings = args.flatMap((arg, n) =>
+    arg === '--kubeconfig' ? [args[n + 1] ?? ''] : arg.startsWith('--kubeconfig=') ? [arg.slice(13)] : [],
+  )
+  if (settings.some((path) => !/^(\/etc|~\/\.kube|\$HOME\/\.kube|\/root\/\.kube)\/[\w./-]+$/.test(path))) return false
+  if (args.some((arg) => /^--(output-directory|profile)/.test(arg))) return false
+  // Also one of several kinds, by its name, or of the API itself.
+  if (/^(get|describe)$/.test(first) && args.some((arg) => /\bsecrets?\b/i.test(arg))) return false
+  if (/^(rollout|auth|config)$/.test(first))
+    return /^(rollout (status|history)|auth can-i|config (current-context|get-contexts|get-clusters))$/.test(
+      `${first} ${rest[0] ?? ''}`,
+    )
+  return /^(get|describe|logs|top|version|explain|api-resources|api-versions|cluster-info)$/.test(first)
+}
+
+// ---- Git ----
+
+const GIT_LISTS =
+  /^(-[airvl]+|-n\d*|--(list|all|remotes|verbose|show-current|contains|no-contains|merged|no-merged|points-at|sort|format|column|no-column|color|no-color|abbrev|no-abbrev|ignore-case)(=.*)?)$/
+const git: Shows = (args) => {
+  let start = 0
+  while (/^(-C|--no-pager|-P|--git-dir=.*|--work-tree=.*)$/.test(args[start] ?? ''))
+    start += args[start] === '-C' ? 2 : 1
+  const [sub = '', ...rest] = args.slice(start)
+  // --output=x writes a file, also by the start of its name.
+  if (!known([sub]) || rest.some((arg) => /^(-o|--ou(?!rs$|tput-indicator-))/.test(arg))) return false
+  switch (sub) {
+    case 'branch':
+    case 'tag':
+      // A name alone makes one: only what lists them, or says which one it is on.
+      return (
+        known(rest) &&
+        rest.every((arg) => !isOption(arg) || GIT_LISTS.test(arg)) &&
+        (others(rest).length === 0 ||
+          rest.some((arg) => /^(-l|--(list|contains|no-contains|merged|no-merged|points-at))(=|$)/.test(arg)))
+      )
+    case 'remote':
+      return rest.every((arg) => arg === '-v' || arg === '--verbose') || /^(show|get-url)$/.test(rest[0] ?? '')
+    case 'stash':
+      return /^(list|show)$/.test(rest[0] ?? '')
+    case 'worktree':
+      return rest[0] === 'list'
+    case 'config':
+      return /^(--get|--get-all|--list|-l)$/.test(rest[0] ?? '')
+    default:
+      return /^(log|status|show|diff|rev-parse|describe|blame|shortlog|ls-files|ls-tree|cat-file|rev-list|merge-base|name-rev|for-each-ref|show-ref|count-objects|version|--version)$/.test(
+        sub,
+      )
+  }
+}
+
+// ---- Text ----
+
+/** The scripts of sed that only print: their addresses, and commands that neither write a file nor run a program. */
+const SED_ADDRESS = String.raw`(?:\d+(?:~\d+)?|\$|\/(?:[^\/\\\n]|\\.)*\/I?)`
+const SED_COMMAND = String.raw`(?:[pdqQ=lnNgGhHxDP]|s\/(?:[^\/\\\n]|\\.)*\/(?:[^\/\\\n]|\\.)*\/[gpiI\d]*|s([|#,:@!~%+])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)`
+const SED_SCRIPT = new RegExp(`^\\s*(?:${SED_ADDRESS}(?:,[+~]?${SED_ADDRESS})?\\s*!?\\s*)?${SED_COMMAND}\\s*$`)
+const sed: Shows = (args) => {
+  const scripts: string[] = []
+  const rest: string[] = []
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    if (/^(-[nErsuz]*e|--expression)$/.test(arg)) scripts.push(args[++n] ?? '')
+    else if (/^-[nErsuz]+$|^--(quiet|silent|regexp-extended|separate|unbuffered|null-data|posix)$/.test(arg)) continue
+    else if (isOption(arg)) return false
+    else rest.push(arg)
+  }
+  const all = scripts.length > 0 ? scripts : rest.slice(0, 1)
+  // One command, or several of which none has a ; in its own text: else where one ends cannot be told so.
+  return (
+    known(all) &&
+    all.length > 0 &&
+    all.every((script) => SED_SCRIPT.test(script) || script.split(/[;\n]/).every((part) => SED_SCRIPT.test(part)))
+  )
+}
+
+/** After these a / of awk begins a pattern; after a name, a number, a text or a ] it divides. */
+const BEFORE_PATTERN = /^$|^[\n(,~!&|{};=?:*%<>]$|^(print|printf|return|in|case|else|do|exit|delete)$|^(\|\||&&|>=)$/
+/** Whether a program of awk only prints: it runs nothing, and writes and reads no file but those that it is given. */
+export function awkShows(program: string): boolean {
+  if (/system|getline|ENVIRON|PROCINFO|close|fflush|@|\\\r?\n/.test(program) || program.includes(UNKNOWN)) return false
+  let at = 0
+  let before = ''
+  let prints = false
+  while (at < program.length) {
+    const rest = program.slice(at)
+    const space = /^\s+/.exec(rest)?.[0]
+    if (space) {
+      at += space.length
+      if (!space.includes('\n')) continue
+      before = '\n'
+      prints = false
+      continue
+    }
+    const text = /^"(?:[^"\\\n]|\\.)*"/.exec(rest)?.[0]
+    if (text !== undefined) {
+      before = '"'
+      at += text.length
+      continue
+    }
+    if (rest[0] === '/') {
+      if (BEFORE_PATTERN.test(before)) {
+        // Not with a / or a ] of its own in brackets, which not every awk reads alike.
+        const pattern = /^\/(?:[^/\\\n[]|\\.|\[\^?[^\]\n/\\]+\])*\//.exec(rest)?.[0]
+        if (pattern === undefined) return false
+        before = '"'
+        at += pattern.length
+        continue
+      }
+      // After a ), + or - it may be either. As a sign it hides nothing, but where a text comes after it.
+      if (!/^(\w+|"|\])$/.test(before) && rest.includes('"')) return false
+    }
+    const token = /^(?:\w+|\|\||&&|>=|[\s\S])/.exec(rest)?.[0] ?? ''
+    // A quote that does not end, and what goes to or comes from a program or, after print, into a file.
+    if (token === '"' || token === '|' || (token.startsWith('>') && prints)) return false
+    if (token === 'print' || token === 'printf') prints = true
+    if (/^[;{}]$/.test(token)) prints = false
+    before = token
+    at += token.length
+  }
+  return true
+}
+const awk: Shows = (args) => {
+  let n = 0
+  while (isOption(args[n] ?? '')) {
+    const arg = args[n] ?? ''
+    if (/^-[Fv]$/.test(arg)) n += 2
+    else if (/^-[Fv]./.test(arg)) n++
+    else return false
+  }
+  return args[n] !== undefined && awkShows(args[n] ?? '')
+}
+
+/** What gzip and the like only show: from what comes in, or with -c, -l or -t. */
+const packs: Shows = (args) =>
+  only(/^-[cdltvqkT0-9]+$|^--(stdout|decompress|list|test|keep|quiet|verbose)$/)(args) &&
+  (others(args).length === 0 || args.some((arg) => /^-[dvqkT0-9]*[clt]|^--(stdout|list|test)$/.test(arg)))
+
+// ---- The shell itself ----
+
+/**
+ * A test, which compares, and looks at files. Some shells compute what stands beside -eq and the like, and run what a
+ * name with [ ] says then, and -v takes such a name, so there each word has to be known.
+ */
+const tests: Shows = (args) => {
+  const [first = '', second = ''] = args
+  if (args.some((arg) => /^-[vR]$/.test(arg))) return false
+  if (args.some((arg) => /^-(eq|ne|lt|le|gt|ge)$/.test(arg))) return args.every((arg) => /^[\w./-]*$/.test(arg))
+  return known(args) || /^(!|-[a-zA-Z])$/.test(first) || /^(=|==|!=)$/.test(second)
+}
+const number: Shows = (args) => args.length === 0 || (args.length === 1 && /^\d{1,3}$/.test(args[0] ?? ''))
+
+/**
+ * Names of variables that only a script itself looks at: small letters, but those of zsh, and one or two capitals. And
+ * the settings of language, time and of the clients of PostgreSQL that start nothing.
+ */
+export const isHarmlessName = (name: string): boolean =>
+  (/^[a-z_][a-z\d_]*$/.test(name) &&
+    !/^(f?path|cdpath|mailpath|manpath|module_path|fignore|prompt|psvar|watch|histchars|\w*aliases|functions|commands|options|parameters|dis_\w+|\w*_proxy|ps\d)$/.test(
+      name,
+    )) ||
+  /^[A-Z]{1,2}\d?$/.test(name) ||
+  /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|COLUMNS|LINES|NO_COLOR|PG(HOST|PORT|USER|DATABASE|PASSWORD|SSLMODE|APPNAME|TZ|CONNECT_TIMEOUT)|MYSQL_PWD|SYSTEMD_COLORS)$/.test(
+    name,
+  )
+
+const reads: Shows = (args) =>
+  args.every((arg, n) => /^-[rs]*[ptnd]?$/.test(arg) || isHarmlessName(arg) || /^-[rs]*[ptnd]$/.test(args[n - 1] ?? ''))
+const SET_OPTIONS = /^(pipefail|errexit|nounset|xtrace|verbose|noglob|noclobber)$/
+const sets: Shows = (args) =>
+  args.length > 0 &&
+  args.every((arg, n) =>
+    /^[-+][eux]*o$/.test(args[n - 1] ?? '')
+      ? SET_OPTIONS.test(arg)
+      : /^[-+][euxvCf]+$/.test(arg) || (/^[-+][eux]*o$/.test(arg) && n < args.length - 1),
+  )
+/** What a system says of itself in variables and nothing else. */
+const release: Shows = (args) => args.length === 1 && /^\/(etc|usr\/lib)\/(os|lsb)-release$/.test(args[0] ?? '')
+
+// ---- The network ----
+
+/** ip only shows: an object, and after it nothing or show. Never netns or vrf, which run a program, nor its keys. */
+const ip: Shows = (args) => {
+  const start = args.findIndex((arg) => !isOption(arg))
+  const front = start < 0 ? args : args.slice(0, start)
+  const [object = '', command = 'show'] = start < 0 ? [] : args.slice(start)
+  return (
+    front.every((arg) => /^-(4|6|s|d|o|j|p|h|r|c|br|brief|stats|details|oneline|json|pretty|human|color)$/.test(arg)) &&
+    /^(a|ad|addr|address|r|ro|route|l|li|link|n|nei|neigh|neighbour|ru|rule|maddr|maddress)$/.test(object) &&
+    /^(s|sh|sho|show|l|ls|lst|list|get)$/.test(command)
+  )
+}
+
+const CURL_ALONE =
+  /^(-[sSfkLIigv46#]+|--(silent|show-error|fail|insecure|location|head|include|get|verbose|compressed|http1\.1|http2|ipv4|ipv6|no-progress-meter|fail-with-body))$/
+const CURL_VALUED =
+  /^(-[mwHAer]|--(max-time|connect-timeout|write-out|header|user-agent|resolve|retry|retry-delay|max-redirs|range|referer|connect-to|interface))$/
+/** curl of a page, whose answer it shows or throws away: nothing that it sends, saves or reads its options from. */
+const curl: Shows = (args) => {
+  let pages = 0
+  if (!known(args)) return false
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    if (CURL_ALONE.test(arg)) continue
+    if (!isOption(arg)) {
+      if (!/^(https?:\/\/\S+|[\w.[\]:-]+(\/\S*)?)$/.test(arg)) return false
+      pages++
+      continue
+    }
+    const [name = '', inline] = arg.startsWith('--') ? arg.split(/=(.*)/s) : [arg]
+    // Letters together, the last of which takes the next word, like -sSo /dev/null or -sm 5.
+    const last = /^-[sSfkLIigv46#]*([omwX])$/.exec(arg)?.[1]
+    const value = inline ?? args[++n]
+    if (value === undefined || value.startsWith('@') || /%output\{/.test(value)) return false
+    if (name === '--request' || last === 'X') {
+      if (!/^(GET|HEAD)$/.test(value)) return false
+    } else if (name === '--output' || last === 'o') {
+      if (!/^(\/dev\/null|-)$/.test(value)) return false
+    } else if (!CURL_VALUED.test(name) && last === undefined) return false
+  }
+  return pages > 0
+}
+
+const JOURNAL =
+  /^(-[a-zA-Z\d]+|--(unit|user-unit|since|until|lines|no-pager|follow|reverse|output|output-fields|priority|grep|case-sensitive|boot|list-boots|dmesg|identifier|facility|catalog|quiet|merge|directory|utc|no-hostname|no-full|full|all|no-tail|system|user|disk-usage|fields|field|header|version)(=.*)?)$/
+const SORT =
+  /^(-[bdfghiMnRrVcCmsuzkt\d,.:;|/]+|-t.|-k[\w,.]+|--(key|field-separator|numeric-sort|reverse|unique|human-numeric-sort|general-numeric-sort|version-sort|ignore-case|month-sort|stable|zero-terminated|check|merge|ignore-leading-blanks)(=.*)?)$/
+const SOCKETS =
+  /^(-[nrlaoteuipTsbEHOZz46xdwSMQ]+|--(numeric|resolve|all|listening|options|extended|memory|processes|threads|info|summary|tcp|udp|raw|unix|ipv4|ipv6|no-header|oneline))$/
+const UNITS = /^(--(no-pager|user|system|all|quiet|full|no-legend|plain|failed|type=[\w,-]+|state=[\w,-]+)|-[aql]+)$/
+
+/** Programs that only show something with the right words. */
+const SHOWS: Record<string, Shows> = {
+  arch: (args) => args.length === 0,
+  hostname: (args) => args.every((arg) => /^-[sfidaAI]+$/.test(arg)),
+  date: (args) =>
+    args.every(
+      (arg, n) =>
+        arg.startsWith('+') ||
+        /^(-(u|R|j|I\w*|d|r)|--(utc|universal|rfc-\w+(=\w+)?|iso-\w+(=\w+)?|date(=.*)?|reference(=.*)?))$/.test(arg) ||
+        /^(-d|-r|--date|--reference)$/.test(args[n - 1] ?? ''),
+    ),
+  file: only(/^(-[bhikLsrvzZ0]+|--(brief|mime|mime-type|mime-encoding|dereference|no-dereference))$/),
+  rg: (args) => known(args) && !args.some((arg) => /^--(pre|hostname-bin)/.test(arg)),
+  zgrep: (args) => known(args) && !args.some((arg) => arg.includes('\n')),
+  sort: only(SORT),
+  uniq: only(/^(-[cdDuiz]+|--(count|repeated|unique|ignore-case))$/, 1),
+  journalctl: only(JOURNAL),
+  systemctl: verb(
+    /^(status|is-active|is-enabled|is-failed|is-system-running|list-units|list-timers|list-unit-files|list-sockets|list-jobs|list-dependencies|show|cat|get-default)$/,
+    UNITS,
+  ),
+  service: (args) => (args.length === 2 && args[1] === 'status') || args.join(' ') === '--status-all',
+  loginctl: (args) =>
+    args.length === 0 || verb(/^(list-\w+|(user|session|seat)-status|show-\w+)$/, /^--no-(pager|legend)$/)(args),
+  timedatectl: (args) =>
+    args.length === 0 || verb(/^(status|show|list-timezones|timesync-status|show-timesync)$/, /^--no-pager$/)(args),
+  hostnamectl: (args) => args.length === 0 || args.join(' ') === 'status',
+  ...{ docker, 'docker-compose': compose, kubectl, oc: kubectl, git },
+  podman: (args) => DOCKER.test(args.join(' ')),
+  ss: only(SOCKETS),
+  lsof: only(/^-[anPilUtRVwbclNO\d]+$|^-(p|u|i|c|d|g|s|F)\S*$/),
+  ip,
+  ifconfig: only(/^-[asl]$/, 1),
+  route: only(/^-(n|v|e|ee|4|6)$/, 0),
+  arp: only(/^-[anev]+$/, 0),
+  iptables: (args) =>
+    args.some((arg) => /^-n?v?[LS]n?v?$|^--list(-rules)?$/.test(arg)) &&
+    only(/^-[LSnvxtw]+$|^--(list|list-rules|line-numbers|numeric|verbose|exact|table|wait)$/)(args),
+  // All of its words are one line for it, in which a ; begins the next command.
+  nft: (args) => others(args)[0] === 'list' && args.every((arg) => /^(-(a|n|nn|s|j|y|p)|\w[\w.-]*)$/.test(arg)),
+  ufw: (args) => /^(status( (verbose|numbered))?|version|show \w+)$/.test(args.join(' ')),
+  'firewall-cmd': (args) =>
+    args.length > 0 &&
+    args.every((arg) => /^--(list|get|info|query)-[\w-]+(=[\w./-]+)?$|^--(state|permanent|zone=[\w-]+)$/.test(arg)),
+  sysctl: (args) => args.length > 0 && args.every((arg) => /^-(a|n|N|e|A|b)$|^\w[\w./-]*$/.test(arg)),
+  dmesg: only(
+    /^(-[THwxtkuLPr]+|--(ctime|human|level=[\w,]+|facility=[\w,]+|follow|kernel|notime|nopager|decode|raw|json))$/,
+    0,
+  ),
+  crontab: (args) => /^-l( -u [\w-]+)?$|^-u [\w-]+ -l$/.test(args.join(' ')),
+  // What asks another computer sends it its words, so each of them is known.
+  getent: (args) =>
+    known(args) && /^(ahosts\w*|ethers|group|hosts|networks|passwd|protocols|rpc|services)$/.test(args[0] ?? ''),
+  dig: known,
+  host: known,
+  nslookup: (args) => known(args) && others(args).length > 0,
+  ping: (args) => args.some((arg) => /^-c\d*$/.test(arg)) && only(/^-(c|i|W|w|s|t|I)\d*$|^-[46nqO]+$/)(args),
+  traceroute: only(/^-[46nIT]+$|^-[mqwp]\d*$/),
+  curl,
+  wget: (args) =>
+    known(args) &&
+    args.some((arg) => /^(-q?O-|--spider|--output-document=-)$/.test(arg)) &&
+    args.every((arg) =>
+      /^(-q?O-|-q|-S|--spider|--quiet|--output-document=-|--server-response|--no-verbose|--no-check-certificate|--timeout=\d+|https?:\/\/\S+)$/.test(
+        arg,
+      ),
+    ),
+  jq: (args) =>
+    known(args) && !args.some((arg) => /^-[a-zA-Z]*[fL]|^--(from-file|library-path)|\$ENV|\benv\b/.test(arg)),
+  ...{ sed, awk, gawk: awk, mawk: awk },
+  // A number in its format is computed by some shells, like the words beside -eq.
+  printf: (args) =>
+    known(args.slice(0, 1)) &&
+    /^[^-]/.test(args[0] ?? '') &&
+    (/^([^%]|%[-\d.]*s|%%)*$/.test(args[0] ?? '') || args.slice(1).every((arg) => /^[\w.]*$/.test(arg))),
+  test: tests,
+  '[': (args) => args.at(-1) === ']' && tests(args.slice(0, -1)),
+  read: reads,
+  set: sets,
+  ...{ '.': release, source: release, exit: number, return: number, break: number, continue: number },
+  umask: (args) => args.length === 0 || (args.length === 1 && /^(\d{3,4}|-S)$/.test(args[0] ?? '')),
+  top: (args) => args.some((arg) => /^-\w*b/.test(arg)) && only(/^-[bcHiSnp\d]+$/)(args),
+  mount: (args) => args.length === 0 || args.join(' ') === '-l' || (args.length === 2 && args[0] === '-t'),
+  swapon: (args) => /^(--show(=[\w,]+)?|-s)$/.test(args.join(' ')),
+  ...{ lvs: only(/^-[ao]$|^--(units|noheadings)(=\w+)?$/), vgs: only(/^-[ao]$/), pvs: only(/^-[ao]$/) },
+  zfs: verb(/^(list|get)$/),
+  zpool: verb(/^(list|status|get|iostat)$/),
+  ...{ fdisk: disks, sfdisk: disks },
+  parted: (args) => args.join(' ') === '-l',
+  tar: (args) =>
+    /^-?[vzjJfa]*t[vzjJfa]*$/.test(args[0] ?? '') &&
+    only(/^-[tvzjJfa]+$|^--(gzip|zstd|xz|bzip2|wildcards|numeric-owner)$/)(args),
+  ...{ gzip: packs, gunzip: packs, xz: packs, unxz: packs, bzip2: packs, bunzip2: packs, zstd: packs, unzstd: packs },
+  zstdcat: only(/^-[qvT0-9]+$/),
+  base64: only(/^(-[dDi]|-w\d*|--(decode|ignore-garbage|wrap=\d+))$/),
+  nginx: (args) => /^(-[tT]( -q)?|-tq|-q -[tT])$/.test(args.join(' ')),
+  supervisorctl: (args) => args[0] === 'status',
+  apt: apt(/^(list|show|search|policy)$/),
+  'apt-cache': apt(/^(policy|show|showpkg|search|madison|depends|rdepends|stats|pkgnames)$/),
+  'apt-mark': apt(/^(showhold|showauto|showmanual)$/),
+  dpkg: (args) =>
+    /^(-[lLsSpC]|--(list|listfiles|status|search|print-avail|print-architecture|get-selections|audit))$/.test(
+      args[0] ?? '',
+    ),
+  'dpkg-query': (args) => /^(-[lLsSW]|--(list|listfiles|status|search|show))$/.test(args[0] ?? ''),
+  snap: verb(/^(list|info|version|services|changes)$/),
+  apk: verb(/^(info|list|version)$/),
+  openssl: (args) =>
+    args[0] === 'version' ||
+    (args[0] === 'x509' && only(X509)(args)) ||
+    (args[0] === 's_client' &&
+      only(/^-(connect|servername|showcerts|brief|quiet|tls1_2|tls1_3|starttls|alpn|status)$/)(args)),
+}
+const X509 =
+  /^-(in|noout|dates|subject|issuer|enddate|startdate|text|fingerprint|serial|sha1|sha256|ext|checkend|nameopt|inform|email|hash)$/
+function disks(args: readonly string[]): boolean {
+  return args[0] === '-l' && args.slice(1).every((arg) => /^\/dev\/[\w/]+$/.test(arg))
+}
+function apt(verbs: RegExp): Shows {
+  return (args) =>
+    verb(verbs)(args) &&
+    only(/^(-q+|-a|--(installed|upgradable|upgradeable|all-versions|names-only|manual-installed))$/)(args)
+}
+
+/** Whether a program only shows something with these words. */
+export const showsWith = (program: string, args: readonly string[]): boolean =>
+  ALWAYS.has(program) ||
+  (args.length === 1 && VERSIONS.has(program) && /^(--version|-V|-v|-version|version)$/.test(args[0] ?? '')) ||
+  (Object.hasOwn(SHOWS, program) && SHOWS[program]?.(args) === true)
+
+/** Whether a program shows nothing but by words that Vecdo has to know. */
+export const showsSome = (program: string) => Object.hasOwn(SHOWS, program) || VERSIONS.has(program)
+
+// ---- What comes in ----
+
+/** The programs that read what comes in when they are given no file, with how many of their first words are none. */
+const TAKES: Record<string, number> = {
+  ...Object.fromEntries(
+    [
+      ...split(
+        `cat head tail wc nl tac rev paste fold expand unexpand column cut sha1sum sha224sum sha256sum sha384sum
+        sha512sum shasum md5sum md5 b2sum cksum zcat gzcat xzcat bzcat zstdcat strings od hexdump sort uniq base64 gzip
+        gunzip xz unxz bzip2 bunzip2 zstd unzstd tar`,
+      ),
+    ].map((name) => [name, 0]),
+  ),
+  ...{
+    grep: 1,
+    egrep: 1,
+    fgrep: 1,
+    zgrep: 1,
+    rg: 1,
+    sed: 1,
+    awk: 1,
+    gawk: 1,
+    mawk: 1,
+    join: 1,
+    comm: 1,
+    cmp: 1,
+    diff: 1,
+  },
+}
+/** Programs that read what comes in whatever they are given, or that Vecdo does not tell it of. */
+const TAKES_ALL = split('tr tee read jq openssl nslookup top')
+/** Programs that do more than show, and read nothing of it, but to ask a person with -i. */
+const TAKES_NOTHING = split(
+  'systemctl service mkdir rmdir chmod chown chgrp cp mv rm ln touch kill pkill killall reboot shutdown ufw truncate',
+)
+
+/**
+ * Whether a program may read what comes into its line: then the next one does not get it. Only a word that is a path for
+ * sure counts as a file that it reads instead, and what Vecdo does not know counts as reading it.
+ */
+export function takesInput(program: string, args: readonly string[]): boolean {
+  if (args.some((arg) => /^-$|^\/dev\/(stdin|fd\/0)$|^\/proc\/self\/fd\/0$|=-$|=@-$/.test(arg))) return true
+  if (TAKES_ALL.has(program)) return true
+  if (program === 'git') return !git(args) || args.some((arg) => /^(shortlog|cat-file|--stdin|--batch)/.test(arg))
+  if (TAKES_NOTHING.has(program)) return args.some((arg) => /^-[a-zA-Z]*[iI]|^--interactive/.test(arg))
+  const first = Object.hasOwn(TAKES, program) ? TAKES[program] : undefined
+  if (first === undefined) return !showsWith(program, args)
+  if (first > 0 && args.some((arg) => /^-[a-zA-Z]*f|^--file/.test(arg))) return true
+  return !others(args).some((arg, n) => n >= first && /^(~|\.{1,2})?\/[\w.]/.test(arg))
+}
