@@ -625,19 +625,28 @@ function endOfHeredoc(text: string, from: number, end: string, tabs: boolean): n
 
 function substitutionsIn(text: string): string[] {
   const found: string[] = []
+  withSubstitutions(text, (inside) => {
+    found.push(inside)
+    return ''
+  })
+  return found
+}
+
+/** A text with what `make` gives in the place of each $( … ) and ` … ` in it, as the shell finds them there. */
+export function withSubstitutions(text: string, make: (inside: string) => string): string {
+  let made = ''
+  let from = 0
   for (let i = 0; i < text.length; i++) {
+    const isNew = text[i] === '$' && text[i + 1] === '('
     if (text[i] === '\\') i++
-    else if (text[i] === '$' && text[i + 1] === '(') {
-      const end = endOfParentheses(text, i + 1)
-      found.push(text.slice(i + 2, end))
+    else if (isNew || text[i] === '`') {
+      const end = isNew ? endOfParentheses(text, i + 1) : indexOrEnd(text, '`', i + 1)
+      made += text.slice(from, i) + make(text.slice(i + (isNew ? 2 : 1), end))
       i = end
-    } else if (text[i] === '`') {
-      const end = indexOrEnd(text, '`', i + 1)
-      found.push(text.slice(i + 1, end))
-      i = end
+      from = end + 1
     }
   }
-  return found
+  return made + text.slice(from)
 }
 
 /** Codex wraps every command in a shell. The user wants to see the command. */

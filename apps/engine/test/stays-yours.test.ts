@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type FullAccess, PERMISSION, type Stays } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
@@ -8,7 +8,15 @@ import { judge } from '../src/authority.ts'
 import type { Critical } from '../src/full-permission.ts'
 import { moreIn } from '../src/full-permission-lines.ts'
 import { concernsOf } from '../src/policy.ts'
-import { ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs, staysTold } from '../src/stays-yours.ts'
+import {
+  ONLY_THEIR_WORDS,
+  staysInLine,
+  staysOfConcern,
+  staysOfKinds,
+  staysTheirs,
+  staysTold,
+} from '../src/stays-yours.ts'
+import { inLine } from '../src/vecdo-bot-lines.ts'
 import { DEPLOY, free, logOf, MERGE, outsideAgain, RELEASE, TO_MAIN } from './full-permission-setup.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 import { answers, DONE, shop } from './merges-setup.ts'
@@ -70,7 +78,12 @@ function store(set: Partial<FullAccess>, { own = {}, task = {}, more = {} } = {}
   }
   const why = (kinds: Stays[], text = '', place: string | null = null) =>
     staysTheirs(fake as never, 'chat', kinds, { text, folder: place })
-  return { at, why, told: () => staysTold(fake as never, 'chat') }
+  /** Of a line as the policy reads it, with the scripts that it runs. */
+  const ofLine = (line: string, place: string | null = null) => {
+    const about = { line, folder: place, held: false }
+    return [...staysInLine(fake as never, 'chat', concernsOf(line, at.task, undefined, 0, 'full'), about).values()]
+  }
+  return { at, why, ofLine, told: () => staysTold(fake as never, 'chat') }
 }
 
 test('what merges, deploys or publishes is told by what Vecdo finds in a line, never by what an agent says of it', () => {
@@ -164,6 +177,212 @@ test('in web frontends it counts for a project that has one, and for one that a 
   expect(why(['deploy', 'publish'], 'vercel deploy --prod --cwd site')).toBeNull()
 })
 
+/** A path as a line of sh has it, also on Windows. */
+const inSh = (path: string) => path.replaceAll('\\', '/')
+
+/** What Vecdo says of a line, and of the same in a script, which has to be one thing. */
+function scripts() {
+  const { at, ofLine } = store({ merge: 'web', deploy: 'web', publish: 'web' })
+  const kept = /^You keep [\w ]+ for yourself in web frontends, and /
+  const whysOf = (line: string) => [...new Set(ofLine(line).map((why) => why.replace(kept, '')))]
+  const inScript = (text: string) => {
+    mkdirSync(join(at.task, 'scripts'), { recursive: true })
+    writeFileSync(join(at.task, 'scripts', 'ship.sh'), `set -e\n${text}\n`)
+    return whysOf('bash scripts/ship.sh')
+  }
+  const of = (text: string) => {
+    const whys = whysOf(text)
+    expect(new Set(inScript(text)), text).toEqual(new Set(whys))
+    return whys
+  }
+  return { at, of, inScript, ofLine }
+}
+
+const NO_PLACE = 'Vecdo cannot tell which repository this is about.'
+const IS_SITE = '“Landing page” is one: package.json names next.'
+
+test('a script of the shell, and the values that it gives its variables, say where it goes as the line itself does', () => {
+  const { at, of } = scripts()
+  for (const text of [
+    'gh pr merge 3 --merge -R me/site',
+    'export GH_REPO=me/site; gh pr merge 3',
+    `cd "${inSh(at.site)}" && gh pr merge 3`,
+    `S="${inSh(at.site)}"; cd "$S" && gh pr merge 3`,
+    `git -C "${inSh(at.site)}" push origin HEAD:main`,
+    'R=me/site; gh pr merge 3 -R "$R"',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+    'O=me; R=$O/site; gh pr merge 3 --repo="${R}"',
+    'for r in api site; do gh pr merge 3 -R "me/$r"; done',
+    'P=https://github.com/me/site/pull/3; gh pr merge -t "one more" "$P"',
+    'R=me/site; gh api -X PUT "repos/$R/pulls/3/merge"',
+    'gh pr merge 3 -R $(echo me/site) -t $(echo hi)',
+    'gh api -X PUT "repos/me/site/pulls/$1/merge"',
+    'FLAGS="--merge -R me/site"; gh pr merge 3 $FLAGS',
+    'U=git@github.com:me/site.git; git push "$U" HEAD:main',
+    `D="${inSh(at.site)}/dist"; vercel deploy --prod "$D"`,
+    `D="${inSh(at.site)}"; npm publish "$D/package"`,
+  ])
+    expect(of(text), text).toEqual([IS_SITE])
+  for (const text of [
+    'R=me/other; gh pr merge 3 -R "$R"',
+    '"gh" pr merge 3 -t "and cp too" -R me/other',
+    'FLAGS="--merge -R me/other"; gh pr merge 3 $FLAGS',
+    'gh pr merge "$(gh pr view 3 -R me/other --json url -q .url)"',
+  ])
+    expect(of(text), text).toEqual(['Vecdo cannot tell whether me/other is one.'])
+  const far = 'Vecdo cannot tell whether git.example/me/x is one.'
+  expect(of('P=https://git.example/me/x/pull/3; gh pr merge "$P"')).toEqual([far])
+})
+
+test('what only the shell knows when it runs nobody can tell before', () => {
+  const { of } = scripts()
+  for (const text of [
+    'gh pr merge 3 -R "$(cat repo)"',
+    'gh pr merge 3 -R "$REPO"',
+    'gh pr merge 3 --repo="$REPO"',
+    'gh pr merge "$1" --merge',
+    'gh pr merge 3 $FLAGS',
+    'gh pr merge 3 $(echo -R x)',
+    'R=me/api; read -r R < repo; gh pr merge 3 -R "$R"',
+    'R=me/; R+=site2; gh pr merge 3 -R "$R"',
+    'cd "$(cat where)" && gh pr merge 3',
+    'cd "$(dirname "$WHERE")" && gh pr merge 3',
+    'cd $(cat where; pwd) && gh pr merge 3',
+    'cd ".././$NAME" && gh pr merge 3',
+    'cd "$HOME/work/$NAME" && gh pr merge 3',
+    'gh pr merge "$(gh pr view 3 --json body -q .body)"',
+    'gh pr merge "$(gh pr view 3 --json number,title -q .title)"',
+    `gh pr merge "$(gh pr list | awk '{print $1}')"`,
+    'gh pr merge "$(head -1 list)"',
+    'gh pr merge "$(cut -f1 list | tail -1)"',
+    `gh pr merge 3 -R "$(gh repo view | grep -rho 'me/[a-z]*' .)"`,
+    `gh pr merge '$(gh pr view)' "$(gh pr view --json number)" -R "$(<repo)"`,
+    'gh pr merge "$(gh pr view --json number -q .number)" -R "$(cat repo)" -t "$(echo hi)"',
+    'gh pr merge "$(gh pr view "$P" -R "$R" --json url -q .url)"',
+    'gh api -X PUT "repos/$R/pulls/3/merge"',
+    'git push "$TO" HEAD:main',
+    'gh pr list | while read -r n; do gh pr merge "$n"; done',
+    'gh pr list | xargs -n1 gh pr merge --merge',
+    'echo me/other | xargs gh pr merge 3 -R',
+    'gh pr list | xargs -I{} gh pr merge {}',
+    'gh pr list | xargs -I N gh pr merge N --merge',
+    'cat where | xargs -I{} git -C {} push origin HEAD:main',
+    'gh pr merge {3,-Rme/x}',
+    'gh pr merge 3 -R me/{x,y}',
+    `for r in ${Array.from({ length: 60 }, (_, n) => `r${n}`).join(' ')}; do gh pr merge 3 -R "me/$r"; done`,
+    'vercel deploy --prod "$DIR"',
+    'npm publish "$(cat where)"',
+    'npx vercel deploy --prod "$DIR" --scope x',
+  ])
+    expect(of(text), text).toEqual([NO_PLACE])
+})
+
+test('how a script finds its own folder is no other place, nor is what says nothing of one', () => {
+  const { of, inScript } = scripts()
+  for (const text of [
+    'cd "$(dirname "$0")/.." && gh pr merge 3 --merge',
+    'cd $(dirname $0)/.. && gh pr merge 3',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+    'cd "${0%/*}/.." && gh pr merge 3',
+    'ROOT=$(cd $(dirname $0)/.. && pwd); cd $ROOT; gh pr merge 3',
+    'ROOT=$(dirname "$(dirname "$(realpath "$0")")"); cd "$ROOT" && gh pr merge 3',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+    'ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT"; gh pr merge 3',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+    'D="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"; cd "$D/../packages/a"; npm publish',
+  ])
+    expect(inScript(text), text).toEqual([])
+  for (const text of [
+    'cd "$(git rev-parse --show-toplevel)" && gh pr merge 3 -t "$TITLE" --match-head-commit "$SHA"',
+    'cd packages && cd "$PWD/a" && npm publish',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+    'git push "${REMOTE:-origin}" HEAD:main',
+    'V=$(node -p 1); git push origin "v$V"; gh release create "v$V" --notes "$NOTES"',
+    'for p in packages/*; do (cd "$p" && npm publish --tag "$TAG"); done',
+    'for p in $(ls packages); do cd "packages/$p"; npm publish; cd ../..; done; git push origin main',
+    'for p in packages/*/; do cd "$p"; npm publish; cd ../..; done; gh pr merge 3',
+    'T=$(mktemp -d); cd "$T"; cd - ; npm publish',
+    'cd packages/a && npm publish; cd ../b && npm publish; cd .. && cd .. && gh pr merge 3',
+    'pushd packages/a > /dev/null; npm publish; popd; pushd packages/b; npm publish; popd',
+    'R=me/api; gh pr merge 3 -R "$R"',
+    'N=$(gh pr view --json number -q .number 2>/dev/null); gh pr merge "$N"',
+    `N=$(gh pr list --head me/x --json number,url --jq '.[] | select(.url != "a/b") | .number'); gh pr merge "$N"`,
+    `for n in $(gh pr list --json number | jq -r '.[].number'); do gh pr merge "$n" --merge; done`,
+    'gh pr merge "$(git branch --show-current)" --merge && git push origin "$(git rev-parse HEAD):main"',
+    `U="$(gh pr create -t a --body "$(cat <<'EOF'\nSee docs/a.md, (b) and \`c\`.\nEOF\n)" 2>&1 | tail -n 1)"; gh pr merge "$U"`,
+    'R=$(gh repo view --json nameWithOwner -q .nameWithOwner); gh api -X PUT "repos/$R/pulls/3/merge"',
+    'gh api -X PUT "repos/me/api/pulls/$1/merge" && gh api -X PUT "repos/{owner}/{repo}/pulls/3/merge"',
+    'U=$(gh pr create --fill --body "see docs/a.md"); gh pr merge "$U" -R "$(gh repo view --json nameWithOwner --jq .nameWithOwner)"',
+    'gh pr merge 3 -t "feat: {a,b}" --body="{c,d}"',
+    'vercel deploy --prod --token "$VERCEL_TOKEN" --scope="$SCOPE"',
+    'fly deploy --app "$APP" --image "$IMAGE"; docker push "$IMAGE"',
+    'F=$(npm pack); npm publish --access public "$F" && npm publish $(npm pack)',
+    'cd "$(git rev-parse --show-toplevel)/packages/a" && npm publish',
+    '/usr/bin/env gh pr merge 3 --merge',
+    'FLAGS="--merge --delete-branch"; gh pr merge 3 $FLAGS',
+  ])
+    expect(of(text), text).toEqual([])
+})
+
+test('a folder beside the projects says it by the files of its repository, also where a script stands', () => {
+  const { at, of, inScript, ofLine } = scripts()
+  const beside = folder({ ...WEB, 'scripts/ship.sh': 'cd "$(dirname "$0")/.."\ngh pr merge 3\n' }, 'x@y.z:a/b.git')
+  const isOne = (path: string, by = 'package.json names next') => [`“${inLine(path, 80)}” is one: ${by}.`]
+  const [there, name] = [inSh(beside), basename(beside)]
+  // A junction needs no rights on Windows.
+  symlinkSync(join(beside, 'scripts'), join(at.task, 'there'), 'junction')
+  for (const text of [
+    `cd ${there}/scripts && gh pr merge 3`,
+    `(cd ${inSh(folder())} && gh pr merge 3 -R me/api); cd ${there}/scripts; gh pr merge 3`,
+    `N=${there}; git -C "$N/scripts" push origin HEAD:main`,
+    `vercel deploy --prod ${there}/scripts`,
+    `N=${name}; cd "${dirname(there)}/$N/scripts"; npm publish`,
+    `cd "$PWD/../${name}/scripts" && gh pr merge 3`,
+    'cd there && gh pr merge 3',
+  ])
+    expect(of(text), text).toEqual(isOne(join(beside, 'scripts')))
+  expect(of(`npm publish --userconfig ${there}/scripts/ship.sh`)).toEqual(isOne(beside))
+  expect(of(`cd ${inSh(folder())}; vercel deploy --prod ../${name}`)).toEqual(isOne(beside))
+  // It goes to its own folder, which is not the one of the task, also after one of the task that goes to that.
+  expect(ofLine(`bash ${there}/scripts/ship.sh`).join()).toContain(isOne(beside).join())
+  expect(inScript('cd "$(dirname "$0")/.."\nnpm publish')).toEqual([])
+  expect(ofLine(`bash scripts/ship.sh; bash ${there}/scripts/ship.sh`).join()).toContain(isOne(beside).join())
+  expect(of(`cd ${there}-gone && gh pr merge 3`)).toEqual(isOne(`${beside}-gone`, 'its folder cannot be read'))
+  expect(of(`cp ${there}/package.json . && gh pr merge 3`)).toEqual([])
+  expect(ofLine('gh pr merge 3', join(beside, 'scripts')).join()).toContain('is one: package.json names next.')
+  expect(ofLine('cd ../..; gh pr merge 3', 'scripts/a')).toEqual([])
+  expect(ofLine(`cd ../../../${basename(at.site)}; gh pr merge 3`, 'scripts/a').join()).toContain(IS_SITE)
+})
+
+test('a remote of git by its name is the repository that the settings of the task give it', () => {
+  const { at, of, ofLine } = scripts()
+  const set = (path: string, remotes: Record<string, string>) => {
+    const all = Object.entries(remotes).map(([name, url]) => `[remote "${name}"]\n\turl = ${url}\n`)
+    mkdirSync(join(path, '.git'), { recursive: true })
+    writeFileSync(join(path, '.git', 'config'), all.join(''))
+  }
+  const remotes = { origin: 'git@github.com:me/api.git', far: 'git@github.com:me/other.git' }
+  set(at.task, remotes)
+  for (const text of ['git push origin HEAD:main', 'gh pr merge 3', 'TO=far; git push "$TO" HEAD:main'])
+    expect(of(text), text).toEqual([])
+  set(at.task, { ...remotes, web: 'https://github.com/me/site' })
+  for (const text of [
+    'git push origin HEAD:main',
+    'gh pr merge 3 -R me/api',
+    'gh api -X PUT repos/me/api/pulls/3/merge',
+  ])
+    expect(of(text), text).toEqual([])
+  // Where a line names none, gh takes one of them itself.
+  for (const text of ['git push web HEAD:main', 'TO=web; git push "$TO" HEAD:main', 'gh pr merge 3'])
+    expect(of(text), text).toEqual([IS_SITE])
+  expect(ofLine('git push web HEAD:main', 'scripts').join()).toContain(IS_SITE)
+  const up = `cd "$(git rev-parse --show-toplevel)" && cd ../${basename(at.site)} && git push origin HEAD:main`
+  expect(ofLine(up, 'scripts/a').join()).toContain(IS_SITE)
+  // Another repository of the task itself, whose files say what it is.
+  set(at.more, { origin: 'git@github.com:me/more.git' })
+  expect(ofLine('git push origin HEAD:main; gh pr merge 3 -R me/more', at.more)).toEqual([])
+})
+
 test('what a task has made already counts too, but not a page alone that it wrote', () => {
   expect(store({ merge: 'web' }, { task: WEB }).why(['merge'])).toContain('“Api” is one: package.json names next.')
   expect(store({ merge: 'web' }, { more: WEB }).why(['merge'])).toContain('is one: package.json names next.')
@@ -224,6 +443,21 @@ test('Full access for all, and merges of web frontends stay theirs: every other 
   await has('Api', 'finished')
   expect(await logOf(world, other.id)).toMatchObject([{ detail: MERGE, by: 'fullAccess' }])
   expect(inputs.at(-1)?.instructions).not.toContain('What the user keeps for themselves')
+})
+
+test('a script of a task in another project is no way around it, and its own merge goes', async () => {
+  const other = 'R=me/site\nN=3\ngh pr merge "$N" --merge -R "$R"\n'
+  const files = { 'there.sh': other, 'own.sh': other.replace(' -R "$R"', '') }
+  const world = await free({ repository: folder(files), settings: ALL() })
+  const { client, task, has } = world
+  const site = temporaryRepository(folder(WEB))
+  writeFileSync(join(site, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/me/site.git\n')
+  await client().request('project.add', { id: randomUUID(), path: site })
+  const { id } = await task('Api', together('run bash there.sh', 'run bash own.sh'))
+  await has('Api', 'finished')
+  const why = expect.stringContaining(`${YOU_KEEP} in web frontends, and “${basename(site)}” is one`)
+  expect(await leftRows(world)).toMatchObject([{ detail: 'bash there.sh', why }])
+  expect(await logOf(world, id)).toMatchObject([{ detail: 'bash own.sh', by: 'fullAccess' }])
 })
 
 test('their own words for exactly this let it go once, and general ones reach the check with what they chose', async () => {

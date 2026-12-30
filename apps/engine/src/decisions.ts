@@ -89,7 +89,7 @@ import { MOST_SHOWN, TOO_LONG, unseenIn } from './seen-lines.ts'
 import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import type { StandingOrder } from './standing-order.ts'
-import { keepsAny, ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs } from './stays-yours.ts'
+import { keepsAny, ONLY_THEIR_WORDS, staysInLine, staysOfKinds, staysTheirs } from './stays-yours.ts'
 import { isWrittenOut, ranIn } from './step-names.ts'
 import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
@@ -713,6 +713,7 @@ export class Decisions {
     const concerns = unread === 'asked' && !full ? found.map(asBefore) : found
     const line = this.#judge(turn, command, concerns, {
       ...{ run, unreadRuns: unread === 'runs', held: full ? guarded : null, unmerged, folder: at },
+      dialect: dialectOf(command, shell),
     })
     const { worst, open, detail, fate } = line
     const stays = keptIn(line)
@@ -991,19 +992,17 @@ export class Decisions {
     turn: Turn,
     command: string,
     concerns: readonly Concern[],
-    { run = null, unreadRuns = false, held = null, unmerged = null, folder = null }: Judging = {},
+    { run = null, unreadRuns = false, held = null, unmerged = null, folder = null, dialect = 'sh' }: Judging = {},
   ): Line {
     const detail = withoutShell(command)
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const passes = new Map<Concern, Pass>()
     const left: Concern[] = []
-    const stays = new Map<Concern, string>()
+    // What they keep for themselves nothing that they allowed before lets go, like Full access (stays-yours.ts).
+    const about = { line: detail, folder, held: held === true, dialect }
+    const stays = staysInLine(this.#store, turn.chatId, concerns, about)
     for (const concern of concerns) {
-      // What they keep for themselves nothing that they allowed before lets go, like Full access (stays-yours.ts).
-      const kinds = staysOfConcern(concern, held === true, detail)
-      const kept = staysTheirs(this.#store, turn.chatId, kinds, { text: detail, folder })
-      if (kept !== null) stays.set(concern, kept)
-      if (kept !== null || (unmerged !== null && MERGES.has(concern.title))) {
+      if (stays.has(concern) || (unmerged !== null && MERGES.has(concern.title))) {
         left.push(concern)
         continue
       }
@@ -1153,18 +1152,18 @@ export class Decisions {
     if (!isFull && !keepsAny(this.#store)) return []
     const { access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const held = access !== 'full' && !unguarded
-    const says = { text: withoutShell(command), folder: placeIn(folders, folder) }
-    const isKept = (concern: Concern) =>
-      staysTheirs(this.#store, turn.chatId, staysOfConcern(concern, held, says.text), says) !== null
     const asked = judged.filter(({ told }) => !told)
     // The same command counts once: a rule of the user about `fly deploy` is about all that it does.
     const theirs = asked.filter((concern) => theirsOf(fateOf(concern, held)))
     const isAsked = ({ title, category, rule = '' }: Concern) =>
       asked.some((one) => one.title === title) ||
       theirs.some((one) => one.category === category && one.rule && `${rule} `.startsWith(`${one.rule} `))
-    return moreIn(command, { folders, folder, held, starts }, shell).filter(
-      (concern) => !isAsked(concern) && (isFull || isKept(concern)),
-    )
+    const more = moreIn(command, { folders, folder, held, starts }, shell).filter((concern) => !isAsked(concern))
+    if (isFull) return more
+    const [line, dialect] = [withoutShell(command), dialectOf(command, shell)]
+    const about = { line, folder: placeIn(folders, folder), held, dialect }
+    const stays = staysInLine(this.#store, turn.chatId, [...judged, ...more], about)
+    return more.filter((concern) => stays.has(concern))
   }
 
   /** What the policy reads in a command line of a chat, with the databases that it takes and whether it wants files of Vecdo. */
@@ -2179,6 +2178,7 @@ interface Judging {
   unmerged?: string | null
   /** Where it would run, see `placeIn`. */
   folder?: string | null
+  dialect?: Dialect
 }
 
 /** A part of a line that goes without a question, and what lets it. */

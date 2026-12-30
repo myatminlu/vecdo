@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { repositoryOf } from './github.ts'
 
 // Which repositories on a server belong to a folder, from the settings of its git. They are only read, no git starts for
@@ -26,6 +26,14 @@ export const repositoryNamed = (name: string): string =>
     .replace(/(?<!\/)\/+$/, '')
     .replace(/\.git$/, '')
     .replace(GITHUB, '')
+
+/** The folder of the repository, or of the worktree, in which a path is, `null` for none. */
+export function rootOf(path: string): string | null {
+  for (let at = path; ; at = dirname(at)) {
+    if (existsSync(join(at, '.git'))) return at
+    if (dirname(at) === at) return null
+  }
+}
 
 /** The remotes of a folder. */
 export function remotesOf(path: string): Remote[] {

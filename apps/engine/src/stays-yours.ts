@@ -1,9 +1,11 @@
-import { homedir } from 'node:os'
-import { basename, isAbsolute, relative, resolve } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, resolve } from 'node:path'
 import { type Project, STAYS, type Stays } from '@vecdo/protocol'
 import { type Critical, fateOf } from './full-permission.ts'
+import { goesWhere, isIn, realOf, type Says as SaysWhere } from './goes-where.ts'
 import type { Concern } from './policy.ts'
-import { remotesOf, repositoryNamed } from './remotes.ts'
+import { remotesOf, rootOf } from './remotes.ts'
+import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { WebFrontends } from './web-frontend.ts'
@@ -57,10 +59,9 @@ export function staysOfConcern(concern: Concern, held: boolean, line: string): S
   return fate.does === 'critical' ? staysOfKinds([fate.kind], rule) : []
 }
 
-/** What says which repository something is about: a line, or the arguments of a tool, and where it would run. */
-interface Says {
-  text?: string
-  /** From the folder of the task, or the whole path of another place (`placeIn` in decisions.ts). */
+/** What says which repository something is about: a line, the arguments of a tool, or a button with its page. */
+interface Says extends SaysWhere {
+  /** Where it would run, from the folder of the task, or the whole path of another place (`placeIn` in decisions.ts). */
   folder?: string | null
 }
 
@@ -83,6 +84,38 @@ export function staysTheirs(store: Store, chatId: string, kinds: readonly Stays[
   return web ? `You keep ${STAYS[kind]} for yourself in web frontends, and ${web}` : null
 }
 
+/**
+ * The same for all that one line does, of which `concerns` are what the policy found. A script of the shell is read as the
+ * line itself, or a merge in one would be none of theirs.
+ */
+export function staysInLine(
+  store: Store,
+  chatId: string,
+  concerns: readonly Concern[],
+  about: { line: string; folder: string | null; held: boolean; dialect?: Dialect },
+): Map<Concern, string> {
+  const { line, folder, held, dialect = 'sh' } = about
+  const theirs = concerns
+    .map((concern) => ({ concern, kinds: staysOfConcern(concern, held, line) }))
+    .filter(({ kinds }) => kinds.length > 0)
+  const itself = theirs.map(({ concern }) => concern.itself ?? { command: line, texts: [] })
+  const steps = [...new Set(itself.map(({ command }) => command))]
+  const says: Says = {
+    ...{ steps, folder, dialect },
+    text: [line, ...steps].join('\n'),
+    runs: [...new Set([line, ...itself.flatMap(({ texts }) => texts)])],
+  }
+  // All of it is read once for each kind, however much the line does.
+  const known = new Map<string, string | null>()
+  return new Map(
+    theirs.flatMap(({ concern, kinds }) => {
+      const why = known.get(kinds.join()) ?? (known.has(kinds.join()) ? null : staysTheirs(store, chatId, kinds, says))
+      known.set(kinds.join(), why)
+      return why === null ? [] : [[concern, why] as const]
+    }),
+  )
+}
+
 /** The projects that have a web frontend, with what says so. After each the engine goes on with what waits meanwhile. */
 export async function webProjects(store: Store): Promise<{ projectId: string; name: string; by: string }[]> {
   const found: { projectId: string; name: string; by: string }[] = []
@@ -100,8 +133,14 @@ export function staysTold(store: Store, chatId: string): string | null {
   return kinds.map((kind) => STAYS[kind]).join(', and ') || null
 }
 
+/** So many folders beside the projects are looked into, and with more of them nobody can tell. */
+const MOST_BESIDE = 10
+/** Folders that hold others for a moment, or all that somebody has, and are no project themselves. */
+const NO_PROJECT = new Set(['/', '/tmp', tmpdir(), homedir()].map((path) => realOf(resolve(path))))
+const NOT_TOLD = 'Vecdo cannot tell which repository this is about.'
+
 /** Why something in a task is about a web frontend, as the end of a sentence, `null` where nothing says so. */
-function webIn(store: Store, chatId: string, { text = '', folder = null }: Says): string | null {
+function webIn(store: Store, chatId: string, { folder = null, ...says }: Says): string | null {
   const task = store.getWorkspace(store.getChat(chatId).workspaceId)
   const project = store.getProject(task.projectId)
   const isOne = (name: string, by: string) => `“${inLine(name, 80)}” is one: ${by}.`
@@ -114,72 +153,36 @@ function webIn(store: Store, chatId: string, { text = '', folder = null }: Says)
   }
   // Another project, which this one names, or in whose folder it would run.
   const others = store.listProjects().filter(({ id, computer }) => id !== project.id && !computer)
-  const places = [...(folder !== null && isAbsolute(folder) ? [folder] : []), ...placesIn(text, task.path)]
+  const from = resolve(task.path, folder ?? '')
+  const { folders, repositories, words, isUntold } = goesWhere(says, from)
+  // A link in its own folder may lead out of it.
+  const places = [...new Set([from, ...folders].map(realOf))]
+  const said = [says.text, ...words].join('\n')
   for (const other of others) {
-    if (!places.some((place) => isWithin(place, other.path)) && !names(text, other)) continue
-    const by = frontends.of(other.path)
+    const isThere =
+      places.some((place) => isIn(place, realOf(other.path))) ||
+      repositoriesAt(other.path).some((one) => repositories.includes(one))
+    const by = isThere || names(said, other) ? frontends.of(other.path) : null
     if (by) return isOne(other.name, by)
   }
   // Or one that is no project, whose files say it where they are here, and else nothing does.
-  const known = [project, ...others]
-  const place = places.find((one) => !known.some(({ path }) => isWithin(one, path)) && !isWithin(one, task.path))
-  const by = place && frontends.of(place)
-  if (by) return isOne(place, by)
-  const all = new Set(known.flatMap(({ path }) => repositoriesAt(path)))
-  const unknown = repositoriesIn(text).find((repository) => !all.has(repository))
+  const own = [task, ...task.repositories, project, ...others].map(({ path }) => realOf(path))
+  const beside = places.filter((one) => !NO_PROJECT.has(one) && !own.some((path) => isIn(one, path)))
+  const looked = beside.slice(0, MOST_BESIDE).map((place) => {
+    // Its settings stand where its repository begins.
+    const root = rootOf(place)
+    return { place, at: root === null || NO_PROJECT.has(root) ? place : root }
+  })
+  for (const { place, at } of looked) {
+    const by = frontends.of(at)
+    if (by) return isOne(place, by)
+  }
+  const all = new Set([...own, ...looked.map(({ at }) => at)].flatMap(repositoriesAt))
+  const unknown = repositories.find((repository) => !all.has(repository))
   if (unknown) return `Vecdo cannot tell whether ${inLine(unknown, 100)} is one.`
   // There a pull request has only an id, which says nothing of its repository, and so has a repository its number.
-  return /\bgraphql\b|(?<![\w.-])repositories\/\d/i.test(text)
-    ? 'Vecdo cannot tell which repository this is about.'
-    : null
-}
-
-const isWithin = (path: string, folder: string): boolean => {
-  const inside = relative(folder, path)
-  return !inside.startsWith('..') && !isAbsolute(inside)
-}
-
-/** The folders that a line goes to, as whole paths. */
-const placesIn = (text: string, from: string): string[] =>
-  [
-    ...text.matchAll(
-      /(?:(?<![\w-])cd|\s-C|\s--(?:cwd|dir|prefix|git-dir|work-tree))[=\s]+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/g,
-    ),
-  ].map(([, double, single, plain]) =>
-    resolve(from, (double ?? single ?? plain ?? '').replace(/^~(?=\/|$)/, homedir())),
-  )
-
-/** How a line names a repository on a server. */
-const REPOSITORIES = [
-  // As gh takes it, also right behind its option (`OPTION`), and as the API of GitHub has it.
-  /\bGH_REPO=["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g,
-  /(?<![\w.-])repos\/(?<name>[\w.-]+\/[\w.-]+)/g,
-  // By its address, also with a name for the host that only the settings of ssh know, and by that of a page of it.
-  /(?<!\bapi\.)(?<host>github\.com|gitlab\.com|bitbucket\.org)[/:](?<name>[\w.-]+\/[\w.-]+)/gi,
-  /\bgit@(?<host>[\w.-]+)[/:](?<name>[\w.-]+\/[\w.-]+)/g,
-  /:\/\/(?:[^\s"'/@]+@)?(?<host>[\w.-]+)(?::\d+)?\/(?<name>[\w.-]+\/[\w.-]+\.git)(?![\w-])/g,
-]
-
-const OPTION =
-  /(?:^|\s)(?:--repo[=\s]+|-[a-z]*R[=\s]*)["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g
-/** Whether -R of a command is about folders, and not of gh, where such a program is only named, like in a title. */
-const isOfFolders = (command: string): boolean => {
-  const [, program] = /(?:^|[\s/])(cp|scp|rsync|ls|chmod|chown|chgrp|grep|diff|gh|glab)(?=\s|$)/.exec(command) ?? []
-  return program !== undefined && program !== 'gh' && program !== 'glab'
-}
-
-/** The repositories that a line or the arguments of a tool name, as `remotesOf` gives them. */
-function repositoriesIn(text: string): string[] {
-  const [, owner] = /"(?:owner|org|organization)"\s*:\s*"([\w.-]+)"/.exec(text) ?? []
-  const [, repo] = /"repo(?:sitory)?(?:_?name)?"\s*:\s*"([\w.-]+(?:\/[\w.-]+)?)"/i.exec(text) ?? []
-  const given = repo && (repo.includes('/') ? repo : owner && `${owner}/${repo}`)
-  const byOption = text
-    .split(/[\n;|&()`]/)
-    .flatMap((command) => (isOfFolders(command) ? [] : [...command.matchAll(OPTION)]))
-  const named = [...byOption, ...REPOSITORIES.flatMap((pattern) => [...text.matchAll(pattern)])].map(
-    ({ groups = {} }) => [groups.host, groups.name].filter(Boolean).join('/'),
-  )
-  return [...named, ...(given ? [given] : [])].map(repositoryNamed)
+  const isHidden = isUntold || beside.length > MOST_BESIDE
+  return isHidden || /\bgraphql\b|(?<![\w.-])repositories\/\d/i.test(says.text ?? '') ? NOT_TOLD : null
 }
 
 /** The repositories on a server that a folder has as its remotes. */

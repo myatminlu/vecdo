@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { copiesOf } from '../src/copies.ts'
+import { goesWhere } from '../src/goes-where.ts'
 import { hidesOnlyValues } from '../src/masking.ts'
 import type { Concern } from '../src/policy.ts'
 import { repositoryNamed } from '../src/remotes.ts'
@@ -79,4 +80,46 @@ test('a copy that names very many files, a text of nothing but tags, and an addr
   expect(asShown(`${'<a '.repeat(100_000)}Shall I?`)).toContain('Shall I?')
   expect(repositoryNamed(`${'/'.repeat(100_000)}x`)).toMatch(/x$/)
   expect(repositoryNamed('Me/Shop.git///')).toBe('me/shop')
+})
+
+/** Where a line, or a script, goes, whose merges and deploys the user keeps for themselves in web frontends. */
+const where = (text: string, steps: string[] = []) => goesWhere({ text, runs: [text], steps }, OWN.folder)
+
+test('a script with very many merges, places and values, in which nobody can tell where all of it goes', () => {
+  const merges = each(5_000, (n) => `gh pr merge ${n} -R me/a${n}`)
+  expect(where(merges.join('\n'), merges)).toMatchObject({ isUntold: true })
+  expect(where(merges.slice(0, 100).join('\n'), merges.slice(0, 100))).toMatchObject({ isUntold: false })
+  expect(where(each(5_000, (n) => `cd /srv/a${n}; npm publish x${n}`).join('\n'))).toMatchObject({ isUntold: true })
+  const values = each(5_000, (n) => `v${n}`).join(' ')
+  const loop = each(5_000, (n) => `gh pr merge 3 -R "me/x${n}$r"`).join('\n')
+  expect(where(`for r in ${values}; do\n${loop}\ndone`)).toMatchObject({ isUntold: true })
+  const few = `for r in a b; do\n${each(1_500, (n) => `gh pr merge 3 -R "me/x${n}$r"`).join('\n')}\ndone`
+  expect(where(few)).toMatchObject({ isUntold: false })
+})
+
+test('a script whose variables hold each other, or stand for something very long', () => {
+  const chain = each(5_000, (n) => `A${n + 1}="$A${n}$A${n}"`).join('\n')
+  expect(where(`A0=me/x\n${chain}\ngh pr merge 3 -R "$A5000"`)).toMatchObject({ isUntold: true })
+  expect(where(`A=${'a'.repeat(60_000)}\ncd "$A"; gh pr merge 3 -R "$A"`)).toMatchObject({ isUntold: true })
+  expect(where(`A="$A$A"; cd ${'$A'.repeat(20_000)}`)).toMatchObject({ isUntold: true })
+  const found = each(900, (n) => `B${900 - n}=$(dirname "$B${899 - n}")`).join('\n')
+  expect(where(`cd "$B900"\n${found}`)).toMatchObject({ isUntold: true })
+  const deep = `${'$(cd '.repeat(60)}x${')'.repeat(60)}`
+  expect(where(each(500, () => `cd "${deep}"; cd ${deep}`).join('\n'))).toMatchObject({ isUntold: true })
+})
+
+test('a line of nothing but signs that say where it goes', () => {
+  const signs = '{,|{|,|$(|`|${|../|~/| -R| -C| -q .url|$0|$(dirname $0)|&&| -I| - |a'.split('|')
+  for (const line of ['cd {', 'cd x/$b/', 'xargs gh pr merge '].flatMap((begins) =>
+    signs.map((sign) => begins + sign.repeat(10_000)),
+  ))
+    expect(where(line).folders.length, line.slice(0, 40)).toBeLessThan(5)
+  // Each of these alone is short, and many of them stand beside each other.
+  const found = (inside: string) => each(500, () => `cd "$(${inside})"`).join('\n')
+  for (const inside of [
+    `cd ${'- '.repeat(450)}$x`,
+    `cd /a ${'>'.repeat(900)}$x`,
+    `gh pr view ${'-q .url '.repeat(120)}`,
+  ])
+    expect(where(found(inside)).folders.length, inside.slice(0, 40)).toBeLessThan(5)
 })
