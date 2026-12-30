@@ -107,7 +107,7 @@ function numbersLines(call: Call, options: RegExp): boolean {
 }
 
 /** Whether what a command prints is a number and nothing else: one call, or some with a pipe from each to the next. */
-function printsNumber(calls: readonly Call[]): boolean {
+export function printsNumber(calls: readonly Call[]): boolean {
   if (!calls.every((call, n) => (n === 0 ? !call.piped : call.producer === calls[n - 1]))) return false
   const last = calls.at(-1)
   const [first = '', ...args] = last ? ownWords(last) : []
@@ -143,6 +143,36 @@ function printsNumber(calls: readonly Call[]): boolean {
 }
 /** How many lines head and tail give. */
 const isLines = (args: readonly string[]) => /^(?:-n ?)?-?\d*$/.test(args.join(' '))
+
+/** A ${ … } that gives the value of a name, or a part of it, and makes no code of it: with what is computed in it. */
+const GIVES = /\$\{#?(?:\w+|[@*#?$!-])(?:\[([^\][{}]*)\])?(?:\}|:?[-=+?]|[#%/^,]|:([^{}]*)\})/y
+
+/**
+ * What a shell of sh computes in a text, wherever it stands in it: in $(( … )), in the brackets of a name and behind the :
+ * of ${name:2:3}. The value of a name is code there, like a[$(…)]. `null` where it makes code of a value in another way,
+ * like ${!name}, ${name@P} and $[ … ], and where Vecdo does not know a sign.
+ */
+export function sumsIn(text: string): string[] | null {
+  const sums: string[] = []
+  for (const { 0: sign, index } of text.matchAll(/\$(?:\[|\{|\(\()/g)) {
+    if (sign === '$((') {
+      const near = text.slice(index + 1, index + LONGEST_COUNT)
+      const end = endOfParentheses(near, 0)
+      const sum = near.slice(2, end - 1)
+      // Else it is a command that begins with a group, like $((cat a; cat b) | sort), or too long.
+      let rest = sum
+      for (let was = ''; was !== rest; rest = rest.replace(/\([^()]*\)/g, '')) was = rest
+      if (!near.startsWith('))', end - 1) || /[()]/.test(rest)) return null
+      sums.push(sum)
+      continue
+    }
+    GIVES.lastIndex = index
+    const [found, at = '', parts = ''] = GIVES.exec(text) ?? []
+    if (found === undefined) return null
+    sums.push(...[/^[@*]$/.test(at) ? '' : at, ...parts.split(':')].filter((part) => part.trim() !== ''))
+  }
+  return sums
+}
 
 /** Words of the shell that compute with the words after them, or take them for names, whose brackets they compute. */
 const COMPUTES = new Set(

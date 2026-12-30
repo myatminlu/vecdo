@@ -123,11 +123,12 @@ const PROGRAM_NAMES = new Set([
  * The files that read the commands of agents, to ask about them, to say what becomes of them with full permission
  * (`full-permission.ts`), to show in Vecdo what one would open in another app (`open-here.ts`), to tell whether one can
  * be tried in the guard first (`tried.ts`) or whether it only asks for a list, which the engine then looks up with a
- * program by its whole path (`lists-here.ts`), with the names of programs in them: they start none.
+ * program by its whole path (`lists-here.ts`), and to tell what a script loads (`script-loads.ts`), with the names of
+ * programs in them: they start none.
  */
 const READS_COMMANDS = new Set([
   ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
-  ...['powershell.ts', 'tried.ts', 'lists-here.ts', 'over-there.ts', 'shell-sums.ts'],
+  ...['powershell.ts', 'tried.ts', 'lists-here.ts', 'over-there.ts', 'shell-sums.ts', 'script-loads.ts'],
 ])
 
 test('the engine starts no program by its name, only by a whole path', () => {

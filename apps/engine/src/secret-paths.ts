@@ -293,7 +293,7 @@ const NAMES_HOME =
   /~|\bHOME(PATH)?\b|homedir|home_dir|expanduser|Path\.home|Dir\.home|user\.home|USERPROFILE|UserHomeDir|GetFolderPath|getpwuid/i
 
 /** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
-function namesSecret(path: string): boolean {
+export function namesSecret(path: string): boolean {
   const normal = path.replaceAll('\\', '/').toLowerCase()
   return (
     SECRET_PATTERNS.some((pattern) => pattern.test(normal)) ||

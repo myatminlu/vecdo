@@ -102,7 +102,17 @@ const MOVES_FILES = split('replace copy')
  * All of `code` only reads files, computes and prints: it opens a file with nothing but the words for reading it, so that
  * what it writes goes nowhere but to who runs it.
  */
-export function onlyReads(code: string): boolean {
+export const onlyReads = (code: string): boolean => opensOnly(code, opensToRead)
+
+/** The same, but it may also write what a word of its line names, like sys.argv[2]: no file by a name of its own. */
+export const writesItsWords = (code: string): boolean =>
+  opensOnly(
+    code,
+    (all) => opensToRead(all) || /^sys\.argv\[\d+\]$/.test((all[0] ?? []).map(({ text }) => text).join('')),
+  )
+
+/** All of `code` only edits, and opens only what `isFine` with the words of open( … ). */
+function opensOnly(code: string, isFine: (all: readonly Token[][]) => boolean): boolean {
   if (!onlyEdits(code)) return false
   const tokens = tokensOf(code, 0) ?? []
   const text = (at: number) => tokens[at]?.text
@@ -118,7 +128,7 @@ export function onlyReads(code: string): boolean {
     if (/^(?:os|pathlib)$/.test(name)) hasPaths = true
     if (MOVES_FILES.has(name)) moves = true
     const isOpen = name === 'open' && text(at - 1) !== '.' && text(at - 1) !== 'import' && text(at + 1) === '('
-    if (isOpen ? !opensToRead(argumentsAt(tokens, at + 1)) : MORE_THAN_READS.has(name)) return false
+    if (isOpen ? !isFine(argumentsAt(tokens, at + 1)) : MORE_THAN_READS.has(name)) return false
   }
   return !(hasPaths && moves)
 }

@@ -82,6 +82,7 @@ import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } f
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
+import type { Lookup } from './public-address.ts'
 import { followPath } from './registered-path.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { keepFromAgents } from './secret-paths.ts'
@@ -162,6 +163,8 @@ interface Options {
   awake?: Awake
   /** Whether the internet is there, for tries after an error and before tasks are resumed. A fake in tests. */
   online?: Online
+  /** To which addresses the name of a server leads, for the addresses that a script gets. Told in tests. */
+  lookup?: Lookup
   /** How long a pause waits for the step that runs, and how long the tries after an error wait. Shorter in tests. */
   pauseGraceMs?: number
   /** How long a turn that was told to stop may take to end, before it ends without what works on it. Shorter in tests. */
@@ -448,6 +451,7 @@ export async function startEngine(
     minuteMs: options.minuteMs,
     secretsOf: (chatId) => taskSecrets.folderOf(chatId),
     minimum: options.vecdoBot?.minimum,
+    lookup: options.lookup,
   })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
   const decider = new Decider(store, adapters, {

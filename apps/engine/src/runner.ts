@@ -1132,7 +1132,7 @@ export class Runner {
         if (instead) return { allowed: false, message: instead.message }
         const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
-        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell, !unguarded)
+        return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded)
       },
     }
     const attachments = [...late, ...files].map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))

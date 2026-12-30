@@ -86,6 +86,7 @@ import {
   type StatusKind,
   type StepNow,
   type Subject,
+  scriptSubject,
   searchWords,
   settingSubjects,
   type TaskRepository,
@@ -2576,6 +2577,7 @@ export class Store {
     if (this.getWorkspace(id).handedAt && at !== null) this.setHanded(id, null)
     const changes = { archivedAt: at, ...(at === null ? {} : { manager: null }) }
     this.#db.update(workspaces).set(changes).where(eq(workspaces.id, id)).run()
+    if (at !== null) this.#forgetScripts(id)
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
@@ -2626,6 +2628,7 @@ export class Store {
   deleteWorkspace(id: string): void {
     this.getWorkspace(id)
     this.removeGranted(handedSubject(id).what)
+    this.#forgetScripts(id)
     const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, id))
     this.#db.transaction((tx) => {
       tx.update(workspaces).set({ deletedAt: Date.now() }).where(eq(workspaces.id, id)).run()
@@ -4441,6 +4444,20 @@ export class Store {
   removeGranted(what: string): void {
     const { changes } = this.#db.delete(granted).where(eq(granted.what, what)).run()
     if (changes > 0) this.#forgetProofs()
+  }
+
+  /** The scripts that the user let run for the rest of a task, in each of its chats, end with it (script-for-task.ts). */
+  #forgetScripts(workspaceId: string): void {
+    for (const { id } of this.#db
+      .select({ id: chats.id })
+      .from(chats)
+      .where(eq(chats.workspaceId, workspaceId))
+      .all()) {
+      const { what } = scriptSubject(id, '')
+      const isIts = and(gte(granted.what, what), lt(granted.what, `${what}\uffff`))
+      for (const each of this.#db.select({ what: granted.what }).from(granted).where(isIts).all())
+        this.removeGranted(each.what)
+    }
   }
 
   /** Requests that grant nothing any more are not kept. */
