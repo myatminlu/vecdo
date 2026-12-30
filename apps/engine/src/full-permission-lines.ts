@@ -3,6 +3,7 @@ import { onlyEdits, textsOfPython } from './only-edits.ts'
 import {
   type Concern,
   concernsOf,
+  givenIn,
   HAS_COMMANDS,
   MAX_LINE,
   NOT_READ,
@@ -1356,8 +1357,27 @@ const VARIES = /^["']?[$`]/
 function onTheWeb(program: string, args: readonly string[], beside: Beside): MoreKind | null {
   // The most severe of all that one line asks for.
   const isOfVault = args.some((arg) => /x-vault-token/i.test(arg))
-  const kinds = webRequests(program, args, beside).map((request) => ofRequest(request, isOfVault))
+  const given = new Map<string, readonly string[] | null>()
+  const valuesOf = (name: string) => {
+    if (!given.has(name)) given.set(name, givenIn(beside.line ?? '', name))
+    return given.get(name) ?? null
+  }
+  const kinds = webRequests(program, args, beside).map((request) =>
+    ofRequest({ ...request, addresses: request.addresses.flatMap((one) => asGiven(one, valuesOf)) }, isOfVault),
+  )
   return kinds.find((kind) => kind !== null && kind !== 'deploy') ?? kinds.find((kind) => kind !== null) ?? null
+}
+
+/** An address with the values that the line itself gives its variables, once for each of them, like $BASE/users. */
+function asGiven(address: string, valuesOf: (name: string) => readonly string[] | null): string[] {
+  let found = [address]
+  for (const [all, braced, bare = ''] of address.matchAll(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g)) {
+    const values = valuesOf(braced ?? bare)
+    // With more of them it stays as it is, which is one that Vecdo does not know.
+    if (values && found.length * values.length <= 16)
+      found = found.flatMap((one) => values.map((value) => one.replace(all, () => value)))
+  }
+  return found
 }
 
 function ofRequest({ addresses, method, signed }: WebRequest, isOfVault: boolean): MoreKind | null {

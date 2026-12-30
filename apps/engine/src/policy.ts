@@ -4183,7 +4183,9 @@ const isLookedFor = (name: string, line: string): boolean =>
  * export HO""ME=/tmp/x or "${h}ME=…" (`buildsNames`), touches every one, as the review of c8796fd found (B2).
  */
 function touchesByName(name: string, line: string): boolean {
-  return new RegExp(`(?:^|[^\\w$])${name}(?!\\w)`).test(line.replace(readsOf(name), ''))
+  // An option of the same letter, like -H of curl, is none.
+  const text = name.length === 1 ? line.replace(new RegExp(`(?<=\\s)-${name}(?=\\s)`, 'g'), '') : line
+  return new RegExp(`(?:^|[^\\w$])${name}(?!\\w)`).test(text.replace(readsOf(name), ''))
 }
 
 /** The assignments of a variable that `valuesOf` reads, like NVM_DIR="$HOME/.nvm" or export ZSH=…. */
@@ -4209,6 +4211,69 @@ function setsOtherwise(name: string, line: string): boolean {
     () =>
       buildsNames(line) || (touchesByName(name, line.replace(assignmentsOf(name), ' ')) && !isLookedFor(name, line)),
   )
+}
+
+/** A command that may give the variables of its line other values than the line says, like a file that it takes in. */
+const TAKES_IN = /(?:^|[\s;&|(){}'"`])(?:\.|source|eval|trap)(?=\s)/
+
+/**
+ * Every value that a variable of a line of sh may have in it: those that the line gives it, also as the word of a loop,
+ * and the one that it had before, but where the line sets it first. `null` where the line gives it none, or where nobody
+ * can tell them all.
+ */
+export function givenIn(line: string, name: string): readonly string[] | null {
+  if (UNKNOWN_VARIABLES.test(name) || TAKES_IN.test(line)) return null
+  const loops = forLists(name, line)
+  if (loops === null || setsOtherwise(name, line.replace(forLoopsOf(name), ' '))) return null
+  const values = [...valuesOf(name, line), ...loops]
+  if (values.length === 0 || values.some((value) => /[$`]/.test(value))) return null
+  // Also what the line spells otherwise, like BA""SE=…, has to be one of these.
+  try {
+    for (const word of callsIn(line).flatMap(({ words }) => words)) {
+      const [, set, value = ''] = ASSIGNMENT.exec(word) ?? []
+      if (set === name && !values.includes(value)) return null
+    }
+  } catch {
+    return null
+  }
+  const isKnown = setsFirst(name, line) || onlyInItsLoops(name, line)
+  return [...new Set(isKnown ? values : [...values, process.env[name] ?? ''])]
+}
+
+/** Where a line of sh makes a function, like f() {. */
+const FUNCTIONS = /(?<![^\s;&|(){}])(?:function\s+)?([\w.:-]+)\s*\(\s*\)(?=\s*\{)/g
+
+/**
+ * Whether a line gives a variable its value before anything in it reads that: in its turn, or where what reads it runs
+ * only after that went well, like in cd app && BASE=… && curl "$BASE". What a function reads it reads where it is called.
+ */
+function setsFirst(name: string, line: string): boolean {
+  // Written so, its name is no command of the line.
+  const text = line.replace(FUNCTIONS, 'function $1 ')
+  const functions = new Set([...text.matchAll(/\bfunction\s+([\w.:-]+)/g)].map(([, own = '']) => own))
+  const names = new RegExp(`(?<!\\w)${name}(?!\\w)`)
+  const chain = ({ part }: Call) => {
+    const parts: Part[] = []
+    for (let at = part ?? null; at; at = at.within) parts.push(at)
+    return parts
+  }
+  let asks: Call[]
+  try {
+    asks = callsIn(text).filter(
+      (call) =>
+        !chain(call).some(({ runs }) => runs === 'later') &&
+        ([...call.words, call.stdin].some((text) => names.test(text)) ||
+          call.words.some((word) => functions.has(word))),
+    )
+  } catch {
+    return false
+  }
+  const [first, ...others] = asks
+  const words = first?.words.filter((word) => !/^(?:export|readonly|declare|typeset|local|-x|-r)$/.test(word)) ?? []
+  if (!first || first.inside || !words.every((word) => ASSIGNMENT.test(word))) return false
+  if (!words.some((word) => ASSIGNMENT.exec(word)?.[1] === name)) return false
+  const open = chain(first).filter(({ runs, loops }) => runs !== 'surely' || loops)
+  return others.every((other) => open.every((part) => chain(other).includes(part)))
 }
 
 /**
@@ -10768,16 +10833,17 @@ const git: Rule = (all, start) => {
         }
       }
       const current = ownBranch(at)
-      const targets = pushTargets(rest, current)
+      const named = withNameOfServer(rest, at.folder)
+      const targets = pushTargets(named, current)
       // Where Vecdo cannot tell that it goes to a server that the repository knows already, it is a push like any other,
       // and "Always" allows only this very command, not one to the same branch of another server.
-      if (!targets || !toKnownRemote(rest, options, settings, at)) return push(PUSH_ELSEWHERE)
+      if (!targets || !toKnownRemote(named, options, settings, at)) return push(PUSH_ELSEWHERE)
       if (current && targets.every((target) => target === current))
         return { ...push('Push its own branch?'), own: true, rule: 'git push of its own branch' }
       return {
         ...push(PUSH_ELSEWHERE),
         rule: `git push to ${targets.join(' ')}`,
-        ...(reachesNoMain(rest, targets, at.folder) ? { apart: true as const } : {}),
+        ...(reachesNoMain(named, targets, at.folder) ? { apart: true as const } : {}),
       }
     }
     case 'remote':
@@ -11462,6 +11528,28 @@ function toKnownRemote(rest: string[], options: string[], settings: string[], at
     const [, unless] = PUSHES_MORE.find(([more]) => more.test(key)) ?? []
     return !unless || values.every((value) => unless.test(value))
   })
+}
+
+/** The address of a repository on a server, as git gets to it encrypted, with no login or port of its own. */
+const SERVER_ADDRESS =
+  /^(?:(?:https:\/\/|ssh:\/\/git@)[\w-]+(?:\.[\w-]+)+\/|git@[\w-]+(?:\.[\w-]+)+:)[\w.-]+\/[\w.-]+$/i
+
+/**
+ * The words of a push with the name of its server, like origin, in place of the address that the repository has for it,
+ * like https://github.com/owner/shop.git: both go to the same place. An address counts by its server and its repository,
+ * whichever way git gets there. That of a known one may have a name of the settings of ssh for GitHub, like github-work.
+ */
+function withNameOfServer(rest: string[], folder: string): string[] {
+  const at = rest.findIndex(
+    (arg, n) => !arg.startsWith('-') && !/^(--repo|-o|--push-option|--receive-pack|--exec)$/.test(rest[n - 1] ?? ''),
+  )
+  if (!SERVER_ADDRESS.test(rest[at] ?? '')) return rest
+  const repository = repositoryNamed(rest[at] ?? '')
+  const name = [...serversOf(folder)].find(([, known]) => {
+    const [, host = ''] = /^(?:(?:https?|ssh|git):\/\/(?:[^/@]*@)?|[^/:@]+@)([^/:@]+)/i.exec(known) ?? []
+    return /\.|^github/i.test(host) && repositoryNamed(known) === repository
+  })?.[0]
+  return repository === null || name === undefined ? rest : rest.map((arg, n) => (n === at ? name : arg))
 }
 
 /** Whether something else in the line may put the task on another branch, like git switch develop before a push. */
