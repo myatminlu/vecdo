@@ -328,6 +328,65 @@ test('a command that a program takes from what comes in is asked like one by a v
   ])
 })
 
+test('a line that a shell gets from xargs is read, and only what comes in may be anything', () => {
+  // The line stands there, and what comes in is only a word of it.
+  runs([
+    `printf '%s\\n' a b | xargs -P 8 -I{} bash -c 'curl -s "$1"' _ {}`,
+    `ls | xargs -I % sh -c 'wc -l "$1" | cut -c1-20' _ %`,
+    `find . -name '*.md' -print0 | xargs -0 -I{} sh -c 'test -s "$0" && echo "$0"' {}`,
+    `ls | xargs -n1 sh -c 'echo "$1"' _`,
+  ])
+  const unread = 'Run a script that Vecdo cannot read first?'
+  for (const line of [
+    `printf '%s\\n' a b | xargs -P 8 -I{} bash -c 'curl -s "$1"' _ {}`,
+    `ls | xargs -I % sh -c 'wc -l "$1" | cut -c1-20' _ %`,
+  ]) {
+    expect(titlesIn(line), line).toEqual([])
+  }
+  for (const line of [
+    // What comes in is the line, or stands in it, in each way in which xargs takes the letters for it.
+    `ls | xargs -I{} sh -c 'echo {}'`,
+    `ls | xargs -I {} sh -c '{}'`,
+    `ls | xargs -0I{} sh -c '{}'`,
+    `ls | xargs -0I {} sh -c '{}'`,
+    `ls | xargs -ri sh -c '{}'`,
+    `ls | xargs -i% sh -c 'ls %'`,
+    `ls | xargs --replace sh -c '{}'`,
+    `ls | xargs --rep=% sh -c '%'`,
+    `ls | xargs -J % sh -c %`,
+    // Or the script, an option or a variable of the shell, the program itself, or the line of env.
+    'ls | xargs -I{} sh {}',
+    'ls | xargs -I{} sh {} -c ls',
+    'ls | xargs -I{} bash -{} ls',
+    'ls | xargs -I{} env BASH_ENV={} bash -c ls',
+    'ls | xargs -I{} {} -c ls',
+    `ls | xargs -I{} env -S '{}'`,
+    'ls | xargs sh',
+    'ls | xargs sh -c',
+    // Or the line that stands there runs it.
+    `ls | xargs -I{} sh -c '"$1"' _ {}`,
+    `ls | xargs -I{} sh -c '"$@"' _ {}`,
+    `ls | xargs -I{} sh -c 'sh "$1"' _ {}`,
+    `ls | xargs -I{} sh -c '. "$1"' _ {}`,
+    `ls | xargs -I{} sh -c 'eval "$1"' _ {}`,
+    `ls | xargs -I{} sh -c 'git $1 origin main' _ {}`,
+  ]) {
+    expect(titlesIn(line), line).toEqual([unread])
+  }
+  // And what the line does is asked as itself.
+  stays({
+    "ls | xargs -I{} sh -c 'git push origin main' _ {}": 'main',
+    'ls | xargs -I{} sh -c \'ssh shop-1 "$1"\' _ {}': 'deploy',
+    'ls | xargs -I{} sh -c \'psql -h db.example.com -c "$1"\' _ {}': 'unkept',
+    // A program behind an option whose value stands in the same word, or that takes none.
+    'ls | xargs -0I x git push origin main': 'main',
+    'ls | xargs -iP git push origin main': 'main',
+    'ls | xargs --max-lines git push origin main': 'main',
+    'ls | xargs --eof git push origin main': 'main',
+  })
+  expect(titlesIn(`ls ~/Documents | xargs -I{} sh -c 'rm -rf "$1"' _ {}`, false)).toEqual(['Delete files?'])
+})
+
 test('a password manager that only says which names it has shows no password', () => {
   runs(['pass', 'pass ls', python(`import subprocess\nsubprocess.run(["node", "--test"])\nprint('pass')`)])
   stays({ 'pass shop/key': 'secret', 'pass show shop/key': 'secret', 'gtimeout 9 pass show shop/key': 'secret' })

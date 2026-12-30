@@ -866,9 +866,10 @@ const WRAPPER_VALUES: Record<string, Set<string>> = {
   timeout: new Set(['-s', '-k', '--signal', '--kill-after']),
   ionice: new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata', '--pid', '--pgid', '--uid']),
   stdbuf: new Set(['-i', '-o', '-e', '--input', '--output', '--error']),
+  // -J, -R and -S are of the xargs of macOS and BSD. --eof, --max-lines and --replace take a value only after a =.
   xargs: new Set([
-    ...['-n', '-I', '-L', '-P', '-s', '-d', '-E', '-a', '--max-args', '--max-lines', '--max-procs', '--max-chars'],
-    ...['--delimiter', '--eof', '--arg-file', '--process-slot-var'],
+    ...['-n', '-I', '-L', '-P', '-s', '-d', '-E', '-a', '-J', '-R', '-S'],
+    ...['--max-args', '--max-procs', '--max-chars', '--delimiter', '--arg-file', '--process-slot-var'],
   ]),
   caffeinate: new Set(['-t', '-w']),
   time: new Set(['-f', '-o', '--format', '--output']),
@@ -955,10 +956,12 @@ export function withoutWrappers(words: readonly string[]): {
       // command -v ssh and command -V ssh only tell where a program is, and run none.
       if (program === 'command' && /^-[a-zA-Z]*[vV]/.test(next)) return { start: words.length, env }
       // A cluster of letters, like -iu postgres or -uroot of sudo and -iS '…' of env: a letter that takes a value
-      // takes the rest of the word, or the next word, as the re-review of the freedom fixes found.
-      const cluster = /^-[a-zA-Z]/.test(next) && !next.startsWith('--') ? next.slice(1) : null
-      const at =
-        cluster === null ? -1 : [...cluster].findIndex((letter) => valued.has(`-${letter}`) || `-${letter}` === short)
+      // takes the rest of the word, or the next word, as the re-review of the freedom fixes found. Also after -0, like
+      // xargs -0I {} sh -c '{}', whose {} was taken for the program.
+      const cluster = /^-[a-zA-Z0]/.test(next) && !next.startsWith('--') ? next.slice(1) : null
+      // Of xargs, what stands right behind -i, -e and -l is their value, like the P of -iP.
+      const letters = [...((program === 'xargs' ? cluster?.replace(/[iel].*$/s, '') : cluster) ?? '')]
+      const at = letters.findIndex((letter) => valued.has(`-${letter}`) || `-${letter}` === short)
       const named = longValued(next, long ? [...valued, long] : valued)
       if (named !== undefined) {
         const equals = next.indexOf('=')

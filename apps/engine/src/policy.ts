@@ -2712,6 +2712,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   // What a wrapper runs itself, like env -S 'git push --force', with what comes in after <, like
   // npx prisma db execute --stdin < drop.sql, as the review of #252 found.
   if (ran.inner !== null) {
+    if (namesLine(call, ran.inner)) return [unreadable(wordsShown(words))]
     const input = call.inputs?.at(-1)
     const line = input === undefined ? ran.inner : `${ran.inner} < ${quoted(input)}`
     return judgedFrom(at, () =>
@@ -2721,6 +2722,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     )
   }
   const { path } = ran
+  if (dialect === 'sh' && xargsOf(call, path)?.names) return [unreadable(wordsShown(words))]
   const program = nameOfProgram(path, dialect)
   // The files that it reads and writes are no words of a program whose command and options say what it does, like
   // "$log" of gh api … > "$log", which was taken for an option that changes something.
@@ -2775,10 +2777,14 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     const takes = shellRuns(args)
     if (takes === 'nothing') return []
     // Through xargs, what comes in may become the script itself, like xargs -I{} sh -c '{}' or xargs sh: only a line or
-    // a file of its own, which gets what comes in as its words, can be read first.
+    // a file of its own, which gets what comes in as its words, can be read first, like xargs -I{} sh -c 'ls "$1"' _ {}.
     const xargs = xargsOf(call, path)
-    if (xargs && (xargs.replaces || takes === 'input' || ('line' in takes && !takes.line.trim())))
-      return script(null, 'sh')
+    if (xargs) {
+      const own = takes === 'input' ? '' : 'line' in takes ? takes.line : takes.file
+      const { stands } = xargs
+      const mayBe = stands !== null && args.slice(0, args.indexOf(own) + 1).some((word) => word.includes(stands))
+      if (!own.trim() || mayBe) return script(null, 'sh')
+    }
     if (takes === 'input') return incoming('sh')
     return 'line' in takes
       ? [takes.line, ...withLinesOf(takes.line, call, at)].flatMap((line) => script(line, 'sh'))
@@ -4078,22 +4084,44 @@ function fedOf(call: Call, path: string, at: Place): string[] | null | undefined
 }
 
 /**
- * Whether xargs runs the program with words from its input: then whether they take the place of a word of its own, like
- * xargs -I{} sh -c '{}', and of which letters in it, and whether they come from a file, like xargs -a list.txt.
+ * The option of xargs that says which letters what comes in takes the place of: -I x, -Ix, -i and -J, also after others
+ * in the same word, like -0I{}, and --replace, which GNU takes by the start of its name too.
  */
-function xargsOf(call: Call, path: string): { replaces: boolean; stands: string | null; fromFile: boolean } | null {
+const REPLACES = /^(?:-[0oprtx]*([IiJ])(.*)|--r[a-z]*(?:=(.*))?)$/s
+
+/**
+ * Whether xargs runs the program with words from its input: then whether they take the place of a word of its own, like
+ * xargs -I{} sh -c '{}', and of which letters in it, whether these name the program itself or stand before it, like
+ * xargs -I{} {} -c x or env X={}, and whether the words come from a file, like xargs -a list.txt.
+ */
+function xargsOf(
+  call: Call,
+  path: string,
+): { replaces: boolean; stands: string | null; names: boolean; fromFile: boolean } | null {
   const before = call.words.slice(0, Math.max(0, call.words.indexOf(path)))
   const at = before.findIndex((word) => programOf(word) === 'xargs')
   if (at < 0) return null
   const options = before.slice(at + 1)
-  const replacing = options.findIndex((word) => /^(-[IiJ]|--replace)/.test(word))
-  // -I x and -Ix, and -i and --replace, which take {} where they name nothing.
-  const own = options[replacing]?.replace(/^(-[IiJ]|--replace=?)/, '') ?? null
+  const replacing = options.findIndex((word) => REPLACES.test(word))
+  const [, letter, joined, long] = REPLACES.exec(options[replacing] ?? '') ?? []
+  // -i and --replace take {} where they name nothing.
+  const isNext = /^[IJ]$/.test(letter ?? '') && !joined
+  const stands = replacing < 0 ? null : (isNext ? options[replacing + 1] : joined || long) || '{}'
+  const others = [...options.filter((_, n) => n !== replacing && !(isNext && n === replacing + 1)), path]
   return {
     replaces: replacing >= 0,
-    stands: own === '' ? (/^-[IJ]$/.test(options[replacing] ?? '') ? (options[replacing + 1] ?? '') : '{}') : own,
+    stands,
+    names: stands !== null && others.some((word) => word.includes(stands)),
     fromFile: options.some((word) => /^(-a|--arg-file)(=|$)/.test(word) || /^-a./.test(word)),
   }
+}
+
+/** Whether what comes in through xargs may be the line that a wrapper runs, like xargs -I{} env -S '{}'. */
+function namesLine(call: Call, line: string): boolean {
+  const at = call.words.findIndex((word) => programOf(word) === 'xargs')
+  // As if a program stood behind the last word, so that all of them count.
+  const xargs = at < 0 ? null : xargsOf({ ...call, words: [...call.words, '\0'] }, '\0')
+  return xargs !== null && (xargs.names || (xargs.stands !== null && line.includes(xargs.stands)))
 }
 
 /**
