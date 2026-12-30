@@ -72,6 +72,22 @@
   color: var(--text-main);
 }
 
+/* After "Nothing was done …", where a filter may be why. */
+.all {
+  composes: ui soft from "../type.module.css";
+  margin-left: 8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.all:hover {
+  color: var(--text-main);
+}
+
+.all:focus-visible,
 .only:focus-visible,
 .older:focus-visible {
   outline: 2px solid var(--line-focus);

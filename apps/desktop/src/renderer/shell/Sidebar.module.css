@@ -380,35 +380,8 @@
   background: var(--bg-control);
 }
 
-/* The project the sidebar is filtered to, after the heading; it shows all again. */
-.sidebar .filter {
-  flex: 0 1 auto;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  height: 20px;
-  padding: 0 3px 0 7px;
-  border-radius: 6px;
-  background: var(--bg-control);
-}
-
-.sidebar .filter:hover {
-  background: var(--line-card);
-}
-
-.filterName {
-  composes: meta soft cut from "../type.module.css";
-  min-width: 0;
-}
-
-/* The account and the model the sidebar is filtered to, under the heading; each shows all again. */
+/* What the sidebar is filtered by (parts/Filter.tsx), under the heading. */
 .taskFilters {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
   padding: 0 8px 4px 10px;
 }
 

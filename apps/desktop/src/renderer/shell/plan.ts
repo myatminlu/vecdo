@@ -13,6 +13,7 @@ import {
 import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
 import { type NewsKind, shownAfter } from '../parts/closing.ts'
+import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
 import { type MarkIs, markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
@@ -152,14 +153,21 @@ export interface SidebarView {
   reversed: boolean
   /** The ids of the projects in the order the user dragged them. New projects come first, like in Recent. */
   manual: string[]
-  /** Only the tasks of this project, else of all. */
-  project: string | null
-  /** Only the tasks whose newest turn ran on this account, else on any. */
-  account: string | null
-  /** Only the tasks whose newest turn ran with this model, by its id as the CLI says it, else with any. */
-  model: string | null
+  /** Only the tasks of these projects, else of all. */
+  projects: string[]
+  /** Only the tasks whose newest turn ran on one of these accounts, else on any. */
+  accounts: string[]
+  /** Only the tasks whose newest turn ran with one of these models, by their ids as the CLIs say them, else with any. */
+  models: string[]
   /** Show only unread finished/completed tasks across the scoped project(s). */
   unreadOnly: boolean
+}
+
+/** What the sidebar can be filtered by, with nothing chosen: every task is listed. */
+export const NO_FILTERS: Pick<SidebarView, 'projects' | 'accounts' | 'models'> = {
+  projects: [],
+  accounts: [],
+  models: [],
 }
 
 export const DEFAULT_VIEW: SidebarView = {
@@ -167,29 +175,26 @@ export const DEFAULT_VIEW: SidebarView = {
   sort: 'recent',
   reversed: false,
   manual: [],
-  project: null,
-  account: null,
-  model: null,
+  ...NO_FILTERS,
   unreadOnly: false,
 }
 
+/** Whether only some projects, accounts or models are listed. */
+export const isFiltered = ({ projects, accounts, models }: typeof NO_FILTERS) =>
+  projects.length > 0 || accounts.length > 0 || models.length > 0
+
 /** Whether the view is the one Vecdo starts with, for Reset to defaults. The own order of the projects is kept. */
 export const isDefaultView = (view: SidebarView) =>
-  view.group === 'project' &&
-  view.sort === 'recent' &&
-  !view.reversed &&
-  view.project === null &&
-  view.account === null &&
-  view.model === null &&
-  !view.unreadOnly
+  view.group === 'project' && view.sort === 'recent' && !view.reversed && !isFiltered(view) && !view.unreadOnly
 
 /**
- * The view kept in the window, also one from before there were more ways than an order, or from before the tasks could
- * be filtered by account and model. Anything else is the default.
+ * The view kept in the window, also one from before there were more ways than an order, from before the tasks could be
+ * filtered by account and model, or from when only one of each could be chosen (`project`, `account` and `model`).
+ * Anything else is the default.
  */
 export function keptView(kept: unknown): SidebarView {
   if (!kept || typeof kept !== 'object') return DEFAULT_VIEW
-  const view = kept as Partial<Record<keyof SidebarView, unknown>>
+  const view = kept as Partial<Record<keyof SidebarView | 'project' | 'account' | 'model', unknown>>
   const one = <T extends string>(value: unknown, all: readonly T[], otherwise: T): T =>
     all.includes(value as T) ? (value as T) : otherwise
   return {
@@ -197,9 +202,9 @@ export function keptView(kept: unknown): SidebarView {
     sort: one(view.sort, SORTS, 'recent'),
     reversed: view.reversed === true,
     manual: Array.isArray(view.manual) ? view.manual.filter((id): id is string => typeof id === 'string') : [],
-    project: typeof view.project === 'string' ? view.project : null,
-    account: typeof view.account === 'string' ? view.account : null,
-    model: typeof view.model === 'string' ? view.model : null,
+    projects: keptChoice(view.projects ?? view.project),
+    accounts: keptChoice(view.accounts ?? view.account),
+    models: keptChoice(view.models ?? view.model),
     unreadOnly: view.unreadOnly === true,
   }
 }
@@ -237,28 +242,36 @@ export function taskFiltersOf(tasks: readonly Task[], accounts: readonly Account
  * that none of the tasks has any more, so that what the user cannot choose in the menu never hides their tasks.
  */
 export function viewOf(view: SidebarView, projects: Project[], filters?: TaskFilters): SidebarView {
-  const project = view.project && projects.some(({ id }) => id === view.project) ? view.project : null
-  const has = (all: readonly { id: string }[] | undefined, wanted: string | null) =>
-    wanted !== null && (!all || all.some(({ id }) => id === wanted)) ? wanted : null
-  const account = has(filters?.accounts, view.account)
-  const model = has(filters?.models, view.model)
-  return project === view.project && account === view.account && model === view.model
+  const there = {
+    projects: stillThere(view.projects, projects),
+    accounts: filters ? stillThere(view.accounts, filters.accounts) : view.accounts,
+    models: filters ? stillThere(view.models, filters.models) : view.models,
+  }
+  return there.projects === view.projects && there.accounts === view.accounts && there.models === view.models
     ? view
-    : { ...view, project, account, model }
+    : { ...view, ...there }
 }
 
 /**
- * The tasks that the account and the model of the view leave: those whose newest turn ran on that account and with that
- * model. A task that has no turn yet matches neither of them. The project and "Unread only" filter where the lists are
- * made, so a task is listed when it matches all that are set.
+ * The tasks that the accounts and the models of the view leave: those whose newest turn ran on one of these accounts and
+ * with one of these models. A task that has no turn yet matches none of them. The projects and "Unread only" filter where
+ * the lists are made, so a task is listed when it matches all that are set.
  */
-export function filteredTasks(tasks: Task[], view: Pick<SidebarView, 'account' | 'model'>): Task[] {
-  if (view.account === null && view.model === null) return tasks
+export function filteredTasks(tasks: Task[], view: Pick<SidebarView, 'accounts' | 'models'>): Task[] {
+  if (view.accounts.length === 0 && view.models.length === 0) return tasks
   return tasks.filter(
-    ({ chat: { lastTurn } }) =>
-      (view.account === null || lastTurn?.accountId === view.account) &&
-      (view.model === null || lastTurn?.model === view.model),
+    ({ chat: { lastTurn } }) => lets(view.accounts, lastTurn?.accountId) && lets(view.models, lastTurn?.model),
   )
+}
+
+/**
+ * The tasks that a list does not show although it is of them, by their workspaces, so that they are counted at its end
+ * and nobody takes them for lost. Not one that needs the user, which is in the Decision Box whatever is filtered.
+ */
+export function filteredOut(tasks: readonly Task[], listed: readonly Task[]): ReadonlySet<string> {
+  const there = new Set(listed.map(({ workspace }) => workspace.id))
+  const out = tasks.filter(({ workspace, chat }) => !there.has(workspace.id) && stateOf(chat).is !== 'needs')
+  return new Set(out.map(({ workspace }) => workspace.id))
 }
 
 /**
@@ -291,14 +304,15 @@ export function sidebarProjects(
   chats: Chat[] = [],
   seeingChatId: string | null = null,
 ): SidebarProject[] {
-  const shown = view.project ? projects.filter(({ id }) => id === view.project) : projects
+  const shown = projects.filter(({ id }) => lets(view.projects, id))
   const byLead = membersByLead(tasks, chats)
-  // A task of a main chat that is there sits under it; one whose main chat is gone stands by itself. So does one whose
-  // main chat sits under another one itself, like where Vecdo Bot leads only that: a row has its tasks one deep.
+  // A task of a main chat that is there sits under it; one whose main chat is gone, or in a project that a filter leaves
+  // out, stands by itself. So does one whose main chat sits under another one itself, like where Vecdo Bot leads only
+  // that: a row has its tasks one deep.
   const isMember = (task: Task): boolean => {
     const lead = leadOf(task, chats)
     const main = lead === null ? undefined : tasks.find(({ workspace }) => workspace.id === lead)
-    return main !== undefined && !isMember(main)
+    return main !== undefined && lets(view.projects, main.workspace.projectId) && !isMember(main)
   }
   const rows = orderedProjects(shown, view).map((project) => {
     const own = tasks.filter(({ workspace }) => workspace.projectId === project.id)
@@ -313,7 +327,7 @@ export function sidebarProjects(
     }
   })
   // Filtered by account or model, `tasks` are only those that match, and a project that has none of them is left out.
-  return view.account === null && view.model === null ? rows : rows.filter(({ count }) => count > 0)
+  return view.accounts.length === 0 && view.models.length === 0 ? rows : rows.filter(({ count }) => count > 0)
 }
 
 /** Tasks under one heading of the sidebar, when they are not under their projects. */
@@ -346,9 +360,7 @@ function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: T
  * when they are sorted so), by how they stand, or in one list. Those that wait for the user are in the Decision Box.
  */
 export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): TaskGroup[] {
-  const shown = tasks.filter(
-    ({ chat, workspace }) => !waitsForUser(chat) && (!view.project || workspace.projectId === view.project),
-  )
+  const shown = tasks.filter(({ chat, workspace }) => !waitsForUser(chat) && lets(view.projects, workspace.projectId))
   const order = taskOrder(view)
   if (view.group === 'status')
     return STATUS_GROUPS.flatMap((mark) => {
@@ -401,17 +413,16 @@ export function canToggleRead(chat: ReadSide): boolean {
   return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
 }
 
-/** Unread completed tasks, ordered by `view` (newest activity first by default), optionally scoped to one project. */
+/** Unread completed tasks, ordered by `view` (newest activity first by default), optionally only those of some projects. */
 export function unreadTasksOf(
   tasks: readonly Task[],
   seeingChatId: string | null = null,
-  projectId: string | null = null,
+  projectIds: readonly string[] = [],
   view: Pick<SidebarView, 'sort' | 'reversed'> = DEFAULT_VIEW,
 ): Task[] {
   return tasks
     .filter(
-      ({ workspace, chat }) =>
-        (!projectId || workspace.projectId === projectId) && isUnreadChat(chat, chat.id === seeingChatId),
+      ({ workspace, chat }) => lets(projectIds, workspace.projectId) && isUnreadChat(chat, chat.id === seeingChatId),
     )
     .toSorted(taskOrder(view))
 }
