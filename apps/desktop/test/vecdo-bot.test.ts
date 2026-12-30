@@ -409,6 +409,20 @@ test('what the stop of the bot holds is not told or resumed with "Resume all"', 
   expect(pauseView(paused, NO_PAUSE).paused).toHaveLength(2)
 })
 
+test('a task whose turn ended is told on the board by what is still open in it, as in its lists', () => {
+  const ended = (is: 'done' | 'watches' | 'needs' | 'problem') =>
+    taskWord({ status: 'finished', state: { is, what: null, detail: null, at: AT } })
+  expect([ended('done'), ended('watches'), ended('needs'), ended('problem')]).toEqual([
+    { text: 'Done', tone: 'done' },
+    { text: 'Watching', tone: 'watching' },
+    { text: 'Waits for you', tone: 'waiting' },
+    { text: 'Failed', tone: 'failed' },
+  ])
+  // An older engine says only how its turn is.
+  expect(taskWord({ status: 'finished' }).text).toBe('Done')
+  expect(taskWord({ status: 'interrupted' })).toEqual({ text: 'Cut off', tone: 'failed' })
+})
+
 test('the board has a row for what is paused only while something is, or while the user stopped the bot', () => {
   const names = (bot: VecdoBot) => boardRows(bot).map(({ name }) => name)
   const { main } = world()
@@ -417,6 +431,10 @@ test('the board has a row for what is paused only while something is, or while t
   expect(names({ ...main, board: { ...board, paused: [one] } })).toContain('Paused')
   expect(names({ ...main, board: { ...board, lined: [one] } })).toEqual([
     ...['Working', 'Goes on soon', 'Waiting for you', 'Finished today', 'Failed'],
+  ])
+  // Those that only wait for their checks are on it too, and in no other row.
+  expect(names({ ...main, board: { ...board, watching: [one] } })).toEqual([
+    ...['Working', 'Watching', 'Waiting for you', 'Finished today', 'Failed'],
   ])
   const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
   expect(taskWord({ status: 'interrupted', lined })).toEqual({ text: 'Goes on soon', tone: 'next' })

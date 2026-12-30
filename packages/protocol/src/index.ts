@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { asksIn } from './asks.ts'
 import { BotAway, BotTold } from './away.ts'
 import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
@@ -9,6 +10,7 @@ import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
+import { PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
 import { VoiceEvent, VoiceHere, VoiceKeyState, VoiceKind, VoiceSettings } from './voice.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -377,6 +379,9 @@ export const AgentEvent = z.discriminatedUnion('type', [
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
     stays: z.literal(true).optional().catch(undefined),
+    // What the answer before it asked and does not wait for the user any more, each in its words: the pull request that it
+    // was about is over, as GitHub says, or they put it away. Only the engine writes it, by what it measured itself.
+    settles: z.array(z.string()).min(1).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -3265,8 +3270,13 @@ export const FinishedTask = z.object({
   workspaceId: Id,
   /** What its folders take on the disk. */
   bytes: z.int(),
-  /** Nothing is missed when its folders go: all it did is in the main branch, or in the folder it works on. */
+  /**
+   * It is done, with nothing open in it (`TaskState`), and nothing is missed when its folders go: all it did is in the main
+   * branch, or in the folder it works on.
+   */
   finished: z.boolean(),
+  /** What is open in it, in a few words, like "checks run on #12". Missing for nothing, and from older engines. */
+  open: z.string().optional(),
   /** It did something at all. A task that did nothing counts as finished after a few days. */
   changed: z.boolean(),
   /** Its commits whose work is not in the main branch. They stay on its branch. */
@@ -3596,6 +3606,17 @@ export const Chat = z.object({
   context: z.object({ usedTokens: z.int(), windowTokens: z.int().nullable(), at: z.int() }).nullable(),
   /** The chat of a CLI that this one continues. */
   continues: FoundChat.pick({ family: true, title: true, path: true, updatedAt: true }).nullable(),
+  /**
+   * How its task stands, see `TaskState` and `stateOf`. Not for a chat of an archived task, nor for that of Vecdo Bot.
+   * Older engines do not say it, and one that a client does not know counts as not said.
+   */
+  state: TaskState.optional().catch(undefined),
+  /**
+   * The pull requests of its task that Vecdo knows, the one that its state goes by first, so that a client can show how one
+   * is wherever something links to it. Also of an archived task, for some days after it was merged or closed. Missing for
+   * none, and from older engines.
+   */
+  pulls: z.array(TaskPull).optional().catch(undefined),
 })
 export type Chat = z.infer<typeof Chat>
 
@@ -3603,9 +3624,73 @@ export type Chat = z.infer<typeof Chat>
 export const todoOf = ({ status, rests }: Pick<Chat, 'status' | 'rests'>): Rests['todo'] =>
   status === 'running' ? (rests?.todo ?? null) : null
 
-/** Whether a chat waits for the user: for an answer to a decision, or for something that they have to do. */
+/**
+ * Whether an agent waits for the user in the middle of its work: for an answer to a decision, or for something that they
+ * have to do. What else needs them, like a question at the end of an answer, is in the state of the task (`stateOf`).
+ */
 export const waitsForUser = (chat: Pick<Chat, 'status' | 'rests'>): boolean =>
   chat.status === 'waiting' || todoOf(chat) !== null
+
+/** What the status of a chat says of its task, where no engine says more. */
+const IS_OF: Record<ChatStatus, TaskIs> = {
+  ...{ new: 'new', running: 'works', waiting: 'needs', finished: 'done', failed: 'problem' },
+  ...{ stopped: 'stopped', interrupted: 'problem', paused: 'paused' },
+}
+
+/** What says how the task of a chat stands. */
+export type Stood = Pick<Chat, 'status' | 'lastTurn' | 'waitingFor' | 'rests' | 'lined' | 'updatedAt' | 'state'>
+
+/**
+ * How the task of a chat stands, as the engine says it (task-states.ts). Of an older engine, and of a chat of which none is
+ * said, only what its status and its last answer show: what is known besides, like a pull request, is missing then.
+ */
+export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt: at, state }: Stood): TaskState {
+  if (state) return state
+  const is = (now: TaskIs, what: string | null = null, more: Partial<TaskState> = {}): TaskState => {
+    return { is: now, what, detail: null, at, ...more }
+  }
+  if (lined) return is('works', GOES_ON_SOON)
+  if (status === 'waiting')
+    return is('needs', 'Waits for your answer', { waitsFor: 'answer', detail: waitingFor?.title ?? null })
+  if (status === 'running' && rests) {
+    const { todo, since } = rests
+    if (!todo) return is('watches', 'Waits for a command in the background', { waitsFor: 'command', at: since })
+    const { count, text: detail, at } = todo
+    return is('needs', 'Waits for something that only you can do', { waitsFor: 'you', detail, asks: { count, at }, at })
+  }
+  const asked = status === 'finished' ? asksIn(lastTurn?.result ?? null) : []
+  const [first] = asked
+  if (first) {
+    const since = lastTurn?.endedAt ?? at
+    const asks = { count: asked.length, at: since }
+    return is('needs', asksWords(asked.length), { waitsFor: 'answer', detail: first.text, asks, at: since })
+  }
+  if (status === 'interrupted') return is('problem', 'Cut off when Vecdo ended')
+  return is(IS_OF[status], null, { detail: status === 'failed' ? (lastTurn?.failure?.message ?? null) : null })
+}
+
+/** What a task is called that asks something at the end of its answer. */
+export const asksWords = (count: number): string => (count === 1 ? 'Asks you something' : `Asks you ${count} things`)
+
+/**
+ * Why a task stands as it does, in one line for a list, the same in every client, like "Checks run on #12" or "At its
+ * limit · goes on at 3:01 pm". `null`: the name of its state says all.
+ */
+export function stateLine({ what, until, asOf }: Pick<TaskState, 'what' | 'until' | 'asOf'>, now = Date.now()) {
+  const goesOn = until !== undefined && until > now ? `goes on ${atTime(until, now)}` : ''
+  const said = asOf === undefined ? '' : `as GitHub said ${atTime(asOf, now)}`
+  return [what, goesOn, said].filter(Boolean).join(' · ') || null
+}
+
+/**
+ * How a pull request stands in one line, for the mark of one, which only shows it: like "#12 · Checks run · since 3:01 pm".
+ */
+export function pullSays({ number, is, at, asOf }: Omit<TaskPull, 'url' | 'title'>, now = Date.now()): string {
+  const when = atTime(at, now)
+  const since = is === 'merged' || is === 'closed' ? when : `since ${when.replace(/^at /, '')}`
+  const said = asOf === undefined ? '' : `as GitHub said ${atTime(asOf, now)}`
+  return [`#${number}`, PULL_NAMES[is], since, said].filter(Boolean).join(' · ')
+}
 
 /** A CLI on this computer, and the login it has without Vecdo. */
 export const Agent = z.object({
@@ -4137,6 +4222,8 @@ export const BotTask = z.object({
   name: z.string(),
   project: z.string(),
   status: ChatStatus,
+  /** How it stands, by which it is in the lists of the board (`taskIs`). Older engines do not say it. */
+  state: TaskState.optional().catch(undefined),
   /** Vecdo Bot leads it: it started it, also through another task, or the user handed it over. */
   led: z.boolean(),
   /** The question that waits or why it failed, in a line. */
@@ -4152,13 +4239,16 @@ export const BotTask = z.object({
 })
 export type BotTask = z.infer<typeof BotTask>
 
+/** How a task on the board stands, of an older engine by its status alone. */
+export const taskIs = ({ state, status }: Pick<BotTask, 'state' | 'status'>): TaskIs => state?.is ?? IS_OF[status]
+
 /** A main chat that Vecdo Bot leads, with the tasks that belong to it, while something of them is on the board. */
 export const BotFamily = z.object({
   main: BotTask,
   /** The first of them, numbered from 1 in the order they were made, as in the sidebar. `of` counts all. */
   tasks: z.array(BotTask.extend({ number: z.int().min(1) })),
   of: z.int().min(0),
-  /** How many of them have finished. */
+  /** How many of them are done. */
   done: z.int().min(0),
   /** Who manages them now, and whether the user chose it, which Vecdo Bot does not change. */
   manages: Manages,
@@ -4314,11 +4404,14 @@ export const BotBoard = z.object({
   working: z.array(BotTask),
   /** They go on by themselves, one after the other (`Lined`), in that order. Older engines do not say it. */
   lined: z.array(BotTask).optional(),
+  /** They wait for something that nobody has to do, like the checks of a pull request. Older engines do not say it. */
+  watching: z.array(BotTask).optional(),
   paused: z.array(BotTask),
+  /** They cannot go on without the user. */
   waiting: z.array(BotTask),
-  /** Since midnight. */
+  /** Done since midnight. */
   finished: z.array(BotTask),
-  /** Failed, or cut off, and nobody went on with it. */
+  /** Stopped by a problem, like one that failed or was cut off, and nobody went on with it. */
   failed: z.array(BotTask),
   /** The main chats that it leads with their tasks, which are in the lists above too. Older engines do not say it. */
   families: z.array(BotFamily).optional(),
@@ -5796,5 +5889,6 @@ export * from './replies.ts'
 export * from './review.ts'
 export * from './schedule.ts'
 export * from './secrets.ts'
+export * from './state.ts'
 export * from './status.ts'
 export * from './voice.ts'

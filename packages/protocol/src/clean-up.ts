@@ -83,11 +83,12 @@ export const tasksText = (many: number) => count(many, 'task')
 export function reasonOf(task: FinishedTask, copy: boolean): string {
   if (task.unknown) return 'Vecdo could not read its folder'
   const reasons = [
+    // What is open says more than that its last turn did not finish.
+    task.open ?? (task.cutOff && 'its last turn did not finish'),
     task.commits > 0 && `${count(task.commits, 'commit')} not in the main branch`,
     task.files > 0 &&
       (copy ? `${count(task.files, 'file')} not in your folder` : `${count(task.files, 'file')} not committed`),
     task.terminal && 'a program runs in its terminal',
-    task.cutOff && 'its last turn did not finish',
     task.leads > 0 && `${count(task.leads, 'task')} it split off ${task.leads === 1 ? 'is' : 'are'} still here`,
   ].filter((reason) => reason !== false)
   if (reasons.length === 0) return task.changed ? finishedText(task, copy) : 'Nothing changed in it yet'

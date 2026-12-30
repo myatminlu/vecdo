@@ -62,6 +62,7 @@ import type { Skills } from './skills.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
+import type { TaskStates } from './task-states.ts'
 import type { Terminals, Viewer } from './terminals.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
 import type { BotSwitches } from './vecdo-bot-switch.ts'
@@ -115,6 +116,7 @@ interface Parts {
   backups: Backups
   localSetup: LocalSetup
   taskSecrets: TaskSecrets
+  states: TaskStates
   service: Service
   voice: Voice
   github: GitHub
@@ -160,7 +162,10 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   const publishChange = (change: Change) => {
     for (const connection of connections) connection.publishChange(change)
   }
-  engine.store.onChange(publishChange)
+  engine.store.onChange((change) =>
+    publishChange(change.kind === 'chat' ? { ...change, chat: engine.states.withState(change.chat) } : change),
+  )
+  engine.states.onChange((chat) => publishChange({ kind: 'chat', chat }))
   engine.mcp.onChange(publishChange)
   // Only for the connections of devices, which know these kinds of changes.
   engine.devices.onChange((devices) => {
@@ -262,6 +267,7 @@ class Connection implements Viewer, Speaker {
       github,
       finder,
       taskSecrets,
+      states,
     } = engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     /** The skills at these folders, as `skill.list` describes them, for every project or for one. */
@@ -491,12 +497,12 @@ class Connection implements Viewer, Speaker {
         return {}
       },
       'voice.today': () => ({ seconds: voice.today() }),
-      'chat.create': (params) => store.createChat(params),
-      'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
-      'chat.rename': ({ id, title }) => store.renameChat(id, title),
+      'chat.create': (params) => states.withState(store.createChat(params)),
+      'chat.list': ({ workspaceId }) => states.withStates(store.listChats(workspaceId)),
+      'chat.rename': ({ id, title }) => states.withState(store.renameChat(id, title)),
       'chat.renameMany': ({ chats }) => ({ renamed: store.renameChats(chats) }),
-      'chat.read': ({ id, seq }) => store.readChat(id, seq),
-      'chat.unread': ({ id }) => store.unreadChat(id),
+      'chat.read': ({ id, seq }) => states.withState(store.readChat(id, seq)),
+      'chat.unread': ({ id }) => states.withState(store.unreadChat(id)),
       'chat.search': ({ query, projectId }) =>
         store
           .searchHistory(projectId ?? null, query, SEARCH_LIMIT, null)
@@ -558,7 +564,10 @@ class Connection implements Viewer, Speaker {
       'git.find': () => engine.findGit(),
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),
-      'import.open': (params) => importer.open(params),
+      'import.open': async (params) => {
+        const { chat, ...opened } = await importer.open(params)
+        return { ...opened, chat: states.withState(chat) }
+      },
       'checks.get': ({ projectId }) => runner.checks(projectId),
       'checks.set': ({ projectId, checks }) => runner.setChecks(projectId, checks),
       'ci.get': ({ projectId }) => runner.localCi(projectId),

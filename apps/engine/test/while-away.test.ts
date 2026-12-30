@@ -220,8 +220,8 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Login: Paused with its account',
     'stands Flood: Paused by Vecdo, until you let it go on',
     'stands No more: Stopped at a limit, and does not go on by itself',
-    'stands Signed out: Stopped at a limit, and its login is signed out now',
-    'stands Week: Waits, because its login has only left what you keep for yourself',
+    'stands Signed out: Stopped at a limit, and its account is signed out now',
+    'stands Week: Waits, because its account has only left what you keep for yourself',
     'stands Stays: Stopped at a limit, and does not go on by itself',
     // Its limit has reset, and that is not what it waits for any more.
     'stands Place: Waits for a place among the agents of Vecdo Bot',

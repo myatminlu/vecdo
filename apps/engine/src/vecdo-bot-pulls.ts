@@ -3,20 +3,26 @@ import { pullLine } from './bot-pull-line.ts'
 import { type CiCheck, type GitHub, type PullRequest, repositoryOf } from './github.ts'
 import type { KnownPull, KnownPulls, Store } from './store.ts'
 
-// The pull requests of the tasks that Vecdo Bot leads, which the engine looks at itself with the GitHub CLI, every few
-// minutes and without a model. The bot is woken only when the checks of one end, for each commit once. How they were is
-// kept in the database, so that the user hears what changed while they were away also after a restart (while-away.ts).
+// The pull requests of all tasks, which the engine looks at itself with the GitHub CLI, every few minutes and without a
+// model, also while Vecdo Bot is off: a task whose pull request is open is not done (task-states.ts). The bot is woken only
+// for those that it leads, when the checks of one end, for each commit once. How they were is kept in the database, so that
+// the user hears what changed while they were away also after a restart (while-away.ts).
 
 /** A task that nobody used for this long has no pull request that moves, unless one is known to be open. */
 const LOOKED_AT_MS = 3 * 24 * 60 * 60_000
-/** How many tasks are looked at in a round at most, the newest first, so that GitHub is not asked all the time. */
-const MOST = 20
+/**
+ * How many tasks are looked at in a round at most, so that GitHub is not asked all the time: those with an open one first,
+ * then the newest.
+ */
+const MOST = 30
 /**
  * And so many of all the others in turn, each again only after a while: one that waits for a week, or that nobody looked
  * at yet, like in a task that was handed over, is what the round of the bot is for (bot-rounds.ts).
  */
 const MOST_OTHERS = 5
 const OTHERS_AGAIN_MS = 6 * 60 * 60_000
+/** So many of those that nobody looked at since the engine runs, so that how they stand is soon known of all. */
+const MOST_NEW = 40
 /** Of the branches that a task made itself, so many of the newest are asked for in each round. */
 const MOST_BRANCHES = 10
 /** After a round that only failed, like without the internet or `gh`, the next ones wait longer, up to this many. */
@@ -34,13 +40,17 @@ export function stateOf(checks: CiCheck[]): 'green' | 'red' | 'running' | 'none'
 }
 
 /** Nothing changes in it any more. */
-const isOver = ({ state }: Pick<BotPull, 'state'>) => state === 'merged' || state === 'closed'
+export const isOver = ({ state }: Pick<BotPull, 'state'>): boolean => state === 'merged' || state === 'closed'
 
-/** The one that is shown for a task: the oldest that is open, else the one that ended last. */
-function shownOf(pulls: readonly KnownPull[] = []): KnownPull | undefined {
-  const all = pulls.toSorted((a, b) => a.number - b.number)
-  return all.find((pull) => !isOver(pull)) ?? all.toSorted((a, b) => a.since - b.since).at(-1)
+/** Those of a task as they count for it: the open ones, the oldest first, and then the others, the last one that ended first. */
+function inOrder(pulls: readonly KnownPull[]): KnownPull[] {
+  const open = pulls.filter((pull) => !isOver(pull)).toSorted((a, b) => a.number - b.number)
+  const over = pulls.filter(isOver).toSorted((a, b) => b.since - a.since || b.number - a.number)
+  return [...open, ...over]
 }
+
+/** The one that is shown for a task. */
+const shownOf = (pulls: readonly KnownPull[] = []): KnownPull | undefined => inOrder(pulls)[0]
 
 /** The same commit, of which GitHub says the same. */
 const isAsBefore = (pull: Pick<BotPull, 'sha' | 'state'>, before: KnownPull | undefined) =>
@@ -67,6 +77,10 @@ export class BotPulls {
   #silent: number | null
   /** When each of the others was looked at, by its workspace. */
   readonly #lookedAt = new Map<string, number>()
+  /** The looks at one task that run now, by its workspace, so that nothing is told twice. */
+  readonly #lookingAt = new Map<string, Promise<void>>()
+  /** Whether the repository of a task is on GitHub, by its workspace. */
+  readonly #onGitHub = new Map<string, boolean>()
   #looking: Promise<void> | null = null
   #failed = 0
   #skip = 0
@@ -97,12 +111,12 @@ export class BotPulls {
 
   /**
    * Those that are open, and those that ended since a time, the newest look first, with the order in which they go in
-   * best (bot-pull-line.ts).
+   * best (bot-pull-line.ts). `tasks`: only of these.
    */
-  list(from: number): BotPull[] {
+  list(from: number, tasks?: ReadonlySet<string>): BotPull[] {
     const shown = this.known().list.filter((pull) => {
       if (this.#store.findWorkspace(pull.workspaceId)?.archivedAt !== null) return false
-      return !isOver(pull) || pull.since >= from
+      return (!isOver(pull) || pull.since >= from) && (tasks?.has(pull.workspaceId) ?? true)
     })
     const line = pullLine(shown)
     return shown
@@ -115,6 +129,7 @@ export class BotPulls {
           repo: _repo,
           branch: _branch,
           files: _files,
+          endedAt: _endedAt,
           ...is
         } = pull
         const place = line.get(pull.url)
@@ -127,9 +142,48 @@ export class BotPulls {
     return { list: [...this.#known.values()].flatMap((pulls) => shownOf(pulls) ?? []), silent: this.#silent }
   }
 
+  /** All that is known of one task, the one that is shown for it first. */
+  of(workspaceId: string): readonly KnownPull[] {
+    return inOrder(this.#known.get(workspaceId) ?? [])
+  }
+
   /** When GitHub last said whether a task has a pull request, and how it is. `null`: not since Vecdo runs. */
   askedAt(workspaceId: string): number | null {
     return this.#asked.get(workspaceId) ?? null
+  }
+
+  /** Whether the repository of a task is on GitHub. `null`: nobody has looked yet. */
+  isOnGitHub(workspaceId: string): boolean | null {
+    return this.#onGitHub.get(workspaceId) ?? null
+  }
+
+  /** Finds out where the repository of a task is, which asks GitHub nothing. */
+  async finds(chatId: string): Promise<void> {
+    const id = this.#store.findChat(chatId)?.workspaceId
+    if (id && !this.#onGitHub.has(id)) await this.#repositoryOf(id).catch(() => null)
+  }
+
+  /** Looks at the pull requests of one task at once, like when its turn has ended. Nothing while GitHub gives no answer. */
+  async lookAt(chatId: string, now: number): Promise<void> {
+    const chat = this.#store.findChat(chatId)
+    const workspace = chat && this.#store.findWorkspace(chat.workspaceId)
+    if (this.#silent !== null || !workspace || workspace.archivedAt !== null || workspace.copy) return
+    // One that began before that may have asked too soon.
+    await this.#lookingAt.get(workspace.id)?.catch(() => {})
+    if (this.#closed || this.#lookingAt.has(workspace.id)) return
+    // The next round tells when GitHub gives no answer.
+    const isDone = await this.#lookAt(chat, workspace, now).then(
+      () => true,
+      () => false,
+    )
+    if (isDone && !this.#closed) this.#keep()
+  }
+
+  async #repositoryOf(workspaceId: string): Promise<string | null> {
+    const origin = await this.#origin(workspaceId)
+    const repository = origin && repositoryOf(origin)
+    this.#onGitHub.set(workspaceId, Boolean(repository))
+    return repository || null
   }
 
   /** Looks at the pull requests of the tasks with these chats. A round that still runs is the one that is meant. */
@@ -156,18 +210,28 @@ export class BotPulls {
         return [{ chat, workspace, moves: known !== undefined || now - chat.updatedAt <= LOOKED_AT_MS }]
       })
       .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
-    const newest = all.filter(({ moves }) => moves).slice(0, MOST)
+    const isOpen = ({ workspace }: (typeof all)[number]) =>
+      this.of(workspace.id).some((pull) => !isOver(pull)) ? 1 : 0
+    const newest = all
+      .filter(({ moves }) => moves)
+      .toSorted((a, b) => isOpen(b) - isOpen(a))
+      .slice(0, MOST)
     const lookedAt = ({ workspace }: (typeof all)[number]) => this.#lookedAt.get(workspace.id) ?? 0
-    const others = all
-      .filter((task) => !newest.includes(task) && now - lookedAt(task) >= OTHERS_AGAIN_MS)
-      .toSorted((a, b) => lookedAt(a) - lookedAt(b))
-      .slice(0, MOST_OTHERS)
+    const rest = all.filter((task) => !newest.includes(task) && now - lookedAt(task) >= OTHERS_AGAIN_MS)
+    const others = [
+      ...rest.filter((task) => lookedAt(task) === 0).slice(0, MOST_NEW),
+      ...rest
+        .filter((task) => lookedAt(task) > 0)
+        .toSorted((a, b) => lookedAt(a) - lookedAt(b))
+        .slice(0, MOST_OTHERS),
+    ]
     const tasks = [...newest, ...others]
     let worked = 0
     let failed = 0
     for (const { chat, workspace } of tasks) {
       if (this.#closed) return
       this.#lookedAt.set(workspace.id, now)
+      if (this.#lookingAt.has(workspace.id)) continue
       try {
         await this.#lookAt(chat, workspace, now)
         worked++
@@ -188,6 +252,11 @@ export class BotPulls {
       this.#known.delete(id)
       this.#asked.delete(id)
     }
+    this.#keep()
+  }
+
+  /** Writes down what is known. */
+  #keep(): void {
     const shown = this.known()
     const rest = [...this.#known.values()].flat().filter((pull) => !shown.list.includes(pull))
     this.#store.setPulls({ ...shown, others: rest })
@@ -216,11 +285,17 @@ export class BotPulls {
     return isAll === true && ended() === turnId ? turnId : undefined
   }
 
-  /** Asks GitHub for the pull requests of a task, and tells of each what has ended since the last look. */
-  async #lookAt(chat: Chat, workspace: Workspace, now: number): Promise<void> {
+  #lookAt(chat: Chat, workspace: Workspace, now: number): Promise<void> {
     const { id } = workspace
-    const origin = await this.#origin(id)
-    const repository = origin && repositoryOf(origin)
+    const looking = this.#ask(chat, workspace, now).finally(() => this.#lookingAt.delete(id))
+    this.#lookingAt.set(id, looking)
+    return looking
+  }
+
+  /** Asks GitHub for the pull requests of a task, and tells of each what has ended since the last look. */
+  async #ask(chat: Chat, workspace: Workspace, now: number): Promise<void> {
+    const { id } = workspace
+    const repository = await this.#repositoryOf(id)
     if (!repository) return void this.#asked.set(id, now)
     const all = this.#known.get(id) ?? []
     // In another repository the same number is another one, like when the project got a new server.
@@ -310,6 +385,7 @@ export class BotPulls {
     return {
       ...{ workspaceId, project, number, title, url, state, ...is, sha, at: now, passed },
       ...{ repo: repository, base, branch: found.headRefName, ...(files ? { files } : {}) },
+      ...(found.endedAt === undefined ? {} : { endedAt: found.endedAt }),
     }
   }
 

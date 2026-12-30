@@ -340,7 +340,7 @@ test('what a task asked that the bot still leads stays on the list, taken back o
   await handEverything(false)
   // As the engine wrote it down when it became theirs again.
   const asked = [['Shop', 'Which runner? (Vitest · Jest)', 'May it cost $10? (Yes · No)']]
-  // The Decision Box shows nothing of a finished task that the bot leads, so without the list it would be nowhere.
+  // The next message of the bot closes it in the chat, so without the list it would be nowhere then.
   expect(await led()).toEqual(['Shop'])
   await eventually(world, asked)
 

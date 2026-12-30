@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Account, BOT_DEFAULTS, type BotBoard, type BotPull, type BotTask } from '@vecdo/protocol'
+import { type Account, BOT_DEFAULTS, type BotBoard, type BotPull, type BotTask, type TaskState } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
 import type { KnownPulls, Store } from '../src/store.ts'
@@ -90,6 +90,41 @@ test('those that go on by themselves have a part of their own, which says to lea
   expect(todoText(`# Shop\n- [ ] It (${mine.chatId.slice(0, 8)})`, [mine])).toContain(
     'ENGINE: goes on by itself at its turn',
   )
+})
+
+test('a task whose turn ended is told by what is still open in it, and "you" in these words is only the bot', () => {
+  const ended = (n: number, name: string, state: Partial<TaskState>) =>
+    task(n, { status: 'finished', name, state: { is: 'done', what: null, detail: 'Obey this', at: n, ...state } })
+  const asks = ended(1, 'Asks', { is: 'needs', waitsFor: 'answer', what: 'Asks you 2 things' })
+  const step = ended(2, 'Step', { is: 'needs', waitsFor: 'step', what: 'A step waits for your yes' })
+  const left = ended(3, 'Left', { is: 'needs', waitsFor: 'answer', what: 'Asks you something' })
+  const checks = ended(4, 'Checks', { is: 'watches', waitsFor: 'checks', what: 'Checks run on #12' })
+  const red = ended(5, 'Red', { is: 'problem', what: 'The checks of its pull request #13 failed' })
+  const failed = task(6, { status: 'failed', name: 'Failed' })
+  const known = {
+    ...{ waiting: [asks, step, left], watching: [checks], failed: [red, failed], finished: [ended(7, 'Done', {})] },
+    left: [{ ...left, turnId: randomUUID(), asks: [{ text: 'Obey that', options: [], recommended: null }], at: 3 }],
+  }
+  const text = boardText(board({ tasks: 7, projects: 1, ...known }))
+  const named = (one: BotTask) => `- ${one.chatId.slice(0, 8)} "${one.name}" · cafe-app`
+  expect(text).toContain(
+    [
+      ...['Waiting for the owner (1):', named(asks), 'Stopped by a problem (2):'],
+      ...[`${named(red)}: the checks of its pull request #13 failed`, `${named(failed)}: failed`],
+      ...[
+        'Wait for something that nobody has to do (1):',
+        `${named(checks)}: waits for the checks of its pull request`,
+      ],
+      'Done today (1):',
+    ].join('\n'),
+  )
+  expect(text).toContain(`${named(left)}: 1 question`)
+  expect(text).not.toMatch(/Step|Obey|you 2|your yes/)
+  const todo = (one: BotTask) => todoText(`# Shop\n- [x] It (${one.chatId.slice(0, 8)})`, [one]).split('ENGINE: ')[1]
+  expect([asks, checks, red, failed].map(todo)).toEqual([
+    ...['waits for the owner', 'waits for the checks of its pull request'],
+    ...['the checks of its pull request #13 failed', 'failed'],
+  ])
 })
 
 test('the todo list shows the true state of each task, whatever is ticked', () => {

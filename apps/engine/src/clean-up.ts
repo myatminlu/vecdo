@@ -126,6 +126,7 @@ export class CleanUp {
   readonly #eyes: ComputerEyes | null
   readonly #docker: LocalEyes['containers']
   readonly #shells: (workspaceId: string) => number[]
+  readonly #open: (workspaceId: string) => string | null
   readonly #mounts: typeof mounted
   readonly #frees: typeof freesOf
   readonly #measureMs: number
@@ -134,6 +135,7 @@ export class CleanUp {
   /**
    * `folder`: where the folders of the tasks are, whose disk gets free. `eyes`: how the engine sees what runs, `null`
    * when it cannot, so that nothing may go. `shells`: the shells of the terminals of a task, which end with its folder.
+   * `open`: what is open in a task, so that it is not done (task-states.ts).
    */
   constructor(parts: {
     store: Store
@@ -143,6 +145,7 @@ export class CleanUp {
     eyes: ComputerEyes | null
     docker: LocalEyes['containers'] | null
     shells?: (workspaceId: string) => number[]
+    open?: (workspaceId: string) => string | null
     mounts?: typeof mounted
     frees?: typeof freesOf
     measureMs?: number
@@ -155,6 +158,7 @@ export class CleanUp {
     this.#eyes = parts.eyes
     this.#docker = parts.docker ?? (async () => null)
     this.#shells = parts.shells ?? (() => [])
+    this.#open = parts.open ?? (() => null)
     this.#mounts = parts.mounts ?? mounted
     this.#frees = parts.frees ?? freesOf
     this.#measureMs = parts.measureMs ?? MEASURE_MS
@@ -399,6 +403,8 @@ export class CleanUp {
     if (chats.some((chat) => this.#store.listWakes({ chatId: chat.id, status: ['waiting'] }).length > 0))
       return keptBy('It is about to be told of something and goes on then')
     if (this.#isAwaited(chats)) return keptBy('The chat that waits for it has not heard yet that it finished')
+    const open = this.#open(id)
+    if (open) return keptBy(`It is not done: ${open}`)
     const copy = this.#store
       .localThings(task.projectId)
       .find((one) => one.copyOf !== null && one.madeBy === id && one.status !== 'removed' && one.status !== 'gone')

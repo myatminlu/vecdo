@@ -1,0 +1,545 @@
+import { randomUUID } from 'node:crypto'
+import { type Chat, stateLine, type TaskState, type TurnEvent } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { dropLeft } from '../src/asks.ts'
+import { shop as shopWith } from './merges-setup.ts'
+import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, says, setup, type World } from './states-setup.ts'
+import { setup as engineWith, hands, PATIENTLY, works } from './vecdo-bot-setup.ts'
+
+// How each task stands, as the owner asked on 2026-12-30: "Done" only when nothing in it is open, by what the engine knows
+// itself. The first tests are straight on a database; the last ones run an engine, as its clients see it.
+
+const RUNNER = asks('Which runner?', 'Vitest', 'Jest', 'Neither')
+const RESTS: TurnEvent = { type: 'jobs', jobs: [{ id: 'ci', title: 'CI', since: 1 }], waiting: true }
+const reviewed = (ok: boolean, more: object = {}): TurnEvent[] => [
+  { type: 'review.started', accountId: randomUUID(), model: 'opus', ...more },
+  { type: 'review.finished', ok, findings: ok ? '' : '- It is wrong' },
+]
+/** A state in one line, as a list shows it. */
+const short = ({ is, ...why }: TaskState, now?: number) => [is, stateLine(why, now)].filter(Boolean).join(': ')
+const line = (world: World, chatId: string) => short(world.stands(chatId), world.clock.now)
+
+test('a task that asks something at the end of its answer needs the user, with what it asks, and is not done', () => {
+  const world = setup()
+  const { did, stands, turn } = world
+  const shop = did('Shop', says([RUNNER, 'Restart the Mac when you have time'], ['Write the docs']), FINISHED)
+  expect(stands(shop.chatId)).toEqual({
+    ...{ is: 'needs', waitsFor: 'answer', what: 'Asks you something', detail: 'Which runner?' },
+    ...{ at: world.clock.now, asks: { count: 1, at: world.clock.now }, notes: 2 },
+  })
+  const two = did('Two', says([RUNNER, { text: 'Allow the dialog of macOS', waits: true }]), FINISHED)
+  expect(line(world, two.chatId)).toBe('needs: Asks you 2 things')
+  const hand = did('Hand', says([{ text: 'Sign in to the bank', waits: true }]), FINISHED)
+  expect(stands(hand.chatId)).toMatchObject({
+    ...{
+      is: 'needs',
+      waitsFor: 'you',
+      what: 'Waits for something that only you can do',
+      detail: 'Sign in to the bank',
+    },
+  })
+  // The user answers: it works, and is done when nothing more is asked.
+  const next = turn(shop.chatId)
+  expect(line(world, shop.chatId)).toBe('works')
+  world.store.append(next, FINISHED)
+  expect(stands(shop.chatId)).toEqual({ is: 'done', what: null, detail: null, at: world.clock.now })
+})
+
+test('what an answer only mentions is a note of a task that is done', () => {
+  const { did, stands } = setup()
+  const shop = did(
+    'Shop',
+    says(['Restart the Mac when you have time'], ['You could also add a search', 'Docs']),
+    FINISHED,
+  )
+  expect(stands(shop.chatId)).toMatchObject({ is: 'done', what: null, notes: 3 })
+})
+
+test('while everything is handed over, what Vecdo Bot left to the user still needs them, after it had its time', () => {
+  const world = setup()
+  const { store, clock, handOver, task, turn, stands, github } = world
+  handOver()
+  // The second screenshot: a main chat with tasks that are done, which asks for one of three.
+  const main = task('Main')
+  for (const name of ['One', 'Two'])
+    turn(task(name, { leadChatId: main.chatId }).chatId, { type: 'text.delta', text: 'Built.' }, FINISHED)
+  const asked = turn(main.chatId, says([RUNNER]), FINISHED)
+  store.addWake({
+    id: 'left',
+    chatId: world.bot.chatId,
+    kind: 'task.left',
+    about: { turnId: asked.id },
+    dueAt: 0,
+  } as never)
+  expect(stands(main.chatId)).toMatchObject({
+    ...{ is: 'watches', waitsFor: 'bot', what: 'Vecdo Bot looks at what it asks first', detail: 'Which runner?' },
+  })
+  // It looked, and answered nothing. And where it never looks, half an hour is enough.
+  store.changeWakes(['left'], { status: 'sent', turnId: 'gone', endedAt: clock.now })
+  expect(stands(main.chatId)).toMatchObject({ is: 'needs', what: 'Asks you something', detail: 'Which runner?' })
+  store.changeWakes(['left'], { status: 'waiting', turnId: null, endedAt: null })
+  clock.now += 31 * MINUTE
+  expect(stands(main.chatId)).toMatchObject({ is: 'needs' })
+  // Nor does a bot look that was stopped.
+  clock.now -= 31 * MINUTE
+  store.changeBot({ stopped: { at: clock.now, by: 'user', chatIds: [] } })
+  expect(stands(main.chatId)).toMatchObject({ is: 'needs' })
+  expect(github.list).toEqual([])
+})
+
+test('what the user put away waits for them no more, on every device, and the history of its task says so', () => {
+  const world = setup()
+  const { store, clock, did, stands, chat, notices } = world
+  const shop = did('Shop', says([RUNNER, asks('Which name?')]), FINISHED)
+  const { asks: open } = stands(shop.chatId)
+  // They saw less than what stands there now.
+  expect(dropLeft(store, chat(shop.chatId), (open?.at ?? 0) - 1, clock.now)).toBe(false)
+  expect(stands(shop.chatId).is).toBe('needs')
+  expect(dropLeft(store, chat(shop.chatId), open?.at ?? 0, clock.now)).toBe(true)
+  expect(stands(shop.chatId)).toMatchObject({ is: 'done', what: null })
+  expect(notices(shop.chatId)).toEqual([
+    'You put away these, so they do not wait for you any more:\n“Which runner? (Vitest · Jest · Neither)”\n“Which name?”',
+  ])
+  // Also when nobody remembers the log of the bot any more.
+  clock.now += 60 * DAY
+  expect(stands(shop.chatId).is).toBe('done')
+})
+
+test('an open pull request is never done, and each state of it says what it waits for', () => {
+  const world = setup()
+  const { clock, did, pull, stands } = world
+  const { chatId, workspaceId } = did('Shop', FINISHED)
+  clock.now += MINUTE
+  pull(workspaceId, 12, 'running')
+  expect(stands(chatId)).toEqual({
+    ...{ is: 'watches', waitsFor: 'checks', what: 'Checks run on #12', detail: null, at: clock.now },
+  })
+  pull(workspaceId, 12, 'green')
+  expect(stands(chatId)).toMatchObject({ is: 'watches', waitsFor: 'pull', what: '#12 is green and not merged yet' })
+  pull(workspaceId, 12, 'green', { draft: true })
+  expect(line(world, chatId)).toBe('watches: #12 is a draft')
+  pull(workspaceId, 12, 'none')
+  expect(line(world, chatId)).toBe('watches: #12 is open and has no checks')
+  pull(workspaceId, 12, 'red')
+  expect(line(world, chatId)).toBe('problem: The checks of its pull request #12 failed')
+  pull(workspaceId, 12, 'green', { conflicts: true })
+  expect(line(world, chatId)).toBe('problem: Its pull request #12 has conflicts')
+  clock.now += MINUTE
+  pull(workspaceId, 12, 'merged')
+  expect(stands(chatId)).toEqual({ is: 'done', what: '#12 was merged', detail: null, at: clock.now })
+  pull(workspaceId, 12, 'closed')
+  expect(line(world, chatId)).toBe('done: #12 was closed without being merged')
+})
+
+test('what GitHub said long ago, or before it stopped to answer, is told with when it said so', () => {
+  const world = setup()
+  const { clock, did, pull, github, stands } = world
+  const { chatId, workspaceId } = did('Shop', FINISHED)
+  pull(workspaceId, 12, 'running')
+  const said = clock.now
+  clock.now += 10 * MINUTE
+  expect(stands(chatId).asOf).toBeUndefined()
+  github.silent = clock.now
+  expect(stands(chatId)).toMatchObject({ is: 'watches', what: 'Checks run on #12', asOf: said })
+  expect(line(world, chatId)).toBe('watches: Checks run on #12 · as GitHub said at 8:01 am')
+  github.silent = null
+  clock.now += HOUR
+  expect(stands(chatId).asOf).toBe(said)
+})
+
+test('right after a turn GitHub is asked first, and never where the project is not there', () => {
+  const world = setup()
+  const { clock, did, github, stands } = world
+  github.onGitHub = true
+  const { chatId, workspaceId } = did('Shop', FINISHED)
+  expect(stands(chatId)).toMatchObject({ is: 'watches', waitsFor: 'github' })
+  // It said that there is none. Or it takes too long, or gives no answer: then what is known counts.
+  github.asked.set(workspaceId, clock.now)
+  expect(stands(chatId).is).toBe('done')
+  github.asked.clear()
+  github.silent = clock.now
+  expect(stands(chatId).is).toBe('done')
+  github.silent = null
+  clock.now += 3 * MINUTE
+  expect(stands(chatId).is).toBe('done')
+  clock.now -= 3 * MINUTE
+  github.onGitHub = false
+  expect(stands(chatId).is).toBe('done')
+})
+
+test('one that failed, was cut off or did not pass is never done, nor does it look like one that only waits', () => {
+  const world = setup()
+  const { store, clock, did, pull } = world
+  const of = (name: string, ...events: TurnEvent[]) => did(name, ...events).chatId
+  expect(line(world, of('Broke', failed('invalid', 'No such file')))).toBe('problem: Failed')
+  expect(world.stands(of('Broke', failed('invalid', 'No such file'))).detail).toBe('No such file')
+  expect(line(world, of('Checks', failed('checks')))).toBe('problem: Stopped, because its checks still fail')
+  expect(line(world, of('Red', check('test', false), FINISHED))).toBe('problem: Its last checks did not pass')
+  expect(line(world, of('Open', ...reviewed(false), ...reviewed(false, { fixes: true }), FINISHED))).toBe(
+    'problem: Its review still finds problems',
+  )
+  // Nobody looked again at what its review found: that is told, and holds nothing up.
+  expect(line(world, of('Found', ...reviewed(false), FINISHED))).toBe(
+    'done: Nobody looked again at what its review found',
+  )
+  const cut = did('Cut')
+  store.append(cut.turn, { type: 'turn.stopped', by: 'engine' })
+  expect(line(world, cut.chatId)).toBe('problem: Cut off when Vecdo ended, and nobody went on with it')
+  const stopped = did('Stopped')
+  store.append(stopped.turn, { type: 'turn.stopped', by: 'user' })
+  expect(line(world, stopped.chatId)).toBe('stopped')
+  store.append(did('Agent').turn, { type: 'turn.stopped', by: 'user', byTask: true })
+  // Somebody saw that its checks failed, and let it in.
+  const merged = did('Merged', check('test', false), FINISHED)
+  clock.now += MINUTE
+  pull(merged.workspaceId, 12, 'merged')
+  expect(line(world, merged.chatId)).toBe('done: #12 was merged')
+})
+
+test('one that asked something and then failed shows both', () => {
+  const world = setup()
+  const { store, chatId } = { ...world, ...world.did('Shop', says([RUNNER]), failed('invalid')) }
+  expect(store.getChat(chatId).status).toBe('failed')
+  expect(world.stands(chatId)).toMatchObject({
+    is: 'needs',
+    what: 'Failed, and asks you something',
+    detail: 'Which runner?',
+  })
+})
+
+test('at a limit it waits until that resets, and needs the user once the time is over or nothing goes on by itself', () => {
+  const world = setup()
+  const { store, clock, did, stands } = world
+  const limited = did('Limit', failed('limit', 'You have hit your limit'))
+  const until = clock.now + HOUR
+  store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until })
+  expect(stands(limited.chatId)).toMatchObject({ is: 'watches', waitsFor: 'limit', until })
+  expect(line(world, limited.chatId)).toBe('watches: Waits until its limit resets · goes on at 9:01 am')
+  clock.now = until + 5 * MINUTE
+  expect(stands(limited.chatId).is).toBe('watches')
+  clock.now = until + 11 * MINUTE
+  expect(stands(limited.chatId)).toMatchObject({ is: 'needs', waitsFor: 'you' })
+  expect(line(world, limited.chatId)).toBe('needs: Still waits at a limit that should have reset')
+
+  const stays = did('Stays', failed('limit', 'The budget is used up'))
+  const text = 'Going on after a limit is turned off in Settings, so this chat waits for you.'
+  store.append(stays.turn, { type: 'notice', text, needsYou: true, stays: true })
+  expect(stands(stays.chatId)).toMatchObject({
+    ...{ is: 'needs', what: 'Stopped at a limit, and does not go on by itself', detail: text },
+  })
+  // Vecdo finds out yet when it resets.
+  const finding = did('Finding', failed('limit'))
+  expect(stands(finding.chatId, { goesOn: () => 'finding' })).toMatchObject({ is: 'watches', waitsFor: 'limit' })
+})
+
+test('a computer that just woke up gives what waited for a time a while to go on', () => {
+  const { store, clock, did, states, chat } = setup()
+  const limited = did('Limit', failed('limit'))
+  store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until: clock.now + HOUR })
+  const made = states()
+  made.begin()
+  const now = () => made.withStates([chat(limited.chatId)])[0]?.state?.is
+  made.tick()
+  expect(now()).toBe('watches')
+  // It slept for the night.
+  clock.now += 9 * HOUR
+  made.tick()
+  expect(now()).toBe('watches')
+  for (let n = 0; n < 11; n++) {
+    clock.now += MINUTE
+    made.tick()
+  }
+  expect(now()).toBe('needs')
+})
+
+test('nothing that stands still looks like working for long, nor like watching', () => {
+  const world = setup()
+  const { store, clock, task, stands, turn } = world
+  const { chatId } = task('Shop')
+  expect(stands(chatId)).toMatchObject({ is: 'new', what: null })
+  const { id } = turn(chatId)
+  expect(stands(chatId)).toMatchObject({ is: 'works', what: null })
+  const still = clock.now
+  const stops = { stands: (turnId: string) => (turnId === id ? still : null) }
+  clock.now += HOUR
+  expect(stands(chatId, stops)).toMatchObject({ is: 'works', what: 'Nothing has moved in it for a while' })
+  clock.now += 2 * HOUR
+  // While this computer slept nothing could move: only from when it woke up it counts.
+  const { is } = stands(chatId, stops)
+  expect(is).toBe('works')
+  store.setLined(chatId, { since: clock.now, before: 0, waitsFor: 'computer' })
+  expect(line(world, chatId)).toBe('works: Goes on soon')
+})
+
+test('a command in the background is watched, until it asks something or says nothing any more', () => {
+  const world = setup()
+  const { clock, task, turn, stands, states, chat } = world
+  const quiet = task('Quiet')
+  turn(quiet.chatId, { type: 'text.delta', text: 'I wait for the CI.' }, RESTS)
+  expect(stands(quiet.chatId)).toMatchObject({
+    ...{ is: 'watches', waitsFor: 'command', what: 'Waits for a command in the background', at: clock.now },
+  })
+  const asking = task('Asking')
+  turn(asking.chatId, says([{ text: 'Press Allow in macOS', waits: true }]), RESTS)
+  expect(stands(asking.chatId)).toMatchObject({ is: 'needs', waitsFor: 'you', detail: 'Press Allow in macOS' })
+  const still = clock.now
+  const made = states({ stands: () => still })
+  made.begin()
+  for (let n = 0; n < 121; n++) {
+    clock.now += MINUTE
+    made.tick()
+  }
+  expect(made.of(chat(quiet.chatId))).toMatchObject({
+    ...{ is: 'problem', what: 'Its command in the background says nothing any more', at: still },
+  })
+})
+
+test('what an agent looks at again later is watched, and is a problem when it could not', () => {
+  const world = setup()
+  const { store, clock, did, stands } = world
+  const { chatId } = did('Shop', FINISHED)
+  const dueAt = clock.now + HOUR
+  const id = randomUUID()
+  const plan = { id, chatId, title: 'Look at the deploy', prompt: 'Look', dueAt, onlyReads: true, turnId: randomUUID() }
+  store.addFollowUp({ ...plan, status: 'waiting', reason: null, createdAt: clock.now })
+  expect(stands(chatId)).toMatchObject({
+    ...{ is: 'watches', waitsFor: 'time', what: 'Looks at something again later', detail: 'Look at the deploy' },
+    until: dueAt,
+  })
+  expect(line(world, chatId)).toBe('watches: Looks at something again later · goes on at 9:01 am')
+  clock.now = dueAt + 11 * MINUTE
+  expect(stands(chatId)).toMatchObject({ is: 'problem', what: 'Should have looked at something again by now' })
+  store.changeFollowUp(id, { status: 'failed', reason: 'Its account is gone' })
+  expect(stands(chatId)).toMatchObject({
+    ...{ is: 'problem', what: 'Did not look at something again, as its agent had planned' },
+    detail: 'Look at the deploy: Its account is gone',
+  })
+  store.changeFollowUp(id, { status: 'cancelled', reason: null })
+  expect(stands(chatId).is).toBe('done')
+})
+
+test('a main chat is done only when each of its tasks is, and says what is open in them', () => {
+  const world = setup()
+  const { store, task, turn, stands, pull, clock } = world
+  const main = task('Main')
+  const [one, two] = [task('One', { leadChatId: main.chatId }), task('Two', { leadChatId: main.chatId })]
+  turn(main.chatId, FINISHED)
+  // Those that never began hold nothing up.
+  expect(line(world, main.chatId)).toBe('done')
+  turn(one.chatId)
+  expect(stands(main.chatId)).toMatchObject({ is: 'watches', waitsFor: 'tasks', what: '1 of its 2 tasks goes on' })
+  turn(two.chatId, FINISHED)
+  pull(two.workspaceId, 12, 'running')
+  expect(line(world, main.chatId)).toBe('watches: 2 of its 2 tasks go on')
+
+  // A question in the middle of its work is answered in the main chat, which stands for it.
+  const asked = { id: randomUUID(), category: 'question' as const, title: 'Which colour?', detail: null, options: [] }
+  const { lastTurn } = store.getChat(one.chatId)
+  if (!lastTurn) throw new Error('It did not begin')
+  store.addDecision(lastTurn, { ...asked, multiple: false })
+  expect(line(world, one.chatId)).toBe('needs: Waits for your answer')
+  expect(stands(main.chatId)).toMatchObject({
+    ...{ is: 'needs', waitsFor: 'answer', what: 'A question from one of its tasks', detail: 'Which colour?' },
+  })
+  store.answerDecision(asked.id, 'Blue')
+  store.append(lastTurn, failed('invalid'))
+  expect(line(world, main.chatId)).toBe('watches: 1 of its 2 tasks goes on, 1 stopped by a problem')
+  pull(two.workspaceId, 12, 'merged')
+  expect(line(world, main.chatId)).toBe('problem: Of its 2 tasks, 1 stopped by a problem')
+  // What it asks itself comes first. And one that is archived is not looked at any more.
+  store.archiveWorkspace(one.workspaceId, clock.now)
+  expect(line(world, main.chatId)).toBe('done')
+  turn(main.chatId, says([RUNNER]), FINISHED)
+  expect(line(world, main.chatId)).toBe('needs: Asks you something')
+})
+
+test('what a task asks its main chat reads first and passes on, and it stays passed on while that works again', () => {
+  const world = setup()
+  const { store, clock, task, turn, stands } = world
+  const main = task('Main')
+  turn(main.chatId, FINISHED)
+  const part = task('Part', { leadChatId: main.chatId })
+  const { id: turnId } = turn(part.chatId, says([RUNNER]), FINISHED)
+  expect(stands(part.chatId)).toMatchObject({ is: 'needs', detail: 'Which runner?' })
+  const about = { chatId: part.chatId, turnId }
+  store.addWake({ id: 'end', chatId: main.chatId, kind: 'task.finished', about, dueAt: 0 } as never)
+  const heard = turn(main.chatId)
+  store.changeWakes(['end'], { status: 'sent', turnId: heard.id, endedAt: clock.now })
+  expect(stands(part.chatId)).toMatchObject({
+    ...{ is: 'watches', waitsFor: 'main', what: 'Its main chat looks at what it asks first' },
+  })
+  store.append(heard, FINISHED)
+  expect(stands(part.chatId)).toMatchObject({ is: 'done', notes: 1 })
+  clock.now += DAY
+  turn(main.chatId)
+  expect(stands(part.chatId)).toMatchObject({ is: 'done', notes: 1 })
+})
+
+test('tasks that belong to each other in a circle wait for nobody', () => {
+  const world = setup()
+  const { store, task, turn } = world
+  const one = task('One')
+  const two = task('Two', { leadChatId: one.chatId })
+  store.setLead(one.workspaceId, two.chatId)
+  turn(one.chatId, FINISHED)
+  turn(two.chatId, FINISHED)
+  expect([line(world, one.chatId), line(world, two.chatId)]).toEqual(['done', 'done'])
+})
+
+test('what is paused says by whom, and "Pause all" holds what would go on by itself', () => {
+  const world = setup()
+  const { store, clock, did } = world
+  const mine = did('Mine')
+  store.pauseTurn(mine.turn, 'user', false)
+  expect(line(world, mine.chatId)).toBe('paused: Paused by you, until you resume it')
+  const flood = did('Flood')
+  store.pauseTurn(flood.turn, 'user', false, 'It wanted too much that is yours.')
+  expect(world.stands(flood.chatId)).toMatchObject({
+    ...{ is: 'needs', waitsFor: 'you', what: 'Paused by Vecdo, until you let it go on' },
+    detail: 'It wanted too much that is yours.',
+  })
+  const limited = did('Limit', failed('limit'))
+  store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until: clock.now + HOUR })
+  store.setPause({ all: clock.now, pausing: {} })
+  expect(line(world, limited.chatId)).toBe('paused: You paused everything, until you resume it')
+})
+
+test('clients hear a task again only when it stands otherwise, and never of an archived one or of the chat of the bot', () => {
+  const { store, clock, did, states, chat, pull, bot } = setup()
+  const shop = did('Shop', FINISHED)
+  const old = did('Old', says([RUNNER]), FINISHED)
+  store.archiveWorkspace(old.workspaceId, clock.now)
+  const made = states()
+  const heard: string[] = []
+  made.begin()
+  made.onChange(({ title, state }: Chat) => heard.push(`${title} ${state?.is}`))
+  made.look()
+  expect(heard).toEqual([])
+  expect([old.chatId, bot.chatId].map((id) => made.withState(chat(id)).state)).toEqual([undefined, undefined])
+  pull(shop.workspaceId, 12, 'running')
+  made.look()
+  made.look()
+  pull(shop.workspaceId, 12, 'merged')
+  made.look()
+  expect(heard).toEqual(['Shop watches', 'Shop done'])
+  // What a client asks for itself is no news for it, and the others are told what it says.
+  expect(made.withStates([chat(shop.chatId)])[0]?.state).toMatchObject({ is: 'done', what: '#12 was merged' })
+})
+
+test('a client gets the pull requests of a task with how each is, also when the task was put away', () => {
+  const { store, clock, did, states, chat, pull, github } = setup()
+  const shop = did('Shop', FINISHED)
+  const none = did('None', FINISHED)
+  const made = states()
+  const heard: string[] = []
+  made.begin()
+  made.onChange(({ title, state, pulls }: Chat) => {
+    heard.push(`${title} ${state?.is} ${pulls?.map(({ number, is }) => `#${number} ${is}`)}`)
+  })
+  const at = clock.now
+  pull(shop.workspaceId, 12, 'green', { title: 'Search' })
+  made.look()
+  const it = { number: 12, url: 'https://github.com/me/shop/pull/12', title: 'Search' }
+  expect(made.withState(chat(shop.chatId)).pulls).toEqual([{ ...it, is: 'green', at }])
+  expect(made.withStates([chat(shop.chatId), chat(none.chatId)]).map(({ pulls }) => pulls?.length)).toEqual([
+    1,
+    undefined,
+  ])
+  // The task waits for the same as before, but its pull request is a draft now.
+  pull(shop.workspaceId, 12, 'running')
+  made.look()
+  // Another look of GitHub that finds the same is no news.
+  clock.now += MINUTE
+  const [known] = github.list
+  if (known) known.at = clock.now
+  made.look()
+  expect(heard).toEqual(['Shop watches #12 green', 'Shop watches #12 running'])
+  // Without an answer of GitHub it is told how old that is, until it is merged: that does not change any more.
+  github.silent = clock.now
+  expect(made.withState(chat(shop.chatId)).pulls?.[0]).toMatchObject({ is: 'running', asOf: clock.now })
+  pull(shop.workspaceId, 12, 'merged')
+  store.archiveWorkspace(shop.workspaceId, clock.now)
+  clock.now += DAY
+  const { state, pulls } = made.withState(chat(shop.chatId))
+  expect([state, pulls]).toEqual([undefined, [{ ...it, title: 'It', is: 'merged', at: clock.now - DAY }]])
+})
+
+test('the first screenshot: "Merge #12?" needs the user while all is handed over, and is done once GitHub merged it', async () => {
+  const world = await shopWith({ delays: { pullsMs: 40 } })
+  const { client, own, plan, has, github, startOwn, eventsOf, chats, decisions } = world
+  const ask = 'Merge PR #12 (Shop) into main? CI is green.'
+  plan.tasks.set('Ship', async function* () {
+    yield says([asks(ask, 'Merge', 'Not yet')]) as never
+    yield { type: 'turn.finished' }
+  })
+  await startOwn(own.id, 'Ship it')
+  await has('Shop', 'finished')
+  const now = async () => (await chats()).find(({ id }) => id === own.id)?.state
+  await vi.waitFor(async () => {
+    expect(await now()).toMatchObject({ is: 'needs', what: 'Asks you something', detail: ask })
+  }, PATIENTLY)
+  // It is quiet: nothing waits with a decision, and nobody is called.
+  expect(await decisions()).toEqual([])
+  const isOpen = async () => {
+    const { tasks } = await client().request('storage.finished', {})
+    return tasks.find(({ workspaceId }) => workspaceId === own.workspaceId)?.open
+  }
+  // Nor is it one of the finished tasks that can be cleaned up.
+  expect(await isOpen()).toBe('asks you something')
+
+  // Another client hears it by itself, without that anybody writes there or presses something.
+  const heard: (string | undefined)[] = []
+  await client().watchEngine((change) => {
+    if (change.kind === 'chat' && change.chat.id === own.id) heard.push(change.chat.state?.is)
+  })
+  github({ pr: { state: 'MERGED', mergedAt: new Date(Date.now()).toISOString() } })
+  await vi.waitFor(async () => expect(await now()).toMatchObject({ is: 'done', what: '#12 was merged' }), PATIENTLY)
+  await vi.waitFor(() => expect(heard.at(-1)).toBe('done'), PATIENTLY)
+  const said = (await eventsOf(own.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(said.at(-1)).toMatch(/^#12 was merged at .*, so this does not wait for you any more: “Merge PR #12/)
+  expect(await isOpen()).toBeUndefined()
+})
+
+test('the second screenshot: a main chat that asks for one of three needs the user, also after a restart and taken back', async () => {
+  const world = await engineWith({ answers: true })
+  const { plan, task, has, chatNamed, restart, get } = world
+  await hands(world).handEverything(true)
+  plan.tasks.set('Plan', async function* () {
+    yield says([RUNNER]) as never
+    yield { type: 'turn.finished' }
+  })
+  const main = await task('Main', 'Plan it')
+  await has('Main', 'finished')
+  await task('Part', 'Hello', { leadChatId: main.id })
+  await has('Part', 'finished')
+  const needs = () =>
+    vi.waitFor(async () => {
+      const { is, detail } = (await chatNamed('Main'))?.state ?? {}
+      expect([is, detail]).toEqual(['needs', expect.stringContaining('Which runner?')])
+      expect((await chatNamed('Part'))?.state).toMatchObject({ is: 'done' })
+      // The board of Vecdo Bot goes by the same.
+      const { waiting, finished } = (await get()).board
+      expect([waiting, finished].map((tasks) => tasks.map(({ name }) => name))).toEqual([['Main'], ['Part']])
+    }, PATIENTLY)
+  await needs()
+  await restart()
+  await needs()
+  await hands(world).handEverything(false)
+  await needs()
+})
+
+test('a task that works says so at once, with the event that began it', async () => {
+  const { client, plan, task, has, chatNamed } = await engineWith({ on: false })
+  plan.tasks.set('Work', works)
+  const heard: string[] = []
+  await client().watchEngine((change) => {
+    if (change.kind === 'chat') heard.push(`${change.chat.status} ${change.chat.state?.is}`)
+  })
+  await task('Shop', 'Work')
+  const { lastTurn, state } = await has('Shop', 'running')
+  expect(state).toMatchObject({ is: 'works' })
+  await client().request('turn.stop', { id: lastTurn.id })
+  await vi.waitFor(async () => expect((await chatNamed('Shop'))?.state).toMatchObject({ is: 'stopped' }), PATIENTLY)
+  // No client ever hears of a chat without its state, nor of one that says something else than its status.
+  expect([...new Set(heard)]).toEqual(['new new', 'running works', 'stopped stopped'])
+})

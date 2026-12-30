@@ -318,6 +318,7 @@ export async function setup({
         },
         ...{ accountPauseMs: 20, pauseGraceMs: 60_000, automations: { tickMs: 20 } },
         wakes: { soonMs: 40, finishedMs: 200, againMs: 20, laterMs: 60, ...wakes },
+        states: { tickMs: 50, soonMs: 20 },
         vecdoBot: {
           ...{ tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, sampled: () => false, minimum: () => true },
           ...delays,

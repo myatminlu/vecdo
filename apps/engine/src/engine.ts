@@ -89,6 +89,7 @@ import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SetAside } from './set-aside.ts'
+import { SettledAsks } from './settled-asks.ts'
 import { sharedWith } from './shared-folders.ts'
 import type { Asker } from './sign-ins.ts'
 import { SkillInstaller } from './skill-install.ts'
@@ -98,6 +99,7 @@ import { type LineTimes, roomIn } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
 import { TaskSecrets } from './task-secrets.ts'
+import { TaskStates } from './task-states.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import { TheirMerges } from './their-merges.ts'
@@ -246,6 +248,8 @@ interface Options {
    * which always holds it.
    */
   wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
+  /** How often it is looked at how all tasks stand, and how long what changed gathers, which are others in tests. */
+  states?: { tickMs?: number; soonMs?: number }
   /** How long after a turn a chat goes to the project of its tasks (`Moves`), which is another time in tests. */
   moveAfterMs?: number
   /** How long Vecdo Bot waits for what, and its clock, which are others in tests. */
@@ -563,20 +567,27 @@ export async function startEngine(
     },
   })
   runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
+  // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
+  // is settled. The clock of Vecdo Bot looks at them, also while it is off.
+  const origin = (id: string) => workspaces.origin(id)
+  const pulls = new BotPulls({
+    ...{ store, github, origin, isAllIn: (id, commit) => workspaces.isAllIn(id, commit) },
+    ended: (pull, chatId) => vecdoBot.pullEnded(pull, chatId),
+  })
+  const settledAsks = new SettledAsks({ store, github, origin, pullsOf: (id) => pulls.of(id) })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
-  const vecdoBot = new VecdoBot({
+  const vecdoBot: VecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
-    pulls: (ended) => {
-      const folders = {
-        origin: (id: string) => workspaces.origin(id),
-        isAllIn: (id: string, commit: string) => workspaces.isAllIn(id, commit),
-      }
-      return new BotPulls({ store, github, ended, ...folders })
-    },
+    ...{ pulls, looked: (now) => settledAsks.look(now), stateOf: (chat) => states.of(chat) },
     github,
     goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
+  })
+  // How each task stands, for all that shows it (task-states.ts).
+  const states: TaskStates = new TaskStates({
+    ...{ store, pulls, stands: (turnId) => vecdoBot.stands(turnId), goesOn: (chatId) => goingOn.goesOn(chatId) },
+    ...{ delays: options.states, now: options.vecdoBot?.now },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
   // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
@@ -1089,12 +1100,14 @@ export async function startEngine(
     ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
     ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
     terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
+    open: (workspaceId) => states.openIn(workspaceId),
     removed: (workspaceId) => cleaner.goes(workspaceId),
   })
   const cleaner: CleanUp = new CleanUp({
     ...{ store, workspaces, storage, folder: join(dataDir, 'workspaces') },
     ...{ eyes: options.computer ?? null, docker: options.local?.containers ?? null },
     shells: (workspaceId) => terminals.shellsOf(workspaceId),
+    open: (workspaceId) => states.openIn(workspaceId),
   })
   cards.use({ store, workspaces, runner, automations, storage, github, dataDir, cleanUp: cleaner })
   let engine: Engine | null = null
@@ -1132,6 +1145,7 @@ export async function startEngine(
       devices,
       confirmations,
       taskSecrets,
+      states,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir) },
@@ -1166,6 +1180,7 @@ export async function startEngine(
   store.onEvent((event) => letDo.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onEvent((event) => moves.heard(event))
+  store.onEvent((event) => states.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
@@ -1180,6 +1195,9 @@ export async function startEngine(
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
   followUps.begin()
+  // After all that says which task goes on by itself.
+  states.onChange(() => vecdoBot.changed())
+  states.begin()
 
   // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
   // failed download can be retried immediately from Accounts.
@@ -1292,6 +1310,7 @@ export async function startEngine(
       automations.close()
       followUps.close()
       vecdoBot.close()
+      states.close()
       wakes.close()
       moves.close()
       authority.close()
