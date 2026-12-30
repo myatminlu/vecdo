@@ -68,6 +68,20 @@ test('an idea keeps its words, files and folders in their places, and a change p
   ).rejects.toThrow()
 })
 
+test('an idea keeps a file by its place, also once it is gone from there', async () => {
+  const { client } = await setup()
+  const path = join(temporaryFolder(), 'huge.mov')
+  writeFileSync(path, 'x'.repeat(5_000))
+  const text = `Cut ${path}`
+  const chips = [{ at: 4, length: path.length, folder: path }]
+  const params = { id: randomUUID(), text, chips, attachments: [], folders: [path], projectId: null }
+  const known = { path, name: 'huge.mov', file: true, bytes: 5_000 }
+  expect(await client.request('idea.save', params)).toMatchObject({ chips, folders: [known] })
+  rmSync(path)
+  const changed = await client.request('idea.save', { ...params, text: `${text} now` })
+  expect(changed).toMatchObject({ text: `${text} now`, chips, folders: [known] })
+})
+
 test('an idea that was used waits under Used, can wait again, and goes with its files when it is deleted', async () => {
   const { client, data, changes } = await setup()
   const picture = file('a.txt', 'x')

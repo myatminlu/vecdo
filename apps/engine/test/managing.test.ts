@@ -51,6 +51,7 @@ test('the main chat hears of its tasks first, and the bot once, when all of the 
   const ended = new Promise<void>((resolve) => (end = resolve))
   plan.tasks.set('Long', async function* () {
     await ended
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   const top = await family(world)

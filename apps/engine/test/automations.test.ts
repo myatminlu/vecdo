@@ -700,7 +700,8 @@ test('of the runs of an automation the newest five tasks stay, and those the use
       [made[0], ...made.slice(2)].map((one) => one?.workspace.id).toSorted(),
     )
   }, PATIENTLY)
-  expect(Object.keys(store.getAway().tidied)).toEqual([made[1]?.workspace.id])
+  // Written down when all of its folder is gone, which on a slow disk is a while after the list has it as archived.
+  await vi.waitFor(() => expect(Object.keys(store.getAway().tidied)).toEqual([made[1]?.workspace.id]), PATIENTLY)
   // The branch of the one that was put away had nothing of its own, so it went too.
   await vi.waitFor(
     () => expect(gitIn(project.path, 'branch', '--list', made[1]?.workspace.branch ?? '')).toBe(''),

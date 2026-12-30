@@ -139,7 +139,7 @@ test('good news waits until some time went by, and what went wrong does not', ()
   expect(showsAway(GOOD)).toBe(true)
   expect(showsAway({ ...GOOD, ...minute, open: false })).toBe(true)
   expect(showsAway(withTrouble([trouble({ tone: 'look' })], minute))).toBe(true)
-  const bot = { what: 'Vecdo Bot has no login to work on', detail: null, at: NOW }
+  const bot = { what: 'Vecdo Bot has no account to work on', detail: null, at: NOW }
   expect(showsAway({ ...NOTHING, ...minute, bot })).toBe(true)
 })
 
@@ -586,7 +586,7 @@ test('what fails as they are about to press "Got it" is not put away with the re
     await again(holder, pageOf({ ...data, bot: { ...(data.bot as VecdoBot) } }, client))
   }
   const seen = () => of('bot.awaySeen')
-  const bot = { what: 'Vecdo Bot has no login to work on', detail: null, at: NOW }
+  const bot = { what: 'Vecdo Bot has no account to work on', detail: null, at: NOW }
   const both = [first, trouble({ name: 'Deploy' })]
   // Each time one thing alone is another one, like only the number where there are more than are told one by one.
   const more: [Partial<BotAway>, string][] = [

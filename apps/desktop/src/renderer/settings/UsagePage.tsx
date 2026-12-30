@@ -251,10 +251,10 @@ export function UsagePage({ state }: { state: EngineState }) {
 
         <SettingsHeading
           title="Limits now"
-          note={`${logins.length} ${logins.length === 1 ? 'login' : 'logins'} · a click shows the week of one`}
+          note={`${logins.length} ${logins.length === 1 ? 'account' : 'accounts'} · a click shows the week of one`}
         />
         <SettingsList label="Limits now">
-          {logins.length === 0 && <p className={own.empty}>No logins yet.</p>}
+          {logins.length === 0 && <p className={own.empty}>No accounts yet.</p>}
           {logins.map((account) => (
             <LoginRow
               key={account.id}

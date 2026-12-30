@@ -532,7 +532,7 @@ export class McpServers {
         accountId ? account.id === accountId : this.#signInOf(server.id, account.id).state !== 'signedIn',
       )
       if (accountId && logins.length === 0)
-        throw new RequestError('invalid', `This login cannot sign in to ${server.name}`)
+        throw new RequestError('invalid', `This account cannot sign in to ${server.name}`)
       run.families = new Set(logins.map(({ family }) => family))
       for (const account of logins) {
         if (run.stopped) break

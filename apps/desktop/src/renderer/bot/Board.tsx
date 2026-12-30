@@ -169,7 +169,7 @@ export function Board({
       )}
 
       <Part title={`ACCOUNTS · kept for you ${keep}%`}>
-        {board.logins.length === 0 && <p className={styles.empty}>No login is ticked in Settings › Vecdo Bot.</p>}
+        {board.logins.length === 0 && <p className={styles.empty}>No account is ticked in Settings › Vecdo Bot.</p>}
         {board.logins.map((login) => {
           const { text, closed, why } = loginWord(login, keep)
           return (

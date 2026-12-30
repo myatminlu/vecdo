@@ -446,10 +446,10 @@ test('the pointer wakes it, and when it does not move any more it falls asleep a
 })
 
 test('as an icon it says in words how it is only where nothing beside it does, and there it has its sign', () => {
-  const title = live(createElement(BotIcon, { words: 'No Claude login is ticked for it.' }))
+  const title = live(createElement(BotIcon, { words: 'No Claude account is ticked for it.' }))
   title.says('problem', 'finished')
   const named = title.holder.querySelector('[role="img"]')
-  expect(named?.getAttribute('aria-label')).toBe('No Claude login is ticked for it.')
+  expect(named?.getAttribute('aria-label')).toBe('No Claude account is ticked for it.')
   title.says('working', 'running')
   title.says('quiet', 'finished')
   expect(title.holder.querySelector('[role="img"]')?.getAttribute('title')).toBe('One of its tasks has just finished')

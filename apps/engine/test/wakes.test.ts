@@ -55,6 +55,8 @@ async function setup({
 } = {}) {
   const plan = {
     ...{ limit: false, fail: false, decide: null as string | null, decideAfterMs: 0, held: false },
+    /** The name of a login that is signed out. */
+    signedOut: null as string | null,
     /** All that the Decider says about the end of a turn. */
     decideSays: null as string | null,
     /** What the agent of a chat does with the next wake-up, once: else it repeats it. */
@@ -77,6 +79,10 @@ async function setup({
     })()
   const adapter: AgentAdapter = {
     ...echo,
+    check: async (account, key) => ({
+      ...(await echo.check(account, key)),
+      ...(account.label === plan.signedOut ? { signedIn: false } : {}),
+    }),
     run(input) {
       plan.inputs.push(input)
       if (input.instructions === REVIEW_INSTRUCTIONS) return { events: said('VERDICT: OK\nAll fine.'), stop() {} }
@@ -473,14 +479,23 @@ test('a task that failed is told, and one at a limit only when Vecdo does not go
   await settled()
   expect(wakes(lead)).toHaveLength(1)
 
+  // With a login that is signed out it goes on only after a new sign-in, so there is something to do.
+  const second = await addAccount(client(), 'echo', 'Second', temporaryFolder())
+  plan.signedOut = 'Second'
+  const out = await task('Out', lead.id)
+  await say(out, 'Here at the limit', second)
+  await woken(lead, 2)
+  const signIn = 'Second is signed out. Sign in again in Accounts, and this chat goes on by itself.'
+  expect(wakes(lead)[1]?.tasks).toMatchObject([{ name: 'Out', kind: 'task.waits', detail: signIn }])
+
   // The user turned that off: the task waits for them, and its lead hears of it.
   await client().request('settings.set', { goOnAtReset: false })
   const stuck = await task('Stuck', lead.id)
   await say(stuck, 'Also at the limit')
-  await woken(lead, 2)
-  expect(wakes(lead)[1]?.tasks).toMatchObject([
-    { name: 'Stuck', kind: 'task.waits', detail: 'It stopped at a limit of its account.' },
-  ])
+  await woken(lead, 3)
+  // With why, and what the user can press, as its chat says it.
+  const why = expect.stringMatching(/^Going on after a limit is turned off in Settings, so this chat waits for you\./)
+  expect(wakes(lead)[2]?.tasks).toMatchObject([{ name: 'Stuck', kind: 'task.waits', detail: why }])
 })
 
 test('nothing limits how often a lead is woken, and what an engine before that held back is told', async () => {

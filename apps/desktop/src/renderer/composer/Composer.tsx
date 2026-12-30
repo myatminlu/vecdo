@@ -1,16 +1,23 @@
 import {
   type Account,
+  ATTACHMENT_BYTES,
   type Chat,
   isPaused,
   LOW_LEFT,
-  MESSAGE_ATTACHMENT_BYTES,
-  MESSAGE_FILES,
-  MESSAGE_FOLDERS,
   type Quote,
   type Settings,
-  type SharedFolder,
 } from '@vecdo/protocol'
-import { Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  type KeyboardEvent,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { folderOf, namesIn, shortPath } from '../../shared/paths.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChat from '../assets/icon-chat.svg'
@@ -26,7 +33,7 @@ import iconProject from '../assets/icon-repository.svg'
 import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
 import iconLogin from '../assets/icon-you.svg'
-import { bridge } from '../engine.ts'
+import { bridge, pathOfFile } from '../engine.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
@@ -40,38 +47,47 @@ import { spaced } from '../voice/plan.ts'
 import { showSaid, writesElsewhere } from '../voice/said.ts'
 import { onScreen } from '../voice/seen.ts'
 import { useTalk } from '../voice/Talk.tsx'
-import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
+import {
+  type Added,
+  apart,
+  hasRoomFor,
+  partsOfAdded,
+  partsOfCopied,
+  type Reads,
+  rangeIn,
+  type Taken,
+} from './adding.ts'
+import { folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
 import { ChipPeek } from './ChipPeek.tsx'
 import styles from './Composer.module.css'
+import { useConnectHere } from './ConnectAccount.tsx'
 import {
   type Chip,
   chipsIn,
-  fileOfEngine,
   flatOf,
   forChat,
   type KeptFile,
-  keepFile,
-  keepFolder,
   keptFile,
   keptFolder,
   nameOf,
   oneLineBreak,
+  outgoing,
   type Part,
   partsOf,
   REF_SAYS,
   SECRET_SAYS_SHORT,
   textOf,
-  thumbOf,
   withoutSigns,
   wordOf,
 } from './chips.ts'
-import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
+import { type Choice, choiceForAccount, hasSelectableChoice, modelChoices, pickModel, shownModels } from './choice.ts'
+import { ownCommand } from './commands.ts'
 import { readDraft, saveDraft } from './drafts.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
-import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
+import { composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu, type OwnChoice } from './ModelMenu.tsx'
 import { chipParts, inserted, rowKey, type Suggestion, typedAt } from './mentions.ts'
 import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
@@ -84,6 +100,7 @@ export const CHIP_LOOK: ChipLook = {
   chip: chipStyles.chip ?? '',
   file: chipStyles.chipFile ?? '',
   folder: chipStyles.chipFolder ?? '',
+  place: chipStyles.chipPlace ?? '',
   secret: chipStyles.chipSecret ?? '',
   ref: chipStyles.chipRef ?? '',
   icon: chipStyles.chipIcon ?? '',
@@ -94,7 +111,7 @@ export const CHIP_LOOK: ChipLook = {
   pictured: chipStyles.pictured ?? '',
 }
 
-/** What a chip says besides its name: the size of a file, what is in a folder. */
+/** What a chip says besides its name: the size of a file, what is in a folder, and what of them stays where it is. */
 function detailOf(chip: Chip): string | null {
   if (chip.k === 'secret') return SECRET_SAYS_SHORT
   if (chip.k === 'ref') return REF_SAYS[chip.ref.kind]
@@ -242,14 +259,11 @@ export interface ComposerProps {
   /**
    * Files and folders as chips in the words, as the owner asked on 2026-12-10: added with +, by pasting or dropping
    * them where the cursor is, and copied with the words from other composers. A folder is read where it is, as the
-   * owner chose on 2026-12-08. Without it, nothing can be added.
+   * owner chose on 2026-12-08, and so is a file that is too large, or one too many (`adding.ts`). Without it, nothing
+   * can be added.
    */
-  chips?: {
-    /** What the engine says of a folder, which it checks first. */
-    describe: (path: string) => Promise<SharedFolder>
-    /** A file of a sent message, by its id, for a chip copied from the chat. */
-    readSent: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
-    /** What went wrong, like a file larger than 10 MB, `null` once all went well. */
+  chips?: Omit<Reads, 'pathOf'> & {
+    /** What could not be added, like a file that is gone, `null` once all went well. */
     onProblem: (problem: string | null) => void
   }
   /**
@@ -348,6 +362,18 @@ export function Composer({
   const list = useRef<HTMLDivElement>(null)
   // "/" and "@" are looked for in the words with each chip as one letter, where the cursor counts too.
   const flat = flatOf(text)
+  const here = useConnectHere({
+    asks: !instead && !account,
+    only: picker?.own?.only,
+    written: flat.trim() !== '',
+    focus: () => editor.current?.focus(),
+    onConnected: (connected) => {
+      if (!picker || picker.own) return
+      const models = modelChoices(picker.accounts, picker.settings.modelOrder)
+      const next = choiceForAccount(connected, models, undefined, null, picker.settings, rememberedEffort)
+      if (next) picker.onChoose(next)
+    },
+  })
   const typed = mentions ? typedAt(flat, Math.min(cursor, flat.length), mentions.spaces) : null
   const typedKey = typed ? `${typed.sign}${typed.start}:${typed.words}` : ''
   // What the window knows itself is there with the key, so that Enter never picks a row of the words before.
@@ -394,7 +420,8 @@ export function Composer({
     if (row.kind === 'command' && row.name === 'model') {
       editor.current?.insert([], word)
       setAsked([])
-      if (picker) setMenuOpen(true)
+      if (here.missing) here.open()
+      else if (picker) setMenuOpen(true)
       return
     }
     const chip = chipParts(flat, typed, row)
@@ -411,32 +438,17 @@ export function Composer({
     if (there.length !== parts.length) onText(textOf(there))
   }, [text, onText])
 
-  /** The files of the chips of the message now, for the limits of size. */
   // The words now, also while a file is read or a folder looked at, which takes a moment.
   const words = useRef(text)
   words.current = text
-  const filesNow = () =>
-    chipsIn(words.current).flatMap((chip) => (chip.k === 'file' ? [keptFile(chip.id) ?? []].flat() : []))
-  const foldersNow = () => chipsIn(words.current).filter((chip) => chip.k === 'folder').length
 
-  /**
-   * Puts parts in where they were dropped or pasted, or where the cursor is, with one space between a chip and the
-   * words on each side of it, like between two words.
-   */
+  /** Puts parts in where they were dropped or pasted, or where the cursor is. */
   const place = (parts: Part[], range: Range | null) => {
     if (parts.length === 0) return
     const at = range ?? editor.current?.selection() ?? null
     const flatNow = flatOf(words.current)
     const before = at ? flatNow.charAt(at.from - 1) : flatNow.at(-1)
-    const after = at ? flatNow.charAt(at.to) : ''
-    const first = parts[0]
-    const last = parts.at(-1)
-    const spaced = [
-      ...(typeof first !== 'string' && before && !/\s/.test(before) ? [' '] : []),
-      ...parts,
-      ...(typeof last !== 'string' && !/\s/.test(after || '') ? [' '] : []),
-    ]
-    editor.current?.insert(spaced, at)
+    editor.current?.insert(apart(parts, before, at ? flatNow.charAt(at.to) : ''), at)
   }
 
   /**
@@ -470,92 +482,49 @@ export function Composer({
   })
   const talk = useTalk(section, { off: sendless })
   /** Send, but while the user speaks it only finishes that: what was heard is never sent before they saw it. */
-  const send = () => (dictate?.on ? dictate.finish() : onSend())
+  const send = () => {
+    if (dictate?.on) return dictate.finish()
+    // Nobody can work on it yet, so the box connects an account first. What Vecdo does itself, like "/mcp", needs none.
+    if (here.missing && !sendless && flat.trim() && !ownCommand(outgoing(text).words)) return here.send()
+    onSend()
+  }
 
-  const pathOfFile = (file: File) => {
-    try {
-      return bridge ? bridge.pathOf(file) : ''
-    } catch {
-      return ''
+  // The same box shows one chat after the other: whose message it has now.
+  const shown = useRef(draftKey)
+  shown.current = draftKey
+  const coming = useRef<Promise<void>>(Promise.resolve())
+  /**
+   * What comes in goes one after the other: reading files takes a moment, and the next has to know what room is left. It
+   * goes into the message that it was added to, also when the box shows another one by then, or is gone.
+   */
+  const bring = (take: (text: string) => Promise<Taken>, range: Range | null) => {
+    const had = words.current
+    const elsewhere = () => (draftKey && (shown.current !== draftKey || !editor.current) ? draftKey : null)
+    const work = async () => {
+      const away = elsewhere()
+      const { parts, problem } = await take(away ? readDraft(away) : words.current)
+      if (problem) chips?.onProblem(problem)
+      const left = elsewhere()
+      if (!left) return place(parts, range && rangeIn(words.current, range, had))
+      const before = readDraft(left)
+      if (parts.length > 0) saveDraft(left, before + textOf(apart(parts, flatOf(before).at(-1), '')))
     }
+    coming.current = coming.current.then(work, work)
   }
 
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
-  const add = async (added: Added, range: Range | null) => {
-    if (!chips) return
-    const { files, folders } = added
-    if (files.length === 0 && folders.length === 0) return
-    const parts: Part[] = []
-    const room = MESSAGE_FILES - filesNow().length
-    if (files.length > room) chips.onProblem(`At most ${MESSAGE_FILES} files go with a message`)
-    if (files.length > 0 && room > 0) {
-      const { drafts, problem } = await draftsOf(files.slice(0, room), filesNow())
-      if (problem || files.length <= room) chips.onProblem(problem)
-      drafts.forEach((draft, index) => {
-        const file = files[index]
-        const from = file ? pathOfFile(file) : ''
-        keepFile({ ...draft, from: from || null, thumb: thumbOf(draft) })
-        parts.push(...(parts.length > 0 ? [' '] : []), { k: 'file', id: draft.id, name: draft.name })
-      })
-    }
-    for (const path of folders) {
-      if (
-        foldersNow() + parts.filter((part) => typeof part !== 'string' && part.k === 'folder').length >=
-        MESSAGE_FOLDERS
-      ) {
-        chips.onProblem(`At most ${MESSAGE_FOLDERS} folders go with a message`)
-        break
-      }
-      try {
-        const folder = await chips.describe(path)
-        keepFolder(folder)
-        parts.push(...(parts.length > 0 ? [' '] : []), { k: 'folder', path: folder.path })
-      } catch (error) {
-        chips.onProblem(error instanceof Error ? error.message : String(error))
-      }
-    }
-    place(parts, range)
+  const add = (added: Added, range: Range | null) => {
+    if (!chips || (added.files.length === 0 && added.folders.length === 0)) return
+    chips.onProblem(null)
+    bring((has) => partsOfAdded(added, has, { ...chips, pathOf: pathOfFile }), range)
   }
 
-  /**
-   * Parts copied from a composer or from a sent message of Vecdo: a file becomes a copy of its own, with a new id, and a
-   * folder is looked at again. What Vecdo no longer has comes in as its name.
-   */
-  const paste = async (parts: Part[], range: Range | null) => {
+  /** Puts in parts that were copied from a composer or from a sent message of Vecdo. */
+  const paste = (copied: Part[], range: Range | null) => {
     if (!chips) return
-    const files = filesNow()
-    let bytes = files.reduce((sum, file) => sum + file.size, 0)
-    let count = files.length
-    let folders = foldersNow()
-    const out: Part[] = []
     // A secret only into the composer of its own task, whose agent can read it; elsewhere its name.
-    for (const part of forChat(parts, secrets?.chatId ?? null, mentions?.find)) {
-      if (typeof part === 'string' || part.k === 'secret' || part.k === 'ref') out.push(part)
-      else if (part.k === 'folder') {
-        const folder =
-          folders < MESSAGE_FOLDERS
-            ? (keptFolder(part.path) ?? (await chips.describe(part.path).catch(() => null)))
-            : null
-        if (folder) keepFolder(folder)
-        if (folder) folders++
-        out.push(folder ? { k: 'folder', path: folder.path } : part.path)
-      } else {
-        // A file of a sent message comes from the engine, which keeps it.
-        const kept = count < MESSAGE_FILES ? (keptFile(part.id) ?? (await fileOfEngine(chips.readSent, part.id))) : null
-        if (!kept || bytes + kept.size > MESSAGE_ATTACHMENT_BYTES) {
-          if (kept) chips.onProblem('The files are larger than 25 MB together')
-          else if (count >= MESSAGE_FILES) chips.onProblem(`At most ${MESSAGE_FILES} files go with a message`)
-          out.push(part.name)
-          continue
-        }
-        bytes += kept.size
-        count++
-        const copy = { ...kept, id: crypto.randomUUID() }
-        keepFile(copy)
-        out.push({ k: 'file', id: copy.id, name: copy.name })
-      }
-    }
-    place(out, range)
+    const mine = forChat(copied, secrets?.chatId ?? null, mentions?.find)
+    bring((has) => partsOfCopied(mine, has, { ...chips, pathOf: pathOfFile }), range)
   }
 
   /** The chip of a secret that the engine keeps for the task. */
@@ -675,14 +644,24 @@ export function Composer({
     return () => clearTimeout(timer)
   }, [bounces])
 
+  /** What a shortcut opens where it can choose nothing: the way to an account while there is none, or the menu, with why. */
+  const opened = useEffectEvent((barred: boolean) => {
+    if (here.missing) here.open()
+    else if (barred) setMenuOpen(true)
+    return here.missing || barred
+  })
   // ⌃⌘1 to ⌃⌘9 choose the model at that place of the menu. The order is the user's, so it never chooses by itself.
   useEffect(() => {
     if (!picker) return
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (!event.ctrlKey || !event.metaKey || !/^[1-9]$/.test(event.key)) return
-      const model = shownModels(picker.accounts, picker.settings)[Number(event.key) - 1]
+      const { accounts, own } = picker
+      const model = shownModels(accounts, picker.settings, own?.offered)[Number(event.key) - 1]
+      // The same places as in every menu, also of one that cannot be used here.
+      if (opened(model?.barred === true)) return event.preventDefault()
       const next =
-        model && pickModel(picker.choice, picker.accounts, model, picker.own ? undefined : rememberedEffort(model.key))
+        model &&
+        pickModel(picker.choice, own?.offered ?? accounts, model, own ? undefined : rememberedEffort(model.key))
       if (!next) return
       event.preventDefault()
       picker.onChoose(next)
@@ -696,7 +675,7 @@ export function Composer({
   const pickFolder = () => {
     const at = editor.current?.selection() ?? null
     void bridge?.pickFolder().then((path) => {
-      if (path) void add({ files: [], folders: [path] }, at)
+      if (path) add({ files: [], folders: [path] }, at)
     })
   }
 
@@ -799,7 +778,7 @@ export function Composer({
           if (bridge && item.webkitGetAsEntry()?.isDirectory) folders.push(bridge.pathOf(file))
           else files.push(file)
         }
-        void add({ files, folders }, null)
+        add({ files, folders }, null)
       }}
     >
       {showing && (
@@ -885,7 +864,10 @@ export function Composer({
         <MessageEditor
           ref={editor}
           value={text}
-          onChange={onText}
+          onChange={(now) => {
+            words.current = now
+            onText(now)
+          }}
           onCaret={setCursor}
           placeholder={placeholder}
           className={styles.message}
@@ -900,17 +882,17 @@ export function Composer({
                   // One with passwords or keys stays words, which the offer can take them out of: a file would go to
                   // the agent with them, and nobody would have been asked.
                   if (secrets && secretsOfPaste(words, new Set()).length > 0) return false
-                  const file = pastedTextFile(
-                    words,
-                    filesNow().map(({ name }) => name),
-                  )
-                  void add({ files: [file], folders: [] }, range)
+                  const names = chipsIn(text).flatMap((chip) => (chip.k === 'file' ? [chip.name] : []))
+                  const file = pastedTextFile(words, names)
+                  // Without room for one more file it stays words too, but not when it is too long even for a file.
+                  if (file.size <= ATTACHMENT_BYTES && !hasRoomFor(text, file.size)) return false
+                  add({ files: [file], folders: [] }, range)
                   return true
                 }
               : undefined
           }
-          onAdd={(added, range) => void add(added, range)}
-          onParts={(parts, range) => void paste(parts, range)}
+          onAdd={add}
+          onParts={paste}
           onChip={(chip, element) => {
             chipAnchor.current = element
             setChipMenu({ chip, element })
@@ -1026,6 +1008,7 @@ export function Composer({
         />
       )}
       {dictate?.strip}
+      {here.strip}
       <div className={styles.controls}>
         <button
           ref={addButton}
@@ -1099,11 +1082,13 @@ export function Composer({
           multiple
           hidden
           onChange={(event) => {
-            if (event.target.files) void add({ files: [...event.target.files], folders: [] }, null)
+            if (event.target.files) add({ files: [...event.target.files], folders: [] }, null)
             event.target.value = '' // the same file again
           }}
         />
-        {instead ? null : account || canPick ? (
+        {instead ? null : here.missing ? (
+          here.button
+        ) : account || canPick ? (
           <button
             ref={accountButton}
             type="button"

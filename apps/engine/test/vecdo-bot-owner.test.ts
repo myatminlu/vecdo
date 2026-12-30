@@ -403,7 +403,8 @@ test('a tool can ask of each sentence whether it asks for anything, as the gate 
 })
 
 test('the words of the user are only what they wrote themselves, without what they only picked from a list', () => {
-  const folders = [{ path: '/work/shop' }]
+  // A file by its place is no folder that they named, like for a card that adds a project.
+  const folders = [{ path: '/work/shop' }, { path: '/work/shop.mov', file: true }]
   const events = [
     begun('Look at Resume all the voices today', { chips: [{ at: 8, length: 21 }] }),
     says('Doing it.'),
