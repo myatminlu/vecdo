@@ -186,7 +186,8 @@ async function setup(
   let turns = 0
   const say = async (text: string) => {
     await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: workerId, model: 'w1', text })
-    await ended(events, ++turns)
+    // Three checks, three reviews and three answers in one turn took 22 seconds on a busy Windows of GitHub.
+    await ended(events, ++turns, 50_000)
   }
   return { client, events, say, workerId, reviewerId, workspace, project, chat, oldKey }
 }

@@ -118,7 +118,7 @@ What Vecdo does:
 
 - It starts the official programs, unchanged. You sign in with them, and they keep the logins of Claude, ChatGPT and Google, not Vecdo.
 - You can add several logins of Claude Code and Codex, like one for work and one of your own. They have to be yours.
-- When a login reaches its limit, its tasks wait for the reset. Going on with another login is off at first, and so is Vecdo Bot, which chooses among the logins that you tick for it. Read the terms of your provider before you turn one of these on: to get around a limit with a second account can be just what they forbid.
+- When a login reaches its limit, its tasks wait for the reset. Going on with another login is off at first, and so is Vecdo Bot, which chooses among the logins that you tick for it, and among the API keys that you tick, as far as the budget that you set for each. Read the terms of your provider before you turn one of these on: to get around a limit with a second account can be just what they forbid.
 
 ## Why does Windows warn me about the installer?
 

@@ -315,6 +315,16 @@ test('one that failed, was cut off or did not pass is never done, nor does it lo
   expect(line(world, beside.chatId)).toBe('done: backend#7 was merged')
 })
 
+test('a check that only lacked a service is told as one that nobody could run, never as one that failed', () => {
+  const world = setup()
+  const lacked = { ...check('test', false), needs: 'shop-db on port 5432, where nobody answers' } as TurnEvent
+  const of = (name: string, ...events: TurnEvent[]) => line(world, world.did(name, ...events, FINISHED).chatId)
+  expect(of('Lacked', lacked)).toBe('done: Its check test needs shop-db on port 5432, where nobody answers')
+  // It hides nothing that failed beside it, and one that passed after it counts.
+  expect(of('Beside', lacked, check('lint', false))).toBe('problem: Its last checks did not pass')
+  expect(of('Again', lacked, check('test', true))).toBe('done')
+})
+
 test('one that asked something and then failed shows both', () => {
   const world = setup()
   const { store, chatId } = { ...world, ...world.did('Shop', says([RUNNER]), failed('invalid')) }
@@ -346,6 +356,17 @@ test('at a limit it waits until that resets, and needs the user once the time is
   expect(stands(stays.chatId)).toMatchObject({
     ...{ is: 'needs', what: 'Stopped at a limit, and does not go on by itself', detail: text },
   })
+  // The user chose an account for it, like an API key: it goes on in a moment, or else it does not look like that for long.
+  const chosen = did('Chosen', failed('limit', 'You have hit your limit'))
+  const since = clock.now
+  store.append(chosen.turn, {
+    ...{ type: 'turn.waits', accountId: chosen.turn.accountId, until: since, waitsFor: 'soon' },
+  })
+  expect(stands(chosen.chatId)).toMatchObject({ is: 'watches', waitsFor: 'limit', until: since + MINUTE })
+  expect(line(world, chosen.chatId)).toMatch(/^watches: Goes on at .* · With the account that was chosen for it$/)
+  clock.now = since + 22 * MINUTE
+  expect(line(world, chosen.chatId)).toBe('needs: Should have gone on by now with the account that was chosen for it')
+
   // Vecdo finds out yet when it resets.
   const finding = did('Finding', failed('limit'))
   expect(stands(finding.chatId, { goesOn: () => 'finding' })).toMatchObject({ is: 'watches', waitsFor: 'limit' })

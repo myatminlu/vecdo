@@ -349,6 +349,10 @@ export function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: 
 
 /** What a turn is told as that goes on when its limit resets. */
 export const WAITS_AT_LIMIT = 'Waits until its limit resets'
+/** The same of one that goes on in a moment, because the user chose another account for it. */
+export const GOES_ON_CHOSEN = 'Goes on with the account that was chosen for it'
+/** So long after that moment it may still wait for others that go on before it. */
+const CHOSEN_LATE_MS = 10 * 60_000
 
 /** How a turn ended that is not finished, from what the engine wrote then. `is`: what its task counts as (task-states.ts). */
 export function endedAs(
@@ -383,7 +387,9 @@ export function endedAs(
   // It waits for no limit any more, only for a moment.
   if (waits.waitsFor === 'soon') {
     const until = waits.until === null ? null : waits.until + AFTER_RESET_MS
-    return { ...stands, is: 'watches', what: 'Goes on with the account that was chosen for it', until }
+    if (until !== null && until + CHOSEN_LATE_MS < now)
+      return { ...stands, is: 'needs', what: 'Should have gone on by now with the account that was chosen for it' }
+    return { ...stands, is: 'watches', what: GOES_ON_CHOSEN, until }
   }
   const isOver = waits.until !== null && waits.until < now
   const until = isOver ? null : waits.until

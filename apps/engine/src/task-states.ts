@@ -21,7 +21,7 @@ import { asksLeft, isLooked, LOOKS_MS, type Standing, standing, withoutChoices }
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, isOver, nameOf } from './vecdo-bot-pulls.ts'
-import { against, endedAs, hasPassed, readBy, WAITS_AT_LIMIT } from './while-away.ts'
+import { against, endedAs, GOES_ON_CHOSEN, readBy, WAITS_AT_LIMIT } from './while-away.ts'
 
 // How each task stands (`TaskState` in the protocol), in one place for all that shows it, as the owner asked on
 // 2026-12-30: "Done" only said that the turn of an agent had ended. A task is done only when nothing in it is open, by what
@@ -423,7 +423,7 @@ class Look {
     if (is === 'watches' && this.#store.held(chat.id)) return this.#is('paused', at, this.#whyHeld())
     const waits = is === 'needs' ? { waitsFor: 'you' as const } : is === 'watches' ? { waitsFor: 'limit' as const } : {}
     // Beside the time when it goes on, few words say why it waits.
-    const why = until && what === WAITS_AT_LIMIT ? 'At its limit' : what
+    const why = (until && SHORT[what]) || what
     const state = this.#said(chat.id, this.#is(is, at, why, { ...waits, detail, ...(until ? { until } : {}) }))
     // What it asked before stands also when its turn did not end well.
     const asks = is === 'paused' ? null : this.#asks(chat)
@@ -455,7 +455,7 @@ class Look {
     const open = pull && !isOver(pull) ? pull : undefined
     // Who let it in after the turn had ended saw what spoke against it, and who did that before could not.
     const isLetIn = pull && !open && (pull.endedAt ?? pull.since) >= at
-    const wrong = isLetIn ? [] : against(this.#ends()(chat), pull, hasPassed(pull, turn.id))
+    const wrong = isLetIn ? [] : against(this.#ends()(chat), pull)
     const [first] = wrong.filter(({ isOpen }) => isOpen)
     const said = { ...(open ? asOf(open, silent, this.#facts.now) : {}), ...more }
     if (open?.state === 'red') return this.#is('problem', open.since, `Checks failed on ${nameOf(open)}`, said)
@@ -575,6 +575,12 @@ class Look {
     if (endedAt < beganAt || now - endedAt > ASKS_GITHUB_MS || this.#github().silent !== null) return false
     return pulls.isOnGitHub(workspaceId) !== false && (pulls.askedAt(workspaceId) ?? 0) < endedAt
   }
+}
+
+/** What is said beside the time when a task goes on, where that says a part of it already. */
+const SHORT: Record<string, string> = {
+  [WAITS_AT_LIMIT]: 'At its limit',
+  [GOES_ON_CHOSEN]: 'With the account that was chosen for it',
 }
 
 const LOOKS_FIRST = {

@@ -404,6 +404,7 @@ test('a task that waits for the limit of a login goes on soon with the key to wh
   expect((await waitsOf(world, own.id)).at(-1)).toMatchObject({ accountId: key, waitsFor: 'soon' })
   expect((await has('Own', 'finished')).lastTurn).toMatchObject({ accountId: key })
   expect(await afterTurns(world, own.id, 2)).toContain('step 2')
+  await vi.waitFor(async () => expect((await has('Own', 'finished')).state).toMatchObject({ is: 'done' }), PATIENTLY)
 })
 
 test('a task that waits begins nothing on the key that was chosen for it once another one has used up its budget', async () => {
@@ -448,6 +449,11 @@ test('a task that waits begins nothing on the key that was chosen for it once an
     expect(now).toMatchObject({ until: before?.until })
   }, PATIENTLY)
   await settled()
+  // What a budget stopped is not done, and nothing of it looks as if it went on by itself.
+  for (const name of ['Own', 'Other'])
+    expect((await has(name, 'failed')).state).toMatchObject({
+      ...{ is: 'needs', waitsFor: 'you', what: 'Stopped at a limit, and does not go on by itself' },
+    })
   expect(inputs.filter(({ account: { id } }) => id === key)).toHaveLength(1)
 })
 
@@ -821,4 +827,35 @@ test('no wake-up and no follow-up goes on with a key that the user unticked in a
   expect(['Saya', 'YEC']).toContain(nameOf(lastTurn.accountId))
   expect(inputs.slice(before).some(({ account: { id } }) => id === key)).toBe(false)
   expect(await world.decisions()).toEqual([])
+})
+
+test('a follow-up of a chat on a key waits while that rests, also where no login is left, and ends once nobody can run it', async () => {
+  const { task, has, key, plan, client, clock } = await withKey()
+  const at = new Date(Date.now() + 2 * DAY)
+  const when = new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  plan.tasks.set(
+    'Plan',
+    uses(tool('follow_up', { when, title: 'Look again', task: 'Look at the logs', changes: false })),
+  )
+  const own = await task('Own')
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: own.id, accountId: key, model: 'sonnet', text: 'Plan it' },
+  })
+  const planned = async () => (await client().request('followup.list', {})).find(({ chatId }) => chatId === own.id)
+  await vi.waitFor(async () => expect((await planned())?.status).toBe('waiting'), PATIENTLY)
+  await has('Own', 'finished')
+  for (const { id, kind } of await client().request('account.list', {}))
+    if (kind === 'login') await client().request('account.remove', { id })
+  await client().request('account.pause', { id: key, pause: { from: Date.now(), until: null } })
+  clock.ahead += 2 * DAY + 60_000
+  await vi.waitFor(
+    async () =>
+      expect(await planned()).toMatchObject({
+        ...{ status: 'waiting', reason: 'It waits for an account with something left.' },
+      }),
+    PATIENTLY,
+  )
+  await client().request('account.remove', { id: key })
+  await vi.waitFor(async () => expect((await planned())?.status).toBe('failed'), PATIENTLY)
+  expect((await planned())?.reason).toMatch(/^No account of .* is left that it may use\./)
 })
