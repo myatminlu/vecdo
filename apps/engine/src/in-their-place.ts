@@ -1,5 +1,6 @@
 import {
   type BotCheck,
+  type Chat,
   canonical,
   type Method,
   type Params,
@@ -13,11 +14,12 @@ import type { Checker } from './checker.ts'
 import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
 import { needOf } from './levels.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
+import { loginName } from './references.ts'
 import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
-import { inLine } from './vecdo-bot-lines.ts'
+import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
 import { answersTo, NOBODY_KNOWS, ownWords, type Whose, whoseWords } from './whose-words.ts'
 
@@ -35,6 +37,9 @@ import { answersTo, NOBODY_KNOWS, ownWords, type Whose, whoseWords } from './who
 //   sees only their words and exactly what would be done, in the words of the engine, and has to say a clear yes. It never
 //   sees why the bot wants it, nor what it read.
 // - The names in it were chosen by an agent. The check gets them quoted, as names.
+// - They mean fewer than all, like "all tasks started today", and it is done to all, or to others. The check sees which
+//   ones it is done to and which it leaves alone, with what such words go by. Without its yes nothing is done, and the bot
+//   is told which words may mean fewer, so that it asks for exactly those (`fewer`).
 // - The bot gives itself more. Full permission, its brakes, its logins and what it leads are all `askedNow`, and
 //   what a device has to sign is signed by the app of the user and not by the engine (`Connection.inTheirPlace`).
 // - It goes on after Stop. Nothing here is done while the bot is stopped, but what ends that, by words after the stop.
@@ -45,8 +50,11 @@ import { answersTo, NOBODY_KNOWS, ownWords, type Whose, whoseWords } from './who
 // - Words are used twice. The check is told what was done for them already, and what may not be done again counts only from
 //   the message of this turn.
 
-/** Because of what it is done: by the judgment of the bot, or because of a message of the user, written at `at`. */
-export type Because = { by: 'itself' } | { by: 'words'; messageId: string; words: string; at: number }
+/**
+ * Because of what it is done: by the judgment of the bot, or because of a message of the user, written at `at`. `named`:
+ * they named each task that it is done to themselves.
+ */
+export type Because = { by: 'itself' } | { by: 'words'; messageId: string; words: string; at: number; named?: true }
 
 /**
  * What becomes of something that the bot wants to do in the place of the user.
@@ -105,7 +113,7 @@ export class InTheirPlace {
   readonly #store: Store
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'noteAction'>
   readonly #authority: Pick<Authority, 'carries' | 'reads' | 'brought'>
-  readonly #gate: Pick<OwnerGate, 'asked'>
+  readonly #gate: Pick<OwnerGate, 'asked' | 'beside'>
   readonly #checker: Pick<Checker, 'asked'>
   readonly #pausedAt: (chatId: string | null) => number | null
   readonly #now: () => number
@@ -115,7 +123,7 @@ export class InTheirPlace {
     store: Store
     bot: Pick<VecdoBot, 'mayAct' | 'noteAction'>
     authority: Pick<Authority, 'carries' | 'reads' | 'brought'>
-    gate: Pick<OwnerGate, 'asked'>
+    gate: Pick<OwnerGate, 'asked' | 'beside'>
     checker: Pick<Checker, 'asked'>
     /** When the user paused a chat, or everything with `null` (`Pauses.pausedAt`). */
     pausedAt?: ((chatId: string | null) => number | null) | undefined
@@ -231,7 +239,13 @@ export class InTheirPlace {
     const isOurs = things.every(({ led }) => led !== false) && row.toAll?.(params as never) !== true
     if (place === 'itself' && isOurs) return { how: 'now', because: { by: 'itself' } }
     if (place === 'kept' && isOurs && isOn) return { how: 'now', because: { by: 'itself' } }
-    return this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow', told })
+    const may = await this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow', told })
+    const { says, stops } = row
+    if ((may.how !== 'card' && may.how !== 'write') || !says || !row.toAll?.(params as never)) return may
+    const beside = this.#gate.beside(turn, { says, stops, after: this.#oppositeAt(does, params) })
+    if (beside.length === 0) return may
+    const which = may.how === 'card' ? [] : this.#taken(row, params)
+    return { ...may, why: [may.why, fewer(beside, may.how), ...which].join('\n') }
   }
 
   /** Whether the user asked for it in their own words. */
@@ -267,9 +281,10 @@ export class InTheirPlace {
     const now = all.filter(({ at }) => at > opposite)
     if (all.length > 0 && now.length === 0) return OPPOSITE
     if (now.length > 0 && row.says && row.plain?.(params as never) !== false) {
-      const sure = this.#sure(turn, params, { row, things, onlyApp })
+      const sure = this.#sure(turn, params, { row, things, onlyApp, after: opposite })
       const message = sure?.how === 'now' ? now.find(({ at }) => at === sure.at) : undefined
-      if (message) return { how: 'now', because: becauseOf(message) }
+      const named = row.toAll?.(params as never) !== true
+      if (message) return { how: 'now', because: { ...becauseOf(message), ...(named ? { named } : {}) } }
     }
     if (!isOn) return CARD
     const earlier = onlyNow ? [] : this.#standing(turn.chatId).filter(({ id }) => now.every((one) => one.id !== id))
@@ -288,7 +303,7 @@ export class InTheirPlace {
       exact: safeJson(params, undefined, canonical),
       facts: [
         ...this.#facts(turn, row, this.#thingsIn(params), was),
-        ...(row.toAll?.(params as never) ? [] : this.#others(things)),
+        ...(row.takes ? this.#taken(row, params) : this.#others(things)),
         ...timesIn(params),
         ...known,
         ...answered.facts,
@@ -304,13 +319,11 @@ export class InTheirPlace {
   #sure(
     turn: Turn,
     params: unknown,
-    { row, things, onlyApp }: { row: Row<never>; things: Thing[]; onlyApp: boolean },
+    { row, things, onlyApp, after }: { row: Row<never>; things: Thing[]; onlyApp: boolean; after: number },
   ): Asked | null {
     const { says, against, stops } = row
     if (!says) return null
-    const { chatId: botId, stopped } = this.#store.getBot()
-    // Their Stop counts until they write something after it.
-    const after = row.whileStopped && stopped?.by === 'user' ? stopped.at : null
+    const { chatId: botId } = this.#store.getBot()
     const wanted = { says, against, stops, onlyApp, after }
     if (row.toAll?.(params as never)) return this.#gate.asked(turn, { ...wanted, also: EVERYTHING, everything: true })
     const these = things.filter(({ kind }) => kind === 'task').map(({ id }) => id)
@@ -444,8 +457,10 @@ export class InTheirPlace {
 
   /** What is done, in the words of the engine, with what it is done to. */
   #what(does: Does, params: unknown): string {
+    const { does: what, toAll, all } = rowOf(does)
+    if (all && toAll?.(params as never)) return `${what}: ${all}`
     const names = this.#targetsOf(does, params).map(({ kind, name }) => `the ${kind} “${inLine(name, 80)}”`)
-    return [rowOf(does).does, ...(names.length > 0 ? [names.join(', ')] : [])].join(': ')
+    return [what, ...(names.length > 0 ? [names.join(', ')] : [])].join(': ')
   }
 
   /** The line of the log: what, for which words, and how it is taken back. */
@@ -486,6 +501,45 @@ export class InTheirPlace {
     const more = names.length > OTHERS ? `, and ${names.length - OTHERS} more` : ''
     return [
       `Other tasks beside these in their project, which it leaves alone: ${names.slice(0, OTHERS).join(', ')}${more}`,
+    ]
+  }
+
+  /**
+   * Which of the tasks that it can be done to now it takes, and which it leaves alone, the newest first. Each with what the
+   * words of the user may go by, like "started today", "on YEC" or "mine".
+   */
+  #taken({ takes, toAll }: Row<never>, params: unknown): string[] {
+    const store = this.#store
+    const { chatId: botId, stopped } = store.getBot()
+    const { pausing } = store.getPause()
+    const led = store.ledChats()
+    // "Resume all" leaves alone what they stopped together with the bot.
+    const held = toAll?.(params as never) && stopped?.by === 'user' ? led : new Set<string>()
+    const quote = (text: string) => JSON.stringify(inLine(text, 80))
+    const line = ({ id, workspaceId, createdAt, lastTurn }: Chat) => {
+      const { name, projectId } = store.getWorkspace(workspaceId)
+      const turn = lastTurn && store.goesOnAs(lastTurn)
+      return [
+        `- ${shortId(id)} ${quote(name)} in ${quote(store.getProject(projectId).name)}`,
+        `led by ${led.has(id) ? 'Vecdo Bot' : 'the owner'}`,
+        `begun ${clock(createdAt)}`,
+        ...(turn ? [`with ${loginName(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
+        ...(turn ? [`last turn ${clock(turn.createdAt)} to ${turn.endedAt ? clock(turn.endedAt) : 'now'}`] : []),
+      ].join(', ')
+    }
+    const isTaken = (chat: Chat): boolean | null => {
+      const is = chat.id === botId ? null : (takes?.(params as never, chat, chat.id in pausing) ?? null)
+      return is && !held.has(chat.id)
+    }
+    const all = store.listChats().toSorted((one, other) => other.createdAt - one.createdAt)
+    const lines = (which: boolean) => {
+      const these = all.filter((chat) => isTaken(chat) === which)
+      const more = these.length > OTHERS ? [`- and ${these.length - OTHERS} more`] : []
+      return [these.length, ...these.slice(0, OTHERS).map(line), ...more].join('\n')
+    }
+    return [
+      `Tasks that this can be done to now, which it takes: ${lines(true)}`,
+      `Tasks that this can be done to now, which it leaves alone: ${lines(false)}`,
     ]
   }
 
@@ -600,6 +654,14 @@ const NOT_NOW =
   'This is done only when the owner asks for it in the message of this turn, and nothing in it does. Leave it, go on with the rest, and tell them in your answer in one line what you would do and that you do it when they write it.'
 const NOTHING =
   'The owner wrote nothing in this chat that could ask for it. Leave it, go on with the rest, and tell them in your answer in one line what you would do.'
+
+/** For the bot, when it wanted all of them: which words may mean fewer, and how it asks for exactly those. */
+const fewer = (beside: string[], how: 'card' | 'write') =>
+  `Nothing was done. This is for all of them, and the owner also wrote ${beside.map((one) => `“${inLine(one, 200)}”`).join(' and ')}, which may mean fewer. ${
+    how === 'card'
+      ? 'Tell them which ones you take that for: they let those go on or pause in the app, or write to you what they are called.'
+      : 'When they want it for some, and you can tell which ones, ask for exactly those now, by their ids: that is no other way around this. Leave out each that you are not sure of, and say so in your answer.'
+  }`
 
 const notSure = ({ does }: Row<never>, { why }: BotCheck) =>
   `Vecdo is not sure that the owner asked for exactly this (${lower(does)}): ${inLine(why, 300)} Leave it, do not try it in another way, go on with the rest, and tell them in your answer in one line what to write so that you do it.`

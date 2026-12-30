@@ -17,6 +17,8 @@ export { isOwners, typedBy } from './whose-words.ts'
 //   What neither can tell for sure is not done, never a guess.
 // - It is done to something else than they meant, perhaps because an agent called a task so that their words fit it. What
 //   it is done to has to stand in the sentence that asks for it, by something that fits nothing else (`Wanted.to`).
+// - It is done to more than they meant, like to every task for "Resume all tasks started today". No list has every word that
+//   may mean less, so everything is meant only where the engine knows each word that they wrote (`OwnerGate.beside`).
 // - Words of before count for now. Only this turn counts, and only what they wrote after they did the opposite, so that
 //   their Stop always wins.
 // - Something else writes in their place. What an agent, an automation or Vecdo wrote is no word of theirs, and what came
@@ -52,10 +54,7 @@ export interface Wanted {
   says: RegExp
   /** What the same sentence has to say as well, like "all". */
   also?: RegExp | undefined
-  /**
-   * It is for everything in the app. A sentence that names something, or leaves something out, may mean less, like "all of
-   * Shop" or "all others": that is a card.
-   */
+  /** It is for everything in the app. Whatever they wrote besides may mean less, like "all of Shop": that is a card. */
   everything?: boolean | undefined
   /** It only stops something: then "wait" asks for it, and takes nothing back. */
   stops?: boolean | undefined
@@ -116,6 +115,8 @@ export class OwnerGate {
     const { message, sentences } = found
     if (to && !namesEach(sentences, to, { says: wanted.says, against }))
       return { how: 'card', why: 'Vecdo is not sure which ones you mean.' }
+    if (wanted.everything && this.beside(turn, { ...wanted, after }).length > 0)
+      return { how: 'card', why: 'Vecdo is not sure that you mean everything.' }
     if (this.#carries(turn.id) !== null)
       return { how: 'card', why: 'Vecdo Bot has read words from outside with your message.' }
     if (all.some(({ files }) => files))
@@ -123,6 +124,32 @@ export class OwnerGate {
     if (onlyApp && this.#fromTerminal(message.id))
       return { how: 'card', why: 'You wrote it in a terminal, and only your app does this.' }
     return { how: 'now', words: message.text.trim(), at: message.at }
+  }
+
+  /**
+   * What the user wrote in this turn beside that they want this for everything, as far as the engine has words for that:
+   * "started today" of "Resume all tasks started today", also in a sentence or a message of its own. It may mean less, or
+   * nothing of the kind: the engine cannot tell, so somebody has to read it before anything is done to all of them.
+   * Nothing where they did not ask for it at all.
+   */
+  beside(
+    turn: Pick<Turn, 'id' | 'chatId'>,
+    { says, stops = false, after = null }: Pick<Wanted, 'says' | 'stops' | 'after'>,
+  ): string[] {
+    const names = this.#names()
+    const known = knownOfAll(says, stops)
+    const all = this.#store.eventsOf(turn.id).flatMap((one) => {
+      const { at, event } = one
+      const [message] = after === null || at > after ? this.#messageOf(turn, one) : []
+      if (!message || !isOwners(event)) return []
+      const text = message.text.trim()
+      const sentences = sentencesOf(message.own.replace(OF_THE_BOT, 'Vecdo  Bot'), names, message.picked)
+      const unknown = sentences.flatMap((sentence) => unknownIn(sentence, names, known))
+      // What they reply to, quoted, copied, picked or added may say which ones they mean as well.
+      const isAlone = message.own === text && !event.quote && !event.folders?.length
+      return { asks: sentences.some(({ own }) => says.test(own)), beside: isAlone || unknown[0] ? unknown : [text] }
+    })
+    return all.some(({ asks }) => asks) ? all.flatMap(({ beside }) => beside) : []
   }
 
   /** A message of the user, with what agents wrote in the chat before it told apart. */
@@ -136,9 +163,7 @@ export class OwnerGate {
       ...[...this.#store.listWorkspaces(), ...this.#store.listProjects()].map(({ name }) => name),
       ...this.#store.listChats().map(({ title }) => title),
     ]
-    return [...new Set(names)]
-      .filter((name) => name.trim().length >= SHORTEST_NAME)
-      .toSorted((one, other) => other.length - one.length)
+    return [...new Set(names)].toSorted((one, other) => other.length - one.length)
   }
 }
 
@@ -208,7 +233,7 @@ function asking(
   )
   const asks = ({ said, own, isNamed }: Sentence) => {
     if (!says.test(own) || (also && !also.test(own)) || doubts(said, stops)) return false
-    return !everything || (!isNamed && !LESS.test(said))
+    return !everything || !isNamed
   }
   const takes = ({ said }: Sentence) => takesBack(said, stops)
   const last = all.findLastIndex(asks)
@@ -392,8 +417,6 @@ const LEAVES = wordsOf(
   'others?|rest|remaining|skip|leave|leaving|exclud(?:e|es|ed|ing)',
   'ကျန်(?!း)|ကိုထား|အပြင်|(?:တ|တစ်|အ)ခြား',
 )
-/** The same, or what says of what it is everything. */
-const LESS = new RegExp(`${LEAVES.source}|${wordsOf('only', 'သာ(?!သာ)').source}`)
 /** What asks about it, whatever comes after it. */
 const ABOUT = new RegExp(
   String.raw`\b(?:why|how|what|which|who|where|did|does|have you|has)\b|ဘာ(?:လို့|ကြောင့်|ဖြစ်လို့)|ဘယ်(?:လို|သူ|တော့|အချိန်)`.normalize(
@@ -414,3 +437,65 @@ const doubts = (said: string, stops: boolean) =>
  * sentence names, like Shop in "Not Shop. Switch all to Billing.", they did not ask for. `stops`: as in `Wanted`.
  */
 export const asksNothing = (sentence: string, stops = false): boolean => doubts(closed(plainly(sentence)), stops)
+
+// What may stand beside "Resume all" and "Pause all" while it still means everything. It is the other way round than
+// above: a word that is missing here only has somebody read the message before anything is done, and one too many would
+// let tasks go on that they did not mean. So none of these says which ones, and "tasks" and the like count only together
+// with the "all": "all work tasks" and "the chat with all agents" are not everything.
+
+/** All words that may stand in a message which asks for everything, with what asks for it (`says`). */
+const knownOfAll = (says: RegExp, stops: boolean): RegExp =>
+  new RegExp([KINDLY, says, POLITE, GESTURE, stops ? ALL : ALL_PAUSED].map(({ source }) => source).join('|'), 'gu')
+
+/** Greetings and thanks, how soon and how kindly. An "ok" only before the rest: "all ok, resume" says how they are. */
+const POLITE = wordsOf(
+  [
+    String.raw`(?:hey|hi|hello|dear|good (?:morning|afternoon|evening|night)|(?:thanks|thank you|thx)(?: a lot| (?:so|very) much)?|sorry)(?! (?:all\b|every|for\b))`,
+    String.raw`(?<=^|[,.!] ?|\bgo ahead )(?:(?:ok|okay|alright|all right)(?: so)?|so|and|(?:good|great|nice|perfect|fine|cool)(?=[,.!]|$))`,
+    String.raw`please|pls|plz|kindly|i(?:'?m| am) back|just(?= (?:\w+ ){1,3}(?:all\b|every))`,
+    String.raw`(?:(?:you )?(?:can|may)|i(?:'d| would)? (?:like|need|want) (?:you )?to)(?= \S)`,
+    '(?:(?:right|for) )?now|(?:right|straight) away|at (?:once|the same time)|immediately|quickly|asap|again|as before|everywhere',
+    String.raw`hang on|(?<=\bhold )on|on(?= hold\b)|put(?= (?:all|every))|let(?:'s| us|(?= (?:all|every)))`,
+  ].join('|'),
+  [
+    'ကို|တွေ|များ|လည်း|ပဲ|ပါ|ပေး|လိုက်|တော့|ဦး|အုံး|ကြ|ခိုင်း|လုပ်|ပြန်|(?<=စ)တင်|ရအောင်|လို့ရ(?:ပါ)?ပြီ|စမ်း(?=ပါ|ကွာ?|[!။]*$)',
+    // Only after a verb: "ထားလိုက်ပါတော့" by itself is "never mind".
+    '(?<!^|[,.!၊] ?|ပါ|လိုက်|တော့)ထား|အလုပ်(?=(?:ပြန်|ဆက်)?လုပ်)|(?:တစ်|တ)(?:ခါတည်း|ပြိုင်နက်)',
+    'နော်|(?:ခင်)?ဗျာ?|ရှင့်|ရှင်|လေ|ကွာ?|ဟေ့|ရေ|မင်္ဂလာပါ|ကျေးဇူး(?:ပြုပြီး|ပြု၍|တင်ပါတယ်|ပဲ)?',
+    '(?<=^|[,.!၊] ?)(?:အိုကေ|ဟုတ်ပြီ|ကောင်း(?:ပါ)?ပြီ|ရပြီ)|(?:အ|ယ)?ခု|ချက်ချင်း|အမြန်(?:ဆုံး)?|မြန်မြန်|ခဏ|ခေတ္တ',
+  ].join('|'),
+)
+/** A face or a hand. Another sign, like a red dot, may say which ones. */
+const GESTURE = /[😀-🙏👍👌]\p{Emoji_Modifier}?/u
+
+/** "Everything" with what may stand around it, like "all the paused tasks in all projects". `is`: what they are anyway. */
+const everythingThat = (is: string, isInBurmese: string): RegExp => {
+  const all = String.raw`all(?: the| of the(?! (?:\w+ )?(?:task|chat|agent)\b))?(?: ${is})?(?: (?:tasks?|chats?|agents?|projects|things|work)\b)?`
+  const things = String.raw`\b(?:(?:task|chat|agent)s?|projects|project(?= ?(?:တွေ|များ)))|အလုပ်|အရာ`
+  return wordsOf(
+    `(?:(?:across|for|from|in|of|on|with) )?(?:everything|everyone|every (?:task|project|agent|one)|the whole app|${all})(?:(?: (?:that|which)(?:'s| is| are| was| were))? ${is})?`,
+    String.raw`${isInBurmese}(?:(?:${things}) ?(?:တွေ|များ)?(?:ကို)?)?(?:အားလုံး|အကုန်(?:လုံး)?)|\bapp ?(?:တစ်|တ)ခုလုံး`,
+  )
+}
+const ALL_PAUSED = everythingThat(
+  'paused',
+  '(?:ရပ်(?:ထား|နေ|ခဲ့|လိုက်)*(?:တာ|(?:တဲ့|သော|သည့်)(?:ဟာ|ကောင်)?) ?(?:တွေ|များ)?(?:ကို)?)?',
+)
+/** "All running tasks" is less than "Pause all", after which nothing else begins either, so here nothing stands for `is`. */
+const ALL = everythingThat('(?!)', '')
+
+/** "Vecdo Bot" where it says whose tasks they mean, and not whom they write to. */
+const OF_THE_BOT =
+  /(?<=[\p{L}\p{M}\p{N}] )(?<!\b(?:hey|hi|hello|ok|okay|please|thanks|dear) )vecdo bot|vecdo bot(?= (?:tasks?|chats?|agents?|work)\b| ?အလုပ်)/giu
+
+/** What the engine does not know of a sentence, from its first to its last letter, or all of it with a name in it. */
+function unknownIn({ said: words, isNamed }: Sentence, names: readonly string[], known: RegExp): string[] {
+  const said = words.replace(/\s+/g, ' ')
+  // "Run them again" is about some that they spoke of.
+  const rest = said.replace(known, (one) => (/\b(?:it|them)\b/.test(one) ? one : ' '.repeat(one.length)))
+  const found = /[\p{L}\p{M}\p{N}\p{S}](?:.*[\p{L}\p{M}\p{N}\p{S}])?/u.exec(rest)
+  if (found) return [said.slice(found.index, found.index + found[0].length)]
+  // A project may be called "App", which is too short for `isNamed`.
+  const all = wordsIn(said)
+  return isNamed || names.some((name) => all.includes(calledOf(name))) ? [said] : []
+}
