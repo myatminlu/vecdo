@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import { positionals } from './databases.ts'
 import { readItself } from './own-files.ts'
+import { withDrive } from './platform.ts'
 import { type Remote, remotesOf, repositoryNamed, rootOf } from './remotes.ts'
 import { ASSIGNMENT, type Dialect, programOf } from './shell.ts'
 import { commandsIn, findsItself, ITS, isOpen, MOST_VALUES, OWN, TOP, UNTOLD } from './shell-values.ts'
@@ -40,8 +41,8 @@ const MOST_LOOKED = 2_000
 /** How much of a script is read, as the policy reads it. */
 const FILE = { limit: 200_000, follow: true }
 
-/** An option with the folder in which a program works, joined to it or before it. */
-const FOLDER = /^(?:-C|--(?:cwd|dir|prefix|git-dir|work-tree)(?:=(.*))?)$/s
+/** An option with the folder in which a program works, joined to it or before it, the last one of PowerShell. */
+const FOLDER = /^(?:-C|--(?:cwd|chdir|dir|prefix|git-dir|work-tree)(?:=(.*))?|-[Ww]orking[Dd]irectory(?::(.*))?)$/s
 /** An option of gh with the repository. To others, like cp, -R is about folders. */
 const REPOSITORY = /^(?:--repo(?:=(.*))?|-[a-zA-Z]*?R=?(.+)?)$/s
 const valued = (options: string) => new Set(options.split(/\s+/))
@@ -52,13 +53,17 @@ const OF_GH = valued(
 const OF_GIT = valued(
   '-C -c --git-dir --work-tree --namespace -o --push-option --receive-pack --exec -b --branch --depth',
 )
-const PROGRAMS = /^(?:cd|pushd|gh|glab|git)$/
+const PROGRAMS = /^(?:gh|glab|git)$/i
+/** What changes the folder of the commands after it, in sh, PowerShell and cmd. */
+const MOVES = /^(?:cd|chdir|pushd|sl|(?:set|push)-location)$/i
+/** The same as one word, which only the last two know: a drive, and cd.. without a space. */
+const MOVES_ALONE = /^(?:([a-z]:)\/?|cd(\.\.|\/|~))$/i
 /** What gives a command its words when it runs, in the place of {} or at its end. */
-const FEEDS = /^(?:xargs|parallel|find|fd)$/
+const FEEDS = /^(?:xargs|parallel|find|fd)$/i
 /** Options of gh with a text joined to them, in which brackets are only that. */
 const TEXTS = /^--(?:subject|title|body|notes|jq)=/
 /** What takes the folder that it deploys or publishes as a word of its own, also after an option without a value. */
-const TAKES_FOLDER = /^(?:vercel|now|netlify|fly|flyctl|surge|wrangler|railway|gh-pages|npm|pnpm|bun)$/
+const TAKES_FOLDER = /^(?:vercel|now|netlify|fly|flyctl|surge|wrangler|railway|gh-pages|npm|pnpm|bun)$/i
 const FLAGS =
   /^(?:-y|-f|--(?:prod|production|yes|force|prebuilt|public|verbose|json|provenance|dry-run|(?:remote|local)-only|(?:no|skip)-[\w-]+))$/
 /** An address that says a repository, whatever comes after that, and one with that of the place itself. */
@@ -66,8 +71,8 @@ const TOLD =
   /^(?:https?:\/\/(?!api\.)(?<host>[\w.-]+)\/|(?:https?:\/\/api\.[\w.-]+)?\/?repos\/)(?<name>[\w.-]+\/[\w.-]+)\//
 const ITSELF = /^(?:https?:\/\/[\w.-]+\/)?(?:\/?repos\/)?‹its›(?:\/|$)/
 /** What runs the script after it, and how the file of one is called. */
-const SHELL = /^(?:ba|z|k|da)?sh$|^(?:source|\.)$/
-const SCRIPT = /\.(?:ba|z|k)?sh$/
+const SHELL = /^(?:ba|z|k|da)?sh$|^(?:source|\.)$/i
+const SCRIPT = /\.(?:(?:ba|z|k)?sh|ps1|cmd|bat)$/i
 
 /** The values of an option, joined to it or after it. */
 const after = (words: readonly string[], option: RegExp): string[] =>
@@ -94,16 +99,25 @@ function saidBy(words: readonly string[]): Said {
       const [, name = '', value = ''] = ASSIGNMENT.exec(word) ?? []
       return names.includes(name) ? [value] : []
     })
-  const start = words.findIndex((word) => PROGRAMS.test(programOf(word)))
+  const [, drive, joined] = MOVES_ALONE.exec(words[0] ?? '') ?? []
+  if (drive || joined) return { goes: drive ? `${drive}/` : joined, folders: [], repositories: [], addresses: [] }
+  const start = words.map(programOf).findIndex((name) => PROGRAMS.test(name) || MOVES.test(name))
   const [before, args] = [words.slice(0, Math.max(start, 0)), words.slice(start + 1)]
-  const program = programOf(words[start] ?? '')
+  const program = programOf(words[start] ?? '').toLowerCase()
   const folders = [...set('GIT_DIR', 'GIT_WORK_TREE'), ...after(words, FOLDER)]
   const [repositories, addresses] = [set('GH_REPO'), [] as string[]]
   const isGit = program === 'git'
   const named = positionals(args, isGit ? OF_GIT : OF_GH)
   const [first = '', second = '', third = ''] = named
-  if (/^(?:cd|pushd)$/.test(program))
-    return { ...(args.includes('-') ? {} : { goes: first || '~' }), folders, repositories, addresses }
+  if (MOVES.test(program)) {
+    // With /d cmd goes to another drive too, and PowerShell may name the folder, like -Path:web.
+    const to = args.filter((word, n) => !/^\/d$/i.test(word) || n === args.length - 1)
+    const [goes] = positionals(
+      to.map((word) => word.replace(/^-\w+:(?=.)/, '')),
+      OF_GH,
+    )
+    return { ...(args.includes('-') ? {} : { goes: goes || '~' }), folders, repositories, addresses }
+  }
   if (/^(?:gh|glab)$/.test(program)) {
     repositories.push(...after(args, REPOSITORY))
     if (second === 'clone') repositories.push(third)
@@ -232,7 +246,7 @@ class Trail {
   folder(named: string): string | null {
     this.words.push(named)
     // Of a whole path, also from the letter of a drive, the part before a variable says nothing of where it ends.
-    const begins = isAbsolute(named) ? undefined : /^(?!~|\.\.(?:\/|$))[^$`{]*\//.exec(named)?.[0]
+    const begins = isAbsolute(named) ? undefined : /^(?!~|\.\.(?:\/|$))[^$`{%]*\//.exec(named)?.[0]
     const sure = isOpen(named) ? begins : named
     if (sure === undefined) {
       this.isUntold = true
@@ -249,7 +263,7 @@ class Trail {
     for (const one of found) this.folders.add(one)
     if (sure !== named && found.some((one) => !isIn(one, this.#from))) this.isUntold = true
     const more = named.slice(sure.length).split('/')
-    return found[0] === undefined ? null : resolve(found[0], ...more.map((one) => (/[$`{]/.test(one) ? UNTOLD : one)))
+    return found[0] === undefined ? null : resolve(found[0], ...more.map((one) => (/[$`{%]/.test(one) ? UNTOLD : one)))
   }
 
   goTo(named: string): void {
@@ -280,7 +294,7 @@ class Trail {
   }
 }
 
-const atHome = (path: string): string => path.replace(/^~(?=\/|$)/, homedir())
+const atHome = (path: string): string => withDrive(path.replace(/^~(?=\/|$)/, () => homedir()))
 
 /** Where a path really is, also behind links. */
 export function realOf(path: string): string {
@@ -300,12 +314,14 @@ export const isIn = (path: string, folder: string): boolean => {
 export function goesWhere({ text = '', runs = [], steps = [], dialect = 'sh' }: Says, from: string): Where {
   const commands = commandsIn(runs, steps, dialect)
   const trail = new Trail(from)
+  // PowerShell and cmd take \ like /, on every system.
+  const named = (words: string[]) => (dialect === 'sh' ? words : words.map((word) => word.replaceAll('\\', '/')))
   let line = from
   for (const [n, each] of commands.texts.entries()) {
     // Each script begins where the line went.
     trail.begin(runs[n] ?? '', line)
     trail.isUntold ||= each === null
-    for (const words of each ?? []) {
+    for (const words of (each ?? []).map(named)) {
       const said = saidBy(words)
       trail.script(words)
       if (said.goes !== undefined) trail.goTo(said.goes)
@@ -314,14 +330,14 @@ export function goesWhere({ text = '', runs = [], steps = [], dialect = 'sh' }: 
     }
     if (n === 0) line = trail.at
   }
-  for (const words of commands.more) trail.step(words)
-  const { repositories: named, addresses, known, words, isUntold } = trail
+  for (const words of commands.more.map(named)) trail.step(words)
+  const { repositories, addresses, known, words, isUntold } = trail
   return {
     // What is no sh, and no line at all, is read by its letters.
     folders: [...trail.folders, ...(runs.length === 0 || dialect !== 'sh' ? foldersIn(text, from) : [])],
     repositories: [
-      ...repositoriesIn([text, ...named, ...addresses].join('\n')),
-      ...named.flatMap((one) => (/^(?:[\w.-]+\/)?[\w.-]+\/[\w.-]+$/.test(one) ? [repositoryNamed(one)] : [])),
+      ...repositoriesIn([text, ...repositories, ...addresses].join('\n')),
+      ...repositories.flatMap((one) => (/^(?:[\w.-]+\/)?[\w.-]+\/[\w.-]+$/.test(one) ? [repositoryNamed(one)] : [])),
       ...known,
     ],
     words,
@@ -329,18 +345,20 @@ export function goesWhere({ text = '', runs = [], steps = [], dialect = 'sh' }: 
   }
 }
 
-/** The folders to which a text goes by its letters. */
+/** What says a folder by the letters of a text, and that folder. */
+const GOES_BY = [
+  /(?<![\w-])(?:cd(?:\s+\/d(?=\s))?|(?:set|push)-location(?:\s+-(?:literal)?path)?)[=\s]+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/gi,
+  /\s(?:-C|--(?:cwd|dir|prefix|git-dir|work-tree))[=\s]+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/g,
+]
 const foldersIn = (text: string, from: string): string[] =>
-  [
-    ...text.matchAll(
-      /(?:(?<![\w-])cd|\s-C|\s--(?:cwd|dir|prefix|git-dir|work-tree))[=\s]+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/g,
-    ),
-  ].map(([, double, single, plain]) => resolve(from, atHome(double ?? single ?? plain ?? '')))
+  GOES_BY.flatMap((pattern) => [...text.matchAll(pattern)]).map(([, double, single, plain]) =>
+    resolve(from, atHome(double ?? single ?? plain ?? '')),
+  )
 
 /** How a text names a repository on a server. */
 const REPOSITORIES = [
   // As gh takes it, also right behind its option (`OPTION`), and as the API of GitHub has it.
-  /\bGH_REPO=["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g,
+  /\bGH_REPO["']?\s*[=:,]\s*["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g,
   /(?<![\w.-])repos\/(?<name>[\w.-]+\/[\w.-]+)/g,
   // By its address, also with a name for the host that only the settings of ssh know, and by that of a page of it.
   /(?<!\bapi\.)(?<host>github\.com|gitlab\.com|bitbucket\.org)[/:](?<name>[\w.-]+\/[\w.-]+)/gi,

@@ -365,13 +365,16 @@ test('words name a place as it is, or the folder that it lies in, and nothing th
 
 test('words name a file by its path, and never one that is only called the same or lies beside it', () => {
   const to = 'root@db.example.com:/root/drill/'
+  // As zsh, PowerShell and cmd go to a folder.
+  const moves = ['chdir', 'pushd', 'sl', 'Set-Location', 'Set-Location -Path', 'Push-Location', 'cd /d']
+  const inOther = moves.map((move) => `${move} other; scp backup.dump x:/`)
   const names = (words: string, file: string) => namesFile(words, resolve(WORK, file), WORK)
   const whole = (file: string) => resolve(WORK, file).replaceAll('\\', '/')
   for (const words of [
     ...[`backup.dump ကို ${to} ကို ကူးမလား`, './backup.dump', `“backup.dump”, please.`, `\`scp backup.dump ${to}\``],
     ...[whole('backup.dump'), `cd ${whole('.')} && scp backup.dump ${to}`, 'cd other && scp ../backup.dump x:/'],
     // What stands behind a cd ends with its command.
-    ...['`cd other && ls` shows it. Copy backup.dump?', 'The ci/cd job made backup.dump'],
+    ...['`cd other && ls` shows it. Copy backup.dump?', 'The ci/cd job made backup.dump', 'Our CD made backup.dump'],
   ])
     expect(names(words, 'backup.dump'), words).toBe(true)
   for (const words of [
@@ -387,12 +390,13 @@ test('words name a file by its path, and never one that is only called the same 
     ...[`customers.dump as ${to}backup.dump`, 'db.example.com:backup.dump', '/tmp/backup.dump', whole('.'), ''],
     ...['cd other && scp backup.dump x:/', 'cd other\nscp backup.dump x:/', 'cd -P e/.. && scp backup.dump x:/'],
     ...['cd "$X" && scp backup.dump x:/', 'cd - && scp backup.dump x:/', 'cd ~bob && scp backup.dump x:/'],
+    ...[...inOther, 'cd..; scp backup.dump x:/'],
   ])
     expect(names(words, 'backup.dump'), words).toBe(false)
   // The same the other way round.
   for (const words of [
     ...['other/backup.dump', './other/backup.dump', whole('other/backup.dump'), 'cd other && scp backup.dump x:/'],
-    ...['cd other\nscp backup.dump x:/', `cd ${whole('.')} && cd other; scp backup.dump x:/`],
+    ...['cd other\nscp backup.dump x:/', `cd ${whole('.')} && cd other; scp backup.dump x:/`, ...inOther],
   ])
     expect(names(words, 'other/backup.dump'), words).toBe(true)
   for (const words of [
@@ -406,6 +410,67 @@ test('words name a file by its path, and never one that is only called the same 
   expect(namesFile('~/backup.dump', resolve(homedir(), 'backup.dump'), WORK)).toBe(true)
   expect(namesFile('cd ~ && scp backup.dump x:/', resolve(homedir(), 'backup.dump'), WORK)).toBe(true)
   expect(namesFile('backup.dump', resolve(homedir(), 'backup.dump'), WORK)).toBe(false)
+  // With a \ no name of it stands there alone: Windows has another folder before that, and a shell another name.
+  expect(names('other\\backup.dump', 'backup.dump')).toBe(false)
+  expect(names(String.raw`bash -c "scp \"backup.dump\" ${to}"`, 'backup.dump')).toBe(true)
+})
+
+/** A path as Git Bash of Windows writes it, and as Windows itself does. */
+const inBash = (path: string) =>
+  path.replaceAll('\\', '/').replace(/^([A-Z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+
+test.runIf(process.platform === 'win32')('on Windows a place counts in each way in which it is written there', () => {
+  for (const [line, places] of [
+    // Another folder: with a \, from the top of the drive, up and down again, and as Git Bash writes it.
+    ...["cd '..\\other' && vercel deploy --prod", 'cd ..\\other; vercel deploy --prod'].map(
+      (one) => [one, ['../other']] as const,
+    ),
+    ["vercel deploy --prod --cwd 'web\\..\\..\\other'", ['web/../../other']],
+    ["cd 'ဆိုင်\\..\\..\\other' && vercel deploy --prod", ['ဆိုင်/../../other']],
+    ['cd \\Users\\me\\Other; vercel deploy --prod', ['/Users/me/Other']],
+    ["cd '\\other' && vercel deploy --prod", ['/other']],
+    ['cd /c/Users/me/Other && vercel deploy --prod', ['C:/Users/me/Other']],
+    ['cd C:\\Users\\me\\Other; vercel deploy --prod', ['C:/Users/me/Other']],
+    // A program that lies elsewhere may be any, whatever it is called, but none that an administrator put there.
+    ['C:\\Users\\me\\Other\\env vercel deploy --prod', ['C:/Users/me/Other/env']],
+    ['/c/Users/me/Other/vercel deploy --prod', ['C:/Users/me/Other/vercel']],
+    ["'..\\other\\vercel.cmd' deploy --prod", ['../other/vercel.cmd']],
+    ['"C:\\Program Files\\..\\Users\\me\\vercel.exe" deploy --prod', ['C:/Program Files/../Users/me/vercel.exe']],
+    ['"D:\\Program Files\\nodejs\\vercel.cmd" deploy --prod', ['D:/Program Files/nodejs/vercel.cmd']],
+    ['"C:\\Program Files\\nodejs\\vercel.cmd" deploy --prod', []],
+    ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -Command 'vercel deploy --prod'", []],
+    // The folder of the task itself, and what only looks like a path.
+    ...[inBash(WORK), WORK, `${inBash(WORK)}/web`].map((one) => [`cd '${one}' && vercel deploy --prod`, []] as const),
+    [`'${inBash(WORK)}/node_modules/.bin/vercel' deploy --prod`, []],
+    ["vercel deploy --prod | grep -oE '\\S+\\.vercel\\.app'", []],
+  ] as const)
+    expect(placed(line), line).toEqual(places)
+  // Whoever names it writes it in one way, and the line in another.
+  const ways = ['/c/Users/me/Other', 'C:\\Users\\me\\Other', 'c:/users/me/other']
+  for (const words of ways)
+    for (const line of ways.slice(0, 2).map((one) => `cd '${one}' && vercel deploy --prod`))
+      expect(unnamed(`deploy ${words} please`, line), `${words}: ${line}`).toEqual([])
+  expect(unnamed('deploy C:\\Users\\me\\Other2', "cd '/c/Users/me/Other' && vercel deploy --prod")).toEqual([
+    'C:/Users/me/Other',
+  ])
+})
+
+test.runIf(process.platform === 'win32')('and so does a file', () => {
+  const [file, other] = [resolve(WORK, 'backup.dump'), resolve(WORK, 'other/backup.dump')]
+  for (const words of [file, inBash(file), '.\\backup.dump', `cd ${inBash(WORK)} && scp backup.dump x:/`]) {
+    expect(namesFile(words, file, WORK), words).toBe(true)
+    expect(namesFile(words, other, WORK), words).toBe(false)
+  }
+  for (const words of [
+    other,
+    inBash(other),
+    'other\\backup.dump',
+    'cd other && scp backup.dump x:/',
+    'cd .\\other; scp backup.dump x:/',
+  ]) {
+    expect(namesFile(words, other, WORK), words).toBe(true)
+    expect(namesFile(words, file, WORK), words).toBe(false)
+  }
 })
 
 test('a path of Windows is named with \\ as with /, and by the folder that it lies in', () => {

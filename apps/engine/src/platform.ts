@@ -39,6 +39,10 @@ export function isInside(folder: string, path: string): boolean {
   return inPath === inFolder || inPath.startsWith(parent)
 }
 
+/** A path of Git Bash on Windows with its drive as a folder, like /c/work, as Windows names it, like C:/work. */
+export const withDrive = (path: string): string =>
+  isWindows ? path.replace(/^\/([a-z])(?:\/|$)/i, (_, drive: string) => `${drive.toUpperCase()}:/`) : path
+
 /** A path to compare where a disk may not tell capitals and the forms of a letter apart, like those of macOS. */
 export const inAnyCapitals = (path: string): string => path.normalize('NFC').toLowerCase()
 

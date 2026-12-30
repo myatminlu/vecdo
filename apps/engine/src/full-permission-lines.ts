@@ -387,8 +387,12 @@ function runsWhatComes(other: Call, call: Call, code: string): boolean {
     SHELLS.has(programOf(arg)) && runsWhatComes({ ...other, words: args.slice(n) }, call, code)
   if (!isShell && !runsNothing(other) && args.some(isAfter)) return true
   const first = args.find((arg) => !arg.startsWith('-'))
-  const file = takes !== null ? script : isShell ? first : path.includes('/') ? path : undefined
-  return file !== undefined && nameOf(file).length > 1 && code.includes(file.split('/').at(-1) ?? file)
+  // A script of PowerShell or cmd goes by its name alone too, or stands somewhere behind the shell, like after -File.
+  const ofWindows = (/^(?:pwsh|powershell|cmd|call|start(?:-process)?)$/.test(program) ? args : [path]).find((arg) =>
+    /\.(?:ps1|cmd|bat)$/i.test(arg),
+  )
+  const file = takes !== null ? script : isShell ? first : /[\\/]/.test(path) ? path : ofWindows
+  return file !== undefined && nameOf(file).length > 1 && code.includes(file.split(/[\\/]/).at(-1) ?? file)
 }
 /** The commands of a line that another one runs. One that cannot be read is asked as that, by policy.ts. */
 function callsOf(line: string): readonly Call[] {
