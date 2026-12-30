@@ -1,4 +1,5 @@
 import {
+  AFTER_RESET_MS,
   type AwayTrouble,
   answeredItself,
   asksIn,
@@ -360,14 +361,26 @@ export function endedAs({ status, failure }: Turn, events: TurnEvent[], at: numb
     return { tone: 'failed', what: 'Stopped, because its checks still fail', detail, at }
   }
   if (failure?.reason !== 'limit') return { tone: 'failed', what: 'Failed', detail, at }
-  const waits = events.findLast((event) => event.type === 'turn.waits')
-  if (!waits) return { tone: 'stands', what: 'Stopped at a limit, and does not go on by itself', detail, at }
+  const waits = events.findLast((event) => event.type === 'turn.waits' || (event.type === 'notice' && event.stays))
+  // The chat says why and what to press, also where it waited before.
+  if (waits?.type !== 'turn.waits')
+    return { tone: 'stands', what: 'Stopped at a limit, and does not go on by itself', detail, at }
   // Its limit has reset, and it goes on by itself when one of them has ended.
   if (waits.waitsFor === 'agents')
     return { tone: 'stands', what: 'Waits for a place among the agents of Vecdo Bot', at }
+  if (waits.waitsFor === 'signIn')
+    return { tone: 'stands', what: 'Stopped at a limit, and its login is signed out now', at }
+  // It waits for no limit any more, only for a moment.
+  if (waits.waitsFor === 'soon') {
+    const until = waits.until === null ? null : waits.until + AFTER_RESET_MS
+    return { tone: 'stands', what: 'Goes on with the account that was chosen for it', at, until }
+  }
   const isOver = waits.until !== null && waits.until < now
+  const until = isOver ? null : waits.until
+  if (waits.waitsFor === 'kept')
+    return { tone: 'stands', what: 'Waits, because its login has only left what you keep for yourself', at, until }
   const what = isOver ? 'Still waits at a limit that should have reset' : 'Waits until its limit resets'
-  return { tone: 'stands', what, at, until: isOver ? null : waits.until }
+  return { tone: 'stands', what, at, until }
 }
 
 /**

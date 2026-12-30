@@ -1136,7 +1136,7 @@ export class BotTools {
     const free = this.#bot.reserve(more, 0)
     try {
       await this.#bot.freshen()
-      const { account, model, effort } = this.#goesOnWith(last && this.#store.goesOnAs(last), workspace)
+      const { account, model, effort } = this.#goesOnWith(last && this.#store.goesOnAs(last))
       this.#bot.mayAct()
       // The limits took a while to come: the owner may have taken it back or paused it meanwhile.
       if (!this.#bot.leads(chat.id))
@@ -1174,14 +1174,12 @@ export class BotTools {
    * Who goes on with a task that has ended: its own login while the bot may use it, or its own API key while its budget
    * has room, else another one by the same rule.
    */
-  #goesOnWith(last: Turn | null, workspace: Workspace): { account: Account; model: string; effort: Effort | null } {
+  #goesOnWith(last: Turn | null): { account: Account; model: string; effort: Effort | null } {
     if (!last) return { ...this.#loginFor('', ''), effort: null }
     const own = this.#store.getAccount(last.accountId)
     const { model, effort, chatId } = last
     const stays =
-      own.kind === 'key'
-        ? staysOnKey(this.#store, own, workspace)
-        : closedFor(own, model, botRules(this.#store)) === null
+      own.kind === 'key' ? staysOnKey(this.#store, chatId, own) : closedFor(own, model, botRules(this.#store)) === null
     if (stays) return { account: own, model, effort }
     const [other] = goesOnWith(this.#store, chatId, own, model)
     if (other) return { account: other, model, effort }

@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { type Account, CONTINUE, FAMILY_NAMES, isPaused, leftNow, percentLeft, type Turn } from '@vecdo/protocol'
-import { notPaidFor } from './key-budget.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { goesOnWith, maySwitch, ofBot } from './vecdo-bot-rules.ts'
+import { closedAtStart, goesOnWith, maySwitch, ofBot } from './vecdo-bot-rules.ts'
 
 // What happens when the time comes at which the user pauses an account, as the owner decided on 2026-12-19: like shortly
 // before its week starts again, so that the rest of this week is used and nothing of the next. Its agents stop at a safe
@@ -133,10 +132,10 @@ export class AccountPauses {
 
   /** The user took the pause back before its task went on: it goes on with its own account. Gives why it did not. */
   #again(turn: Turn, account: Account): string | null {
-    const unpaid = notPaidFor(account)
-    if (unpaid)
-      return `${account.label} is not paused any more, but the task does not go on with it by itself, because ${unpaid}. Press Continue to go on with it, or choose another account.`
     const { chatId, model, effort } = turn
+    const closed = closedAtStart(this.#store, chatId, account)
+    if (closed)
+      return `${account.label} is not paused any more, but the task does not go on with it by itself, because ${closed.why}. ${closed.helps} or choose another account, then press Continue.`
     try {
       this.#runner.start({ id: randomUUID(), chatId, accountId: account.id, model, effort, text: CONTINUE }, 'moved')
       return null

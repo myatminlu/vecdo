@@ -100,6 +100,7 @@ test('what the user said to Talk is theirs, also in a reply, and what another ta
     const turnId = store.getChat(id).lastTurn?.id ?? ''
     add(turnId, 'Make the button blue', 'voice')
     add(turnId, 'Also the CSV', 'task')
+    yield { type: 'text.delta', text: 'Both.' }
     yield { type: 'turn.finished' }
   })
   await reply('Go on', undefined)

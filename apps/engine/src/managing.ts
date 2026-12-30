@@ -1,7 +1,7 @@
 import type { Account, Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
-import { notPaidFor } from './key-budget.ts'
 import type { StoppedByAgent, Store } from './store.ts'
 import { count, inLine, shortId } from './vecdo-bot-lines.ts'
+import { closedKeyIn } from './vecdo-bot-rules.ts'
 
 // Who manages the tasks of a main chat that Vecdo Bot leads, as the owner chose on 2026-12-23: both ways, one at a time.
 //
@@ -49,7 +49,8 @@ export function notWoken(store: Store, { chat, workspace }: Main, account?: Acco
   if (workspace.archivedAt !== null) return 'it is archived'
   const last = account ?? (chat.lastTurn ? store.getAccount(store.goesOnAs(chat.lastTurn).accountId) : null)
   if (!last) return 'it never worked, so no account is known for it'
-  return last.removedAt === null ? notPaidFor(last) : 'it has no account any more'
+  if (last.removedAt !== null) return 'it has no account any more'
+  return closedKeyIn(store, chat.id, last)?.why ?? null
 }
 
 /** Who manages the tasks of a main chat now. Where that chat cannot be woken, Vecdo Bot does, or nobody would. */

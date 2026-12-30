@@ -11,7 +11,10 @@ import { DAY, HOUR, hands, MINUTE, PATIENTLY, type Script, settled, setup, tool,
 
 /** It looks for what is open at every tick, and the clock of a test never counts as a computer that slept. */
 const delays = { heartbeatMs: 30 * MINUTE, pullsMs: 1, sleptMs: 30 * DAY, stuckMs: 30 * DAY, measureMs: 20 }
+/** It takes a step and says no word about it. */
 const ends: Script = async function* () {
+  yield { type: 'tool.started', id: 'step', kind: 'command', title: 'git status' }
+  yield { type: 'tool.finished', id: 'step', ok: true }
   yield { type: 'turn.finished' }
 }
 const leaves = (...left: string[]): Script =>

@@ -242,7 +242,7 @@ const methods = {
         }
       } else if (request === 'agents') {
         // What it is told about the agents that it starts.
-        answerWith(settings.filter((setting) => setting.startsWith('agents.')).join('; '))
+        answerWith(settings.filter((setting) => setting.startsWith('agents.')).join('; ') || 'nothing of its own')
       } else if (request === 'servers') {
         // The servers it connects to itself besides the hub, with how it asks before their tools, and those that are off.
         const own = settings.flatMap((setting) => {
@@ -317,7 +317,8 @@ const methods = {
         say(update)
         say(update)
         answerWith('used')
-      } else if (request === 'limit' || limited)
+      } else if (request === 'nothing') complete('completed')
+      else if (request === 'limit' || limited)
         complete('failed', { message: 'You have hit your usage limit', codexErrorInfo: 'usageLimitExceeded' })
       else if (request !== 'wait') {
         appendFileSync(rollout(threadId), `${request}\n`)

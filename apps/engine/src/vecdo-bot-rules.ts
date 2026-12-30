@@ -13,14 +13,15 @@ import {
   isPaused,
   leftNow,
   loginChanged,
+  loginsBeside,
   newTaskModel,
   nextAccounts,
   type ProjectAccess,
   type Settings,
   tightestLimit,
-  type Workspace,
 } from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, hasMinimumGuard } from './guard.ts'
+import { notPaidFor } from './key-budget.ts'
 import type { Store } from './store.ts'
 
 // Which logins Vecdo Bot and its tasks may work on, as the owner decided on 2026-12-19 (R5): only those that the user
@@ -146,22 +147,70 @@ export function keysAtLimit(
 /**
  * By which rules an account counts that the bot chose in the place of the user: in a task that it leads by what they
  * ticked and what is kept for them. An API key costs money, so it counts by that in any task, but for one that worked with
- * it before, which only gets it back.
+ * it before, which only gets it back, and that the bot did not start itself.
  */
 export function chosenBy(store: Store, chatId: string, { id, kind }: Account, isLed: boolean): LoginRules {
-  const isItsOwn = kind === 'key' ? store.taskSpending(chatId, id).spent > 0 : !isLed
+  const isItsOwn = kind === 'key' ? store.taskSpending(chatId, id).spent > 0 && !isBotsOwn(store, chatId) : !isLed
   return isItsOwn ? { logins: [id], keys: [id], keep: 0 } : botRules(store)
 }
 
 /**
- * Whether a task that Vecdo Bot leads stays on the API key that it works with, as the owner decided on 2026-12-28: while
- * its budget has room. One that the bot started itself only while the key is ticked: any other the user put there
- * themselves, before they handed it over.
+ * Whether Vecdo Bot started the task of a chat itself, or one that it started split it off. Not what the user took back or
+ * handed over by itself since, with what that one split off: there they know what it works with.
  */
-export function staysOnKey(store: Store, account: Account, { leadChatId }: Pick<Workspace, 'leadChatId'>): boolean {
-  const keys = leadChatId === store.getBot().chatId ? botSettings(store.getSettings()).keys : [account.id]
-  return account.kind === 'key' && closedFor(account, null, { logins: [], keys, keep: 0 }) === null
+function isBotsOwn(store: Store, chatId: string): boolean {
+  const { chatId: botId } = store.getBot()
+  const seen = new Set<string>()
+  // Never how a chat is (`Store.findChat`), which asks this itself of a key that the bot chose for it.
+  for (let at = store.taskOf(chatId); botId && at && !seen.has(at); ) {
+    seen.add(at)
+    const { leadChatId, handedAt, keptAt } = store.getWorkspace(at)
+    if (leadChatId === botId) return true
+    if (!leadChatId || handedAt || keptAt) return false
+    at = store.taskOf(leadChatId)
+  }
+  return false
 }
+
+/**
+ * Why only the user themselves lets a task work with an API key, after "because". Which key is spent only they say: in what
+ * the bot started they say it with a tick, so without one nothing goes on there by itself with it, also not with one that
+ * they unticked since, or that they chose there once themselves. In every other task they put the key there. `null`: it
+ * may, as far as its budget, or it is a login.
+ */
+export const untickedKey = (store: Store, chatId: string, { id, kind, label }: Account): string | null =>
+  kind === 'key' && !botSettings(store.getSettings()).keys?.includes(id) && isBotsOwn(store, chatId)
+    ? `"${label}" is not ticked in Settings › Vecdo Bot, which started this task`
+    : null
+
+/**
+ * Why nothing goes on by itself with the API key of a chat now, after "because", and what the user does about it. `null`:
+ * it does, or it is a login.
+ */
+export function closedKeyIn(store: Store, chatId: string, account: Account): { why: string; helps: string } | null {
+  const unticked = untickedKey(store, chatId, account)
+  if (unticked) return { why: unticked, helps: 'Tick it there' }
+  const why = notPaidFor(account)
+  if (why === null) return null
+  return { why, helps: `Set ${account.budget === null ? 'one' : 'a higher one'} in Settings › Accounts` }
+}
+
+/**
+ * The same for what starts a task by itself with the key that it has. Where another account may take its place, the start
+ * looks for one, as at the end of a budget (`Runner`), but of a key without a budget it would ask how much may be spent.
+ */
+export const closedAtStart = (store: Store, chatId: string, key: Account): ReturnType<typeof closedKeyIn> =>
+  key.budget !== null && maySwitch(store, chatId) ? null : closedKeyIn(store, chatId, key)
+
+/**
+ * Whether a chat goes on by itself with the API key that it works with, or that the user chose for it, as the owner decided
+ * on 2026-12-28: as far as its budget, and not while they paused it. So does a task to which Vecdo Bot writes.
+ */
+export const staysOnKey = (store: Store, chatId: string, account: Account): boolean =>
+  account.kind === 'key' &&
+  account.removedAt === null &&
+  !isPaused(account) &&
+  closedKeyIn(store, chatId, account) === null
 
 /**
  * The Opus of a Claude login, as its CLI lists it: the newest of them, which is the first that is not an older one. The
@@ -266,6 +315,18 @@ export function goesOnWith(
   return keysAtLimit(store, () => model, from.family).filter(
     (key) => !tried.has(key.id) && (!lists(from) || lists(key)),
   )
+}
+
+/**
+ * The logins that Vecdo may go on with in a chat in the place of `from`, by the same rule and whatever they have left now:
+ * for a chat that waits at a limit for the first of them that has something left again (limit-wait.ts).
+ */
+export function mayTakeOver(store: Store, chatId: string, from: Account, model: string): Account[] {
+  if (!maySwitch(store, chatId)) return []
+  const beside = loginsBeside(store.listAccounts(), from, model)
+  if (!ofBot(store, chatId)) return beside
+  const { logins } = botSettings(store.getSettings())
+  return beside.filter(({ id }) => logins.includes(id))
 }
 
 /**

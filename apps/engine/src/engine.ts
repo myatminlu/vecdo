@@ -168,8 +168,9 @@ interface Options {
   stopWithinMs?: number
   retryWait?: (attempt: number) => number
   networkPollMs?: number
-  /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
+  /** How long a task waits for a limit to reset when the CLI says no time, and how often it looks. Shorter in tests. */
   goOnRetryMs?: number
+  goOnTickMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
   unusedMs?: number
   /**
@@ -531,7 +532,8 @@ export async function startEngine(
     check: (id) => runner.check(id),
     start: (params, byHand) => runner.start(params, 'vecdo', '', [], null, byHand),
     instead: (turn) => accountPauses.instead(turn),
-    retryMs: options.goOnRetryMs,
+    pause: (turn) => void runner.pauseAtRest(turn, 'user'),
+    ...{ retryMs: options.goOnRetryMs, tickMs: options.goOnTickMs },
     line: { crowded: options.checkQueue?.crowded, ...options.startLine },
   })
   // At the time that the user set, the agents of an account stop and their tasks go on with another login.
@@ -573,7 +575,7 @@ export async function startEngine(
       return new BotPulls({ store, github, ended, ...folders })
     },
     github,
-    goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no',
+    goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
@@ -586,7 +588,7 @@ export async function startEngine(
       for (const { chatId } of woke.tasks) authority.spreads(chatId, params.chatId)
       runner.start(params, 'vecdo', '', [], woke)
     },
-    goesOn: (chatId) => goingOn.goesOn(chatId),
+    goesOn: (chatId) => (goingOn.waitsForUser(chatId) ? 'no' : goingOn.goesOn(chatId)),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
   })
@@ -1168,6 +1170,7 @@ export async function startEngine(
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
+  pauses.onPaused((chatIds) => goingOn.paused(chatIds))
   goingOn.begin()
   accountPauses.begin()
   // After "Resume all".

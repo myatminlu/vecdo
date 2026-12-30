@@ -3,7 +3,6 @@ import {
   type Account,
   type Chat,
   type FollowUp,
-  isPaidFor,
   isPaused,
   leftNow,
   loginsByLeft,
@@ -15,7 +14,7 @@ import {
 import { dueFollowUp } from './instructions.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { goesOnWith, isFull, keptFrom, ofBot } from './vecdo-bot-rules.ts'
+import { closedKeyIn, goesOnWith, isFull, keptFrom, ofBot } from './vecdo-bot-rules.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // Follow-ups: what an agent looks at again at a time to come, like the logs a week after a release, as the owner chose on
@@ -202,7 +201,8 @@ export class FollowUps {
     const { accountId, model, effort } = this.#store.goesOnAs(lastTurn)
     const last = this.#store.getAccount(accountId)
     const works = (account: Account) => {
-      if (account.removedAt !== null || isPaused(account, this.#now()) || !isPaidFor(account)) return false
+      if (account.removedAt !== null || isPaused(account, this.#now())) return false
+      if (closedKeyIn(this.#store, chatId, account)) return false
       const { left, sure } = leftNow(account, model)
       return !sure || left !== 0
     }

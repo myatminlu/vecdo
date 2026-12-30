@@ -324,6 +324,7 @@ test('the agent is told where the secrets of its task are and to use one only in
     let input: TurnInput | null = null
     await say('Go on', async function* (given) {
       input = given
+      yield { type: 'text.delta', text: 'Fine.' }
       yield { type: 'turn.finished' }
     })
     return input as unknown as TurnInput

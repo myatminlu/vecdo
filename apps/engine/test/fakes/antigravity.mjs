@@ -183,11 +183,14 @@ async function acp() {
       const isAllowed = outcome.optionId === 'allow'
       tool('c', isAllowed ? 'completed' : 'failed')
       if (isAllowed) text('it ran') // after a refusal it ends without a word
-    } else if (request === 'limit') {
-      text('\n⚠ Individual quota reached. Resets in 126h59m49s.\n')
+    } else if (request === 'limit' || request.startsWith('limit: ')) {
+      // "limit: <words>", because what agy says of a limit changes with its updates of itself.
+      text(`\n⚠ ${request.slice(7) || 'Individual quota reached. Resets in 126h59m49s.'}\n`)
     } else if (request === 'warn') {
       text('\n⚠ This is dangerous.\n')
       text('But it is done.')
+    } else if (request === 'nothing') {
+      return 'end_turn'
     } else if (request === 'wait') {
       text('waiting')
       return new Promise((resolve) => (endPrompt = () => resolve('cancelled')))
@@ -218,7 +221,7 @@ async function acp() {
       text(
         Object.keys(process.env)
           .filter((name) => /^(GEMINI|AGY|OPENAI)/.test(name))
-          .join(),
+          .join() || 'none',
       )
     else {
       appendFileSync(file(sessionId), `${request}\n`)

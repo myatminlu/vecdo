@@ -129,10 +129,10 @@ export class BotApp {
         return state
       },
       'pause.resume': async (_: Turn, params: Params<'pause.resume'>) => {
-        const all = await parts.pauses.resume(params)
+        const all = await parts.pauses.resume(params, { byHand: false })
         if (all.keys.length === 0 || params.keys !== undefined) return all
         // Nothing went on, because some have a key without a budget. All others do, and these are the user's.
-        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false })
+        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false }, { byHand: false })
         return {
           ...rest,
           keys: all.keys,

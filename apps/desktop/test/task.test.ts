@@ -1,5 +1,5 @@
 import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
-import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy, waitsWords } from '@vecdo/protocol'
+import { leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
@@ -23,7 +23,6 @@ import {
   currentThought,
   doingLine,
   elapsed,
-  failedWords,
   hasFailed,
   jobsOf,
   lastChecks,
@@ -750,26 +749,44 @@ test('/mcp in the composer shows the MCP servers, instead of going to the agent'
   expect([ownCommand('/mcpx'), ownCommand('Please look at /mcp'), ownCommand('')]).toEqual([null, null, null])
 })
 
-test('a task that waits for a limit says until when, and the turn Vecdo starts then says so', () => {
-  const now = new Date(2026, 11, 7, 14, 0).getTime()
-  const at = (hours: number, minutes: number, day = 7) => new Date(2026, 11, day, hours, minutes).getTime()
-  expect(goesOnAt(at(15, 30), now)).toMatch(/^It goes on by itself at 0?3:30.?PM|15:30, when the limit resets\.$/)
-  expect(goesOnAt(at(9, 0, 9), now)).toMatch(/^It goes on by itself on Wednesday at .+, when the limit resets\.$/)
-  expect(goesOnAt(null, now)).toBe('It goes on by itself when the limit has reset. Vecdo asks again every half hour.')
-  const blocks = transcript(
-    events(
-      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
-      { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' },
-      { type: 'turn.waits', accountId: work, until: null },
-      { type: 'turn.waits', accountId: work, until: null, waitsFor: 'agents' },
-      { type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true },
-    ),
-  )
-  expect(
-    blocks.flatMap((block) => (block.type === 'note' && block.note.kind === 'notice' ? [block.note.text] : [])),
-  ).toEqual([goesOnAt(null), waitsWords({ until: null, waitsFor: 'agents' })])
-  expect(waitsWords({ until: null, waitsFor: 'agents' })).toMatch(/^Its limit has reset, but as many agents/)
-  expect(blocks.filter((block) => block.type === 'user').map((block) => block.byVecdo ?? false)).toEqual([false, true])
+test('a chat that a limit stopped has one line that says for what it waits, until it goes on or does not', () => {
+  const failed = { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' } as const
+  const inChat = (...rest: TurnEvent[]) =>
+    transcript(events({ type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' }, failed, ...rest))
+  const notes = (...rest: TurnEvent[]) =>
+    inChat(...rest).flatMap((block) => (block.type === 'note' ? [block.note] : []))
+
+  // The line that it failed becomes the one of the wait, which changes when the chat waits for something else.
+  const line = { kind: 'waits', at: 2_000, said: 'You have hit your limit', ms: 1_000 }
+  const until = Date.now() + 60_000
+  const first = { type: 'turn.waits', accountId: work, until } as const
+  expect(notes(first)).toEqual([{ ...line, accountId: work, until, over: false }])
+  const second = { type: 'turn.waits', accountId: personal, until: null, waitsFor: 'signIn' } as const
+  const { type: _, ...signIn } = second
+  // Of another account that it waits for since, the line keeps which one it was that stopped it.
+  expect(notes(first, second)).toEqual([{ ...line, ...signIn, reached: work, over: false }])
+
+  // It stands where the chat said so last, and has a key of its own as long as the chat is open.
+  const git = { type: 'notice', text: 'Put back in git' } as const
+  expect(notes(first, git, second).map(({ kind }) => kind)).toEqual(['notice', 'waits'])
+  const keyOf = (blocks: Block[]) => blocks.find((block) => block.type === 'note' && block.note.kind !== 'notice')?.key
+  expect(keyOf(inChat(first, git, second))).toBe(keyOf(inChat()))
+
+  // Once it has gone on, or somebody has ended that, it waits for nothing any more.
+  const goesOn = { type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true } as const
+  const over = inChat(first, goesOn)
+  expect(over.flatMap((block) => (block.type === 'note' ? [block.note] : []))).toEqual([
+    { ...line, accountId: work, until, over: true },
+  ])
+  expect(over.flatMap((block) => (block.type === 'user' ? [block.byVecdo ?? false] : []))).toEqual([false, true])
+  expect(notes(first, { type: 'turn.paused', by: 'user', kept: 0 })).toMatchObject([{ kind: 'waits', over: true }, {}])
+
+  // Where it does not go on by itself, it says how it stopped, and under it why, with what the user can do.
+  const why = { type: 'notice', text: 'It waits for you', needsYou: true, stays: true } as const
+  const stopped = { type: 'note', note: { kind: 'failed', reason: 'limit', message: 'You have hit your limit' } }
+  const left = { type: 'left', text: 'It waits for you', open: true }
+  expect(inChat(why)).toMatchObject([{ type: 'user' }, stopped, left])
+  expect(inChat(first, why)).toMatchObject([{ type: 'user' }, stopped, left])
 })
 
 test('a wake-up of Vecdo about the tasks of a chat keeps the tasks it tells of, for its own line', () => {
@@ -1356,15 +1373,4 @@ test('what an agent thinks folds into the line of its steps, in their order, and
   ])
   expect(currentThought(done)).toBeNull()
   expect(thoughtsNow(done)).toEqual([])
-})
-
-test('why a turn failed is a whole sentence before how it goes on, also at the end of the budget of a key', () => {
-  const at = (message: string) => failedWords({ reason: 'limit', message })
-  expect(at('Claude Work reached its limit.')).toBe(
-    'Stopped: Claude Work reached its limit. Choose another account and send again.',
-  )
-  expect(at('The budget of "Work key" for this month is used up ($20)')).toBe(
-    'Stopped: The budget of "Work key" for this month is used up ($20). Choose another account and send again.',
-  )
-  expect(failedWords({ reason: 'invalid', message: 'It broke' })).toBe('Stopped: It broke')
 })

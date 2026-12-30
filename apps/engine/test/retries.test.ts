@@ -12,9 +12,10 @@ import {
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { kindOf } from '../src/adapters/failures.ts'
+import { kindOf, resetsIn, saysUsageLimit } from '../src/adapters/failures.ts'
 import { startEngine } from '../src/engine.ts'
 import { NoGuard } from '../src/guard.ts'
+import { SILENT_END } from '../src/instructions.ts'
 import { notStarted } from '../src/not-started.ts'
 import { probeOf } from '../src/online.ts'
 import {
@@ -34,6 +35,9 @@ import {
 const PATIENTLY = { timeout: 15_000, interval: 30 }
 const moment = (ms = 200) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** What the agent does in a run of its own. `stopped`: when Vecdo stops it. */
+type Plays = (input: TurnInput, stopped: Promise<void>) => AsyncIterable<AgentEvent>
+
 /**
  * `plays`: what the agent does in its first runs, one list for each, instead of echoing, or how its program ends, or why
  * it does not start.
@@ -43,7 +47,7 @@ async function setup({
   plays = [],
 }: {
   retryWait?: (attempt: number) => number
-  plays?: (AgentEvent[] | Error)[]
+  plays?: (AgentEvent[] | Error | Plays)[]
 } = {}) {
   const net = { online: true }
   const plan: { limits: LimitWindow[] } = { limits: [] }
@@ -56,14 +60,16 @@ async function setup({
       inputs.push(input)
       const play = plays[inputs.length - 1]
       const run = play ? null : echo.run(input)
+      let stop = () => {}
+      const stopped = new Promise<void>((resolve) => (stop = resolve))
       // Like a CLI, which says that it has taken the conversation up before anything else.
       const events = async function* (): AsyncGenerator<AgentEvent> {
         if (play instanceof Error) throw play
         yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
         if (run) yield* run.events
-        else yield* play ?? []
+        else if (play) yield* typeof play === 'function' ? play(input, stopped) : play
       }
-      return run ? { ...run, events: events() } : { events: events(), stop: () => {} }
+      return run ? { ...run, events: events() } : { events: events(), stop }
     },
   }
   const data = join(temporaryFolder(), 'data')
@@ -398,10 +404,212 @@ test('a key keeps its budget on every try: once it is used up, nothing is tried 
   // 40 and 80 cents: a third try, of ten, would pass the budget of one dollar.
   expect(runs).toHaveLength(2)
   expect(triesIn(events).map(({ attempt }) => attempt)).toEqual([1])
-  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', reason: 'limit' })
+  expect(events.findLast(({ event }) => event.type === 'turn.failed')?.event).toMatchObject({ reason: 'limit' })
   expect((await client.request('account.list', {})).find(({ id }) => id === accountId)?.spent).toBeCloseTo(0.8)
   // Nobody was asked for it, not once and not again with a try.
   expect(await client.request('decision.list', {})).toEqual([])
+  // Nothing goes on by itself with a key whose budget is used up, and the chat says so and what to press.
+  await vi.waitFor(() => {
+    expect(events.at(-1)?.event).toMatchObject({ type: 'notice', needsYou: true, stays: true })
+    expect(JSON.stringify(events.at(-1)?.event)).toContain('Set a higher one in Settings › Accounts')
+  }, PATIENTLY)
+})
+
+// A turn in which the agent said and did nothing is not done, as the owner asked on 2026-12-25: after Resume tasks said
+// "Done" and had done nothing.
+
+/** A run that ends well, without a word and without a step. */
+const SILENT: AgentEvent[] = [{ type: 'turn.finished' }]
+const says = (text: string): AgentEvent[] => [{ type: 'text.delta', text }, { type: 'turn.finished' }]
+const step = (ok: boolean): AgentEvent[] => [
+  { type: 'tool.started', id: 's', kind: 'command', title: 'git status' },
+  { type: 'tool.finished', id: 's', ok },
+  { type: 'turn.finished' },
+]
+
+test('an agent that ends without a word and without a step gets the message once more, and is told why', async () => {
+  const { inputs, say } = await setup({ plays: [SILENT, says('Built.')] })
+  const events = await say('Build it')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(count(events, 'turn.finished')).toBe(1)
+  expect(textOf(events)).toBe('Built.')
+  expect(triesIn(events).map(({ attempt, of }) => [attempt, of])).toEqual([[1, RETRIES_UNKNOWN]])
+  // In the conversation that it has begun, with the whole message.
+  expect(inputs).toHaveLength(2)
+  expect(inputs[1]?.session).not.toBeNull()
+  expect(inputs[1]?.text).toMatch(
+    /^\(You ended without a word and without a step\..* the same message once more, not a new one\..*\)\n\nBuild it$/s,
+  )
+})
+
+test('a turn in which nothing was done is never "Done", nor tried without end: it says why and what helps', async () => {
+  const { inputs, say, client, chat } = await setup({ plays: Array.from({ length: 9 }, () => SILENT) })
+  const events = await say('Build it')
+  expect(count(events, 'turn.finished')).toBe(0)
+  expect(events.at(-1)?.event).toEqual({
+    type: 'turn.failed',
+    reason: 'other',
+    message:
+      'The agent ended without saying or doing anything, also when Vecdo asked again. Write what it should do next, or choose another model or account.',
+  })
+  expect(inputs).toHaveLength(1 + RETRIES_UNKNOWN)
+  // Told once that it said nothing, not once more with each try.
+  expect(inputs.at(-1)?.text.match(/You ended without a word/g)).toHaveLength(1)
+  const [listed] = (await client.request('chat.list', {})).filter(({ id }) => id === chat.id)
+  expect(listed?.status).toBe('failed')
+  // It uses up nothing after that: nothing starts by itself.
+  await moment()
+  expect(inputs).toHaveLength(1 + RETRIES_UNKNOWN)
+})
+
+const STAYS_SILENT = 'The agent ended without saying or doing anything, also when Vecdo asked again. Write what it'
+
+test('an agent that did nothing has tries of its own: two unknown errors before that take none of them', async () => {
+  const [error, built] = [failing('other'), says('Built.')]
+  const { say } = await setup({
+    plays: [...[error, error, SILENT, built], ...[error, SILENT, error, SILENT, SILENT]],
+  })
+  const kinds = (events: ChatEvent[]) =>
+    events.flatMap(({ event }) => (event.type === 'retry' ? [[event.message, event.attempt, event.of]] : []))
+  const [unknown, silent] = ['Something broke', SILENT_END]
+  const events = await say('Build it')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(kinds(events)).toEqual([
+    [unknown, 1, 2],
+    [unknown, 2, 2],
+    [silent, 1, 2],
+  ])
+  // Mixed they are not tried without end either.
+  const later = await say('And the rest')
+  expect(kinds(later)).toEqual([
+    [unknown, 1, 2],
+    [silent, 1, 2],
+    [unknown, 2, 2],
+    [silent, 2, 2],
+  ])
+  expect(later.at(-1)?.event).toMatchObject({ type: 'turn.failed', message: expect.stringContaining(STAYS_SILENT) })
+})
+
+test('where the turn is not tried any more, nothing says that Vecdo asked again', async () => {
+  const before = Array.from({ length: RETRIES_TURN }, () => failing('network', 'worked'))
+  const { inputs, say } = await setup({ plays: [...before, SILENT] })
+  const events = await say('Build it')
+  expect(inputs).toHaveLength(RETRIES_TURN + 1)
+  expect(events.at(-1)?.event).toEqual({
+    type: 'turn.failed',
+    reason: 'other',
+    message:
+      'The agent ended without saying or doing anything. Write what it should do next, or choose another model or account.',
+  })
+})
+
+test('after a restart of the engine it is not asked anew from the first try on', async () => {
+  const { chat, events, inputs, start, restart } = await setup({
+    retryWait: (attempt) => (attempt === 2 ? 60_000 : 5),
+    plays: Array.from({ length: 9 }, () => SILENT),
+  })
+  await start('Build it')
+  // It said nothing twice, and Vecdo waits to ask it for the last time.
+  await vi.waitFor(() => expect(triesIn(events).map(({ attempt }) => attempt)).toEqual([1, 2]), PATIENTLY)
+  const later = await collect(await restart(), chat.id)
+  await ended(later, 2)
+  expect(later.at(-1)?.event).toMatchObject({ type: 'turn.failed', message: expect.stringContaining(STAYS_SILENT) })
+  expect(triesIn(later)).toHaveLength(2)
+  expect(inputs).toHaveLength(3)
+})
+
+test.each<[string, AgentEvent[] | Plays]>([
+  ['a short answer', says('yes')],
+  ['a step without a word', step(true)],
+  ['a step that failed', step(false)],
+  ['a skill', [{ type: 'skill.used', id: 's', name: 'code-review' }, ...SILENT]],
+  ['a page', [{ type: 'artifact', name: 'plan', title: 'Plan', kind: 'html' }, ...SILENT]],
+  [
+    'only a question',
+    async function* ({ ask }) {
+      await ask({ title: 'Which one?', detail: null, options: [], multiple: false })
+      yield* SILENT
+    },
+  ],
+  [
+    'a command that its CLI does not name',
+    async function* ({ permit }) {
+      await permit('git status', null, null)
+      yield* SILENT
+    },
+  ],
+  [
+    'a tool of a server that its CLI connects to itself',
+    async function* ({ useTool }) {
+      await useTool('figma', 'create_new_file', { name: 'Shop' })
+      yield* SILENT
+    },
+  ],
+])('an agent that did something is done, however little it said: %s', async (_, play) => {
+  const { client, inputs, say } = await setup({ plays: [play] })
+  client.onDecision(({ id, status }) => {
+    if (status === 'waiting') void client.request('decision.answer', { id, answer: 'The first' })
+  })
+  const events = await say('Go')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(triesIn(events)).toEqual([])
+  expect(inputs).toHaveLength(1)
+})
+
+test('what an agent only thinks, blank lines, what it used and jobs that are none are no work', async () => {
+  const nothing: AgentEvent[] = [
+    { type: 'thinking', text: 'There is nothing to do.\n\n' },
+    { type: 'text.delta', text: ' \n' },
+    { type: 'jobs', jobs: [], waiting: false },
+    { type: 'context.updated', usedTokens: 10, windowTokens: 100 },
+    { type: 'usage', tokens: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1 }, usd: null },
+    { type: 'turn.finished' },
+  ]
+  const { inputs, say } = await setup({ plays: [nothing, says('ok')] })
+  const events = await say('Go')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(triesIn(events)).toHaveLength(1)
+  expect(inputs).toHaveLength(2)
+})
+
+test('one that had worked before it ended so goes on, and looks first at what may have run', async () => {
+  const pushes: AgentEvent[] = [
+    { type: 'tool.started', id: 'p', kind: 'command', title: 'git push origin main' },
+    { type: 'turn.failed', reason: 'network', message: 'fetch failed' },
+  ]
+  const { inputs, say } = await setup({ plays: [pushes, SILENT, says('It was pushed.')] })
+  const events = await say('Push it')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  // Never the message once more, or it would push twice.
+  expect(inputs).toHaveLength(3)
+  expect(inputs[2]?.text).toMatch(/^You ended without a word and without a step\. .*Go on exactly where you stopped\./)
+  expect(inputs[2]?.text).toContain('Check what it did before you repeat it:\n- git push origin main')
+  expect(inputs[2]?.text).not.toContain('Push it')
+})
+
+test('a pause and a stop in the moment of such an end count: the turn is not done, and goes on after Resume', async () => {
+  const quiet: Plays = async function* (_, stopped) {
+    await stopped
+    yield* SILENT
+  }
+  const { client, chat, inputs, events, start } = await setup({ plays: [quiet, says('Built.'), quiet] })
+  await start('Build it')
+  await vi.waitFor(() => expect(inputs).toHaveLength(1), PATIENTLY)
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+  await ended(events)
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user' })
+  await client.request('pause.resume', { id: randomUUID(), chatIds: [chat.id] })
+  await ended(events, 2)
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(textOf(events)).toBe('Built.')
+
+  const turn = await start('And now this')
+  await vi.waitFor(() => expect(inputs).toHaveLength(3), PATIENTLY)
+  await client.request('turn.stop', { id: turn.id })
+  await ended(events, 3)
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  await moment()
+  expect(inputs).toHaveLength(3)
 })
 
 test('the words of an error tell its kind when the CLI names none', () => {
@@ -416,6 +624,47 @@ test('the words of an error tell its kind when the CLI names none', () => {
   expect(kindOf('The agent could not find the file')).toBeNull()
 })
 
+// The words of agy 1.5.24 and 1.6.5, as they stand in its program: what it says changes with its updates of itself.
+test.each([
+  'Individual quota reached. Resets in 126h59m49s.',
+  '5-hour usage limit reached',
+  '5-hour third-party usage limit reached',
+  'Weekly limit reached. Resets in 3d.',
+  'Third-party quota reached',
+  "You've reached your weekly limit. Resets Jan 2 at 9:00 AM.",
+  "You've reached your quota limit. Resets in 4h.",
+  'You have exhausted your quota on this model.',
+  'You have exhausted your capacity on this model. Your quota will reset after 2h36m36s.',
+])('a usage limit in the words of a CLI that names no kind: %s', (words) => {
+  expect(saysUsageLimit(words)).toBe(true)
+})
+
+test('what is no usage limit is not taken for one', () => {
+  for (const words of [
+    'API Error: 429 rate_limit_error: This request would exceed the rate limit per minute',
+    'You have exhausted your capacity on this model.',
+    'Prompt is too long: 214000 tokens, the limit is 200000',
+    'Your answer reached the output limit',
+    'The upload limit of 20 MB was reached',
+    'Rate limit reached for requests',
+  ])
+    expect(saysUsageLimit(words), words).toBe(false)
+  // What the login may use at once, which passes.
+  expect(kindOf('You have exhausted your capacity on this model.')).toBe('rate')
+})
+
+test('when a limit resets is read from the words of a CLI, where they say how long it still is', () => {
+  const [HOUR, MINUTE] = [3_600_000, 60_000]
+  expect(resetsIn('Individual quota reached. Resets in 126h59m49s.', 1_000)).toBe(
+    1_000 + 126 * HOUR + 59 * MINUTE + 49_000,
+  )
+  expect(resetsIn('Weekly limit reached. Resets in 3d 2h.', 0)).toBe(74 * HOUR)
+  expect(resetsIn('Reset after 12 minutes', 0)).toBe(12 * MINUTE)
+  expect(resetsIn('5-hour usage limit reached', 0)).toBeUndefined()
+  expect(resetsIn('You have hit your limit. Resets Jan 2 at 9:00 AM.', 0)).toBeUndefined()
+  expect(resetsIn('Resets in a while', 0)).toBeUndefined()
+})
+
 test('the chat says a try in words, and the network is asked only where the CLI itself goes', () => {
   const event = { attempt: 3, of: 10, reason: 'network' as const, message: 'fetch failed', at: 20_000 }
   expect(retryLine(event, 0)).toBe(
@@ -424,6 +673,14 @@ test('the chat says a try in words, and the network is asked only where the CLI 
   expect(retryLine({ ...event, at: 300_000 }, 0)).toContain('Trying again in 5 min, try 3 of 10.')
   expect(retryLine({ ...event, attempt: 2, at: null }, 0)).toBe(
     'The connection to the provider was lost: fetch failed. There is no internet now, so Vecdo waits for it and tries then. That uses none of the 10 tries.',
+  )
+  // Of no known kind: an error, or what Vecdo saw of the agent, which is none.
+  expect(retryLine({ ...event, reason: 'other', message: 'spawn EIO' }, 0)).toBe(
+    'An error stopped the agent: spawn EIO. Trying again in 20 s, try 3 of 10.',
+  )
+  expect(retryLine({ ...event, reason: 'other', message: '' }, 0)).toContain('An error stopped the agent. Trying')
+  expect(retryLine({ ...event, reason: 'other', message: SILENT_END, attempt: 1, of: 2 }, 0)).toBe(
+    'The agent ended without saying or doing anything. Trying again in 20 s, try 1 of 2.',
   )
   expect(probeOf('api.anthropic.com', {})).toEqual({ host: 'api.anthropic.com', port: 443 })
   expect(probeOf('api.anthropic.com', { HTTPS_PROXY: 'http://proxy.local:3128' })).toEqual({

@@ -279,7 +279,7 @@ export class Transcript extends Container {
         this.#add(new Text(secretWords(event).line, 2, 0))
         break
       case 'turn.waits':
-        this.say(waitsWords(event), amber)
+        this.say(waitsWords(event, this.#accountName(event.accountId)), amber)
         break
       case 'review.started': {
         this.#lastTool = 'review'
@@ -410,11 +410,12 @@ export class Transcript extends Container {
     } else if (event.type === 'turn.finished') this.say(`Done in ${took}`)
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)
+      // Whether and when it goes on by itself is said under it, once Vecdo has found that out.
       if (event.reason === 'limit')
         this.say(
           this.#isKey(this.#accountId)
             ? 'Give the key a larger budget with /budget, or choose another account or agent with /account, then /continue'
-            : 'Choose another account or agent with /account, then /continue',
+            : 'To go on now, choose another account or agent with /account, then /continue',
         )
       else if (retriesOf(event.reason) > 0) this.say('To go on when it works again: /continue')
     } else if (event.by === 'user') this.say(`Stopped after ${took}`, amber)

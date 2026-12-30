@@ -4,7 +4,6 @@ import {
   CONTINUE,
   chosenWhilePaused,
   isPaused,
-  isUsedUp,
   leftNow,
   type Params,
   type PauseLook,
@@ -16,11 +15,10 @@ import {
 import { inPlaceOf, stoppedWithAccount } from './account-pauses.ts'
 import { resetOf } from './going-on.ts'
 import { isOwnQuestion, STILL_THERE } from './instructions.ts'
-import { usedUp } from './key-budget.ts'
 import type { Online } from './online.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { goesOnWith, maySwitch } from './vecdo-bot-rules.ts'
+import { closedKeyIn, goesOnWith, maySwitch } from './vecdo-bot-rules.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18: by hand only, never by itself when the
 // internet is lost. A paused task ends its running step first (`Runner.pause`), keeps what it waited for and the messages
@@ -56,6 +54,8 @@ export class Pauses {
   readonly #resuming = new Map<string, Promise<Resumed>>()
   /** Nothing is held any more: what waited for it may start now. */
   #released: () => void = () => {}
+  /** The user paused these chats by themselves, also where nothing works now. */
+  #paused: (chatIds: readonly string[]) => void = () => {}
   #presses = 0
   /** The last "Pause all", without the chats that the user left out, and the last press for each chat by itself. */
   #pressedAll: (Press & { except: readonly string[] }) | null = null
@@ -71,6 +71,11 @@ export class Pauses {
   /** What starts tasks by itself hears when the hold of "Pause all" has ended. */
   onReleased(released: () => void): void {
     this.#released = released
+  }
+
+  /** The same hears of each chat that the user pauses by itself, because one that waits for a limit works on nothing. */
+  onPaused(paused: (chatIds: readonly string[]) => void): void {
+    this.#paused = paused
   }
 
   state(): PauseState {
@@ -122,8 +127,10 @@ export class Pauses {
     const press = { n: ++this.#presses, at: now }
     if (chatIds === null) this.#pressedAll = { ...press, except }
     // Also one that does not work now: a resume that is about to start it leaves it.
-    for (const chatId of chatIds ?? []) if (!except.includes(chatId)) this.#pressed.set(chatId, press)
+    const meant = (chatIds ?? []).filter((chatId) => !except.includes(chatId))
+    for (const chatId of meant) this.#pressed.set(chatId, press)
     this.#begin(turns, 'user', chatIds === null ? now : null)
+    this.#paused(meant)
     return this.state()
   }
 
@@ -202,19 +209,24 @@ export class Pauses {
    * Goes on with paused tasks. It looks first whether the internet is there, and asks once before tasks go on with an API
    * key that has no budget for a month, which cost money: until the request says both, nothing happens. `chosen`: the
    * user named the tasks one by one, so each goes on with the account that it had, also when that one was paused since.
+   * `byHand`: and pressed it themselves, not Vecdo Bot in their place, so also with an API key that they did not tick.
    */
   resume(
     params: Params<'pause.resume'>,
-    { chosen = params.chatIds !== null }: { chosen?: boolean } = {},
+    { chosen = params.chatIds !== null, byHand = chosen }: { chosen?: boolean; byHand?: boolean } = {},
   ): Promise<Resumed> {
     const same = this.#resuming.get(params.id)
     if (same) return same
-    const resuming = this.#resume(params, chosen).finally(() => this.#resuming.delete(params.id))
+    const resuming = this.#resume(params, chosen, byHand).finally(() => this.#resuming.delete(params.id))
     this.#resuming.set(params.id, resuming)
     return resuming
   }
 
-  async #resume({ id, chatIds, keys, offline }: Params<'pause.resume'>, byName: boolean): Promise<Resumed> {
+  async #resume(
+    { id, chatIds, keys, offline }: Params<'pause.resume'>,
+    byName: boolean,
+    byHand: boolean,
+  ): Promise<Resumed> {
     const done = this.#store.findPauseRequest(id)
     if (done?.kind === 'resume') return { ...(done.result as Omit<Resumed, 'pause'>), pause: this.state() }
     const began = this.#presses
@@ -254,7 +266,7 @@ export class Pauses {
       Resumed,
       'pause'
     >
-    const each: Each = { id, began, all: chatIds === null, byName, result, looked: new Map() }
+    const each: Each = { id, began, all: chatIds === null, byName, byHand, result, looked: new Map() }
     // Only what the user said yes to costs money.
     const tasks = [...paused(), ...pausingNow()].filter(({ account }) => !asksForMoney(account) || keys === true)
     // Each up to where it has to wait for something: whatever waits for nothing has gone on when this has them all.
@@ -278,7 +290,7 @@ export class Pauses {
    * Goes on with one task, and notes what became of it. It waits only for its own agent, when that was stopped already
    * and ends, and for what its other logins have left. Between its last look at the task and its start nothing waits.
    */
-  async #goOn(chatId: string, { id, began, all, byName, result, looked }: Each): Promise<void> {
+  async #goOn(chatId: string, { id, began, all, byName, byHand, result, looked }: Each): Promise<void> {
     const title = this.#store.findChat(chatId)?.title ?? ''
     const stays = (reason: Failed['reason'], why: string, until: number | null = null) =>
       void result.failed.push({ chatId, title, reason, why, ...(until === null ? {} : { until }) })
@@ -298,11 +310,18 @@ export class Pauses {
     }
     // "Resume all" chooses no account, so it never goes on with one that was paused since: another login does, like at
     // that pause. What the user began by hand on a paused account goes on there, and so does what they resume by name.
-    const moves = (account: Account, turn: Turn) => !byName && isPaused(account) && !chosenWhilePaused(account, turn)
+    // The same holds for an API key that is not ticked for its task, or whose budget is used up: by name a small step may
+    // still fit. Of those without a budget they were asked.
+    const closedIn = (account: Account, turn: Turn): { why: string; helps: string } | null => {
+      if (!byName && isPaused(account) && !chosenWhilePaused(account, turn))
+        return { why: `${account.label} is paused`, helps: 'Continue in its chat goes on with it all the same.' }
+      const closed = byHand || account.budget === null ? null : closedKeyIn(this.#store, chatId, account)
+      return closed && { why: firstUpper(closed.why), helps: `${closed.helps}, or choose another account.` }
+    }
     // With what was chosen for it since, which counts more than what worked there last.
     const goesOnAs = (turn: Turn | null | undefined) => turn && this.#store.goesOnAs(turn)
     const first = goesOnAs(this.#store.findChat(chatId)?.lastTurn)
-    if (first && moves(this.#store.getAccount(first.accountId), first) && maySwitch(this.#store, chatId)) {
+    if (first && closedIn(this.#store.getAccount(first.accountId), first) && maySwitch(this.#store, chatId)) {
       const account = this.#store.getAccount(first.accountId)
       const looking = looked.get(account.id) ?? this.#runner.checkOthers(account)
       looked.set(account.id, looking)
@@ -316,18 +335,15 @@ export class Pauses {
     if (all && this.#store.heldWithBot(chatId)) return stays('bot', WITH_BOT)
     if (this.#runner.hangs(chatId)) return stays('hangs', STILL_THERE)
     const own = this.#store.getAccount(turn.accountId)
-    // By name it is tried all the same: a small step may still fit.
-    if (!byName && isUsedUp(own))
-      return stays('login', `${usedUp(own)}. Set a higher one in Settings › Accounts, or choose another account.`)
     const { model, effort } = turn
     let accountId = own.id
-    if (moves(own, turn)) {
+    const closed = closedIn(own, turn)
+    if (closed) {
       const switches = maySwitch(this.#store, chatId)
       const other = switches ? inPlaceOf(this.#store, chatId, own, model)[0] : undefined
       if (!other) {
         const why = switches ? 'no other account can go on with it now' : 'going on with another account is off'
-        const words = `${own.label} is paused, and ${why}. Continue in its chat goes on with it all the same.`
-        return stays('login', words, own.pause?.until ?? null)
+        return stays('login', `${closed.why}, and ${why}. ${closed.helps}`, own.pause?.until ?? null)
       }
       accountId = other.id
     }
@@ -384,12 +400,15 @@ interface Each {
   began: number
   /** It is "Resume all". */
   all: boolean
-  /** The user named the tasks one by one, so each goes on with the account that it had. */
+  /** The user named the tasks one by one, so each goes on with the account that it had. `byHand`: and did it themselves. */
   byName: boolean
+  byHand: boolean
   result: { resumed: string[]; workOn: string[]; waits: Waits[]; failed: Failed[] }
   /** The accounts whose other logins were asked for what they have left, each once. */
   looked: Map<string, Promise<void>>
 }
+
+const firstUpper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** Why a task stays that the user paused after they asked for this, whether it was paused before or worked. */
 const PAUSED_SINCE = 'You paused it meanwhile.'

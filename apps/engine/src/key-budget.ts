@@ -40,9 +40,10 @@ const LEAST_USD = 0.01
 /**
  * Why an agent may not spend more with a key now. `used`: its budget has no room for one more step. `held`: what is left
  * is held for others that work with it now. `asks`: it has no budget, so the user is asked how much the task may spend.
+ * `unticked`: whatever its budget has, only the user lets a task work with it there (`untickedKey` in vecdo-bot-rules.ts).
  */
 export interface Over {
-  is: 'used' | 'held' | 'asks'
+  is: 'used' | 'held' | 'asks' | 'unticked'
   why: string
 }
 

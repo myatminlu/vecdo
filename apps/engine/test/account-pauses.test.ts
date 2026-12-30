@@ -390,7 +390,7 @@ test('a task goes on with its API key when its pause is taken back, as long as i
   })
   await other.has('notice')
   expect(other.notices().map(({ text }) => text)).toEqual([
-    'Key is not paused any more, but the task does not go on with it by itself, because the budget of "Key" for this month is used up. Press Continue to go on with it, or choose another account.',
+    'Key is not paused any more, but the task does not go on with it by itself, because the budget of "Key" for this month is used up. Set a higher one in Settings › Accounts or choose another account, then press Continue.',
   ])
   expect(await other.status()).toBe('paused')
   expect(other.turns()).toHaveLength(1)
@@ -786,6 +786,7 @@ const CASES: [string, Partial<Settings>, (world: World) => Promise<string | null
       const changes: Script = async function* (input) {
         const { writeFileSync } = await import('node:fs')
         writeFileSync(join(input.cwd, 'new.txt'), 'New\n')
+        yield { type: 'text.delta', text: 'Changed.' }
         yield { type: 'turn.finished' }
       }
       await mine.start('Change it', changes)

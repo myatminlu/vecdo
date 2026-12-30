@@ -53,8 +53,9 @@ test.each(MODES)(
     let tries = 0
     plan.tasks.set('Try', async function* () {
       yield { type: 'cost', usd: 3 }
-      if (tries++ < 2) yield { type: 'turn.failed', reason: 'network', message: 'fetch failed' }
-      else yield { type: 'turn.finished' }
+      if (tries++ < 2) return yield { type: 'turn.failed', reason: 'network', message: 'fetch failed' }
+      yield { type: 'text.delta', text: 'Tried.' }
+      yield { type: 'turn.finished' }
     })
     await say(one.id, 'First')
     await afterTurns(world, one.id, 1)

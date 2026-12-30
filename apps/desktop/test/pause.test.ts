@@ -1,6 +1,16 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { Chat, ChatEvent, FailureReason, PauseState, Resumed, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
+import {
+  type Chat,
+  type ChatEvent,
+  type FailureReason,
+  goesOnAt,
+  type PauseState,
+  type Resumed,
+  type Turn,
+  type TurnEvent,
+  type Workspace,
+} from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test } from 'vitest'
@@ -16,7 +26,7 @@ import {
 } from '../src/renderer/shell/pause-plan.ts'
 import { DEFAULT_VIEW, isUnreadChat, type Task, tabMark, taskGroups } from '../src/renderer/shell/plan.ts'
 import { applyChange, NO_DATA } from '../src/renderer/state/engine-state.ts'
-import { transcript } from '../src/renderer/task/transcript.ts'
+import { type Block, transcript } from '../src/renderer/task/transcript.ts'
 
 // Pause all, Pause selected and Resume all (design B1): what the row of the sidebar and the banner say in each state,
 // what is asked before something happens, and that a question is answered with the same request, never a second one.
@@ -168,27 +178,52 @@ test('the chat says that the user paused it and when, and each time Vecdo tries 
   ])
 })
 
-test('after the last try the chat offers Continue, but not after an error that trying again cannot fix', async () => {
+/** How the chat shows the end of its last turn, as the window draws it. */
+async function endOf(note: Extract<Block, { type: 'note' }>['note']): Promise<string> {
   const { Conversation } = await import('../src/renderer/task/Conversation.tsx')
   const { renderToStaticMarkup } = await import('react-dom/server')
-  const ended = (reason: FailureReason) =>
-    renderToStaticMarkup(
-      createElement(Conversation, {
-        blocks: [{ type: 'note', key: 'n1', note: { kind: 'failed', reason, message: 'It still fails.' } }],
-        nameOf: () => ({ name: 'Echo', account: null }),
-        turn: null,
-        folder: null,
-        onContinue: () => {},
-        skills: [],
-        onOpenSkill: () => {},
-      }),
-    )
-  for (const passing of ['network', 'overloaded', 'rate', 'crashed', 'other'] as const) {
-    expect(ended(passing), passing).toContain('Continue')
+  return renderToStaticMarkup(
+    createElement(Conversation, {
+      blocks: [{ type: 'note', key: 'n1', note }],
+      nameOf: () => ({ name: 'Echo', account: null }),
+      turn: null,
+      folder: null,
+      onContinue: () => {},
+      skills: [],
+      onOpenSkill: () => {},
+    }),
+  )
+}
+
+test('after the last try the chat offers Continue, but not after an error that trying again cannot fix', async () => {
+  const ended = (reason: FailureReason) => endOf({ kind: 'failed', reason, message: 'It still fails.' })
+  // At a limit it says so only where Vecdo does not go on by itself, so once that has reset the user does.
+  for (const passing of ['network', 'overloaded', 'rate', 'crashed', 'other', 'limit'] as const) {
+    expect(await ended(passing), passing).toContain('Continue')
   }
-  for (const lasting of ['invalid', 'auth', 'model_unavailable', 'checks', 'limit'] as const) {
-    expect(ended(lasting), lasting).not.toContain('Continue')
+  for (const lasting of ['invalid', 'auth', 'model_unavailable', 'checks'] as const) {
+    expect(await ended(lasting), lasting).not.toContain('Continue')
   }
+})
+
+test('a chat at a limit says for which login it waits and when it goes on, and offers Continue only where that helps', async () => {
+  const until = Date.now() + 3 * 60 * 60_000
+  const line = { kind: 'waits', at: AT, said: 'You have hit your limit', accountId: 'a', until, over: false } as const
+  const waits = await endOf(line)
+  expect(waits).toContain(`Echo is at its limit. ${goesOnAt(until)}`)
+  // The words of the provider are still there for who rests the mouse on it.
+  expect(waits).toContain('title="You have hit your limit"')
+  expect(waits).not.toContain('Continue')
+  expect(await endOf({ ...line, until: null, waitsFor: 'signIn' })).toMatch(/Echo is signed out\..*goes on by itself\./)
+  // What is kept for the user is theirs to use.
+  expect(await endOf({ ...line, waitsFor: 'kept' })).toMatch(/press Continue\..*<button[^>]*>Continue</)
+  const over = await endOf({ ...line, waitsFor: 'kept', over: true })
+  expect(over).toContain('Echo reached its limit at ')
+  expect(over).not.toContain('Continue')
+  // An API key at the end of its budget: the chat waits for another account, and it was the key that stopped it.
+  const key = { ...line, reached: 'key' }
+  expect(await endOf(key)).toContain(`Echo is at its limit. ${goesOnAt(until)}`)
+  expect(await endOf({ ...key, over: true })).not.toContain('Echo reached its limit')
 })
 
 /** The row, the banner and the dialogs as the window shows them, with an engine that answers what the test says. */

@@ -31,6 +31,7 @@ async function wants(
   let came: unknown
   const script: Script = async function* () {
     came = await wanted(place(), { id, chatId: chat.id } as Turn).catch((error: unknown) => error)
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   }
   plan.owner = [script]

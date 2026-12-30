@@ -209,6 +209,33 @@ test('Pause all waits for the step that runs, and Resume all goes on where the t
   await ended(events, 2)
 })
 
+test('two windows that resume at once start one turn, also when the user writes in a third one in that moment', async () => {
+  const { accountId, engine, inputs, task, pause } = await setup()
+  const { chat, events, start, turns, has } = await task('Build')
+  const { script, release } = step()
+  await start('Build it', script)
+  await has('tool.started')
+  await pause([chat.id])
+  release()
+  await ended(events)
+
+  const windows = await Promise.all([connect(engine()), connect(engine()), connect(engine())])
+  const message = { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'And the tests' }
+  await Promise.all([
+    windows[0].request('pause.resume', { id: randomUUID(), chatIds: [chat.id] }),
+    windows[1].request('pause.resume', { id: randomUUID(), chatIds: null }),
+    windows[2].request('turn.start', message),
+  ])
+  await vi.waitFor(() => expect(inputs).toHaveLength(2), PATIENTLY)
+  await moment()
+  // Whatever came first began it, and what the user wrote is in it, once.
+  expect(turns()).toHaveLength(2)
+  expect(inputs).toHaveLength(2)
+  expect(events.filter(({ event }) => 'text' in event && event.text === message.text)).toHaveLength(1)
+  await pause([chat.id])
+  await ended(events, 2)
+})
+
 test('a step that does not end in time is cut off, and the agent is told that nobody knows how it ended', async () => {
   const { inputs, task, pause, resume } = await setup({ pauseGraceMs: 150 })
   const { chat, events, start } = await task('Deploy')
@@ -474,6 +501,7 @@ test('Resume all goes on with an API key as far as its budget, and asks nothing'
   const other = await task('Other', keyId)
   await other.start('Spend it', async function* () {
     yield { type: 'cost', usd: 5 }
+    yield { type: 'text.delta', text: 'Spent.' }
     yield { type: 'turn.finished' }
   })
   await ended(other.events)
@@ -483,7 +511,7 @@ test('Resume all goes on with an API key as far as its budget, and asks nothing'
     failed: [
       {
         ...{ chatId: paid.chat.id, title: 'Paid', reason: 'login' },
-        why: 'The budget of "Paid" for this month is used up ($5). Set a higher one in Settings › Accounts, or choose another account.',
+        why: 'The budget of "Paid" for this month is used up, and going on with another account is off. Set a higher one in Settings › Accounts, or choose another account.',
       },
     ],
   })
