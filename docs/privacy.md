@@ -54,7 +54,7 @@ These runs use your logins and your limits, and they send what they need to the 
 
 ## What Vecdo itself connects to
 
-The last three, MCP servers, the browser and your voice, can carry what is in your code or your tasks. The others carry none of it. Each host also sees your IP address, as with every connection.
+The last three, MCP servers, the browser and your voice, can carry what is in your code or your tasks. The others carry none of it, but for the names of your repositories and branches, which go to their own server, and your commits when **Undo** puts back a push. Each host also sees your IP address, as with every connection.
 
 | What | Where | When | Turn it off |
 |---|---|---|---|
@@ -63,8 +63,10 @@ The last three, MCP servers, the browser and your voice, can carry what is in yo
 | Git, on a Windows without it | Git for Windows on GitHub, or `winget` | Once, when it is needed | Install git yourself before |
 | What your logins have left, and their models | The company of each login, asked through its own program | When the app opens, every ten minutes while it is open, when you come back to it, and at a limit | Remove the login |
 | Whether the internet is there | `api.anthropic.com`, `chatgpt.com` or `antigravity.google`, or your proxy. The connection is opened and closed, and nothing is sent in it | Before a task goes on, like after a lost connection | Start the engine with `VECDO_NET_PROBE=off` |
-| `git fetch` | The server of your repository, with your own git login | When a task starts, when you open the menu of branches, and at most every two minutes while you look at the changes of a task. This only gets what is new. Vecdo itself writes there only when you press **Undo** for a push that it kept | There is no switch |
-| The GitHub CLI, `gh`, with its own login | GitHub | For the list of your repositories, before some commands that change branches on the server, and for what you turned on: the Decider, Vecdo Bot, merges by Vecdo and automations that watch GitHub. `gh` has [telemetry of its own](https://docs.github.com/en/github-cli/github-cli/github-cli-telemetry), which Vecdo does not turn off | Do not sign in to `gh`. For its telemetry: `gh config set telemetry disabled` |
+| Cloning a repository | The address that you give or choose, with your own git login | When you clone one in the app | Clone it yourself and add the folder |
+| Asking the server of a repository what is new, mostly with `git fetch` | That server, with your own git login | When you choose a project for a new conversation, start a task, open or sync the branches, bring main into a task or look for finished tasks. At most every two minutes while you look at the changes of a task. Before a merge by Vecdo, and before a command that rewrites or deletes a branch there. Now and then when **Clean up by itself** is on | There is no switch |
+| Writing to that server | The same | Vecdo itself pushes only when you press **Undo** for a push that it kept. It also merges pull requests, with `gh`, see the next row. What agents push is [above](#what-the-agents-send) | Do not press it. When Vecdo merges is under [Full permission](../README.md#full-permission) and [The Decider](../README.md#the-decider) |
+| The GitHub CLI, `gh`, with its own login | GitHub | For the list of your repositories, before some commands that change branches on the server, and for the Decider, Vecdo Bot, automations that watch GitHub, and a merge that you asked for or let Vecdo do. All of it reads there, but the merge. `gh` has [telemetry of its own](https://docs.github.com/en/github-cli/github-cli/github-cli-telemetry), which Vecdo does not turn off | Do not sign in to `gh`. For its telemetry: `gh config set telemetry disabled` |
 | Packages of your project | Where your package manager gets them, like npm | Before the checks, when they are missing | `vecdo checks off` in the project |
 | The image of a container | Where Docker gets it | Only when you set one with `vecdo ci set` | Do not set one |
 | Skills | GitHub, or the git server that you name | When you add or update one | Do not add one from there |
@@ -96,7 +98,10 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | Chats, questions, projects, settings, costs | `data.db` | Until you delete the task. Its words go then. Its name, the questions and permissions of its agents, and what it cost stay. Older copies that lie beside it, `data.db.…`, go with a button in Settings › Storage |
 | All that the agents said in each run, with what they read | `logs` | Until you delete the task, or press the button for logs older than a week in Settings › Storage |
 | The folders of the tasks | `workspaces` | Until you archive or delete the task |
-| Copies for Undo | `backups` | The copies before each message until you delete the task. What a command took away for 7 days |
+| Copies before each message, for Undo: the files of the task, also those that were never committed, and all branches of the repository, but not what git ignores | `backups` | **They stay when you delete the task.** Vecdo then only forgets under which name they are. Their content stays in a git folder there, which Vecdo never cleans up, and **Compact** does not take it either. It goes with **Remove from Vecdo** on the project. That of another repository that you linked to the project stays even then |
+| What a command took away, and `.env` files as they were before an agent changed them, for Undo | `backups/kept` | 7 days. Branches and commits also stay in the git folder of the row above |
+| Vecdo's own history of a project folder that has no git: a second copy of its files with earlier versions, but not of folders like `node_modules` | `folders` | Until you press **Remove from Vecdo** on the project. **It stays when you delete a task** |
+| Temporary files of Claude Code, like what its commands in the background printed | `claude-tmp` | Vecdo removes those of a task when its engine starts and nothing in them changed for a week. A folder with very many files can stay |
 | Notes, your rules, what agents learned, pages that they showed | `context` | Those of a task until you delete it. Rules and memory of a project also stay after **Remove from Vecdo** |
 | Files that you add to messages | `attachments` | Until you delete the task |
 | Passwords and keys of a task | `secrets`, readable only by your account | Until you delete the task |
@@ -104,9 +109,10 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | Logins that you added | `accounts` | **The folder stays when you remove the login** |
 | The log of the engine | `engine.log` | It is not deleted by itself |
 | The window, drafts, and the cookies and sign-ins of the browser in the app | `~/Library/Application Support/Vecdo`, on Windows `%APPDATA%\Vecdo` | Cookies and sign-ins until **Clear browsing data** in the ··· menu of the browser |
-| API keys, and the sign-ins of MCP servers | The keychain of macOS under "Vecdo", or the Credential Manager of Windows under "Vecdo/" | Until you remove the key or the server |
+| The API keys of your accounts, and the sign-ins of MCP servers | The keychain of macOS under "Vecdo", or the Credential Manager of Windows under "Vecdo/" | Until you remove the key or the server |
+| Your key of Google AI Studio for the voice | A file in `device-keys`, sealed with what macOS or Windows keeps for the app. Where the system cannot seal it, it is not written down | Until you remove it in Settings › Voice and spelling |
 
-In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The logins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
+In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. The logins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
 
 **Save diagnostics** in Settings › General makes a file for somebody who helps you. Vecdo sends it nowhere. It has parts of the newest task and its log unless you leave the task out, and Vecdo hides the secrets that it finds. Look through it before you send it.
 
@@ -130,7 +136,7 @@ The programs of the agents, and what they keep in folders like `~/.claude`, `~/.
 - **What stands in each request**, like the version of the app or the system, was not looked at, but for the random number on Windows. That one was read in the code of the updater.
 - **What the programs of the agents send** is what their companies say. It was not checked.
 - **Windows:** nothing on this page was tried there.
-- **Deleted data:** whether it can still be found on the disk was not checked.
+- **Deleted data:** the table says what Vecdo itself leaves behind. Whether a file that it did remove can still be found on the disk was not checked.
 - **The steps to delete all of it** come from the code and were not tried from start to end.
 
 Is something missing or wrong here? Please [open an issue](https://github.com/myatminlu/vecdo/issues). A security problem you [report privately](../SECURITY.md).
