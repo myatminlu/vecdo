@@ -705,7 +705,7 @@ export class Decisions {
     const stops = stopsTooMuch(command, shell)
     if (stops) return { allowed: false, message: stops }
     const since = Date.now()
-    const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
+    const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, said, shell)
     const at = placeIn(workspace, folder)
     const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
     if (merged && 'told' in merged) return { allowed: false, message: merged.told, instead: 'way' }
@@ -840,11 +840,14 @@ export class Decisions {
           },
         })
         const isAsked = asked !== null && 'words' in asked
-        const isOther = async () =>
-          runsScript(found) &&
-          !isSameRun(found, (await this.#concernsOf(turn, command, workspace, folder, shell)).concerns)
-            ? CHANGED_SCRIPT
+        const isOther = async () => {
+          if (!runsScript(found) && !step.sends?.length) return null
+          const { concerns } = await this.#concernsOf(turn, command, workspace, said, shell)
+          if (runsScript(found) && !isSameRun(found, concerns)) return CHANGED_SCRIPT
+          return step.sends?.every((file) => concerns.some(({ sends }) => sends === file)) === false
+            ? CHANGED_FILE
             : null
+        }
         const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes()) ?? (await isOther())) : null
         if (changed) asked = { why: changed }
         // They may have stopped it, or taken it back, while it was looked at.
@@ -1194,14 +1197,14 @@ export class Decisions {
     turn: Turn,
     command: string,
     workspace: string | readonly string[],
-    folder: string | undefined,
+    folder: string | null | undefined,
     shell: Dialect,
     unguarded = false,
   ): Promise<{ concerns: Concern[]; taken: Taken[]; reached: Reached[] }> {
     const { found: read, reached: inVecdo } = this.#read(turn.chatId, command, workspace, folder, shell, unguarded)
     const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const { judged, starts, ...databases } = read
-    const more = this.#more(turn, command, workspace, folder, shell, { unguarded, judged, starts })
+    const more = this.#more(turn, command, workspace, folder ?? undefined, shell, { unguarded, judged, starts })
     const concerns = [...judged, ...more]
     if (inVecdo) this.#gate?.touched(turn.chatId)
     if (!concerns.some((concern) => concern.worktree)) return { concerns: bySeverity(concerns), ...databases }
@@ -1258,7 +1261,7 @@ export class Decisions {
     chatId: string,
     command: string,
     workspace: string | readonly string[],
-    folder: string | undefined,
+    folder: string | null | undefined,
     shell: Dialect,
     unguarded = false,
   ) {
@@ -2253,6 +2256,8 @@ const isSameRun = (before: readonly Concern[], now: readonly Concern[]): boolean
     return isSame && title === now[n]?.title && rule === now[n]?.rule
   })
 const CHANGED_SCRIPT = 'What it runs changed while Vecdo looked at it.'
+/** The same of the file that a copy sends, like with a link in its place. */
+const CHANGED_FILE = 'The file that it sends became something else while Vecdo looked at it.'
 const INTO_MAIN =
   'What goes into the main branch goes there only by an ordinary command of its task, where Vecdo looks at exactly what goes in, and never outside the data guard.'
 

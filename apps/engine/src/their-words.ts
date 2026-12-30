@@ -1,4 +1,4 @@
-import { basename, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import type { Passed, TextChip, Turn } from '@vecdo/protocol'
 import { answerSubject, CONTINUE, wordsSubject, writerOf } from '@vecdo/protocol'
 import { type Checker, TOO_MUCH } from './checker.ts'
@@ -9,9 +9,20 @@ import { hidesOnlyValues, withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { readsOnly } from './over-there.ts'
 import { plainYes } from './plain-yes.ts'
+import { isInside } from './platform.ts'
 import { taskGoesBy } from './references.ts'
 import { ownRepository, remotesOf, repositoryNamed } from './remotes.ts'
-import { namePattern, namesPlace, type Place, placesAt, placesOf, setsPlace, speaksOf } from './step-names.ts'
+import {
+  namePattern,
+  namesFile,
+  namesPlace,
+  type Place,
+  pathsTo,
+  placesAt,
+  placesOf,
+  setsPlace,
+  speaksOf,
+} from './step-names.ts'
 import type { ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
@@ -133,7 +144,7 @@ export interface TheirStep {
   warns?: readonly string[]
   /** The commands that it runs from a script, or behind another program, as the engine read them there (`ranIn`). */
   runs?: readonly string[]
-  /** The files that a copy to another computer sends, which a "yes" has to have read of. */
+  /** The files that a copy to another computer sends, by their whole paths, which a "yes" has to have read of. */
   sends?: readonly string[]
   /** Where a command runs, from the folder of the task. `null`: in that folder. */
   folder?: string | null
@@ -215,8 +226,8 @@ interface Counts {
   speaks: (text: string) => boolean
   /** Where the step goes and to whom, but for what is the task's own. */
   places: readonly Place[]
-  /** What it sends from here to another computer, by its name. */
-  sent: readonly Place[]
+  /** The files that it sends from here to another computer, and whether words name exactly that one. */
+  sent: readonly { text: string; isNamedIn: (said: string) => boolean }[]
   /** The line itself, of a step outside the guard of which only words count that have it. */
   exactly: string | null
   /** What the agent may have changed since they wrote, that this step runs, or puts where something else runs it. */
@@ -536,7 +547,7 @@ export class TheirWords {
         of === chatId || namesIt({ text: own, chips }, { ...target, projectId: null, project: null }),
       speaks: (text) => speaksOf(text, step),
       places: beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs),
-      sent: (step.sends ?? []).map((file) => ({ text: file, ways: [file, basename(file)] })),
+      sent: (step.sends ?? []).map((path) => fileSent(path, workspace.path)),
       exactly: beyond === 'exactly' ? step.line : null,
       runs: beyond === 'exactly' ? 'this command' : (beyond?.runs ?? null),
       about: (one) => this.#aboutAnother(one, target),
@@ -831,7 +842,7 @@ export class TheirWords {
     const { outside } = counts
     const last = written.at(-1)
     const unnamed = counts.places.filter((place) => !last || last.isShown || !namesPlace(saidIn(last), place))
-    const sends = counts.sent.filter((file) => last && !last.isShown && !namesPlace(saidIn(last), file))
+    const sends = counts.sent.filter(({ isNamedIn }) => last && !last.isShown && !isNamedIn(saidIn(last)))
     const unsaid = unnamed.slice(0, MOST_NAMED).map(({ text }) => named(text))
     const more = unnamed.length - unsaid.length
     const no = Math.max(...this.#hears(chatId).map(counts.no))
@@ -1094,6 +1105,13 @@ const bare = (text: string): Whose => ({
   ...{ about: [], seen: [], to: [] },
 })
 
+/** A file that a copy sends, as it is called from the folder of the task. */
+function fileSent(path: string, folder: string): Counts['sent'][number] {
+  const [near = path, , ...whole] = pathsTo(path, folder)
+  const text = isInside(folder, path) ? near : (whole[0] ?? path)
+  return { text, isNamedIn: (said) => namesFile(said, path, folder) }
+}
+
 /**
  * Why words of theirs cannot ask for a step, for them. `null`: they may. It says only what is so: how they get it done
  * all the same, Vecdo tells them once beside the step itself (left-steps.ts), so that no sentence is promised here that is
@@ -1141,7 +1159,7 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   const unnamed = isOlder || !speaks(one.byHand) ? places.find(isUnnamed) : undefined
   if (!unnamed) {
     // Who orders a copy seldom says the name of the file, but a "yes" is one only to what they read of.
-    const unread = speaks(one.byHand) ? undefined : sent.find((file) => !namesPlace(said, file))
+    const unread = speaks(one.byHand) ? undefined : sent.find(({ isNamedIn }) => !isNamedIn(said))
     return unread ? `It sends “${inLine(unread.text, 200)}”, which your words do not name.` : null
   }
   if (unnamed.ways.length === 0)

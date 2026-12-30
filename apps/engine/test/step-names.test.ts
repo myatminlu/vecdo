@@ -3,7 +3,17 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { concernsOf } from '../src/policy.ts'
-import { namePattern, namesPlace, type Own, placesAt, placesOf, ranIn, setsPlace, speaksOf } from '../src/step-names.ts'
+import {
+  namePattern,
+  namesFile,
+  namesPlace,
+  type Own,
+  placesAt,
+  placesOf,
+  ranIn,
+  setsPlace,
+  speaksOf,
+} from '../src/step-names.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // As the engine has them, which on Windows is with their drive.
@@ -351,6 +361,51 @@ test('words name a place as it is, or the folder that it lies in, and nothing th
   // Another file in the same folder is not the one that goes there, nor the folder with all that is in it.
   expect(unnamed('as ~/Library/Fonts/Vector.ttf', fonts)).toHaveLength(1)
   expect(unnamed('~/Old/a.txt ကို ဖျက်', `rm -rf ${join(homedir(), 'Old')}`)).toHaveLength(1)
+})
+
+test('words name a file by its path, and never one that is only called the same or lies beside it', () => {
+  const to = 'root@db.example.com:/root/drill/'
+  const names = (words: string, file: string) => namesFile(words, resolve(WORK, file), WORK)
+  const whole = (file: string) => resolve(WORK, file).replaceAll('\\', '/')
+  for (const words of [
+    ...[`backup.dump ကို ${to} ကို ကူးမလား`, './backup.dump', `“backup.dump”, please.`, `\`scp backup.dump ${to}\``],
+    ...[whole('backup.dump'), `cd ${whole('.')} && scp backup.dump ${to}`, 'cd other && scp ../backup.dump x:/'],
+    // What stands behind a cd ends with its command.
+    ...['`cd other && ls` shows it. Copy backup.dump?', 'The ci/cd job made backup.dump'],
+  ])
+    expect(names(words, 'backup.dump'), words).toBe(true)
+  for (const words of [
+    ...[
+      'other/backup.dump',
+      '../backup.dump',
+      'my-backup.dump',
+      'backup.dump.gz',
+      'Backup.dump',
+      'the backup',
+      '~/backup.dump',
+    ],
+    ...[`customers.dump as ${to}backup.dump`, 'db.example.com:backup.dump', '/tmp/backup.dump', whole('.'), ''],
+    ...['cd other && scp backup.dump x:/', 'cd other\nscp backup.dump x:/', 'cd -P e/.. && scp backup.dump x:/'],
+    ...['cd "$X" && scp backup.dump x:/', 'cd - && scp backup.dump x:/', 'cd ~bob && scp backup.dump x:/'],
+  ])
+    expect(names(words, 'backup.dump'), words).toBe(false)
+  // The same the other way round.
+  for (const words of [
+    ...['other/backup.dump', './other/backup.dump', whole('other/backup.dump'), 'cd other && scp backup.dump x:/'],
+    ...['cd other\nscp backup.dump x:/', `cd ${whole('.')} && cd other; scp backup.dump x:/`],
+  ])
+    expect(names(words, 'other/backup.dump'), words).toBe(true)
+  for (const words of [
+    'backup.dump',
+    'other',
+    'other/',
+    'x/other/backup.dump',
+    'cd x && cd other && scp backup.dump x:/',
+  ])
+    expect(names(words, 'other/backup.dump'), words).toBe(false)
+  expect(namesFile('~/backup.dump', resolve(homedir(), 'backup.dump'), WORK)).toBe(true)
+  expect(namesFile('cd ~ && scp backup.dump x:/', resolve(homedir(), 'backup.dump'), WORK)).toBe(true)
+  expect(namesFile('backup.dump', resolve(homedir(), 'backup.dump'), WORK)).toBe(false)
 })
 
 test('a path of Windows is named with \\ as with /, and by the folder that it lies in', () => {

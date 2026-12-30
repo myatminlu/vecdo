@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, vi } from 'vitest'
@@ -141,6 +141,7 @@ async function drills(
   await world.has('Drill', 'finished')
   return {
     ...world,
+    own: () => folderOf(world, drill.workspaceId),
     /** What its agent said, which is what it was told of each line. */
     heard: () => wordsOf(world, drill.id),
     /** What went on by their words. */
@@ -183,7 +184,61 @@ test('case 3: nor for anything that stands beside the copy in its line, or does 
   expect(checks()).toEqual([])
 })
 
-test.each(['.env', '~/.ssh/id_ed25519', 'server.pem'])(
+/** Their yes to a card that says this, in a task that has files of one name in two folders, and what it lets go. */
+async function twoOfOneName(asks: string, lines: readonly string[]) {
+  const { plan, own, writes, went, checks } = await drills([], { asks })
+  const folder = await own()
+  mkdirSync(join(folder, 'other'))
+  for (const name of ['backup.dump', 'other/backup.dump']) writeFileSync(join(folder, name), name)
+  plan.checks = lines.map(() => agreed('လုပ်ပါ'))
+  await writes('ဆက်လုပ်', ...lines)
+  return { went: await went(), looked: checks().length }
+}
+const [OTHER, FROM_OTHER] = [COPIES.replace('backup', 'other/backup'), `cd other && ${COPIES}`]
+
+test('case 3: nor for a file in another folder that is called the same, also where nobody says in which one it runs', async () => {
+  const lines = [OTHER, FROM_OTHER, `${COPIES} — in: ?`, COPIES]
+  const { went, looked } = await twoOfOneName(`backup.dump ကို ${DRILL}`, lines)
+  expect(went).toEqual([COPIES])
+  expect(looked).toBe(1)
+})
+
+test.each([`other/backup.dump ကို ${DRILL}`, `\`${FROM_OTHER}\` နဲ့ backup`])(
+  'case 3: a yes to “%s” is one for the file in that folder alone',
+  async (asks) => {
+    const { went, looked } = await twoOfOneName(asks, [COPIES, FROM_OTHER, OTHER])
+    expect(went).toEqual([FROM_OTHER, OTHER])
+    expect(looked).toBe(2)
+  },
+)
+
+test('case 3: of what they wrote themselves the check hears that it is another file than the one that they named', async () => {
+  const { plan, writes, went, checks } = await drills([], { answer: 'မလုပ်သေးနဲ့', asks: 'အဲဒီ ဖိုင်' })
+  plan.checks = [says('no', 'It is another file.')]
+  await writes(`backup.dump ကို ${DRILL} ကို ကူးလိုက်`, OTHER)
+  expect(await went()).toEqual([])
+  expect(plan.checks).toEqual([])
+  expect(checks().at(-1)?.text).toMatch(/It sends "other\/backup\.dump"/)
+})
+
+notOnWindowsYet('case 3: a file that becomes a link while Vecdo looks at their words is not copied', async () => {
+  const { plan, own, writes, went, heard } = await drills([])
+  const folder = await own()
+  writeFileSync(join(folder, 'customers.txt'), 'who they are')
+  plan.checks = [
+    async function* () {
+      symlinkSync(join(folder, 'customers.txt'), join(folder, 'backup.dump'))
+      yield { type: 'text.delta', text: agreed('လုပ်ပါ') }
+      yield { type: 'turn.finished' }
+    },
+  ]
+  await writes('ဆက်လုပ်', COPIES)
+  expect(plan.checks).toEqual([])
+  expect(await went()).toEqual([])
+  expect(await heard()).toContain('Nothing of this has run')
+})
+
+test.each(['.env', '~/.ssh/id_ed25519', 'server.pem', '.npmrc', 'terraform.tfstate'])(
   'case 3: %s is not copied there, also when the card named it',
   async (file) => {
     const { went, checks } = await drills([`scp ${file} ${DRILL}`], { file })
