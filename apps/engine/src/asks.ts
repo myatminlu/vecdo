@@ -221,7 +221,8 @@ export function asksText({ asks, dropped }: Pick<OpenAsks, 'asks' | 'dropped'>, 
 const STAYS = 'Left to you: '
 const DROPPED = 'You dropped: '
 
-const wordsOf = ({ text, options }: Pick<Ask, 'text' | 'options'>): string =>
+/** A question with its choices, in one line. */
+export const wordsOf = ({ text, options }: Pick<Ask, 'text' | 'options'>): string =>
   inLine(options.length > 0 ? `${text} (${options.join(' · ')})` : text, ASK_LETTERS)
 const plain = (text: string) =>
   text
@@ -470,6 +471,10 @@ export function leftToThem(
     .toSorted((a, b) => b.at - a.at)
 }
 
+/** What of a chat stands on their list now, which "Drop" takes away. `undefined`: nothing. */
+export const leftIn = (store: Store, chat: Chat, now: number): BotLeft | undefined =>
+  leftToThem(store, [chat], () => ({ name: '', project: '' }), now)[0]
+
 /**
  * "Drop": the user does not want what a chat asks them on their list, as they saw it then. It is their no to these
  * questions, on every device: they are not listed again, nor when the bot writes there or their task asks them once more,
@@ -477,7 +482,7 @@ export function leftToThem(
  * whether they are dropped: not when something else stands there now, which the user has not seen.
  */
 export function dropLeft(store: Store, chat: Chat, seen: number, now: number): boolean {
-  const [left] = leftToThem(store, [chat], () => ({ name: '', project: '' }), now)
+  const left = leftIn(store, chat, now)
   if (!left) return true
   if (left.at > seen) return false
   for (const ask of left.asks) {

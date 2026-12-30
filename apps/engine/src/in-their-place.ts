@@ -13,7 +13,7 @@ import type { Checker } from './checker.ts'
 import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
 import { needOf } from './levels.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
-import type { Store } from './store.ts'
+import type { KnownPull, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -34,7 +34,8 @@ import { answeredFor, answersTo, ownWords, type Whose, whoseWords } from './whos
 // - The bot, fooled by such a text, calls a tool in a turn in which they wrote about something else. An independent check
 //   sees only their words and exactly what would be done, in the words of the engine, and has to say a clear yes. It never
 //   sees why the bot wants it, nor what it read.
-// - The names in it were chosen by an agent. The check gets them quoted, as names.
+// - The names in it were chosen by an agent. The check gets them quoted, as names. Which pull requests a task has, by
+//   which people call it, it hears from GitHub and never from a task.
 // - The bot gives itself more. Full permission, its brakes, its logins and what it leads are all `askedNow`, and
 //   what a device has to sign is signed by the app of the user and not by the engine (`Connection.inTheirPlace`).
 // - It goes on after Stop. Nothing here is done while the bot is stopped, but what ends that, by words after the stop.
@@ -506,8 +507,12 @@ export class InTheirPlace {
 
   /** What the engine knows of it, for the check. */
   #facts(turn: Turn, { back }: Row<never>, things: Thing[], before: string | undefined): string[] {
+    const pulls = things.some(({ kind }) => kind === 'task') ? this.#pulls() : []
     return [
-      ...things.map(({ given, kind, name }) => `${given} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`),
+      ...things.map(({ id, given, kind, name }) => {
+        const is = `${given} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`
+        return kind === 'task' ? `${is}${pullsText(pulls.filter(({ workspaceId }) => workspaceId === id))}` : is
+      }),
       // Quoted, because a value of a task can have been written by an agent.
       ...(before
         ? [`Until now it is, as a value of Vecdo and no word of theirs: ${JSON.stringify(shownValue(before))}`]
@@ -517,6 +522,12 @@ export class InTheirPlace {
         ? 'The agent that wants it read no text from outside in this turn, as far as Vecdo knows.'
         : 'The agent that wants it read text from outside in this turn, which may be what wants this.',
     ]
+  }
+
+  /** The pull requests of the tasks as GitHub said them last (vecdo-bot-pulls.ts). */
+  #pulls(): KnownPull[] {
+    const { list, others = [] } = this.#store.getPulls()
+    return [...list, ...others]
   }
 
   #request(method: Method, params: unknown, because: Because, still?: () => void): Promise<unknown> {
@@ -544,6 +555,24 @@ const rowOf = (does: Does): Row<never> =>
 
 /** How something was before, in one line and without what looks like a secret. */
 const shownValue = (before: string) => inLine(withoutSecrets(before), 400)
+
+/** So many pull requests of a task are told, the newest: one that works for long has many. */
+const PULLS = 20
+const PULL_IS: Partial<Record<KnownPull['state'], string>> = { merged: 'merged', closed: 'closed without a merge' }
+/**
+ * The pull requests of a task, for the check: people call it by them, like "the old question of #12", and its name does
+ * not say which it has. Only what GitHub said, by the branches of the task, so not a title, which an agent wrote.
+ */
+function pullsText(pulls: readonly KnownPull[]): string {
+  if (pulls.length === 0) return ''
+  const all = pulls.toSorted((a, b) => b.number - a.number)
+  const told = all.slice(0, PULLS).map(({ number, repo, state, at }) => {
+    const where = repo ? ` in ${inLine(repo, 120)}` : ''
+    return `#${number}${where}, ${PULL_IS[state] ?? 'open'} on ${clock(at)}`
+  })
+  const more = all.length - told.length
+  return `. Its own pull requests, as GitHub said them last: ${told.join('; ')}${more > 0 ? `; and ${more} older ones` : ''}`
+}
 
 const lower = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`
 

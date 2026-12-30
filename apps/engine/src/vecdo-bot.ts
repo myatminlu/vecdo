@@ -5,6 +5,7 @@ import {
   BOT_DEFAULTS,
   type BotAction,
   type BotAway,
+  type BotLeft,
   type BotNote,
   type BotSettings,
   type Change,
@@ -38,7 +39,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
-import { type Answered, asksSinceBack, asksText, dropLeft, handedBack, noteAsks, openAsks } from './asks.ts'
+import { type Answered, asksSinceBack, asksText, dropLeft, handedBack, leftIn, noteAsks, openAsks } from './asks.ts'
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
 import { BotGoals, type GoalsKnown } from './bot-goals.ts'
@@ -502,6 +503,12 @@ export class VecdoBot implements BotWakes {
     this.#store.changeAway({ time: isOver ? null : rest })
     this.#touch()
     return this.get()
+  }
+
+  /** What the task of a chat asked and stands on their list now, which "Drop" takes away. */
+  leftIn(chatId: string): BotLeft | undefined {
+    const chat = this.#store.findChat(chatId)
+    return chat && leftIn(this.#store, chat, this.#now())
   }
 
   /**
