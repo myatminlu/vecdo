@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { allOptions, type Client, clientValues, positionals, readSmall } from './databases.ts'
+import { isPlainMongo, MONGO_READS } from './mongo-reads.ts'
 import { type Call, programOf } from './shell.ts'
 
 /**
@@ -461,22 +462,15 @@ function redisEffect(args: readonly string[]): Effect | null {
   return REDIS_READS.has(command) ? 'read' : 'change'
 }
 
-/** What a script of mongosh may call, so that no word of JavaScript in it writes, like forEach(d => db.b.insertOne(d)). */
-const MONGO_READS =
-  /^(find|findOne|countDocuments|estimatedDocumentCount|count|distinct|aggregate|getIndexes|stats|getCollection|getCollectionNames|getCollectionInfos|getName|getSiblingDB|limit|skip|sort|project|projection|toArray|pretty|explain|hint|maxTimeMS|batchSize|collation|comment|readPref|readConcern|hasNext|next|itcount|size|objsLeftInBatch|ObjectId|ISODate|Date|NumberLong|NumberInt|NumberDecimal|Long|Int32|Decimal128|UUID|Timestamp|print|printjson|dataSize|storageSize|totalIndexSize|totalSize|isCapped|serverStatus|version|hostInfo)$/
-/**
- * What hides a word of a script of mongosh, like $out in "$o" + "ut" or "\x24out", or runs a text, and what calls a
- * function without its name right before a (: `drop?.()`, one with a remark between, `new db.a.drop`, and an object that
- * calls one when it is read as a number, a text or a promise.
- */
-const HIDES_IN_MONGO =
-  /`|=>|\+|\\[xu\d]|[)\]]\s*\(|\bfunction\b|\?\.|\/\*|\/\/[^\n]*[\r\u2028\u2029]|\bnew\s+(?!(?:Date|ObjectId|ISODate|UUID|Timestamp|Number\w+|Long|Int32|Decimal128)\s*\()|\b(?:valueOf|toString|toJSON|toPrimitive|__proto__|then)\b/
+/** What hides a word of a script of mongosh, like $out in "$o" + "ut" or "\x24out", or runs a text. */
+const HIDES_IN_MONGO = /`|=>|\+|\\[xu\d]|[)\]]\s*\(|\bfunction\b/
 
 /** What mongosh evaluates: only reading with find, count and the like, without $out or $merge. */
 function mongoEffect(script: string): Effect {
   if (DESTROYS_DATA.test(script)) return 'delete'
   const calls = [...script.matchAll(/([\w$]+)\s*\(/g)].map(([, name = '']) => name)
   if (HIDES_IN_MONGO.test(script) || !calls.every((name) => MONGO_READS.test(name))) return 'change'
+  if (!isPlainMongo(script)) return 'change'
   const reads =
     /^\s*((db\.\w+\.|db\.getCollection\([^)]*\)\.)(find|findOne|countDocuments|estimatedDocumentCount|count|distinct|aggregate|getIndexes|stats)\(|db\.(stats|getCollectionNames|getName)\(|show\s+\w+)/
   const statements = script

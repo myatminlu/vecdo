@@ -205,27 +205,30 @@ const sed: Shows = (args) => {
   )
 }
 
-/** After these a / of awk begins a pattern; after a name, a number, a text or a ] it divides. */
-const BEFORE_PATTERN = /^$|^[\n(,~!&|{};=?:*%<>]$|^(print|printf|return|in|case|else|do|exit|delete)$|^(\|\||&&|>=)$/
+/** After these a / of awk begins a pattern, and after those it divides. After anything else nobody can tell. */
+const BEFORE_PATTERN = /^$|^[\n(,~!&|{};=?:*%^<>+-]$|^(print|printf|return|in|case|else|do|exit|delete)$|^(\|\||&&|>=)$/
+const BEFORE_SIGN = /^(\w+|["\])]|\+\+|--)$/
 /** Where a line of awk ends what it says. After all else, like a comma or an &&, the next line goes on with it. */
-const ENDS_STATEMENT = /^(\w+|["\])};{]|)$/
-/** Whether a program of awk only prints: it runs nothing, and writes and reads no file but those that it is given. */
+const ENDS_STATEMENT = /^(\w+|["\])};{]|\+\+|--|)$/
+/**
+ * Whether a program of awk only prints: it runs nothing, and writes and reads no file but those that it is given. One
+ * with a remark is not read, because its words are no code, and what is a remark would be a guess.
+ */
 export function awkShows(program: string): boolean {
   if (/system|getline|ENVIRON|PROCINFO|close|fflush|@|\\\r?\n/.test(program) || program.includes(UNKNOWN)) return false
   let at = 0
   let before = ''
   let prints = false
-  let remark = false
+  /** Of each ( that is open, whether an if, a while or a for asks in it: after its ) something new begins. */
+  const asks: boolean[] = []
   while (at < program.length) {
     const rest = program.slice(at)
     const space = /^\s+/.exec(rest)?.[0]
     if (space) {
       at += space.length
       if (!space.includes('\n')) continue
-      // Behind a remark the last word is not known, so a print may go on.
-      if (!remark && ENDS_STATEMENT.test(before)) prints = false
+      if (ENDS_STATEMENT.test(before)) prints = false
       before = '\n'
-      remark = false
       continue
     }
     const text = /^"(?:[^"\\\n]|\\.)*"/.exec(rest)?.[0]
@@ -234,25 +237,21 @@ export function awkShows(program: string): boolean {
       at += text.length
       continue
     }
-    if (rest[0] === '/') {
-      if (BEFORE_PATTERN.test(before)) {
-        // Not with a / or a ] of its own in brackets, which not every awk reads alike.
-        const pattern = AWK_PATTERN.exec(rest)?.[0]
-        if (pattern === undefined) return false
-        before = '"'
-        at += pattern.length
-        continue
-      }
-      // After a ), + or - it may be either. As a sign it hides nothing, but where a text comes after it.
-      if (!/^(\w+|"|\])$/.test(before) && rest.includes('"')) return false
+    if (rest[0] === '/' && BEFORE_PATTERN.test(before)) {
+      const pattern = AWK_PATTERN.exec(rest)?.[0]
+      if (pattern === undefined) return false
+      before = '"'
+      at += pattern.length
+      continue
     }
-    const token = /^(?:\w+|\|\||&&|>=|[\s\S])/.exec(rest)?.[0] ?? ''
-    // A quote that does not end, and what goes to or comes from a program or, after print, into a file.
-    if (token === '"' || token === '|' || (token.startsWith('>') && prints)) return false
+    if (rest[0] === '/' && !BEFORE_SIGN.test(before)) return false
+    const token = /^(?:\w+|\|\||&&|>=|\+\+|--|[\s\S])/.exec(rest)?.[0] ?? ''
+    // A quote that does not end, a remark, and what goes to or comes from a program or, after print, into a file.
+    if (/^["|#]$/.test(token) || (token.startsWith('>') && prints)) return false
     if (token === 'print' || token === 'printf') prints = true
-    if (token === '#') remark = true
     if (/^[;{}]$/.test(token)) prints = false
-    before = token
+    if (token === '(') asks.push(/^(if|while|for)$/.test(before))
+    before = token === ')' && asks.pop() ? 'else' : token
     at += token.length
   }
   return true
