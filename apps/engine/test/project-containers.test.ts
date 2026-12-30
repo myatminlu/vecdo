@@ -27,7 +27,8 @@ const FOLDERS: ProjectFolder[] = [
 ]
 
 const made = (name: string, more: Partial<ServiceContainer> = {}): ServiceContainer => ({
-  ...{ id: name, name, status: 'exited', health: null, exitCode: 0, finishedAt: 1, ports: [], task: null },
+  ...{ id: name, name, status: 'exited', health: null, exitCode: 0, startedAt: 0, finishedAt: 1 },
+  ...{ ports: [], task: null },
   ...{ project: null, folder: '/dev/shop/infra', compose: { project: 'shop', service: name }, once: false, needs: [] },
   ...{ rights: null, sees: [], built: false, known: false },
   ...more,
@@ -261,7 +262,10 @@ test('it reads what Docker says, and asks for no settings of what runs inside', 
   const line = JSON.stringify([
     id,
     '/shop-postgres-1',
-    { Status: 'exited', ExitCode: 255, FinishedAt: '2026-12-29T16:40:00.5Z', Health: { Status: 'unhealthy' } },
+    {
+      ...{ Status: 'exited', ExitCode: 255, Health: { Status: 'unhealthy' } },
+      ...{ StartedAt: '2026-12-29T09:12:00.123456789Z', FinishedAt: '2026-12-29T16:40:00.5Z' },
+    },
     {
       PortBindings: {
         '5432/tcp': [
@@ -286,12 +290,14 @@ test('it reads what Docker says, and asks for no settings of what runs inside', 
   expect(serviceContainersIn([line, '', 'no json', plain, '["short","/y",null,null,null]'].join('\n'))).toEqual([
     {
       ...{ id, name: 'shop-postgres-1', status: 'exited', health: 'unhealthy', exitCode: 255 },
-      ...{ finishedAt: Date.parse('2026-12-29T16:40:00.5Z'), ports: [55432], task: 'cart', project: 'shop' },
+      ...{ startedAt: Date.parse('2026-12-29T09:12:00.123Z'), finishedAt: Date.parse('2026-12-29T16:40:00.5Z') },
+      ...{ ports: [55432], task: 'cart', project: 'shop' },
       ...{ folder: '/dev/shop/infra', compose: { project: 'shop', service: 'postgres' }, once: false, needs: ['disk'] },
       ...{ rights: null, sees: [], built: false, known: true },
     },
     {
-      ...{ id: 'b'.repeat(64), name: 'x', status: '', health: null, exitCode: 0, finishedAt: 0, ports: [] },
+      ...{ id: 'b'.repeat(64), name: 'x', status: '', health: null, exitCode: 0, startedAt: 0, finishedAt: 0 },
+      ports: [],
       ...{ task: null, project: null, folder: null, compose: null, once: false, needs: [], rights: null, sees: [] },
       ...{ built: false, known: false },
     },

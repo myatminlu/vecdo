@@ -5,7 +5,8 @@ import type { DockerHands, DockerNow } from '../src/project-services.ts'
 // reaches the Docker of the computer that the tests run on. What Vecdo does to it stands in `done`, in its order.
 
 export const container = (name: string, more: Partial<ServiceContainer> = {}): ServiceContainer => ({
-  ...{ id: name, name, status: 'exited', health: null, exitCode: 0, finishedAt: 1, ports: [], task: null },
+  ...{ id: name, name, status: 'exited', health: null, exitCode: 0, startedAt: 0, finishedAt: 1 },
+  ...{ ports: [], task: null },
   ...{ project: null, folder: '/dev/shop/infra', compose: { project: 'shop', service: name }, once: false, needs: [] },
   ...{ rights: null, sees: [], built: false, known: false },
   ...more,
@@ -40,7 +41,6 @@ export class PretendDocker implements DockerHands {
   #openedAt = 0
   #program = 0
   #programs = 100
-  readonly #startedAt = new Map<string, number>()
 
   constructor(containers: ServiceContainer[] = []) {
     this.containersNow = containers
@@ -85,7 +85,7 @@ export class PretendDocker implements DockerHands {
   }
 
   #runs(one: ServiceContainer): void {
-    this.#startedAt.set(one.id, this.now)
+    one.startedAt = this.now
     const code = this.breaks[one.name]
     if (code === undefined) one.status = 'running'
     else one.exitCode = code
@@ -97,8 +97,7 @@ export class PretendDocker implements DockerHands {
   }
 
   #answers(one: ServiceContainer): boolean {
-    const since = this.now - (this.#startedAt.get(one.id) ?? 0)
-    return one.status === 'running' && since >= (this.answersAfterMs[one.name] ?? 1_000)
+    return one.status === 'running' && this.now - one.startedAt >= (this.answersAfterMs[one.name] ?? 1_000)
   }
 
   async look(): Promise<DockerNow> {

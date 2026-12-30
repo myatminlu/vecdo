@@ -20,6 +20,7 @@ export interface ServiceContainer {
   /** What its own check says of it, `null` without one. */
   health: 'starting' | 'healthy' | 'unhealthy' | null
   exitCode: number
+  startedAt: number
   finishedAt: number
   /** The ports of this computer that lead into it while it runs. */
   ports: number[]
@@ -51,10 +52,17 @@ export const CONTAINER_FIELDS = `[${[
   .join(',')}]`
 
 type Labels = Record<string, string> | null | undefined
+interface State {
+  Status?: string
+  ExitCode?: number
+  StartedAt?: string
+  FinishedAt?: string
+  Health?: { Status?: string } | null
+}
 type Fields = [
   id: string,
   name: string,
-  state: { Status?: string; ExitCode?: number; FinishedAt?: string; Health?: { Status?: string } | null } | null,
+  state: State | null,
   host: { PortBindings?: Record<string, { HostPort?: string }[] | null> | null; Annotations?: Labels } | null,
   labels: Labels,
   mounts?: Mount[] | null,
@@ -130,6 +138,7 @@ export function serviceContainersIn(out: string): ServiceContainer[] {
       {
         ...{ id, name: name.replace(/^\//, ''), status: state?.Status ?? '', exitCode: state?.ExitCode ?? 0 },
         health: HEALTH.find((one) => one === state?.Health?.Status) ?? null,
+        startedAt: Date.parse(state?.StartedAt ?? '') || 0,
         finishedAt: Date.parse(state?.FinishedAt ?? '') || 0,
         ports: [...new Set(published.filter((port) => port > 0))],
         ...{ task: host?.Annotations?.[TASK_LABEL] || null, project: host?.Annotations?.[PROJECT_LABEL] || null },

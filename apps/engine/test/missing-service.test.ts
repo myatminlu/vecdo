@@ -7,9 +7,10 @@ import { composeServicesIn, Unreached } from '../src/missing-service.ts'
 const saidBy = (...parts: string[]) => {
   const unreached = new Unreached()
   for (const part of parts) unreached.add(part)
-  return { docker: unreached.docker, closed: unreached.closed, ports: [...unreached.ports].sort((a, b) => a - b) }
+  const { docker, closed, vague, ports } = unreached
+  return { docker, closed, vague, ports: [...ports].sort((a, b) => a - b) }
 }
-const nothing = { docker: false, closed: false, ports: [] }
+const nothing = { docker: false, closed: false, vague: false, ports: [] }
 
 test.each([
   ['Node', 'Error: connect ECONNREFUSED 127.0.0.1:55432', 55432],
@@ -45,9 +46,92 @@ test.each([
     6380,
   ],
   ['Java', 'org.postgresql.util.PSQLException: Connection to localhost:5432 refused. Check that the hostname', 5432],
+  ['Netty', 'AbstractChannel$AnnotatedConnectException: Connection refused: localhost/127.0.0.1:6379', 6379],
+  ['asyncio of Python', "ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 5432)", 5432],
+  [
+    'asyncio of Python, both at once',
+    "OSError: Multiple exceptions: [Errno 61] Connect call failed ('::1', 5432, 0, 0), [Errno 61] Connect call failed ('127.0.0.1', 5432)",
+    5432,
+  ],
+  [
+    'urllib3 of Python',
+    "HTTPConnectionPool(host='localhost', port=9200): Max retries exceeded with url: /_cluster/health (Caused by NewConnectionError('<urllib3.connection.HTTPConnection object at 0x104d3b0>: Failed to establish a new connection: [Errno 61] Connection refused'))",
+    9200,
+  ],
+  ['Ruby', 'Errno::ECONNREFUSED: Connection refused - connect(2) for 127.0.0.1:6379', 6379],
+  ['Ruby, by the name', 'Errno::ECONNREFUSED: Connection refused - connect(2) for "localhost" port 9200', 9200],
+  ['Elixir', '(DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused', 5432],
+  [
+    '.NET',
+    'Npgsql.NpgsqlException (0x80004005): Failed to connect to 127.0.0.1:5432\n ---> System.Net.Sockets.SocketException (61): Connection refused',
+    5432,
+  ],
+  ['Redis of .NET', 'RedisConnectionException: UnableToConnect on localhost:6379/Interactive, Initializing', 6379],
+  ['curl', "curl: (7) Failed to connect to localhost port 9200 after 0 ms: Couldn't connect to server", 9200],
+  ['netcat', 'nc: connectx to localhost port 9200 (tcp) failed: Connection refused', 9200],
+  ['wget', 'Connecting to localhost (localhost)|127.0.0.1|:9200... failed: Connection refused.', 9200],
+  ['Lettuce of Java', 'RedisConnectionException: Unable to connect to localhost/<unresolved>:6379', 6379],
+  ['Kafka', 'Connection to node -1 (localhost/127.0.0.1:9092) could not be established.', 9092],
+  ['a browser', 'page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:8025/api', 8025],
+  ['a script that waits for it', 'timeout occurred after 15 seconds waiting for localhost:5432', 5432],
   ['with colours', '\u001b[31mError: connect ECONNREFUSED \u001b[1m127.0.0.1:55432\u001b[22m\u001b[39m', 55432],
 ])('it finds the port of this computer that %s could not reach', (_who, text, port) => {
-  expect(saidBy(text)).toEqual({ docker: false, closed: false, ports: [port] })
+  expect(saidBy(text)).toEqual({ ...nothing, ports: [port] })
+})
+
+test('it finds each of the ports in one line', () => {
+  expect(saidBy('connect to localhost:5432 and localhost:6379: connection refused').ports).toEqual([5432, 6379])
+})
+
+test.each([
+  // Node tries both addresses of `localhost`. Jest 29 shows nothing of what it says of them, and many logs neither.
+  ['Jest 29', '  ● the orders › are listed\n\n    AggregateError:\n\n\n'],
+  [
+    'a log of Node',
+    "  [cause]: AggregateError [ECONNREFUSED]: \n      at internalConnectMultiple (node:net:1426:18) {\n    code: 'ECONNREFUSED',\n    [errors]: [ [Error], [Error] ]\n  }",
+  ],
+  [
+    'a log in JSON',
+    '{"err":{"type":"AggregateError","message":"","stack":"AggregateError [ECONNREFUSED]: \\n    at internalConnectMultiple (node:net:1426:18)","code":"ECONNREFUSED"}}',
+  ],
+  ['Rust', '2026-12-30T09:46:11Z ERROR error communicating with database: Connection refused (os error 61)'],
+  ['PHP', 'SQLSTATE[HY000] [2002] Connection refused (Connection: mysql, SQL: select * from `users`)'],
+  ['PHP with its own line', 'PDOException: SQLSTATE[HY000] [2002] Connection refused in /app/src/Db.php:42'],
+  ['Java', 'Caused by: java.net.ConnectException: Connection refused'],
+  ['a script', 'Migration failed: AggregateError'],
+  ['MySQL of Python', "(2003, \"Can't connect to MySQL server on 'localhost' ([Errno 61] Connection refused)\")"],
+  // The port is the one of the program itself.
+  [
+    'Dart',
+    'SocketException: Connection refused (OS Error: Connection refused, errno = 61), address = localhost, port = 51234',
+  ],
+  // What waits for its database until the time of a hook is over.
+  ['Jest', '    thrown: "Exceeded timeout of 5000 ms for a hook.\n    Add a timeout value to this test'],
+  ['Vitest', 'HookTimeoutError: Hook timed out in 10000ms.\nIf this is a long-running hook, pass a timeout value'],
+  ['Mongoose', 'MongooseError: Operation `users.insertOne()` buffering timed out after 10000ms'],
+  ['MongoDB', 'MongoServerSelectionError: Server selection timed out after 30000 ms'],
+  ['docker exec', 'Error response from daemon: Container c44a5ecc1355 is not running'],
+  ['docker compose exec', 'service "postgres" is not running'],
+  // Vecdo cannot tell these words from those above, and only looks because of them.
+  ['the name of a test', 'the test "it says ECONNREFUSED" failed'],
+])('it finds that something is missing where %s does not say what', (_who, text) => {
+  expect(saidBy(text)).toEqual({ ...nothing, vague: true })
+})
+
+test('it finds that a database had only begun to start', () => {
+  const starting = (text: string) => {
+    const unreached = new Unreached()
+    unreached.add(text)
+    return [unreached.vague, unreached.starting]
+  }
+  expect(starting('FATAL:  the database system is starting up')).toEqual([true, true])
+  expect(starting('FATAL:  the database system is not yet accepting connections')).toEqual([true, true])
+  expect(starting('ReplyError: LOADING Redis is loading the dataset in memory')).toEqual([true, true])
+  expect(starting('Caused by: java.net.ConnectException: Connection refused')).toEqual([true, false])
+})
+
+test('one that names a port of this computer anywhere says where', () => {
+  expect(saidBy('AggregateError:\n', 'connect ECONNREFUSED 127.0.0.1:3000')).toEqual({ ...nothing, ports: [3000] })
 })
 
 test.each([
@@ -56,13 +140,31 @@ test.each([
   'Error response from daemon: Docker does not run on this computer.',
   'error during connect: in the default daemon configuration on Windows, the docker client must be run with elevated privileges',
   'open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.',
+  // Windows says it in the language of the user.
+  'open //./pipe/dockerDesktopLinuxEngine: Das System kann die angegebene Datei nicht finden.',
   'Error: Could not find a working container runtime strategy',
+  "ERROR: Couldn't connect to Docker daemon at http+docker://localhost - is it running?",
+  "docker.errors.DockerException: Error while fetching server API version: ('Connection aborted.', FileNotFoundError(2, 'No such file or directory'))",
+  'Docker is either not running or misconfigured. Please ensure that Docker is running and that the endpoint is properly configured.',
+  'Error: connect ENOENT /var/run/docker.sock',
+  'Error: connect ECONNREFUSED /Users/me/.docker/run/docker.sock',
+  // Docker Desktop while it starts or is paused.
+  'request returned 500 Internal Server Error for API route and version http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.47/containers/json, check if the server supports the requested API version',
+  'Error response from daemon: dial unix docker.raw.sock: connect: connection refused',
+  'Error response from daemon: Docker Desktop is manually paused. Unpause it through the Whale menu or Dashboard.',
+  // The filter of Vecdo, meanwhile.
+  'Error response from daemon: Docker did not answer: it takes requests and says nothing, like while it starts.',
 ])('it finds that Docker itself was not there: %s', (text) => {
   expect(saidBy(text)).toEqual({ ...nothing, docker: true })
 })
 
-test('a guard that keeps Docker closed is not a Docker that is closed', () => {
-  const text = 'permission denied while trying to connect to the docker API at unix:///Users/me/.docker/run/docker.sock'
+test.each([
+  'permission denied while trying to connect to the docker API at unix:///Users/me/.docker/run/docker.sock',
+  'Error: connect EPERM /Users/me/.docker/run/docker.sock',
+  'Error: connect EACCES /var/run/docker.sock',
+  "Error while fetching server API version: ('Connection aborted.', PermissionError(13, 'Permission denied'))",
+  'open //./pipe/docker_engine: Access is denied.',
+])('a guard that keeps Docker closed is not a Docker that is closed: %s', (text) => {
   expect(saidBy(text)).toEqual({ ...nothing, closed: true })
 })
 
@@ -73,8 +175,17 @@ test.each([
   "Can't reach database server at `db.example.com:5432`",
   'expected 5432 to be 5433',
   'Listening on http://127.0.0.1:3000',
-  'the test "it says ECONNREFUSED" failed',
   'connect ECONNREFUSED 127.0.0.1:99999',
+  "Connect call failed ('10.0.0.4', 5432)",
+  "HTTPConnectionPool(host='api.example.com', port=443): Max retries exceeded (Caused by: Connection refused)",
+  'Failed to connect to db.example.com port 5432 after 3 ms',
+  'Failed to connect to [2001:db8::1]:5432: Connection refused',
+  'connect ENOENT /tmp/shop.sock',
+  'connect ECONNREFUSED /tmp/shop.sock',
+  'AggregateError: All promises were rejected',
+  '✓ it throws an AggregateError',
+  'Error: Test timed out in 5000ms.',
+  'DOCKER_HOST=unix:///var/run/docker.sock',
 ])('nothing of this computer is missing in: %s', (text) => {
   expect(saidBy(text)).toEqual(nothing)
 })

@@ -7,38 +7,64 @@ import { parse } from 'yaml'
 // task starts itself, and that did not start, is a fault of the code.
 
 /** This computer, as programs write it in an address. */
-const HERE = String.raw`(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|\[?::ffff:127(?:\.\d{1,3}){3}\]?)`
-/** Between a host and its port, like `:`, or as Prisma writes them: `localhost`:`5432`. */
-const TO_PORT = '[`\'"]?:[`\'"]?'
-const REFUSED = String.raw`(?:connection refused|actively refused|ECONNREFUSED|refused\b)`
+const HERE = String.raw`(?<!\w)(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?(?:::1|(?:0:){7}1|::ffff:127(?:\.\d{1,3}){3})\]?)`
+/**
+ * An address here with its port, however a program writes the two: localhost:5432, `localhost`:`5432`, "localhost" port
+ * 5432, "localhost" (127.0.0.1), port 5432, ('127.0.0.1', 5432) or host='localhost', port=5432.
+ */
+const ADDRESS = new RegExp(
+  `${HERE}${String.raw`(?:/<unresolved>)?['"\`|]?(?: \([\w.:]+\))?(?::['"\`]?|,? (?:port[ =])?)(\d{1,5})\b`}`,
+  'gi',
+)
+/** What a line says when nobody answered at the address in it. */
+const NOBODY =
+  /refused\b|connect call failed|unabletoconnect|no response|not be established|time(?:d )?out|(?:can't|cannot|couldn't|could not|failed to|unable to) (?:reach|connect)/i
+/** The same in more than one line: the fields of an error of Node, and libpq before its version 14. */
+const IN_LINES = [
+  String.raw`ECONNREFUSED['"],?[^}]{0,120}?address['"]?:\s*['"]${HERE}['"],?\s*['"]?port['"]?:\s*(\d{1,5})\b`,
+  String.raw`connection refused[^]{0,40}?server running on host ['"]${HERE}['"][^]{0,80}?on port (\d{1,5})\b`,
+].map((pattern) => new RegExp(pattern, 'gi'))
+/** A connection that was refused, in a line without an address, here or elsewhere: "Connection refused (os error 61)". */
+const REFUSED = /ECONNREFUSED|connection refused|actively refused/i
+const ELSEWHERE = /(?:\d{1,3}(?:\.\d{1,3}){3}|\])['"`|]?:\d|\bport[ =]\d|\.sock\b/i
+/** A database that answers, and has only begun to start. */
+const STARTING = /the database system is (?:starting up|not yet accepting)|LOADING Redis is loading/i
+/** What else a check says that lacks something, and not what. */
+const VAGUE = new RegExp(
+  [
+    // Node tries both addresses of `localhost` and throws one error for them, of which Jest 29 and many logs show no more.
+    String.raw`\bAggregateError:\s*$|(?:^|:)\s*AggregateError\s*$`,
+    // Setting up waits for a database until its time is over: Vitest, Jest, Mongoose and MongoDB.
+    String.raw`\bhook timed out in \d|\btimeout of \d+ ?ms for a hook\b|\b(?:buffering|server selection) timed out\b`,
+    // docker exec and docker compose exec.
+    String.raw`\b(?:container|service) \S{1,80} is not running\b`,
+    STARTING.source,
+  ].join('|'),
+  'i',
+)
 
-/** Where a port of this computer stands in what programs say when nobody answers there. */
-const PORTS: RegExp[] = [
-  // Node, and what is built on it: connect ECONNREFUSED 127.0.0.1:5432
-  new RegExp(String.raw`ECONNREFUSED\s+${HERE}${TO_PORT}(\d{1,5})\b`, 'gi'),
-  // The fields of an error of Node, one in a line.
-  new RegExp(
-    String.raw`ECONNREFUSED['"]?,?[^}]{0,120}?address['"]?:\s*['"]${HERE}['"],?\s*['"]?port['"]?:\s*(\d{1,5})\b`,
-    'gi',
-  ),
-  // libpq: connection to server at "localhost" (127.0.0.1), port 5432 failed: Connection refused
-  new RegExp(String.raw`server at ['"]${HERE}['"][^\n]{0,60}?, port (\d{1,5}) failed: ${REFUSED}`, 'gi'),
-  new RegExp(String.raw`${REFUSED}[^]{0,40}?server running on host ['"]${HERE}['"][^]{0,80}?on port (\d{1,5})\b`, 'gi'),
-  // Prisma: Can't reach database server at `localhost:5432`
-  new RegExp(String.raw`can't reach database server at [\`'"]?${HERE}${TO_PORT}(\d{1,5})\b`, 'gi'),
-  // MySQL: Can't connect to MySQL server on '127.0.0.1:3306' (61)
-  new RegExp(String.raw`can't connect to (?:\w+ )?server on ['"]${HERE}${TO_PORT}(\d{1,5})\b`, 'gi'),
-  // Go: dial tcp 127.0.0.1:6379: connect: connection refused
-  new RegExp(String.raw`dial tcp ${HERE}:(\d{1,5}): connect(?:ex)?: [^\n]{0,80}?${REFUSED}`, 'gi'),
-  // Python and Java: connecting to localhost:6379. Connection refused. Connection to localhost:5432 refused.
-  new RegExp(String.raw`connect(?:ing|ion) to ${HERE}:(\d{1,5})\.? ${REFUSED}`, 'gi'),
-]
-
-/** What docker, its libraries and the filter of Vecdo say when there is no Docker to talk to. */
-const DOCKER =
-  /cannot connect to the docker daemon|is the docker daemon running|failed to connect to the docker api|docker does not run on this computer|error during connect: [^\n]{0,80}docker|pipe[\\/]docker(DesktopLinuxEngine|_engine)\b|could not find a (working container runtime|valid docker environment)/i
+/** What docker, its libraries and the filter of Vecdo say when there is no Docker to talk to, or none that is ready. */
+const DOCKER = new RegExp(
+  [
+    "(?:cannot|couldn't) connect to (?:the )?docker daemon",
+    'is the docker daemon running',
+    'failed to connect to the docker api',
+    'docker (?:does not run on this computer|did not answer: it takes requests|is either not running or misconfigured)',
+    'docker desktop is (?:unable to start|manually paused)',
+    String.raw`error during connect: [^\n]{0,80}docker`,
+    'could not find a (?:working container runtime|valid docker environment)',
+    'error while fetching server api version',
+    // Its pipe on Windows, which says in the language of the user why it is not there.
+    String.raw`pipe(?:[\\/]|%2F)docker(?:DesktopLinuxEngine|_engine)\b`,
+  ].join('|'),
+  'i',
+)
+/** Its socket, as programs name it when they cannot talk to it. */
+const SOCKET = /docker[\w.-]{0,40}\.sock\b/i
+const NO_SOCKET = /refused\b|ENOENT|not found|no such file|internal server error/i
 /** The same where a guard keeps it closed, which no Docker that runs changes. */
-const CLOSED = /permission denied while trying to connect to the docker/i
+const NOT_ALLOWED = /permission|not permitted|access is denied|EPERM|EACCES/i
+const TO_DOCKER = /connect to the docker|server api version|pipe[\\/]docker/i
 
 /** As much of what came before is looked at again with what comes next, so that nothing is lost between two pieces. */
 const OVERLAP = 600
@@ -52,25 +78,40 @@ export class Unreached {
   docker = false
   /** Docker was refused by a guard. */
   closed = false
+  /** Something answered that was not ready yet. */
+  starting = false
+  #vague = false
   #before = ''
 
   add(piece: Buffer | string): void {
     const text = this.#before + stripVTControlCharacters(String(piece))
     this.#before = text.slice(-OVERLAP)
-    this.closed ||= CLOSED.test(text)
-    this.docker ||= DOCKER.test(text)
-    if (!/refused|reach|connect to/i.test(text)) return
-    for (const pattern of PORTS) {
-      for (const [, digits] of text.matchAll(pattern)) {
-        const port = Number(digits)
-        if (port > 0 && port < 65_536 && this.ports.size < MOST_PORTS) this.ports.add(port)
-      }
+    for (const line of text.split('\n')) {
+      if (NOBODY.test(line)) this.#name(line.matchAll(ADDRESS))
+      this.#vague ||= (REFUSED.test(line) && !ELSEWHERE.test(line)) || VAGUE.test(line)
+      this.starting ||= STARTING.test(line)
+      const [socket, closed] = [SOCKET.test(line), NOT_ALLOWED.test(line)]
+      if (closed) this.closed ||= socket || TO_DOCKER.test(line)
+      else this.docker ||= DOCKER.test(line) || (socket && NO_SOCKET.test(line))
     }
+    for (const pattern of IN_LINES) this.#name(text.matchAll(pattern))
+  }
+
+  #name(found: Iterable<RegExpExecArray>): void {
+    for (const [, digits] of found) {
+      const port = Number(digits)
+      if (port > 0 && port < 65_536 && this.ports.size < MOST_PORTS) this.ports.add(port)
+    }
+  }
+
+  /** Whether it lacked something, as far as its words tell, and names no port of this computer. */
+  get vague(): boolean {
+    return this.#vague && this.ports.size === 0
   }
 
   /** Whether it says that anything was missing. */
   get any(): boolean {
-    return this.docker || this.closed || this.ports.size > 0
+    return this.docker || this.closed || this.#vague || this.ports.size > 0
   }
 }
 

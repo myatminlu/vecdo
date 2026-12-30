@@ -30,6 +30,8 @@ const PORT = 55_432
 const CACHE = 56_379
 /** What a program says that finds nobody on a port of this computer. */
 const refused = (port: number) => `Error: connect ECONNREFUSED 127.0.0.1:${port}`
+/** What Jest 29 shows of a database at `localhost` that is not there: neither that it was refused nor where. */
+const VAGUE = '  ● the orders › are listed\n\n    AggregateError:\n'
 /**
  * A program that stands for the tests of a project. It looks for what it `needs` one after the other, each by a file that
  * is there once that is, and says what it did not find. With all of it, it finds the bug in `code.txt`. Each run leaves a
@@ -66,6 +68,7 @@ async function setup({
   cache = false,
   asksDocker = false,
   reached = true,
+  says = refused(PORT),
   wait,
 }: {
   write: (turn: number) => string | null
@@ -82,6 +85,8 @@ async function setup({
   asksDocker?: boolean
   /** Whether the tests reach a service that Vecdo starts, or look for it in a wrong way until the file `up` is there. */
   reached?: boolean
+  /** What the tests say when they find no database. */
+  says?: string
   /** How it waits, instead of the clock of the made up Docker. */
   wait?: () => Promise<unknown>
 }) {
@@ -146,7 +151,7 @@ async function setup({
   await client.request('settings.set', { review: false })
   const accountId = await addAccount(client, 'claude', 'Writer', temporaryFolder())
   const { chat, project, workspace } = await newChat(client, repository)
-  const needs: [up: string, says: string][] = [[up, refused(PORT)]]
+  const needs: [up: string, says: string][] = [[up, says]]
   if (asksDocker) {
     await client.request('project.access', { id: project.id, access: 'full' })
     needs.unshift([dockerUp, 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'])
@@ -158,7 +163,8 @@ async function setup({
   const say = (text = 'Write the code') =>
     client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'm1', text })
   const runs = () => (existsSync(join(folder, 'runs')) ? readFileSync(join(folder, 'runs'), 'utf8').length : 0)
-  return { client, engine, docker, told, chat, project, repository, workspace, events, say, runs, up, cacheUp, dataDir }
+  const files = { up, cacheUp, dockerUp, dataDir }
+  return { client, engine, docker, told, chat, project, repository, workspace, events, say, runs, ...files }
 }
 
 const checksIn = (events: ChatEvent[]) =>
@@ -221,6 +227,38 @@ test('a check that says it once more, with its service there, fails by the code,
   ])
   expect(told).toHaveLength(2)
   expect(told[1]?.text).toContain('ECONNREFUSED')
+})
+
+test('a check that does not say what it could not reach gets what is stopped of its project, and runs again', async () => {
+  const { docker, told, events, say } = await setup({ says: VAGUE, write: () => 'right' })
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test passed'])
+  expect(told).toHaveLength(1)
+})
+
+test.each([
+  ['they do not help', true, ['open', 'start shop-postgres']],
+  // Like a compose file that nobody uses here.
+  ['there are none', false, ['open']],
+])('its services are only tried and excuse nothing: where %s, its agent fixes the code', async (_why, own, done) => {
+  const { docker, told, events, say, up } = await setup({
+    ...{ says: VAGUE, own, reached: false },
+    write(turn) {
+      if (turn === 2) writeFileSync(up, '')
+      return 'right'
+    },
+  })
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual(done)
+  expect(checksIn(events)).toEqual([
+    ...['lint passed', 'test needs', 'test failed'],
+    ...['lint passed', 'test passed'], // after the fix
+  ])
+  expect(told).toHaveLength(2)
+  expect(told[1]?.text).toContain('AggregateError')
 })
 
 test('without its service a check is no failure of the code: nobody fixes it, the chat says what is missing, and it is not green', async () => {
@@ -402,6 +440,47 @@ test('a check that finds only then what else it needs gets that too, and nobody 
   expect(noticesIn(events)).toHaveLength(3)
 })
 
+test('a check that ran while Docker was opened for another task only runs once more', async () => {
+  const { docker, told, events, say, up, dockerUp } = await setup({ asksDocker: true, write: () => 'right' })
+  const look = docker.look.bind(docker)
+  docker.look = async () => {
+    // It was closed when the check asked for it, and is there with its database when Vecdo looks why the check failed.
+    if (docker.app === 'closed') {
+      docker.opens()
+      docker.now += 60_000
+      for (const file of [up, dockerUp]) writeFileSync(file, '')
+    }
+    return look()
+  }
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual([])
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test passed'])
+  expect(noticesIn(events)).toEqual([])
+  expect(told).toHaveLength(1)
+})
+
+test('a check that finds no Docker although it runs says so of the code, once it did twice', async () => {
+  const { docker, told, events, say, up, dockerUp } = await setup({
+    asksDocker: true,
+    write(turn) {
+      if (turn === 2) for (const file of [up, dockerUp]) writeFileSync(file, '')
+      return 'right'
+    },
+  })
+  docker.opens()
+  docker.now += 60_000
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual([])
+  expect(checksIn(events)).toEqual([
+    ...['lint passed', 'test needs', 'test failed'],
+    ...['lint passed', 'test passed'], // after the fix
+  ])
+  expect(told).toHaveLength(2)
+  expect(told[1]?.text).toContain('Cannot connect to the Docker daemon')
+})
+
 test('a database that Docker starts by itself a moment after it is ready is no failure of the code', async () => {
   const { docker, told, events, say, up } = await setup({ asksDocker: true, write: () => 'right' })
   docker.byItself = ['shop-postgres']
@@ -475,6 +554,9 @@ test('each check is judged by its own service, and one that needs only Docker by
   expect(up.map((ports) => isSupplied(onlyDocker as FailedCheck, ports))).toEqual([false, true, true, true])
   // One that no Docker brings back, one that is back by itself, and one that the code fails.
   expect(isSupplied(check({ ports: [PORT], helps: false }), [PORT])).toBe(false)
+  // One that did not say what it could not reach runs again with what is there.
+  const guessed = check({ ports: [PORT, CACHE], guessed: true })
+  expect(up.map((ports) => isSupplied(guessed, ports))).toEqual([false, true, true, true])
   expect(isSupplied(check({ ports: [PORT], back: true }), null)).toBe(true)
   expect(isSupplied(check(null), [PORT])).toBe(false)
 })

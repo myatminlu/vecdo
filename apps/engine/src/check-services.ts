@@ -13,10 +13,13 @@ export type FailedCheck = Check & CheckResult & { lack: Lack | null }
 export const isLacking = (failed: FailedCheck): boolean => failed.lack !== null
 /**
  * Whether what a check lacked is there now, by the ports that Vecdo brought up (`Brought.up`): each check by its own, so
- * that one whose service cannot be had holds up no other one.
+ * that one whose service cannot be had holds up no other one. One that did not say what it needs runs again with whatever
+ * is there, and then tells how the code is.
  */
-export const isSupplied = ({ lack }: FailedCheck, up: readonly number[] | null): boolean =>
-  lack !== null && (lack.back || (lack.helps && up !== null && lack.ports.every((port) => up.includes(port))))
+export const isSupplied = ({ lack }: FailedCheck, up: readonly number[] | null): boolean => {
+  if (!lack || lack.back) return lack !== null
+  return lack.helps && up !== null && (lack.guessed || lack.ports.every((port) => up.includes(port)))
+}
 /** What a check lacks, each for itself, because Vecdo looks for it once in a turn: its ports, or else Docker alone. */
 export const lacksOf = ({ name, lack }: Pick<FailedCheck, 'name' | 'lack'>): string[] =>
   lack === null ? [] : (lack.ports.length > 0 ? lack.ports : ['Docker']).map((one) => `${one} for ${name}`)

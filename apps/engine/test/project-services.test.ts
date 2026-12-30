@@ -153,7 +153,7 @@ test('a container that reaches the whole computer only the user starts, so that 
   // A check that needs it is told so too, and not that the code failed.
   const unreached = new Unreached()
   unreached.add('connect ECONNREFUSED 127.0.0.1:4566')
-  const failed = { project: projectId, task: null, unreached, output: '', closed: true }
+  const failed = { project: projectId, task: null, unreached, output: '', seconds: 1, closed: true }
   expect((await services.lacking(failed))?.text).toBe('shop-localstack on port 4566, where nobody answers')
   expect((await services.bringUp(need({ ports: [4566] }))).text).toContain(why)
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
@@ -787,7 +787,7 @@ test('whoever needs it while it closes waits for that and gets it opened again',
 const failed = (of: { projectId: string; workspaceId: string }, output: string, closed = false) => {
   const unreached = new Unreached()
   unreached.add(output)
-  return { project: of.projectId, task: of.workspaceId, unreached, output, closed }
+  return { project: of.projectId, task: of.workspaceId, unreached, output, seconds: 10, closed }
 }
 const REFUSED = 'Error: connect ECONNREFUSED 127.0.0.1:55432'
 
@@ -856,8 +856,6 @@ test('words of a check never make a failure of the code a missing service', asyn
   // A server of the code that did not start, and the port of another project.
   expect(await lacks('connect ECONNREFUSED 127.0.0.1:3000')).toBeNull()
   expect(await lacks('connect ECONNREFUSED 127.0.0.1:5433')).toBeNull()
-  // Docker runs, so what it says of Docker is not what is missing.
-  expect(await lacks('Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?')).toBeNull()
   // Something that is no container of this project answers there: the code talks to it in a wrong way.
   docker.outside.add(55432)
   expect(await lacks(REFUSED)).toBeNull()
@@ -893,6 +891,87 @@ test('a service that came back meanwhile only needs the check to run once more',
   })
 })
 
+/** What Jest 29 shows of a database at `localhost` that is not there: neither that it was refused nor where. */
+const VAGUE = '  ● the orders › are listed\n\n    AggregateError:\n'
+
+test('a check that does not say what it could not reach may lack what is stopped of its project', async () => {
+  const { docker, services, task, files, store } = setup()
+  const shop = task('shop')
+  const lacks = (more = '') => services.lacking(failed(shop, VAGUE + more))
+  const guess = { helps: true, back: false, guessed: true }
+  // Nothing says that the project has a service.
+  expect(await lacks()).toBeNull()
+  files.set(shop.projectId, { ports: [55432, 51025], compose: true })
+  expect(await lacks()).toEqual({
+    text: 'one of the services of the project, of which none answers, and Docker is closed',
+    ...{ ports: [55432, 51025], ...guess },
+  })
+  // Its guard closes only Docker, not the port of the service.
+  expect(await services.lacking(failed(shop, VAGUE, true))).toMatchObject(guess)
+  // What it says itself comes first.
+  expect((await lacks('Cannot connect to the Docker daemon'))?.text).toBe('Docker, which is closed')
+  // One that names a port was refused there, like by a server of the code that did not start.
+  expect(await lacks('connect ECONNREFUSED 127.0.0.1:3000')).toBeNull()
+  // One of them answers, so they run without Docker.
+  docker.outside.add(55432)
+  expect(await lacks()).toBeNull()
+  docker.outside.clear()
+  docker.opens()
+  expect((await lacks())?.text).toMatch(/, and Docker is not ready yet$/)
+  // Once Docker is ready, it says what is stopped, and then nothing is missing any more.
+  await docker.wait(MINUTE)
+  docker.of('shop-mail').status = 'running'
+  expect(await lacks()).toEqual({
+    text: 'shop-postgres, where nobody answers',
+    ...{ ports: [55432], ...guess },
+  })
+  // Another program has its place.
+  docker.outside.add(55432)
+  expect(await lacks()).toBeNull()
+  docker.outside.clear()
+  store.changeSettings({ docker: { opens: false } } as never)
+  expect(await lacks()).toBeNull()
+  store.changeSettings({ docker: { opens: true } } as never)
+  docker.of('shop-postgres').status = 'running'
+  expect(await lacks()).toBeNull()
+})
+
+test('where Vecdo cannot bring up what such a check may lack, it fails by the code', async () => {
+  const { docker, services, task, files, store } = setup()
+  const shop = task('shop')
+  const lacks = () => services.lacking(failed(shop, VAGUE))
+  files.set(shop.projectId, { ports: [55432], compose: true })
+  for (const app of ['none', 'other'] as const) {
+    docker.app = app
+    expect(await lacks()).toBeNull()
+  }
+  docker.app = 'closed'
+  store.changeSettings({ docker: { opens: false } } as never)
+  expect(await lacks()).toBeNull()
+  store.changeSettings({ docker: { opens: true } } as never)
+  // Its database runs without Docker, by its env file.
+  files.set(shop.projectId, { ports: [55432], compose: false })
+  expect(await lacks()).toBeNull()
+})
+
+test('what started only while such a check ran was missing for it', async () => {
+  const { docker, services, task } = setup()
+  docker.byItself = ['shop-postgres', 'shop-mail']
+  docker.opens()
+  await docker.wait(MINUTE)
+  const shop = task('shop')
+  const lacks = (seconds: number) => services.lacking({ ...failed(shop, VAGUE), seconds })
+  // It began before Docker was there, like when another task had it opened.
+  expect(await lacks(90)).toEqual({
+    text: 'shop-postgres and shop-mail, which were not ready while it ran',
+    ...{ ports: [55432, 51025], helps: true, back: true },
+  })
+  expect(await lacks(30)).toBeNull()
+  // But one that says it itself found a database that had only begun to start.
+  const starting = 'FATAL:  the database system is starting up'
+  expect(await services.lacking(failed(shop, starting))).toMatchObject({ ports: [55432, 51025], back: true })
+})
+
 test('a check that needs Docker itself gets it opened, but not where its guard keeps it closed', async () => {
   const { docker, services, task } = setup()
   const shop = task('shop')
@@ -902,7 +981,13 @@ test('a check that needs Docker itself gets it opened, but not where its guard k
   expect(await services.lacking(failed(shop, gone, true))).toMatchObject(itself)
   docker.opens()
   await docker.wait(MINUTE)
+  // Somebody opened it while the check ran, like for another task: it only has to run once more.
+  expect(await services.lacking(failed(shop, gone))).toEqual({
+    text: 'Docker, which was not ready while it ran',
+    ...{ ports: [], helps: true, back: true },
+  })
   const refused = 'permission denied while trying to connect to the docker API at unix:///x/docker.sock'
+  expect(await services.lacking(failed(shop, refused))).toBeNull()
   expect(await services.lacking(failed(shop, refused, true))).toMatchObject(itself)
   // Said in passing, long before what failed: then the failure is something else.
   const { unreached, ...rest } = failed(shop, refused, true)

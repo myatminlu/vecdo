@@ -141,6 +141,8 @@ export interface Lack {
   helps: boolean
   /** It is there again by now, so that the check only has to run once more. */
   back: boolean
+  /** The check did not say which: these are all of its project that are not there. They are tried, and excuse nothing. */
+  guessed?: true
 }
 
 /** What a check said that failed: what it could not reach, by all that it printed, and the end of that. */
@@ -149,6 +151,8 @@ export interface Failed {
   task: string | null
   unreached: Unreached
   output: string
+  /** How long it ran, until now. */
+  seconds: number
   /** It ran in a guard that keeps Docker closed for it, so that no Docker that runs helps it. */
   closed: boolean
 }
@@ -266,38 +270,53 @@ export class ProjectServices {
    * What a check needed and did not find, by what it printed. The engine looks itself: a port counts only when nobody
    * answers there now and a service of the project has it, by its containers or by the files in the user's own folder. So
    * neither a test that only talks about a refused connection nor a server of the code that did not start is ever taken
-   * for a missing service. `null`: what failed is the code, as far as Vecdo can tell.
+   * for a missing service. One that does not say what it could not reach only gets a try with all of them (`#maybe`).
+   * `null`: what failed is the code, as far as Vecdo can tell.
    */
-  async lacking({ project, task, unreached, output, closed }: Failed): Promise<Lack | null> {
-    if (!unreached.any) return null
+  async lacking(failed: Failed): Promise<Lack | null> {
+    const { any, vague, ports } = failed.unreached
+    if (!any) return null
     const { is } = await this.#hands.look()
-    const away = is === 'ready' ? null : AWAY[is]
-    if (unreached.ports.size > 0) {
-      const ports = [...unreached.ports]
-      const containers = away === null ? ((await this.#containers()) ?? []) : []
-      const files = await this.#files(project)
-      const own = choose(containers, this.#folders(), { project, task, ports, code: files.code })
-      const services = [...own.start, ...own.running, ...own.taken, ...own.left]
-      const has = (port: number) => services.filter((one) => one.ports.includes(port))
-      const missing: number[] = []
-      const back: number[] = []
-      for (const port of ports) {
-        if (has(port).length === 0 && !files.ports.includes(port)) continue
-        if (!(await this.#hands.answers(port))) missing.push(port)
-        // Only one of this project: another one of the same number is the database of somebody else.
-        else if (has(port).some(runs)) back.push(port)
-      }
-      const wanted = missing.length > 0 ? missing : back
-      if (wanted.length > 0) {
-        const names = [...new Set(wanted.flatMap(has).map(({ name }) => name))]
-        const what = `${names.length > 0 ? list(names) : 'a service of the project'} on port ${list(wanted)}`
-        // A database that runs without Docker, like one that the user installed, no Docker brings back.
-        const inDocker = files.compose || names.length > 0 || (task !== null && this.#usesDocker(task))
-        const why = inDocker && away !== null ? `, and Docker ${away}` : ''
-        const now = missing.length === 0 ? '' : `, where nobody answers${why}`
-        return { text: `${what}${now}`, ports: wanted, helps: inDocker, back: missing.length === 0 }
-      }
-    }
+    const named = ports.size > 0 ? await this.#atPorts(failed, is) : null
+    return named ?? this.#dockerItself(failed, is) ?? (vague ? this.#maybe(failed, is) : null)
+  }
+
+  /** The services of the project of a check, by its containers and its files. `ports`: only those that have them. */
+  async #ofProject({ project, task }: Failed, is: DockerNow['is'], ports: number[] | null) {
+    const containers = is === 'ready' ? ((await this.#containers()) ?? []) : []
+    const files = await this.#files(project)
+    const own = choose(containers, this.#folders(), { project, task, ports, code: files.code })
+    return { files, own, inDocker: files.compose || (task !== null && this.#usesDocker(task)) }
+  }
+
+  /** Those of the ports on which nobody answers now. */
+  async #silent(ports: readonly number[]): Promise<number[]> {
+    const answers = await Promise.all(ports.map((port) => this.#hands.answers(port)))
+    return ports.filter((_, n) => !answers[n])
+  }
+
+  /** What a check lacks of the ports that it names. */
+  async #atPorts(failed: Failed, is: DockerNow['is']): Promise<Lack | null> {
+    const ports = [...failed.unreached.ports]
+    const { files, own, inDocker } = await this.#ofProject(failed, is, ports)
+    const services = [...own.start, ...own.running, ...own.taken, ...own.left]
+    const has = (port: number) => services.filter((one) => one.ports.includes(port))
+    const missing = await this.#silent(ports.filter((port) => has(port).length > 0 || files.ports.includes(port)))
+    // Only one of this project: another one of the same number is the database of somebody else.
+    const back = missing.length > 0 ? [] : ports.filter((port) => has(port).some(runs))
+    const wanted = missing.length > 0 ? missing : back
+    if (wanted.length === 0) return null
+    const names = [...new Set(wanted.flatMap(has).map(({ name }) => name))]
+    const what = `${names.length > 0 ? list(names) : 'a service of the project'} on port ${list(wanted)}`
+    // A database that runs without Docker, like one that the user installed, no Docker brings back.
+    const helps = inDocker || names.length > 0
+    const why = helps && is !== 'ready' ? `, and Docker ${AWAY[is]}` : ''
+    const now = missing.length > 0 ? `, where nobody answers${why}` : ''
+    return { text: `${what}${now}`, ports: wanted, helps, back: missing.length === 0 }
+  }
+
+  /** Docker, where a check says that it needs that itself. */
+  #dockerItself({ unreached, output, closed }: Failed, is: DockerNow['is']): Lack | null {
     if (closed) {
       // To run it again never helps, so this counts only where it stands among the reasons at the end.
       const end = new Unreached()
@@ -305,8 +324,40 @@ export class ProjectServices {
       const text = 'Docker itself, which stays closed for the checks of this task'
       return end.docker || end.closed ? { text, ports: [], helps: false, back: false } : null
     }
-    if (away === null || !(unreached.docker || unreached.closed)) return null
-    return { text: `Docker, which ${away}`, ports: [], helps: true, back: false }
+    const back = is === 'ready'
+    if (!unreached.docker && (back || !unreached.closed)) return null
+    // Where it is ready, somebody opened it meanwhile, like for another task: the check only has to run once more.
+    return { text: `Docker, which ${back ? 'was not ready while it ran' : AWAY[is]}`, ports: [], helps: true, back }
+  }
+
+  /**
+   * What a check may lack that does not say what it could not reach, as with Jest 29 for all that is at `localhost`: what
+   * is stopped of its project, or in a Docker that is closed all that the files of the project name. That is only tried,
+   * where Vecdo may bring it up, and is no reason to leave the code alone: what the check says after that it says of the
+   * code.
+   */
+  async #maybe(failed: Failed, is: DockerNow['is']): Promise<Lack | null> {
+    if (!this.opens || is === 'none' || is === 'other') return null
+    const { files, own, inDocker } = await this.#ofProject(failed, is, null)
+    const guess = { helps: true, back: false, guessed: true } as const
+    if (is !== 'ready') {
+      const ports = inDocker ? files.ports : []
+      // Where one of them answers, they run without Docker.
+      if (ports.length === 0 || (await this.#silent(ports)).length < ports.length) return null
+      const text = `one of the services of the project, of which none answers, and Docker ${AWAY[is]}`
+      return { text, ports, ...guess }
+    }
+    const ports = await this.#silent(own.start.flatMap((one) => one.ports))
+    if (ports.length > 0) {
+      const names = own.start.filter((one) => one.ports.some((port) => ports.includes(port))).map(({ name }) => name)
+      return { text: `${names.join(' or ')}, where nobody answers`, ports, ...guess }
+    }
+    // What started only while the check ran, like when another task had Docker opened, and what said itself that it did.
+    const since = failed.unreached.starting ? 0 : this.#now() - failed.seconds * 1000
+    const late = own.running.filter(({ startedAt }) => startedAt >= since)
+    if (late.length === 0) return null
+    const text = `${list(late.map(({ name }) => name))}, which ${late.length === 1 ? 'was' : 'were'} not ready while it ran`
+    return { text, ports: late.flatMap((one) => one.ports), helps: true, back: true }
   }
 
   /**

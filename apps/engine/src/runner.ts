@@ -3392,13 +3392,13 @@ export class Runner {
     turn: Turn,
     running: Running,
     check: string,
-    { unreached, output }: CheckResult,
+    { unreached, output, seconds }: CheckResult,
     closed: boolean,
   ): Promise<Lack | null> {
     if (!this.#services || !unreached?.any) return null
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const { projectId } = this.#store.getWorkspace(workspaceId)
-    const failed = { project: projectId, task: workspaceId, unreached, output, closed }
+    const failed = { project: projectId, task: workspaceId, unreached, output, seconds, closed }
     const lack = await this.#services.lacking(failed).catch((error) => {
       console.error('Vecdo could not look for what a check needs', error)
       return null
