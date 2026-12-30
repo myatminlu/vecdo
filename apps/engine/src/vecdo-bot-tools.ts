@@ -64,7 +64,7 @@ import {
 } from './vecdo-bot-rules.ts'
 import type { BotSwitches } from './vecdo-bot-switch.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
-import { ownWords } from './whose-words.ts'
+import { mayAsk, ownWords } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
@@ -1130,10 +1130,14 @@ export class BotTools {
       throw new BotRefused(
         'There is no such step that the owner was shown here and that still waits for a yes. ENGINE lists those that there are, each with its id.',
       )
-    if (!this.#passes(turn, words).some(({ at }) => at > step.at))
+    if (!this.#passes(turn, words).some(({ at }) => at > step.at)) {
+      const onPhone = this.#store.ownerWords(turn.chatId, 1).some((one) => one.onPhone && one.at > step.at)
       throw new BotRefused(
-        'The owner wrote nothing to you since Vecdo showed them this step, so there is no yes of theirs to it yet.',
+        onPhone
+          ? 'What the owner wrote to you since Vecdo showed them this step, they wrote on their phone, and what stands there is a yes to nothing. Tell them to say it in the app on their computer, where they see the whole step.'
+          : 'The owner wrote nothing to you since Vecdo showed them this step, so there is no yes of theirs to it yet.',
       )
+    }
     const gives = { skills: [], files: [], words: [...words] }
     return this.#message(turn, this.#task(step.ofChat), stepWords(step), gives, [], null, true)
   }
@@ -1308,7 +1312,8 @@ export class BotTools {
   /**
    * Docker, and the services of the project of a task (open-docker.ts). It is nothing that the owner has to do: Vecdo does
    * the same by itself when a check needs it, as long as they leave that on. For a task that the bot leads it may ask for
-   * it any time, and for all else in a turn in which they wrote.
+   * it any time, and for all else in a turn in which they wrote. Not on a phone (`mayAsk`): what stands there opens no app
+   * on their computer, nor one that they had closed.
    */
   async #openDocker(turn: Turn, which: { task: string; project: string }, why: string): Promise<string> {
     if (!why) throw new BotRefused('Say why it is needed.')
@@ -1316,10 +1321,13 @@ export class BotTools {
     const task = which.task ? this.#task(which.task) : null
     const ofIt = task ? this.#store.getProject(task.workspace.projectId) : null
     const project = ofIt ?? (which.project ? projectNamed(this.#store, which.project) : null)
-    if (this.#store.userWroteIn(turn.id) === null && (!task || this.#isTheirs(task))) {
+    const asked = this.#store.readTurn(turn.id).filter(mayAsk)
+    if (asked.length === 0 && (!task || this.#isTheirs(task))) {
       throw task
         ? notLed(task.workspace.name)
-        : new BotRefused('The owner wrote nothing in this turn, so name the task that you lead and that needs it.')
+        : new BotRefused(
+            'The owner wrote nothing in an app in this turn, so name the task that you lead and that needs it.',
+          )
     }
     const called = task
       ? `the task "${inLine(task.workspace.name, 80)}"`
@@ -1330,7 +1338,7 @@ export class BotTools {
       ...{ turn, project: project && !project.computer ? project.id : null, task: task?.workspace.id ?? null },
       ...(project ? { called: `the project "${inLine(project.name, 80)}"` } : {}),
       why: `Vecdo Bot needs it${called ? ` for ${called}` : ''}: ${said}`,
-      byUser: asksForDocker(ownWords(ownersWords(this.#store.readTurn(turn.id)).words)),
+      byUser: asksForDocker(ownWords(ownersWords(asked).words)),
     })
   }
 

@@ -7,7 +7,9 @@ import {
   type PhoneEvent,
   type PhoneNews,
   type PhoneTask,
+  type TaskIs,
   type TurnEvent,
+  taskIs,
   type VecdoBot,
   wokeLine,
 } from '@vecdo/protocol'
@@ -105,17 +107,29 @@ export function phoneCards(store: Store): { cards: PhoneCard[]; more: number } {
   return { cards, more: waiting.length - cards.length }
 }
 
+/** How a task stands (task-states.ts) in the words that a phone has for it, which are those of a chat but for one. */
+const STANDS: Record<TaskIs, string> = {
+  ...{ new: 'new', works: 'running', needs: 'waiting', watches: 'watching', problem: 'failed' },
+  ...{ paused: 'paused', stopped: 'stopped', done: 'finished' },
+}
+
+/** Like "finished", but not of one that ended and still needs the user: what the board says of it counts. */
+function standsAs(task: BotBoard['waiting'][number]): string {
+  // One that goes on by itself was cut off before, and one that asks the bot waits for nobody else.
+  if (task.lined) return 'lined'
+  if (task.asksBot) return 'asks'
+  const is = taskIs(task)
+  return is === taskIs({ status: task.status }) ? task.status : STANDS[is]
+}
+
 /** The tasks of the board of Vecdo Bot, what waits for the user first, and how many more there are. */
-export function phoneTasks({ waiting, working, lined = [], paused, failed, finished }: BotBoard): {
-  tasks: PhoneTask[]
-  more: number
-} {
-  const all = [...waiting, ...working, ...lined, ...paused, ...failed, ...finished]
-  const tasks = all.slice(0, TASKS).map(({ chatId, name, project, status, led, at, lined, asksBot }) => ({
-    ...{ id: chatId, name: inLine(name, NAME), project: inLine(project, NAME) },
-    // One that goes on by itself was cut off before, and one that asks the bot waits for nobody else.
-    ...{ status: lined ? 'lined' : asksBot ? 'asks' : status, led, at },
-  }))
+export function phoneTasks(board: BotBoard): { tasks: PhoneTask[]; more: number } {
+  const { waiting, working, lined = [], watching = [], paused, failed, finished } = board
+  const all = [...waiting, ...working, ...lined, ...watching, ...paused, ...failed, ...finished]
+  const tasks = all.slice(0, TASKS).map((task) => {
+    const { chatId: id, name, project, led, at } = task
+    return { id, name: inLine(name, NAME), project: inLine(project, NAME), status: standsAs(task), led, at }
+  })
   return { tasks, more: all.length - tasks.length }
 }
 
@@ -174,7 +188,8 @@ const NEWS: { [T in TurnEvent['type']]: Tell<Extract<TurnEvent, { type: T }>> | 
   goal: ({ did, title, text }) =>
     note(`${title}: ${did === 'stuck' ? 'Nothing goes on there by itself any more. Your computer says why.' : text}`),
   learned: ({ did }) => (did === 'offered' ? elsewhere('learned') : null),
-  notice: ({ left, needsYou }) => (left || needsYou ? elsewhere('notice') : null),
+  // What waits for them there, like a step that was left out and that only a yes in the app lets go on.
+  notice: ({ left, needsYou, asks = [] }) => (left || needsYou || asks.length > 0 ? elsewhere('notice') : null),
   'session.started': null,
   thinking: null,
   'skill.used': null,

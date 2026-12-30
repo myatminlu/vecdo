@@ -391,7 +391,7 @@ test('it begins only with words that they wrote to the bot in this turn, once th
 })
 
 test('no order to finish everything is given on a phone, however plain, and a no from there reaches the check', async () => {
-  for (const text of [ALL, 'Do all that is needed until it is finished.', 'yes, I order it']) {
+  for (const text of [ALL, 'Do all that is needed until it is finished.', 'yes, I order it', 'အကုန် merge လုပ်']) {
     const phone = setup({ order: null, onPhone: [text] })
     await expect(phone.standing.give(phone.turn), text).rejects.toThrow('what they write on their phone is none')
     expect(phone.orders).not.toHaveBeenCalled()

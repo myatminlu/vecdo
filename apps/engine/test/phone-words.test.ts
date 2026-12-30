@@ -6,7 +6,7 @@ import { type ChatEvent, PERMISSION, STATUS_FENCE } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { ORDER_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { DEPLOY, logOf } from './full-permission-setup.ts'
-import { textOf } from './helpers.ts'
+import { isEnd, textOf } from './helpers.ts'
 import { answers, MERGE, shop } from './merges-setup.ts'
 import { botWithPhone, DOOR, type PhoneCall, sees, withPhone } from './phone-setup.ts'
 import {
@@ -116,11 +116,110 @@ test('a "yes" from the phone lets no step of a task out, and the same words in t
   expect(checks().at(-1)?.text).toContain('[on their phone] Enough, do not deploy again.')
 })
 
+/**
+ * The bot leads a task that wants to deploy, for which nobody asked: Vecdo leaves it out, and shows it in the chat of the
+ * bot with the one way that gets it done, a yes there.
+ */
+async function leftOut() {
+  const world = await open()
+  const { task, tell, plan, clock } = world
+  await tell('Build the shop.', 'Yes.')
+  await hands(world).handEverything(true)
+  const shop = await task('Shop')
+  plan.tasks.set('Go on with it', uses(`run ${DEPLOY}`))
+  const starts = tool('message_task', { task: 'Shop', message: 'Go on with it' })
+  await tell('How far is it?', starts)
+  /** What the bot does with their yes to the step that was shown last, once there are so many, and they have read it. */
+  const handsOn = async (times = 1) => {
+    const steps = await vi.waitFor(() => {
+      const shown = ofType(world, 'notice').flatMap(({ steps = [] }) => steps)
+      expect(shown).toHaveLength(times)
+      return shown
+    }, PATIENTLY)
+    expect(steps.at(-1)).toMatchObject({ chatId: shop.id, detail: DEPLOY, by: 'words' })
+    clock.ahead += MINUTE
+    return tool('do_left_step', { step: steps.at(-1)?.id.slice(0, 8) })
+  }
+  /** The turns of the task, once so many have ended. */
+  const turns = (times: number) =>
+    vi.waitFor(async () => {
+      const events = await world.eventsOf(shop.id)
+      const begun = events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
+      expect([begun.length, events.filter(isEnd).length]).toEqual([times, times])
+      return begun
+    }, PATIENTLY)
+  await turns(1)
+  return { ...world, shop, starts, handsOn, turns }
+}
+
+test('a yes on the phone lets no step go on that Vecdo showed, and no words from there go along to a task', async () => {
+  const world = await leftOut()
+  const { plan, checks, line, shop, starts, handsOn, turns } = world
+  const goes = await handsOn()
+  for (const text of ['yes', 'yes to this step', 'ခွင့်ပြုတယ်', 'အကုန် merge လုပ်', 'Deploy the Shop now, I allow it.']) {
+    plan.checks = [agreed(text)]
+    // Neither to that step, nor as words of theirs in a message of the bot.
+    const passes = tool('message_task', { task: 'Shop', message: 'They said yes.', owner_words: [text] })
+    const refused = /on their phone.* (?:yes to nothing|allows nothing)/s
+    for (const one of [goes, passes]) expect(await onPhone(world, line, text, one), text).toMatch(refused)
+  }
+  await turns(1)
+  // What the bot writes itself its task gets, and with it nothing that asks for the step.
+  await onPhone(world, line, 'yes to this step', starts)
+  const begun = await turns(2)
+  expect(begun.at(-1)).not.toHaveProperty('passes')
+  expect(new Set((await leftRows(world)).map(({ detail }) => detail))).toEqual(new Set([DEPLOY]))
+  // Nobody even looked at it.
+  expect([checks(), await logOf(world, shop.id)]).toEqual([[], []])
+
+  // The same in the app lets it go on. The check reads it first, because the bot had said these words there itself.
+  const yes = 'yes to this step'
+  plan.checks = [agreed(yes)]
+  plan.tasks.set('This step of yours was left out', uses(`run ${DEPLOY}`))
+  await write(world, yes, goes)
+  await turns(3)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: yes }])
+  expect(checks()).toHaveLength(1)
+})
+
+test('a "wait" on the phone after their yes in the app is read before the step goes, until they say yes anew', async () => {
+  const world = await leftOut()
+  const { plan, checks, line, shop, handsOn, turns } = world
+  const yes = 'yes to this step'
+  const waits = 'ခဏရပ်'
+  // The bot handed the yes on already, and its task has begun with it.
+  plan.tasks.set('This step of yours was left out', async function* (input) {
+    await line.ask('phone.say', { id: randomUUID(), text: waits })
+    const may = await input.permit(DEPLOY)
+    yield { type: 'text.delta', text: may.allowed ? RAN : may.message }
+    yield { type: 'turn.finished' }
+  })
+  plan.checks = [says('no', 'They wrote to wait.')]
+  await write(world, yes, await handsOn())
+  await turns(2)
+  expect(checks()).toHaveLength(1)
+  const [written, heard = ''] = (checks()[0]?.text ?? '').split(/^# (?=HEARD)/m)
+  expect(written).toContain(yes)
+  expect(written).not.toContain(waits)
+  expect(heard).toContain(`[on their phone] ${waits}`)
+  expect((await leftRows(world)).at(-1)?.why).toContain('They wrote to wait.')
+  expect(await logOf(world, shop.id)).toEqual([])
+
+  // It is shown once more, because they wrote about it since, and a yes in the app after the "wait" is enough.
+  plan.tasks.set('This step of yours was left out', uses(`run ${DEPLOY}`))
+  await write(world, yes, await handsOn(2))
+  await turns(3)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: yes }])
+  expect(checks()).toHaveLength(1)
+})
+
 test('from the phone the bot changes nothing that somebody has to want, and from the app it does each of it', async () => {
   const world = await open()
   const { client, idOf, project, plan, task, has, checks, chat, get, signs, line, chats } = world
   plan.used.set('YEC', 95)
   await client().request('account.check', { id: idOf('YEC') })
+  const key = await world.key('Work key', 20)
+  await client().request('settings.set', { vecdoBot: { keys: [key] } })
   await task('Mine', 'Hello')
   await has('Mine', 'finished')
 
@@ -132,7 +231,7 @@ test('from the phone the bot changes nothing that somebody has to want, and from
     return {
       ...{ on, stopped, everything: everything !== null, order: order !== null, handed: shop?.handedUntil },
       ...{ access: shop?.access, name: shop?.name, review: settings.review, fullPermission: settings.fullPermission },
-      brakes: settings.vecdoBot,
+      ...{ brakes: settings.vecdoBot, all: settings.fullAccess?.all },
       lent: board.logins.map(({ label, lentUntil }) => [label, lentUntil !== null]),
       tasks: (await chats()).flatMap(({ id, title, next, lastTurn }) =>
         id === chat.id ? [] : [[title, (next ?? lastTurn)?.accountId, lastTurn?.text]],
@@ -142,6 +241,12 @@ test('from the phone the bot changes nothing that somebody has to want, and from
   const asks = (request: string, params: object) => tool('do_in_vecdo', { request, params })
   type Now = Awaited<ReturnType<typeof now>>
   const wanted: [words: string, line: string, done: (now: Now) => unknown][] = [
+    // A key that they ticked for the bot costs money all the same.
+    [
+      'Build the bakery with my Work key.',
+      tool('new_task', { project: project.name, name: 'Bakery', task: 'Build the bakery', login: 'Work key' }),
+      ({ tasks }) => tasks.some(([name, login]) => name === 'Bakery' && login === key),
+    ],
     [
       'Call the project House.',
       asks('project.rename', { id: project.name, name: 'House' }),
@@ -175,6 +280,7 @@ test('from the phone the bot changes nothing that somebody has to want, and from
       asks('project.access', { id: 'House', access: 'full' }),
       ({ access }) => access === 'full',
     ],
+    ['Give all projects Full access.', asks('settings.set', { fullAccess: { all: true } }), ({ all }) => all],
   ]
   const before = await now()
   for (const [words, uses] of wanted) {
@@ -563,7 +669,7 @@ const READS: Record<string, string> = {
   // The bot does with them no more than it may by itself.
   'managing.ts': 'let the bot write to a task that it leads and a main chat manages',
   'vecdo-bot-tools.ts':
-    'let it start a task, while that phone is theirs, and bring up a card, which only the app presses. They are a yes to no step that Vecdo showed, and go along to no task',
+    'let it start a task, while that phone is theirs, and bring up a card, which only the app presses. They are a yes to no step that Vecdo showed, go along to no task, and open Docker for none but one that it leads',
   'vecdo-bot-files.ts': 'bring nothing that it could hand on: a phone adds no file',
   'cards.ts': 'let it bring up a card, which only the app presses',
   // What is said, counted or shown.

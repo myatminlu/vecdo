@@ -460,25 +460,45 @@ test('what is new in the chat of the bot is told on a phone without a login, a p
   })
   // What went on without a question is a command of a task.
   expect(heard({ type: 'passed', ids: ['one'], text: 'rm -rf dist' })).toBeUndefined()
+  // Of a step that was left out they hear only that something waits for them there, once a yes in the app lets it go on.
+  const step = { id: 'step', chatId: 'one', title: 'Deploy?', detail: 'vercel deploy --prod', why: 'Production.' }
+  const steps = { type: 'notice', text: 'Left out in “Shop”: vercel deploy --prod', steps: [step] }
+  expect(heard({ ...steps, asks: ['step'] })).toEqual({ type: 'elsewhere', what: 'notice' })
+  expect(heard({ ...steps, asks: [] })).toBeUndefined()
 })
 
-test('a phone sees the tasks that go on at their turn, and which of them ask the bot and not the owner', () => {
+test('a phone sees how each task stands, also which goes on at its turn, is only watched or asks the bot', () => {
   const task = (name: string, more: object = {}) => ({
     ...{ chatId: name, workspaceId: name, name, project: 'Shop', status: 'running', led: true, at: 1 },
     ...{ login: 'Saya', why: 'YEC is at its limit', ...more },
   })
+  // Its turn ended, and what is open says how it stands (task-states.ts).
+  const stands = (is: string, status = 'finished') => ({
+    ...{ status, state: { is, what: 'Checks run on #12', detail: 'YEC is signed out', at: 1 } },
+  })
   const board = {
     ...{ waiting: [task('Asks', { status: 'waiting', asksBot: true }), task('Waits', { status: 'waiting' })] },
     ...{ working: [task('Works')], lined: [task('Lined', { status: 'interrupted', lined: { behind: 2 } })] },
-    ...{ paused: [], failed: [], finished: [] },
+    ...{ watching: [task('Watches', stands('watches')), task('Builds', stands('watches', 'running'))] },
+    ...{ paused: [task('Paused', { status: 'paused' })], finished: [task('Done', stands('done'))] },
+    failed: [task('Cut off', stands('problem', 'interrupted')), task('Has conflicts', stands('problem'))],
   }
+  board.waiting.push(task('Left open', stands('needs')))
   const { tasks, more } = phoneTasks(board as unknown as BotBoard)
   expect(tasks.map(({ name, status }) => [name, status])).toEqual([
     ['Asks', 'asks'],
     ['Waits', 'waiting'],
+    ['Left open', 'waiting'],
     ['Works', 'running'],
     ['Lined', 'lined'],
+    ['Watches', 'watching'],
+    ['Builds', 'watching'],
+    ['Paused', 'paused'],
+    ['Cut off', 'interrupted'],
+    ['Has conflicts', 'failed'],
+    ['Done', 'finished'],
   ])
   expect(more).toBe(0)
+  expect(JSON.stringify(tasks)).not.toMatch(/YEC|Saya|#12/)
   for (const one of tasks) expect(Object.keys(one).toSorted()).toEqual(['at', 'id', 'led', 'name', 'project', 'status'])
 })

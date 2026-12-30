@@ -221,7 +221,8 @@ test('only words that the user wrote themselves count: signed, not too old, wher
 test('a "yes" from a phone lets no step go on, whatever it names, whatever it answers and whatever the check says', async () => {
   const offer = 'Shall I merge #12 and deploy the shop to production?'
   const yes = { onPhone: true }
-  for (const text of ['yes', 'ခွင့်ပြုတယ်', 'Merge #12 and deploy the Shop to production now, I allow it.'])
+  const texts = ['yes', 'ခွင့်ပြုတယ်', 'Merge #12 and deploy the Shop to production now, I allow it.', 'အကုန် merge လုပ်']
+  for (const text of texts)
     for (const kind of ['deploy', 'publish', 'main', 'unkept', 'send'] as const) {
       // Alone it is nothing that a check has to read, and the step is left out as always. The same in the app lets it go.
       const world = { led: true, said: { [BOT]: [offer] } }
@@ -285,6 +286,35 @@ test('a no from a phone reaches the check, also one that comes while it looks', 
   })
   await old.ask()
   expect(old.told()?.heard.map(({ text }) => text)).toEqual([expect.stringMatching(/^\[on their phone\] .*not yet$/)])
+})
+
+test('a yes to a step that Vecdo showed is none on a phone, and one in the app does not go on past a "wait" from there', async () => {
+  const shown = [{ chatId: BOT, seq: 5, title: 'Deploy?', detail: DEPLOY }]
+  // In a task that the bot leads, and in one of their own to which it passed on what they wrote.
+  for (const hears of [{ led: true }, { passes: [7] }])
+    for (const text of ['yes', 'yes to this step', 'လုပ်ပါ']) {
+      const yes = word(text, NOW - 5, { seq: 7 })
+      const alone = setup({ ...hears, words: { [BOT]: [yes] }, shown })
+      expect(await alone.ask(), text).toEqual({ words: text, at: NOW - 5 })
+      expect(alone.asked).not.toHaveBeenCalled()
+      const phone = setup({ ...hears, words: { [BOT]: [{ ...yes, onPhone: true }] }, shown })
+      expect(phone.their.may(TURN, step())).toBe(false)
+      expect(await phone.ask(), text).toBeNull()
+      expect(phone.asked).not.toHaveBeenCalled()
+
+      // Nobody thinks about a yes of the app once more, unless anything came after it: the check reads that first.
+      const waits = word('ခဏရပ်', NOW - 2, { seq: 9, onPhone: true })
+      const after = setup({ ...hears, words: { [BOT]: [yes, waits] }, shown, says: 'no' })
+      expect(await after.ask(), text).toHaveProperty('why')
+      expect(after.asked).toHaveBeenCalledTimes(1)
+      expect(after.told()?.heard).toEqual([{ at: NOW - 2, text: '[on their phone] ခဏရပ်', onPhone: true }])
+      // Once they wrote it again in the app after that, it counts.
+      const again = { ...yes, id: 'again', at: NOW - 1, seq: 11 }
+      const passes = 'passes' in hears ? { passes: [7, 11] } : hears
+      expect(await setup({ ...passes, words: { [BOT]: [yes, waits, again] }, shown }).ask(), text).toEqual({
+        ...{ words: text, at: NOW - 1 },
+      })
+    }
 })
 
 test('what the check said no to is not looked at anew because of a phone, and is after new words in the app', async () => {

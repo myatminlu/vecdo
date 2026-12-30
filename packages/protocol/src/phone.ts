@@ -134,8 +134,8 @@ export const PhoneTask = z.object({
   name: z.string(),
   project: z.string(),
   /**
-   * Like "running" or "waiting", the status of its chat. "lined": it goes on by itself at its turn. "asks": it waits for
-   * Vecdo Bot, and not for the user.
+   * How it stands, like "running" or "waiting", in the words for the status of a chat. "lined": it goes on by itself at its
+   * turn. "asks": it waits for Vecdo Bot, and not for the user. "watching": for something that nobody has to do.
    */
   status: z.string(),
   /** Vecdo Bot leads it. */
