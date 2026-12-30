@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, readlinkSync, realpathSync, symlinkS
 import { statfs } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep, win32 } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { RequestError } from '@vecdo/protocol'
 import { type ChildProcess, spawn } from './processes.ts'
 import { askJobToStop, isAppExecutionAlias, JOB_STOP_MS, SHELL_OPTIONS } from './windows-helper.ts'
@@ -380,4 +381,40 @@ export function killTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM'
   try {
     process.kill(-child.pid, signal)
   } catch {} // the whole group has ended
+}
+
+/** How long a program has to end by itself after a polite end, and how long the system has after that to end it. */
+const END_GRACE_MS = 3_000
+/** How often `endTree` looks whether all of it has ended. */
+const END_LOOK_MS = 50
+
+/**
+ * Ends a process and everything it started as `killTree` does, politely first, and waits until nothing of it runs any
+ * more, so that whoever waits can change what it worked on: a program that has a lock of its own gives it back then. What
+ * does not listen is ended for sure after a moment, and this never waits longer than twice that. On Windows, which has
+ * no groups, only the process itself can be looked at.
+ */
+export async function endTree(child: ChildProcess, graceMs = END_GRACE_MS): Promise<void> {
+  const { pid } = child
+  if (pid === undefined) return
+  const runs = () => {
+    if (isWindows) return child.exitCode === null && child.signalCode === null
+    try {
+      return process.kill(-pid, 0)
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== 'ESRCH' // also one of its programs that runs as another user
+    }
+  }
+  if (!runs()) return
+  killTree(child)
+  const started = Date.now()
+  let forSure = false
+  while (runs() && Date.now() - started < 2 * graceMs) {
+    if (!forSure && Date.now() - started >= graceMs) {
+      forSure = true
+      killTree(child, 'SIGKILL')
+      if (isWindows) child.kill('SIGKILL') // where taskkill did not work
+    }
+    await sleep(END_LOOK_MS)
+  }
 }

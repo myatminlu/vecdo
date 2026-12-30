@@ -1858,6 +1858,9 @@ export const SignInState = z.object({
 })
 export type SignInState = z.infer<typeof SignInState>
 
+/** What `account.login` answers when `account.stopLogin` ended it: the user did, maybe in another window, and nothing failed. */
+export const SIGN_IN_CANCELLED = 'The sign-in was cancelled.'
+
 /** What the CLI gave for a sign-in by `device`. Whoever has the code can sign the CLI in with an account of their own. */
 export const DeviceCode = z.object({
   code: z.string(),
@@ -3664,6 +3667,10 @@ export const Agent = z.object({
 })
 export type Agent = z.infer<typeof Agent>
 
+/** A CLI, or git, that the engine installs or updates now. */
+export const InstallNow = z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']), update: z.boolean() })
+export type InstallNow = z.infer<typeof InstallNow>
+
 /** A git repository with chats of the CLIs. Its worktrees belong to it. */
 export const FoundProject = z.object({
   name: z.string(),
@@ -3854,6 +3861,11 @@ export const McpServer = z.object({
    * for the others, which the engine signs in to once for every login.
    */
   logins: z.array(McpLogin),
+  /**
+   * The sign-in of the engine to it is open in the browser now, and `mcp.stopLogin` ends it. For a server with the
+   * status `direct`, its `logins` say it. Older engines do not say it.
+   */
+  signingIn: z.boolean().optional(),
   /**
    * It brings a browser of its own, which is chrome-devtools-mcp with its Chrome. Agents get its tools only while no app
    * of Vecdo is open, as the owner decided on 2026-12-11: while one is, the browser of the task is the browser for
@@ -4594,9 +4606,13 @@ export const methods = {
   'engine.watch': { params: z.object({}), result: z.object({}) },
   /**
    * How many turns run now, also those that wait for a decision. Every version answers it the same way, so that a client
-   * of another version can ask whether restarting the engine would stop work.
+   * of another version can ask whether restarting the engine would stop work. `installing`: what else a restart would cut
+   * off, whoever began it, which older engines do not say. Not there while there is nothing.
    */
-  'engine.status': { params: z.object({}), result: z.object({ running: z.int().min(0) }) },
+  'engine.status': {
+    params: z.object({}),
+    result: z.object({ running: z.int().min(0), installing: z.array(InstallNow).optional() }),
+  },
   /**
    * Ends the engine and everything it runs, after the answer, like the signal SIGTERM does on macOS and Linux. Windows
    * has no such signal: there ending a process from outside gives it no time to stop its agents.
@@ -5417,9 +5433,15 @@ export const methods = {
       ...{ ok: z.boolean(), output: z.string(), help: z.string().optional() },
       /** The update was not done yet: it waits until nothing runs this CLI (`Agent.update`), and then runs by itself. */
       waiting: z.boolean().optional(),
+      /** The user cancelled it (`agent.cancelUpdate`): nothing failed, and the CLI is as it was before. */
+      cancelled: z.boolean().optional(),
     }),
   },
-  /** Takes back an update of a CLI that waits. One that runs already goes on. */
+  /**
+   * Takes back an update of a CLI that waits, and ends an installation or an update of it that runs, with all that its
+   * installer started. It answers once that has ended and the CLI is as it was before, so that the next one can begin at
+   * once. What was done already in that moment stays, and `agent.install` says so.
+   */
   'agent.cancelUpdate': {
     params: z.object({ what: z.enum(['claude', 'codex', 'antigravity']) }),
     result: z.object({}),
@@ -5553,12 +5575,13 @@ export const methods = {
   /**
    * Opens the sign-in page of the server in the browser and answers when the user is done. For a server that the CLIs
    * connect to themselves, like Figma: the sign-in of the login `accountId`, or else of each login that is not signed in
-   * yet, one after the other. `logins` of the server says which one signs in now.
+   * yet, one after the other. `logins` of the server says which one signs in now. One that `mcp.stopLogin` ends, or a
+   * newer one to the same server, is no error: the answer has the server as it is then.
    */
   'mcp.login': { params: z.object({ id: Id, accountId: Id.optional() }), result: McpServer },
   /**
-   * Stops waiting for the sign-in that is open in the browser, for a server that the CLIs connect to themselves. With
-   * `all`, the logins after it do not sign in either; without it, the next one signs in.
+   * Stops waiting for the sign-in that is open in the browser, whose page counts no more then. For a server that the CLIs
+   * connect to themselves with `all`, the logins after it do not sign in either; without it, the next one signs in.
    */
   'mcp.stopLogin': { params: z.object({ id: Id, all: z.boolean() }), result: z.object({}) },
   /**

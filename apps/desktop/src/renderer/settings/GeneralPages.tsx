@@ -12,7 +12,6 @@ import { OwnWordRow } from '../permission/OwnWordRow.tsx'
 import { beganWords, knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { pageVersion, updateRow } from '../shell/update-plan.ts'
-import { useCuts } from '../shell/use-cuts.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import { setKeepKeyboard, useKeepKeyboard } from './keyboard.ts'
 import page from './page.module.css'
@@ -365,7 +364,7 @@ const CHECKING_MS = 700
 
 /** Updates: the version of Vecdo, a new one that is ready, and whether Vecdo looks for them by itself. Only in the app. */
 function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; goOnAfterRestart: boolean }) {
-  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart, useCuts(client))
+  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart, client)
   const refreshed = useRef(false)
   useEffect(() => {
     if (refreshed.current) return
@@ -429,7 +428,9 @@ function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; go
                 <Button
                   look="secondary"
                   disabled={button.disabled}
-                  onClick={() => (button.does === 'check' ? check() : restart(status.waitingFor ? 'now' : 'ask'))}
+                  onClick={() =>
+                    button.does === 'check' ? check() : restart(status.waitingFor === null ? 'ask' : 'now')
+                  }
                 >
                   {button.label}
                 </Button>

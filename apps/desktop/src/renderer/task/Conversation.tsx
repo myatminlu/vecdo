@@ -105,7 +105,7 @@ import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
-import { LeftCard } from './LeftCard.tsx'
+import { LeftCard, type SignsIn } from './LeftCard.tsx'
 import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
@@ -275,7 +275,7 @@ export const Conversation = memo(function Conversation({
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
-  onSignIn?: ((server: string) => Promise<void>) | undefined
+  onSignIn?: SignsIn | undefined
   /** What the chat does with the secrets of its task: shows or copies one for a moment. */
   secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */

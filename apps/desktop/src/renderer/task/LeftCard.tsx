@@ -7,7 +7,7 @@ import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { bridge } from '../engine.ts'
-import { Icon } from '../parts/parts.tsx'
+import { Icon, StateMark } from '../parts/parts.tsx'
 import styles from './LeftCard.module.css'
 import {
   type Answers,
@@ -42,6 +42,9 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /** Words that begin a sentence of their own, like why after a label: with a capital, when their script has one. */
 const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
+
+/** Signs in to an MCP server, by its name. It ends once that has ended, also when the signal says so. */
+export type SignsIn = (server: string, signal: AbortSignal) => Promise<void>
 
 /** What marks the Decider's own answer among the options, with how sure it is. */
 const recommendedOf = (item: CardItem) => `Recommended${item.sure === null ? '' : ` · ${item.sure}% sure`}`
@@ -128,8 +131,8 @@ export const LeftCard = memo(function LeftCard({
   onAnswers?: SendsAnswers | undefined
   /** Answers the question that waits for it. */
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
-  /** Signs the login of the task in to an MCP server, by its name. */
-  onSignIn?: ((server: string) => Promise<void>) | undefined
+  /** Signs the login of the task in to an MCP server, by its name, until the signal ends that. */
+  onSignIn?: SignsIn | undefined
   /** The page that the things are about, like mock-ups to choose from, and what previews it beside the chat. */
   page?: PageBeside | null
   onPage?: ((page: ShownPage) => void) | undefined
@@ -229,7 +232,7 @@ function Things({
   dropped: boolean
   onAnswers?: SendsAnswers | undefined
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
-  onSignIn?: ((server: string) => Promise<void>) | undefined
+  onSignIn?: SignsIn | undefined
   page: PageBeside | null
   onPage?: ((page: ShownPage) => void) | undefined
 }) {
@@ -257,8 +260,8 @@ function Things({
   const [shown, setShown] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  /** The things whose sign-in is open in the browser now, and why one did not work, by their places. */
-  const [signing, setSigning] = useState<number[]>([])
+  /** The sign-ins that are open in the browser now, with what ends each, and why one did not work, by their places. */
+  const [signing, setSigning] = useState<ReadonlyMap<number, AbortController>>(new Map())
   const [signProblems, setSignProblems] = useState<Record<number, string>>({})
   const card = useRef<HTMLElement>(null)
   /** What a sign-in that ends later needs to know then: that the card is there, still asks, and which thing it shows. */
@@ -404,26 +407,32 @@ function Things({
   /**
    * Signs the login of the task in to a server that a thing asks for. It is the card's, not its buttons': going to
    * another thing meanwhile keeps it, and when it ends the thing it was for is answered, only while the card still asks
-   * and nobody answered it otherwise.
+   * and nobody answered it otherwise. One that the user cancelled did not fail, and where it worked in that moment its
+   * answer waits for Send.
    */
   const signInFor = (place: number, server: string) => {
-    if (!onSignIn || signing.includes(place)) return
-    setSigning((now) => [...now, place])
+    if (!onSignIn || signing.has(place)) return
+    const stop = new AbortController()
+    setSigning((now) => new Map(now).set(place, stop))
     setSignProblems(({ [place]: _, ...rest }) => rest)
-    const done = () => setSigning((now) => now.filter((other) => other !== place))
-    onSignIn(server).then(
+    const done = () => setSigning((now) => new Map([...now].filter(([other]) => other !== place)))
+    onSignIn(server, stop.signal).then(
       () => {
         if (!alive.current) return
         done()
         if (asking.current && isOpen(keptOf(id)?.answers ?? [], place))
-          answerAt(place, `Signed in to ${server}`, 'signIn')
+          answerAt(place, `Signed in to ${server}`, stop.signal.aborted ? 'picked' : 'signIn')
       },
       (error: unknown) => {
         if (!alive.current) return
         done()
-        setSignProblems((now) => ({ ...now, [place]: messageOf(error) }))
+        if (!stop.signal.aborted) setSignProblems((now) => ({ ...now, [place]: messageOf(error) }))
       },
     )
+  }
+  const cancelSignIn = (place: number) => {
+    signing.get(place)?.abort()
+    setSigning((now) => new Map(now)) // which shows it
   }
   const draft = (words: string) => {
     const drafts = [...(keptOf(id)?.drafts ?? [])]
@@ -515,9 +524,10 @@ function Things({
         <>
           <Actions
             item={item}
-            signing={signing.includes(at)}
+            signing={signing.get(at)?.signal ?? null}
             problem={signProblems[at] ?? null}
             onSignIn={onSignIn ? (server) => signInFor(at, server) : null}
+            onCancel={() => cancelSignIn(at)}
           />
           <Choices
             key={at}
@@ -643,13 +653,15 @@ function Actions({
   signing,
   problem,
   onSignIn,
+  onCancel,
 }: {
   item: CardItem
-  /** Its sign-in is open in the browser now. */
-  signing: boolean
+  /** Its sign-in, while that is open in the browser or ends. */
+  signing: AbortSignal | null
   /** Why its sign-in did not work. */
   problem: string | null
   onSignIn: ((server: string) => void) | null
+  onCancel: () => void
 }) {
   const { url, signIn } = item
   if (!url && !(signIn && onSignIn)) return null
@@ -666,9 +678,24 @@ function Actions({
         </button>
       )}
       {signIn && onSignIn && (
-        <button type="button" className={styles.action} disabled={signing} onClick={() => onSignIn(signIn)}>
-          {signing ? `Signing in to ${signIn}…` : `Sign in to ${signIn}`}
-        </button>
+        <>
+          <button
+            type="button"
+            className={styles.action}
+            // Not `disabled`, which would take the keys away from it.
+            aria-disabled={signing?.aborted ? true : undefined}
+            onClick={(event) => {
+              // The second click of a double click neither cancels what the first one began nor begins it again.
+              if (event.detail > 1) return
+              if (signing) onCancel()
+              else onSignIn(signIn)
+            }}
+          >
+            {!signing ? `Sign in to ${signIn}` : signing.aborted ? 'Cancelling…' : 'Cancel'}
+          </button>
+          {/* It is there before it says something, so that who hears the screen hears what comes into it. */}
+          <span role="status">{signing && <StateMark is="asks" label={`Signing in to ${signIn}…`} />}</span>
+        </>
       )}
       {problem && <span className={styles.actionProblem}>{problem}</span>}
     </div>

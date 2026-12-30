@@ -62,7 +62,17 @@ import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { InTheirPlace } from './in-their-place.ts'
-import { type CliFamily, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
+import {
+  type CliFamily,
+  cancelInstall,
+  ensureCliReady,
+  findGit,
+  type Installing,
+  install,
+  installsNow,
+  needGit,
+  wasCancelled,
+} from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
@@ -880,7 +890,11 @@ export async function startEngine(
   const countedNow = (family: CliFamily): Counted =>
     adapters[family].updatesBesideRunning?.() ? new Set(runner.cliWork(family).turns) : null
   const stopInstalls = new AbortController()
-  const installing = new Map<Params<'agent.install'>['what'], Promise<Result<'agent.install'>>>()
+  /** What is installed or updated. One that the user cancelled only ends still: who asks after that gets a new one. */
+  const installing = new Map<
+    Params<'agent.install'>['what'],
+    { work: Promise<Result<'agent.install'>>; cancelled: boolean }
+  >()
   /**
    * The updates that wait until the turns that they count have ended (`counted`, see `countedNow`), and since when.
    * While an update runs, new turns of that CLI wait for it and start on the new version (`#cliReady` of the runner),
@@ -928,8 +942,12 @@ export async function startEngine(
   }
   // The moment its last turn ends is the one an update waits for: it begins then, before the next turn does.
   runner.whenTurnEnds(beginWaiting)
-  const cancelUpdate = ({ what }: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'> => {
+  const cancelUpdate = async ({ what }: Params<'agent.cancelUpdate'>): Promise<Result<'agent.cancelUpdate'>> => {
     waitingUpdates.delete(what)
+    const one = installing.get(what)
+    if (one) one.cancelled = true
+    await cancelInstall(dataDir, what)
+    await one?.work.catch(() => {}) // all of it, with what looks at the CLI after its installer
     return {}
   }
   /** `waited`: the turns that an update that waited counted, which it goes on with; without it, those of now. */
@@ -940,7 +958,7 @@ export async function startEngine(
   ): Promise<Result<'agent.install'>> => {
     const { what, update } = params
     const existing = installing.get(what)
-    if (existing) return existing
+    if (existing && !existing.cancelled) return existing.work
     const counted = !update || what === 'git' ? null : waited !== undefined ? waited : countedNow(what)
     const beforeChange = () => {
       stopInstalls.signal.throwIfAborted()
@@ -968,14 +986,16 @@ export async function startEngine(
       endedUpdates.delete(what)
     }
     const ended = (result: Result<'agent.install'>) => {
-      if (update && what !== 'git' && !stopInstalls.signal.aborted) {
+      if (update && what !== 'git' && !stopInstalls.signal.aborted && !result.cancelled) {
         const said = result.ok ? null : (result.output.split('\n').filter(Boolean).at(-1) ?? null)
         endedUpdates.set(what, { ok: result.ok, said, at: Date.now() })
       }
       return result
     }
-    const work = Promise.resolve()
+    // After the one that ends still.
+    const work: Promise<Result<'agent.install'>> = Promise.resolve(existing?.work.catch(() => {}))
       .then(() => {
+        if (one.cancelled && what !== 'git') return wasCancelled(what, update === true)
         beforeChange()
         return install(params, {
           ...options.ownGit,
@@ -1017,8 +1037,9 @@ export async function startEngine(
         }
         throw error
       })
-      .finally(() => installing.delete(what))
-    installing.set(what, work)
+      .finally(() => installing.get(what) === one && installing.delete(what))
+    const one = { work, cancelled: false }
+    installing.set(what, one)
     return work
   }
   /**
@@ -1135,6 +1156,7 @@ export async function startEngine(
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir) },
+    installsNow: () => installsNow(dataDir),
     service: options.service ?? noService,
     voice,
     github,
@@ -1196,8 +1218,9 @@ export async function startEngine(
       // One that waits already is the user's, or of the day before.
       if (waitingUpdates.has(family as CliFamily)) continue
       try {
-        const result = await manageCli({ what: family as CliFamily, update: true }, true)
-        if (!result.ok && !stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
+        const { ok, cancelled } = await manageCli({ what: family as CliFamily, update: true }, true)
+        if (!ok && !cancelled && !stopInstalls.signal.aborted)
+          console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
       } catch {
         if (!stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
       }
@@ -1301,7 +1324,7 @@ export async function startEngine(
       await end('the independent check', checker.close())
       await end('the Decider', decider.close())
       await end('the agents', runner.close())
-      await end('an installer', Promise.allSettled(installing.values()))
+      await end('an installer', Promise.allSettled([...installing.values()].map(({ work }) => work)))
       docker?.closeAll()
       goingOn.close()
       await end('the clients', server.close())

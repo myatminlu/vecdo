@@ -12,8 +12,16 @@ import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
 import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
 import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
-import { SigningIn } from '../accounts/SigningIn.tsx'
-import { cancelSignIn, type SignInMethod, signInTo, useSignIns } from '../accounts/sign-ins.ts'
+import { SignInFailed, SigningIn } from '../accounts/SigningIn.tsx'
+import {
+  cancelSignIn,
+  forgetFailed,
+  isOf,
+  type SignInMethod,
+  signInTo,
+  useFailedSignIns,
+  useSignIns,
+} from '../accounts/sign-ins.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
@@ -25,7 +33,7 @@ import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Dot, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
+import { Button, Dot, Icon, logoColour, StateMark, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AgentsPage.module.css'
 import page from './page.module.css'
@@ -78,6 +86,9 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
   const accounts = accountsOf(data.accounts, tab)
   const programs = useCliPrograms(client, settings?.cliPaths)
   const { agents } = programs
+  // The page begins at one agent, and why a sign-in did not work stands at its account, which can be in another tab.
+  const failed = useFailedSignIns(data.accounts)
+  const hasFailed = (each: AgentTab) => accountsOf(data.accounts, each).some(({ id }) => failed.some(isOf(id)))
 
   const run = (work: Promise<unknown>) => {
     setProblem(null)
@@ -110,6 +121,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
                 colour={each === 'keys' ? undefined : logoColour(each)}
               />
               <span className={styles.tabName}>{tabName(each)}</span>
+              {hasFailed(each) && <StateMark is="failed" label="A sign-in did not work" />}
             </button>
           ))}
         </div>
@@ -159,7 +171,9 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             maintenance={programs.maintenance[tab] ?? agent?.maintenance}
             cliProblem={programs.cliProblems[tab]}
             onMaintain={(action) => tab !== 'echo' && void programs.maintain(tab, action)}
-            onCancelUpdate={() => tab !== 'echo' && void programs.cancel(tab)}
+            onCancel={async () => {
+              if (tab !== 'echo') await programs.cancel(tab)
+            }}
             onChange={change}
             onProblem={setProblem}
           />
@@ -224,15 +238,28 @@ function AccountRow({
   }, [open])
 
   // Its sign-in, wherever in this window it began. The browser may never come back, so the user can always cancel it.
-  const signIn = useSignIns(client).find(({ id }) => id === account.id)
-  const begin = async (method: SignInMethod) => {
+  const signIn = useSignIns(client).find(isOf(account.id))
+  const failed = useFailedSignIns([account]).find(isOf(account.id))
+  const begin = (method: SignInMethod) => {
     onProblem(null)
-    try {
-      await signInTo(client, account.id, method)
-    } catch (error) {
-      onProblem(messageOf(error))
-    }
+    signInTo(client, account, method).catch(() => {}) // the row says why
   }
+  const head = useRef<HTMLButtonElement>(null)
+  const whyNot = !signIn && failed && (
+    <SignInFailed
+      failed={failed}
+      family={account.family}
+      onAgain={() => {
+        begin(failed.method)
+        if (!open) onToggle() // the open row says how far it is
+        head.current?.focus()
+      }}
+      onClose={() => {
+        forgetFailed(account.id)
+        head.current?.focus()
+      }}
+    />
+  )
 
   const act = async (name: string, work: () => Promise<unknown>) => {
     setBusy(name)
@@ -248,7 +275,7 @@ function AccountRow({
 
   return (
     <div className={open ? styles.accountOpen : styles.account}>
-      <button type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
+      <button ref={head} type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
         <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
         <span className={styles.accountText}>
           <span className={styles.accountName}>
@@ -288,6 +315,7 @@ function AccountRow({
         <Icon src={open ? iconChevronDown : iconNext} size={14} />
       </button>
 
+      {!open && whyNot && <div className={styles.failed}>{whyNot}</div>}
       {open && (
         <div className={styles.details}>
           {detailsOf(account, data.chats, { macOS, home: bridge?.home ?? null }).map((detail) => (
@@ -319,11 +347,12 @@ function AccountRow({
                 client={client}
                 signIn={signIn}
                 family={account.family}
-                onAgain={() => void begin(signIn.method)}
+                onAgain={() => begin(signIn.method)}
                 onCancel={() => cancelSignIn(client, account.id)}
               />
             </div>
           )}
+          {whyNot && <div className={styles.signingIn}>{whyNot}</div>}
           <div className={styles.buttons}>
             <Button
               look="secondary"
@@ -353,7 +382,7 @@ function AccountRow({
               )
             ) : (
               !signIn && (
-                <Button look="secondary" disabled={busy !== null} onClick={() => void begin('account.login')}>
+                <Button look="secondary" disabled={busy !== null} onClick={() => begin('account.login')}>
                   Sign in again
                 </Button>
               )
@@ -379,7 +408,7 @@ function AccountRow({
                 look="secondary"
                 disabled={busy !== null}
                 title="Gives it a folder of its own, so that a sign-in in your terminal never changes it. You sign in once more."
-                onClick={() => void begin('account.separate')}
+                onClick={() => begin('account.separate')}
               >
                 Keep it as it is
               </Button>
@@ -433,7 +462,7 @@ function AgentSettings({
   maintenance,
   cliProblem,
   onMaintain,
-  onCancelUpdate,
+  onCancel,
   onChange,
   onProblem,
 }: {
@@ -446,7 +475,7 @@ function AgentSettings({
   maintenance: Agent['maintenance']
   cliProblem: string | undefined
   onMaintain: (action: CliAction) => void
-  onCancelUpdate: () => void
+  onCancel: () => Promise<void>
   onChange: (changes: Partial<Settings>) => void
   onProblem: (problem: string | null) => void
 }) {
@@ -586,12 +615,7 @@ function AgentSettings({
           }
           control={
             <span className={styles.programButtons}>
-              <CliProgramAction
-                agent={agent}
-                maintenance={maintenance}
-                onMaintain={onMaintain}
-                onCancel={onCancelUpdate}
-              />
+              <CliProgramAction agent={agent} maintenance={maintenance} onMaintain={onMaintain} onCancel={onCancel} />
               {custom && (
                 <Button
                   look="ghost"

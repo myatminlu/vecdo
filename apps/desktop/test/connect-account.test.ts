@@ -8,11 +8,13 @@ import {
   type Family,
   type Model,
   type Project,
+  type Result,
   type VecdoBot,
 } from '@vecdo/protocol'
 import { act, createElement, type ReactElement, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { AccountsPage } from '../src/renderer/accounts/AccountsPage.tsx'
 import { connectLogin } from '../src/renderer/accounts/connect.ts'
 import { runSignIn } from '../src/renderer/accounts/sign-ins.ts'
 import { botPicker } from '../src/renderer/bot/choice.ts'
@@ -89,6 +91,8 @@ const settings = {
 
 const FAMILIES = ['claude', 'codex', 'antigravity'] as const
 
+type Installed = Result<'agent.install'>
+
 /** An engine of its own for each window: its sign-ins end only when the test ends them, like a browser would. */
 function engine(first: Account[] = []) {
   let accounts = first
@@ -110,22 +114,30 @@ function engine(first: Account[] = []) {
     missing: [] as Family[],
     /** Who the CLIs are signed in as on this computer. */
     here: {} as Partial<Record<Family, string>>,
-    installs: { ok: true, output: 'Done' } as { ok: boolean; output: string; help?: string },
+    /** How an installer ends, and when, if it is a promise. */
+    installs: { ok: true, output: 'Done' } as Installed | Promise<Installed>,
+    /** Another screen installs an agent already. */
+    maintenance: {} as Pick<Agent, 'maintenance'>,
+    /** The end of an installer that is cancelled. */
+    cancelled: Promise.resolve() as Promise<unknown>,
   }
   const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
     'agent.list': ({ programsOnly }) =>
       FAMILIES.map(
         (family): Partial<Agent> => ({
           ...{ family, path: state.missing.includes(family) ? null : `/bin/${family}`, version: '1' },
+          ...state.maintenance,
           defaultLogin: programsOnly
             ? null
             : { signedIn: Boolean(state.here[family]), email: state.here[family] ?? null, plan: null },
         }),
       ),
-    'agent.install': () => {
-      if (state.installs.ok) state.missing = []
-      return state.installs
+    'agent.install': async () => {
+      const done = await state.installs
+      if (done.ok) state.missing = []
+      return done
     },
+    'agent.cancelUpdate': () => state.cancelled,
     'account.list': kept,
     'account.add': ({ id, family, label, home }) => {
       if (!accounts.some((account) => account.id === id)) {
@@ -396,6 +408,71 @@ test('an agent that is not here is installed first, and says why when that does 
   expect(one.kept()).toHaveLength(1)
 })
 
+const CANCELLED: Installed = {
+  ...{ ok: false, cancelled: true },
+  output: 'The installation of Claude Code was cancelled.',
+}
+/** A box that waits for an installer, with what ends that. */
+async function installing(maintenance: Pick<Agent, 'maintenance'> = {}) {
+  const one = engine()
+  let end: (result: Installed) => void = () => {}
+  Object.assign(one.state, { missing: ['claude'], maintenance })
+  one.state.installs = new Promise((resolve) => {
+    end = resolve
+  })
+  await conversation(one, 'Ship it')
+  await press('Connect an account')
+  await press('Claude')
+  expect(line()).toContain('Installing Claude Code')
+  return { one, end: (result: Installed) => act(async () => end(result)) }
+}
+
+test('Cancel while an agent is installed frees the box and ends the installer, and a new try waits for that', async () => {
+  const { one, end } = await installing()
+  let ended = () => {}
+  one.state.cancelled = new Promise<void>((resolve) => {
+    ended = resolve
+  })
+  await press('Cancel')
+  expect(line()).toBe('')
+  expect(one.asked('agent.cancelUpdate')).toEqual([{ what: 'claude' }])
+  await press('Connect an account')
+  one.state.installs = { ok: true, output: 'Done' }
+  await press('Claude')
+  await end(CANCELLED)
+  expect(one.asked('agent.install')).toHaveLength(1)
+  expect(line()).toContain('Connecting Claude')
+  await act(async () => ended())
+  expect(one.asked('agent.install')).toHaveLength(2)
+  expect(line()).toContain('Waiting for your browser')
+  expect(words()).toBe('Ship it')
+})
+
+test('Cancel in a box leaves an installer that another screen began, and ends that of its own first try', async () => {
+  const other = await installing({ maintenance: 'install' })
+  await press('Cancel')
+  expect(line()).toBe('')
+  expect(other.one.asked('agent.cancelUpdate')).toEqual([])
+  for (const unmount of unmounts.splice(0)) unmount()
+
+  const { one } = await installing()
+  one.state.maintenance = { maintenance: 'install' } // which is that of this box
+  await press('Connect an account')
+  await press('Claude')
+  expect(line()).toContain('Installing Claude Code')
+  await press('Cancel')
+  expect(one.asked('agent.cancelUpdate')).toEqual([{ what: 'claude' }])
+})
+
+test('an installer that is cancelled on another screen, like Accounts, leaves the box free without a word', async () => {
+  const { one, end } = await installing()
+  await end(CANCELLED)
+  expect(line()).toBe('')
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+  expect(one.asked('agent.cancelUpdate')).toEqual([])
+  expect(words()).toBe('Ship it')
+})
+
 test('an account that is signed out is offered to sign in again, as the same account', async () => {
   const one = engine([signedOut('work', 'claude', 'Work'), signedOut('gemini', 'antigravity', 'Antigravity')])
   const { holder } = await conversation(one, 'Ship it')
@@ -458,6 +535,83 @@ test('an account that another window connects, or a sign-in of another screen, i
   await act(async () => one.change('theirs', { email: 'me@example.com', info: info('me@example.com') }))
   expect(holder.textContent).toContain('Opus 5.5')
   expect(line()).toBe('')
+})
+
+test('a sign-in of another screen that failed stands in the box too, with the way on', async () => {
+  const one = engine()
+  await act(async () => void one.client.request('account.add', { id: 'fails', family: 'claude', label: 'Claude' }))
+  const began = runSignIn(one.client, 'fails', 'account.login', () =>
+    one.client.request('account.login', { id: 'fails' }),
+  ).catch(() => {})
+  await act(async () => one.signIn('claude').fail('No plan.'))
+  await began
+  // Only now does the user come to a message box, like after the setup.
+  await conversation(one, 'Ship it')
+  const alert = () => document.querySelector('[role="alert"]')?.textContent
+  expect(alert()).toBe('Claude is not connected. No plan.')
+  await press('Try again')
+  expect(line()).toContain('Waiting for your browser')
+  expect(one.kept()).toHaveLength(1)
+  await act(async () => one.signIn('claude').fail('Still no plan.'))
+  expect(alert()).toBe('Claude is not connected. Still no plan.')
+  await press('Close')
+  expect(line()).toBe('')
+  // It was there before the box, so it stays.
+  expect(one.kept()).toHaveLength(1)
+})
+
+test('why the sign-in of a box failed stands in Accounts too, and a new try there ends it in both', async () => {
+  const one = engine()
+  const accountsPage = () =>
+    show(one, (accounts) =>
+      createElement(AccountsPage, {
+        state: { client: one.client } as EngineState,
+        data: { ...NO_DATA, loaded: true, settings, accounts },
+        ...{ adding: false, onAdding: () => {} },
+      }),
+    )
+  await conversation(one, 'Ship it')
+  await press('Connect an account')
+  await press('Claude')
+  await act(async () => one.signIn('claude').fail('No plan.'))
+  unmounts.pop()?.()
+  await accountsPage()
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('No plan.')
+  await press('Try again')
+  expect(document.body.textContent).toContain('Waiting for your browser')
+  unmounts.pop()?.()
+  await conversation(one, 'Ship it')
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+  expect(line()).toContain('Waiting for your browser')
+  // Tried again in the box now, it is still the same account, which does not go for another one.
+  const [account] = one.kept()
+  await press('Try again')
+  expect(one.asked('account.remove')).toEqual([])
+  expect(one.kept()).toEqual([account])
+  await act(async () => one.signIn('claude').back())
+  expect(one.kept()).toHaveLength(1)
+  expect(one.kept()[0]?.info?.signedIn).toBe(true)
+})
+
+test('Accounts shows and cancels the sign-in of a box whose account was there before', async () => {
+  // One that nobody ever signed in to, like after the setup was closed: the box takes it, under an id of its own.
+  const one = engine([accountOf('unfinished', 'claude')])
+  await conversation(one, 'Ship it')
+  await press('Connect an account')
+  await press('Claude')
+  expect(one.asked('account.login')).toEqual([{ id: 'unfinished' }])
+  unmounts.pop()?.()
+  await show(one, (accounts) =>
+    createElement(AccountsPage, {
+      state: { client: one.client } as EngineState,
+      data: { ...NO_DATA, loaded: true, settings, accounts },
+      ...{ adding: false, onAdding: () => {} },
+    }),
+  )
+  expect(document.body.textContent).toContain('Waiting for your browser')
+  await press('Cancel')
+  expect(one.asked('account.stopLogin')).toEqual([{ id: 'unfinished' }])
+  expect(document.body.textContent).not.toContain('Waiting for your browser')
 })
 
 test('what Vecdo does itself, like "/mcp", needs no account', async () => {

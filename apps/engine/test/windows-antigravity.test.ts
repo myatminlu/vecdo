@@ -321,7 +321,13 @@ test.runIf(guarded && existsSync(agy))(
     // No code of anybody, and without a network in this guard agy cannot even ask Google about it.
     adapter.giveSignInCode(one, 'made-up-code-of-the-test')
     const failed = await signingIn
-    expect(String(failed)).toMatch(/The sign-in of Antigravity did not finish: .*token exchange failed/s)
+    expect(String(failed)).toBe(
+      'RequestError: Antigravity could not reach its server. Check the internet connection, then try again.',
+    )
+    // That agy took the code and asked with it, in its own words, which are for the diagnostics alone.
+    expect(adapter.diagnose(one).join('\n')).toMatch(
+      /last sign-in through Vecdo: agy ended with \d+: .*token exchange failed/,
+    )
     const appData = join(one.home ?? '', 'agy')
     expect(existsSync(join(appData, LOGIN_FILE))).toBe(false)
     // Nor in any other file that was written meanwhile where the guard lets agy write. The last of them is of this test, to
