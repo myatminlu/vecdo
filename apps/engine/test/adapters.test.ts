@@ -953,6 +953,36 @@ test.each([
   expect(events.slice(1)).toEqual([{ type: 'turn.failed', reason, message }])
 })
 
+test('claude: a limit says exactly when it resets, which the CLI tells apart from its words', () => {
+  const words = "You've hit your weekly limit · resets 9am (Asia/Bangkok)"
+  const reset = (status: string, resetsAt: unknown) => ({
+    type: 'rate_limit_event',
+    rate_limit_info: { status, resetsAt },
+  })
+  const failed = (...before: object[]) =>
+    parseAll(claudeParser('/work'), [
+      ...before,
+      assistant({ type: 'text', text: words }, 'rate_limit'),
+      { type: 'result', subtype: 'success', is_error: true, result: words },
+    ])
+  expect(failed(reset('rejected', 1_798_600_000))).toEqual([
+    { type: 'turn.failed', reason: 'limit', message: words, resetsAt: 1_798_600_000_000 },
+  ])
+  // What it says of a window that is not full is no reset of this one, and what is no time is none.
+  for (const other of [reset('allowed_warning', 1_798_600_000), reset('rejected', 'soon'), reset('rejected', null)])
+    expect(failed(other)).toEqual([{ type: 'turn.failed', reason: 'limit', message: words }])
+  // Only the last counts, and an error of another kind has none.
+  expect(failed(reset('rejected', 1_798_600_000), reset('allowed', 1_798_700_000))).toEqual([
+    { type: 'turn.failed', reason: 'limit', message: words },
+  ])
+  const [other] = parseAll(claudeParser('/work'), [
+    reset('rejected', 1_798_600_000),
+    assistant({ type: 'text', text: 'Overloaded' }, 'overloaded'),
+    { type: 'result', subtype: 'success', is_error: true, result: 'Overloaded' },
+  ])
+  expect(other).toEqual({ type: 'turn.failed', reason: 'overloaded', message: 'Overloaded' })
+})
+
 test('claude: lines that are not JSON are skipped', () => {
   expect(claudeParser('/work')('[claude-code:unrecognized_model] {"model":')).toEqual([])
 })

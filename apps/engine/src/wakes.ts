@@ -6,9 +6,11 @@ import {
   isPaused,
   leftNow,
   type Turn,
+  type TurnEvent,
   type Woke,
   type WokeTask,
   type Workspace,
+  waitsWords,
 } from '@vecdo/protocol'
 import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
 import { familyNote, mainOf, managesOf } from './managing.ts'
@@ -64,7 +66,10 @@ export interface WakeDelays {
   laterMs: number
 }
 
-/** Whether Vecdo goes on with a chat by itself, like when its limit resets: it does, it still finds out, or it does not. */
+/**
+ * Whether Vecdo goes on with a chat by itself soon, like when its limit resets: it does, it still finds out, or it does not,
+ * also where the user can end the wait before that (`GoingOn.waitsForUser`).
+ */
 export type GoesOn = 'yes' | 'finding' | 'no'
 
 /** `inMs`: when to look again, a moment later unless it says so. */
@@ -279,6 +284,9 @@ export class Wakes {
       const waits = turn?.status === 'interrupted' || (turn?.status === 'failed' && turn.failure?.reason === 'limit')
       return waits ? { kind: 'task.waits', id: `waits:${turnId}`, inMs: soonMs, again: true } : null
     }
+    // Vecdo goes on with it by itself, but only after a sign-in, or maybe days later, when a limit resets that leaves
+    // more than the user keeps for themselves. Another login or a word of the user lets it go on before that.
+    if (isLongWait(event)) return { kind: 'task.waits', id: `waits:${turnId}`, inMs: soonMs, again: true }
     return null
   }
 
@@ -552,10 +560,14 @@ export class Wakes {
       const goesOn = this.#goesOn(chatId)
       if (goesOn === 'yes') return { gone: 'Vecdo goes on with it by itself.' }
       if (goesOn === 'finding' && patient) return { later: true }
-      // What Vecdo said itself when it gave up, else what stopped the turn.
-      const said = this.#store.readTurn(turnId).findLast((event) => event.type === 'notice' && event.needsYou)
+      // What Vecdo said itself when it gave up or waits for the user, else what stopped the turn.
+      const said = this.#store
+        .readTurn(turnId)
+        .findLast((event) => (event.type === 'notice' && event.needsYou) || isLongWait(event))
+      if (said?.type === 'notice') return tell(said.text)
+      if (said?.type === 'turn.waits') return tell(waitsWords(said, this.#store.getAccount(said.accountId).label))
       const limit = last?.failure?.reason === 'limit' ? 'It stopped at a limit of its account.' : null
-      return tell(said?.type === 'notice' ? said.text : (limit ?? last?.failure?.message ?? 'It was cut off.'))
+      return tell(limit ?? last?.failure?.message ?? 'It was cut off.')
     }
     return { gone: `This engine does not tell of "${wake.kind}".` }
   }
@@ -597,6 +609,10 @@ export class Wakes {
 }
 
 type TurnParams = Pick<Turn, 'id' | 'chatId' | 'accountId' | 'model' | 'effort' | 'text'>
+
+/** A wait at a limit that the user can end, like with a new sign-in, and that may last for days without them. */
+const isLongWait = (event: TurnEvent): event is Extract<TurnEvent, { type: 'turn.waits' }> =>
+  event.type === 'turn.waits' && (event.waitsFor === 'kept' || event.waitsFor === 'signIn')
 
 /**
  * Where the words of the user are, for whoever judges a turn, like the Decider, a reviewer or the title: in the turn

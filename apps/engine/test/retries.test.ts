@@ -12,7 +12,7 @@ import {
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { kindOf } from '../src/adapters/failures.ts'
+import { kindOf, resetsIn, saysUsageLimit } from '../src/adapters/failures.ts'
 import { startEngine } from '../src/engine.ts'
 import { NoGuard } from '../src/guard.ts'
 import { SILENT_END } from '../src/instructions.ts'
@@ -408,8 +408,13 @@ test('a key keeps its budget on every try: once it is used up, nothing is tried 
   // 40, 80 and 120 cents: the third try used the budget of one dollar up, so there is no fourth, of ten.
   expect(runs).toHaveLength(3)
   expect(triesIn(events).map(({ attempt }) => attempt)).toEqual([1, 2])
-  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', reason: 'limit' })
+  expect(events.findLast(({ event }) => event.type === 'turn.failed')?.event).toMatchObject({ reason: 'limit' })
   expect((await client.request('account.list', {})).find(({ id }) => id === accountId)?.spent).toBeCloseTo(1.2)
+  // Nothing goes on by itself with a key, and the chat says so and what to press.
+  await vi.waitFor(() => {
+    expect(events.at(-1)?.event).toMatchObject({ type: 'notice', needsYou: true, stays: true })
+    expect(JSON.stringify(events.at(-1)?.event)).toContain('Raise its budget in Accounts')
+  }, PATIENTLY)
 })
 
 // A turn in which the agent said and did nothing is not done, as the owner asked on 2026-12-25: after Resume tasks said
@@ -619,6 +624,47 @@ test('the words of an error tell its kind when the CLI names none', () => {
   expect(kindOf('stream disconnected before completion')).toBe('network')
   expect(kindOf('getaddrinfo ENOTFOUND api.anthropic.com')).toBe('network')
   expect(kindOf('The agent could not find the file')).toBeNull()
+})
+
+// The words of agy 1.5.24 and 1.6.5, as they stand in its program: what it says changes with its updates of itself.
+test.each([
+  'Individual quota reached. Resets in 126h59m49s.',
+  '5-hour usage limit reached',
+  '5-hour third-party usage limit reached',
+  'Weekly limit reached. Resets in 3d.',
+  'Third-party quota reached',
+  "You've reached your weekly limit. Resets Jan 2 at 9:00 AM.",
+  "You've reached your quota limit. Resets in 4h.",
+  'You have exhausted your quota on this model.',
+  'You have exhausted your capacity on this model. Your quota will reset after 2h36m36s.',
+])('a usage limit in the words of a CLI that names no kind: %s', (words) => {
+  expect(saysUsageLimit(words)).toBe(true)
+})
+
+test('what is no usage limit is not taken for one', () => {
+  for (const words of [
+    'API Error: 429 rate_limit_error: This request would exceed the rate limit per minute',
+    'You have exhausted your capacity on this model.',
+    'Prompt is too long: 214000 tokens, the limit is 200000',
+    'Your answer reached the output limit',
+    'The upload limit of 20 MB was reached',
+    'Rate limit reached for requests',
+  ])
+    expect(saysUsageLimit(words), words).toBe(false)
+  // What the login may use at once, which passes.
+  expect(kindOf('You have exhausted your capacity on this model.')).toBe('rate')
+})
+
+test('when a limit resets is read from the words of a CLI, where they say how long it still is', () => {
+  const [HOUR, MINUTE] = [3_600_000, 60_000]
+  expect(resetsIn('Individual quota reached. Resets in 126h59m49s.', 1_000)).toBe(
+    1_000 + 126 * HOUR + 59 * MINUTE + 49_000,
+  )
+  expect(resetsIn('Weekly limit reached. Resets in 3d 2h.', 0)).toBe(74 * HOUR)
+  expect(resetsIn('Reset after 12 minutes', 0)).toBe(12 * MINUTE)
+  expect(resetsIn('5-hour usage limit reached', 0)).toBeUndefined()
+  expect(resetsIn('You have hit your limit. Resets Jan 2 at 9:00 AM.', 0)).toBeUndefined()
+  expect(resetsIn('Resets in a while', 0)).toBeUndefined()
 })
 
 test('the chat says a try in words, and the network is asked only where the CLI itself goes', () => {

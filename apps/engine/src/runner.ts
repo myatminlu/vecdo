@@ -1556,7 +1556,8 @@ export class Runner {
     // The last one that an agent had begun with: that is as far as it knows.
     const lastTurn = own.findLast(({ id }) => !neverRan.has(id))
     const events = lastTurn ? this.#store.readTurn(lastTurn.id) : []
-    const undone = this.#store.wasUndone(chatId) || events.at(-1)?.type === 'turn.undone'
+    const undone =
+      this.#store.wasUndone(chatId) || events.findLast(({ type }) => type !== 'notice')?.type === 'turn.undone'
     const unread = unreadIn(events).flatMap((event) => this.#toAgentAgain(chatId, event) ?? [])
     const late = missed.flatMap(({ turn, events, said }) => {
       const texts = said.map(({ told }) => told)
@@ -3470,9 +3471,11 @@ export class Runner {
         }
       }
 
-      // What a CLI calls a short limit of requests is the usage limit of the plan when the login has nothing left: then
-      // it goes the way of limits, which waits for the reset or goes on with another account, and is not tried again.
-      if (end.type === 'turn.failed' && end.reason === 'rate' && (await this.#usedUp(input))) {
+      // What a CLI calls a short limit of requests, or says in words that nobody knows, is the usage limit of the plan
+      // when the login has nothing left: then it goes the way of limits, which waits for the reset or goes on with
+      // another account, and is not tried again. The words of a CLI change with an update of it, what is left does not.
+      const isUnclear = end.type === 'turn.failed' && (end.reason === 'rate' || end.reason === 'other')
+      if (end.type === 'turn.failed' && isUnclear && !attempt.final && (await this.#usedUp(input))) {
         end = { ...end, reason: 'limit' }
       }
       if (running.stoppedBy) return running.stoppedBy
@@ -3492,17 +3495,26 @@ export class Runner {
       // An error that passes, and a little of one that nobody knows the kind of.
       if (end.type === 'turn.failed' && retriesOf(end.reason) > 0) {
         const go = await this.#tryAgain(turn, running, account, end, end.reason === 'other' ? 'unknown' : 'row')
-        if (go !== true) return go
-        again(cutOffBy(end.reason), {}, true)
-        continue
+        if (go === true) {
+          again(cutOffBy(end.reason), {}, true)
+          continue
+        }
+        // A login that is refused through all of the tries is at a limit, whatever its CLI calls it: another one goes on,
+        // or the task waits and goes on much later. With a key, which costs money, it stays the user's.
+        const isLimit = typeof go === 'object' && go.type === 'turn.failed' && go.reason === 'rate'
+        if (!isLimit || account.kind !== 'login') return go
+        end = { ...go, reason: 'limit' }
       }
 
       const unusable = end.type === 'turn.failed' && UNUSABLE.has(end.reason)
       if (end.type === 'turn.failed' && end.reason === 'limit') limit ??= end
       const next = limit && unusable ? await this.#nextAccount(turn.chatId, input, tried) : null
       if (running.stoppedBy) return running.stoppedBy
-      if (!next) return unusable && limit ? limit : end
+      // What it was told first, but with the reset of the login that was tried last: that one is waited for.
+      if (!next)
+        return unusable && limit ? { ...limit, resetsAt: end.type === 'turn.failed' ? end.resetsAt : undefined } : end
       this.#store.append(turn, { type: 'account.switched', from: account.id, to: next.id })
+      running.tries.row = 0 // the errors of another login are its own
       again('the usage limit of the account was reached, and now continue with another account', { account: next })
     }
   }
@@ -3523,7 +3535,7 @@ export class Runner {
     const checked = await this.check(account.id).catch(() => null)
     if (!checked) return false
     const { left, sure } = leftNow(checked, model)
-    return sure && left === 0
+    return sure && left !== null && left < 1
   }
 
   /**

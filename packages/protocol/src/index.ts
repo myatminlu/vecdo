@@ -258,6 +258,9 @@ export function retriesOf(reason: FailureReason): number {
   return reason === 'other' ? RETRIES_UNKNOWN : 0
 }
 
+/** Whether "Continue" can help after a turn failed this way: with an error that passes, and once a limit has reset. */
+export const mayContinue = (reason: FailureReason): boolean => reason === 'limit' || retriesOf(reason) > 0
+
 /** Why Vecdo tries a turn again, as every client says it. */
 const RETRY_WHY: Partial<Record<FailureReason, string>> = {
   network: 'The connection to the provider was lost',
@@ -365,8 +368,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
-  // why the task did not go on with another login when its account was paused, or that the user paused it themselves
-  // before it did. It is said once, and the task then waits for the user.
+  // why the task did not go on with another login when its account was paused, or why it does not go on after a limit, or
+  // that the user paused it themselves before it did. It is said once, and the task then waits for the user.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -392,13 +395,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.finished') }),
   /**
    * `kept`: its agent did not begin, because its login had less by then than the user keeps of it for themselves. It goes
-   * on when that limit resets, like after any other.
+   * on when that limit resets, like after any other. `resetsAt`: when the limit resets that stopped it, where its CLI
+   * said so with the refusal itself. Older engines do not say it.
    */
   z.object({
     type: z.literal('turn.failed'),
     reason: FailureReason,
     message: z.string(),
     kept: z.literal(true).optional(),
+    resetsAt: z.int().optional().catch(undefined),
   }),
 ])
 export type AgentEvent = z.infer<typeof AgentEvent>
@@ -1088,11 +1093,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     effort: Effort.nullable().optional(),
   }),
   // A limit stopped the turn. Vecdo goes on with the same login when it resets, at `until`, or when it has checked
-  // again without a time. `waitsFor`: the limit has reset, but as many agents of Vecdo Bot work as the user allows, so it
-  // waits for a place among them. Older engines do not say it.
+  // again without a time. `waitsFor`: for something else than that reset. Older engines do not say it. `agents`: the limit
+  // has reset, but as many agents of Vecdo Bot work as the user allows, so it waits for a place among them. `kept`: Vecdo
+  // Bot leads the task, and the login has only left what the user keeps for themselves, until `until`. `signIn`: the login
+  // is signed out, and the task goes on once the user has signed in again. The last one of a turn is how it stands now.
   z.object({
     ...{ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() },
-    waitsFor: z.literal('agents').optional().catch(undefined),
+    waitsFor: z.enum(['agents', 'kept', 'signIn']).optional().catch(undefined),
   }),
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
@@ -1881,19 +1888,53 @@ export function ago(at: number, now = Date.now()): string {
 /** What is left of a plan or a budget is low from here down, in percent, and shows in amber. */
 export const LOW_LEFT = 10
 
-/** The words of `turn.waits`: for the limit, or for a place among the agents of Vecdo Bot once that has reset. */
-export function waitsWords({ until, waitsFor }: Pick<TurnEventOf<'turn.waits'>, 'until' | 'waitsFor'>): string {
-  if (waitsFor !== 'agents') return goesOnAt(until)
-  return 'Its limit has reset, but as many agents of Vecdo Bot work as you allow. It goes on by itself when one of them has ended. Vecdo looks again every half hour.'
+/** So long after the reset of a limit a task goes on, so that the provider has reset it too. */
+export const AFTER_RESET_MS = 60_000
+/** For so long a chat whose time has come goes on "in a moment", like while others go on before it. */
+const SOON_MS = 10 * 60_000
+
+/**
+ * The words of `turn.waits`, in one line and the same in every client: for which login the task waits, and when it goes on
+ * by itself, or what the user does so that it can. `account`: the name of that login.
+ */
+export function waitsWords(
+  { until, waitsFor }: Pick<TurnEventOf<'turn.waits'>, 'until' | 'waitsFor'>,
+  account = 'The account',
+  now = Date.now(),
+): string {
+  switch (waitsFor) {
+    case 'agents':
+      return `The limit of ${account} has reset, but as many agents of Vecdo Bot work as you allow. This chat goes on by itself when one of them has ended.`
+    case 'signIn':
+      return `${account} is signed out. Sign in again in Accounts, and this chat goes on by itself.`
+    case 'kept':
+      return `${account} has only left what you keep for yourself in Settings › Vecdo Bot. ${goesOnAt(until, now)} To go on now, press Continue.`
+    default:
+      return `${account} is at its limit. ${goesOnAt(until, now)}`
+  }
 }
 
-/** Like "It goes on by itself at 15:00, when the limit resets." */
+/** Like "at 3:01 pm", "tomorrow at 3:01 pm", "on Friday at 3:01 pm" or "on Jan 8 at 3:01 pm", where the user is. */
+export function atTime(at: number, now = Date.now()): string {
+  const date = new Date(at)
+  // Never with a format that is made once: it keeps the time zone of that moment, also after the user has travelled.
+  const says = (options: Intl.DateTimeFormatOptions) => date.toLocaleString('en-US', options)
+  const time = `at ${says({ hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase()}`
+  const isDay = (day: number) => date.toDateString() === new Date(day).toDateString()
+  if (isDay(now)) return time
+  if (isDay(now + DAY_MS)) return `tomorrow ${time}`
+  // The name of a day says which one only within a week, and for one that is over it would mean the next.
+  const isNear = at > now && at - now < 6 * DAY_MS
+  return `on ${says(isNear ? { weekday: 'long' } : { month: 'short', day: 'numeric' })} ${time}`
+}
+
+/** Like "This chat goes on by itself at 3:01 pm.", for a limit that resets at `until`. */
 export function goesOnAt(until: number | null, now = Date.now()): string {
-  if (until === null) return 'It goes on by itself when the limit has reset. Vecdo asks again every half hour.'
-  const time = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  const day = new Date(until).toDateString() === new Date(now).toDateString()
-  const when = day ? time : `${new Date(until).toLocaleDateString([], { weekday: 'long' })} at ${time}`
-  return `It goes on by itself ${day ? 'at ' : 'on '}${when}, when the limit resets.`
+  if (until === null)
+    return 'It does not say until when, so Vecdo asks it again and again, and this chat goes on by itself once that is over.'
+  const at = until + AFTER_RESET_MS
+  // Of one that was to go on long ago, like while Vecdo was closed, the time says more.
+  return `This chat goes on by itself ${at <= now && now - at < SOON_MS ? 'in a moment' : atTime(at, now)}.`
 }
 
 /** What a task is called that waits for its turn to go on by itself (`Lined`), where there is room for a word or two. */
@@ -2169,18 +2210,24 @@ export function loginsByLeft(accounts: Account[], family: Family, model: string 
 }
 
 /**
- * The accounts that can go on with a model in the place of `from`, by the one rule of Vecdo: the logins of the same
- * family that have something left and were not tried yet, the one with the most left first. Never another family, never
- * an API key, and never one that the user paused.
+ * The logins that may go on with a model in the place of `from`, whatever they have left now: of the same family and not
+ * tried yet, the one with the most left first. Never another family, never an API key, and never one that the user paused.
  */
-export function nextAccounts(accounts: Account[], from: Account, model: string, tried = new Set([from.id])): Account[] {
+export function loginsBeside(accounts: Account[], from: Account, model: string, tried = new Set([from.id])): Account[] {
   // A model that the first account does not list either is one the CLI knows under another name.
   const listed = from.info?.models.some((m) => m.id === model) ?? false
   return loginsByLeft(accounts, from.family, model)
     .filter((a) => !tried.has(a.id))
     .filter((a) => !listed || a.info?.models.some((m) => m.id === model))
-    .filter((a) => percentLeft(a.info?.limits ?? [], model) > 0)
 }
+
+/** The accounts that can go on with a model in the place of `from`, by the one rule of Vecdo: those that have something left. */
+export const nextAccounts = (
+  accounts: Account[],
+  from: Account,
+  model: string,
+  tried = new Set([from.id]),
+): Account[] => loginsBeside(accounts, from, model, tried).filter((a) => percentLeft(a.info?.limits ?? [], model) > 0)
 
 /**
  * The account that goes on with a model when `from` reaches its limit: the first of `nextAccounts`. Whether it goes on by

@@ -1516,6 +1516,8 @@ export function claudeParser(cwd: string, asked = ''): (line: string) => AgentEv
   const windows = new Map<string, number>()
   /** What was said last about the window, so that the same is not said again. */
   let told = ''
+  /** When the limit resets that refused the last request, which the CLI says exactly before its words of it (2.1.358). */
+  let resetsAt: number | undefined
   /** How full the context window is after the last request, said after every request, not only at the end. */
   const context = (): AgentEvent[] => {
     if (!last) return []
@@ -1564,7 +1566,13 @@ export function claudeParser(cwd: string, asked = ''): (line: string) => AgentEv
       case 'assistant':
         if (message.error) {
           const text: string = message.message.content.find((c: { type: string }) => c.type === 'text')?.text ?? ''
-          failure = { type: 'turn.failed', reason: reasonOf(message.error, text), message: text || message.error }
+          const reason = reasonOf(message.error, text)
+          failure = {
+            type: 'turn.failed',
+            reason,
+            message: text || message.error,
+            ...(reason === 'limit' ? { resetsAt } : {}),
+          }
           return []
         }
         // The CLI makes some messages itself, without asking a model.
@@ -1587,6 +1595,13 @@ export function claudeParser(cwd: string, asked = ''): (line: string) => AgentEv
               return [{ type: 'tool.started', id: c.id, ...describeTool(c.name, c.input, cwd) }]
             }),
         ]
+
+      case 'rate_limit_event': {
+        // Also said while something is left, with the window that is the fullest then.
+        const { status, resetsAt: at } = message.rate_limit_info ?? {}
+        resetsAt = status === 'rejected' && Number.isSafeInteger(at) && at > 0 ? at * 1000 : undefined
+        return []
+      }
 
       case 'user':
         if (typeof message.message.content === 'string') {
@@ -1617,7 +1632,8 @@ export function claudeParser(cwd: string, asked = ''): (line: string) => AgentEv
         if (failure) return [...said, failure]
         const why = String(message.result ?? message.errors ?? 'Unknown error')
         // Like a login whose token could not be renewed, because the data guard keeps the keychain closed.
-        return [...said, { type: 'turn.failed', reason: reasonOf(undefined, why), message: why }]
+        const reason = reasonOf(undefined, why)
+        return [...said, { type: 'turn.failed', reason, message: why, ...(reason === 'limit' ? { resetsAt } : {}) }]
       }
     }
     return []
