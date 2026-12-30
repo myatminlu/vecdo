@@ -55,12 +55,15 @@ import { type Attachments, type Kept, textChips } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { CheckQueue } from './check-queue.ts'
 import {
+  type CheckNeed,
   couldNotTell,
   type FailedCheck,
   isLacking,
   isSupplied,
+  isUnsure,
   lacksOf,
   leaveThese,
+  needOf,
   needWords,
   ofTheCode,
 } from './check-services.ts'
@@ -168,7 +171,7 @@ import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
 import type { OwnBranches } from './own-branches.ts'
 import { isInside } from './platform.ts'
-import type { Brought, Lack, Need, ProjectServices } from './project-services.ts'
+import type { Brought, Lack, ProjectServices } from './project-services.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
@@ -3409,10 +3412,10 @@ export class Runner {
 
   /**
    * Checks that failed because a service of the project is not there, like its database in a Docker that is closed: Vecdo
-   * brings it up and runs only these once more, as the owner asked on 2026-12-29. The checks of other tasks need not wait
-   * meanwhile, because Docker may take minutes. One that finds only then what else it needs, like the database once Docker
-   * itself is there, gets that too. What a check still lacks after that the chat says, and nobody is asked to change the
-   * code for it.
+   * brings it up and runs only these once more, as the owner asked on 2026-12-29, with those that may have failed by it
+   * too (`isUnsure`). The checks of other tasks need not wait meanwhile, because Docker may take minutes. One that finds
+   * only then what else it needs, like the database once Docker itself is there, gets that too. What a check still lacks
+   * after that the chat says, and nobody is asked to change the code for it.
    */
   async #withServices(
     turn: Turn,
@@ -3434,14 +3437,15 @@ export class Runner {
         if (!running.stoppedBy) this.#notice(turn, couldNotTell(lacking, [...missing].join(' ')))
         return failed
       }
-      const isThere = (folder: Checked, check: Check) => there.some(({ name }) => name === namedIn(folder, check).name)
-      const again = folders.map((all) => ({ ...all, checks: all.checks.filter((check) => isThere(all, check)) }))
+      const those = [...there, ...failed.filter(isUnsure)]
+      const isOne = (folder: Checked, check: Check) => those.some(({ name }) => name === namedIn(folder, check).name)
+      const again = folders.map((all) => ({ ...all, checks: all.checks.filter((check) => isOne(all, check)) }))
       const leave = await this.#turnToCheck(turn, running, again.flatMap(checksOf))
       if (!leave) return failed
       try {
         // Files that changed meanwhile, like by the user, are not those that the other checks have seen.
         const changed = (await this.#changed(workspaceId, folders, trees)).length > 0
-        const others = changed ? [] : failed.filter((one) => !there.includes(one))
+        const others = changed ? [] : failed.filter((one) => !those.includes(one))
         const second = await this.#check(turn, running, changed ? folders : again, setUp)
         failed = second && [...others, ...second]
       } finally {
@@ -3467,9 +3471,8 @@ export class Runner {
       lacksOf(one).some((each) => !served.has(each) || (one.lack?.back && !served.get(each))),
     )
     const wanted = first.filter(({ lack }) => lack?.helps && !lack.back)
-    const ports = [...new Set(wanted.flatMap(({ lack }) => lack?.ports ?? []))]
-    const need = { ports: ports.length > 0 ? ports : null, onlyDocker: ports.length === 0, why: needWords(wanted) }
-    const brought = wanted.length > 0 ? await this.#bringUp(turn, running, need) : { ok: true, up: [], text: '' }
+    const brought =
+      wanted.length > 0 ? await this.#bringUp(turn, running, needOf(wanted)) : { ok: true, up: [], text: '' }
     if (running.stoppedBy) return { there: [], why: '' }
     const there = first.filter((one) => isSupplied(one, brought.up))
     for (const one of first) for (const each of lacksOf(one)) served.set(each, there.includes(one))
@@ -3477,11 +3480,7 @@ export class Runner {
   }
 
   /** Opens Docker where it is closed and starts what a turn needs of its project, until it is there or cannot be had. */
-  async #bringUp(
-    turn: Turn,
-    running: Running,
-    need: Pick<Need, 'ports' | 'why'> & { onlyDocker: boolean },
-  ): Promise<Brought> {
+  async #bringUp(turn: Turn, running: Running, need: CheckNeed): Promise<Brought> {
     if (!this.#services) return { ok: false, up: null, text: '' }
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const { projectId } = this.#store.getWorkspace(workspaceId)

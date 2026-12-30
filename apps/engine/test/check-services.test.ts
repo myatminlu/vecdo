@@ -5,7 +5,7 @@ import type { ChatEvent, Check, Turn, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { type FailedCheck, isSupplied } from '../src/check-services.ts'
+import { type FailedCheck, isSupplied, needOf } from '../src/check-services.ts'
 import { startEngine } from '../src/engine.ts'
 import type { Lack } from '../src/project-services.ts'
 import { progress, soFar } from '../src/reports.ts'
@@ -66,6 +66,7 @@ async function setup({
   own = true,
   named = true,
   cache = false,
+  server = false,
   asksDocker = false,
   reached = true,
   says = refused(PORT),
@@ -81,6 +82,11 @@ async function setup({
    * own, and the tests look for it themselves once they have the database.
    */
   cache?: boolean | 'after'
+  /**
+   * Whether `e2e` goes to a server of the code instead, which does not start without the database: it only says that it
+   * does not reach that one.
+   */
+  server?: boolean
   /** Whether the tests ask Docker itself first, before they look for the database. That needs Full access here. */
   asksDocker?: boolean
   /** Whether the tests reach a service that Vecdo starts, or look for it in a wrong way until the file `up` is there. */
@@ -157,7 +163,8 @@ async function setup({
     needs.unshift([dockerUp, 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'])
   }
   if (cache === 'after') needs.push([cacheUp, refused(CACHE)])
-  const e2e = cache === true ? [testsOf(join(folder, 'e2e'), [[cacheUp, refused(CACHE)]], 'e2e')] : []
+  const second: [up: string, says: string][] = server ? [[up, refused(3000)]] : [[cacheUp, refused(CACHE)]]
+  const e2e = server || cache === true ? [testsOf(join(folder, 'e2e'), second, 'e2e')] : []
   await client.request('checks.set', { projectId: project.id, checks: [LINT, testsOf(folder, needs), ...e2e] })
   const events = await collect(client, chat.id)
   const say = (text = 'Write the code') =>
@@ -259,6 +266,19 @@ test.each([
   ])
   expect(told).toHaveLength(2)
   expect(told[1]?.text).toContain('AggregateError')
+})
+
+test('where the service that such a check may lack does not start, the chat does not say for sure that the code is right', async () => {
+  const { docker, told, events, say } = await setup({ says: VAGUE, write: () => 'right' })
+  docker.breaks['shop-postgres'] = 1
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test needs'])
+  expect(told).toHaveLength(1)
+  expect(noticesIn(events).at(-1)).toBe(
+    'The check test needs shop-postgres, where nobody answers. Vecdo started shop-postgres. shop-postgres ended again with the code 1. That may be no failure of the code, so no agent changes it for this, and the work counts as not tested.',
+  )
 })
 
 test('without its service a check is no failure of the code: nobody fixes it, the chat says what is missing, and it is not green', async () => {
@@ -412,6 +432,26 @@ test('of two checks the one whose service is there runs again, also when that of
   expect(docker.of('bakery-redis').status).toBe('running')
 })
 
+test('a check that failed beside it because its own server did not start without the database runs again too', async () => {
+  const { docker, told, events, say } = await setup({ server: true, write: () => 'right' })
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'e2e failed', 'test passed', 'e2e passed'])
+  expect(told).toHaveLength(1)
+})
+
+test('one that fails by the code beside it, and says nothing of a connection, does not run again for it', async () => {
+  const { told, events, say } = await setup({ write: (turn) => (turn === 1 ? 'untidy' : 'right') })
+  await say()
+  await ended(events)
+  expect(checksIn(events)).toEqual([
+    ...['lint failed', 'test needs', 'test passed'],
+    ...['lint passed', 'test passed'], // after the fix
+  ])
+  expect(told).toHaveLength(2)
+})
+
 test('two checks that need different services get both, with one opening of Docker', async () => {
   const { docker, told, events, say } = await setup({ cache: true, write: () => 'right' })
   await say()
@@ -541,11 +581,21 @@ test('a check whose service could not be had is no failure of the code when that
   expect(told).toHaveLength(2)
 })
 
+/** A check that failed, by what it lacks. */
+const check = (lack: Partial<Lack> | null): FailedCheck => ({
+  ...{ name: 'test', command: 'x', ok: false, seconds: 1, output: '' },
+  lack: lack && { text: '', ports: [], helps: true, back: false, ...lack },
+})
+
+test('a port that one check names is waited for, also when another one only may need it', () => {
+  const [names, may] = [{ ports: [PORT] }, { ports: [PORT, CACHE], guessed: true as const }].map(check)
+  const both = needOf([names, may] as FailedCheck[])
+  expect(both).toMatchObject({ ports: [PORT, CACHE], guessed: [CACHE], onlyDocker: false })
+  expect(needOf([may] as FailedCheck[])).toMatchObject({ ports: [PORT, CACHE], guessed: [PORT, CACHE] })
+  expect(needOf([check({})])).toMatchObject({ ports: null, guessed: [], onlyDocker: true })
+})
+
 test('each check is judged by its own service, and one that needs only Docker by Docker', () => {
-  const check = (lack: Partial<Lack> | null): FailedCheck => ({
-    ...{ name: 'test', command: 'x', ok: false, seconds: 1, output: '' },
-    lack: lack && { text: '', ports: [], helps: true, back: false, ...lack },
-  })
   const [db, both, onlyDocker] = [{ ports: [PORT] }, { ports: [PORT, CACHE] }, {}].map(check)
   // Docker was not opened, it is ready without a service, and with one of two.
   const up = [null, [], [PORT], [PORT, CACHE]]

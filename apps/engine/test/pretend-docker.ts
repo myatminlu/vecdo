@@ -18,8 +18,11 @@ export class PretendDocker implements DockerHands {
   title = 'Docker Desktop'
   /** How long Docker takes until it is ready in its app: never when it waits for the user. */
   readyAfterMs = 10_000
-  /** How long containers take until they answer after their start, by their names. */
+  /** How long containers take until they answer after their start, by their names, and how long until they are healthy. */
   readonly answersAfterMs: Record<string, number> = {}
+  readonly healthyAfterMs: Record<string, number> = {}
+  /** Ports of containers behind which nobody ever listens, like for a part of a service that is not turned on. */
+  readonly unused = new Set<number>()
   /** Containers that Docker starts by itself with its app. */
   byItself: string[] = []
   /** Containers that end at once with a code. */
@@ -123,7 +126,10 @@ export class PretendDocker implements DockerHands {
 
   async containers(): Promise<ServiceContainer[] | null> {
     if (!this.#isReady) return null
-    for (const one of this.containersNow) if (one.health === 'starting' && this.#answers(one)) one.health = 'healthy'
+    for (const one of this.containersNow) {
+      const healthy = this.#answers(one) && this.now - one.startedAt >= (this.healthyAfterMs[one.name] ?? 0)
+      if (one.health === 'starting' && healthy) one.health = 'healthy'
+    }
     return structuredClone(this.containersNow)
   }
 
@@ -141,6 +147,7 @@ export class PretendDocker implements DockerHands {
 
   async answers(port: number): Promise<boolean> {
     if (this.outside.has(port)) return true
+    if (this.unused.has(port)) return false
     return this.#isReady && this.containersNow.some((one) => one.ports.includes(port) && this.#answers(one))
   }
 

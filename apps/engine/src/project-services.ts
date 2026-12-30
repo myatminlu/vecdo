@@ -108,6 +108,8 @@ export interface Need {
   task: string | null
   /** The ports that a check could not reach. `null`: all services of the project. */
   ports: readonly number[] | null
+  /** Those of them that no check named (`Lack.guessed`). */
+  guessed?: readonly number[]
   /** Nothing but Docker itself is needed, like for a container of the CI. */
   onlyDocker?: boolean
   /** Like "the check test needs the database of the project". */
@@ -141,8 +143,16 @@ export interface Lack {
   helps: boolean
   /** It is there again by now, so that the check only has to run once more. */
   back: boolean
-  /** The check did not say which: these are all of its project that are not there. They are tried, and excuse nothing. */
+  /** The check did not say which: these are all of its project that are not there. Once they are, they excuse nothing. */
   guessed?: true
+}
+
+/** How a container is that a need is about. */
+interface Found {
+  /** What is wrong with it, `null` when it is there. */
+  why: string | null
+  /** The ports on which it answers, once it is ready. */
+  answering: readonly number[]
 }
 
 /** What a check said that failed: what it could not reach, by all that it printed, and the end of that. */
@@ -165,6 +175,8 @@ const nameOf = ({ called = 'this project' }: Need) => called
 const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 const portsOf = ({ name, ports }: ServiceContainer) =>
   ports.length === 0 ? name : `${name} (localhost:${ports.join(', localhost:')})`
+/** Whether it says itself that it is not ready yet, also when its port answers. */
+const isStarting = (one: ServiceContainer) => runs(one) && one.health === 'starting'
 const firstLine = (error: unknown) => (error as Error).message.split('\n')[0]?.slice(0, 300) ?? ''
 const asSentence = (words: string) => `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`
 
@@ -276,9 +288,11 @@ export class ProjectServices {
   async lacking(failed: Failed): Promise<Lack | null> {
     const { any, vague, ports } = failed.unreached
     if (!any) return null
+    // Before Docker is asked, which can take long when it has only just started.
+    const began = this.#now() - failed.seconds * 1000
     const { is } = await this.#hands.look()
     const named = ports.size > 0 ? await this.#atPorts(failed, is) : null
-    return named ?? this.#dockerItself(failed, is) ?? (vague ? this.#maybe(failed, is) : null)
+    return named ?? this.#dockerItself(failed, is) ?? (vague ? this.#maybe(failed, is, began) : null)
   }
 
   /** The services of the project of a check, by its containers and its files. `ports`: only those that have them. */
@@ -306,13 +320,15 @@ export class ProjectServices {
     const back = missing.length > 0 ? [] : ports.filter((port) => has(port).some(runs))
     const wanted = missing.length > 0 ? missing : back
     if (wanted.length === 0) return null
-    const names = [...new Set(wanted.flatMap(has).map(({ name }) => name))]
+    const those = wanted.flatMap(has)
+    const names = [...new Set(those.map(({ name }) => name))]
     const what = `${names.length > 0 ? list(names) : 'a service of the project'} on port ${list(wanted)}`
     // A database that runs without Docker, like one that the user installed, no Docker brings back.
     const helps = inDocker || names.length > 0
     const why = helps && is !== 'ready' ? `, and Docker ${AWAY[is]}` : ''
-    const now = missing.length > 0 ? `, where nobody answers${why}` : ''
-    return { text: `${what}${now}`, ports: wanted, helps, back: missing.length === 0 }
+    const starts = back.length > 0 && those.some(isStarting)
+    const now = missing.length > 0 ? `, where nobody answers${why}` : starts ? ', which is still starting' : ''
+    return { text: `${what}${now}`, ports: wanted, helps, back: back.length > 0 && !starts }
   }
 
   /** Docker, where a check says that it needs that itself. */
@@ -332,11 +348,10 @@ export class ProjectServices {
 
   /**
    * What a check may lack that does not say what it could not reach, as with Jest 29 for all that is at `localhost`: what
-   * is stopped of its project, or in a Docker that is closed all that the files of the project name. That is only tried,
-   * where Vecdo may bring it up, and is no reason to leave the code alone: what the check says after that it says of the
-   * code.
+   * is not there of its project, or in a Docker that is closed all that the files of the project name. Vecdo tries to
+   * bring it up, and once it is there, what the check says it says of the code.
    */
-  async #maybe(failed: Failed, is: DockerNow['is']): Promise<Lack | null> {
+  async #maybe(failed: Failed, is: DockerNow['is'], began: number): Promise<Lack | null> {
     if (!this.opens || is === 'none' || is === 'other') return null
     const { files, own, inDocker } = await this.#ofProject(failed, is, null)
     const guess = { helps: true, back: false, guessed: true } as const
@@ -347,17 +362,25 @@ export class ProjectServices {
       const text = `one of the services of the project, of which none answers, and Docker ${AWAY[is]}`
       return { text, ports, ...guess }
     }
-    const ports = await this.#silent(own.start.flatMap((one) => one.ports))
-    if (ports.length > 0) {
-      const names = own.start.filter((one) => one.ports.some((port) => ports.includes(port))).map(({ name }) => name)
-      return { text: `${names.join(' or ')}, where nobody answers`, ports, ...guess }
+    const stopped = [...own.start, ...own.taken, ...own.left]
+    const silent = await this.#silent([...stopped, ...own.running].flatMap((one) => one.ports))
+    const isSilent = (port: number) => silent.includes(port)
+    const away = [
+      ...stopped.filter((one) => one.ports.some(isSilent)),
+      // One that runs is there when it answers on any port: many have one behind which nobody listens.
+      ...own.running.filter((one) => one.ports.every(isSilent)),
+    ]
+    if (away.length > 0) {
+      const text = `${away.map(({ name }) => name).join(' or ')}, where nobody answers`
+      return { text, ports: away.flatMap((one) => one.ports).filter(isSilent), ...guess }
     }
-    // What started only while the check ran, like when another task had Docker opened, and what said itself that it did.
-    const since = failed.unreached.starting ? 0 : this.#now() - failed.seconds * 1000
+    // What started only while the check ran, or so soon before that it may not have been ready, like when another task
+    // had Docker opened, and what said itself that it did.
+    const since = failed.unreached.starting ? 0 : began - this.#times.healthyMs
     const late = own.running.filter(({ startedAt }) => startedAt >= since)
     if (late.length === 0) return null
-    const text = `${list(late.map(({ name }) => name))}, which ${late.length === 1 ? 'was' : 'were'} not ready while it ran`
-    return { text, ports: late.flatMap((one) => one.ports), helps: true, back: true }
+    const text = `${list(late.map(({ name }) => name))}, which may not have been ready while it ran`
+    return { text, ports: late.flatMap((one) => one.ports), ...guess, back: !late.some(isStarting) }
   }
 
   /**
@@ -603,30 +626,31 @@ export class ProjectServices {
     this.#starting = mine.catch(() => {})
     const done = await mine
     if (!done) return { ok: false, up: [], text: 'Docker did not say which containers there are.' }
-    const { choice, started, wrong } = done
+    const { choice, started, found } = done
     const asked = choice.running.filter((one) => need.ports?.some((port) => one.ports.includes(port)) ?? true)
-    for (const [id, why] of await this.#untilHealthy([...asked, ...started], started, need.signal)) wrong.set(id, why)
-    return this.#told(choice, started, wrong, need)
+    for (const [id, now] of await this.#untilHealthy([...asked, ...started], started, need)) found.set(id, now)
+    return this.#told(choice, started, found, need)
   }
 
   async #startStopped(need: Need): Promise<{
     choice: Choice
     started: ServiceContainer[]
-    /** What is wrong with a container, by its id. */
-    wrong: Map<string, string>
+    /** What did not start, by its id. */
+    found: Map<string, Found>
   } | null> {
     const { project, task, ports, why, tell } = need
     const all = await this.#containers()
     if (all === null) return null
     const { code } = await this.#files(project)
     const choice = choose(all, this.#folders(), { project, task, ports, code })
-    const wrong = new Map<string, string>()
+    const found = new Map<string, Found>()
+    const isNot = ({ id }: ServiceContainer, why: string) => found.set(id, { why, answering: [] })
     const started: ServiceContainer[] = []
     const open = choice.start.length > 0 ? await this.#hands.openPort() : null
     for (const one of choice.start) {
-      if (isOver(need) || this.#ended) wrong.set(one.id, `${one.name} was not started, because the task was stopped`)
-      else if (!this.opens) wrong.set(one.id, `${one.name} is stopped. ${OFF}`)
-      else if (open !== null) wrong.set(one.id, openText(open))
+      if (isOver(need) || this.#ended) isNot(one, `${one.name} was not started, because the task was stopped`)
+      else if (!this.opens) isNot(one, `${one.name} is stopped. ${OFF}`)
+      else if (open !== null) isNot(one, openText(open))
       else {
         this.#writeDown(need, choice.start)
         try {
@@ -634,7 +658,7 @@ export class ProjectServices {
           started.push(one)
         } catch (error) {
           // Like a port that a program outside Docker has. Vecdo ends nobody for it.
-          wrong.set(one.id, `${one.name} did not start: ${firstLine(error)}`)
+          isNot(one, `${one.name} did not start: ${firstLine(error)}`)
         }
       }
     }
@@ -643,7 +667,7 @@ export class ProjectServices {
       this.#keepOpened({ started: [...new Set(ids)].slice(-MOST_KEPT) })
       tell(`Vecdo started ${list(started.map(({ name }) => name))} of ${nameOf(need)}, because ${why}.`)
     }
-    return { choice, started, wrong }
+    return { choice, started, found }
   }
 
   /** One line in the log for what is done for a need, before it is done: when, for which task and why. */
@@ -655,28 +679,38 @@ export class ProjectServices {
     this.#store.pass(need.turn, { category: 'tool', title, detail, by: 'settings' }, null)
   }
 
-  /** Waits until these containers run and answer, or are healthy where they say it. Gives what is wrong with the others. */
+  /**
+   * Waits until these containers run and answer, and are healthy where they say it: on each of their ports that a check
+   * named, and else on any, because many have one behind which nobody listens, like for a part that is not turned on.
+   */
   async #untilHealthy(
     wanted: ServiceContainer[],
     started: ServiceContainer[],
-    signal: AbortSignal,
-  ): Promise<Map<string, string>> {
+    { ports, guessed, signal }: Need,
+  ): Promise<Map<string, Found>> {
     const until = this.#now() + this.#times.healthyMs
     let settled = !started.some(({ health }) => health === null)
     for (;;) {
       const all = await this.#hands.containers()
-      const wrong = new Map<string, string>()
+      const found = new Map<string, Found>()
+      const is = (id: string, why: string | null, answering: number[] = []) => found.set(id, { why, answering })
       let waits = all === null
       for (const { id, name } of wanted) {
         const now = all?.find((one) => one.id === id)
-        if (!now) wrong.set(id, all ? `${name} is not there any more` : `Docker does not say how ${name} is`)
-        else if (now.status === 'paused') wrong.set(id, `${name} is paused`)
-        else if (!runs(now)) wrong.set(id, `${name} ended again with the code ${now.exitCode}`)
+        if (!now) is(id, all ? `${name} is not there any more` : `Docker does not say how ${name} is`)
+        else if (now.status === 'paused') is(id, `${name} is paused`)
+        else if (!runs(now)) is(id, `${name} ended again with the code ${now.exitCode}`)
         else {
-          const answers = await Promise.all(now.ports.map((port) => this.#hands.answers(port)))
-          if (now.health === 'healthy' || (now.health !== 'starting' && !answers.includes(false))) continue
-          waits = true
-          wrong.set(id, `${name} runs and does not answer yet`)
+          const silent = await this.#silent(now.ports)
+          const answering = isStarting(now) ? [] : now.ports.filter((port) => !silent.includes(port))
+          const named = now.ports.filter((port) => ports?.includes(port) && !guessed?.includes(port))
+          const missing = named.filter((port) => !answering.includes(port))
+          const some = now.health === 'healthy' || answering.length > 0 || now.ports.length === 0
+          const ready = !isStarting(now) && (named.length > 0 ? missing.length === 0 : some)
+          waits ||= !ready
+          const where = answering.length > 0 ? ` on port ${list(missing)}` : ''
+          const how = isStarting(now) ? 'is not ready' : `does not answer${where}`
+          is(id, ready ? null : `${name} runs and ${how} yet`, answering)
         }
       }
       if (!waits && !settled) {
@@ -685,7 +719,7 @@ export class ProjectServices {
         await this.#wait(this.#times.settleMs)
         continue
       }
-      if (!waits || signal.aborted || this.#ended || this.#now() >= until) return wrong
+      if (!waits || signal.aborted || this.#ended || this.#now() >= until) return found
       await this.#wait(this.#times.pollMs)
     }
   }
@@ -693,11 +727,13 @@ export class ProjectServices {
   #told(
     { running, start, taken, left, code, none }: Choice,
     started: ServiceContainer[],
-    wrong: ReadonlyMap<string, string>,
+    found: ReadonlyMap<string, Found>,
     need: Need,
   ): Brought {
     const { ports } = need
-    const up = [...running, ...started, ...code.filter(runs)].filter(({ id }) => !wrong.has(id))
+    const wrong = [...found.values()].flatMap(({ why }) => why ?? [])
+    const all = [...running, ...started, ...code.filter(runs)]
+    const up = all.filter(({ id }) => !found.get(id)?.why)
     const old = code.filter((one) => !runs(one)).map(({ name }) => name)
     const said: string[] = []
     if (up.length > 0) said.push(`Of ${nameOf(need)} run now: ${list(up.map(portsOf))}.`)
@@ -714,16 +750,16 @@ export class ProjectServices {
         `${list(old)} ${old.length === 1 ? 'was' : 'were'} not started: Vecdo starts no container that runs the code of the project itself, because a check would then test that one instead of the work of its task.`,
       )
     }
-    for (const why of new Set(wrong.values())) said.push(`${why}.`)
+    for (const why of new Set(wrong)) said.push(`${why}.`)
     const nothing = running.length + start.length + taken.length + left.length + code.length === 0
     if (none.length > 0 || (nothing && ports === null)) {
       const which = none.length > 0 ? ` with port ${list(none)}` : ''
       const what = `${nameOf(need)} has no container${which} that is there already`
       said.push(`${nothing ? `Docker is ready, but ${what}` : asSentence(what)}. ${ONLY_THOSE}`)
     }
-    const there = ports?.filter((port) => up.some((one) => one.ports.includes(port))) ?? []
+    const there = ports?.filter((port) => all.some(({ id }) => found.get(id)?.answering.includes(port))) ?? []
     const ok =
-      ports === null ? wrong.size + taken.length + left.length === 0 && up.length > 0 : there.length === ports.length
+      ports === null ? wrong.length + taken.length + left.length === 0 && up.length > 0 : there.length === ports.length
     return { ok, up: there, text: said.join(' ') }
   }
 

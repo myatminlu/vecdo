@@ -586,6 +586,41 @@ test('a service with a second port that somebody else has is there, and none tha
   expect(text).not.toContain('no container')
 })
 
+test('a port behind which nobody ever answers holds up neither the wait nor the other ports of its container', async () => {
+  // Like the one for monitoring of a NATS that has it turned off.
+  const nats = container('shop-nats', { ports: [54222, 58222] })
+  const { docker, services, task } = setup(new PretendDocker([nats]))
+  docker.unused.add(58222)
+  docker.opens()
+  await docker.wait(MINUTE)
+  const { need } = task('shop')
+  const from = docker.now
+  const again = (more: Partial<Need> = {}) => {
+    docker.of('shop-nats').status = 'exited'
+    return services.bringUp(need(more))
+  }
+  expect(await again({ ports: [54222] })).toMatchObject({ ok: true, up: [54222] })
+  // Also where a check only may need them, and where all of the project is asked for.
+  expect(await again({ ports: [54222, 58222], guessed: [54222, 58222] })).toMatchObject({ up: [54222] })
+  expect(await again()).toMatchObject({ ok: true })
+  expect(docker.now - from).toBeLessThan(MINUTE)
+  // Where one check names it, that one is waited for, and the other port is there all the same.
+  expect(await again({ ports: [54222, 58222], guessed: [54222] })).toEqual({
+    ...{ ok: false, up: [54222] },
+    text: 'Vecdo started shop-nats. shop-nats runs and does not answer on port 58222 yet.',
+  })
+  expect(docker.now - from).toBeLessThan(4 * MINUTE)
+})
+
+test('a healthy container on whose port nobody answers does not count as there for that port', async () => {
+  const nats = container('shop-nats', { ports: [54222, 58222], health: 'healthy' })
+  const { docker, services, task } = setup(new PretendDocker([nats]))
+  docker.unused.add(58222)
+  const { up, text } = await services.bringUp(task('shop').need({ ports: [58222] }))
+  expect(up).toEqual([])
+  expect(text).toContain('shop-nats runs and does not answer on port 58222 yet.')
+})
+
 /** Docker, which is ready, does not say its containers so many times, like on a computer that is very busy. */
 const silent = (docker: PretendDocker, times: number) => {
   const containers = docker.containers.bind(docker)
@@ -891,6 +926,52 @@ test('a service that came back meanwhile only needs the check to run once more',
   })
 })
 
+test('a service that answers and says itself that it still starts is waited for before the check runs again', async () => {
+  const { docker, services, task } = setup()
+  docker.opens()
+  await docker.wait(MINUTE)
+  docker.healthyAfterMs['shop-postgres'] = 30_000
+  const shop = task('shop')
+  // Like the one of another task that began a moment before.
+  await docker.start('shop-postgres')
+  await docker.wait(5_000)
+  const lack = await services.lacking(failed(shop, REFUSED))
+  expect(lack).toEqual({
+    text: 'shop-postgres on port 55432, which is still starting',
+    ...{ ports: [55432], helps: true, back: false },
+  })
+  expect(await services.bringUp(shop.need({ ports: [55432] }))).toMatchObject({ ok: true, up: [55432] })
+  expect(docker.of('shop-postgres').health).toBe('healthy')
+  expect(await services.lacking(failed(shop, REFUSED))).toMatchObject({ back: true })
+  // One that never says that it is ready is not there, though its port answers.
+  docker.of('shop-postgres').status = 'exited'
+  docker.healthyAfterMs['shop-postgres'] = Number.POSITIVE_INFINITY
+  const { ok, up, text } = await services.bringUp(shop.need({ ports: [55432] }))
+  expect({ ok, up }).toEqual({ ok: false, up: [] })
+  expect(text).toContain('shop-postgres runs and is not ready yet.')
+})
+
+test('what has no port that answers is there once it runs, or once it says itself that it is healthy', async () => {
+  // Like what a service needs behind it, and one with a port only for looking into it.
+  const [keeper, tool] = [container('shop-keeper'), container('shop-tool', { ports: [59229], health: 'healthy' })]
+  const kafka = container('shop-kafka', { ports: [59092], needs: ['shop-keeper'] })
+  const { docker, services, task } = setup(new PretendDocker([keeper, kafka, tool]))
+  docker.unused.add(59229)
+  docker.opens()
+  await docker.wait(MINUTE)
+  const from = docker.now
+  const { need } = task('shop')
+  expect((await services.bringUp(need())).ok).toBe(true)
+  expect(docker.done).toEqual(['start shop-keeper', 'start shop-kafka', 'start shop-tool'])
+  expect(docker.now - from).toBeLessThan(MINUTE)
+  // And one without a port that has a check of its own once that says so.
+  Object.assign(docker.of('shop-keeper'), { status: 'exited', health: 'unhealthy' })
+  docker.of('shop-kafka').status = 'exited'
+  docker.healthyAfterMs['shop-keeper'] = 30_000
+  expect((await services.bringUp(need())).ok).toBe(true)
+  expect(docker.of('shop-keeper').health).toBe('healthy')
+})
+
 /** What Jest 29 shows of a database at `localhost` that is not there: neither that it was refused nor where. */
 const VAGUE = '  ● the orders › are listed\n\n    AggregateError:\n'
 
@@ -954,22 +1035,74 @@ test('where Vecdo cannot bring up what such a check may lack, it fails by the co
   expect(await lacks()).toBeNull()
 })
 
-test('what started only while such a check ran was missing for it', async () => {
-  const { docker, services, task } = setup()
-  docker.byItself = ['shop-postgres', 'shop-mail']
+test('what is not there and Vecdo may not start, or does not answer, such a check may lack too', async () => {
+  const stack = container('shop-localstack', { ports: [54566], rights: 'a privileged container' })
+  const rabbit = container('shop-rabbit', { ports: [55672, 55673] })
+  const search = container('shop-search', { ports: [59200, 59300] })
+  const others = blog({ ports: [55673] })
+  const { docker, services, task } = setup(new PretendDocker([stack, rabbit, search, others]))
+  docker.byItself = ['blog-db', 'shop-search']
+  docker.answersAfterMs['shop-search'] = 2 * MINUTE
   docker.opens()
   await docker.wait(MINUTE)
   const shop = task('shop')
-  const lacks = (seconds: number) => services.lacking({ ...failed(shop, VAGUE), seconds })
-  // It began before Docker was there, like when another task had it opened.
-  expect(await lacks(90)).toEqual({
-    text: 'shop-postgres and shop-mail, which were not ready while it ran',
-    ...{ ports: [55432, 51025], helps: true, back: true },
+  const lacks = () => services.lacking(failed(shop, VAGUE))
+  const guess = { helps: true, back: false, guessed: true }
+  // Of the second only the port counts on which nobody answers: another project has the other one.
+  expect(await lacks()).toEqual({
+    text: 'shop-rabbit or shop-localstack or shop-search, where nobody answers',
+    ...{ ports: [55672, 54566, 59200, 59300], ...guess },
   })
+  const ports = [55672, 54566, 59200, 59300]
+  const { up, text } = await services.bringUp(shop.need({ ports, guessed: ports }))
+  expect(up).toEqual([59200, 59300])
+  expect(text).toContain('shop-localstack was not started, because it is a privileged container.')
+  expect(text).toContain('shop-rabbit was not started, because the container blog-db')
+  expect(docker.done).toEqual([])
+  // What answers on one of its ports is there.
+  docker.unused.add(59300)
+  expect(await lacks()).toMatchObject({ ports: [55672, 54566] })
+})
+
+test('what had only just started may not have been ready while such a check ran', async () => {
+  const { docker, services, task } = setup()
+  docker.byItself = ['shop-postgres', 'shop-mail']
+  docker.opens()
+  await docker.wait(3 * MINUTE)
+  const shop = task('shop')
+  const lacks = (seconds: number) => services.lacking({ ...failed(shop, VAGUE), seconds })
+  const late = {
+    text: 'shop-postgres and shop-mail, which may not have been ready while it ran',
+    ...{ ports: [55432, 51025], helps: true, back: true, guessed: true },
+  }
+  // It began before Docker was there, like when another task had it opened, or soon after.
+  expect(await lacks(200)).toEqual(late)
+  expect(await lacks(90)).toEqual(late)
   expect(await lacks(30)).toBeNull()
+  // However long Docker takes to say it, on a computer that is busy.
+  const containers = docker.containers.bind(docker)
+  docker.containers = async () => {
+    docker.now += 40_000
+    return containers()
+  }
+  expect(await lacks(90)).toEqual(late)
+  docker.containers = containers
   // But one that says it itself found a database that had only begun to start.
+  await docker.wait(HOUR)
   const starting = 'FATAL:  the database system is starting up'
   expect(await services.lacking(failed(shop, starting))).toMatchObject({ ports: [55432, 51025], back: true })
+  expect(await lacks(90)).toBeNull()
+  // One that says itself that it is not ready is waited for.
+  docker.of('shop-postgres').status = 'exited'
+  docker.healthyAfterMs['shop-postgres'] = 30_000
+  await docker.start('shop-postgres')
+  await docker.wait(5_000)
+  expect(await lacks(10)).toEqual({
+    ...late,
+    text: 'shop-postgres, which may not have been ready while it ran',
+    ports: [55432],
+    back: false,
+  })
 })
 
 test('a check that needs Docker itself gets it opened, but not where its guard keeps it closed', async () => {

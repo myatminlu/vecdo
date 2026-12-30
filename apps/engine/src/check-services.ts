@@ -1,7 +1,7 @@
 import type { Check } from '@vecdo/protocol'
 import type { CheckResult } from './checks.ts'
 import { andList } from './instructions.ts'
-import type { Lack } from './project-services.ts'
+import type { Lack, Need } from './project-services.ts'
 
 // What becomes of a check that fails because a service of its project is not there, like the database in a Docker that is
 // closed, as the owner asked on 2026-12-29: Vecdo brings it up and runs the check once more (`Runner`), and where it
@@ -11,6 +11,23 @@ import type { Lack } from './project-services.ts'
 export type FailedCheck = Check & CheckResult & { lack: Lack | null }
 
 export const isLacking = (failed: FailedCheck): boolean => failed.lack !== null
+/**
+ * Whether one that failed by the code, by what it says itself, may have failed by what another one lacked: it did not
+ * reach something here, like its own server, which does not start without the database.
+ */
+export const isUnsure = ({ lack, unreached }: FailedCheck): boolean => lack === null && unreached?.any === true
+
+/** What Vecdo brings up for checks, all at once. */
+export type CheckNeed = Pick<Need, 'ports' | 'guessed' | 'why'> & { onlyDocker: boolean }
+export function needOf(lacking: readonly FailedCheck[]): CheckNeed {
+  const portsOf = (some: readonly FailedCheck[]) => [...new Set(some.flatMap(({ lack }) => lack?.ports ?? []))]
+  const ports = portsOf(lacking)
+  const named = portsOf(lacking.filter(({ lack }) => !lack?.guessed))
+  const guessed = ports.filter((port) => !named.includes(port))
+  const onlyDocker = ports.length === 0
+  return { ports: onlyDocker ? null : ports, guessed, onlyDocker, why: needWords(lacking) }
+}
+
 /**
  * Whether what a check lacked is there now, by the ports that Vecdo brought up (`Brought.up`): each check by its own, so
  * that one whose service cannot be had holds up no other one. One that did not say what it needs runs again with whatever
@@ -41,8 +58,10 @@ export const needsOf = (checks: readonly { name: string; needs: string }[], whos
     .join('; ')
 
 /** What the chat says of them. `why`: why Vecdo could not bring it up, in sentences. */
-export const couldNotTell = (lacking: readonly FailedCheck[], why: string): string =>
-  `${asSentence(needWords(lacking))} ${why ? `${why} ` : ''}That is no failure of the code, so no agent changes it for this, and the work counts as not tested.`
+export function couldNotTell(lacking: readonly FailedCheck[], why: string): string {
+  const is = lacking.some(({ lack }) => lack?.guessed) ? 'may be' : 'is'
+  return `${asSentence(needWords(lacking))} ${why ? `${why} ` : ''}That ${is} no failure of the code, so no agent changes it for this, and the work counts as not tested.`
+}
 
 /** For the agent that fixes the other checks, so that it does not look for this one in its code. */
 export const leaveThese = (lacking: readonly FailedCheck[]): string =>
