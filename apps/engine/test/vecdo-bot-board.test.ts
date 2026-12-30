@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Account, BOT_DEFAULTS, type BotBoard, type BotPull, type BotTask, type TaskState } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
 import type { KnownPulls, Store } from '../src/store.ts'
 import {
@@ -24,6 +24,7 @@ import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
 import { closedFor, opusOf } from '../src/vecdo-bot-rules.ts'
 import { BOT_TOOLS, botInstructions, heldNote, pausedNote, untrusted } from '../src/vecdo-bot-words.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
+import { gate } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot reads at each wake-up has a size that the number of tasks and the length of a chat never change.
 
@@ -319,8 +320,8 @@ function pullOfOne() {
   /** The branches that the engine saw the task make itself. */
   const made: { path: string; branch: string; since: number }[] = []
   const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: { id: 't1', status: 'finished' } }
-  /** What the folder of the task has: the commit that it is on, and how often it was read. */
-  const folder = { commit: 'one', read: 0 }
+  /** What the folder of the task has: the commit that it is on, how often it was read, and how long git takes for that. */
+  const folder = { commit: 'one', read: 0, takes: Promise.resolve() }
   let kept: KnownPulls = { list: [], silent: null }
   const store = {
     findChat: () => chat,
@@ -353,6 +354,7 @@ function pullOfOne() {
       origin: async () => `https://github.com/owner/${github.repo}.git`,
       isAllIn: async (_workspaceId: string, commit: string) => {
         folder.read++
+        await folder.takes
         return commit === folder.commit
       },
       ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
@@ -427,6 +429,28 @@ test('what GitHub says of a pull request is about the work of a turn only where 
   expect(await covers(10_000)).toBe(null)
   // None of it is for clients.
   expect(pulls.list(0)[0]).not.toHaveProperty('covers')
+})
+
+test('the engine ends only once no git reads the folder of a task any more, and none begins after that', async () => {
+  const { folder, github, open } = pullOfOne()
+  const reads = gate()
+  Object.assign(folder, { takes: reads.opened })
+  github.checks = 'pass'
+  const pulls = open()
+  void pulls.look(['c'], 2_000)
+  await vi.waitFor(() => expect(folder.read).toBe(1))
+  let ended = false
+  const closing = pulls.close().then(() => {
+    ended = true
+  })
+  // All that waits for nothing has run by then.
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(ended).toBe(false)
+  reads.open()
+  await closing
+  await pulls.look(['c'], 3_000)
+  await pulls.lookAt('c', 4_000)
+  expect([folder.read, await pulls.origin('w')]).toEqual([1, null])
 })
 
 test('one in conflict is told so, also while GitHub finds out, and one of an old task is looked at now and then', async () => {
