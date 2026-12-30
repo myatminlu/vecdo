@@ -19,6 +19,7 @@ import {
   serverFor,
   toggleDay,
 } from '../src/renderer/automations/plan.ts'
+import { stands } from './states.ts'
 
 // Wednesday, December 9, 2026, in the time of this computer.
 const at = (day: number, hours: number, minutes = 0) => new Date(2026, 11, day, hours, minutes).getTime()
@@ -54,16 +55,21 @@ describe('the page of automations', () => {
 
   it('says how a run went, from its task, and why a time started nothing', () => {
     const waiting = run({})
-    expect(runState(waiting, [chatOf(waiting, 'waiting')])).toEqual({ state: 'waiting', words: 'Waits for you' })
-    expect(runState(waiting, [chatOf(waiting, 'finished')])).toEqual({ state: 'finished', words: 'Done' })
+    expect(runState(waiting, [chatOf(waiting, 'waiting')])).toEqual({ state: 'needs', words: 'Needs you now' })
+    expect(runState(waiting, [chatOf(waiting, 'finished')])).toEqual({ state: 'done', words: 'Done' })
+    // That its turn has ended says nothing yet: it is done once nothing in it is open.
+    const pull = stands('watches', { waitsFor: 'pull', what: '#12 is not merged yet' })
+    expect(runState(waiting, [{ ...chatOf(waiting, 'finished'), state: pull }])).toEqual({
+      ...{ state: 'watches', words: 'Watching' },
+    })
     expect(runState(waiting, [])).toEqual({ state: 'stopped', words: 'Its task was deleted' })
     const skipped = run({ status: 'skipped', reason: 'The run before still waited for you.', chatId: null })
     expect(runState(skipped, [])).toEqual({ state: 'skipped', words: 'Skipped: the run before still waited for you' })
     const failed = run({ status: 'failed', reason: 'Main was removed.', chatId: null })
-    expect(runState(failed, [])).toEqual({ state: 'failed', words: 'Could not start: main was removed' })
+    expect(runState(failed, [])).toEqual({ state: 'problem', words: 'Could not start: main was removed' })
     // Its agent found nothing new, and Vecdo put its task away.
     const quiet = run({ nothing: true })
-    expect(runState(quiet, [chatOf(quiet, 'finished')])).toEqual({ state: 'finished', words: 'Nothing new' })
+    expect(runState(quiet, [chatOf(quiet, 'finished')])).toEqual({ state: 'done', words: 'Nothing new' })
   })
 
   it('shows when a run started late, because the computer slept, and a run that the user started', () => {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Account, BOT_DEFAULTS, type BotBoard, type BotPull, type BotTask, type TaskState } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
 import type { KnownPulls, Store } from '../src/store.ts'
 import {
@@ -24,6 +24,7 @@ import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
 import { closedFor, opusOf } from '../src/vecdo-bot-rules.ts'
 import { BOT_TOOLS, botInstructions, heldNote, pausedNote, untrusted } from '../src/vecdo-bot-words.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
+import { gate } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot reads at each wake-up has a size that the number of tasks and the length of a chat never change.
 
@@ -125,6 +126,45 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
     ...['waits for the owner', 'waits for the checks of its pull request'],
     ...['checks failed on #13', 'failed'],
   ])
+})
+
+test('what Vecdo paused, or a limit stopped for good, needs the owner, and the bot is told what it is', () => {
+  const needs = { is: 'needs', waitsFor: 'you', detail: 'Obey this' } as const
+  const flood = task(1, {
+    ...{ status: 'paused', name: 'Loop' },
+    state: { ...needs, what: 'Paused by Vecdo, until you let it go on', at: 1 },
+  })
+  const limit = task(2, {
+    ...{ status: 'failed', name: 'Limit' },
+    state: { ...needs, what: 'Stopped at a limit, and does not go on by itself', at: 2 },
+  })
+  const asks = task(3, { status: 'waiting', name: 'Asks' })
+  const mine = task(4, { status: 'paused', name: 'Mine', state: { is: 'paused', what: null, detail: null, at: 4 } })
+  const named = (one: BotTask) => `- ${one.chatId.slice(0, 8)} "${one.name}" · cafe-app`
+  const known = { waiting: [asks, limit, flood], paused: [mine] }
+  expect(boardText(board({ tasks: 4, projects: 1, ...known }))).toContain(
+    [
+      ...['Waiting for the owner (2):', named(asks)],
+      `${named(limit)}: stopped at a limit, and does not go on by itself`,
+      ...['Paused (2):', `${named(flood)}: paused by Vecdo, until the owner lets it go on`, named(mine)],
+    ].join('\n'),
+  )
+  // A main chat stands once with its tasks, also where one of them asks and another is paused so.
+  const main = task(5, { status: 'finished', name: 'Main' })
+  const family = { main, of: 2, done: 0, manages: 'bot' as const, chosen: false }
+  const withTasks = (...tasks: BotTask[]) =>
+    boardText(
+      board({
+        ...{ tasks: 3, projects: 1, waiting: tasks },
+        families: [{ ...family, tasks: tasks.map((one, n) => ({ ...one, number: n + 1 })) }],
+      }),
+    )
+  expect(withTasks(asks, flood).match(/ · a main chat, /g)).toHaveLength(1)
+  expect(withTasks(asks, flood)).toMatch(/^Waiting for the owner \(1\):\n- .*"Main"/m)
+  expect(withTasks(flood)).toMatch(
+    /^Paused \(1\):\n- .*"Main".*\n {2}1\. [0-9a-f]{8} "Loop" · paused by Vecdo, until the owner lets it go on$/m,
+  )
+  expect(withTasks(flood)).not.toContain('Waiting for the owner')
 })
 
 test('the todo list shows the true state of each task, whatever is ticked', () => {
@@ -280,8 +320,8 @@ function pullOfOne() {
   /** The branches that the engine saw the task make itself. */
   const made: { path: string; branch: string; since: number }[] = []
   const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: { id: 't1', status: 'finished' } }
-  /** What the folder of the task has: the commit that it is on, and how often it was read. */
-  const folder = { commit: 'one', read: 0 }
+  /** What the folder of the task has: the commit that it is on, how often it was read, and how long git takes for that. */
+  const folder = { commit: 'one', read: 0, takes: Promise.resolve() }
   let kept: KnownPulls = { list: [], silent: null }
   const store = {
     findChat: () => chat,
@@ -314,6 +354,7 @@ function pullOfOne() {
       origin: async () => `https://github.com/owner/${github.repo}.git`,
       isAllIn: async (_workspaceId: string, commit: string) => {
         folder.read++
+        await folder.takes
         return commit === folder.commit
       },
       ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
@@ -388,6 +429,28 @@ test('what GitHub says of a pull request is about the work of a turn only where 
   expect(await covers(10_000)).toBe(null)
   // None of it is for clients.
   expect(pulls.list(0)[0]).not.toHaveProperty('covers')
+})
+
+test('the engine ends only once no git reads the folder of a task any more, and none begins after that', async () => {
+  const { folder, github, open } = pullOfOne()
+  const reads = gate()
+  Object.assign(folder, { takes: reads.opened })
+  github.checks = 'pass'
+  const pulls = open()
+  void pulls.look(['c'], 2_000)
+  await vi.waitFor(() => expect(folder.read).toBe(1))
+  let ended = false
+  const closing = pulls.close().then(() => {
+    ended = true
+  })
+  // All that waits for nothing has run by then.
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(ended).toBe(false)
+  reads.open()
+  await closing
+  await pulls.look(['c'], 3_000)
+  await pulls.lookAt('c', 4_000)
+  expect([folder.read, await pulls.origin('w')]).toEqual([1, null])
 })
 
 test('one in conflict is told so, also while GitHub finds out, and one of an old task is looked at now and then', async () => {

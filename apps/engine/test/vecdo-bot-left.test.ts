@@ -266,7 +266,7 @@ test('what the bot left stays on the list after the user took everything back, u
   await tell('Go', message('Shop', 'Do the rest.', []))
   await afterTurns(world, shop.id, 2)
   await handEverything(false)
-  // The answer of "Tests" asks them in the Decision Box again. That of "Shop" says nothing of it any more.
+  // The answer of "Tests" asks them in the Decision Box. That of "Shop" says nothing of it any more.
   await vi.waitFor(
     async () => expect(await leftOf(world)).toEqual([['Shop', 'May it cost $10? (Yes · No)']]),
     PATIENTLY,
@@ -352,7 +352,7 @@ test('what a task asked that the bot still leads stays on the list, taken back o
   clock.ahead += HOUR + 1_000
   await vi.waitFor(async () => expect((await get()).everything).toBeNull(), PATIENTLY)
   await eventually(world, asked)
-  // The bot goes on with it, and its task asks one of them once more, which the Decision Box does not show either.
+  // The bot goes on with it, and its task asks one of them once more.
   plan.tasks.set('Again', ends(PAY))
   await tell('Go', message('Shop', 'Again'))
   await afterTurns(world, id, 2)

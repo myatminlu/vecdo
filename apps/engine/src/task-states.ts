@@ -17,12 +17,12 @@ import {
   type WaitsFor,
   type Workspace,
 } from '@vecdo/protocol'
-import { asksLeft, isLooked, LOOKS_MS, type Standing, standing } from './asks.ts'
+import { asksLeft, isLooked, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
 import type { EndedPulls } from './ended-pulls.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, isOver } from './vecdo-bot-pulls.ts'
-import { against, endedAs, readBy } from './while-away.ts'
+import { against, endedAs, readBy, WAITS_AT_LIMIT } from './while-away.ts'
 
 // How each task stands (`TaskState` in the protocol), in one place for all that shows it, as the owner asked on
 // 2026-12-30: "Done" only said that the turn of an agent had ended. A task is done only when nothing in it is open, by what
@@ -76,11 +76,14 @@ export class TaskStates {
   /** What says how an ended turn ended, by its chat, until something more was written there. */
   readonly #ends = new Map<string, { seq: number; events: TurnEvent[] }>()
   readonly #listeners: ((chat: Chat) => void)[] = []
+  /** Something changed since the last look at all tasks, so what it found may not be so any more. */
+  #isBehind = false
   #timer: NodeJS.Timeout | null = null
   #soon: NodeJS.Timeout | null = null
   #last = 0
   #took = 0
   #awakeSince = 0
+  #beganAt = 0
   #closed = false
 
   constructor(parts: StatesParts) {
@@ -90,7 +93,8 @@ export class TaskStates {
   }
 
   begin(): void {
-    this.#last = this.#awakeSince = this.#now()
+    const now = this.#now()
+    this.#last = this.#awakeSince = this.#beganAt = now
     this.#timer = setInterval(() => this.tick(), this.#parts.delays?.tickMs ?? 30_000)
     this.#timer.unref()
     this.#store.onChange(({ kind }) => {
@@ -98,6 +102,9 @@ export class TaskStates {
     })
     this.#store.onDecision(() => this.lookSoon())
     this.look()
+    // The engine before this one may have ended before GitHub said what became of these.
+    for (const { id, lastTurn } of this.#store.listChats())
+      if (now - (lastTurn?.endedAt ?? 0) <= ASKS_GITHUB_MS) this.#asks(id)
   }
 
   close(): void {
@@ -113,10 +120,12 @@ export class TaskStates {
 
   /** GitHub is asked at once for what an agent did in its turn, so that a pull request that it opened is known soon. */
   heard({ chatId, event }: ChatEvent): void {
-    const { pulls } = this.#parts
-    if (event.type === 'turn.started') void pulls.finds(chatId)
-    if (/^turn\.(finished|failed|stopped|paused)$/.test(event.type))
-      void pulls.lookAt(chatId, this.#now()).then(() => this.lookSoon())
+    if (event.type === 'turn.started') void this.#parts.pulls.finds(chatId)
+    if (/^turn\.(finished|failed|stopped|paused)$/.test(event.type)) this.#asks(chatId)
+  }
+
+  #asks(chatId: string): void {
+    void this.#parts.pulls.lookAt(chatId, this.#now()).then(() => this.lookSoon())
   }
 
   /** A chat as clients get it: with how its task stands, and with the pull requests of that. */
@@ -153,8 +162,12 @@ export class TaskStates {
     return { ...chat, pulls: [...pulls, ...ended] }
   }
 
-  /** How the task of a chat stands. `undefined`: the chat is none of a task, or its task was put away. */
+  /**
+   * How the task of a chat stands now, also when something changed a moment ago and nobody looked since. `undefined`: the
+   * chat is none of a task, or its task was put away.
+   */
   of(chat: Chat): TaskState | undefined {
+    this.#catchUp()
     return this.#states.get(chat.id) ?? this.withState(chat).state
   }
 
@@ -163,6 +176,8 @@ export class TaskStates {
    * also of a chat in which nobody ever wrote.
    */
   openIn(workspaceId: string): string | null {
+    // How the tasks of a main chat stand it takes from the last look.
+    this.#catchUp()
     const chats = this.#store.listChats(workspaceId)
     const look = new Look(this.#facts(chats))
     const open = chats.map((chat) => look.of(chat)).find(({ is }) => is !== 'done' && is !== 'new')
@@ -179,8 +194,9 @@ export class TaskStates {
     this.look()
   }
 
-  /** Looks at all tasks in a moment, once for all that changes until then. */
+  /** Looks at all tasks in a moment, once for all that changes until then. Who asks before that has it looked at once. */
   lookSoon(): void {
+    this.#isBehind = true
     if (this.#closed || this.#soon) return
     const run = () => {
       this.#soon = null
@@ -190,9 +206,15 @@ export class TaskStates {
     this.#soon.unref()
   }
 
+  /** Looks at once where something changed since the last look, once for all who ask. */
+  #catchUp(): void {
+    if (this.#isBehind) this.look()
+  }
+
   /** Looks at all tasks now, and tells of those that stand otherwise than before. */
   look(): void {
     if (this.#closed) return
+    this.#isBehind = false
     const from = performance.now()
     const { chatId: botId } = this.#store.getBot()
     const open = new Map(
@@ -250,7 +272,7 @@ export class TaskStates {
 
   #facts(chats: Chat[]): Facts {
     return {
-      ...{ ...this.#parts, chats, now: this.#now(), awakeSince: this.#awakeSince },
+      ...{ ...this.#parts, chats, now: this.#now(), awakeSince: this.#awakeSince, beganAt: this.#beganAt },
       ...{ below: this.#below, known: this.#states, ends: () => this.#endsOf(chats) },
     }
   }
@@ -274,6 +296,8 @@ interface Facts extends Omit<StatesParts, 'delays' | 'now'> {
   known: ReadonlyMap<string, TaskState>
   now: number
   awakeSince: number
+  /** When the engine began. */
+  beganAt: number
   ends: () => (chat: Chat) => TurnEvent[]
 }
 
@@ -412,7 +436,9 @@ class Look {
       return this.#is('paused', at, `${all ? 'You paused everything' : 'You stopped Vecdo Bot'}, until you resume it`)
     }
     const waits = is === 'needs' ? { waitsFor: 'you' as const } : is === 'watches' ? { waitsFor: 'limit' as const } : {}
-    const state = this.#said(chat.id, this.#is(is, at, what, { ...waits, detail, ...(until ? { until } : {}) }))
+    // Beside the time when it goes on, few words say why it waits.
+    const why = until && what === WAITS_AT_LIMIT ? 'At its limit' : what
+    const state = this.#said(chat.id, this.#is(is, at, why, { ...waits, detail, ...(until ? { until } : {}) }))
     // What it asked before stands also when its turn did not end well.
     const asks = is === 'paused' ? null : this.#asks(chat)
     return asks?.is === 'needs' ? { ...asks, what: `${what}, and asks you something` } : state
@@ -506,7 +532,9 @@ class Look {
     const left = asksLeft(this.#store, chat, this.#log())
     if (!left) return null
     const { at, asks, turnId, kept, hands } = left
-    const detail = asks[0]?.text ?? null
+    const [first] = asks
+    // What only stands in the log of the bot any more has its choices behind it there.
+    const detail = first ? (asks.length === kept ? withoutChoices(first.text) : first.text) : null
     const who = kept === 0 && turnId !== null ? this.#looksFirst(chat, turnId, at) : null
     if (who === 'passed') return this.#is('done', at, null, { notes: asks.length })
     if (who) return this.#said(chat.id, this.#is('watches', at, LOOKS_FIRST[who], { waitsFor: who, detail }))
@@ -541,10 +569,13 @@ class Look {
     return reads
   }
 
-  /** Whether GitHub is still asked what became of the pull request of a turn that ended a moment ago. */
+  /**
+   * Whether GitHub is still asked what became of the pull request of a turn that ended a moment ago. Of one that ended
+   * before the engine began, what is known counts, so that nobody hears once more after a restart that it is done.
+   */
   #asksGitHub(workspaceId: string, endedAt: number): boolean {
-    const { pulls, now } = this.#facts
-    if (now - endedAt > ASKS_GITHUB_MS || this.#github().silent !== null) return false
+    const { pulls, now, beganAt } = this.#facts
+    if (endedAt < beganAt || now - endedAt > ASKS_GITHUB_MS || this.#github().silent !== null) return false
     return pulls.isOnGitHub(workspaceId) !== false && (pulls.askedAt(workspaceId) ?? 0) < endedAt
   }
 }

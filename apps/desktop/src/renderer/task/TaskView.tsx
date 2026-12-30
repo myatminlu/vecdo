@@ -57,10 +57,10 @@ import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
+import { markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
 import { PermissionChip } from '../permission/FullPermission.tsx'
-import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
@@ -1130,7 +1130,7 @@ export function TaskView({
                         rows: members.map((member) => ({
                           key: member.task.workspace.id,
                           name: `${member.number} · ${member.task.chat.title}`,
-                          detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
+                          detail: NAME_OF_MARK[markOf(member.task.chat)],
                           selected: toMember === member,
                           onPick: () => chooseTo(member.task.workspace.id),
                         })),

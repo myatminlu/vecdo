@@ -24,10 +24,9 @@ import {
   type Passed,
   PERMISSION,
   SecretName,
-  todoOf,
+  STATE_NAMES,
   turningOn,
   type Workspace,
-  waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { asideNote, describeAside, describeAsides, describeLeftOut, findAside, leftOutNote } from './aside.ts'
@@ -70,9 +69,11 @@ import {
   defaultModel,
   findTask,
   listTasks,
+  needsOf,
   pauseTasks,
   projectAt,
   resumeTasks,
+  standsNow,
   startingChoice,
   taskName,
 } from './tasks.ts'
@@ -931,30 +932,28 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async decisions(client) {
-    const [waiting, chats, workspaces] = await Promise.all([
+    const [waiting, chats, workspaces, tasks] = await Promise.all([
       client.request('decision.list', { status: 'waiting' }),
       client.request('chat.list', {}),
       client.request('workspace.list', {}),
+      listTasks(client),
     ])
-    // Agents that have ended their answer and watch for something that the user does outside Vecdo: nothing to answer.
-    const todos = chats.flatMap((chat) => {
-      const todo = todoOf(chat)
-      return todo ? [{ chat, todo }] : []
-    })
+    const needs = needsOf(tasks)
     const { aside, leftOut } = await listAside(client).catch(() => ({ aside: [], leftOut: [] }))
-    if (waiting.length + todos.length === 0) console.log('Nobody waits for you.')
+    if (waiting.length + needs.length === 0) console.log('Nobody waits for you.')
     for (const decision of waiting) {
       const chat = chats.find((c) => c.id === decision.chatId)
       const workspace = workspaces.find((w) => w.id === chat?.workspaceId)
       console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(decision.title)}`)
       printDecision(decision)
     }
-    for (const { chat, todo } of todos) {
-      const workspace = workspaces.find((w) => w.id === chat.workspaceId)
-      console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(todo.text)}`)
-      console.log(dim(todo.count > 1 ? `For you to do, and ${todo.count - 1} more` : 'For you to do'))
+    for (const { task, text, about } of needs) {
+      console.log(`\n${dim(taskName(task.workspace))}\n${bold(text)}`)
+      if (about) console.log(dim(about))
     }
     if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
+    if (needs.some(({ task: { chat } }) => chat.status === 'finished'))
+      console.log(dim('\nAnswer what a task asked at the end of its answer with: vecdo say <task> "..."'))
     if (aside.length > 0) console.log(dim(asideNote(aside.length)))
     if (leftOut.length > 0) console.log(dim(leftOutNote(leftOut.length)))
   },
@@ -1113,15 +1112,18 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       const inProject = workspaces.filter((w) => w.projectId === project.id)
       if (inProject.length)
         console.log(`\n${bold(project.name)} ${dim(`${project.path}${project.git ? '' : ', no git'}`)}`)
-      const width = Math.max(...inProject.map((w) => taskName(w).length))
-      for (const workspace of inProject) {
+      const rows = inProject.map((workspace) => {
         const chat = chats.findLast((c) => c.workspaceId === workspace.id)
-        const turn = chat?.lastTurn
-        const status = chat && waitsForUser(chat) ? 'waiting' : chat?.lined ? 'goes on' : (chat?.status ?? 'new')
-        const account = accounts.find((a) => a.id === turn?.accountId)
-        const who = account ? `${account.family} ${account.label}` : ''
-        console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(11)}  ${dim(who)}`)
-      }
+        const account = accounts.find((a) => a.id === chat?.lastTurn?.accountId)
+        const { is, left } = chat ? standsNow(chat) : { is: STATE_NAMES.new.toLowerCase(), left: null }
+        return { name: taskName(workspace), is, who: account ? `${account.family} ${account.label}` : '', left }
+      })
+      const width = (of: 'name' | 'is' | 'who') => Math.max(...rows.map((row) => row[of].length))
+      const [names, states, accountsWide] = [width('name'), width('is'), width('who')]
+      for (const { name, is, who, left } of rows)
+        console.log(
+          `  ${name.padEnd(names)}  ${is.padEnd(states)}  ${dim(left ? `${who.padEnd(accountsWide)}  ${left}` : who)}`,
+        )
     }
     const soon = chats.filter(({ lined }) => lined).length
     if (soon > 0)

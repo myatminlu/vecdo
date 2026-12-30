@@ -5,17 +5,16 @@ import {
   type AutomationTrigger,
   type Chat,
   GithubEvent,
-  GOES_ON_SOON,
   type McpServer,
   type News,
   nextDue,
   type Project,
   type Schedule,
   type ServiceEvent,
-  waitsForUser,
 } from '@vecdo/protocol'
 import type { Picked } from '../composer/choice.ts'
 import { dayLabel } from '../decisions/plan.ts'
+import { type MarkIs, markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { recentProjects } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 
@@ -45,33 +44,23 @@ export function nextWords(
   return next === null ? 'No time' : `Next: ${dayWords(next, now)} ${timeOfDay(next)}`
 }
 
-/** How a run is, like the marks of the tasks in the sidebar, and `skipped` for a time that started nothing. */
-export type RunState = 'running' | 'waiting' | 'finished' | 'failed' | 'stopped' | 'skipped'
+/** How a run is: the mark of its task in the sidebar, and `skipped` for a time that started nothing. */
+export type RunState = MarkIs | 'skipped'
 
 /** How a run went: from its task while there is one, else what the engine said about it. */
 export function runState(run: AutomationRun, chats: Chat[]): { state: RunState; words: string } {
   if (run.status === 'skipped') return { state: 'skipped', words: `Skipped: ${lower(run.reason ?? 'it was not due')}` }
   // Its agent found nothing to do, and Vecdo put the task away.
-  if (run.nothing) return { state: 'finished', words: 'Nothing new' }
-  if (run.status === 'failed') return { state: 'failed', words: `Could not start: ${lower(run.reason ?? 'no reason')}` }
-  if (run.status === 'starting') return { state: 'running', words: 'Starting' }
+  if (run.nothing) return { state: 'done', words: 'Nothing new' }
+  if (run.status === 'failed')
+    return { state: 'problem', words: `Could not start: ${lower(run.reason ?? 'no reason')}` }
+  if (run.status === 'starting') return { state: 'works', words: 'Starting' }
   const chat = chats.find(({ id }) => id === run.chatId)
   if (!chat) return { state: 'stopped', words: 'Its task was deleted' }
-  if (waitsForUser(chat)) return { state: 'waiting', words: 'Waits for you' }
-  if (chat.lined) return { state: 'stopped', words: GOES_ON_SOON }
-  switch (chat.status) {
-    case 'new':
-    case 'running':
-      return { state: 'running', words: 'Working' }
-    case 'finished':
-      return { state: 'finished', words: 'Done' }
-    case 'failed':
-      return { state: 'failed', words: 'Stopped by a problem' }
-    case 'paused':
-      return { state: 'stopped', words: 'Paused' }
-    default:
-      return { state: 'stopped', words: 'Stopped' }
-  }
+  const mark = markOf(chat)
+  // The agent of a run begins at once.
+  const state = mark === 'new' ? 'works' : mark
+  return { state, words: NAME_OF_MARK[state] }
 }
 
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1).replace(/\.$/, '')

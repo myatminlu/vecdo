@@ -14,20 +14,23 @@ import type { Store, TurnBy } from './store.ts'
 import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 
 // What tasks ask the user at the end of an answer, while they handed over everything and are not asked, as the owner said
-// on 2026-12-26: nothing of it stands in their Decision Box meanwhile. Vecdo Bot has it first, and what it leaves stands on
-// their list, "Set aside for you".
+// on 2026-12-26: Vecdo Bot has it first, and what it leaves stands on their list, "Set aside for you". The task itself needs
+// them then (task-states.ts), so that it is in their Decision Box too, as they asked on 2026-12-30, and nothing calls them.
 //
 // A question must never get lost on that way, so none of this goes by what the bot or an agent claims. The list is made
 // from the database each time: what the last answer of a task asks, once the bot had it, and what the bot said that its
 // messages leave open (`stays` in its log), until the user writes in that chat or drops it. Where the engine cannot tell,
-// it stands on the list. When the user takes everything back, the same question waits in their Decision Box again, because
+// it stands on the list. When the user takes everything back, the same question is in their Decision Box at once, because
 // that goes by the same answer, and what does not stand there stays on the list (`handedBack`), also what a turn asks that
 // only ends after that (`asksSinceBack`).
 //
 // The message with which the bot answers is only that, a message of an agent: it allows nothing. What the task does then
 // is asked by itself, like money, a password, production or a release, by the gate in authority.ts.
 
-/** What was asked longer ago than this is not on that list any more. Its task needs them still (task-states.ts). */
+/**
+ * So far back the log of the bot says what its messages left open. What the last answer of a task asks itself is open until
+ * somebody answers it, however long ago that was.
+ */
 const LISTED_MS = 14 * 24 * 60 * 60_000
 /** How long the bot may take to look at something, before it stands on the list although it did not. */
 export const LOOKS_MS = 30 * 60_000
@@ -246,6 +249,8 @@ const DROPPED = 'You dropped: '
 /** A question as the engine writes it down, by which it is known again (`isSame`). */
 export const wordsOf = ({ text, options }: Pick<Ask, 'text' | 'options'>): string =>
   inLine(options.length > 0 ? `${text} (${options.join(' · ')})` : text, ASK_LETTERS)
+/** What was asked without its choices, for one line, of a question as it was written down (`wordsOf`). */
+export const withoutChoices = (words: string): string => words.replace(/ \([^()]* · [^()]*\)$/, '')
 const plain = (text: string) =>
   text
     .normalize('NFKC')
@@ -382,7 +387,7 @@ const isInBox = (store: Store, chat: Chat, led: ReadonlySet<string>): boolean =>
   chat.status === 'waiting' ||
   (chat.status === 'finished' && !led.has(chat.id) && !hasMain(store, chat))
 
-/** What was asked so long ago is not on that list, nor looked for any more. */
+/** What was asked so long ago is not written down there any more. */
 const isOld = ({ lastTurn }: Chat, now: number): boolean =>
   typeof lastTurn?.endedAt === 'number' && now - lastTurn.endedAt >= LISTED_MS
 
@@ -508,7 +513,7 @@ export function leftToThem(
       const kept = all.get(chat.id)?.stays ?? []
       const isUnasked = unasked.has(chat.id)
       if (kept.length === 0 && !isUnasked && !handed.has(chat.id)) return []
-      const open = isOld(chat, now) ? null : openAsks(store, chat, all)
+      const open = openAsks(store, chat, all)
       const inBox = !isUnasked && isInBox(store, chat, led)
       const isListed =
         open !== null &&

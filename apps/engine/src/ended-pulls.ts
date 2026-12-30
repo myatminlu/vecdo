@@ -37,10 +37,16 @@ export class EndedPulls {
   readonly #asked = new Map<string, number>()
   #isNew = false
   #looking: Promise<void> | null = null
+  #closed = false
 
   constructor(parts: EndedPullsParts) {
     this.#parts = parts
     this.#kept = new Map(Object.entries(parts.store.getEndedPulls()))
+  }
+
+  /** The engine ends: what GitHub still says is not written any more, and is asked again after the start. */
+  close(): void {
+    this.#closed = true
   }
 
   /** Those of a task that ended, but for what `known` has heard since, like that one was opened again. */
@@ -69,7 +75,7 @@ export class EndedPulls {
       if (over.length > 0) this.#keep(id, over.map(kept))
     }
     if (pulls.known().silent === null) await this.#lookBack(tasks, now)
-    if (!this.#isNew) return
+    if (!this.#isNew || this.#closed) return
     this.#isNew = false
     const there = new Set(store.listWorkspaces().map(({ id }) => id))
     for (const id of this.#kept.keys()) if (!there.has(id)) this.#kept.delete(id)
@@ -93,6 +99,7 @@ export class EndedPulls {
       if (isSilent) continue
       asks++
       const found = await this.#find(task).catch(() => null)
+      if (this.#closed) return
       if (found === null) silent.add(task.projectId)
       else if (found.every(({ state }) => state !== 'OPEN'))
         this.#keep(

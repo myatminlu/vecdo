@@ -609,8 +609,8 @@ export function hands({ client, project, get }: World) {
      * moves the clock takes tasks that failed.
      */
     led: async () => {
-      const { working, waiting, finished, failed } = (await get()).board
-      return [...working, ...waiting, ...finished, ...failed]
+      const { working, watching = [], waiting, finished, failed } = (await get()).board
+      return [...working, ...watching, ...waiting, ...finished, ...failed]
         .flatMap((task) => (task.led ? [task.name] : []))
         .toSorted()
     },

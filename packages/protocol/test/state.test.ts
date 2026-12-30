@@ -16,6 +16,7 @@ import {
   type TaskState,
   Chat as TheChat,
   taskIs,
+  whatIsLeft,
 } from '../src/index.ts'
 
 // How a task stands, as every client reads it. How the engine works it out is in apps/engine/test/task-states.test.ts.
@@ -33,12 +34,17 @@ test('what the engine says of a task counts, whatever its status is', () => {
   expect(taskIs({ status: 'finished', state })).toBe('watches')
 })
 
-test('of an older engine its status and its last answer say what they can', () => {
+test('where the engine says nothing, like of an archived task, its status says what it can', () => {
   const is = (one: Stood) => [stateOf(one).is, stateOf(one).what]
   expect(is(chat('new'))).toEqual(['new', null])
   expect(is(chat('running'))).toEqual(['works', null])
-  expect(is(chat('finished', { lastTurn: ended('Done.') }))).toEqual(['done', null])
+  // What is open in it only the engine knows, so nothing of its answer is read here.
+  const asks = answer([{ text: 'Which runner?', options: ['Vitest', 'Jest'] }])
+  expect(is(chat('finished', { lastTurn: ended(asks) }))).toEqual(['done', null])
   expect(is(chat('failed'))).toEqual(['problem', null])
+  expect(stateOf(chat('failed', { lastTurn: { failure: { message: 'It broke' } } as Chat['lastTurn'] })).detail).toBe(
+    'It broke',
+  )
   expect(is(chat('interrupted'))).toEqual(['problem', 'Cut off when Vecdo ended'])
   expect(is(chat('paused'))).toEqual(['paused', null])
   expect(is(chat('stopped'))).toEqual(['stopped', null])
@@ -47,12 +53,6 @@ test('of an older engine its status and its last answer say what they can', () =
     'works',
     'Goes on soon',
   ])
-  // So a question at the end of an answer is not done with one either.
-  const asks = answer([{ text: 'Which runner?', options: ['Vitest', 'Jest'] }, 'Restart it when you have time'])
-  expect(stateOf(chat('finished', { lastTurn: ended(asks) }))).toEqual({
-    ...{ is: 'needs', waitsFor: 'answer', what: 'Asks you something', detail: 'Which runner?', at: 7 },
-    asks: { count: 1, at: 7 },
-  })
   const rests = { since: 3, jobs: [], todo: null } as unknown as Chat['rests']
   expect(stateOf(chat('running', { rests }))).toMatchObject({ is: 'watches', waitsFor: 'command', at: 3 })
   const todo = { count: 2, text: 'Allow the dialog', at: 4 }
@@ -63,6 +63,47 @@ test('of an older engine its status and its last answer say what they can', () =
     asks: { count: 2, at: 4 },
   })
   expect(taskIs({ status: 'interrupted' })).toBe('problem')
+})
+
+test('what is left of a task is one line, the same for each client, and nothing where the name of its state says all', () => {
+  const now = new Date(2026, 11, 30, 11).getTime()
+  const left = (state: TaskState, status: Chat['status'] = 'finished') => whatIsLeft(chat(status, { state }), now)
+  const state = (is: TaskState['is'], more: Partial<TaskState> = {}): TaskState => ({
+    ...{ is, what: null, detail: null, at: 1 },
+    ...more,
+  })
+  for (const is of ['works', 'done', 'paused', 'stopped', 'new'] as const)
+    expect(left(state(is, { what: '#12 was merged' }))).toBeNull()
+
+  // Of what it asks the first question, and how many more there are.
+  const asks = { waitsFor: 'answer', what: 'Asks you 3 things', detail: 'Which runner?' } as const
+  expect(left(state('needs', { ...asks, asks: { count: 3, at: 1 } }))).toEqual({ text: 'Which runner?', more: 2 })
+  expect(
+    left(state('needs', { waitsFor: 'answer', what: 'Waits for your answer', detail: 'Red?' }), 'waiting'),
+  ).toEqual({
+    ...{ text: 'Red?', more: 0 },
+  })
+  const step = state('needs', { waitsFor: 'step', what: 'Waits for your yes', detail: 'Publish the page' })
+  expect(left(step)).toEqual({ text: 'Publish the page', more: 0 })
+  // Of a main chat, how many of its tasks wait says more than the first of them.
+  const family = state('needs', { waitsFor: 'answer', what: '2 of its tasks need you', detail: 'Which runner?' })
+  expect(left(family)?.text).toBe('2 of its tasks need you')
+  // What Vecdo had to stop says why, with its words and not those of an error.
+  const limit = state('needs', {
+    waitsFor: 'you',
+    what: 'At its limit, and does not go on by itself',
+    detail: 'code 1',
+  })
+  expect(left(limit, 'failed')?.text).toBe('At its limit, and does not go on by itself')
+
+  const checks = state('watches', { waitsFor: 'checks', what: 'Checks run on #12', asOf: now - 2 * 60 * 60_000 })
+  expect(left(checks)?.text).toBe('Checks run on #12 · as GitHub said at 9:00 am')
+  // Of a problem both: what went wrong, and what was said of it, each once.
+  expect(left(state('problem', { what: 'Checks failed on #12' }))?.text).toBe('Checks failed on #12')
+  const broke = state('problem', { what: 'Cut off when Vecdo ended', detail: 'The build broke' })
+  expect(left(broke)?.text).toBe('Cut off when Vecdo ended · The build broke')
+  expect(left(state('problem', { what: 'It broke', detail: 'It broke' }))?.text).toBe('It broke')
+  expect(left(state('problem'))).toBeNull()
 })
 
 test('a state that a client does not know counts as not said, and one without a place to wait for stays', () => {
@@ -114,7 +155,7 @@ test('of a pull request what holds it up most is shown, and "merged" never says 
     '#12 · Checks run · since 9:05 am · as GitHub said at 9:07 am',
   )
   expect(pullSays({ number: 12, is: 'green', at: at(9) - 3 * 24 * 60 * 60_000 }, now)).toBe(
-    '#12 · Checks passed, not merged yet · since on Dec 27 at 9:00 am',
+    '#12 · Checks passed, not merged yet · since Dec 27 at 9:00 am',
   )
   expect(new Set(Object.values(PULL_NAMES)).size).toBe(PullIs.options.length)
 })

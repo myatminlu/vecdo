@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { PERMISSION, type VoiceHere } from '@vecdo/protocol'
+import { PERMISSION, type TurnEvent, type VoiceHere } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
 import { TALK_TIMES } from '../src/voice-talk.ts'
 import { VOICE_TOOLS, VOICE_WRITES } from '../src/voice-words.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { addAccount, collect, ended, isEnd, temporaryRepository, textOf } from './helpers.ts'
+import { asks, check, FINISHED, says } from './states-setup.ts'
 import { giveKey, HERE, lineOf, open, setup, sound, until } from './voice-setup.ts'
 
 // Talk with a whole engine: what the model of Google asks for, what the user sees of it, and what becomes of their tasks.
@@ -251,6 +252,53 @@ test('a task that only watches for what the user does waits for them, first in t
   await click()
   await ended(release.events)
   expect((await listed()).join('\n')).not.toContain('waits for the user')
+})
+
+test('a task is done for the voice only when nothing in it is open, and what an ended answer asks takes a message', async () => {
+  const { client, task, talk, store, accountId } = await world()
+  /** A task whose turn ended with this. */
+  const did = async (name: string, ...events: TurnEvent[]) => {
+    const { chat } = await task(name)
+    const turn = store.startTurn({
+      id: randomUUID(),
+      chatId: chat.id,
+      accountId,
+      model: 'echo',
+      text: 'Do it',
+    } as never)
+    for (const event of events) store.append(turn, event)
+    return chat.id
+  }
+  const tests = asks('Which runner?', 'Vitest', 'Jest', 'Neither')
+  const [asked] = [await did('Tests', says([tests, asks('Merge it?', 'Yes', 'No')]), FINISHED)]
+  await did('Red', check('pnpm lint', false), FINISHED)
+  await did('Fine', { type: 'text.delta', text: 'All is there.' }, FINISHED)
+  const { use, action, click } = await talk()
+  const listed = async () =>
+    (await use('list_tasks')).told
+      .split('\n')
+      .flatMap((line) => (/^- ("[^"]+").*\): (.*)$/.exec(line) ?? []).slice(1, 3))
+  // Once Vecdo knows that the project is not on GitHub, where a pull request could still be open.
+  await until(async () =>
+    expect(await listed()).toEqual([
+      ...['"Tests"', 'waits for the user, just now. It wants 2 answers: first, Which runner?'],
+      ...['"Fine"', 'is done, just now. Said last: All is there.'],
+      ...['"Red"', 'was stopped by a problem (Its last checks did not pass), just now.'],
+    ]),
+  )
+  // There is no question in the middle of its work, and a message is the user's answer to it.
+  const { told } = await use('answer_question', { task: 'Tests', answer: 'Vitest' })
+  expect(told).toContain('asked that at the end of its answer')
+  expect(told).toContain('Call message_task')
+  expect(action()).toBeUndefined()
+  expect((await use('stop_task', { task: 'Tests' })).told).toContain('does not work now: it waits for the user')
+  await use('message_task', { task: 'Tests', words: 'Vitest' })
+  expect((await click())?.state).toBe('done')
+  await until(async () => {
+    const chat = (await client.request('chat.list', {})).find(({ id }) => id === asked)
+    expect(chat?.state?.is).toBe('done')
+  })
+  expect((await listed()).slice(0, 2)).toEqual(['"Tests"', expect.stringMatching(/^is done, just now\. Said last: /)])
 })
 
 test('what may not be done is said, and nothing of it comes to the screen', async () => {

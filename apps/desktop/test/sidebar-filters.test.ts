@@ -19,6 +19,7 @@ import {
   viewOf,
 } from '../src/renderer/shell/plan.ts'
 import { type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { asking } from './states.ts'
 
 // "Filter by project", "Filter by account" and "Filter by model" in the menu of the sidebar's heading, of which several
 // things can be chosen each: what they list, which tasks they leave, alone, together and with "Unread only", what says
@@ -375,6 +376,20 @@ test('the tasks that a list leaves out are counted, but not one that waits for t
   const out = filteredOut(mine, [tasks.workFable, tasks.workOpus, tasks.teamCodex])
   // The one that asks is in the Decision Box, whatever is filtered.
   expect([...out]).toEqual([tasks.noTurn, tasks.teamMobile].map(({ workspace }) => workspace.id))
+})
+
+test('a task whose last answer asks something is in the Decision Box, so a list by status leaves nothing out', () => {
+  const { all, tasks } = fixture()
+  const asks: Task = {
+    ...tasks.personalFable,
+    chat: { ...tasks.personalFable.chat, status: 'finished', state: asking('Which runner?') },
+  }
+  const mine = all.map((task) => (task === tasks.personalFable ? asks : task))
+  const groups = taskGroups(mine, { ...DEFAULT_VIEW, group: 'status' })
+  const listed = groups.flatMap((group) => group.tasks)
+  expect(listed).toHaveLength(mine.length - 1)
+  expect(listed).not.toContain(asks)
+  expect(filteredOut(mine, listed).size).toBe(0)
 })
 
 /** What stands under the list, like the row of Pause all, and reads which tasks the list does not show. */

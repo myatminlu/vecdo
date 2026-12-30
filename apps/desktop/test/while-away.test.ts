@@ -27,7 +27,7 @@ import {
   withoutAnswered,
 } from '../src/renderer/bot/away.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
-import { setAside } from '../src/renderer/task/left-answers.ts'
+import { keep } from '../src/renderer/task/left-answers.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // "While you were away" (page "vecdo-bot-do-not-ask", scene 3): what the user comes back to after everything was handed
@@ -368,7 +368,8 @@ test('a thing that they skip in the app leaves the card at once', async () => {
   const { client } = engine({ 'bot.away': () => withTrouble([asks]) })
   const holder = await draw(pageOf(data, client))
   expect(card(holder)?.textContent).toContain('1 waits for your decision')
-  await act(async () => setAside(talk.id, crypto.randomUUID()))
+  // As its card in the chat keeps it, once nothing in it was answered.
+  await act(async () => keep(`${talk.id}:9:agent`, { answers: [], sent: true }))
   expect(card(holder)?.textContent).toContain('7 tasks')
   expect(card(holder)?.textContent).not.toContain('decision')
 })

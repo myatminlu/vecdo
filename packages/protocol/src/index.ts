@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { asksIn } from './asks.ts'
 import { BotAway, BotTold } from './away.ts'
 import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
@@ -3641,8 +3640,8 @@ const IS_OF: Record<ChatStatus, TaskIs> = {
 export type Stood = Pick<Chat, 'status' | 'lastTurn' | 'waitingFor' | 'rests' | 'lined' | 'updatedAt' | 'state'>
 
 /**
- * How the task of a chat stands, as the engine says it (task-states.ts). Of an older engine, and of a chat of which none is
- * said, only what its status and its last answer show: what is known besides, like a pull request, is missing then.
+ * How the task of a chat stands, as the engine says it (task-states.ts). Of one of which it says nothing, like a task that
+ * was put away, only what its status shows: what its last answer asked waits for nobody any more.
  */
 export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt: at, state }: Stood): TaskState {
   if (state) return state
@@ -3658,13 +3657,6 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
     const { count, text: detail, at } = todo
     return is('needs', 'Waits for something that only you can do', { waitsFor: 'you', detail, asks: { count, at }, at })
   }
-  const asked = status === 'finished' ? asksIn(lastTurn?.result ?? null) : []
-  const [first] = asked
-  if (first) {
-    const since = lastTurn?.endedAt ?? at
-    const asks = { count: asked.length, at: since }
-    return is('needs', asksWords(asked.length), { waitsFor: 'answer', detail: first.text, asks, at: since })
-  }
   if (status === 'interrupted') return is('problem', 'Cut off when Vecdo ended')
   return is(IS_OF[status], null, { detail: status === 'failed' ? (lastTurn?.failure?.message ?? null) : null })
 }
@@ -3677,8 +3669,8 @@ export type StateLine = Pick<TaskState, 'what' | 'until' | 'asOf' | 'waitsFor'>
 
 /**
  * Why a task stands as it does, in one line for a list, the same in every client, like "Checks run on #12" or "Goes on at
- * 3:01 pm · Waits until its limit resets": what matters most is first, because a list may have no room for the rest.
- * `null`: the name of its state says all.
+ * 3:01 pm · At its limit": what matters most is first, because a list may have no room for the rest. `null`: the name of
+ * its state says all.
  */
 export function stateLine({ what, until, asOf, waitsFor }: StateLine, now = Date.now()): string | null {
   const when = until !== undefined && until > now ? atTime(until, now).replace(/^on /, '') : null
@@ -3688,12 +3680,38 @@ export function stateLine({ what, until, asOf, waitsFor }: StateLine, now = Date
   return [when && `Goes on ${when}`, what, said].filter(Boolean).join(' · ') || null
 }
 
+/** What is left of a task: the first thing in one line, and how many more there are of it. */
+export interface WhatIsLeft {
+  text: string
+  more: number
+}
+
+/**
+ * What is left of a task, the same in every client: what it needs from the user, what Vecdo waits for, or what stopped it.
+ * `null` where the name of its state says all: of one that works, is done, is paused or was stopped.
+ */
+export function whatIsLeft(chat: Stood, now = Date.now()): WhatIsLeft | null {
+  const state = stateOf(chat)
+  const { is, what, detail, asks, waitsFor } = state
+  const line = stateLine(state, now)
+  if (is === 'needs') {
+    // Its question says more than that it asks one. Of the tasks of a main chat, how many ask says more than the first.
+    const own = asks !== undefined || waitsFor === 'step' || chat.status === 'waiting'
+    const text = (own ? detail : null) ?? line
+    return text === null ? null : { text, more: (asks?.count ?? 1) - 1 }
+  }
+  if (is === 'watches') return line === null ? null : { text: line, more: 0 }
+  if (is !== 'problem') return null
+  const text = [line, what === detail ? null : detail].filter(Boolean).join(' · ')
+  return text === '' ? null : { text, more: 0 }
+}
+
 /**
  * How a pull request stands in one line, for the mark of one, which only shows it: like "#12 · Checks run · since 3:01 pm".
  */
 export function pullSays({ number, is, at, asOf }: Omit<TaskPull, 'url' | 'title'>, now = Date.now()): string {
   const when = atTime(at, now)
-  const since = is === 'merged' || is === 'closed' ? when : `since ${when.replace(/^at /, '')}`
+  const since = is === 'merged' || is === 'closed' ? when : `since ${when.replace(/^(?:at|on) /, '')}`
   const said = asOf === undefined ? '' : `as GitHub said ${atTime(asOf, now)}`
   return [`#${number}`, PULL_NAMES[is], since, said].filter(Boolean).join(' · ')
 }
@@ -4998,8 +5016,8 @@ export const methods = {
    * of tasks that do not work or wait now, all or those of `workspaceIds`. `copies`: copies of the database that Vecdo
    * does not read. `logs`: logs older than a week. `backups`: what the backups and the histories of folders without git
    * keep a second time, and never the only copy of anything, also not of what no branch names. `unused`: archives the
-   * tasks that nobody has used for 30 days, all or those of `workspaceIds`. Returns how much was freed, and for
-   * `backups` also what was left as it was, with why. Older engines do not say that.
+   * tasks that nobody has used for 30 days and in which nothing is open, all or those of `workspaceIds`. Returns how much
+   * was freed, and for `backups` also what was left as it was, with why. Older engines do not say that.
    */
   'storage.clean': {
     params: z.object({ what: StorageClean, workspaceIds: z.array(Id).optional() }),

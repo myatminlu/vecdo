@@ -1,15 +1,17 @@
 import { ago } from '@vecdo/protocol'
 import iconFile from '../assets/icon-file-14.svg'
 import { Icon } from '../parts/parts.tsx'
-import { stateOf } from '../project/plan.ts'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { leftLine, markOf, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import type { FamilyQuestion, Member } from '../shell/lead.ts'
 import type { Plan } from './family.ts'
 import styles from './TasksTool.module.css'
 
 /**
- * The tab Tasks of the tool panel in a main chat: its tasks in the order they were made, each with how it is now and
- * what it does or asks, and the plans and designs that it and its tasks showed, with their version and where they are
- * from. Everything of a task can be done from here: answer it, open it, tell it something or stop it.
+ * The tab Tasks of the tool panel in a main chat: its tasks in the order they were made, each with the mark of how it is
+ * now and what it asks, what is left of it or what it does, and the plans and designs that it and its tasks showed, with
+ * their version and where they are from. Everything of a task can be done from here: answer it, open it, tell it
+ * something or stop it.
  */
 export function TasksTool({
   members,
@@ -42,17 +44,22 @@ export function TasksTool({
         const { task } = member
         const asked = questions.findIndex((question) => question.member?.number === member.number)
         const question = questions[asked]
-        const state = stateOf(task)
-        const done = task.chat.status === 'finished'
-        const tone = done ? 'done' : state.tone
+        const is = markOf(task.chat)
+        const left = leftLine(task.chat)
+        const now = question?.decision.title ?? left?.text ?? doing.get(task.workspace.id) ?? ''
         return (
           <div key={task.workspace.id} className={`${styles.card} ${question ? styles.asks : ''}`}>
             <div className={styles.top}>
-              <span className={`${styles.number} ${styles[tone]}`}>{member.number}</span>
+              <span className={`${styles.number} ${styles[toneOfMark(is)]}`}>{member.number}</span>
               <span className={styles.title}>{task.chat.title}</span>
-              <span className={`${styles.state} ${styles[tone]}`}>{done ? 'Done' : state.text || 'Ready'}</span>
+              <TaskMark
+                is={is}
+                colour="var(--status-running)"
+                done="var(--status-done)"
+                says={standsWords(task.chat)}
+              />
             </div>
-            <p className={styles.now}>{question ? question.decision.title : (doing.get(task.workspace.id) ?? '')}</p>
+            <p className={styles.now}>{now}</p>
             <div className={styles.actions}>
               {question && (
                 <button type="button" className={styles.answer} onClick={() => onAnswer(asked)}>

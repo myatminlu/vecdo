@@ -4,7 +4,7 @@
 /** What the menu of a tab, or the list of all tabs, closes. */
 export type CloseWhat = 'close' | 'others' | 'right' | 'left' | 'seen' | 'all'
 
-/** What a tab above the chat has that the user has not seen, like `TabMark` without its colour. */
+/** What a tab above the chat has that the user could lose sight of when it closes (`TabMark.news`). */
 export type NewsKind = 'working' | 'answer' | 'question'
 
 /**
@@ -76,7 +76,7 @@ export interface CloseQuestion {
 
 const NEWS: Record<NewsKind, [one: string, many: string]> = {
   answer: ["has an answer you haven't read", "have answers you haven't read"],
-  question: ['asks you something', 'ask you something'],
+  question: ['needs you', 'need you'],
   working: ['is still working', 'are still working'],
 }
 
@@ -84,10 +84,10 @@ const listed = (parts: string[]) =>
   parts.length < 2 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
 
 /**
- * Asks once before tabs above the chat close together, when some of them have news: an answer the user has not read, a
- * question, or an agent that still works. Their tasks go on either way, since closing only hides a tab; the question
- * keeps the user from losing sight of them. `null` when none has news, and they close at once, and for one tab alone,
- * which closes like with its ×.
+ * Asks once before tabs above the chat close together, when some of them have news: an answer the user has not read,
+ * something that needs them, or an agent that still works. Their tasks go on either way, since closing only hides a tab;
+ * the question keeps the user from losing sight of them. `null` when none has news, and they close at once, and for one
+ * tab alone, which closes like with its ×.
  */
 export function chatCloseQuestion(closing: readonly { key: string; news: NewsKind | null }[]): CloseQuestion | null {
   const keep = closing.filter(({ news }) => news !== null)

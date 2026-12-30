@@ -5,6 +5,7 @@ import {
   type Decision,
   type FollowUp,
   PERMISSION,
+  type TaskState,
   type Turn,
   type VecdoBot,
 } from '@vecdo/protocol'
@@ -22,6 +23,7 @@ import {
   together,
   waitingFor,
 } from '../src/renderer/notify/plan.ts'
+import { asking, stands } from './states.ts'
 
 const [work, personal] = [crypto.randomUUID(), crypto.randomUUID()]
 
@@ -141,6 +143,89 @@ test('a task that is done or stops says so, but not one that the user stopped', 
   // Another turn of the chat is not this one finishing.
   const next = chat({ status: 'finished', lastTurn: turn({ id: 'turn-2', status: 'finished' }) })
   expect(changesOf(running, seen({ chats: [next] }), prefs()).show).toEqual([])
+})
+
+/** The task after its turn, as the engine says that it stands. */
+const over = (state: TaskState, more: Partial<Chat> = {}) =>
+  chat({
+    status: 'finished',
+    lastTurn: turn({ status: 'finished', endedAt: 5, result: 'It is built.' }),
+    state,
+    ...more,
+  })
+/** The titles of what is shown for a change from the one to the other. */
+const told = (before: Partial<Seen>, after: Partial<Seen>, wants = prefs()) =>
+  changesOf(seen(before), seen(after), wants).show.map(({ title }) => title)
+
+test('of a turn that ended the user hears once, by what is open in its task then', () => {
+  const asks = { chats: [over(asking('Which green?', 5, 3))] }
+  expect(changesOf(seen(), seen(asks), prefs()).show).toEqual([
+    {
+      ...{ id: 'asks:chat-1:5', title: 'Login page needs you', body: 'Which green? (and 2 more)' },
+      ...{ sound: true, actions: [], reply: false, group: 'chat-1' },
+    },
+  ])
+  const quiet = prefs({ kinds: { ...DEFAULT_PREFS.kinds, needs: false } })
+  expect(told({}, asks, quiet)).toEqual([])
+  const step = over(stands('needs', { waitsFor: 'step', detail: 'Publish the page', at: 7 }))
+  expect(changesOf(seen(), seen({ chats: [step] }), prefs()).show[0]).toMatchObject({
+    ...{ id: 'asks:chat-1:7', title: 'Login page needs you', body: 'Publish the page' },
+  })
+
+  // Its pull request is still open: its agent has answered, and the task is not done.
+  const pull = over(stands('watches', { waitsFor: 'pull', what: '#12 is not merged yet' }))
+  expect(told({}, { chats: [pull] })).toEqual(['Login page has answered'])
+  expect(told({}, { chats: [over(stands('problem', { what: 'Checks failed on #12' }))] })).toEqual([
+    'Login page has answered',
+  ])
+  expect(told({}, { chats: [over(stands('done'))] })).toEqual(['Login page is done'])
+
+  // It is not known yet: GitHub is asked first, or Vecdo Bot looks at the question before them. Then it is told, once.
+  for (const waitsFor of ['github', 'bot', 'decider', 'main'] as const) {
+    const looks = { chats: [over(stands('watches', { waitsFor }))] }
+    expect(told({}, looks)).toEqual([])
+    expect(told(looks, looks)).toEqual([])
+    expect(told(looks, asks)).toEqual(['Login page needs you'])
+    expect(told(looks, { chats: [over(stands('done'))] })).toEqual(['Login page is done'])
+  }
+
+  // One that waits for its limit has not stopped, and one that nothing goes on with needs them.
+  const limit = turn({ status: 'failed', failure: { reason: 'limit', message: 'It is used up.' } as Turn['failure'] })
+  const at = (state: TaskState) => ({ chats: [chat({ status: 'failed', lastTurn: limit, state })] })
+  expect(told({}, at(stands('watches', { waitsFor: 'limit' })))).toEqual(['Login page waits for its limit to reset'])
+  expect(told({}, at(stands('needs', { waitsFor: 'you' })))).toEqual(['Login page needs you'])
+  expect(told({}, at(stands('problem')))).toEqual(['Login page stopped'])
+})
+
+test('that tasks stand otherwise later calls nobody: not after an update, nor when a question is settled', () => {
+  // As it was on 2026-12-30: 35 tasks from before that ask something, which an older app had under "Done".
+  const names = Array.from({ length: 35 }, (_, at) => `chat-${at}`)
+  const before = names.map((id) => chat({ id, title: id, status: 'finished', lastTurn: turn({ status: 'finished' }) }))
+  const after = before.map((one) => ({ ...one, state: asking('Merge it?', 5) }))
+  expect(changesOf(seen({ chats: before }), seen({ chats: after }), prefs())).toEqual({ show: [], close: [] })
+
+  // Its pull request was merged, so the question is gone: its notification goes from the screen, and none comes for it.
+  const [asks, done] = [seen({ chats: [over(asking('Merge #12?', 5))] }), seen({ chats: [over(stands('done'))] })]
+  expect(changesOf(asks, done, prefs())).toEqual({ show: [], close: ['asks:chat-1:5'] })
+  const watched = seen({ chats: [over(stands('watches', { waitsFor: 'pull' }))] })
+  expect(changesOf(watched, done, prefs())).toEqual({ show: [], close: [] })
+  expect(changesOf(watched, seen({ chats: [over(stands('problem'))] }), prefs())).toEqual({ show: [], close: [] })
+})
+
+test('while everything is handed over what tasks ask is only counted: nothing calls the user', () => {
+  const unasked = { chats: new Set(['chat-1']), projects: new Set<string>() }
+  const asks = { chats: [over(asking('Which green?', 5))], unasked }
+  expect(changesOf(seen({ unasked }), seen(asks), prefs())).toEqual({ show: [], close: [] })
+  const looks = { chats: [over(stands('watches', { waitsFor: 'bot' }))], unasked }
+  expect(told(looks, asks)).toEqual([])
+  // One of a goal that asks the user calls them as any other, and that it is done does not.
+  const goals = new Set(['chat-1'])
+  expect(told({ goals }, { chats: [over(asking('Which green?', 5))], goals })).toEqual(['Login page needs you'])
+  expect(told({ goals }, { chats: [over(stands('done'))], goals })).toEqual([])
+  const looked = new Set(['chat-1'])
+  expect(told({ looked }, { chats: [over(asking('Which green?', 5))], looked })).toEqual(['Login page needs you'])
+  // A click opens the task.
+  expect(placeOf('asks:chat-1:5', [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
 })
 
 test('another account at a limit is told only when the user wants it', () => {

@@ -343,6 +343,9 @@ export function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: 
   return { tone: 'stands', what, at: still }
 }
 
+/** What a turn is told as that goes on when its limit resets. */
+export const WAITS_AT_LIMIT = 'Waits until its limit resets'
+
 /** How a turn ended that is not finished, from what the engine wrote then. `is`: what its task counts as (task-states.ts). */
 export function endedAs(
   { status, failure }: Turn,
@@ -378,7 +381,7 @@ export function endedAs(
   const is = isOver ? 'needs' : 'watches'
   if (waits.waitsFor === 'kept')
     return { ...stands, is, what: 'Waits, because its account has only left what you keep for yourself', until }
-  const what = isOver ? 'Still waits at a limit that should have reset' : 'Waits until its limit resets'
+  const what = isOver ? 'Still waits at a limit that should have reset' : WAITS_AT_LIMIT
   return { ...stands, is, what, until }
 }
 
