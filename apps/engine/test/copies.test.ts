@@ -50,8 +50,8 @@ notOnWindowsYet('one file into a folder of theirs, new or over the one that is t
 
 notOnWindowsYet('names with gaps, the home folder and more than one step of the same line', () => {
   const { task, fonts, home, copies } = places()
-  const own = join(home, 'Documents', 'VECTOR Font')
-  const line = `cd ${task} && mkdir -p ~/"Documents/VECTOR Font" && cp 'Vector 0.4.ttf' Vector.ttf ~/Documents/VECTOR\\ Font/; cp Vector.ttf ~/Library/Fonts`
+  const own = join(home, 'Documents', 'Moon Font')
+  const line = `cd ${task} && mkdir -p ~/"Documents/Moon Font" && cp 'Vector 0.4.ttf' Vector.ttf ~/Documents/Moon\\ Font/; cp Vector.ttf ~/Library/Fonts`
   const read = copies(line)
   // Of a new folder only that is said, with all that comes into it.
   expect(read.made).toEqual([join(home, 'Documents'), join(fonts, 'Vector.ttf')])

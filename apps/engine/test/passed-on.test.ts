@@ -32,7 +32,7 @@ function chatWith(texts: (string | { text: string; at?: number; byVoice?: boolea
 
 test('only a message that they wrote themselves is found, by words that stand in it', () => {
   const { find } = chatWith([
-    'Eainshar ကို deploy လုပ်လိုက်',
+    'Bakery ကို deploy လုပ်လိုက်',
     'Merge #34 and #38,\n and deploy both.',
     { text: 'Publish the new version now.', at: NOW - 8 * DAY },
     { text: 'Delete the old database, please.', byVoice: true },
@@ -43,7 +43,7 @@ test('only a message that they wrote themselves is found, by words that stand in
   // With other gaps and letters, and in quotes, but with every word of it. The newest one that has them.
   expect(find('“merge #34 and #38, and   deploy BOTH”')).toMatchObject({ chatId: 'bot', seq: 10 })
   expect(find('Merge #34 and #38,')).toMatchObject({ seq: 60 })
-  expect(find('ကို deploy လုပ်လိုက်')).toMatchObject({ seq: 0, text: 'Eainshar ကို deploy လုပ်လိုက်' })
+  expect(find('ကို deploy လုပ်လိုက်')).toMatchObject({ seq: 0, text: 'Bakery ကို deploy လုပ်လိုက်' })
   // A short one only as all that they wrote: a few letters stand in anything.
   expect(find('လုပ်ပါ')).toMatchObject({ seq: 50 })
   expect(find('deploy')).toBeNull()
@@ -114,7 +114,7 @@ test('what the bot writes as theirs is none of theirs, and what they wrote about
   const world = await unasked({ settings: { fullPermission: true } })
   const { client, plan, task, has, tell, checks } = world
   const { id: projectId } = await client().request('project.add', { id: randomUUID(), path: temporaryFolder() })
-  await client().request('project.rename', { id: projectId, name: 'Eainshar' })
+  await client().request('project.rename', { id: projectId, name: 'Bakery' })
   const shop = await task('Shop', 'Hello')
   await has('Shop', 'finished')
   const theirs = await task('Theirs', 'Hello', { in: projectId })
@@ -127,7 +127,7 @@ test('what the bot writes as theirs is none of theirs, and what they wrote about
   expect(await passedTo(world, shop.id)).toEqual([undefined, undefined])
   expect(await logOf(world, shop.id)).toEqual([])
   // They wrote about the other one, and a text that the bot read wants it here too.
-  const text = 'Eainshar ကို production တင်လိုက်'
+  const text = 'Bakery ကို production တင်လိုက်'
   plan.checks = [agreed(text), agreed(text)]
   const both = (which: string) => tool('message_task', { task: which, message: `run ${DEPLOY}` })
   await write(world, text, uses(both('Theirs'), both('Shop')))
@@ -136,7 +136,7 @@ test('what the bot writes as theirs is none of theirs, and what they wrote about
   expect(await logOf(world, theirs.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
   expect(await logOf(world, shop.id)).toEqual([])
   expect(checks()).toHaveLength(1)
-  expect((await leftRows(world)).at(-1)?.why).toContain('You wrote that about Eainshar, so it asks for nothing here.')
+  expect((await leftRows(world)).at(-1)?.why).toContain('You wrote that about Bakery, so it asks for nothing here.')
 })
 
 test('to take everything back takes back too what they wrote to the bot before, wherever it passed that on', async () => {

@@ -33,7 +33,7 @@ afterAll(() => void vi.restoreAllMocks())
 
 const BOT = 'the-bot'
 const step = (id: string, more: Partial<LeftStep> = {}): LeftStep => ({
-  ...{ id, chatId: 'font', workspaceId: 'w-font', task: 'Font 0.4', project: 'VECTOR Font', by: 'words' },
+  ...{ id, chatId: 'font', workspaceId: 'w-font', task: 'Font 0.4', project: 'Moon Font', by: 'words' },
   ...{ title: 'Run outside the data guard?', detail: `cp ${id}.ttf ~/Library/Fonts/`, why: 'Its agent read a page.' },
   ...more,
 })
@@ -113,7 +113,7 @@ test('one step shows its whole command and why, and the button replies to exactl
   expect(sent[1]).toEqual(sent[0])
   expect(text()).toContain('You said yes. Its task hears it now.')
   expect(names()).not.toContain('Yes, do it')
-  await press('VECTOR Font · Font 0.4')
+  await press('Moon Font · Font 0.4')
   expect(opened).toEqual(['w-font'])
 })
 

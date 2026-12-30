@@ -401,7 +401,7 @@ test('a "yes" is one to what they saw: a place that nobody named to them is not 
 test('what they wrote to Vecdo Bot counts in a task to which it passed that on, and only for the project that it is about', async () => {
   const wrote = (text: string, seq = 7) => ({ [BOT]: [word(text, NOW - 2 * HOUR, { seq })] })
   const ask = (text: string, more: Parameters<typeof setup>[0] = {}) => {
-    const world = setup({ words: wrote(text), projects: ['Eainshar', 'Vecdo'], ...more })
+    const world = setup({ words: wrote(text), projects: ['Bakery', 'Vecdo'], ...more })
     return { ...world, answer: world.ask() }
   }
   // Of a task that the bot does not lead: only what it points to, which Vecdo then reads itself.
@@ -418,17 +418,17 @@ test('what they wrote to Vecdo Bot counts in a task to which it passed that on, 
   expect(await ask('ကျန်တာ လုပ်လိုက်', { passes: [7], outside, led: true }).answer).toHaveProperty('why')
   // One about another project is none about this one, whatever the bot says, also where it leads both.
   for (const more of [{ passes: [7] }, { led: true }, { passes: [7], led: true, outside }]) {
-    const other = ask('Eainshar ကို production တင်လိုက်', more)
-    expect(await other.answer).toEqual({ why: 'You wrote that about Eainshar, so it asks for nothing here.' })
+    const other = ask('Bakery ကို production တင်လိုက်', more)
+    expect(await other.answer).toEqual({ why: 'You wrote that about Bakery, so it asks for nothing here.' })
     expect(other.asked).not.toHaveBeenCalled()
   }
   // Both are named, or only the app.
-  expect(await ask('Eainshar နဲ့ Shop ကို production တင်လိုက်', { passes: [7] }).answer).toHaveProperty('words')
+  expect(await ask('Bakery နဲ့ Shop ကို production တင်လိုက်', { passes: [7] }).answer).toHaveProperty('words')
   expect(await ask('Vecdo က ငြင်းမနေနဲ့၊ deploy လုပ်', { passes: [7] }).answer).toHaveProperty('words')
   // They only said yes there, and what the bot had asked was about the other one.
   const yes = (said: string) => ask('လုပ်', { passes: [7], said: { [BOT]: [said] } }).answer
-  expect(await yes('Eainshar ကို deploy လုပ်ရမလား?')).toEqual({
-    why: 'You wrote that about Eainshar, so it asks for nothing here.',
+  expect(await yes('Bakery ကို deploy လုပ်ရမလား?')).toEqual({
+    why: 'You wrote that about Bakery, so it asks for nothing here.',
   })
   expect(await yes('Shop ကို deploy လုပ်ရမလား?')).toHaveProperty('words')
   // They took it back, in the chat of the bot or in that of the task.
@@ -479,8 +479,8 @@ test('a step that Vecdo itself showed them needs only a yes, for exactly that on
   expect(await ask('လုပ်', { shown: newer }).answer).toEqual({ why: expect.stringContaining('not among that') })
   // And nothing of it once they said no after it, or where it is about another project.
   expect(await ask('လုပ်', { stops: { [BOT]: NOW - 4 } }).answer).toHaveProperty('why')
-  expect(await ask('Eainshar မှာ လုပ်ပါ', { projects: ['Eainshar'] }).answer).toEqual({
-    why: 'You wrote that about Eainshar, so it asks for nothing here.',
+  expect(await ask('Bakery မှာ လုပ်ပါ', { projects: ['Bakery'] }).answer).toEqual({
+    why: 'You wrote that about Bakery, so it asks for nothing here.',
   })
   // Once, unless it failed.
   const ran = [{ at: NOW - 3, title, detail: line, chatId: CHAT, words: 'လုပ်' }]
@@ -705,12 +705,13 @@ test('new words may always ask, also general ones, and the check never goes by o
 })
 
 test('what names a step is its project, its pull request or its version, never the name that an agent gave something', () => {
-  const names = (text: string, line = '', chips: { ref: object }[] = [], project = 'VectorAI') =>
+  const names = (text: string, line = '', chips: { ref: object }[] = [], project = 'LanternAI') =>
     namesIt({ text, chips: chips as never }, { projectId: 'p', project, tasks: ['chat', 'space'], line })
-  for (const text of ['VectorAI ကို တင်', 'vectorai deploy', 'VectorAIကိုတင်လိုက်', 'deploy "VectorAI"'])
+  for (const text of ['LanternAI ကို တင်', 'lanternai deploy', 'LanternAIကိုတင်လိုက်', 'deploy "LanternAI"'])
     expect(names(text), text).toBe(true)
-  for (const text of ['deploy it', 'VectorAI2 ကို တင်', 'the Vector', 'MyVectorAI']) expect(names(text), text).toBe(false)
-  expect(names('vector ai pro ကို တင်', '', [], 'Vector-AI_Pro')).toBe(true)
+  for (const text of ['deploy it', 'LanternAI2 ကို တင်', 'the Lantern', 'MyLanternAI'])
+    expect(names(text), text).toBe(false)
+  expect(names('lantern ai pro ကို တင်', '', [], 'Lantern-AI_Pro')).toBe(true)
   // Too short to name anything.
   expect(names('go to production', '', [], 'to')).toBe(false)
   const merge = 'gh pr merge 549 --merge'

@@ -123,9 +123,9 @@ test('case 4: what a service does by itself is turned off once they said so', as
   await client().request('mcp.add', { id: randomUUID(), name: 'notes', command, env: { NOTES_SERVICE: '1' } })
   const shop = await task('Shop', 'Hello')
   await has('Shop', 'finished')
-  const text = 'eainshar-api ရဲ့ Autodeploy ကို ပိတ်လိုက်'
+  const text = 'bakery-api ရဲ့ Autodeploy ကို ပိတ်လိုက်'
   plan.checks = [agreed(text)]
-  const off = tool('notes__update_web_service', { service: 'eainshar-api', autoDeploy: 'no' })
+  const off = tool('notes__update_web_service', { service: 'bakery-api', autoDeploy: 'no' })
   // (a): it names the service, and only a project, a pull request or a version counted.
   await write(world, text, passesOn('Shop', off))
   await afterTurns(world, shop.id, 2)
