@@ -365,6 +365,7 @@ export class TheirWords {
           return {
             id,
             mayAsk: whyNot(one) === null,
+            beside: onlyBack !== undefined,
             at,
             text: `${onlyBack ? ASKS_NOT[onlyBack].mark : this.#to(of, chatId)}${another ? TO_ANOTHER : ''}${shown}`,
             own,
@@ -598,7 +599,7 @@ export class TheirWords {
 
   /**
    * What the user wrote themselves, and what they said, where this task hears of it, the oldest first, with what they
-   * answered to questions of its agents. Of what they wrote only what an app of theirs signed. Of an `order` that covers
+   * answered to questions of its agents. What no app of theirs signed may only take back (`onlyBack`). Of an `order` that covers
    * the step, all that they wrote to the bot since then, however long ago that was.
    */
   #said(chatId: string, step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named'>): Said[] {
@@ -612,10 +613,10 @@ export class TheirWords {
     const first = Math.min(...passed.keys())
     const isBeside = (id: string, seq: number) => id === bot && !isLed && !passed.has(seq)
     const isHeard = (id: string, seq: number) => !isBeside(id, seq) || seq > first
-    // All since the first that it passed on is there, or a "wait" could be too far back to be read.
+    // All since the first that it passed on is there, in each of these chats, or a "wait" could be too far back to be read.
     const since = bot === null || passed.size === 0 ? undefined : this.#store.ownerWordAt(bot, first)?.at
     const wordsIn = (id: string) => {
-      const from = id === bot && since !== undefined ? Math.min(since, order?.at ?? since) : order?.at
+      const from = since === undefined ? order?.at : Math.min(since, order?.at ?? since)
       const newest = this.#store.ownerWords(id, WORDS, from)
       const known = new Set(newest.map(({ seq }) => seq))
       const older = id === bot ? [...passed.keys()].filter((seq) => !known.has(seq)) : []
@@ -628,7 +629,11 @@ export class TheirWords {
           .map((one) => ({ one, isSigned: one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text)) }))
           // That it goes on says nothing of what: the app writes it at a press of a button.
           .filter(({ one, isSigned }) => isSigned || one.text !== CONTINUE)
-          .map(({ one, isSigned }) => ({ one, isSigned, whose: isSigned ? this.#whose(id, one) : bare(one.text) }))
+          .map(({ one, isSigned }) => ({
+            one,
+            isSigned,
+            whose: isSigned && !isBeside(id, one.seq) ? this.#whose(id, one) : bare(one.text),
+          }))
           .map(({ one, isSigned, whose }) => ({
             ...one,
             ...whose,

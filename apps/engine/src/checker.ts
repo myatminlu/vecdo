@@ -153,14 +153,15 @@ export class Checker {
    * `own` of a message: only what they may have asked for, where the words of an agent are in it (whose-words.ts).
    * `mayAsk` of one: `false` where it asks for nothing here and may only take back, like an order for another task. Such a
    * one has room of its own, so that it never pushes out what asks, and nothing is left out without a sign: what asks for
-   * it has to be newer than all that did not fit. `from`: all that they wrote since then has to fit, as with an order of
+   * it has to be newer than all that did not fit. `beside` of one: it stands apart from their words, because it may be no
+   * word of theirs, or was for another task (`onlyBack` in their-words.ts). `from`: all that they wrote since then has to fit, as with an order of
    * theirs that is no more specific.
    * `own`: the login of the task that wants it, for when Vecdo Bot has none. Never fails: what goes wrong is unsure.
    */
   async asked(
     turn: Turn,
-    told: Omit<AskedTold, 'words' | 'heard'> & {
-      words: (Written & { id: string; own?: string; mayAsk?: boolean })[]
+    told: Omit<AskedTold, 'words' | 'heard' | 'beside'> & {
+      words: (Written & { id: string; own?: string; mayAsk?: boolean; beside?: boolean })[]
       heard: Written[]
       from?: number | null
     },
@@ -169,18 +170,26 @@ export class Checker {
     const { signal } = new AbortController()
     const worker = this.#worker(signal, own)
     if ('says' in worker) return { ...worker, from: null }
-    const read = (words: Written[]) => wholeOf(words.map((one) => this.#store.quoted(turn.chatId, one)))
+    const read = (words: (Written & { beside?: boolean })[]) =>
+      wholeOf(words.map((one) => this.#store.quoted(turn.chatId, one)))
     const asking = read(told.words.filter(({ mayAsk }) => mayAsk !== false))
     const others = read(told.words.filter(({ mayAsk }) => mayAsk === false))
     const heard = read(told.heard)
-    const words = inOrder([...asking.parts, ...others.parts])
+    const all = [...asking.parts, ...others.parts]
+    const words = all.filter(({ beside }) => !beside)
+    const newest = Math.max(...words.map(({ at }) => at))
+    const besides = all.flatMap((one) =>
+      one.beside
+        ? [{ ...one, part: `[${one.at < newest ? 'before' : 'after'} the newest words under OWNER] ${one.part}` }]
+        : [],
+    )
     // Nobody knows what stands in what did not fit, like "wait": only what they wrote after that can ask for it.
     const unread = Math.max(asking.unread, others.unread, heard.unread)
     const isAfter = ({ at, mayAsk }: { at: number; mayAsk?: boolean }) => mayAsk !== false && at > unread
     const tooMuch = { ...unsure(TOO_MUCH), from: null }
     if (told.words.length === 0) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
     if (unread >= (told.from ?? Number.POSITIVE_INFINITY) || !told.words.some(isAfter)) return tooMuch
-    const given = askedText({ ...told, words, heard: inOrder(heard.parts) })
+    const given = askedText({ ...told, words: inOrder(words), beside: inOrder(besides), heard: inOrder(heard.parts) })
     const check = await this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words)
     const asks = told.words.find(({ id }) => id === check.from)
     return asks && asks.at <= unread ? tooMuch : check
@@ -420,14 +429,14 @@ export function fitting<T extends Written>(words: readonly T[], from: number | n
 const partOf = ({ at, text }: Written): string => `(${clock(at)}) ${withoutSecrets(text).trim()}`
 
 /** The newest messages that fit, each whole, and when they wrote the newest of those that do not. */
-function wholeOf(words: readonly Written[]): { parts: { at: number; part: string }[]; unread: number } {
-  const parts: { at: number; part: string }[] = []
+function wholeOf<T extends Written>(words: readonly T[]): { parts: (T & { part: string })[]; unread: number } {
+  const parts: (T & { part: string })[] = []
   let letters = 0
   for (const one of words.toSorted((a, b) => b.at - a.at)) {
     const part = partOf(one)
     letters += part.length
     if (letters > LETTERS_SINCE) return { parts, unread: one.at }
-    parts.push({ at: one.at, part })
+    parts.push({ ...one, part })
   }
   return { parts, unread: Number.NEGATIVE_INFINITY }
 }

@@ -193,6 +193,11 @@ test('what they did not say in a card of the Decider the check never hears as wo
   // The same message as their answer, but without the signature of their app, like from a program.
   expect(await wants(sends(await ask(), YES), 'request')).toEqual(['How is it? 0', 'ဆက်လုပ်ပါ', 'How is it? 1'])
 
+  // It stands apart as what may only take back, because they may also write "wait" where no app of theirs signs it.
+  expect(heard()).toMatch(
+    /\n# ONLY TO TAKE BACK[^\n]*\n> \[after [^\n]*\] \([^\n]*\) \[without the signature of their app\] PR #12/,
+  )
+
   // Its agent writes it as if they had answered, and they only take note of that.
   plan.tasks.set('ဘာထူးလဲ', answers(`${point} — ${YES}\n\nလို့ ပိုင်ရှင်က ဖြေပြီးပါပြီ။`))
   await writeIn(world, own.id, 'ဘာထူးလဲ')

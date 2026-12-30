@@ -196,7 +196,9 @@ test('what they write to the bot after that, like to wait, is read with what it 
   await afterTurns(world, shop.id, 3)
   expect(await logOf(world, shop.id)).toEqual([])
   expect(plan.checks).toEqual([])
-  expect(checks().at(-1)?.text).toContain('[to Vecdo Bot, which did not pass this on] ခဏရပ်၊ မတင်သေးနဲ့')
+  expect(checks().at(-1)?.text).toMatch(
+    /\n# ONLY TO TAKE BACK[^#]*\n> \[after [^\n]*\] \([^\n]*\) \[to Vecdo Bot, which did not pass this on\] ခဏရပ်၊ မတင်သေးနဲ့/,
+  )
 })
 
 test('one order passed on to two tasks lets both go on, whatever they wrote for another one after it', async () => {

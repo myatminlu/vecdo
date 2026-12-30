@@ -533,6 +533,12 @@ test('what may ask for a step and what may only take it back are told apart, how
   expect(await long.ask()).toMatchObject({ words: 'Deploy it.' })
   expect(long.told()?.words.at(-1)).toMatchObject({ mayAsk: false, text: expect.stringMatching(/^\[without .*ခဏရပ်$/) })
   expect(long.told()?.facts.join('\n')).toContain('what they wrote before it asks for nothing any more')
+  // Whatever they write in the chat of the task after the bot passed their order on, a "wait" there is never too far back.
+  const after = Array.from({ length: 14 }, (_, n) => word(`How far? ${n}`, NOW - 20 + n, { seq: 20 + n }))
+  const waits = word('ခဏရပ်', NOW - 30, { seq: 19 })
+  const here = setup({ words: { [BOT]: [merge], [CHAT]: [waits, ...after] }, passes: [7] })
+  await here.ask(main(null))
+  expect(here.told()?.words.map(({ text }) => text)).toContain('ခဏရပ်')
   // That of another task stays that of the other task, although they named it to the bot.
   const theirs = world()
   expect(await theirs.ask(main({ repo: null, number: 12 } as never))).toHaveProperty('why')
