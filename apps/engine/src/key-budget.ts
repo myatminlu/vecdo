@@ -1,4 +1,13 @@
-import { type Account, budgetLeft, dollars, isPaidFor, NOTHING_USD } from '@vecdo/protocol'
+import {
+  type Account,
+  budgetLeft,
+  budgetWords,
+  dollars,
+  isPaidFor,
+  leftOfBudget,
+  NOTHING_USD,
+  wholeCents,
+} from '@vecdo/protocol'
 import type { Store } from './store.ts'
 
 // The budget of an API key for a month is the permission to spend it, as the owner decided on 2026-12-28: they set it when
@@ -107,7 +116,7 @@ export class KeyBudget {
     if (others.length === 0) return null
     const all = [spender, ...others]
     if (spent + held(all) + (begins ? nextOf(all) : 0) <= budget) return null
-    const left = `${dollars(cents(budget - spent))} of ${dollars(budget)}`
+    const left = budgetWords(budget - spent, budget)
     const who = others.length === 1 ? 'the other agent that works' : `the ${others.length} other agents that work`
     return {
       is: 'held',
@@ -205,8 +214,6 @@ const nextOf = (spenders: Spender[]): number => spenders.reduce((all, { next }) 
 const held = (spenders: Spender[]): number =>
   nextOf(spenders) + Math.max(0, ...spenders.map(({ dear, next }) => dear - next))
 
-const cents = (usd: number) => Math.max(0, Math.floor(usd * 100 + 1e-6) / 100)
-
 /**
  * Why nothing goes on by itself with a key now, after "because", for the user and for agents. `null`: it does, or it is a
  * login.
@@ -218,15 +225,6 @@ export const notPaidFor = (account: Account): string | null =>
       ? `"${account.label}" is an API key without a budget for a month`
       : `the budget of "${account.label}" for this month is used up`
 
-/** What is left of a budget, like "$12.40 of $20". */
-export const leftWords = (left: number, budget: number): string => `${dollars(cents(left))} of ${dollars(budget)}`
-
-/** What the budget of a key has left for this month. `null`: it has none. */
-export function leftOfBudget(account: Pick<Account, 'budget' | 'spent'>): string | null {
-  const left = budgetLeft(account)
-  return left === null || account.budget === null ? null : leftWords(left, account.budget)
-}
-
 /** What it means that a task works with a key, for whoever checks whether the user asked for that. */
 export const costsNote = (account: Pick<Account, 'budget' | 'spent'>): string =>
   `It costs money, at most what is left of the budget that they set for the key: ${leftOfBudget(account) ?? 'nothing'} for this month.`
@@ -235,4 +233,4 @@ export const costsNote = (account: Pick<Account, 'budget' | 'spent'>): string =>
 export const usedUp = ({ label, spent, budget }: Pick<Account, 'label' | 'spent' | 'budget'>): string =>
   budgetLeft({ spent, budget }) === 0
     ? `The budget of "${label}" for this month is used up (${dollars(budget ?? 0)})`
-    : `The budget of "${label}" for this month is used up: ${dollars(cents(spent))} of ${dollars(budget ?? 0)} is spent, and one more step could cost more than the rest`
+    : `The budget of "${label}" for this month is used up: ${dollars(wholeCents(spent))} of ${dollars(budget ?? 0)} is spent, and one more step could cost more than the rest`

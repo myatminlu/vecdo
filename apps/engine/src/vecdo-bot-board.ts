@@ -13,6 +13,7 @@ import {
   type BotPull,
   type BotTask,
   budgetLeft,
+  budgetWords,
   type Chat,
   FAMILY_NAMES,
   isStepOver,
@@ -21,7 +22,6 @@ import {
 } from '@vecdo/protocol'
 import { droppedLast, leftToThem } from './asks.ts'
 import { placeWords } from './bot-pull-line.ts'
-import { leftWords } from './key-budget.ts'
 import { asksThen } from './let-do.ts'
 import { GOES_ON_ITSELF, managesOf, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -549,7 +549,7 @@ export function clock(at: number): string {
 
 const keyLine = ({ label, family, left, budget, closed }: BotKey): string =>
   closed === null && left !== null && budget !== null
-    ? `${label} (${FAMILY_NAMES[family]}, ${leftWords(left, budget)} left this month)`
+    ? `${label} (${FAMILY_NAMES[family]}, ${budgetWords(left, budget)} left this month)`
     : `${label} (${FAMILY_NAMES[family]}) ${closed}`
 
 /** When a task gets a key: only as the user wants it. It stands here and not in the rules, because few have ticked one. */

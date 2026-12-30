@@ -129,6 +129,7 @@ import {
   currentThought,
   doingLine,
   elapsed,
+  failedWords,
   hasFailed,
   isOwnWords,
   JUST_NOW_MS,
@@ -857,7 +858,7 @@ export function Conversation({
                     action={block.key === lastKey && retriesOf(note.reason) > 0 ? onContinue : null}
                     copy={copy}
                   >
-                    {`Stopped: ${note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}`}
+                    {failedWords(note)}
                   </Ended>
                 )
               }

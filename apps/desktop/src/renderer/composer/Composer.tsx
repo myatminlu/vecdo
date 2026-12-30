@@ -138,6 +138,8 @@ export interface Limits {
   context: Chat['context']
   accounts: Account[]
   settings: Pick<Settings, 'autoSwitch'>
+  /** What the task has spent with keys in this month (`spentWithKeys`). */
+  spent?: () => Promise<number | null>
   /** Sends the message with another login, from "Send it with another account". */
   onSendWith: (account: Account) => void
 }
@@ -1172,6 +1174,7 @@ export function Composer({
             accounts={limits.accounts}
             settings={limits.settings}
             usedUp={usage === 'usedUp'}
+            spent={limits.spent}
             onSendWith={(other) => {
               setUsage(null)
               limits.onSendWith(other)

@@ -5,6 +5,7 @@ import {
   type BotAside,
   type BotCheck,
   type BotFamily,
+  type BotKey,
   type BotLeft,
   type BotLogin,
   type BotPull,
@@ -12,6 +13,7 @@ import {
   type Chat,
   type ChatEvent,
   type Decision,
+  dollars,
   doneAnyway,
   GOES_ON_SOON,
   isPaused,
@@ -27,6 +29,7 @@ import {
   type VecdoBot,
   type Woke,
   type Workspace,
+  wholeCents,
   wokeLine,
 } from '@vecdo/protocol'
 import { asideWords } from '../decisions/plan.ts'
@@ -623,8 +626,27 @@ export function loginWord(
 }
 
 /**
- * The logins to tick for it, never an API key, with those of Claude first, on which it works itself. One that was ticked
- * and is signed out now stays in the list, so that it can be taken off.
+ * An API key that its tasks may use: what is left of its budget in dollars, how much of it that is in percent, and why
+ * nothing new starts on it now.
+ */
+export function keyWord({ left, budget, closed }: Pick<BotKey, 'left' | 'budget' | 'closed'>): {
+  text: string
+  percent: number | null
+  closed: boolean
+  why: string | null
+} {
+  if (left === null || !budget) return { text: 'no budget', percent: null, closed: true, why: closed && `It ${closed}` }
+  return {
+    text: left > 0 ? `${dollars(wholeCents(left))} left` : 'used up',
+    percent: Math.min(100, Math.max(0, (left / budget) * 100)),
+    closed: closed !== null,
+    why: closed && `It ${closed}`,
+  }
+}
+
+/**
+ * The logins to tick for it, with those of Claude first, on which it works itself. Never an API key: those have a list of
+ * their own. One that was ticked and is signed out now stays in the list, so that it can be taken off.
  */
 export function botLogins(accounts: readonly Account[], ticked: readonly string[]): Account[] {
   const first = (account: Account) => (account.family === 'claude' ? 0 : 1)

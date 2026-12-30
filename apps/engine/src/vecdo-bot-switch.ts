@@ -5,6 +5,7 @@ import {
   EFFORT_NAMES,
   Effort,
   leftNow,
+  leftOfBudget,
   type Params,
   type Project,
   RequestError,
@@ -16,7 +17,7 @@ import {
 } from '@vecdo/protocol'
 import { APART_MS, type GoingOn, isSameWork } from './going-on.ts'
 import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
-import { costsNote, leftOfBudget } from './key-budget.ts'
+import { costsNote } from './key-budget.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'

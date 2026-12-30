@@ -78,6 +78,10 @@ button.line:enabled:hover {
   white-space: nowrap;
 }
 
+.kind {
+  color: var(--text-quiet);
+}
+
 .number {
   composes: uiStrong main from "../type.module.css";
   flex: none;

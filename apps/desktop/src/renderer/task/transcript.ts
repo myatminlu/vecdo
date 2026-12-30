@@ -866,6 +866,15 @@ export function jobsOf(events: ChatEvent[]): { jobs: Job[]; waiting: boolean } |
   return jobs
 }
 
+/**
+ * Why a turn failed, and at a limit how it goes on. The words before that are those of a CLI, or of Vecdo at the end of the
+ * budget of a key, which end without a full stop.
+ */
+export function failedWords({ reason, message }: { reason: FailureReason; message: string }): string {
+  if (reason !== 'limit') return `Stopped: ${message}`
+  return `Stopped: ${message}${/[.!?]$/.test(message.trim()) ? '' : '.'} Choose another account and send again.`
+}
+
 /** Words of the user themselves, not of the Decider, Vecdo Bot, Vecdo, an automation or a follow-up in their place. */
 export const isOwnWords = (block: Block): block is Extract<Block, { type: 'user' }> =>
   block.type === 'user' && !block.byDecider && !block.byBot && !block.byVecdo && !block.byAutomation && !block.followUp

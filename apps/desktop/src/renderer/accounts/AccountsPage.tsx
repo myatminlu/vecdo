@@ -21,12 +21,14 @@ import { SettingsHeading, SettingsList, SettingsRow } from '../settings/rows.tsx
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AccountsPage.module.css'
 import { AddAccount } from './AddAccount.tsx'
+import { BudgetField } from './BudgetField.tsx'
 import { CliProgramAction, CliUpdateNote } from './CliProgramAction.tsx'
 import { updateNote, useCliPrograms } from './cli-programs.ts'
 import { KeepAccounts } from './KeepAccounts.tsx'
 import { PauseAt } from './PauseAt.tsx'
 import {
   BARS,
+  budgetNeeds,
   checkedText,
   type Group,
   goOnWithout,
@@ -259,6 +261,7 @@ function AccountLine({
   const [pausing, setPausing] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState(false)
+  const [budgeting, setBudgeting] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
 
   const run = async (what: string, work: () => Promise<unknown>) => {
@@ -297,6 +300,8 @@ function AccountLine({
     moreButton.current?.focus()
   }
   const changed = loginChanged(account)
+  const needs = budgetNeeds(account, now)
+  const setsBudget = account.budget === null ? 'Set a budget' : 'Change the budget'
   return (
     <div className={styles.entry}>
       <div className={styles.line} data-paused={line.pause?.now || undefined}>
@@ -401,6 +406,7 @@ function AccountLine({
               onClose={() => setMenu(false)}
               items={[
                 { label: 'Rename', run: () => setRenaming(true) },
+                ...(account.kind === 'key' ? [{ label: `${setsBudget}…`, run: () => setBudgeting(true) }] : []),
                 ...(account.kind === 'login'
                   ? [
                       {
@@ -473,6 +479,27 @@ function AccountLine({
             onCancel={() => cancelSignIn(client, account.id)}
           />
         </div>
+      )}
+      {budgeting ? (
+        <div className={styles.budgeting}>
+          <BudgetField
+            client={client}
+            account={account}
+            onClose={() => {
+              setBudgeting(false)
+              moreButton.current?.focus()
+            }}
+          />
+        </div>
+      ) : (
+        needs && (
+          <div className={account.budget === null ? styles.shared : styles.changed}>
+            <p className={account.budget === null ? styles.sharedText : styles.changedText}>{needs}</p>
+            <Button look="secondary" onClick={() => setBudgeting(true)}>
+              {setsBudget}
+            </Button>
+          </div>
+        )
       )}
       {!changed && !signIn && isShared(account) && (
         <div className={styles.shared}>

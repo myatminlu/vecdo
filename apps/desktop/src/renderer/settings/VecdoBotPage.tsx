@@ -1,5 +1,6 @@
 import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, looksAround, type Settings } from '@vecdo/protocol'
 import { useContext, useRef, useState } from 'react'
+import { keyState } from '../accounts/plan.ts'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
 import { useHanded } from '../bot/Everything.tsx'
 import { Everything } from '../bot/everything.ts'
@@ -19,9 +20,9 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /**
  * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on and answers for the user, what it may do, the
- * logins that it and its tasks may use, its brakes, the one button that stops all of it, and the notes that it keeps for
- * itself. Only the user changes what is here, or the bot with full permission when their own words of that turn ask for
- * it (in-their-place.ts in the engine).
+ * logins that it and its tasks may use, the API keys that its tasks may use as far as their budget, its brakes, the one
+ * button that stops all of it, and the notes that it keeps for itself. Only the user changes what is here, or the bot with
+ * full permission when their own words of that turn ask for it (in-their-place.ts in the engine), but never the keys.
  */
 export function VecdoBotPage({
   state,
@@ -54,6 +55,7 @@ export function VecdoBotPage({
   /** The ids of its chat, made here, so that the same click sent again makes no second one. */
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
+  const { ids: keyTicks, tick: tickKey } = useTicks(own.keys ?? [], (keys) => change({ keys }))
   const here = useContext(Everything)
   /** Everything is handed over, so nothing asks the user now, unless the bot is stopped or all is paused (`asks`). */
   const unasked = useHanded(here).handed !== null
@@ -86,6 +88,9 @@ export function VecdoBotPage({
   const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }))
   const logins = botLogins(data.accounts, ticks)
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
+  // An engine from before the owner let its tasks use them knows no list of keys.
+  const keys = own.keys === undefined ? [] : data.accounts.filter(({ kind }) => kind === 'key')
+  const tickedKeys = keys.filter(({ id }) => keyTicks.includes(id)).length
   const hindered = problemHere(bot, data.accounts, ticks)
   const { brakes } = bot.board
   /** Whether it answers, or would once it is on. While everything is handed over it does, whatever this says. */
@@ -225,8 +230,62 @@ export function VecdoBotPage({
           })}
         </SettingsList>
         <p className={page.note}>
-          Its tasks start only on these, and move only to these at a limit. An API key is never among them.
+          Its tasks start only on these, and move only to these at a limit
+          {keys.length > 0 ? '. An API key is only used when you tick one below.' : ', never on an API key.'}
         </p>
+
+        {keys.length > 0 && (
+          <>
+            <SettingsHeading title="API keys its tasks may use" note={`${tickedKeys} of ${keys.length} ticked`} />
+            <SettingsList label="API keys its tasks may use">
+              {keys.map((account) => {
+                const on = keyTicks.includes(account.id)
+                const { text, low } = keyState(account)
+                const none = account.budget === null
+                return (
+                  <label key={account.id} className={styles.login} htmlFor={`bot-key-${account.id}`}>
+                    <Tile name={account.label} family="echo" />
+                    <span className={styles.loginText}>
+                      <span className={styles.loginName}>{account.label}</span>
+                      <span className={styles.loginDetail} data-low={low || undefined}>
+                        {FAMILY_NAMES[account.family]} API ·{' '}
+                        {none ? `${text}. Set one in Settings › Accounts first` : text}
+                      </span>
+                    </span>
+                    <CheckBox
+                      id={`bot-key-${account.id}`}
+                      checked={on}
+                      disabled={none && !on}
+                      label={`Tasks of Vecdo Bot may use the API key ${account.label}`}
+                      onChange={(now) => tickKey(account.id, now)}
+                    />
+                  </label>
+                )
+              })}
+              <SettingsRow
+                name="Use a key by itself when no login is left"
+                wrap
+                detail={
+                  own.keysAtLimit
+                    ? 'While no ticked login may start anything, its tasks start and go on with a ticked key. It costs money, as far as the budget of the key.'
+                    : 'Off: its tasks wait until a ticked login has something left. On: they start and go on with a ticked key then, which costs money, as far as its budget.'
+                }
+                control={
+                  <Toggle
+                    on={own.keysAtLimit ?? false}
+                    label="Use a key by itself when no login is left"
+                    disabled={tickedKeys === 0 && !own.keysAtLimit}
+                    onChange={(keysAtLimit) => void change({ keysAtLimit })}
+                  />
+                }
+              />
+            </SettingsList>
+            <p className={page.note}>
+              A login always comes first. The bot gives a task a key only when you write so to it, and never works on
+              one itself. Only you tick a key or change its budget.
+            </p>
+          </>
+        )}
 
         <SettingsHeading title="Brakes" note="They hold it instead of a question each time" />
         <SettingsList label="Brakes">

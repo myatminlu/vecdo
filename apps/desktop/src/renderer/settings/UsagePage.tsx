@@ -118,6 +118,8 @@ export function UsagePage({ state }: { state: EngineState }) {
   const shown = picked === null ? usage : detail
   const spent = keys.reduce((sum, key) => sum + key.spent, 0)
   const budgets = keys.reduce((sum, key) => sum + (key.budget ?? 0), 0)
+  // All of them together say nothing where one has none.
+  const ofBudgets = keys.every(({ budget }) => budget !== null) ? ` of ${dollarsText(budgets)}` : ''
   // The column of what keys were charged, when there are keys or they were charged then.
   const keysShown = keys.length > 0 || (usage !== null && chargedOf(usage.total) > 0)
 
@@ -268,10 +270,7 @@ export function UsagePage({ state }: { state: EngineState }) {
 
         {keys.length > 0 && (
           <>
-            <SettingsHeading
-              title="API keys"
-              note={`This month · ${dollarsText(spent)} of ${dollarsText(budgets)} spent`}
-            />
+            <SettingsHeading title="API keys" note={`This month · ${dollarsText(spent)}${ofBudgets} spent`} />
             <SettingsList label="API keys">
               {keys.map((key) => (
                 <KeyRow key={key.id} account={key} />
@@ -990,28 +989,29 @@ function WeekLine({ line, low }: { line: Line; low: boolean }) {
   )
 }
 
-/** An API key: what is left of its budget this month, and what it spent. */
+/** An API key: what is left of its budget this month, and what it spent. One without a budget asks before it spends. */
 function KeyRow({ account }: { account: Account }) {
-  const budget = budgetRow(account)
-  const percent = account.budget ? (Math.max(0, account.budget - account.spent) / account.budget) * 100 : 0
+  const { left, word = 'left', low, when } = budgetRow(account)
+  const percent = account.budget ? (Math.max(0, account.budget - account.spent) / account.budget) * 100 : null
   return (
     <div className={own.keyRow}>
       <Tile name={account.label} family="echo" size="medium" />
       <span className={own.who}>
         <span className={own.whoName}>{account.label}</span>
-        <span
-          className={own.whoDetail}
-        >{`${secondLine(account)} · up to ${dollarsText(account.budget ?? 0)} a month`}</span>
+        <span className={own.whoDetail}>
+          {secondLine(account)}
+          {account.budget !== null && ` · up to ${dollarsText(account.budget)} a month`}
+        </span>
       </span>
       <span className={own.keyLimit}>
         <span className={own.limitTop}>
           <span>This month</span>
-          <b className={budget.low ? own.limitLow : own.limitLeft}>{budget.left}</b>
-          <span>left</span>
+          <b className={low ? own.limitLow : own.limitLeft}>{left}</b>
+          {word && <span>{word}</span>}
         </span>
-        <Meter left={percent} low={budget.low} />
-        <span className={budget.low ? own.limitWhenLow : own.limitWhen}>
-          {`${dollarsText(account.spent)} spent · ${budget.when.replace('Resets', 'resets')}`}
+        {percent !== null && <Meter left={percent} low={low} />}
+        <span className={low ? own.limitWhenLow : own.limitWhen}>
+          {`${dollarsText(account.spent)} spent · ${when.replace(/^./, (first) => first.toLowerCase())}`}
         </span>
       </span>
     </div>

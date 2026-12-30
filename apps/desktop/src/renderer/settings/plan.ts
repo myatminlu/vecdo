@@ -15,6 +15,7 @@ import {
   type Skill,
 } from '@vecdo/protocol'
 import { shortPath } from '../../shared/paths.ts'
+import { nextMonth } from '../composer/limits.ts'
 import { theKeychain } from '../where.ts'
 
 // What the Settings pages show, without React, so that tests can check them.
@@ -94,13 +95,16 @@ export interface Detail {
   value: string
   /** A path, in Geist Mono. */
   code?: boolean
+  /** The budget of a key, which the user can change right there. */
+  budget?: boolean
 }
 
-/** Settings / Account details: up to four facts about an account. */
+/** Settings / Account details: a few facts about an account. */
 export function detailsOf(
   account: Account,
   chats: Chat[],
   { macOS, home }: { macOS: boolean; home: string | null },
+  now = Date.now(),
 ): Detail[] {
   const agent = AGENT_NAMES[account.family]
   const working = { label: 'Working on', value: workingOn(account, chats) }
@@ -108,7 +112,7 @@ export function detailsOf(
     return [
       { label: 'Runs with', value: agent },
       { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : theKeychain().replace(/^t/, 'T') },
-      { label: 'Monthly limit', value: `${dollars(account.budget ?? 0)}, then the task stops and asks you` },
+      ...budgetDetails(account, now),
       working,
     ]
   }
@@ -120,6 +124,21 @@ export function detailsOf(
       : { label: 'Its folder', value: `The usual one of ${agent}` },
     ...(models > 0 ? [{ label: 'Models', value: `${models} with this plan` }] : []),
     working,
+  ]
+}
+
+/** What a key has spent, its budget, and what happens at the end of it. */
+function budgetDetails({ budget, spent }: Account, now: number): Detail[] {
+  const was = dollars(Math.round(spent * 100) / 100)
+  if (budget === null)
+    return [
+      { label: 'Spent this month', value: was },
+      { label: 'Monthly budget', value: 'None, so each task asks before it spends', budget: true },
+    ]
+  return [
+    { label: 'Spent this month', value: `${was} of ${dollars(budget)}. It starts again on ${nextMonth(now)}` },
+    { label: 'Monthly budget', value: `${dollars(budget)}. Nobody is asked as far as that`, budget: true },
+    { label: 'At the end of it', value: 'Its tasks stop at a safe point, and nothing is lost' },
   ]
 }
 

@@ -10,6 +10,7 @@ import {
   answerOf,
   badgeOf,
   botNotes,
+  budgetNotes,
   changesOf,
   decidedNote,
   placeOf,
@@ -17,7 +18,7 @@ import {
   together,
   waitingFor,
 } from './plan.ts'
-import { botToldLast, keepBotTold, useNotePrefs } from './prefs.ts'
+import { botToldLast, budgetsTold, keepBotTold, keepBudgetsTold, useNotePrefs } from './prefs.ts'
 
 /** How long a notification waits for others that come with it, like the decisions of several tasks at once. */
 const TOGETHER_MS = 1_500
@@ -66,6 +67,9 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     const told = botNotes(data.bot, botToldLast(), prefs)
     keepBotTold(told.last)
     queue(told.show)
+    const spent = budgetNotes(data.accounts, budgetsTold(), prefs, now.unasked !== null)
+    keepBudgetsTold(spent.last)
+    queue(spent.show)
     const before = seen.current
     seen.current = now
     // Said to the app only when the number is another one: this runs for every change that the engine says.

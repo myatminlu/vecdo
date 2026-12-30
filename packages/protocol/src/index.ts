@@ -1698,12 +1698,25 @@ export const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.to
 /** Less than half a cent is nothing. */
 export const NOTHING_USD = 0.005
 
+/** Dollars in whole cents, rounded down, so that what is left never looks like more than it is. */
+export const wholeCents = (usd: number): number => Math.max(0, Math.floor(usd * 100 + 1e-6) / 100)
+
+/** What is left of a budget, like "$12.40 of $20". */
+export const budgetWords = (left: number, budget: number): string =>
+  `${dollars(wholeCents(left))} of ${dollars(budget)}`
+
 /**
  * What is left of the budget of an API key for this month, in US dollars. `null` for a key that has none, which asks
  * before each task, and for a login.
  */
 export const budgetLeft = ({ budget, spent }: Pick<Account, 'budget' | 'spent'>): number | null =>
   budget === null ? null : budget - spent < NOTHING_USD ? 0 : budget - spent
+
+/** The same in words, like "$12.40 of $20". `null`: it has no budget. */
+export function leftOfBudget(account: Pick<Account, 'budget' | 'spent'>): string | null {
+  const left = budgetLeft(account)
+  return left === null || account.budget === null ? null : budgetWords(left, account.budget)
+}
 
 /**
  * Whether the budget of an API key for this month is used up: nothing of it is left, or an agent had to stop because one

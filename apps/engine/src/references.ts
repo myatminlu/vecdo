@@ -4,6 +4,7 @@ import {
   type ChatStatus,
   FAMILY_NAMES,
   leftNow,
+  leftOfBudget,
   type Project,
   type Reference,
   type Skill,
@@ -11,7 +12,6 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { textChips } from './attachments.ts'
-import { leftOfBudget } from './key-budget.ts'
 import { GOES_ON_ITSELF } from './managing.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'

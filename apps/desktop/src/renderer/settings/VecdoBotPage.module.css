@@ -57,6 +57,10 @@
   composes: meta quiet cut from "../type.module.css";
 }
 
+.loginDetail[data-low] {
+  color: var(--status-waiting);
+}
+
 .number {
   flex: none;
   display: flex;

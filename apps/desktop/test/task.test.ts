@@ -23,6 +23,7 @@ import {
   currentThought,
   doingLine,
   elapsed,
+  failedWords,
   hasFailed,
   jobsOf,
   lastChecks,
@@ -1357,4 +1358,15 @@ test('what an agent thinks folds into the line of its steps, in their order, and
   ])
   expect(currentThought(done)).toBeNull()
   expect(thoughtsNow(done)).toEqual([])
+})
+
+test('why a turn failed is a whole sentence before how it goes on, also at the end of the budget of a key', () => {
+  const at = (message: string) => failedWords({ reason: 'limit', message })
+  expect(at('Claude Work reached its limit.')).toBe(
+    'Stopped: Claude Work reached its limit. Choose another account and send again.',
+  )
+  expect(at('The budget of "Work key" for this month is used up ($20)')).toBe(
+    'Stopped: The budget of "Work key" for this month is used up ($20). Choose another account and send again.',
+  )
+  expect(failedWords({ reason: 'invalid', message: 'It broke' })).toBe('Stopped: It broke')
 })

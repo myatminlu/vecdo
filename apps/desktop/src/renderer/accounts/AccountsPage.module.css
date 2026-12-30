@@ -215,7 +215,12 @@
   animation: vecdo-fade var(--motion-fast) ease-out;
 }
 
-/* Its CLI is signed in as someone else now: what the account is, and the two ways on. */
+/* The budget of a key, while the user changes it. */
+.budgeting {
+  composes: signingIn;
+}
+
+/* Its CLI is signed in as someone else now: what the account is, and the two ways on. Also a budget that is used up. */
 .changed {
   display: flex;
   align-items: center;

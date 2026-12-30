@@ -31,6 +31,7 @@ import { type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '..
 import { activeChoice, type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { useDraft, useDraftPick, useDraftReply } from '../composer/drafts.ts'
+import { spentWithKeys } from '../composer/limits.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { useMentions } from '../composer/useMentions.ts'
 import { adviceForDecision } from '../decider/plan.ts'
@@ -1077,6 +1078,7 @@ export function TaskView({
                               context: chat.context,
                               accounts: data.accounts,
                               settings: data.settings,
+                              spent: () => spentWithKeys(client, task.workspace.id),
                               onSendWith: (other) => void send(other),
                             }
                           : undefined

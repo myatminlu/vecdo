@@ -20,7 +20,17 @@ import { Families } from './Families.tsx'
 import { overOf } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
-import { boardRows, loginWord, numbersOf, pullHint, pullWord, type Tone, untilWord, waitingLeft } from './plan.ts'
+import {
+  boardRows,
+  keyWord,
+  loginWord,
+  numbersOf,
+  pullHint,
+  pullWord,
+  type Tone,
+  untilWord,
+  waitingLeft,
+} from './plan.ts'
 import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
@@ -188,6 +198,26 @@ export function Board({
                     style={{ width: `${Math.min(100, Math.max(0, login.left))}%` }}
                   />
                   <span className={styles.kept} style={{ left: `${keep}%` }} />
+                </div>
+              )}
+            </div>
+          )
+        })}
+        {(board.keys ?? []).map((key) => {
+          const { text, percent, closed, why } = keyWord(key)
+          return (
+            <div key={key.accountId} title={why ?? 'Its tasks may use it as far as its budget for this month'}>
+              <div className={styles.line}>
+                <span className={styles.name}>
+                  {key.label} <span className={styles.kind}>· API key</span>
+                </span>
+                <span className={styles.word} data-tone={closed ? 'waiting' : undefined}>
+                  {text}
+                </span>
+              </div>
+              {percent !== null && (
+                <div className={styles.bar} aria-hidden>
+                  <span className={styles.left} data-closed={closed || undefined} style={{ width: `${percent}%` }} />
                 </div>
               )}
             </div>

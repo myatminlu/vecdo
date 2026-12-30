@@ -13,6 +13,7 @@ import {
   isPaused,
   isUsedUp,
   leftNow,
+  leftOfBudget,
   methods,
   type Params,
   type Project,
@@ -42,7 +43,6 @@ import {
   savedSecret,
   TASK_TOOLS,
 } from './instructions.ts'
-import { leftOfBudget } from './key-budget.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { namedByAgent } from './locate.ts'
 import { GOES_ON_ITSELF, notByMain } from './managing.ts'
