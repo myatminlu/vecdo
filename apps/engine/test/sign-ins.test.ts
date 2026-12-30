@@ -164,6 +164,19 @@ test('what a CLI said is one short line of plain text, and the next step fits wh
     'The sign-in of Codex did not finish: Error: ENOSPC: no space left on device, write. Make room on the disk, then try again.',
   )
   expect(why('There is not enough space on the disk. (os error 112)')).toContain('Make room on the disk')
+  // A program on Node.js that broke off ends with where in its code that was, and with its version.
+  const brokeOff = [
+    ...['/usr/lib/codex.js:7', "throw new Error('No browser was found')", '^', ''],
+    ...[
+      'Error: No browser was found',
+      '    at Object.<anonymous> (/usr/lib/codex.js:7:7)',
+      '    at node:internal:33:47 {',
+    ],
+    ...["  code: 'ENOBROWSER'", '}', '', 'Node.js v26.7.0'],
+  ].join('\n')
+  expect(why(brokeOff)).toBe(
+    'The sign-in of Codex did not finish: Error: No browser was found. Try again, and finish it in the browser.',
+  )
 })
 
 test('two accounts of Claude sign in side by side', async () => {

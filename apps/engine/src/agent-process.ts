@@ -410,7 +410,13 @@ const NOT_REACHED =
   /\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN)\b|no such host|could not resolve host|failed to lookup address|network is unreachable/i
 
 /** The last line that a CLI said, as `asSaid`. */
-export const lastWords = (said: string): string => asSaid(said.trim().split('\n').at(-1) ?? '')
+export function lastWords(said: string): string {
+  const lines = said.trim().split('\n')
+  const last = lines.at(-1) ?? ''
+  // A program on Node.js that broke off says its error, then where in its code that was, and its version at the end.
+  const error = /^Node\.js v\d/.test(last) ? lines[lines.findIndex((line) => /^\s+at /.test(line)) - 1] : undefined
+  return asSaid(error || last)
+}
 
 /** So much of what somebody else said stands in a sentence of Vecdo. */
 const SAID_SHOWN = 200
