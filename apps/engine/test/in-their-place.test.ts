@@ -618,7 +618,7 @@ test('of words that may mean fewer than all the check sees which tasks it takes,
   expect(told?.facts.join('\n')).toContain('They wrote this to Vecdo Bot itself')
   expect(may).toMatchObject({
     how: 'write',
-    why: expect.stringContaining('also wrote “started today”, which may mean'),
+    why: expect.stringContaining('the owner wrote “resume all tasks started today”, which may mean fewer'),
   })
   for (const each of [ours, theirs]) expect(may.why).toContain(each)
   expect(work).not.toHaveBeenCalled()
@@ -652,14 +652,14 @@ test('of words that may mean fewer than all the check sees which tasks it takes,
   const left = await refused(stop.place.do(stop.turn, 'pause.start', but, { work }))
   const leaves = stop.checked.mock.calls[0]?.[1] as (Told & { what: string }) | undefined
   expect(leaves?.what).toMatch(/^Pause tasks: all that work, .* goes on again, but for the task “Fix the login”$/)
-  expect(left.why).toContain('also wrote “but the login”')
+  expect(left.why).toContain('the owner wrote “pause all tasks but the login”')
   expect(left.why).toMatch(/which it takes: 1\n.*"Voice of the app"[\s\S]*which it leaves alone: 1\n.*"Fix the login"/)
   // Where the user presses it, they hear which ones it is about.
   const off = setup({ events: [wrote(words)], paused, full: false })
   const card = await refused(off.place.do(off.turn, 'pause.resume', all, { work }))
   expect(card).toMatchObject({
     how: 'card',
-    why: expect.stringContaining('also wrote “started today”, which may mean'),
+    why: expect.stringContaining('the owner wrote “resume all tasks started today”, which may mean fewer'),
   })
   expect(card.why).not.toContain(ours)
   // Words that ask for nothing of the kind mean no fewer ones.

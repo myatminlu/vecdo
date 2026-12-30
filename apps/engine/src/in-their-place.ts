@@ -113,7 +113,7 @@ export class InTheirPlace {
   readonly #store: Store
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'noteAction'>
   readonly #authority: Pick<Authority, 'carries' | 'reads' | 'brought'>
-  readonly #gate: Pick<OwnerGate, 'asked' | 'beside'>
+  readonly #gate: Pick<OwnerGate, 'asked' | 'mayMeanFewer'>
   readonly #checker: Pick<Checker, 'asked'>
   readonly #pausedAt: (chatId: string | null) => number | null
   readonly #now: () => number
@@ -123,7 +123,7 @@ export class InTheirPlace {
     store: Store
     bot: Pick<VecdoBot, 'mayAct' | 'noteAction'>
     authority: Pick<Authority, 'carries' | 'reads' | 'brought'>
-    gate: Pick<OwnerGate, 'asked' | 'beside'>
+    gate: Pick<OwnerGate, 'asked' | 'mayMeanFewer'>
     checker: Pick<Checker, 'asked'>
     /** When the user paused a chat, or everything with `null` (`Pauses.pausedAt`). */
     pausedAt?: ((chatId: string | null) => number | null) | undefined
@@ -242,10 +242,10 @@ export class InTheirPlace {
     const may = await this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow', told })
     const { says, stops } = row
     if ((may.how !== 'card' && may.how !== 'write') || !says || !row.toAll?.(params as never)) return may
-    const beside = this.#gate.beside(turn, { says, stops, after: this.#oppositeAt(does, params) })
-    if (beside.length === 0) return may
+    const less = this.#gate.mayMeanFewer(turn, { says, stops, after: this.#oppositeAt(does, params) })
+    if (less.length === 0) return may
     const which = may.how === 'card' ? [] : this.#taken(row, params)
-    return { ...may, why: [may.why, fewer(beside, may.how), ...which].join('\n') }
+    return { ...may, why: [may.why, fewer(less, may.how), ...which].join('\n') }
   }
 
   /** Whether the user asked for it in their own words. */
@@ -626,6 +626,8 @@ const TO_ITSELF =
 /** How many names of other tasks the check gets, and how many steps that were done for the same words. */
 const OTHERS = 40
 const DONE = 8
+/** How many of their sentences the bot hears again, when these may mean fewer than all: it has the whole message. */
+const FEWER = 5
 
 /** The times in a request as the clock of the user shows them, for the check: it cannot compare a number with "tomorrow". */
 function timesIn(params: unknown): string[] {
@@ -656,9 +658,12 @@ function plain(params: unknown, does: Does): string {
   return given.length === 0 ? '' : inLine(safeJson(Object.fromEntries(given), undefined, canonical), 300)
 }
 
-/** For the bot, when it wanted all of them: which words may mean fewer, and how it asks for exactly those. */
-const fewer = (beside: string[], how: 'card' | 'write') =>
-  `Nothing was done. This is for all of them, and the owner also wrote ${beside.map((one) => `“${inLine(one, 200)}”`).join(' and ')}, which may mean fewer. ${
+/** For the bot, when it wanted all of them: what they wrote that may mean fewer, and how it asks for exactly those. */
+const fewer = (less: string[], how: 'card' | 'write') =>
+  `Nothing was done. This is for all of them, and the owner wrote ${less
+    .slice(0, FEWER)
+    .map((one) => `“${inLine(one, 200)}”`)
+    .join(' and ')}, which may mean fewer. ${
     how === 'card'
       ? 'Tell them which ones you take that for: they let those go on or pause in the app, or write to you what they are called.'
       : 'When they want it for some, and you can tell which ones, ask for exactly those now, by their ids: that is no other way around this. Leave out each that you are not sure of, and say so in your answer.'

@@ -47,16 +47,16 @@ test('of "all tasks started today" exactly those go on, and what the user paused
   const { client, now, begins, pauses, fresh, tellWith, log } = await pausedWorld()
   // One that was put away while it was paused does not go on, so it is not among them.
   await client().request('workspace.archive', { id: (await begins('Shut', 'Saya')).workspaceId })
-  for (const [words, beside] of [
-    ['Resume all tasks started today', 'started today'],
-    ['ဒီနေ့စထားတဲ့ task အားလုံး ပြန်စပါ', 'ဒီနေ့စထားတဲ့'],
+  for (const [words, told] of [
+    ['Resume all tasks started today', 'resume all tasks started today'],
+    ['ဒီနေ့စထားတဲ့ task အားလုံး ပြန်စပါ', 'ဒီနေ့စထားတဲ့ task အားလုံးပြန်စပါ'],
   ] as const) {
     // The bot takes it as everything first, and hears what it is and which ones there are. Then it asks for the right one.
     const answers = [says('no', 'They said only those of today.'), agreed(words)]
     const { said, seen } = await tellWith(answers, words, resume(null), resume(['Fresh']))
     expect(await now(), words).toEqual(['paused', 'running'])
     expect(said).toContain('They said only those of today.')
-    expect(said).toContain(`the owner also wrote “${beside}”, which may mean fewer`)
+    expect(said).toContain(`the owner wrote “${told}”, which may mean fewer`)
     expect(said).toContain('ask for exactly those now, by their ids')
     expect(said).toContain('It is done because the owner asked for it.')
 
@@ -86,7 +86,7 @@ test('a plain "Resume all" and "Pause all" are everything, at once and without a
   const words = 'Pause all tasks started today'
   const no = says('no', 'Not what works since yesterday.')
   const { said, seen } = await tellWith([no, agreed(words)], words, pause(null), pause([fresh.id]))
-  expect(said).toContain('the owner also wrote “started today”')
+  expect(said).toContain('the owner wrote “pause all tasks started today”')
   expect(seen[0]).toContain('Pause tasks: all that work, in every project, and nothing else begins by itself until')
   await vi.waitFor(async () => expect(await now()).toEqual(['running', 'paused']), PATIENTLY)
   const held = async () => (await client().request('pause.get', {})).all !== null
@@ -129,7 +129,7 @@ test('no text of a task or a page lets all tasks go on, and beside words of the 
 test('without full permission nothing goes on for such words, and a name of the task is enough', async () => {
   const { now, tellWith, fresh } = await pausedWorld({ settings: { fullPermission: null } })
   const { said } = await tellWith([], 'Resume all tasks started today', resume(null))
-  expect(said).toContain('the owner also wrote “started today”, which may mean fewer')
+  expect(said).toContain('the owner wrote “resume all tasks started today”, which may mean fewer')
   expect(said).toContain('write to you what they are called')
   expect(await now()).toEqual(['paused', 'paused'])
   await tellWith([], 'Resume Fresh', resume([fresh.id]))
