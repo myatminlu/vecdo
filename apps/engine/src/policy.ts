@@ -2521,8 +2521,11 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     const line = input === undefined ? ran.inner : `${ran.inner} < ${quoted(input)}`
     return judgedFrom(at, () => concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at)))
   }
-  const { path, args } = ran
+  const { path } = ran
   const program = nameOfProgram(path, dialect)
+  // The files that it reads and writes are no words of a program whose command and options say what it does, like
+  // "$log" of gh api … > "$log", which was taken for an option that changes something.
+  const args = HAS_COMMANDS.has(program) ? ownWords(call).ran.args : ran.args
   // What a shell, PowerShell or cmd runs, from its words, a file or its input, as the re-review of cc88d93 asked: judged
   // like the line of sh -c, and asked when Vecdo cannot read it first, like curl … | sh or echo "$X" | sh.
   // `file`: a file of its own, like sh deploy.sh, in which a program named by a variable is usual.
@@ -2729,12 +2732,12 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   // The key that ssh itself uses goes nowhere, but what comes in after < does, like the .env of ssh shop-1 'cat > x' < .env.
   const sent = program === 'ssh' ? (call.inputs ?? []) : []
   const checked = container
-    ? withoutEnvOfContainers(args)
+    ? withoutEnvOfContainers(ran.args)
     : program === 'git'
-      ? withoutSshCommand(args)
+      ? withoutSshCommand(ran.args)
       : program === 'ssh'
         ? sent
-        : args
+        : ran.args
   const secrets =
     (!USES_KEYS.has(program) || sent.length > 0) &&
     secretWords(checked, at.folder, {
@@ -2744,7 +2747,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
       onDisk: !container,
     }).length > 0
       ? [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
-      : readsAllOf(program, args, at.folder)
+      : readsAllOf(program, ran.args, at.folder)
         ? [{ ...secret('Read files with passwords or keys?'), rule: [program, ...args].join(' ') }]
         : []
   const outside = at.computer === true ? COMPUTER_RULES : at.computer === 'full' ? DELETING_RULES : {}
@@ -2802,8 +2805,10 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
         const each = concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at))
         return [...theirs, ...each.filter(ofThisDisk), ...own]
       }
+      // With the file that comes in, like the script of docker exec -i web sh < "$file".
+      const input = call.inputs?.at(-1)
       const inside = concernsOf(
-        wordsShown(args.slice(start)),
+        `${wordsShown(args.slice(start))}${input === undefined ? '' : ` < ${quoted(input)}`}`,
         at.workspace,
         at.folder,
         depth + 1,

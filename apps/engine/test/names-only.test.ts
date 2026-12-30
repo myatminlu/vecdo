@@ -170,6 +170,30 @@ test('the command of a program is what the loops and the variables of the line g
   stays({ [many(30)]: 'runs', [many(50)]: 'hidden' })
 })
 
+test('the file that a command writes or reads is no word of it', () => {
+  runs([
+    'gh api repos/acme/shop/actions/jobs/12/logs > "$TMPDIR/job.log" 2> "$TMPDIR/error.txt"',
+    'gh api "repos/acme/shop/contents/$f?ref=v1" -H "Accept: application/vnd.github.raw" > "$OUT/$f"',
+    'for f in a.ts b.ts; do (gh api "repos/acme/shop/contents/src/$f?ref=v1" > "$(echo $f | tr / _)" && wc -l $f); done',
+    `gh api graphql -f query='query { viewer { login } }' > "$OUT"`,
+    'gh api rate_limit > "$OUT"',
+  ])
+  stays({
+    'gh api -X DELETE repos/acme/shop/git/refs/heads/old > "$OUT"': 'unkept',
+    'gh api -X PUT repos/acme/shop/pulls/3/merge > "$OUT"': 'main',
+    'gh api repos/acme/shop/hooks -f url=https://a.example > "$OUT"': 'main',
+    'gh api repos/acme/shop/hooks --input - < body.json': 'main',
+    // What the shell puts there may be options.
+    'gh api repos/acme/shop/hooks $MORE > "$OUT"': 'main',
+    'git push origin main > "$OUT"': 'main',
+    'npm publish > "$OUT"': 'publish',
+    'docker load < ~/.ssh/id_rsa': 'secret',
+    'git stash drop > "$OUT"': 'kept',
+    // What comes into a shell in a container is what it runs there.
+    [`echo 'git push origin main' > go.sh; docker exec -i web sh < go.sh > "$OUT"`]: 'main',
+  })
+})
+
 test('a line that only writes a text is not one that runs it', () => {
   const EDIT = String.raw`p = 'test/steps.test.ts'
 s = open(p, encoding='utf-8').read()
