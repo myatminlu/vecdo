@@ -311,6 +311,26 @@ test('folded, the goals are one line that says which to look at, and what the us
   expect(app.keptSide(JSON.parse(localStorage.getItem('vecdo.side-list') ?? '')).open).toEqual(['goals'])
 })
 
+test('that a step failed or needs a look stands on the line of its goal at once, also while another one works', () => {
+  const beside = (is: StepIs, title: string) => goal([step('A', is), step('B', 'works')], {}, title)
+  const goals = [beside('stuck', 'One'), beside('look', 'Two'), beside('waits', 'Three'), beside('open', 'Four')]
+  // Nothing else calls the user for a task of a goal that failed (`inGoals`), and the engine calls the goal itself stuck
+  // only once nothing goes on in it any more.
+  const { holder } = draw(createElement(app.GoalCards, { ...onGoals, goals }))
+  const [head, ...lines] = [...holder.querySelectorAll('button[aria-expanded]')].map((one) => one.textContent)
+  expect([head, goalsTone(goals)]).toEqual(['Goals42 need a look1 waits', 'look'])
+  expect(lines).toEqual([
+    'OneNeeds a look · 0 of 2 steps done',
+    'TwoNeeds a look · 0 of 2 steps done',
+    'ThreeWaits · 0 of 2 steps done',
+    'Four0 of 2 steps done',
+  ])
+  // Once nothing goes on there, that is what it says.
+  const stuck = goal([step('A', 'stuck'), step('B', 'open')], { stuck: { at: NOW, what: 'Failed' } }, 'Five')
+  expect(toLookAt([stuck, ...goals.slice(0, 1)]).map(({ text }) => text)).toEqual(['1 stuck', '1 needs a look'])
+  expect(goalsTone([...goals, stuck])).toBe('stuck')
+})
+
 test('two goals of the same words are two lines, also of an engine that gives a goal no id', () => {
   const named = [goal([step('A', 'works')], {}, 'SIM'), goal([step('B', 'open')], {}, 'SIM')]
   const older = named.map(({ now: _, ...rest }): BotGoal => rest)

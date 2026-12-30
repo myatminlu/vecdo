@@ -124,14 +124,22 @@ export function goalRows({ steps, now: stands }: BotGoal, now: number): GoalRow[
 /** The mark of a goal as a whole: `stuck`, `look` and `waits` are for the user to see, `null` is any other that goes on. */
 export type GoalIs = 'done' | 'untested' | 'look' | 'dropped' | 'stuck' | 'waits' | null
 
-/** How a goal of its list stands, for its line. */
+/** How a goal stands that the user should look at. */
+type ToSee = 'stuck' | 'look' | 'waits'
+
+/**
+ * How a goal of its list stands, for its line, which is all of it that shows until the user opens it. The engine says
+ * `stuck` only once nothing goes on in it any more. A step that failed or needs a look beside one that works shows here at
+ * once, because nothing else calls the user for the task of a goal (`inGoals`).
+ */
 export function goalTone({ now, steps }: BotGoal): GoalIs {
   const has = (is: StepIs) => steps.some((step) => stepIs(step) === is)
   if (isGoalOver({ now })) return has('untested') ? 'untested' : 'done'
-  return now?.stuck ? 'stuck' : has('waits') ? 'waits' : null
+  if (now?.stuck) return 'stuck'
+  return has('stuck') || has('look') ? 'look' : has('waits') ? 'waits' : null
 }
 
-const FIRST: readonly GoalIs[] = ['stuck', 'waits', null, 'untested']
+const FIRST: readonly GoalIs[] = ['stuck', 'look', 'waits', null, 'untested']
 
 /** The same for all of them together: first what the user should look at, and "done" only where each of them is. */
 export function goalsTone(goals: readonly BotGoal[]): GoalIs {
@@ -141,9 +149,9 @@ export function goalsTone(goals: readonly BotGoal[]): GoalIs {
 }
 
 /** What stands beside how many there are: those that the user should look at. */
-export function toLookAt(goals: readonly BotGoal[]): { is: 'stuck' | 'waits'; text: string }[] {
-  const number = (is: 'stuck' | 'waits') => goals.filter((goal) => goalTone(goal) === is).length
-  const [stuck, waits] = [number('stuck'), number('waits')]
+export function toLookAt(goals: readonly BotGoal[]): { is: ToSee; text: string }[] {
+  const number = (is: ToSee) => goals.filter((goal) => goalTone(goal) === is).length
+  const [stuck, look, waits] = [number('stuck'), number('look'), number('waits')]
   return [
     ...(stuck > 0 ? [{ is: 'stuck' as const, text: `${stuck} stuck` }] : []),
     ...(look > 0 ? [{ is: 'look' as const, text: look === 1 ? '1 needs a look' : `${look} need a look` }] : []),
