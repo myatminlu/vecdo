@@ -289,12 +289,17 @@ export function haltedWords(
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
 
 /**
- * How much is set aside for the user in tasks that go on meanwhile. A task that has ended and only waits for their yes
- * needs them, so it stands on the Board itself.
+ * How much is set aside for the user in tasks that go on meanwhile, as it stands on the Board under what needs them: the
+ * steps that wait for their yes, and `left`, what Vecdo Bot left to them of what tasks asked. A task that has ended needs
+ * them itself, so it counts there, once for all of it.
  */
-export function asideMeanwhile(bot: VecdoBot | null, chats: readonly Chat[]): number {
+export function asideMeanwhile(
+  bot: VecdoBot | null,
+  chats: readonly Chat[],
+  left: readonly Pick<BotLeft, 'chatId'>[] = [],
+): number {
   const needs = new Set(chats.flatMap((chat) => (stateOf(chat).is === 'needs' ? [chat.id] : [])))
-  return (listedAside(bot) ?? []).filter(({ chatId }) => !needs.has(chatId)).length
+  return [...(listedAside(bot) ?? []), ...left].filter(({ chatId }) => !needs.has(chatId)).length
 }
 
 /**

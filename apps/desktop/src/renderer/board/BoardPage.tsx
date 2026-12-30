@@ -1,11 +1,9 @@
-import type { BotAside, BotGoal, Chat, Project } from '@vecdo/protocol'
+import type { BotAside, BotGoal, BotLeft, Project } from '@vecdo/protocol'
 import { useMemo } from 'react'
 import iconInbox from '../assets/icon-inbox.svg'
 import { FilterButton, FilteredOut } from '../parts/Filter.tsx'
 import type { Filter } from '../parts/filtering.ts'
-import type { MenuRow } from '../parts/Menu.tsx'
-import { accountColour, Button, Icon, projectIcon } from '../parts/parts.tsx'
-import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { boxOf } from '../shell/lead.ts'
 import { recentProjects, type Task } from '../shell/plan.ts'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
@@ -13,6 +11,7 @@ import styles from './BoardPage.module.css'
 import { Columns } from './Columns.tsx'
 import { type BoardGoal, type BoardView, boardOf, goalsOf, shownBy, viewOf } from './plan.ts'
 import { TaskCard } from './TaskCard.tsx'
+import { type CardActions, useCards } from './useCards.tsx'
 import { setBoardView, useBoardView } from './view.ts'
 
 /** What the Board reads of the window: the lists of the sidebar, so that the two never disagree. */
@@ -91,40 +90,27 @@ export function BoardBar({ onLog, ...board }: BoardData & { onLog: () => void })
  */
 export function BoardPage({
   aside,
+  left,
   taskActions,
   onOpen,
   onOpenStep,
   onPutAway,
   onNew,
   ...board
-}: BoardData & {
-  /** The steps that wait for the user's yes in tasks that go on without them. */
-  aside?: readonly BotAside[] | undefined
-  /** What can be done with a task, like in the sidebar. */
-  taskActions: (task: Task) => MenuRow[]
-  onOpen: (workspaceId: string) => void
-  /**
-   * Opens where a step that was set aside is let or dropped. In the chat of its task it can stand far above, because that
-   * goes on.
-   */
-  onOpenStep: () => void
-  /** Takes off what the last answer of a chat asked at a time, on every device. */
-  onPutAway: (chatId: string, at: number) => void
-  /** Starts a conversation, for who has none yet. */
-  onNew: () => void
-}) {
+}: BoardData &
+  CardActions & {
+    /** The steps that wait for the user's yes, and what Vecdo Bot left to them of what tasks asked. */
+    aside?: readonly BotAside[] | undefined
+    left?: readonly BotLeft[] | undefined
+    /** Starts a conversation, for who has none yet. */
+    onNew: () => void
+  }) {
   // For words like "2h" and "Goes on at 3:01 pm".
   useEveryMinute()
   const { data, tasks } = board
   const { view, goals, filters } = useBoard(board)
-  const menu = useRowMenu(264)
-  const shown = boardOf({ tasks, box: boxOf(data, tasks), aside, isShown: shownBy(view, goals) })
-  const led = new Set(data.bot?.led)
-  const projectOf = new Map(data.projects.map(({ id, name }) => [id, name]))
-  const colourOf = (chat: Chat) => {
-    const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
-    return account ? accountColour(account) : 'var(--status-running)'
-  }
+  const cards = useCards(data, { taskActions, onOpen, onOpenStep, onPutAway })
+  const shown = boardOf({ tasks, box: boxOf(data, tasks), aside, left, isShown: shownBy(view, goals) })
   if (shown.all === 0) {
     return (
       <div className={styles.nothing}>
@@ -142,23 +128,8 @@ export function BoardPage({
         board={shown}
         view={view}
         onView={setBoardView}
-        drawCard={(card, marked) => {
-          const { workspace, chat } = card.task
-          const { askedAt, isStep } = card
-          return (
-            <TaskCard
-              card={card}
-              marked={marked}
-              project={projectOf.get(workspace.projectId) ?? 'A project that is gone'}
-              colourOf={colourOf}
-              led={led.has(workspace.id)}
-              menuOpen={menu.openKey === card.id}
-              onOpen={() => (isStep ? onOpenStep() : onOpen(workspace.id))}
-              onMenu={(anchor) => menu.open(card.id, taskActions(card.task), anchor)}
-              onPutAway={askedAt === undefined ? undefined : () => onPutAway(chat.id, askedAt)}
-            />
-          )
-        }}
+        onPutAway={onPutAway}
+        drawCard={(card, marked) => <TaskCard card={card} marked={marked} {...cards.factsOf(card)} />}
       />
       <FilteredOut
         filters={filters}
@@ -166,7 +137,7 @@ export function BoardPage({
         what={shown.out === 1 ? 'other task' : 'other tasks'}
         onClear={() => setBoardView({ projects: [], goals: [] })}
       />
-      {menu.menu}
+      {cards.menu}
     </div>
   )
 }

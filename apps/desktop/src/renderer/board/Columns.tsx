@@ -5,7 +5,7 @@ import { Icon } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import type { MarkIs } from '../parts/task-marks.ts'
 import styles from './Columns.module.css'
-import { cardAt } from './keys.ts'
+import { onCardKeys } from './keys.ts'
 import {
   type Board,
   type BoardCard,
@@ -15,6 +15,8 @@ import {
   COLUMNS,
   type ColumnIs,
 } from './plan.ts'
+import { TakeOut } from './TakeOut.tsx'
+import type { CardActions } from './useCards.tsx'
 
 /** The mark of each column, the one that its tasks have in every other list. */
 const MARKS: Record<ColumnIs, MarkIs> = { needs: 'needs', works: 'works', watches: 'watches', done: 'done' }
@@ -35,12 +37,12 @@ const EMPTY_HERE: Record<ColumnIs, string> = {
   done: 'Nothing that the filters show is done.',
 }
 
-/** What needs the user outside the filters. A step that was set aside is not in the number of the column, so it is said apart. */
+/** What needs the user outside the filters. What is set aside is not in the number of the column, so it is said apart. */
 function outsideWords(beyond: readonly BoardCard[]): string {
-  const steps = beyond.filter(({ isStep }) => isStep).length
-  const tasks = beyond.length - steps
-  if (tasks === 0) return `${steps} set aside outside the filters`
-  return `${tasks} more outside the filters${steps > 0 ? `, and ${steps} set aside` : ''}`
+  const besides = beyond.filter(({ aside }) => aside).length
+  const tasks = beyond.length - besides
+  if (tasks === 0) return `${besides} set aside outside the filters`
+  return `${tasks} more outside the filters${besides > 0 ? `, and ${besides} set aside` : ''}`
 }
 
 /** So many cards of a group show at first, so that one long group does not push the others away. */
@@ -60,11 +62,13 @@ export function Columns({
   board,
   view,
   onView,
+  onPutAway,
   drawCard,
 }: {
   board: Board
   view: Pick<BoardView, 'folded' | 'beside'>
   onView: (change: Partial<BoardView>) => void
+  onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
 }) {
   const { columns, needs, beyond, out } = board
@@ -84,22 +88,13 @@ export function Columns({
       folded={view.folded.includes(column.is)}
       beside={view.beside === column.is}
       onFold={() => fold(column.is)}
+      onPutAway={onPutAway}
       drawCard={drawCard}
     />
   )
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the keys go from one card to another, and each card is a button
-    <div
-      className={styles.columns}
-      onKeyDown={(event) => {
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-        const { target } = event
-        const to = target instanceof HTMLElement && target.matches('[data-card]') ? cardAt(event.key, target) : null
-        if (!to) return
-        event.preventDefault()
-        to.focus()
-      }}
-    >
+    <div className={styles.columns} onKeyDown={onCardKeys}>
       {first && draw(first)}
       {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for a form, and these choose what stands beside "Needs you" */}
       <div className={styles.tabs} role="group" aria-label="The column beside “Needs you”">
@@ -128,6 +123,7 @@ function Column({
   folded,
   beside,
   onFold,
+  onPutAway,
   drawCard,
 }: {
   column: BoardColumn
@@ -139,6 +135,7 @@ function Column({
   /** In a narrow window it is the one that stands beside "Needs you". */
   beside: boolean
   onFold: () => void
+  onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
 }) {
   const problems = groups.find((group) => group.is === 'problem')?.cards.length ?? 0
@@ -201,6 +198,7 @@ function Column({
             group={group}
             column={is}
             ref={group.is === 'problem' ? problemsAt : undefined}
+            onPutAway={onPutAway}
             drawCard={drawCard}
           />
         ))}
@@ -226,11 +224,13 @@ function Group({
   group: { is, name, mark, says, cards },
   column,
   ref,
+  onPutAway,
   drawCard,
 }: {
   group: BoardGroup
   column: ColumnIs
   ref?: React.Ref<HTMLElement> | undefined
+  onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
 }) {
   const [open, setOpen] = useState(false)
@@ -251,6 +251,7 @@ function Group({
           {name && <span className={styles.groupName}>{name}</span>}
           {name && cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
           {says && <span className={styles.says}>{says}</span>}
+          <TakeOut cards={cards} className={styles.takeOut} onPutAway={onPutAway} />
         </h3>
       )}
       <ul className={styles.cards}>

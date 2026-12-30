@@ -1,6 +1,8 @@
+import type { KeyboardEvent } from 'react'
+
 // The keys on the Board: Tab goes from card to card as everywhere, and the arrows go straight to the one below, above or
 // in the column beside, so that nobody has to pass a hundred of them. What a card is comes from its place on the page, so
-// that this fits another layout too.
+// that this fits another layout too, like the list beside the chat of Vecdo Bot (SideList.tsx).
 
 const CARD = '[data-card]'
 const COLUMN = '[data-column]'
@@ -30,6 +32,16 @@ export function cardAt(key: string, from: HTMLElement): HTMLElement | null {
   const there = that.map(cardsOf).find(({ length }) => length > 0) ?? []
   const middle = middleOf(from)
   return there.toSorted((a, b) => Math.abs(middleOf(a) - middle) - Math.abs(middleOf(b) - middle))[0] ?? null
+}
+
+/** For what holds the columns: an arrow goes from the card that has the keyboard to another one. */
+export function onCardKeys(event: KeyboardEvent<HTMLElement>): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const { target } = event
+  const to = target instanceof HTMLElement && target.matches(CARD) ? cardAt(event.key, target) : null
+  if (!to) return
+  event.preventDefault()
+  to.focus()
 }
 
 /** The next card of the same column, or the one before: where the keyboard goes when a card is taken away. */

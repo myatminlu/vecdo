@@ -1,4 +1,4 @@
-import type { BotAside, BotGoal, Chat, Decision, PullIs, TaskPull, TaskState } from '@vecdo/protocol'
+import type { BotAside, BotGoal, BotLeft, Chat, Decision, PullIs, TaskPull, TaskState } from '@vecdo/protocol'
 import { describe, expect, test } from 'vitest'
 import {
   type Board,
@@ -256,9 +256,9 @@ describe('what a card says', () => {
   test('only what an ended answer asks can be put away: an agent that waits cannot', () => {
     const made = board([waits('waits', 'Which?'), task('end', asking('Merge it?', NOW - HOUR))])
     const cards = columnOf(made, 'needs').groups.flatMap((group) => group.cards)
-    expect(cards.map(({ id, askedAt }) => [id, askedAt])).toEqual([
+    expect(cards.map(({ id, asked }) => [id, asked])).toEqual([
       ['waits', undefined],
-      ['end', NOW - HOUR],
+      ['end', { chatId: 'c-end', at: NOW - HOUR }],
     ])
   })
 })
@@ -365,6 +365,45 @@ describe('steps that were set aside', () => {
     // Its task works on, and nobody waits for that yes.
     expect(columnOf(made, 'needs').count).toBe(1)
     expect(groupsOf(made, 'works')).toEqual({ works: ['goes'] })
+  })
+})
+
+describe('what Vecdo Bot left to the user of what tasks asked', () => {
+  const left = (workspaceId: string, ...asks: string[]): BotLeft =>
+    ({
+      ...{ workspaceId, chatId: `c-${workspaceId}`, name: 'Task', project: 'shop', at: NOW - 2 * HOUR },
+      asks: asks.map((text) => ({ text, options: [], recommended: null })),
+    }) as BotLeft
+  const goes = (id: string, about: About = {}) =>
+    task(id, stands('works', { at: NOW }), { status: 'running', ...about })
+
+  test('stands with what needs them while its task goes on, and can be taken off', () => {
+    const made = board([goes('goes')], { left: [left('goes', 'Release\n  0.2 now?', 'Which day?')] })
+    expect(groupsOf(made, 'needs')).toEqual({ asked: ['c-goes'] })
+    const [card] = columnOf(made, 'needs').groups[0]?.cards ?? []
+    expect(card).toMatchObject({
+      ...{ line: 'Release 0.2 now?', more: 1, at: NOW - 2 * HOUR, aside: 'question' },
+      asked: { chatId: 'c-goes', at: NOW - 2 * HOUR },
+    })
+    // Its task works on, so it is not what needs them now, and the task itself stands where it is.
+    expect(columnOf(made, 'needs').count).toBe(0)
+    expect(groupsOf(made, 'works')).toEqual({ works: ['goes'] })
+  })
+
+  test('is not said twice where the task itself needs them, nor of one that is gone', () => {
+    const made = board([task('end', asking('Release 0.2 now?', NOW - HOUR))], {
+      left: [left('end', 'Release 0.2 now?'), left('gone', 'Merge it?'), left('end')],
+    })
+    expect(groupsOf(made, 'needs')).toEqual({ answer: ['end'] })
+  })
+
+  test('is told of a task that the filters leave out too', () => {
+    const made = board([goes('shop-goes'), goes('app-goes', { project: 'app' })], {
+      left: [left('app-goes', 'Which day?')],
+      isShown: shownBy({ projects: ['shop'], goals: [] }, []),
+    })
+    expect(groupsOf(made, 'needs')).toEqual({})
+    expect(idsOf(made.beyond)).toEqual(['c-app-goes'])
   })
 })
 

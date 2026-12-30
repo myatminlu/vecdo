@@ -2,6 +2,7 @@ import {
   atTime,
   type BotAside,
   type BotGoal,
+  type BotLeft,
   type Chat,
   GOES_ON_SOON,
   PULL_NAMES,
@@ -12,7 +13,7 @@ import {
 } from '@vecdo/protocol'
 import { asideName } from '../bot/aside.ts'
 import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
-import { type MarkIs, markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
+import { inOneLine, type MarkIs, markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
 import { type BoxEntry, leadOf } from '../shell/lead.ts'
 import type { Task } from '../shell/plan.ts'
 import { pullWords } from '../state/pulls.ts'
@@ -43,6 +44,7 @@ export const KINDS = {
   you: { column: 'needs', name: 'Only you can do it', mark: 'asks', rests: true },
   answer: { column: 'needs', name: 'Questions', mark: 'asks', rests: true },
   step: { column: 'needs', name: 'Steps for your yes', mark: 'asks', rests: true },
+  asked: { column: 'needs', name: 'Questions, their tasks go on', mark: 'asks', rests: true },
   aside: { column: 'needs', name: 'Set aside, their tasks go on', mark: 'asks', rests: true },
   problem: { column: 'needs', name: STATE_NAMES.problem, mark: 'problem', rests: true },
 
@@ -72,9 +74,9 @@ export const KINDS = {
 
 export type KindIs = keyof typeof KINDS
 
-/** One task on the Board, or one step of it that was set aside for the user. */
+/** One task on the Board, or what is left for the user of one that goes on without them. */
 export interface BoardCard {
-  /** The workspace of its task, or the decision of the step. */
+  /** The workspace of its task, or the decision of the step, or the chat that asks. */
   id: string
   task: Task
   /** What it needs, waits for or was stopped by, where neither its group nor the mark of its pull request says that. */
@@ -85,10 +87,10 @@ export interface BoardCard {
   at: number
   /** When it goes on by itself, where that is known: the next one is first. */
   until?: number
-  /** Since when the last answer of its agent asks something, by which the user takes it off (`bot.dropLeft`). */
-  askedAt?: number
-  /** It is a step that was set aside, and not its task. */
-  isStep?: true
+  /** Which chat asks something at the end of an answer, and since when, by which the user takes it off (`bot.dropLeft`). */
+  asked?: { chatId: string; at: number }
+  /** Its task goes on: it is a step of it that was set aside, or a question of an answer before. */
+  aside?: 'step' | 'question'
 }
 
 export interface BoardGroup extends Pick<Kind, 'name' | 'mark'> {
@@ -174,19 +176,21 @@ const newestFirst = (a: BoardCard, b: BoardCard) => b.at - a.at
 
 /**
  * The tasks as the Board shows them. `box`: what needs the user (`boxOf`), the same entries that the sidebar counts, so that
- * the two numbers never differ. `aside`: the steps that wait for their yes in tasks that go on without them. `isShown`:
- * whether the filters leave a task.
+ * the two numbers never differ. `aside` and `left`: the steps that wait for their yes, and what Vecdo Bot left to them of
+ * what tasks asked, of which those stand here by themselves whose tasks go on. `isShown`: whether the filters leave a task.
  */
 export function boardOf(
   {
     tasks,
     box,
     aside = [],
+    left = [],
     isShown = () => true,
   }: {
     tasks: readonly Task[]
     box: readonly BoxEntry[]
     aside?: readonly BotAside[] | undefined
+    left?: readonly BotLeft[] | undefined
     isShown?: (task: Task) => boolean
   },
   now = Date.now(),
@@ -203,20 +207,30 @@ export function boardOf(
     else beyond.push(card)
   }
   for (const entry of box) {
-    const { task, need, updatedAt, left } = entry
+    const { task, need, updatedAt, left: asked } = entry
     const asks = stateOf(task.chat).asks
     putNeed(kindOfNeed(entry), {
-      ...{ id: task.workspace.id, task, line: need || null, more: (left ?? 1) - 1, at: updatedAt },
-      ...(left !== undefined && asks ? { askedAt: asks.at } : {}),
+      ...{ id: task.workspace.id, task, line: need || null, more: (asked ?? 1) - 1, at: updatedAt },
+      ...(asked !== undefined && asks ? { asked: { chatId: task.chat.id, at: asks.at } } : {}),
+    })
+  }
+  // Of a task that has ended both are what it needs, and stand with those.
+  for (const { workspaceId, chatId, asks, at } of left) {
+    const task = there.get(workspaceId)
+    const [first] = asks
+    if (!task || !first || needs.has(workspaceId)) continue
+    const line = inOneLine(first.text)
+    putNeed('asked', {
+      ...{ id: chatId, task, line, more: asks.length - 1, at, asked: { chatId, at } },
+      aside: 'question',
     })
   }
   for (const step of aside) {
     const task = there.get(step.workspaceId)
-    // One whose task has ended needs the user, and stands with those.
     if (!task || needs.has(step.workspaceId)) continue
     const { name, which } = asideName(step)
     const line = which ? `${name}: ${which}` : name
-    putNeed('aside', { ...{ id: step.decisionId, task, line, more: 0, at: step.at }, isStep: true })
+    putNeed('aside', { ...{ id: step.decisionId, task, line, more: 0, at: step.at }, aside: 'step' })
   }
   let out = 0
   for (const task of open) {
@@ -238,6 +252,9 @@ export function boardOf(
   }
 }
 
+/** Under "Needs you", and not in its number: what can wait while its task goes on, and what a problem stopped. */
+const BESIDES: readonly KindIs[] = ['asked', 'aside', 'problem']
+
 function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now: number): BoardColumn {
   const own = (Object.keys(KINDS) as KindIs[]).filter((is) => KINDS[is].column === column && kinds.has(is))
   const all = own.reduce((sum, is) => sum + (kinds.get(is)?.length ?? 0), 0)
@@ -254,7 +271,7 @@ function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now
     const shown = says === null ? cards : cards.map((card) => ({ ...card, line: null }))
     return [{ ...{ is, name: kind.name, mark: kind.mark, says }, cards: shown.toSorted(byTurn) }]
   })
-  const besides = column === 'needs' ? (kinds.get('problem')?.length ?? 0) + (kinds.get('aside')?.length ?? 0) : 0
+  const besides = BESIDES.reduce((sum, is) => sum + (KINDS[is].column === column ? (kinds.get(is)?.length ?? 0) : 0), 0)
   return {
     ...{ is: column, name: STATE_NAMES[column], count: all - besides, groups },
     older: older.toSorted(newestFirst),

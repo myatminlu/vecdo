@@ -1,4 +1,4 @@
-import { ago, type Chat } from '@vecdo/protocol'
+import { ago } from '@vecdo/protocol'
 import iconClose from '../assets/icon-close-12.svg'
 import iconMore from '../assets/icon-more.svg'
 import { BotMark } from '../bot/BotMark.tsx'
@@ -10,24 +10,15 @@ import { isUnreadChat } from '../shell/plan.ts'
 import { cardBeside } from './keys.ts'
 import { type BoardCard, cardWords, sinceWords } from './plan.ts'
 import styles from './TaskCard.module.css'
+import type { CardFacts } from './useCards.tsx'
 
 /** Of a main chat with many pull requests as many as fit into a line. The first one is what it waits for. */
 const PULLS = 3
 
-/** What a card shows of its task besides what the engine says of how it stands. */
-export interface CardFacts {
-  /** The name of its project. */
-  project: string
-  /** The colour of the agent that worked on it last, for Pixel V while it works and for its check. */
-  colourOf: (chat: Chat) => string
-  /** Vecdo Bot leads it. */
-  led: boolean
-}
-
 /**
- * One task on the Board, or one of its steps that was set aside: whose project, what it is and what it needs, and nothing
- * that the group above it says already. A press opens the chat, where everything of it is answered. Nothing on a card
- * allows anything: what an agent wrote on it is only words.
+ * One task on the Board, or what is left for the user of one that goes on: whose project, what it is and what it needs, and
+ * nothing that the group above it says already. A press opens the chat, where everything of it is answered. Nothing on a
+ * card allows anything: what an agent wrote on it is only words.
  */
 export function TaskCard({
   card,
@@ -43,12 +34,6 @@ export function TaskCard({
   card: BoardCard
   /** It stands where nothing else says how it is, like among the older ones. */
   marked: boolean
-  menuOpen: boolean
-  onOpen: () => void
-  /** Opens the menu of its task under `anchor`. */
-  onMenu: (anchor: HTMLElement) => void
-  /** Takes what its last answer asks off the Board. Without it nothing of it can be taken off, like a question that waits. */
-  onPutAway?: (() => void) | undefined
 }) {
   const { task, line, more, at } = card
   const { chat } = task
@@ -98,32 +83,53 @@ export function TaskCard({
         )}
       </button>
       <span className={styles.actions}>
-        {onPutAway && (
-          <button
-            type="button"
-            className={styles.action}
-            title="Take it out of “Needs you”. It stays in the chat."
-            aria-label={`Take ${chat.title} out of “Needs you”`}
-            onClick={(event) => {
-              // This card goes, and with it what has the keyboard.
-              cardBeside(event.currentTarget)?.focus()
-              onPutAway()
-            }}
-          >
-            <Icon src={iconClose} size={12} />
-          </button>
-        )}
-        <button
-          type="button"
+        <CardButtons
+          title={chat.title}
+          menuOpen={menuOpen}
+          onMenu={onMenu}
+          onPutAway={onPutAway}
           className={styles.action}
-          aria-label={`What to do with ${chat.title}`}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={(event) => onMenu(event.currentTarget)}
-        >
-          <Icon src={iconMore} size={14} />
-        </button>
+        />
       </span>
     </div>
+  )
+}
+
+/** What can be done with a card besides opening it, in the place of its time while the pointer or the keys are on it. */
+export function CardButtons({
+  title,
+  menuOpen,
+  onMenu,
+  onPutAway,
+  className,
+}: Pick<CardFacts, 'menuOpen' | 'onMenu' | 'onPutAway'> & { title: string; className: string | undefined }) {
+  return (
+    <>
+      {onPutAway && (
+        <button
+          type="button"
+          className={className}
+          title="Take it out of “Needs you”. It stays in the chat."
+          aria-label={`Take ${title} out of “Needs you”`}
+          onClick={(event) => {
+            // This card goes, and with it what has the keyboard.
+            cardBeside(event.currentTarget)?.focus()
+            onPutAway()
+          }}
+        >
+          <Icon src={iconClose} size={12} />
+        </button>
+      )}
+      <button
+        type="button"
+        className={className}
+        aria-label={`What to do with ${title}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={(event) => onMenu(event.currentTarget)}
+      >
+        <Icon src={iconMore} size={14} />
+      </button>
+    </>
   )
 }

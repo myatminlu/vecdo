@@ -188,6 +188,19 @@
   text-align: right;
 }
 
+/* Only words, because what it does is asked once more. */
+.takeOut {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  margin: 0 0 0 auto;
+  padding: 0;
+  border-radius: 4px;
+}
+
+.takeOut:hover {
+  color: var(--text-main);
+}
+
 .cards {
   display: flex;
   flex-direction: column;
@@ -248,7 +261,8 @@
 .tab:focus-visible,
 .rest:focus-visible,
 .foldedLine:focus-visible,
-.problems:focus-visible {
+.problems:focus-visible,
+.takeOut:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: -2px;
 }

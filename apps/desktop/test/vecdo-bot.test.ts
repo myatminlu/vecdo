@@ -363,6 +363,9 @@ test('the row counts the questions and agents of its tasks, and tells of what it
   expect(asideMeanwhile(listed, data.chats)).toBe(3)
   const waits = { ...mine.chat, state: stands('needs', { waitsFor: 'step', detail: 'Publish the page' }) }
   expect(asideMeanwhile(listed, [own.chat, started.chat, waits])).toBe(1)
+  // So is what a task asked before and nobody answered, while it goes on.
+  expect(asideMeanwhile(listed, data.chats, [step(started.chat)])).toBe(4)
+  expect(asideMeanwhile(null, [own.chat, started.chat, waits], [step(waits), step(started.chat)])).toBe(1)
   expect(asideMeanwhile(null, data.chats)).toBe(0)
 
   // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.

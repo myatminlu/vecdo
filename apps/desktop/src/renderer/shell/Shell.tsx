@@ -1348,7 +1348,7 @@ export function Shell({ client }: { client: EngineClient }) {
                       projectActions={projectActions}
                       onShowProject={onShowProject}
                       finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                      aside={asideMeanwhile(bot, lists.sidebar.chats)}
+                      aside={asideMeanwhile(bot, lists.sidebar.chats, left)}
                       onCleanUp={onCleanUp}
                       notice={notice}
                       pause={pauseRow}
@@ -1419,6 +1419,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     tasks={lists.tasks}
                     goals={bot?.board.goals}
                     aside={listedAside(bot) ?? undefined}
+                    left={left}
                     taskActions={taskActions}
                     onOpen={onOpenTask}
                     onOpenStep={() => go({ kind: 'decisions', tab: 'aside' })}

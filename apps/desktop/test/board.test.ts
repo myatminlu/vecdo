@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BotAside, BotGoal, Chat, Project, PullIs, TaskPull, TaskState } from '@vecdo/protocol'
+import type { BotAside, BotGoal, BotLeft, Chat, Project, PullIs, TaskPull, TaskState } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
@@ -91,7 +91,10 @@ const pull = (number: number, is: PullIs): TaskPull => ({
 })
 
 /** The page with these tasks, as the window gives them to it, and what a test does on it. */
-async function board(tasks: Task[], { goals = [] as BotGoal[], aside = [] as BotAside[], led = [] as string[] } = {}) {
+async function board(
+  tasks: Task[],
+  { goals = [] as BotGoal[], aside = [] as BotAside[], left = [] as BotLeft[], led = [] as string[] } = {},
+) {
   const [open, openStep, putAway] = [vi.fn(), vi.fn(), vi.fn()]
   const [fresh, picked, log] = [vi.fn(), vi.fn(), vi.fn()]
   const bot: BotSide = {
@@ -105,7 +108,7 @@ async function board(tasks: Task[], { goals = [] as BotGoal[], aside = [] as Bot
       null,
       createElement(app.BoardBar, { data, tasks, goals, onLog: log }),
       createElement(app.BoardPage, {
-        ...{ data, tasks, goals, aside, onOpen: open, onOpenStep: openStep, onPutAway: putAway, onNew: fresh },
+        ...{ data, tasks, goals, aside, left, onOpen: open, onOpenStep: openStep, onPutAway: putAway, onNew: fresh },
         taskActions: ({ chat }) => [{ key: 'pin', name: `Pin ${chat.title}`, onPick: () => picked(chat.title) }],
       }),
     ),
@@ -229,6 +232,33 @@ test('what an ended answer asks can be taken off, and the keyboard goes on from 
   await press(button('Take First out of “Needs you”'))
   expect(putAway).toHaveBeenCalledExactlyOnceWith('c-First', NOW - HOUR)
   expect(focused()).toBe('Second')
+})
+
+test('several questions are taken off together, once more asked, and only those that stood there then', async () => {
+  const { button, press, putAway, all } = await board([
+    waits('Holds', 'Which green?'),
+    waits('Holds too', 'Which red?'),
+    task('First', asking('Merge #1?', NOW - HOUR)),
+    task('Second', asking('Merge #2?', NOW - 2 * HOUR)),
+  ])
+  // Not above the agents that wait, and there is one for the group of questions alone.
+  expect(all('h3').map((one) => one.textContent)).toEqual(['An agent waits2', 'Questions2Take all out…'])
+  await press(button('Take all out…'))
+  const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')
+  expect(dialog?.textContent).toContain('Take these 2 out of “Needs you”?')
+  expect(dialog?.textContent).toContain('None of them is answered.')
+  // An Enter that was meant for something else keeps them.
+  expect(document.activeElement?.textContent).toBe('Keep them')
+  await press(button('Keep them'))
+  expect(putAway).not.toHaveBeenCalled()
+  await press(button('Take all out…'))
+  await new Promise((done) => setTimeout(done, 600))
+  await press(button('Take 2 out'))
+  expect(putAway.mock.calls).toEqual([
+    ['c-First', NOW - HOUR],
+    ['c-Second', NOW - 2 * HOUR],
+  ])
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull()
 })
 
 test('the menu of a card is the one that its task has in the sidebar, and Escape gives the keyboard back', async () => {
@@ -409,6 +439,23 @@ test('a step that was set aside stands with its command, and a task that Vecdo B
   await press(step)
   expect(openStep).toHaveBeenCalledOnce()
   expect(open).not.toHaveBeenCalled()
+})
+
+test('what a task asked before it went on stands there too, opens its chat and can be taken off', async () => {
+  const left = {
+    ...{ workspaceId: 'w-Login', chatId: 'c-Login', name: 'Login', project: 'shop', at: NOW - HOUR, told: true },
+    asks: [{ text: 'Release it today?', options: [], recommended: null }],
+  } as BotLeft
+  const { shows, all, open, openStep, press, putAway, button } = await board([works('Login')], { left: [left] })
+  expect(shows()).toMatchObject({
+    needs: ['Needs you0', 'Questions, their tasks go on: Login'],
+    works: ['Working1', 'Login'],
+  })
+  await press(all('[data-card]')[0])
+  expect(open).toHaveBeenCalledExactlyOnceWith('w-Login')
+  expect(openStep).not.toHaveBeenCalled()
+  await press(button('Take Login out of “Needs you”'))
+  expect(putAway).toHaveBeenCalledExactlyOnceWith('c-Login', NOW - HOUR)
 })
 
 test('without a task it says what will stand there, and how to begin', async () => {
