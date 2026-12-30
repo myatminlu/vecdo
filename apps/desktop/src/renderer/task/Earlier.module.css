@@ -1,0 +1,27 @@
+/* Above the first message of a chat that is not read from its beginning. As high while it reads, so that nothing jumps. */
+.earlier {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  /* Its button and the room above it, also while the button is not there. */
+  min-height: 44px;
+  padding: 14px 0 0;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.words {
+  outline: none;
+}
+
+/* The words that it reads stand where the button was. */
+.reading {
+  position: absolute;
+  opacity: 0;
+}
+
+.problem {
+  color: var(--status-danger);
+}
