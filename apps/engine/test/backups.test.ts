@@ -26,6 +26,7 @@ async function setup() {
       events: (async function* () {
         heard.push(text)
         work(cwd)
+        yield { type: 'text.delta' as const, text: 'Done.' }
         yield { type: 'turn.finished' as const }
       })(),
     }),

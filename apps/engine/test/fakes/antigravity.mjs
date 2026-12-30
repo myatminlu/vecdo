@@ -188,6 +188,8 @@ async function acp() {
     } else if (request === 'warn') {
       text('\n⚠ This is dangerous.\n')
       text('But it is done.')
+    } else if (request === 'nothing') {
+      return 'end_turn'
     } else if (request === 'wait') {
       text('waiting')
       return new Promise((resolve) => (endPrompt = () => resolve('cancelled')))
@@ -218,7 +220,7 @@ async function acp() {
       text(
         Object.keys(process.env)
           .filter((name) => /^(GEMINI|AGY|OPENAI)/.test(name))
-          .join(),
+          .join() || 'none',
       )
     else {
       appendFileSync(file(sessionId), `${request}\n`)

@@ -254,6 +254,7 @@ test('what they never put away stays in the chat when they hand everything over 
   plan.tasks.set('Forever', works)
   plan.tasks.set('Long', async function* () {
     await ended
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   await task('Done', 'Hello')

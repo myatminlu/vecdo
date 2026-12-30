@@ -280,14 +280,16 @@ export function retryLine(
   }: { attempt: number; of: number; reason: FailureReason; message: string; at: number | null },
   since: number,
 ): string {
-  const why = RETRY_WHY[reason] ?? 'An error stopped the agent'
   const [first = ''] = message.trim().split('\n')
-  const said = first ? `: ${first.length > 200 ? `${first.slice(0, 200)}…` : first.replace(/[.:]$/, '')}` : ''
+  const said = first.length > 200 ? `${first.slice(0, 200)}…` : first.replace(/[.:]$/, '')
+  // What Vecdo itself saw of an agent is no error, like that it ended without a word, so it stands alone.
+  const own = reason === 'other' && said.startsWith('The agent ')
+  const why = own ? said : [RETRY_WHY[reason] ?? 'An error stopped the agent', said].filter(Boolean).join(': ')
   if (at === null)
-    return `${why}${said}. There is no internet now, so Vecdo waits for it and tries then. That uses none of the ${of} tries.`
+    return `${why}. There is no internet now, so Vecdo waits for it and tries then. That uses none of the ${of} tries.`
   const seconds = Math.max(1, Math.round((at - since) / 1000))
   const wait = seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`
-  return `${why}${said}. Trying again in ${wait}, try ${attempt} of ${of}.`
+  return `${why}. Trying again in ${wait}, try ${attempt} of ${of}.`
 }
 
 /** Who paused a turn, as a chat says it. `why`: Vecdo itself did, and why. */
