@@ -253,8 +253,9 @@ function readSh(text: string, outer?: LineParts): Call[] {
           parts.close()
         }
         // Not in X={a,b} and [[ … ]], where these make no words.
-        const isOne = redirect !== null || ASSIGNMENT.test(word) || call.words.includes('[[')
-        const made = isOne ? null : wordsOfBraces(braced)
+        const mayBeMore = braced.includes(OPENS) && redirect === null && !ASSIGNMENT.test(word)
+        const isTest = mayBeMore && call.words.find((each) => !RESERVED.has(each)) === '[['
+        const made = mayBeMore && !isTest ? wordsOfBraces(braced) : null
         if (made) {
           for (const each of made) {
             call.words.push(each)
@@ -569,6 +570,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
 
 /** The most words that the braces of one may make, and the most braces in it: a line with more counts as unreadable. */
 const MOST_OF_BRACES = 1000
+const MOST_BRACES = 200
 
 /**
  * The words that bash and zsh make of one before anything runs, like git push of {git,push} and of git p{u..u}sh: `null`
@@ -576,8 +578,8 @@ const MOST_OF_BRACES = 1000
  * One that counts, like v{1..30}, stays as it is: numbers make no command.
  */
 function wordsOfBraces(word: string): string[] | null {
-  if (!word.includes(OPENS) || !word.includes(CLOSES)) return null
-  if (word.split(OPENS).length > MOST_OF_BRACES) throw new UnreadableLine('The line has too many braces to read.')
+  if (!word.includes(CLOSES) || !/\uE005|\uE007\uE007/.test(word)) return null
+  if (word.split(OPENS).length > MOST_BRACES) throw new UnreadableLine('The line has too many braces to read.')
   const made = spread(word)
   if (made.length === 1 && made[0] === word) return null
   const asWritten = (one: string) => Object.entries(BRACES).reduce((text, [c, own]) => text.replaceAll(own, c), one)
