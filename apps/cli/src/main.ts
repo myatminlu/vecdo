@@ -88,8 +88,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts add codex "Work"
   vecdo accounts add antigravity "Google" there is one login for this computer
   vecdo accounts add claude "Key" --key --budget 20
-                                          an API key, with US dollars per month. Never used unless you choose it
-  vecdo accounts budget <account> 30      change what may be spent with a key in a month
+                                          an API key, with its budget in US dollars a month. Used only where you choose
+                                          it. As far as its budget nobody is asked, and at the end of it its tasks stop
+  vecdo accounts budget <account> 30      change the monthly budget of a key
   vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
@@ -134,7 +135,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
                                           Questions are kept, and follow-ups and automations are held until you resume
   vecdo pause <task> [task...]            pause only these. With --anyway: also one with a command in the background
   vecdo resume                            go on with everything that is paused. With --key: also what works with an
-                                          API key. With --anyway: also when the internet is not there
+                                          API key without a budget. With --anyway: also when the internet is not there
   vecdo resume <task> [task...]
   vecdo undo <task>                       put the files back to before the last message
   vecdo apply <task>                      put the changes of a task into its folder without git
@@ -235,7 +236,7 @@ Options
       --default          for "accounts add": the login you already have in the terminal
       --home <folder>    for "accounts add": a login folder you already have
       --key              for "accounts add": use an API key instead of a login
-      --budget <dollars> for "accounts add --key": what may be spent with it in a month
+      --budget <dollars> for "accounts add --key": its monthly budget, as far as which nobody is asked for money
       --from <branch>    for "new": the branch a new task starts from, instead of the current one
       --branch <name>    for "new": go on with this branch, instead of making a new one
       --also <folder>    for "new": another repository of the project that the task may change too (more than once for several)
@@ -1316,6 +1317,7 @@ async function addKey(client: EngineClient, family: Family, label: string): Prom
   const account = await client.request('account.add', { id: randomUUID(), family, label, key: { secret, budget } })
   console.log(`Added ${family} ${label}. ${describeBudget(account).text}.`)
   console.log(dim('The key is in the keychain of this computer. Vecdo only uses it for tasks where you choose it.'))
+  console.log(dim('As far as its budget nobody is asked for money. At the end of it its tasks stop at a safe point.'))
   console.log(dim('What was spent is an estimate, so set a spend limit in the console of the provider as well.'))
 }
 

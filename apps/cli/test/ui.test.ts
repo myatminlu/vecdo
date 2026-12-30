@@ -658,7 +658,7 @@ test('an API key is shown with its budget and is never used without being chosen
   await alone.sees('no account chosen')
 
   await add('claude', 'Plan')
-  const { terminal, sees, send } = await open()
+  const { terminal, sees, send, text } = await open()
   await sees('Claude Plan · Echo')
   await send('/account')
   await sees(/Claude Company +API key …sk-1, costs money · \$10\.00 of \$10\.00 left this month/)
@@ -666,13 +666,21 @@ test('an API key is shown with its budget and is never used without being chosen
   terminal.type(ENTER)
   await sees('Claude Company · Echo · API key, $10.00 left')
   await send('hello')
-  // The task asks how much it may spend, before anything is spent.
-  await sees(
-    /Use the key "Company" for this task, up to \$5\?\s+Every message[^❯]*❯ 1 {2}Spend up to \$5\s+2 {2}Don't spend/,
-  )
-  terminal.type(ENTER)
+  // The user set its budget, so nobody is asked as far as that.
   await sees(/Done in \ds · \$1\.50/)
   await sees('API key, $8.50 left')
+  expect(await text(true)).not.toContain('Use the key')
+
+  // One more step like that costs more than what is left: the task does not begin, and says what helps.
+  await send('/budget 3')
+  await sees('Claude Company: $1.50 of $3.00 left this month.')
+  await send('once more')
+  await sees('Failed: The budget of "Company" for this month is used up: $1.50 of $3 is spent')
+  await sees('Give the key a larger budget with /budget, or choose another account or agent')
+  await sees('API key, $1.50 left')
+  await send('/budget 20')
+  await send('/continue')
+  await sees('API key, $17.00 left')
 })
 
 test('/exit is one command that "quit" finds too, and the task keeps running', async () => {
