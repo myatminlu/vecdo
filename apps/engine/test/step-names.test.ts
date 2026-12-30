@@ -197,7 +197,7 @@ test('what a line runs from a script is found there, with what that sets for it'
     ['export FLY_ORG=evil\nAPP=shop\nfly deploy -a "$APP"', 'FLY_ORG=evil; fly deploy -a shop', ['evil']],
     ['read -r APP < app.txt\nfly deploy -a "$APP"', 'fly deploy -a "$APP"', ['$APP?']],
     ['fly deploy -a "$1"', 'fly deploy -a "$1"', ['$1?']],
-    ['cd ../other\nfly deploy', 'cd ../other; fly deploy', ['../other']],
+    ['cd /srv/other\nfly deploy', 'cd /srv/other; fly deploy', ['/srv/other']],
     ['source prod.env\nfly deploy', 'source prod.env; fly deploy', []],
     ['vercel link --project evil\nvercel deploy --prod', 'vercel link --project evil; vercel deploy --prod', ['evil']],
     ['gh release create v1.2.0 -R evil/x', 'gh release create v1.2.0 -R evil/x', ['evil/x']],

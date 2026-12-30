@@ -26,7 +26,7 @@ const YESES = `(?:${YES.map(lettersOf)
 const ONLY_YES = new RegExp(`^${YESES}$`, 'u')
 /** What Vecdo tells them to write for the steps that it shows (`SAY_STEPS` of the protocol), and the same in Burmese. */
 const TO_STEPS = new RegExp(
-  `^(?:${YESES}(?:to|do)?(?:this|the|these|all)(?:these)?step(s)?|${lettersOf('ဒီအဆင့်')}(တွေ)?(?:အားလုံး)?(?:ကို)?${YESES})$`,
+  `^(?:${YESES}(?:to|do)?(?:this|the|these|all)(?:these)?step(s)?|${lettersOf('ဒီအဆင့်')}(တွေ)?(အားလုံး)?(?:ကို)?${YESES})$`,
   'u',
 )
 

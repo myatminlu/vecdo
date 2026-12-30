@@ -44,7 +44,7 @@ test('what Vecdo tells them to write is a yes to its steps, to one of them or to
   const [one, all] = ['ဒီအဆင့်ကို လုပ်ပါ', 'ဒီအဆင့်တွေကို လုပ်ပါ']
   for (const text of [SAY_STEPS.one, 'Yes, do this step.', one, 'ဒီအဆင့် ခွင့်ပြုတယ်။'])
     expect(plainYes(text), text).toBe('step')
-  for (const text of [SAY_STEPS.more, 'yes to all steps', all, 'ဒီအဆင့်တွေ အားလုံးကို လုပ်လိုက်ပါ'])
+  for (const text of [SAY_STEPS.more, 'yes to all steps', all, 'ဒီအဆင့် အားလုံးကို လုပ်လိုက်ပါ'])
     expect(plainYes(text), text).toBe('steps')
   const none = ['this step', 'no to this step', 'yes to this step?', 'yes to the first step', 'ဒီအဆင့်']
   const burmese = ['ဒီအဆင့်ကို မလုပ်နဲ့', 'ဒီအဆင့်ကို လုပ်ရမလား', 'ဒီအဆင့်ကို နောက်မှ လုပ်ပါ', 'ပထမ အဆင့်ကို လုပ်ပါ']

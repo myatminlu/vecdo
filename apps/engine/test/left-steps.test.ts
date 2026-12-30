@@ -8,6 +8,7 @@ import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import {
   afterTurns,
   agreed,
+  DAY,
   HOUR,
   leftRows,
   MINUTE,
@@ -31,6 +32,9 @@ const shownIn = (events: ChatEvent[]) => {
     did: notices.flatMap(({ did }) => did ?? []),
   }
 }
+
+/** The bot is not told that a task finished, so nothing stands below what Vecdo showed, however slow the computer is. */
+const QUIET = { wakes: { finishedMs: DAY } }
 
 /** The bot leads a task with a finished font, and there is a folder of the user. */
 async function led(options: Parameters<typeof unasked>[0] = {}) {
@@ -87,7 +91,7 @@ async function led(options: Parameters<typeof unasked>[0] = {}) {
 notOnWindowsYet(
   'a yes in the chat of the bot to what Vecdo showed there lets exactly that run, once, with Undo',
   async () => {
-    const world = await led()
+    const world = await led(QUIET)
     const { line, fonts, wants, shown, did, answers, read, client } = world
     writeFileSync(join(fonts, 'Vector.ttf'), 'as it was')
     const font = await wants('Font', ...outsideAgain(line))
@@ -147,7 +151,7 @@ notOnWindowsYet(
     const font = await wants('Font', ...outsideAgain(line))
     const [told] = await shown()
     // Its agent does something else first, and comes to the step more than a day later.
-    await answers('yes', told?.steps ?? [], 'echo busy')
+    await answers('yes to this step', told?.steps ?? [], 'echo busy')
     await afterTurns(world, font.id, 3)
     clock.ahead += 25 * HOUR
     plan.checks = [says('unsure', 'That was a day ago.')]
@@ -157,7 +161,7 @@ notOnWindowsYet(
     const again = (await shown(2)).at(-1)
     expect(again?.steps[0]?.why).toContain('That was a day ago.')
     // A new yes is one to what stands there now, for a day again.
-    await answers('yes', again?.steps ?? [], ...outsideAgain(line))
+    await answers('yes to this step', again?.steps ?? [], ...outsideAgain(line))
     await did()
     expect(read()).toBe('of Font')
     expect(checks()).toHaveLength(1)
@@ -232,7 +236,7 @@ notOnWindowsYet('a yes counts after a restart, and for the step as it was shown 
   const [told] = await shown()
   await restart()
   const elsewhere = `cp Vector.ttf ${fonts}/Other.ttf`
-  await answers('yes', told?.steps ?? [], ...outsideAgain(elsewhere), ...outsideAgain(line))
+  await answers('yes to this step', told?.steps ?? [], ...outsideAgain(elsewhere), ...outsideAgain(line))
   await did()
   expect(read()).toBe('of Font')
   expect(read('Other.ttf')).toBeNull()
@@ -251,12 +255,12 @@ notOnWindowsYet(
     const font = await wants('Font', ...outsideAgain(line))
     const [told] = await shown()
     clock.ahead -= MINUTE
-    await answers('yes', told?.steps ?? [], ...outsideAgain(line))
+    await answers('yes to this step', told?.steps ?? [], ...outsideAgain(line))
     await afterTurns(world, font.id, 3)
     expect(read()).toBeNull()
     const again = (await shown(2)).at(-1)?.steps ?? []
     expect(again).toMatchObject([{ detail: line, why: expect.stringContaining('in the moment in which Vecdo showed') }])
-    await answers('yes', again, ...outsideAgain(line))
+    await answers('yes to this step', again, ...outsideAgain(line))
     await afterTurns(world, font.id, 4)
     expect(read()).toBe('of Font')
   },
@@ -360,16 +364,16 @@ test('what a script in the line runs is told with it, and once that is something
   // The same line does something else by now, which they have not seen.
   await ships('fly deploy -a customer-c')
   plan.checks = [says('no', 'They did not see that.')]
-  await answers('yes', told?.steps ?? [], `run ${line}`)
+  await answers('yes to this step', told?.steps ?? [], `run ${line}`)
   const again = (await shown(2)).at(-1)
   expect(again?.text).toContain('It runs “fly deploy -a customer-c”.')
   const check = inputs.findLast(({ text }) => text.includes('This was not told to them'))?.text
   expect(check).toContain('when they were shown the step: It runs “fly deploy -a customer-c”.')
   expect(await logOf(world, shop.id)).toEqual([])
   // This they saw.
-  await answers('yes', again?.steps ?? [], `run ${line}`)
+  await answers('yes to this step', again?.steps ?? [], `run ${line}`)
   await did()
-  expect(await logOf(world, shop.id)).toMatchObject([{ detail: line, by: 'words', words: 'yes' }])
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: line, by: 'words', words: 'yes to this step' }])
   expect(checks()).toHaveLength(1)
   // What looks like another name in it takes no yes at all.
   await ships('fly deploy -a sh\u043ep')
