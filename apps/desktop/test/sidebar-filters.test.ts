@@ -380,7 +380,7 @@ test('the tasks that a list leaves out are counted, also one that waits for the 
   )
 })
 
-test('a task whose last answer asks something is in the Decision Box, so a list by status leaves nothing out', () => {
+test('a task whose last answer asks something stands first in a list by status, which leaves nothing out', () => {
   const { all, tasks } = fixture()
   const asks: Task = {
     ...tasks.personalFable,
@@ -388,9 +388,9 @@ test('a task whose last answer asks something is in the Decision Box, so a list 
   }
   const mine = all.map((task) => (task === tasks.personalFable ? asks : task))
   const groups = taskGroups(mine, { ...DEFAULT_VIEW, group: 'status' })
+  expect(groups[0]?.tasks).toEqual([asks])
   const listed = groups.flatMap((group) => group.tasks)
-  expect(listed).toHaveLength(mine.length - 1)
-  expect(listed).not.toContain(asks)
+  expect(listed).toHaveLength(mine.length)
   expect(filteredOut(mine, listed).size).toBe(0)
 })
 

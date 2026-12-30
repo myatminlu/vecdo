@@ -291,7 +291,7 @@ export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null =>
 
 /**
  * How much is set aside for the user in tasks that go on meanwhile. A task that has ended and only waits for their yes
- * needs them, so it stands in the Decision Box itself.
+ * needs them, so it stands on the Board itself.
  */
 export function asideMeanwhile(bot: VecdoBot | null, chats: readonly Chat[]): number {
   const needs = new Set(chats.flatMap((chat) => (stateOf(chat).is === 'needs' ? [chat.id] : [])))

@@ -80,8 +80,8 @@ export interface Need {
 
 /**
  * What needs the user besides the decisions for which an agent waits, which are asked by themselves: what the last answer
- * of a task asks, what only they can do, and what does not go on without them. It is what the Decision Box of the app
- * has too, with what holds an agent up first. What is set aside for them has a list of its own: `vecdo aside`.
+ * of a task asks, what only they can do, and what does not go on without them. It is what the Board of the app has under
+ * "Needs you" too, with what holds an agent up first. What is set aside for them has a list of its own: `vecdo aside`.
  */
 export function needsOf(tasks: Task[]): Need[] {
   const needs = tasks.flatMap((task): (Need & { last: boolean })[] => {

@@ -7,8 +7,8 @@ import type { BotPull } from './index.ts'
 // stands reads this one, so that no two places disagree.
 //
 // - `works`: an agent works on it, or it goes on in a moment at its turn.
-// - `needs`: it cannot go on without the user. This is what the Decision Box counts, also while they handed over
-//   everything: it is quiet then, and only shows.
+// - `needs`: it cannot go on without the user. This is what stands on the Board under "Needs you" and what the sidebar
+//   counts, also while they handed over everything: it is quiet then, and only shows.
 // - `watches`: nobody has to do anything. It waits for something that Vecdo can name, like its checks on GitHub, its pull
 //   request, a time or its own tasks.
 // - `problem`: it ended without what it was to do, or nothing goes on in it: never shown as done, nor as something that
