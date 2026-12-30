@@ -55,7 +55,7 @@
 }
 
 .button:disabled,
-.button[aria-disabled="true"] {
+.button[aria-disabled="true"]:not([data-pressed]) {
   opacity: 0.4;
 }
 

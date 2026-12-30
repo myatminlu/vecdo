@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { type DeciderRun, type Decision, PERMISSION } from '@vecdo/protocol'
+import { type DeciderRun, type Decision, PERMISSION, trashOnly } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import conversation from '../src/renderer/task/Conversation.module.css'
 import { Conversation } from '../src/renderer/task/Conversation.tsx'
 import { blocksOfElement, copiedOfBlocks } from '../src/renderer/task/copying.ts'
@@ -229,13 +229,126 @@ test('what was picked and written stays when it did not go, and a second Send me
   await card.click('Blue')
   await card.write('but darker')
   await card.click('Send')
-  expect(card.named('Sending…').disabled).toBe(true)
+  // It takes no press, and keeps the keys for when the answer does not go.
+  expect(card.named('Sending…').getAttribute('aria-disabled')).toBe('true')
+  await card.click('Sending…')
   await card.press(card.field(), 'Enter')
+  // What went is what the card shows until then.
+  await card.click('Ember')
+  await card.press(card.named('Blue'), 'ArrowDown')
+  expect(card.field().readOnly).toBe(true)
   expect(card.sent).toHaveLength(1)
   await act(async () => waits[0]?.(false))
   expect(card.field().value).toBe('but darker')
+  expect(card.field().readOnly).toBe(false)
   expect(card.named('Blue').getAttribute('aria-checked')).toBe('true')
   expect(card.named('Send').disabled).toBe(false)
+  expect(card.named('Send').getAttribute('aria-disabled')).toBeNull()
+  card.done()
+})
+
+const PUSH: Partial<Decision> = { category: 'push', title: 'Push to the server?', detail: 'git push', options: [] }
+/** The buttons of a card that take no press now. */
+const waitsAt = (container: HTMLElement) =>
+  [...container.querySelectorAll('[aria-disabled="true"]')].map((one) => one.textContent)
+
+test('a press on Allow shows at once that it is on its way, counts once, and gives the buttons back when it fails', async () => {
+  const waits: ((went: boolean) => void)[] = []
+  const card = liveCard(PUSH, () => new Promise((resolve) => waits.push(resolve)))
+  const allow = card.named('Allow once')
+  allow.focus()
+  // Two clicks before anything is drawn again are one press, and so is every other one while the first is on its way.
+  await act(async () => {
+    allow.click()
+    allow.click()
+  })
+  expect(waitsAt(card.container)).toEqual(['Don’t allow', 'Allow once'])
+  // The pressed one stands out, and has the keys all the while.
+  expect([...card.container.querySelectorAll('[data-pressed]')]).toEqual([allow])
+  await card.click('Don’t allow')
+  await card.click('Allow once')
+  expect(card.sent).toEqual([PERMISSION.once])
+  expect(document.activeElement).toBe(allow)
+
+  // An answer that takes long is told in words, where a screen reader hears it.
+  const status = card.container.querySelector('[role="status"]')
+  expect(status?.textContent).not.toContain('Sending')
+  await vi.waitFor(() => expect(status?.textContent).toBe('Sending your answer…'))
+
+  // The engine did not take it: all is there again, and the next press counts.
+  await act(async () => waits[0]?.(false))
+  expect(waitsAt(card.container)).toEqual([])
+  expect(card.container.querySelector('[data-pressed]')).toBeNull()
+  expect(card.container.textContent).not.toContain('Sending')
+  expect(document.activeElement).toBe(allow)
+  await card.click('Don’t allow')
+  expect(card.sent).toEqual([PERMISSION.once, PERMISSION.no])
+
+  // It went, and the card takes no other press in the moment before it goes.
+  await act(async () => waits[1]?.(true))
+  await card.click('Allow once')
+  expect(card.sent).toHaveLength(2)
+  card.done()
+})
+
+test('the user looks at another card while an answer is on its way: it still is when they come back', async () => {
+  const id = crypto.randomUUID()
+  const waits: ((went: boolean) => void)[] = []
+  const goes = () => new Promise<boolean>((resolve) => waits.push(resolve))
+  const first = liveCard({ ...PUSH, id }, goes)
+  await first.click('Allow once')
+  first.done()
+  // Another card takes its press.
+  const other = liveCard(PUSH, goes)
+  expect(waitsAt(other.container)).toEqual([])
+  other.done()
+  const again = liveCard({ ...PUSH, id }, goes)
+  expect(waitsAt(again.container)).toEqual(['Don’t allow', 'Allow once'])
+  await again.click('Allow once')
+  expect(again.sent).toEqual([])
+  expect(waits).toHaveLength(1)
+  await act(async () => waits[0]?.(false))
+  expect(waitsAt(again.container)).toEqual([])
+  again.done()
+})
+
+test('an answer in own words to a permission stays in its field until it went', async () => {
+  const waits: ((went: boolean) => void)[] = []
+  const card = liveCard(PUSH, () => new Promise((resolve) => waits.push(resolve)))
+  await card.write('မလုပ်ပါနဲ့ဦး၊ test အရင် run ပါ')
+  await card.press(card.field(), 'Enter')
+  await card.press(card.field(), 'Enter')
+  expect(card.sent).toEqual(['မလုပ်ပါနဲ့ဦး၊ test အရင် run ပါ'])
+  expect(card.field().value).toBe('မလုပ်ပါနဲ့ဦး၊ test အရင် run ပါ')
+  expect(card.field().readOnly).toBe(true)
+  expect(waitsAt(card.container)).toEqual(['Don’t allow', 'Allow once'])
+  await act(async () => waits[0]?.(false))
+  expect(card.field().value).toBe('မလုပ်ပါနဲ့ဦး၊ test အရင် run ပါ')
+  expect(card.field().readOnly).toBe(false)
+  card.done()
+})
+
+test('what goes to the Trash is what was ticked at the press', async () => {
+  const waits: ((went: boolean) => void)[] = []
+  const trash = [
+    { path: '/tmp/old', bytes: 10 },
+    { path: '/tmp/keep', bytes: 20 },
+  ] as unknown as Decision['trash']
+  const goes = () => new Promise<boolean>((resolve) => waits.push(resolve))
+  const card = liveCard({ category: 'data', title: 'Move to the Trash?', trash, options: [] }, goes)
+  const boxes = () => [...card.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+  await act(async () => boxes()[1]?.click())
+  await card.click('Move')
+  expect(card.sent).toEqual([trashOnly(['/tmp/old'])])
+  expect(boxes().map(({ disabled }) => disabled)).toEqual([true, true])
+  await act(async () => boxes()[1]?.click())
+  await card.click('Move')
+  expect(card.sent).toHaveLength(1)
+  await act(async () => waits[0]?.(false))
+  expect(boxes().map(({ checked, disabled }) => [checked, disabled])).toEqual([
+    [true, false],
+    [false, false],
+  ])
   card.done()
 })
 

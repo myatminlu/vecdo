@@ -19,6 +19,8 @@ Vecdo is a desktop app for coding agents. It starts the official Claude Code, Co
 
 A Mac needs macOS 13 or newer. What Windows needs is under [Limits](#limits). Vecdo is open source under the [AGPL-3.0](#license).
 
+[Check a download](docs/verify-download.md) says how to see from which commit a file was built on GitHub.
+
 ## What it does
 
 - **Agents work until they are done.** They run commands and tests, change files, push the branch of their task and open its pull request without stopping for a yes. The main branch, releases and production are left out unless you asked for them in your own words. A log has each step that Vecdo would have asked you about. See [Full permission](#full-permission).
