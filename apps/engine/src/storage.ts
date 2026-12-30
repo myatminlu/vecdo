@@ -57,6 +57,7 @@ export class StorageOfData {
   readonly #finishedMs: number
   readonly #fetchMs: number
   readonly #terminalRuns: (workspaceId: string) => Promise<boolean>
+  readonly #open: (workspaceId: string) => string | null
   readonly #removed: Removes
   readonly #lookMs: number
   #cleaning = false
@@ -74,8 +75,9 @@ export class StorageOfData {
   /**
    * `unusedMs`: after how long nobody has used a task it counts as unused, and `finishedMs`: a finished one is cleaned up
    * by itself. `fetchMs`: how long a look for finished tasks waits for a server, and `lookMs` for git. Shorter in tests. `terminalRuns`:
-   * whether a program runs in a terminal of the task. `removed`: cleans up a task that may go by itself, once it was looked
-   * at as closely as for a card of Vecdo Bot (`CleanUp.goes`), and says whether it went, or why not.
+   * whether a program runs in a terminal of the task. `open`: what is open in it, so that it is not done (task-states.ts).
+   * `removed`: cleans up a task that may go by itself, once it was looked at as closely as for a card of Vecdo Bot
+   * (`CleanUp.goes`), and says whether it went, or why not.
    */
   constructor(
     dataDir: string,
@@ -86,6 +88,7 @@ export class StorageOfData {
       finishedMs = FINISHED_MS,
       fetchMs = FETCH_MS,
       terminalRuns = async () => false,
+      open = () => null,
       removed = async () => ({ went: false, why: null }),
       lookMs = LOOK_MS,
     }: {
@@ -93,6 +96,7 @@ export class StorageOfData {
       finishedMs?: number
       fetchMs?: number
       terminalRuns?: (workspaceId: string) => Promise<boolean>
+      open?: (workspaceId: string) => string | null
       removed?: Removes
       lookMs?: number
     } = {},
@@ -104,6 +108,7 @@ export class StorageOfData {
     this.#finishedMs = finishedMs
     this.#fetchMs = fetchMs
     this.#terminalRuns = terminalRuns
+    this.#open = open
     this.#removed = removed
     this.#lookMs = lookMs
   }
@@ -272,8 +277,10 @@ export class StorageOfData {
     const nothingLeft = read && found.commits === 0 && found.files === 0 && found.onlyHere.length === 0
     // One that did nothing may be about to begin, like a task that was only made.
     const begun = found.changed || Date.now() - usedAt >= this.#finishedMs
-    const finished = nothingLeft && begun && !terminal && !cutOff && leads === 0
-    return { workspaceId: workspace.id, bytes: 0, finished, ...found, terminal, cutOff, leads, unknown: !read, usedAt }
+    const open = this.#open(workspace.id)
+    const finished = nothingLeft && begun && !terminal && !cutOff && leads === 0 && open === null
+    const is = { bytes: 0, finished, ...(open === null ? {} : { open }) }
+    return { workspaceId: workspace.id, ...is, ...found, terminal, cutOff, leads, unknown: !read, usedAt }
   }
 
   /**
