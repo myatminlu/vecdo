@@ -14,6 +14,7 @@ import {
 import { expect, test, vi } from 'vitest'
 import { phoneCards, phoneEvent, phoneTasks } from '../src/phone-view.ts'
 import type { Store } from '../src/store.ts'
+import { TO_MAIN } from './full-permission-setup.ts'
 import { temporaryRepository, withoutBudget } from './helpers.ts'
 import { answerOf, botWithPhone, kindsOf, looksAndAnswers, sees } from './phone-setup.ts'
 import { atLimit, HOUR, hands, listOf, PATIENTLY, rests, settled, tool, uses, works } from './vecdo-bot-setup.ts'
@@ -379,6 +380,20 @@ test('which page of a site an agent wants to open is told on the computer, becau
   expect(line.frames.join('\n')).not.toMatch(/login_hint|saya@/)
   await answer(PERMISSION.no)
   await sees(line, { cards: [] })
+})
+
+test('that the owner keeps a kind of step for themselves is told on a phone, and not how they set it', async () => {
+  const { comes, client, task, asked, answer, has } = await botWithPhone()
+  await client().request('settings.set', { fullAccess: { merge: 'all' } })
+  const line = await comes()
+  await task('Shop', `run ${TO_MAIN}`)
+  const [question] = await asked()
+  expect(question?.consequence).toContain('You keep merging into the main branch for yourself, in every project.')
+  const rest = 'You keep this kind of step for yourself. Your computer says why.'
+  await sees(line, { cards: [{ id: question?.id, detail: TO_MAIN, rest }] })
+  expect(line.frames.join('\n')).not.toMatch(/You keep merging|in every project/)
+  await answer(PERMISSION.no)
+  await has('Shop', 'finished')
 })
 
 test('a question about which nobody said what a phone is told says only what it is about, unless an agent wrote it', () => {
