@@ -10,8 +10,10 @@ import {
   type FailureReason,
   findStatus,
   forUser,
+  isUnderWay,
   type Job,
   type LetDo,
+  lackWords,
   lastStatusJson,
   type News,
   OLD_LEFT,
@@ -21,6 +23,8 @@ import {
   type ReviewOutcome,
   readStatus,
   retryLine,
+  type ServiceNote,
+  type ServiceState,
   type SharedFolder,
   type TextChip,
   type ToolKind,
@@ -296,6 +300,7 @@ export type Block =
         | { kind: 'moved'; from: string; to: string; at: number }
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
         | { kind: 'notice'; text: string; retry?: { at: number | null } }
+        | DockerNote
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
         /**
          * A limit stopped it `at` this time, and Vecdo goes on with it by itself, as `turn.waits` says last. In the place
@@ -310,6 +315,13 @@ export type Block =
         | { kind: 'paused'; by: 'user' | 'account'; why?: string | undefined; at: number; detail: string; ms?: number }
         | { kind: 'undone' }
     }
+
+/**
+ * How it is with the Docker that a turn waits for, in one line that changes in its place: `line` in a few words, beside
+ * the icon of its `state`, and `text` all that Vecdo said of it. `over`: the turn, or its merge, ended before the end of
+ * that was said.
+ */
+export type DockerNote = ServiceNote & { kind: 'docker'; text: string; turnId: string; over: boolean }
 
 type Note = Extract<Block, { type: 'note' }>
 type Failed = Extract<Note['note'], { kind: 'failed' }>
@@ -404,8 +416,16 @@ export function transcript(events: ChatEvent[]): Block[] {
     const empty = !block.tools.length && !block.checks.length && !block.review && !block.thoughts?.length
     if (empty && block !== next) blocks.splice(blocks.indexOf(block), 1)
   }
+  /** The line of a turn that waits for Docker, by its id: a merge may wait for it beside the next turn. */
+  const forDocker = new Map<string, { type: 'note'; key: string; note: DockerNote }>()
+  const noLongerForDocker = (turnId: string) => {
+    const line = forDocker.get(turnId)
+    if (line) line.note.over = true
+    forDocker.delete(turnId)
+  }
   const ended = (turnId: string, key: string) => {
     noLongerWait(turnId, null)
+    noLongerForDocker(turnId)
     if (unread.length > 0) blocks.push({ type: 'unread', key: `${key}:unread`, ran: unread })
     unread = []
     if (done.length > 0) blocks.push({ type: 'done', key: `${key}:done`, steps: done })
@@ -621,20 +641,37 @@ export function transcript(events: ChatEvent[]): Block[] {
             : {}),
         })
         break
-      case 'notice':
+      case 'notice': {
         // It does not go on by itself any more, and the note says why: the line says again how it stopped.
         if (event.stays && atLimit) {
           atLimit.line.note = atLimit.failed
           atLimit = null
         }
+        const { service, text } = event
+        const begun = service && forDocker.get(turnId)
+        if (service) forDocker.delete(turnId)
         if (forUser(event)) {
+          // The card says all of it, so the line that Vecdo is at it goes.
+          if (begun) blocks.splice(blocks.indexOf(begun), 1)
           const id = `${chatId}:${seq}`
           blocks.push({
             ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },
             ...{ open: true, answered: null, source: 'decider', ...beside() },
           })
-        } else note(key, { kind: 'notice', text: event.text })
+          break
+        }
+        if (!service) {
+          note(key, { kind: 'notice', text })
+          break
+        }
+        const all = begun ? `${begun.note.text}\n${text}` : text
+        const now: DockerNote = { kind: 'docker', ...service, text: all, turnId, over: false }
+        const line = begun ?? { type: 'note', key, note: now }
+        line.note = now
+        if (!begun) blocks.push(line)
+        if (isUnderWay(service)) forDocker.set(turnId, line)
         break
+      }
       case 'preference':
       case 'followup':
       case 'backup':
@@ -686,8 +723,11 @@ export function transcript(events: ChatEvent[]): Block[] {
         const review = event.merge.steps.find((step) => step.kind === 'review')
         if (event.merge.state !== 'checking' || (review && !['waiting', 'running'].includes(review.state)))
           unanswered('merge')
-        // Nor do its checks wait any more, when it was stopped before their turn came.
-        if (event.merge.state !== 'checking') noLongerWait(turnId, null)
+        // Nor do its checks wait any more, when it was stopped before their turn came or before Docker was there.
+        if (event.merge.state !== 'checking') {
+          noLongerWait(turnId, null)
+          noLongerForDocker(turnId)
+        }
         // One card for each merge, where it began, which shows how it is now.
         const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
         if (card?.type === 'merge') card.merge = event.merge
@@ -990,6 +1030,13 @@ export const notRunNote = ({ instead }: ToolStep): string | null =>
 const lastOfEach = (checks: CheckStep[]): CheckStep[] =>
   checks.filter(({ name }, at) => !checks.slice(at + 1).some((later) => later.name === name))
 
+/** How a check is, in words: for the mouse and for a screen reader, where an icon shows it beside its name. */
+export function checkWords({ ok, waits, needs }: CheckStep): string {
+  if (ok === null) return waits ? 'Waits for its turn' : 'Runs now'
+  if (ok) return 'Passes'
+  return needs ? `Not tested. ${lackWords(needs)}` : 'Fails'
+}
+
 /** For the mark of an activity: whether a check of it failed, or only lacked a service, which is no failure. */
 export function checksLook({ checks }: { checks: CheckStep[] }): 'fails' | 'lacks' | null {
   const last = lastOfEach(checks)
@@ -1028,8 +1075,7 @@ export function activityLine(
     const lacking = last.filter((check) => check.needs)
     const wrong = [
       failing.length > 0 && `${named(failing)} ${failing.length === 1 ? 'fails' : 'fail'}`,
-      lacking.length > 0 &&
-        `${named(lacking)} ${lacking.length === 1 ? 'lacks a service that it needs' : 'lack a service that they need'}`,
+      lacking.length > 0 && `${named(lacking)} ${lacking.length === 1 ? 'lacks' : 'lack'} a service`,
     ].filter(Boolean)
     sentences.push(
       last.some((check) => check.ok === null)
@@ -1295,6 +1341,18 @@ export function lastChecks(blocks: Block[]): CheckStep[] {
 export function checksWaitLine(blocks: Block[], turnId: string | undefined): string | null {
   const block = blocks.findLast((block) => block.type === 'activity' && block.waits?.turnId === turnId)
   return block?.type === 'activity' && block.waits ? `Waiting to check · ${checksWaitFor(block.waits)}` : null
+}
+
+/**
+ * How it is with the Docker that a turn waits for, `null` when it waits for none: `waits` while nothing goes on there.
+ * It is looked for in all of the chat too.
+ */
+export function dockerWait(blocks: Block[], turnId: string | undefined): ServiceState | null {
+  const line = blocks.findLast(
+    (block) => block.type === 'note' && block.note.kind === 'docker' && block.note.turnId === turnId,
+  )
+  const note = line?.type === 'note' && line.note.kind === 'docker' ? line.note : null
+  return note && isUnderWay(note) && !note.over ? note.state : null
 }
 
 /** The checks of an activity: those that ran or run, and those that wait for their turn. */

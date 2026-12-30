@@ -3048,7 +3048,7 @@ export class Runner {
     if (commands.some(({ container }) => container)) {
       const why = 'the CI of the project on this computer runs in a container'
       const { ok, text } = this.#services
-        ? await this.#bringUp(turn, running, { ports: null, onlyDocker: true, why })
+        ? await this.#bringUp(turn, running, { ports: null, onlyDocker: true, why, tellsMissing: true })
         : { ok: await dockerRuns(), text: '' }
       if (!ok) {
         step({ kind: 'local', state: 'failed', text: 'Docker does not run' })
@@ -3116,7 +3116,7 @@ export class Runner {
       let ended = await run()
       let why = ''
       while (ended.lack) {
-        const { there, missing } = await this.#supplied(turn, running, [ended])
+        const { there, missing } = await this.#supplied(turn, running, [ended], true)
         why = missing?.text ?? ''
         if (there.length === 0) break
         ended = await run()
@@ -3483,12 +3483,13 @@ export class Runner {
   /**
    * Of checks that lack a service those that find it now, because it is there again or Vecdo brings it up: each by its own
    * service, and each of these once in a turn, so that a check that never finds it does not run twice at each fix.
-   * `missing`: why the others do not.
+   * `missing`: why the others do not, which the chat hears from here only with `tellsMissing`.
    */
   async #supplied(
     turn: Turn,
     running: Running,
     lacking: FailedCheck[],
+    tellsMissing = false,
   ): Promise<{ there: FailedCheck[]; missing: Missing | null }> {
     const served = running.served ?? new Map<string, boolean>()
     running.served = served
@@ -3497,7 +3498,7 @@ export class Runner {
       lacksOf(one).some((each) => !served.has(each) || (one.lack?.back && !served.get(each))),
     )
     const wanted = first.filter(({ lack }) => lack?.helps && !lack.back)
-    const brought = wanted.length > 0 ? await this.#bringUp(turn, running, needOf(wanted)) : null
+    const brought = wanted.length > 0 ? await this.#bringUp(turn, running, { ...needOf(wanted), tellsMissing }) : null
     if (running.stoppedBy) return { there: [], missing: null }
     const there = first.filter((one) => isSupplied(one, brought ? brought.up : []))
     for (const one of first) for (const each of lacksOf(one)) served.set(each, there.includes(one))

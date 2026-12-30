@@ -31,6 +31,7 @@ import {
   forUserWords,
   goalLine,
   keptWords,
+  lacksDocker,
   lastLines,
   learnedWords,
   movedWords,
@@ -256,7 +257,7 @@ export class Transcript extends Container {
       case 'notice':
         // What only the user can decide or do is shown whole, in the colour of what waits for them.
         if (forUser(event)) this.#add(new Text(forUserWords(event, amber), 2, 0))
-        else this.say(event.text)
+        else this.say(event.text, lacksDocker(event) ? amber : quiet)
         break
       case 'retry':
         this.say(retryLine(event, at), amber)
@@ -306,7 +307,8 @@ export class Transcript extends Container {
       case 'check.finished': {
         // Right below it when nothing came in between, otherwise with the name.
         const name = this.#lastTool === `check ${event.name}` ? '' : ` ${event.name}`
-        const how = quiet(`${name}${event.seconds > 0 ? ` · ${event.seconds} s` : ''}`)
+        // One that is only said to have lacked a service did not run again for that.
+        const how = quiet(`${name}${event.needs && event.seconds === 0 ? '' : ` · ${event.seconds} s`}`)
         if (event.ok) this.#tool(`  ${green('└ passed')}${how}`)
         else {
           // One that lacked a service of the project says nothing of the code.

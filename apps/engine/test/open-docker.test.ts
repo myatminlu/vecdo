@@ -127,7 +127,7 @@ test('an agent that needs the database of its project gets it, and nobody is ask
   expect(text).toContain('What your own commands may do with Docker stays as it was')
   const why = 'the agent of this task needs it: "The tests need the database"'
   expect(notices).toEqual([
-    `Vecdo opens Docker Desktop, because ${why}.`,
+    `Vecdo opens Docker Desktop, because ${why}. It waits 5 minutes at most.`,
     'Vecdo opened Docker Desktop and started shop-postgres.',
   ])
   expect(shown).toEqual([

@@ -100,7 +100,7 @@ test('it opens Docker, waits until it is ready, starts the containers of the pro
   expect(notices(chatId)).toEqual([
     {
       type: 'notice',
-      text: 'Vecdo opens Docker Desktop, because the check test needs the services of shop.',
+      text: 'Vecdo opens Docker Desktop, because the check test needs the services of shop. It waits 5 minutes at most.',
       service: { state: 'runs', line: 'Vecdo opens Docker Desktop' },
     },
   ])
@@ -137,7 +137,7 @@ test('two tasks that need it at once open it once, and each gets its own contain
     { title: 'Start blog-db?', chatId: other.chatId },
   ])
   for (const { told, shown } of [second, other]) {
-    expect(told[0]).toMatch(/^Vecdo opens Docker Desktop already, and this task/)
+    expect(told[0]).toMatch(/^Vecdo opens Docker Desktop already, and this task .* It waits 5 minutes at most\.$/)
     expect(shown[0]).toBe('runs: Vecdo opens Docker Desktop')
   }
   // What the second one found started by the first one is there too, and only that is said.
@@ -246,7 +246,7 @@ test('what is started in a Docker that runs already has its own line in the log,
   await services.bringUp(need())
   // The chat hears of it before it is done too, because it can take minutes until all of it answers.
   expect(told).toEqual([
-    'Vecdo starts shop-postgres and shop-mail of this project, because the check test needs the services of shop.',
+    'Vecdo starts shop-postgres and shop-mail of this project, because the check test needs the services of shop. It waits 2 minutes at most.',
     'Vecdo started shop-postgres and shop-mail.',
   ])
   expect(shown).toEqual([
@@ -429,7 +429,7 @@ test('too little memory or a low battery waits, and goes on once there is room',
     })
     const { need, told, shown } = task('shop')
     expect((await services.bringUp(need())).ok).toBe(true)
-    expect(told[0]).toBe(`Vecdo waits before it opens Docker Desktop, because ${words}.`)
+    expect(told[0]).toBe(`Vecdo waits before it opens Docker Desktop, because ${words}. It waits 10 minutes at most.`)
     expect(told.filter((one) => one.includes('waits before'))).toHaveLength(1)
     expect(shown[0]).toBe(`waits: Docker Desktop waits for ${waits}`)
   }

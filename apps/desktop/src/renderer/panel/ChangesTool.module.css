@@ -199,9 +199,9 @@
   padding: 0 8px;
 }
 
-.noIcon {
-  flex: none;
-  width: 16px;
+/* As wide as the icon of a file. */
+.checkMark {
+  margin: 0 2px;
 }
 
 .checkName {

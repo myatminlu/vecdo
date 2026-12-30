@@ -233,10 +233,10 @@ test('a check that lacked a service is not told as failed, and no more once it r
     return { line: activityLine(block, nameOf), look: checksLook(block), checks: block.checks }
   }
   const lacks = activity(...run('lint', true), ...run('test', false, { needs }))
-  expect(lacks).toMatchObject({ line: 'Test lacks a service that it needs', look: 'lacks' })
+  expect(lacks).toMatchObject({ line: 'Test lacks a service', look: 'lacks' })
   expect(lacks.checks[1]).toMatchObject({ ok: false, needs, output: 'connect ECONNREFUSED' })
   const both = activity(...run('lint', false), ...run('test', false, { needs }), ...run('e2e', false, { needs }))
-  expect(both).toMatchObject({ line: 'Lint fails, and test and e2e lack a service that they need', look: 'fails' })
+  expect(both).toMatchObject({ line: 'Lint fails, and test and e2e lack a service', look: 'fails' })
   // Vecdo brought it up and ran the check once more: only that counts, and the panel shows only that.
   const again = [...run('lint', true), ...run('test', false, { needs }), ...run('test', true)]
   expect(activity(...again)).toMatchObject({ line: 'Lint and test pass', look: null })
@@ -255,7 +255,7 @@ test('a check that lacked a service is not told as failed, and no more once it r
     [...run('e2e', true), ...run('test', true)],
   ]
   const told = activity(...first)
-  expect(told).toMatchObject({ line: 'E2e and test lack a service that they need', look: 'lacks' })
+  expect(told).toMatchObject({ line: 'E2e and test lack a service', look: 'lacks' })
   expect(told.checks.map((check) => [check.name, check.needs, check.output])).toEqual([
     ['e2e', same, 'connect ECONNREFUSED'],
     ['test', needs, 'connect ECONNREFUSED'],

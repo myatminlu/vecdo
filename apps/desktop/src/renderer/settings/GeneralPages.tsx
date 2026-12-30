@@ -218,7 +218,7 @@ export function GeneralPage({
               <SettingsRow
                 wrap
                 name="Open Docker when work needs it"
-                detail="When a check or a task needs it and it is closed, Vecdo opens it and starts what the project uses in it, like its database. It installs, updates and removes nothing. Off: such a check counts as not tested."
+                detail="Vecdo opens it and starts the project's own containers, like its database. It installs and removes nothing."
                 control={
                   <Toggle
                     on={docker.opens}
@@ -231,7 +231,7 @@ export function GeneralPage({
                 <SettingsRow
                   wrap
                   name="Close it again after the work"
-                  detail="Only when Vecdo opened it itself, nothing has needed it for 10 minutes, and nothing that you started runs in it."
+                  detail="Only when Vecdo opened it, nothing of yours runs in it, and nobody used it for 10 minutes."
                   control={
                     <Toggle
                       on={docker.closes}

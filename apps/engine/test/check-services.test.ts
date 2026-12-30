@@ -212,7 +212,7 @@ test('a test that cannot reach the database of the project has Docker opened, it
   expect(told).toHaveLength(1)
   expect(endIn(events)).toEqual({ type: 'turn.finished' })
   expect(noticesIn(events)).toEqual([
-    'Vecdo opens Docker Desktop, because the check test needs a service of the project on port 55432, where nobody answers, and Docker is closed.',
+    'Vecdo opens Docker Desktop, because the check test needs a service of the project on port 55432, where nobody answers, and Docker is closed. It waits 5 minutes at most.',
     'Vecdo opened Docker Desktop and started shop-postgres.',
   ])
   expect(shownIn(events)).toEqual([
@@ -306,7 +306,7 @@ test('where the service that such a check may lack does not start, the chat does
   expect(shownIn(events)).toEqual([
     'runs: Vecdo opens Docker Desktop',
     'ready: Vecdo opened Docker Desktop',
-    'lacks: test · shop-postgres ended again with the code 1',
+    'lacks: shop-postgres ended again with the code 1 · test',
   ])
 })
 
@@ -326,7 +326,7 @@ test('without its service a check is no failure of the code: nobody fixes it, th
   expect(said).toContain('Docker is not installed on this computer. Only you install it.')
   expect(said).toContain('no agent changes it for this, and the work counts as not tested')
   // That it is not tested is in the icon, so the few words are only which check it is and what stands in the way.
-  expect(shownIn(events)).toEqual(['lacks: test · Docker is not installed on this computer'])
+  expect(shownIn(events)).toEqual(['lacks: Docker is not installed on this computer · test'])
   const failed = events.flatMap(({ event }) => (event.type === 'check.finished' && !event.ok ? [event] : []))
   expect(failed[0]).toMatchObject({ needs: expect.stringContaining('port 55432'), output: expect.any(String) })
   // Whoever reads later what this task did reads that too, and not that its test failed.
@@ -394,7 +394,7 @@ test('for a database that runs without Docker none is opened, and its check is n
   expect(noticesIn(events).at(-1)).toBe(
     `The check test needs a service of the project on port ${PORT}, where nobody answers. That is no failure of the code, so no agent changes it for this, and the work counts as not tested.`,
   )
-  expect(shownIn(events)).toEqual([`lacks: test · needs a service of the project on port ${PORT}`])
+  expect(shownIn(events)).toEqual([`lacks: Needs a service of the project on port ${PORT} · test`])
 })
 
 test('files that the user changes while Docker opens are seen by all checks', async () => {
@@ -464,7 +464,7 @@ test('of two checks the one whose service is there runs again, also when that of
   expect(shownIn(events)).toEqual([
     'runs: Vecdo opens Docker Desktop',
     'ready: Vecdo opened Docker Desktop and started shop-postgres',
-    'lacks: e2e · Port 56379 is taken by the container bakery-redis',
+    'lacks: Port 56379 is taken by the container bakery-redis · e2e',
   ])
   expect(docker.of('bakery-redis').status).toBe('running')
 })
@@ -500,7 +500,7 @@ test('where the database cannot be had, such a check is not tested either, and n
   expect(noticesIn(events)).toEqual([
     'The check test needs a service of the project on port 55432, where nobody answers, and Docker is not installed; the check e2e needs what the check test lacks, as far as Vecdo can tell. Docker is not installed on this computer. Only you install it. That may be no failure of the code, so no agent changes it for this, and the work counts as not tested.',
   ])
-  expect(shownIn(events)).toEqual(['lacks: test and e2e · Docker is not installed on this computer'])
+  expect(shownIn(events)).toEqual(['lacks: Docker is not installed on this computer · test and e2e'])
   // It ran once, and what it printed stays with that.
   const own = events.map(({ event }) => event)
   const e2e = own.flatMap((event) => (event.type === 'check.finished' && event.name === 'e2e' ? [event] : []))
@@ -595,7 +595,7 @@ test('two checks that need different services get both, with one opening of Dock
     `the check ${check} needs a service of the project on port ${port}, where nobody answers, and Docker is closed`
   const why = `${need('test', PORT)}; ${need('e2e', CACHE)}`
   expect(noticesIn(events)).toEqual([
-    `Vecdo opens Docker Desktop, because ${why}.`,
+    `Vecdo opens Docker Desktop, because ${why}. It waits 5 minutes at most.`,
     'Vecdo opened Docker Desktop and started shop-postgres and shop-redis.',
   ])
 })

@@ -573,12 +573,15 @@ test('a merge gets the database that its checks need, and without it nothing is 
   expect(second.told.map(({ text }) => text).join('\n')).not.toContain('The checks of the project failed')
 })
 
+/** GitHub could not run its CI, so that the one on this computer stands in. */
+const NO_RUNNER = {
+  checkRuns: [{ id: 7, name: 'check', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }],
+  jobs: { 7: { steps: [], runner_name: null } },
+  annotations: { 7: [{ annotation_level: 'failure', message: BILLING }] },
+}
+
 test('the CI on this computer gets Docker and the services that it needs too, and else says what is missing', async () => {
-  const plan = {
-    checkRuns: [{ id: 7, name: 'check', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }],
-    jobs: { 7: { steps: [], runner_name: null } },
-    annotations: { 7: [{ annotation_level: 'failure', message: BILLING }] },
-  }
+  const plan = NO_RUNNER
   const { docker, command } = withServices()
   const first = await setup({ plan, docker, ci: [{ name: 'ci', command, container: false }] })
   await first.say('Build the login API')
@@ -594,15 +597,36 @@ test('the CI on this computer gets Docker and the services that it needs too, an
   await one.say('Build the login API')
   const lacks = await one.thought()
   expect(lacks.merge?.why).toMatch(
-    /, and its CI on this computer says nothing of the code, because the check ci \(CI here\) needs a service of the project on port 55432, where nobody answers, and Docker is not installed\. Docker is not installed on this computer, and only you install it\.$/,
+    /, and its CI on this computer says nothing of the code, because the check ci \(CI here\) needs a service of the project on port 55432, where nobody answers, and Docker is not installed\. Docker is not installed on this computer\. Only you install it\.$/,
   )
   await two.say('Build the login API')
   const closed = await two.thought()
   expect(closed.merge?.why).toMatch(
-    /, and Docker does not run, which its CI on this computer needs\. Docker is not installed on this computer, and only you install it\.$/,
+    /, and Docker does not run, which its CI on this computer needs\. Docker is not installed on this computer\. Only you install it\.$/,
   )
   expect(two.events.some(({ event }) => event.type === 'check.started' && event.name === 'ci (CI here)')).toBe(false)
   expect([...one.merges(), ...two.merges()]).toEqual([])
+})
+
+test('what the chat shows of the Docker for that CI has an end too, also when it cannot be had', async () => {
+  const { docker, command } = withServices()
+  docker.readyAfterMs = Number.POSITIVE_INFINITY
+  for (const ci of [
+    { name: 'ci', command, container: false },
+    { name: 'ci', command, container: true, image: 'node:26' },
+  ]) {
+    docker.closes()
+    const { say, thought, events, merges } = await setup({ plan: NO_RUNNER, docker, ci: [ci] })
+    await say('Build the login API')
+    expect((await thought()).merge?.why).toContain('Docker was not ready in Docker Desktop after 5 minutes.')
+    const shown = events.flatMap(({ event }) => (event.type === 'notice' && event.service ? [event.service] : []))
+    expect(shown).toEqual([
+      { state: 'runs', line: 'Vecdo opens Docker Desktop' },
+      { state: 'waits', line: 'Docker Desktop may wait for you' },
+      { state: 'lacks', line: 'Docker was not ready in Docker Desktop after 5 minutes' },
+    ])
+    expect(merges()).toEqual([])
+  }
 })
 
 test('files that change while the checks of a merge wait for their turn are never taken for what was checked', async () => {

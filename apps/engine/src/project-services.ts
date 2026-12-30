@@ -184,6 +184,12 @@ const isOver = ({ signal, over }: Need) => signal.aborted || over?.() === true
 const nameOf = ({ called = 'this project' }: Need) => called
 const ofOther = ({ called }: Need) => (called ? ` of ${called}` : '')
 const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+const minutes = (ms: number) => {
+  const all = Math.max(1, Math.round(ms / MINUTE))
+  return `${all} ${all === 1 ? 'minute' : 'minutes'}`
+}
+/** For whoever wonders how long it takes, after a sentence about what Vecdo does. */
+const atMost = (ms: number) => `It waits ${minutes(ms)} at most.`
 const portsOf = ({ name, ports }: ServiceContainer) =>
   ports.length === 0 ? name : `${name} (localhost:${ports.join(', localhost:')})`
 /** Whether it says itself that it is not ready yet, also when its port answers. */
@@ -474,12 +480,14 @@ export class ProjectServices {
     if (now.is === 'none') return NONE
     if (now.is === 'other') return OTHER
     if (!this.opens) return `Docker ${AWAY[now.is]}. ${OFF}.`
+    const { readyMs } = this.#times
     if (this.#opening) {
-      const text = `Vecdo opens ${now.app} already, and this task waits for it too, because ${need.why}.`
+      const text = `Vecdo opens ${now.app} already, and this task waits for it too, because ${need.why}. ${atMost(readyMs)}`
       this.#tell(need, text, opens(now.app))
     } else if (now.is === 'starting') {
       // Somebody opened it a moment ago, the user or Vecdo before it started again, or it still waits for the user.
-      this.#tell(need, `Vecdo waits until Docker is ready in ${now.app}, because ${need.why}.`, comes(now.app))
+      const text = `Vecdo waits until Docker is ready in ${now.app}, because ${need.why}. ${atMost(readyMs)}`
+      this.#tell(need, text, comes(now.app))
       this.#opening = this.#shared(this.#untilReady(now.app))
     } else {
       this.#wasClosed()
@@ -586,6 +594,7 @@ export class ProjectServices {
 
   /** Opens the app for those who wait for it. */
   async #open(app: string): Promise<string | null> {
+    const { readyMs } = this.#times
     const short = await this.#untilRoom(app)
     if (short !== null) return short
     // While it waited for room, the user may have opened it, turned this off or stopped the task.
@@ -596,7 +605,7 @@ export class ProjectServices {
       const need = [...this.#waiting].find((one) => !isOver(one))
       if (!need || this.#ended) return NOBODY
       // The one line of the log: when, for which task and why. It is written before it is done.
-      const text = `Vecdo opens ${app}, because ${need.why}.`
+      const text = `Vecdo opens ${app}, because ${need.why}. ${atMost(readyMs)}`
       const detail = `${app} was closed, and ${need.why}.`
       const what = { category: 'tool' as const, title: `Open ${app}?`, detail, by: 'settings' as const }
       this.#store.pass(need.turn, what, { type: 'notice', text, service: opens(app) })
@@ -617,8 +626,8 @@ export class ProjectServices {
     }
     const [text, service] =
       now.is === 'closed'
-        ? [`Vecdo opens ${app} now.`, opens(app)]
-        : [`Vecdo waits until Docker is ready in ${app}.`, comes(app)]
+        ? [`Vecdo opens ${app} now. ${atMost(readyMs)}`, opens(app)]
+        : [`Vecdo waits until Docker is ready in ${app}. ${atMost(readyMs)}`, comes(app)]
     // There is room now, which the log told only one of those that waited for it.
     for (const one of this.#waiting) if (this.#heard.get(one)?.state === 'waits') this.#tell(one, text, service)
     return this.#untilReady(app)
@@ -626,19 +635,19 @@ export class ProjectServices {
 
   /** Waits while the computer has too little memory or power for it, and gives up after a while. */
   async #untilRoom(app: string): Promise<string | null> {
-    const until = this.#now() + this.#times.roomMs
+    const { roomMs } = this.#times
+    const until = this.#now() + roomMs
     const told = new Set<Need>()
     for (;;) {
       const room = await this.#hands.room()
       if (room === 'free') return null
       const { short, waitsFor } = SHORT[room]
       if (this.#ended || this.#now() >= until) {
-        const minutes = Math.round(this.#times.roomMs / MINUTE)
-        return `${asSentence(short)}. Vecdo waited ${minutes} minutes, and did not open ${app}.`
+        return `${asSentence(short)}. Vecdo waited ${minutes(roomMs)}, and did not open ${app}.`
       }
       if (this.#waiting.size === 0) return NOBODY
       for (const need of this.#waiting) {
-        const text = `Vecdo waits before it opens ${app}, because ${short}.`
+        const text = `Vecdo waits before it opens ${app}, because ${short}. ${atMost(roomMs)}`
         if (!told.has(need)) this.#tell(need, text, { state: 'waits', line: `${app} waits for ${waitsFor}` })
         told.add(need)
       }
@@ -674,7 +683,7 @@ export class ProjectServices {
         const [need] = this.#waiting
         if (known) return `Docker is not ready in ${app}. It may still wait for you.`
         if (need) this.#tell(need, waitsText(app), { state: 'waits', line: `${app} may wait for you` }, true)
-        return `Docker was not ready in ${app} after ${Math.max(1, Math.round(waited / MINUTE))} minutes. It may wait for you.`
+        return `Docker was not ready in ${app} after ${minutes(waited)}. It may wait for you.`
       }
       await this.#wait(this.#times.pollMs)
     }
@@ -767,7 +776,7 @@ export class ProjectServices {
     const detail = `${starts.length === 1 ? 'It was' : 'They were'} stopped, and ${need.why}.`
     this.#store.pass(need.turn, { category: 'tool', title: `Start ${names}?`, detail, by: 'settings' }, null)
     if (isUnderWay(this.#heard.get(need))) return
-    const text = `Vecdo starts ${names} of ${nameOf(need)}, because ${need.why}.`
+    const text = `Vecdo starts ${names} of ${nameOf(need)}, because ${need.why}. ${atMost(this.#times.healthyMs)}`
     this.#tell(need, text, { state: 'runs', line: `Vecdo starts ${names}${ofOther(need)}` })
   }
 

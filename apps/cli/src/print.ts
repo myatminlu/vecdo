@@ -63,6 +63,7 @@ import {
   retriesOf,
   retryLine,
   runsOutAt,
+  type ServiceNote,
   type Settings,
   type Skill,
   STILL_GUARDED,
@@ -110,6 +111,10 @@ export function forUserWords(
   if (!notice.left && !notice.text.startsWith(OLD_LEFT)) return `${paint(`! ${LEFT_TITLE}`)}\n${notice.text}`
   return [paint(`! ${first}`), ...rest].join('\n')
 }
+
+/** Whether a note is about a Docker that waits or cannot be had, which has the colour of what waits, as in the app. */
+export const lacksDocker = ({ service }: { service?: ServiceNote | undefined }): boolean =>
+  service?.state === 'waits' || service?.state === 'lacks'
 
 const PERIODS: Record<LimitWindow['period'], string> = {
   session: 'now',
@@ -905,7 +910,7 @@ export class Transcript {
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break
       case 'notice':
-        this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
+        this.#line(forUser(event) ? forUserWords(event, warn) : (lacksDocker(event) ? warn : dim)(event.text))
         break
       case 'secret.saved': {
         const { line, how } = secretWords(event, this.#task)
@@ -959,7 +964,8 @@ export class Transcript {
         break
       case 'check.finished': {
         const { name, ok, seconds, needs, output } = event
-        const took = seconds > 0 ? ` (${seconds} s)` : ''
+        // One that is only said to have lacked a service did not run again for that.
+        const took = needs && seconds === 0 ? '' : ` (${seconds} s)`
         if (ok) this.#line(dim(`  ${name} passed${took}`))
         else {
           // One that lacked a service of the project says nothing of the code.

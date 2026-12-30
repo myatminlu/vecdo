@@ -8,7 +8,6 @@ import {
   EFFORT_NAMES,
   type Job,
   type Lined,
-  lackWords,
   letDoLine,
   linedWords,
   mayContinue,
@@ -89,6 +88,7 @@ import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { BackupLine } from './BackupLine.tsx'
+import { CheckMark } from './CheckMark.tsx'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import {
@@ -101,6 +101,7 @@ import {
   statusIn,
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
+import { DockerLine } from './DockerLine.tsx'
 import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
@@ -130,7 +131,9 @@ import {
   checksIn,
   checksLook,
   checksWaitLine,
+  checkWords,
   currentThought,
+  dockerWait,
   doingLine,
   elapsed,
   hasFailed,
@@ -303,7 +306,7 @@ export function Conversation({
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
   const lastKey = blocks.findLast(
-    (block) => block.type !== 'left' && !(block.type === 'note' && block.note.kind === 'notice'),
+    (block) => block.type !== 'left' && !(block.type === 'note' && /^(notice|docker)$/.test(block.note.kind)),
   )?.key
   // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user. So does
   // what nobody answered.
@@ -505,12 +508,15 @@ export function Conversation({
               const line = activityLine(block, (id: string) => nameOf(id).name)
               const checks = checksLook(block)
               const failed = block.tools.some(hasFailed) || checks === 'fails'
+              // What a check lacked is for who wants to know, with the mouse or in its steps.
+              const lacks = block.checks.filter(({ needs }) => needs).map((one) => `${one.name}: ${checkWords(one)}`)
               return (
                 <div key={block.key} className={styles.activityBlock} data-copy="skip">
                   <button
                     type="button"
                     className={styles.activity}
                     aria-expanded={opened.has(block.key)}
+                    title={lacks.length > 0 ? lacks.join('\n') : undefined}
                     onClick={() => toggle(block.key)}
                   >
                     {failed ? (
@@ -846,6 +852,7 @@ export function Conversation({
                 )
               }
               if (note.kind === 'notice') return <Note key={block.key}>{note.text}</Note>
+              if (note.kind === 'docker') return <DockerLine key={block.key} note={note} />
               if (note.kind === 'undone') {
                 return (
                   <Note key={block.key}>
@@ -1050,15 +1057,23 @@ function Working({
         : 'Trying again'
   // Nothing works while the checks wait for their turn, and the user has nothing to do: no light runs, no word shines.
   const checksWait = turn.waiting ? null : checksWaitLine(blocks, turn.id)
+  // The same while Docker waits for memory or power. What it is, is in the line of that.
+  const docker = turn.waiting ? null : dockerWait(blocks, turn.id)
+  const stands = checksWait !== null || docker === 'waits'
   const label = turn.waiting
     ? (turn.waitsFor ?? 'Waiting for you')
-    : checksWait || turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+    : checksWait ||
+      (docker && 'Waiting for Docker') ||
+      turn.label ||
+      trying ||
+      doing ||
+      (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
-  const thought = turn.waiting || checksWait ? null : currentThought(blocks)
+  const thought = turn.waiting || stands || docker ? null : currentThought(blocks)
   return (
     <div className={styles.workingBlock} data-copy="skip">
       <div className={styles.working} aria-live="polite">
-        {checksWait ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={turn.waiting} />}
+        {stands ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={turn.waiting} />}
         <span ref={clock} className={styles.clock}>
           {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
         </span>
@@ -1076,9 +1091,7 @@ function Working({
             </span>
           </button>
         ) : (
-          <span
-            className={turn.waiting ? styles.workingWaiting : checksWait ? styles.workingStands : styles.workingText}
-          >
+          <span className={turn.waiting ? styles.workingWaiting : stands ? styles.workingStands : styles.workingText}>
             {label}
           </span>
         )}
@@ -1989,27 +2002,13 @@ function Steps({
       {checksIn(block).map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
-          <div className={styles.checkRow}>
-            <span className={check.waits ? styles.markWaits : check.needs ? styles.markSkipped : markOf(check.ok)} />
+          <div className={styles.checkRow} title={checkWords(check)}>
+            <CheckMark check={check} className={styles.checkMark} />
             <span className={styles.stepVerb}>Check</span>
             <code className={styles.stepText}>
               {check.command ? `${check.name} · ${withoutFolder(check.command, folder)}` : check.name}
             </code>
-            <span
-              className={check.needs ? styles.statusSkipped : check.ok === false ? styles.statusFailed : styles.status}
-            >
-              {check.ok === null
-                ? check.waits
-                  ? 'waits'
-                  : 'running'
-                : check.ok
-                  ? 'passed'
-                  : check.needs
-                    ? 'not tested'
-                    : 'failed'}
-            </span>
           </div>
-          {check.needs && <p className={styles.lacks}>{lackWords(check.needs)}</p>}
           {check.ok === false && check.output && <pre className={styles.output}>{check.output}</pre>}
         </div>
       ))}

@@ -29,7 +29,7 @@ export function lackBeside(lacking: readonly FailedCheck[]): Lack | null {
 }
 
 /** What Vecdo brings up for checks, all at once. */
-export type CheckNeed = Pick<Need, 'ports' | 'guessed' | 'why'> & { onlyDocker: boolean }
+export type CheckNeed = Pick<Need, 'ports' | 'guessed' | 'why' | 'tellsMissing'> & { onlyDocker: boolean }
 export function needOf(lacking: readonly FailedCheck[]): CheckNeed {
   const portsOf = (some: readonly FailedCheck[]) => [...new Set(some.flatMap(({ lack }) => lack?.ports ?? []))]
   const ports = portsOf(lacking)
@@ -71,17 +71,17 @@ export const needsOf = (checks: readonly { name: string; needs: string }[], whos
 /** Why Vecdo could not bring up what checks need (`Brought`). */
 export type Missing = Pick<Brought, 'text' | 'short'>
 /**
- * What the chat says of them. In few words these are the checks and what stands in the way, or what they need where Vecdo
- * did not try: that they are not tested is in the icon.
+ * What the chat says of them. In few words this is what stands in the way, or what they need where Vecdo did not try, and
+ * then the checks, because a line that is too long loses its end. That they are not tested is in the icon.
  */
 export function couldNotTell(lacking: readonly FailedCheck[], missing: readonly Missing[]): Told {
   const each = (of: keyof Missing) => [...new Set(missing.map((one) => one[of]))].filter(Boolean)
   const first = lacking.find(({ lack }) => !lack?.guessed) ?? lacking[0]
-  const shorts = missing.length > 0 ? each('short') : [`needs ${first?.lack?.text.split(',', 1)[0]}`]
+  const shorts = missing.length > 0 ? each('short') : [`Needs ${first?.lack?.text.split(',', 1)[0]}`]
   const why = each('text').join(' ')
   return {
     text: `${asSentence(needWords(lacking))} ${why ? `${why} ` : ''}That ${isOrMayBe(lacking)} no failure of the code, so no agent changes it for this, and the work counts as not tested.`,
-    service: { state: 'lacks', line: [andList(lacking.map(({ name }) => name)), ...shorts].join(' · ') },
+    service: { state: 'lacks', line: [...shorts, andList(lacking.map(({ name }) => name))].join(' · ') },
   }
 }
 

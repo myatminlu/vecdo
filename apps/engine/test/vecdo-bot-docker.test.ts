@@ -28,14 +28,16 @@ async function withDocker() {
 }
 
 test('for a task that it leads it has Docker opened and the database of its project started, also when nobody wrote', async () => {
-  const { led, plan, woken, docker, chat, client, log, project } = await withDocker()
-  plan.bot = [opens({ task: 'The API' })]
-  const task = await led('The API', 'Hello')
+  const { led, start, plan, woken, docker, chat, client, log, project } = await withDocker()
+  const task = await led('The API')
   await woken(1)
+  plan.bot = [opens({ task: 'The API' })]
+  await start(task.id, 'Hello')
+  await woken(2)
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
   const why = `Vecdo Bot needs it for the task "The API": "${WHY}"`
   expect(noticesIn(chat.events)).toEqual([
-    `Vecdo opens Docker Desktop, because ${why}.`,
+    `Vecdo opens Docker Desktop, because ${why}. It waits 5 minutes at most.`,
     `Vecdo opened Docker Desktop and started shop-postgres of the project "${project.name}".`,
   ])
   // One line in the log of what went on without a question, and one of what the bot did.
@@ -48,12 +50,14 @@ test('for a task that it leads it has Docker opened and the database of its proj
 })
 
 test('for a task of the owner, a project or Docker alone it needs a word of theirs in that turn', async () => {
-  const { task, led, tell, plan, woken, docker, project, botInputs } = await withDocker()
+  const { task, led, start, tell, plan, woken, docker, project, botInputs } = await withDocker()
   await task('Their own', 'Hello')
+  const api = await led('The API')
+  await woken(1)
   // Woken by a task of its own, it wants it for others.
   plan.bot = [uses(opens({ task: 'Their own' }), opens({ project: project.name }), opens())]
-  await led('The API', 'Hello')
-  await woken(1)
+  await start(api.id, 'Hello')
+  await woken(2)
   expect(docker.done).toEqual([])
   expect(await tell('Which project?', opens({ project: 'No such one' }))).toContain('There is no project "No such one"')
   expect(await tell('What about it?', opens({ why: '' }))).toContain('Failed: Say why')

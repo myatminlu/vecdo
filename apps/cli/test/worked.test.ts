@@ -128,6 +128,46 @@ test('a check that lacked a service is not told as failed, but with what it need
   expect(out).toMatch(new RegExp(`  e2e was not tested\\. ${same}\n$`))
 })
 
+test('a check that takes no time says so, and only what is said of one once more has none', () => {
+  const run = (more: Partial<Extract<TurnEvent, { type: 'check.finished' }>>): TurnEvent => ({
+    ...{ type: 'check.finished', name: 'test', ok: false, seconds: 0, output: '' },
+    ...more,
+  })
+  const shown = (event: TurnEvent) => {
+    const screen = new Transcript(() => 'Parrot')
+    screen.show({ event, at: 0 })
+    return screen
+      .render(80)
+      .map((line) => line.replace(ANSI, '').trim())
+      .find((line) => line.startsWith('└'))
+  }
+  expect([run({}), run({ ok: true })].map(shown)).toEqual(['└ failed test · 0 s', '└ passed test · 0 s'])
+  expect(shown(run({ needs: 'Docker' }))).toBe('└ not tested test')
+  expect(printed([run({}), run({ ok: true })])).toBe('  test failed (0 s)\n  test passed (0 s)\n')
+  expect(printed([run({ needs: 'Docker' })])).toContain('  test was not tested. It needs Docker.')
+})
+
+// In the app an icon and a colour say how it is with Docker. A terminal says it in all of the words, with the colour.
+test('what Vecdo says of Docker has the colour of what waits where it waits or cannot be had', () => {
+  const said = (state: 'waits' | 'runs' | 'ready' | 'lacks'): TurnEvent => ({
+    ...{ type: 'notice', text: `Docker Desktop ${state}, in all of the words`, service: { state, line: state } },
+  })
+  const paint = (event: TurnEvent) => {
+    const screen = new Transcript(() => 'Parrot')
+    screen.show({ event, at: 0 })
+    return screen.render(80).find((line) => line.includes('in all of the words')) ?? ''
+  }
+  const colours = (['waits', 'runs', 'ready', 'lacks'] as const).map((state) => {
+    const line = paint(said(state))
+    expect(line.replace(ANSI, '').trim()).toBe(`Docker Desktop ${state}, in all of the words`)
+    return line.slice(0, line.indexOf('Docker')).trim()
+  })
+  expect(colours[0]).toBe(colours[3])
+  expect(colours[1]).toBe(colours[2])
+  expect(colours[0]).not.toBe(colours[1])
+  expect(printed([said('lacks')])).toContain('Docker Desktop lacks, in all of the words')
+})
+
 test('vecdo new says the same of a review of the fixes', () => {
   const out = printed([...reviewed(false, false), ...reviewed(true, false), ...reviewed(true, true)])
   expect(out).toContain('Review by')
