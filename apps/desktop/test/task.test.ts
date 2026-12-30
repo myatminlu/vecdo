@@ -834,7 +834,8 @@ test('a chat that a limit stopped has one line that says for what it waits, unti
   expect(notes(first)).toEqual([{ ...line, accountId: work, until, over: false }])
   const second = { type: 'turn.waits', accountId: personal, until: null, waitsFor: 'signIn' } as const
   const { type: _, ...signIn } = second
-  expect(notes(first, second)).toEqual([{ ...line, ...signIn, over: false }])
+  // Of another account that it waits for since, the line keeps which one it was that stopped it.
+  expect(notes(first, second)).toEqual([{ ...line, ...signIn, reached: work, over: false }])
 
   // It stands where the chat said so last, and has a key of its own as long as the chat is open.
   const git = { type: 'notice', text: 'Put back in git' } as const

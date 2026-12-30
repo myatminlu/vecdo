@@ -1,4 +1,4 @@
-import type { Family } from '@vecdo/protocol'
+import type { Account } from '@vecdo/protocol'
 import { type DragEvent, useEffect, useRef, useState } from 'react'
 import iconChevron from '../assets/icon-chevron-down-14.svg'
 import iconClose from '../assets/icon-close-12.svg'
@@ -13,7 +13,7 @@ import {
   type NewsKind,
   tabsToClose,
 } from '../parts/closing.ts'
-import { Dot, Icon, Tile } from '../parts/parts.tsx'
+import { AccountTile, Dot, Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { AllTabs, TabMenu } from '../parts/TabMenus.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
@@ -36,7 +36,7 @@ export interface TabItem {
   id: string
   title: string
   /** The account of the last turn, as a letter tile. */
-  account: { label: string; family: Family } | null
+  account: Pick<Account, 'label' | 'family' | 'kind'> | null
   /** What it shows after its title, until the pointer is on it and its × takes that place. */
   mark: TabMark | null
 }
@@ -230,7 +230,7 @@ export function TabBar({
               }}
               onDrop={letGo}
             >
-              {account && <Tile name={account.label} family={account.family} />}
+              {account && <AccountTile account={account} />}
               <span className={styles.tabTitle}>{title}</span>
               <span className={styles.slot}>
                 {mark && <TabMarkIcon mark={mark} />}
@@ -299,7 +299,7 @@ export function TabBar({
           tabs={tabs.map(({ id, title, account, mark }) => ({
             key: id,
             name: title,
-            lead: account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />,
+            lead: account ? <AccountTile account={account} /> : <span className={styles.noTile} />,
             end: mark ? <TabMarkIcon mark={mark} /> : undefined,
           }))}
           shown={selected}

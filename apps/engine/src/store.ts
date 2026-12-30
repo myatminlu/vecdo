@@ -27,7 +27,9 @@ import {
   type BotSettings,
   type BotTask,
   type BotTold,
+  type BudgetTold,
   botSubject,
+  budgetLeft,
   type Change,
   type Chat,
   type ChatEvent,
@@ -188,7 +190,7 @@ import {
 } from './schema.ts'
 import { hasRefused } from './their-no.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
-import { botRules, closedFor } from './vecdo-bot-rules.ts'
+import { chosenBy, closedFor } from './vecdo-bot-rules.ts'
 import { isOwners, ownWords, typedBy, type Wrote } from './whose-words.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
@@ -242,7 +244,9 @@ const REMOVED_MCP = 'removedMcpServers'
 const SKILL_ORIGINS = 'skillOrigins'
 /** The key of what is paused, beside the settings. */
 const PAUSE = 'pause'
+/** The keys of what is kept for some chats, by their ids: with what they go on, and how they came to their API keys. */
 const CHOSEN = 'chosen'
+const KEYS_CAME = 'keysCame'
 /** The key of what the engine keeps of Vecdo Bot, beside the settings, which clients see. */
 const BOT = 'vecdoBotState'
 /** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
@@ -275,6 +279,13 @@ export type Paused = { all: number | null; pausing: Record<string, { by: 'user' 
 
 /** With what a chat goes on, as the user chose it for later (`Store.choose`). `by`: who did it for them, and when. */
 export type Chosen = WorksWith & { by: 'user' | 'bot'; at: number }
+
+/**
+ * How a chat came to an API key that the user did not put there themselves. `words`: they wrote it to Vecdo Bot. `itself`:
+ * nobody chose it, Vecdo took it because no ticked login had anything left (`keysAtLimit`). What a task splits off has it
+ * as that task has it.
+ */
+export type KeyCame = 'words' | 'itself'
 
 /** What the engine keeps of Vecdo Bot (vecdo-bot.ts). Whether it is on, and its brakes, are in `Settings.vecdoBot`. */
 export interface BotState {
@@ -593,13 +604,19 @@ export type TurnBy =
 /** A time to pause an account at may be this long ago, for the way of the request and a clock that is a little behind. */
 const LATE_MS = 5 * 60_000
 
+/** When this month began, on the clock of this computer: the budget of a key is for a month. */
+function monthStart(): number {
+  const now = new Date(Date.now())
+  return new Date(now.getFullYear(), now.getMonth()).getTime()
+}
+
 /** All engine data. An event is on disk before anyone hears about it. */
 export class Store {
   readonly #sqlite: Database.Database
   readonly #db: ReturnType<typeof drizzle>
   readonly #listeners = new Set<(event: ChatEvent) => void>()
-  /** With what chats go on, by their ids (`choose`), read once: every list of chats asks for it. */
-  #chosen: Record<string, Chosen> | null = null
+  /** What is kept for some chats, by the key of its row (`#ofChats`), read once: every list of chats asks for it. */
+  readonly #kept = new Map<string, Record<string, unknown>>()
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The running turns whose agent has ended an answer and waits for its commands, or did, with what it asked last. */
@@ -720,12 +737,14 @@ export class Store {
       fullPermission: null,
       autoSwitch: false,
       review: true,
-      // The owner asked for work that goes on day and night. All with the same login, and none of it costs money.
+      // The owner asked for work that goes on day and night: with the same login, which costs no money by use, and after a
+      // restart also with the same API key, as far as its budget.
       goOnAtReset: true,
       goOnAfterRestart: true,
       keepAwake: true,
       learnPreferences: true,
-      // A chat hears of the tasks it started, as the owner chose on 2026-12-19: the same login, and never a key.
+      // A chat hears of the tasks it started, as the owner chose on 2026-12-19: with the same login, or the same API key as
+      // far as its budget.
       wakeLeads: true,
       // Folders go only when the user said so.
       cleanUpFinished: false,
@@ -1072,6 +1091,11 @@ export class Store {
     return new Map(all.map((chat) => [chat.id, chat.workspaceId]))
   }
 
+  /** The task of a chat, without reading how the chat is. */
+  taskOf(chatId: string): string | undefined {
+    return this.#db.select({ id: chats.workspaceId }).from(chats).where(eq(chats.id, chatId)).get()?.id
+  }
+
   /** Gives a task another main chat, like Vecdo Bot when the user hands it over, or none. */
   setLead(workspaceId: string, leadChatId: string | null): Workspace {
     this.getWorkspace(workspaceId)
@@ -1293,9 +1317,9 @@ export class Store {
         }
         // That Vecdo opens Docker is on at first. Off grants nothing here either, also when the app that said it is gone.
         if (key === 'docker' && each === false) return [[part, each]]
-        // The logins of Vecdo Bot that the user ticked: the engine takes one out itself when its account is removed, so
-        // fewer of them than a device granted still count, and never one more.
-        if (key === 'vecdoBot' && part === 'logins' && Array.isArray(each)) {
+        // The logins and keys of Vecdo Bot that the user ticked: the engine takes one out itself when its account is
+        // removed, so fewer of them than a device granted still count, and never one more.
+        if (key === 'vecdoBot' && (part === 'logins' || part === 'keys') && Array.isArray(each)) {
           const ticked = this.#grantedList(what)
           const left = each.filter((login) => ticked.includes(login))
           return left.length > 0 ? [[part, left]] : []
@@ -1347,11 +1371,7 @@ export class Store {
 
   /** With what a chat goes on instead of what its last turn used, `null` when nobody chose anything. */
   chosenFor(chatId: string): Chosen | null {
-    this.#chosen ??= (this.#db.select().from(settings).where(eq(settings.key, CHOSEN)).get()?.value ?? {}) as Record<
-      string,
-      Chosen
-    >
-    return this.#chosen[chatId] ?? null
+    return this.#ofChats<Chosen>(CHOSEN)[chatId] ?? null
   }
 
   /**
@@ -1359,20 +1379,53 @@ export class Store {
    * next turn there takes it (`goesOnAs`), whoever starts it, and it starts none.
    */
   choose(chatId: string, chosen: Omit<Chosen, 'at'> | null): void {
+    const { lastTurn } = this.getChat(chatId)
+    if (chosen?.by === 'user')
+      this.#byHand(chatId, chosen.accountId, !lastTurn || this.goesOnAs(lastTurn).accountId !== chosen.accountId)
     this.#keepChosen(chatId, chosen && { ...chosen, at: Date.now() })
     this.#chatChanged(chatId)
   }
 
   #keepChosen(chatId: string, chosen: Chosen | null): void {
-    if (!chosen && !this.chosenFor(chatId)) return
-    const { [chatId]: _, ...others } = this.#chosen ?? {}
-    const value = chosen ? { ...others, [chatId]: chosen } : others
-    this.#db
-      .insert(settings)
-      .values({ key: CHOSEN, value })
-      .onConflictDoUpdate({ target: settings.key, set: { value } })
-      .run()
-    this.#chosen = value
+    this.#keepOfChat(CHOSEN, chatId, chosen)
+  }
+
+  /** How a chat came to an API key. `null`: the user put it there themselves, or it never had it. */
+  keyCame(chatId: string, accountId: string): KeyCame | null {
+    return this.#ofChats<Record<string, KeyCame>>(KEYS_CAME)[chatId]?.[accountId] ?? null
+  }
+
+  /** Keeps that, also after the chat has gone on with another account: the key may come back to it. */
+  setKeyCame(chatId: string, accountId: string, came: KeyCame | null): void {
+    const all: Record<string, KeyCame> = this.#ofChats<Record<string, KeyCame>>(KEYS_CAME)[chatId] ?? {}
+    const { [accountId]: before = null, ...others } = all
+    if (came === before) return
+    const keys = came ? { ...others, [accountId]: came } : others
+    this.#keepOfChat(KEYS_CAME, chatId, Object.keys(keys).length > 0 ? keys : null)
+  }
+
+  /**
+   * The user works with an account in a chat themselves. With an API key that the chat did not have (`moves`), or that they
+   * had the bot give it, it is theirs from now on. Not with one that Vecdo took there by itself: they only go on with it.
+   */
+  #byHand(chatId: string, accountId: string, moves: boolean): void {
+    if (moves || this.keyCame(chatId, accountId) === 'words') this.setKeyCame(chatId, accountId, null)
+  }
+
+  #ofChats<T>(key: string): Record<string, T> {
+    const known = this.#kept.get(key)
+    if (known) return known as Record<string, T>
+    const kept = this.#db.select().from(settings).where(eq(settings.key, key)).get()?.value ?? {}
+    this.#kept.set(key, kept as Record<string, T>)
+    return kept as Record<string, T>
+  }
+
+  #keepOfChat<T>(key: string, chatId: string, of: T | null): void {
+    const { [chatId]: before, ...others } = this.#ofChats<T>(key)
+    if (of === null && before === undefined) return
+    const value = of === null ? others : { ...others, [chatId]: of }
+    this.#db.insert(settings).values({ key, value }).onConflictDoUpdate({ target: settings.key, set: { value } }).run()
+    this.#kept.set(key, value)
   }
 
   /** A turn with who goes on after it: who worked there last, unless the user chose someone else since. */
@@ -1384,7 +1437,8 @@ export class Store {
   /**
    * What was chosen after a turn, while it may still be used there: not a login that was removed, and in a task that
    * Vecdo Bot leads none that the bot chose for the user and that it may not use there now, like one that they do not
-   * tick any more, or that has only what is kept for them. `isLed`: whether the bot leads a chat, where many are asked.
+   * tick any more, or that has only what is kept for them. An API key that it chose for them needs its tick in their own
+   * tasks too. `isLed`: whether the bot leads a chat, where many are asked.
    */
   #chosenStill(
     { chatId, accountId }: WorksWith & { chatId: string },
@@ -1394,7 +1448,11 @@ export class Store {
     const account = chosen && this.getAccount(chosen.accountId)
     if (!account || account.removedAt !== null) return null
     if (chosen.by === 'user' || chosen.accountId === accountId) return chosen
-    return closedFor(account, chosen.model, botRules(this)) !== null && isLed(chatId) ? null : chosen
+    const rules = chosenBy(this, chatId, account, true)
+    const isClosed = isLed(chatId)
+      ? closedFor(account, chosen.model, rules) !== null
+      : account.kind === 'key' && !rules.keys?.includes(account.id)
+    return isClosed ? null : chosen
   }
 
   setPause(value: Paused): PauseState {
@@ -1484,13 +1542,20 @@ export class Store {
   changeSettings(changes: Params<'settings.set'>): Settings {
     const { reviewer, decider, vecdoBot, voice, docker, startsOn, cliPaths = {} } = changes
     // A key would be charged for every review, every decision and every new task, which the user did not choose to pay
-    // for, and for everything that Vecdo Bot does.
+    // for, and for everything that Vecdo Bot does itself. For its tasks the keys have a list of their own.
     const chosen = [startsOn, ...(vecdoBot?.logins ?? [])].flatMap((accountId) => (accountId ? [{ accountId }] : []))
     for (const agent of [reviewer, decider?.thinker, decider?.second, vecdoBot?.worksOn, ...chosen]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)
       if (account.kind === 'key')
         throw new RequestError('invalid', `"${account.label}" is an API key. Choose an account that you sign in to.`)
+    }
+    for (const id of vecdoBot?.keys ?? []) {
+      const { kind, label, budget } = this.usableAccount(id)
+      if (kind !== 'key')
+        throw new RequestError('invalid', `"${label}" is no API key, so it is in the list of the accounts.`)
+      if (budget === null)
+        throw new RequestError('invalid', `"${label}" has no budget for a month. Set one in Settings › Accounts first.`)
     }
     for (const [family, path] of Object.entries(cliPaths)) {
       if (!isAbsolute(path)) throw new RequestError('invalid', `Give the whole path of the program for ${family}`)
@@ -1697,14 +1762,33 @@ export class Store {
 
   #withSpent(account: typeof accounts.$inferSelect): Account {
     if (account.kind === 'login') return { ...account, spent: 0 }
-    const now = new Date()
-    const month = new Date(now.getFullYear(), now.getMonth()).getTime()
+    const month = monthStart()
     const total = this.#db
       .select({ usd: sum(costs.usd).mapWith(Number) })
       .from(costs)
       .where(and(eq(costs.accountId, account.id), gte(costs.at, month)))
       .get()
-    return { ...account, spent: total?.usd ?? 0 }
+    // What was told of another month or another budget says nothing of this one.
+    const told = account.budgetTold
+    const budgetTold = told?.month === month && told.budget === account.budget ? told : null
+    return { ...account, spent: total?.usd ?? 0, budgetTold }
+  }
+
+  /**
+   * Whether the user is to be told of the budget of a key now, and keeps that they were: that 80% of it is spent, or that
+   * it is used up, which `isUsed` says before the last of it is spent. Each once in a month, also after a restart. `null`:
+   * nothing new.
+   */
+  tellBudget(id: string, isUsed = false): BudgetTold | null {
+    const account = this.getAccount(id)
+    const { kind, budget, spent, budgetTold } = account
+    if (kind !== 'key' || budget === null) return null
+    const part = isUsed || budgetLeft(account) === 0 ? 100 : spent >= budget * 0.8 ? 80 : null
+    if (part === null || (budgetTold && budgetTold.part >= part)) return null
+    const told: BudgetTold = { part, at: Date.now(), month: monthStart(), budget }
+    this.#db.update(accounts).set({ budgetTold: told }).where(eq(accounts.id, id)).run()
+    this.#accountChanged(id)
+    return told
   }
 
   /**
@@ -1924,6 +2008,44 @@ export class Store {
       .where(and(eq(turns.chatId, chatId), eq(costs.accountId, accountId)))
       .get()
     return { allowed: Number(allowed?.usd ?? 0), spent: Number(spent?.usd ?? 0) }
+  }
+
+  /** What the last steps of a chat with a key and a model cost, the newest first, in US dollars. */
+  lastCosts(accountId: string, model: string, chatId: string, most: number): number[] {
+    return this.#db
+      .select({ usd: costs.usd })
+      .from(costs)
+      .innerJoin(turns, eq(costs.turnId, turns.id))
+      .where(and(eq(costs.accountId, accountId), eq(turns.chatId, chatId), eq(turns.model, model)))
+      .orderBy(desc(costs.at), desc(sql`${costs}.rowid`))
+      .limit(most)
+      .all()
+      .map(({ usd }) => usd)
+  }
+
+  /** What the first step of a chat with a key and a model cost, of the chats that began last with them. */
+  firstCosts(accountId: string, model: string, most: number): number[] {
+    const at = min(costs.at)
+    return (
+      this.#db
+        // Of a group SQLite gives the other columns from the row with the smallest time.
+        .select({ usd: costs.usd, at })
+        .from(costs)
+        .innerJoin(turns, eq(costs.turnId, turns.id))
+        .where(and(eq(costs.accountId, accountId), eq(turns.model, model)))
+        .groupBy(turns.chatId)
+        .orderBy(desc(at))
+        .limit(most)
+        .all()
+        .map(({ usd }) => usd)
+    )
+  }
+
+  /** Whether the log says already that a chat spends with a key in this month. */
+  saysSpending(chatId: string, accountId: string): boolean {
+    const wanted = [eq(passed.chatId, chatId), eq(passed.accountId, accountId), eq(passed.by, 'budget')]
+    const row = this.#db.select({ id: passed.id }).from(passed)
+    return row.where(and(...wanted, gte(passed.at, monthStart()))).get() !== undefined
   }
 
   /** What was spent with each key between two times, in US dollars, and when last. */
@@ -2671,6 +2793,7 @@ export class Store {
       tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
     })
+    for (const chat of ofTask.all()) for (const key of [CHOSEN, KEYS_CAME]) this.#keepOfChat(key, chat.id, null)
     this.#changed({ kind: 'removed', what: 'workspace', id })
   }
 
@@ -3107,6 +3230,34 @@ export class Store {
   }
 
   /**
+   * How long a conversation is that a CLI keeps for a chat, in tokens, as it said last while it worked with that one. What
+   * the chat says itself (`Chat.context`) is of whoever worked there last, and each family has a conversation of its own.
+   * Where nothing was said of this one, as long as the longest that is known there.
+   */
+  sessionTokens(chatId: string, sessionId: string): number {
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('session.started', 'context.updated')`
+    const rows = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), kinds))
+      .orderBy(desc(events.seq))
+      .all()
+    let longest = 0
+    /** What was said last in the run that is looked at, from its end to its beginning. */
+    let said: number | null = null
+    for (const { event } of rows) {
+      if (event.type === 'context.updated') {
+        said ??= event.usedTokens
+        longest = Math.max(longest, event.usedTokens)
+      }
+      if (event.type !== 'session.started') continue
+      if (event.nativeSessionId === sessionId && said !== null) return said
+      said = null
+    }
+    return longest
+  }
+
+  /**
    * The conversation that the CLI of this family keeps for a chat, the account that used it last, and the last turn
    * that is in it. Turns of other families are not.
    */
@@ -3207,6 +3358,7 @@ export class Store {
   ): Turn {
     const byDecider = by === 'decider'
     const { workspaceId, lastTurn: before } = this.getChat(chatId)
+    const goesOn = before && this.goesOnAs(before).accountId
     const { automationId } = this.getWorkspace(workspaceId)
     const turn: Turn = {
       ...{ id, chatId, accountId, model, effort, text, about, status: 'running', createdAt: Date.now() },
@@ -3225,9 +3377,9 @@ export class Store {
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' || by === 'moved' || by === 'letDo' ? { byVecdo: true } : {}),
         ...(by === 'resume' || (by === 'moved' && before?.status === 'paused') ? { resumed: true } : {}),
-        // Not where the user chose this login: then no pause moved it.
-        ...((by === 'moved' || by === 'resume') &&
-        before &&
+        // Not where the user chose this login, nor where Resume leaves an API key: then no pause moved it.
+        ...(before &&
+        (by === 'moved' || (by === 'resume' && isPaused(this.getAccount(before.accountId)))) &&
         before.accountId !== accountId &&
         this.chosenFor(chatId)?.accountId !== accountId
           ? { movedFrom: before.accountId }
@@ -3255,6 +3407,10 @@ export class Store {
     })
     // Whoever started it said with what, so what was chosen for it is used up.
     this.#keepChosen(chatId, null)
+    if (by === 'user' || by === 'voice' || by === 'correction') this.#byHand(chatId, accountId, goesOn !== accountId)
+    // Nobody chose this key for it. Of a new task whoever makes it says how it came to its key.
+    else if (before && goesOn !== accountId && this.getAccount(accountId).kind === 'key')
+      this.setKeyCame(chatId, accountId, 'itself')
     this.#publish(record)
     this.#chatChanged(chatId)
     if (by !== 'bot' && chatId !== this.getBot().chatId) this.#projectUsed(this.getWorkspace(workspaceId).projectId)
@@ -3372,6 +3528,9 @@ export class Store {
       if (event.type === 'account.switched') {
         // What was chosen for this has happened. A limit does not take the choice away.
         if (event.by) this.#keepChosen(turn.chatId, null)
+        if (event.by === 'user') this.#byHand(turn.chatId, event.to, event.from !== event.to)
+        // At a limit nobody chose who goes on.
+        if (!event.by && this.getAccount(event.to).kind === 'key') this.setKeyCame(turn.chatId, event.to, 'itself')
         // With another model only when the user chose one. At a limit the model stays.
         const { model, effort } = event
         tx.update(turns)
@@ -5068,6 +5227,19 @@ export class Store {
   begunByVecdo(turnId: string): 'woke' | 'letDo' | null {
     const { woke, letDo } = this.startOf(turnId) ?? {}
     return woke ? 'woke' : letDo ? 'letDo' : null
+  }
+
+  /** Whether Vecdo Bot started a task: it wrote the first message there. */
+  startedByBot(workspaceId: string): boolean {
+    const first = this.#db
+      .select({ id: turns.id })
+      .from(turns)
+      .innerJoin(chats, eq(turns.chatId, chats.id))
+      .where(eq(chats.workspaceId, workspaceId))
+      .orderBy(asc(turns.createdAt), sql`${turns}.rowid`)
+      .limit(1)
+      .get()
+    return first !== undefined && this.startOf(first.id)?.byBot === true
   }
 
   /** How a turn began, like by whom. */

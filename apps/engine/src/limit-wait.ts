@@ -9,7 +9,7 @@ import {
   tightestLimit,
 } from '@vecdo/protocol'
 import type { Store } from './store.ts'
-import { isFull, keptFrom, mayTakeOver } from './vecdo-bot-rules.ts'
+import { isFull, keptFrom, mayTakeOver, staysOnKey } from './vecdo-bot-rules.ts'
 import { isOfAgent } from './wakes.ts'
 
 // What a chat waits for that a limit stopped, and with which login it goes on first. It only reads what the CLIs said of
@@ -25,6 +25,9 @@ import { isOfAgent } from './wakes.ts'
 // - One login that is waited for in vain holds up another one, whose limit resets meanwhile. So each waits by itself.
 // - Of several logins that may go on, the one is waited for that worked last, although another one resets first.
 // - The user pauses a login while a chat waits for it. It never goes on by itself with that one, so it waits for another.
+// - The budget of an API key ended it. What that may spend more is the user's, also in the next month or with a larger
+//   budget, so it waits for a login that may take its place, and never for the key. Only a key that they chose for the chat
+//   since goes on there, as far as its budget.
 
 const MINUTE_MS = 60_000
 const DAY_MS = 24 * 60 * MINUTE_MS
@@ -79,6 +82,8 @@ export class LimitWait {
   readonly #refused = new Map<string, Refusal>()
   /** Before this it goes on with no login. For one that it waited for in vain, `#notBeforeOf` is later. */
   #notBefore: number
+  /** The user chose with what it goes on after it had stopped. */
+  #isChosen = false
   /** How often in a row it waited in vain, for a start that was refused at once or a reset that did not come, since when. */
   readonly #inVain: Map<string, InVain> // by login
 
@@ -129,15 +134,16 @@ export class LimitWait {
   /**
    * With which login the chat goes on, its own or one that Vecdo may take in its place, and what it waits for until then:
    * for the one that can go on first. `wait` is `null` once it may go on, by what is known of that login. One that the
-   * user has paused by then only comes where there is no other.
+   * user has paused by then only comes where there is no other. `nobody`: it worked with an API key, with which it does not
+   * go on, and nobody knows of a login that will.
    */
-  stands(now = Date.now()): { turn: Turn; wait: Wait | null } {
+  stands(now = Date.now()): { turn: Turn; wait: Wait | null; nobody?: boolean } {
     this.#putRight(now)
     const turn = this.#store.goesOnAs(this.#failed)
     const own = this.#store.getAccount(turn.accountId)
     const others = mayTakeOver(this.#store, turn.chatId, own, turn.model)
     const each = [
-      ...(own.removedAt === null ? [{ account: own, wait: this.#waitFor(own, turn, now) }] : []),
+      ...(this.#mayStay(own) ? [{ account: own, wait: this.#waitFor(own, turn, now) }] : []),
       ...others.flatMap((account) => {
         const wait = this.#waitForOther(account, turn, now)
         return wait === undefined ? [] : [{ account, wait }]
@@ -147,13 +153,22 @@ export class LimitWait {
       wait === null ? Number.NEGATIVE_INFINITY : (wait.until ?? Number.POSITIVE_INFINITY)
     const free = each.filter(({ account, wait }) => !isPaused(account, wait?.until ?? now))
     const [first] = (free.length > 0 ? free : each).toSorted((a, b) => (time(a) === time(b) ? 0 : time(a) - time(b)))
-    if (!first) return { turn, wait: { accountId: own.id, until: null } }
+    if (!first) return { turn, wait: { accountId: own.id, until: null }, nobody: own.kind === 'key' }
     const { account, wait } = first
     const goesOn = { ...turn, accountId: account.id }
     // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
     if (wait === null && isFull(this.#store, turn.chatId))
       return { turn: goesOn, wait: { accountId: account.id, until: null, waitsFor: 'agents' } }
     return { turn: goesOn, wait }
+  }
+
+  /** Whether it goes on with its own account at all: with an API key only when the user chose it after it had ended here. */
+  #mayStay(own: Account): boolean {
+    if (own.kind === 'login') return own.removedAt === null
+    const { chatId, accountId, endedAt } = this.#failed
+    const chosen = this.#store.chosenFor(chatId)
+    const isSince = chosen?.accountId === own.id && (own.id !== accountId || chosen.at > (endedAt ?? 0))
+    return isSince && staysOnKey(this.#store, chatId, own)
   }
 
   /** A clock that was ahead when the limit stopped the chat, and is right again, makes it wait no longer than it would. */
@@ -181,6 +196,7 @@ export class LimitWait {
 
   /** The user chose with what it goes on: what refused it before does not count for that, and it goes on in a moment. */
   chosen(now = Date.now()): void {
+    this.#isChosen = true
     this.#refused.clear()
     this.#notBefore = now + this.#times.afterMs
     for (const inVain of this.#inVain.values()) inVain.at = 0
@@ -189,15 +205,18 @@ export class LimitWait {
   /** What is in the way of its own login now. */
   #waitFor(account: Account, turn: Turn, now: number): Wait | null {
     const accountId = account.id
-    if (account.info && !account.info.signedIn) return { accountId, until: null, waitsFor: 'signIn' }
     // A reset that comes before it may be tried again is no time at which it goes on.
     const first = this.#notBefore - this.#times.afterMs
+    // A key has no limit that resets, nor a sign-in.
+    if (account.kind === 'key') return now < this.#notBefore ? { accountId, until: first, waitsFor: 'soon' } : null
+    if (account.info && !account.info.signedIn) return { accountId, until: null, waitsFor: 'signIn' }
     const then = (until: number | null) => (until === null ? null : Math.max(until, first))
     const used = this.#usedUp(account, turn, now)
     if (used) return { accountId, ...used, until: then(used.until) }
     const refusal = this.#refused.get(accountId)
     if (refusal && !this.#isOver(refusal, account, turn, now)) return { accountId, until: then(refusal.until) }
-    return now < this.#notBefore ? { accountId, until: first } : null
+    if (now >= this.#notBefore) return null
+    return { accountId, until: first, ...(this.#isChosen ? { waitsFor: 'soon' as const } : {}) }
   }
 
   /** The same of another login. `undefined`: nobody knows when it can go on, so nothing waits for it. */
@@ -226,8 +245,10 @@ export class LimitWait {
   #usedUp(account: Account, { chatId, model }: Turn, now: number): Pick<Wait, 'until' | 'waitsFor'> | null {
     const limits = account.info?.limits ?? []
     const at = now - this.#times.afterMs
-    if (limits.length > 0 && percentLeft(limits, model, at) === 0) return { until: resetOf(account, model, at) }
-    if (keptFrom(this.#store, chatId, account, model) === null) return null
+    // A window that has reset since its CLI told of it counts as unused: that is asked again before anything begins.
+    const left = percentLeft(limits, model, at)
+    if (left === 0) return { until: resetOf(account, model, at) }
+    if (keptFrom(this.#store, chatId, account, model, left) === null) return null
     return { until: tightestLimit(limits, model, at)?.resetsAt ?? null, waitsFor: 'kept' }
   }
 

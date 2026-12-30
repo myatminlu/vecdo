@@ -8,7 +8,7 @@ import { BotMark } from '../bot/BotMark.tsx'
 import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { accountColour, Button, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { AccountTile, accountColour, Button, Dot, Icon, projectIcon } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { leftLine, markOf, standsWords } from '../parts/task-marks.ts'
 import { PermissionHere } from '../permission/FullPermission.tsx'
@@ -138,7 +138,7 @@ export function ProjectHome({
                     open(task.workspace.id, taskActions(task), event.currentTarget)
                   }}
                 >
-                  {account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />}
+                  {account ? <AccountTile account={account} /> : <span className={styles.noTile} />}
                   <TaskMark
                     is={markOf(task.chat)}
                     colour={account ? accountColour(account) : 'var(--status-running)'}

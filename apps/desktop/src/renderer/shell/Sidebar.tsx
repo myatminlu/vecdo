@@ -31,7 +31,7 @@ import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { FilterChips, FilteredOut, filterRow } from '../parts/Filter.tsx'
 import type { Filter } from '../parts/filtering.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { accountColour, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { AccountTile, accountColour, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
@@ -1062,9 +1062,9 @@ function filtersOf(
     },
     {
       ...{ one: 'account', many: 'accounts', chosen: view.accounts, none: 'No task has run on an account yet' },
-      options: accounts.map(({ id, label, family }) => ({
-        ...{ id, name: label, detail: FAMILY_NAMES[family] },
-        lead: <Tile name={label} family={family} />,
+      options: accounts.map((account) => ({
+        ...{ id: account.id, name: account.label, detail: FAMILY_NAMES[account.family] },
+        lead: <AccountTile account={account} />,
       })),
       onChoose: (accounts) => keep({ ...view, accounts }),
     },

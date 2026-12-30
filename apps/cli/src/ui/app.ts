@@ -186,7 +186,10 @@ class App {
   readonly #edit: (before: string, name: string) => Promise<string>
   readonly #copy: (text: string) => Promise<void>
   readonly #tui: TUI
-  readonly #transcript = new Transcript((id) => this.#nameOf(id))
+  readonly #transcript = new Transcript(
+    (id) => this.#nameOf(id),
+    (id) => this.#accounts.some((account) => account.id === id && account.kind === 'key'),
+  )
   readonly #slot = new Container()
   readonly #prompt: Prompt
   readonly #left = Promise.withResolvers<void>()
@@ -419,7 +422,7 @@ class App {
   #leftOf(account: Account): string {
     if (account.kind === 'key') {
       const { left, isLow } = describeBudget(account)
-      const text = `API key, ${dollars(left)} left`
+      const text = left === null ? 'API key, asks before it spends' : `API key, ${dollars(left)} left`
       return isLow ? amber(text) : text
     }
     if (!account.info?.limits.length) return ''
@@ -854,7 +857,11 @@ class App {
       description: 'go on with everything that is paused',
       run: (word) => this.#unpause(word?.trim() ?? ''),
       complete: () => [
-        { value: 'key', label: 'key', description: 'also what works with an API key, which costs money' },
+        {
+          value: 'key',
+          label: 'key',
+          description: 'also what works with an API key without a budget, which costs money',
+        },
         { value: 'anyway', label: 'anyway', description: 'also when the internet is not there' },
       ],
     },
@@ -923,7 +930,7 @@ class App {
     {
       name: 'budget',
       argument: '<dollars>',
-      description: 'what may be spent with this API key in a month',
+      description: 'the monthly budget of this API key: as far as that nobody is asked for money',
       run: (dollars) => this.#budget(dollars),
     },
     { name: 'help', description: 'keys and commands', run: () => this.#help() },

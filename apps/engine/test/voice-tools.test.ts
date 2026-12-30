@@ -440,15 +440,16 @@ test('what changed while the words were on the screen counts: a pause, and a log
   await use('message_task', { task: 'Login page', words: 'Go on' })
   expect(action()).toMatchObject({ why: null })
   const real = store.getAccount.bind(store)
-  const asKey = vi.spyOn(store, 'getAccount').mockImplementation((id) => ({ ...real(id), kind: 'key' }))
+  // Also with a budget, as far as which nobody is asked else: words that a program heard spend nothing without a click.
+  const asKey = vi.spyOn(store, 'getAccount').mockImplementation((id) => ({ ...real(id), kind: 'key', budget: 20 }))
   expect(await click()).toMatchObject({ state: 'failed', why: '"Parrot" is an API key, which costs money.' })
   expect(startedIn(login.events)).toHaveLength(1)
   // Said again, the user sees it before they click.
   await use('message_task', { task: 'Login page', words: 'Go on' })
   expect(action()?.why).toBe('"Parrot" is an API key, which costs money.')
   expect(await click()).toMatchObject({ state: 'done' })
-  asKey.mockRestore()
   await ended(login.events, 2)
+  asKey.mockRestore()
 
   // Everything is paused while the folder of the new task is made: nothing of it stays.
   await use('new_task', { name: 'Search', words: 'Make it fast' })

@@ -200,3 +200,7 @@ export function writeDatabase(dataDir: string, change: (db: Database.Database) =
     db.close()
   }
 }
+
+/** Leaves the API keys without a budget for a month, which only an older Vecdo could have made. While no engine runs. */
+export const withoutBudget = (dataDir: string): void =>
+  writeDatabase(dataDir, (db) => void db.prepare('update account set budget = null').run())

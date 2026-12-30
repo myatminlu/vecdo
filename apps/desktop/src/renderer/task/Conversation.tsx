@@ -80,7 +80,7 @@ import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
-import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { AccountTile, Button, Icon } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
@@ -217,6 +217,7 @@ export const Conversation = memo(function Conversation({
   secrets = null,
   skills = null,
   onOpenSkill,
+  limitCard = false,
   onRef,
   chatId = '',
   agent,
@@ -291,6 +292,8 @@ export const Conversation = memo(function Conversation({
   skills?: { name: string; description: string }[] | null
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill?: (name: string) => void
+  /** The card above the composer says why the chat does not go on after a limit, so its note does not say it once more. */
+  limitCard?: boolean
   /** Opens what the user picked with "@" or "/" in a message to Vecdo Bot. */
   onRef?: (ref: Reference) => void
   /** Which chat it is, for replies to its messages. */
@@ -738,7 +741,7 @@ export const Conversation = memo(function Conversation({
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
               // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
-              if (block.superseded || block.left?.decisionId) return null
+              if (block.superseded || block.left?.decisionId || (limitCard && block.atLimit && block.open)) return null
               return (
                 <LeftCard
                   key={block.id}
@@ -894,7 +897,8 @@ export const Conversation = memo(function Conversation({
               }
               if (note.kind === 'waits') {
                 const go = block.key === lastKey ? onContinue : null
-                return <AtLimit key={block.key} note={note} name={nameOf(note.accountId).name} onGo={go} copy={copy} />
+                const id = note.over ? (note.reached ?? note.accountId) : note.accountId
+                return <AtLimit key={block.key} note={note} name={nameOf(id).name} onGo={go} copy={copy} />
               }
               if (note.kind === 'paused') {
                 const who = `${pausedBy(note)}${note.by === 'account' ? ',' : ''}`
@@ -1728,11 +1732,7 @@ function Note({ account = null, children }: { account?: Account | null; children
   const [open, setOpen] = useState(false)
   const [first = '', ...rest] = children.split('\n')
   const more = rest.join('\n').trim()
-  const icon = (
-    <span className={styles.noteIcon}>
-      {account ? <Tile name={account.label} family={account.family} /> : <StillV />}
-    </span>
-  )
+  const icon = <span className={styles.noteIcon}>{account ? <AccountTile account={account} /> : <StillV />}</span>
   if (!more) {
     return (
       <div className={styles.note}>
@@ -1867,7 +1867,7 @@ function Ended({
 
 /**
  * The line of a chat that a limit stopped and that goes on by itself: for which login it waits and until when, and what
- * the user can do. Once it has gone on, only that the limit was reached.
+ * the user can do. Once it has gone on, only that the limit was reached. `name`: of the account that this is about.
  */
 function AtLimit({
   note,

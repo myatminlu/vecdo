@@ -190,7 +190,7 @@ async function endOf(note: Extract<Block, { type: 'note' }>['note']): Promise<st
   return renderToStaticMarkup(
     createElement(Conversation, {
       blocks: [{ type: 'note', key: 'n1', note }],
-      nameOf: () => ({ name: 'Echo', account: null }),
+      nameOf: (id) => ({ name: id === 'key' ? 'Work key' : 'Echo', account: null }),
       turn: null,
       folder: null,
       onContinue: () => {},
@@ -225,6 +225,10 @@ test('a chat at a limit says for which login it waits and when it goes on, and o
   const over = await endOf({ ...line, waitsFor: 'kept', over: true })
   expect(over).toContain('Echo reached its limit at ')
   expect(over).not.toContain('Continue')
+  // An API key at the end of its budget: the chat waits for another account, and it was the key that stopped it.
+  const key = { ...line, reached: 'key' }
+  expect(await endOf(key)).toContain(`Echo is at its limit. ${goesOnAt(until)}`)
+  expect(await endOf({ ...key, over: true })).toContain('Work key reached its limit at ')
 })
 
 /** The row, the banner and the dialogs as the window shows them, with an engine that answers what the test says. */

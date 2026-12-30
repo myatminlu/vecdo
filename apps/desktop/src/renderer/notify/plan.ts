@@ -10,6 +10,7 @@ import {
   todoOf,
   type VecdoBot,
   type WaitsFor,
+  wholeCents,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
 import { asideTitle } from '../bot/aside.ts'
@@ -57,7 +58,7 @@ export interface Seen {
   goals?: ReadonlySet<string>
   /**
    * What the user handed over with everything and is not asked about: nothing of it calls them, nor do the keys that it
-   * spends. They hear of it once a day (`botNotes`), and only a decision that waits for them still counts.
+   * spends (`budgetNotes`). They hear of it once a day (`botNotes`), and only a decision that waits for them still counts.
    */
   unasked?: Unasked | null
 }
@@ -67,8 +68,6 @@ const QUICK = new Set<Decision['category']>(['push', 'publish', 'deploy', 'tool'
 /** How many options of a question become buttons. More would not fit. */
 const BUTTONS = 5
 const BODY = 180
-/** Of the monthly budget of a key. */
-const THRESHOLDS = [0.8, 1]
 
 const short = (text: string) => {
   const line = text.replace(/\s+/g, ' ').trim()
@@ -265,24 +264,43 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
       })
     }
   }
-
-  if (prefs.kinds.budget && !quiet) {
-    const spentBefore = new Map(before.accounts.map(({ id, spent }) => [id, spent]))
-    for (const account of after.accounts) {
-      const { budget, spent, kind } = account
-      const was = spentBefore.get(account.id)
-      if (kind !== 'key' || !budget || was === undefined) continue
-      const crossed = THRESHOLDS.filter((part) => was < budget * part && spent >= budget * part).at(-1)
-      if (crossed === undefined) continue
-      show.push({
-        id: `budget:${account.id}:${crossed}`,
-        title: crossed >= 1 ? `${account.label} has used its budget` : `${account.label} has used 80% of its budget`,
-        body: `${dollars(spent)} of ${dollars(budget)} this month.`,
-        ...{ sound: prefs.sound, actions: [], reply: false, group: 'budget' },
-      })
-    }
-  }
   return { show, close }
+}
+
+/** What was told of the budgets of keys on this computer: when, by the ids of the accounts. */
+export type BudgetsTold = Readonly<Record<string, number>>
+
+/**
+ * That a key has used 80% of its budget for the month, and that all of it is used and its tasks have stopped: each once,
+ * as the engine says it (`Account.budgetTold`), also when no app was open then, or this one started again since. While
+ * the user handed over everything it calls them no more than the rest: what was spent is in the summary of the day.
+ */
+export function budgetNotes(
+  accounts: readonly Account[],
+  last: BudgetsTold,
+  prefs: NotePrefs,
+  unasked: boolean,
+  now = Date.now(),
+): { show: Note[]; last: BudgetsTold } {
+  const show: Note[] = []
+  const told: Record<string, number> = {}
+  for (const { id, label, spent, budgetTold } of accounts) {
+    const before = last[id]
+    // Kept also while nothing is told now: with the budget of before comes back what was told of it.
+    const at = budgetTold?.at ?? before
+    if (at === undefined) continue
+    told[id] = at
+    if (!budgetTold || at === before || now - at >= OLD_MS || unasked || !prefs.kinds.budget) continue
+    const { part, budget } = budgetTold
+    const used = `${dollars(wholeCents(spent))} of ${dollars(budget)} spent this month.`
+    show.push({
+      id: `budget:${id}:${part}`,
+      title: part === 100 ? `${label} has used its budget` : `${label} has used 80% of its budget`,
+      body: part === 100 ? `${used} Its tasks stopped, and nothing is lost.` : used,
+      ...{ sound: prefs.sound, actions: [], reply: false, group: 'budget' },
+    })
+  }
+  return { show, last: told }
 }
 
 /** What Vecdo Bot told last on this computer, each by its time, so that it is told once, also after a restart. */

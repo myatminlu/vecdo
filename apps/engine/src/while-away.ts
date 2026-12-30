@@ -1,4 +1,5 @@
 import {
+  AFTER_RESET_MS,
   type AwayTrouble,
   answeredItself,
   asksIn,
@@ -6,6 +7,7 @@ import {
   type BotAway,
   type Chat,
   type Decision,
+  isUsedUp,
   stoppedBy,
   type TaskIs,
   type Turn,
@@ -378,6 +380,11 @@ export function endedAs(
     return { ...stands, is: 'watches', what: 'Waits for a place among the agents of Vecdo Bot' }
   if (waits.waitsFor === 'signIn')
     return { ...stands, is: 'needs', what: 'Stopped at a limit, and its account is signed out now' }
+  // It waits for no limit any more, only for a moment.
+  if (waits.waitsFor === 'soon') {
+    const until = waits.until === null ? null : waits.until + AFTER_RESET_MS
+    return { ...stands, is: 'watches', what: 'Goes on with the account that was chosen for it', until }
+  }
   const isOver = waits.until !== null && waits.until < now
   const until = isOver ? null : waits.until
   const is = isOver ? 'needs' : 'watches'
@@ -555,8 +562,9 @@ function keysNearlyUsed(store: Store, from: number, to: number): AwayTrouble[] {
     const account = accounts.get(accountId)
     if (!account?.budget) return []
     const used = Math.floor((account.spent / account.budget) * 100)
-    if (used < NEARLY_USED) return []
-    const isUsed = used >= 100
+    // Used up is also what leaves no room for one more step, see key-budget.ts.
+    const isUsed = isUsedUp(account)
+    if (!isUsed && used < NEARLY_USED) return []
     return [
       {
         ...{ tone: isUsed ? 'stands' : 'look', name: inLine(account.label, 80), project: null },

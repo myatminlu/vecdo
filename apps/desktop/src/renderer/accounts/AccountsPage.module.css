@@ -215,6 +215,11 @@
   animation: vecdo-fade var(--motion-fast) ease-out;
 }
 
+/* The budget of a key, while the user changes it. */
+.budgeting {
+  composes: signingIn;
+}
+
 /* Its CLI is signed in as someone else now: what the account is, and the two ways on. */
 .changed {
   display: flex;
@@ -274,6 +279,15 @@
 .planOut {
   composes: plan;
   color: var(--status-waiting);
+}
+
+/* The budget of a key, and beside it the way to change it. */
+.budget {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
 }
 
 .now {
@@ -562,7 +576,8 @@
   }
 
   .names[data-pause] .plan,
-  .names[data-pause] .planOut {
+  .names[data-pause] .planOut,
+  .names[data-pause] .budget {
     display: none;
   }
 }

@@ -241,7 +241,7 @@ export function BotPage(props: PageProps) {
           <ul className={styles.emptyList}>
             <li>It changes no code itself, and answers for you only what can be undone.</li>
             <li>Money, passwords, releases and the main branch stay yours.</li>
-            <li>It and its tasks use only the accounts you tick, never an API key.</li>
+            <li>It and its tasks use only the accounts you tick, and a task an API key only when you tick that too.</li>
             <li>One button stops it and everything it started.</li>
           </ul>
           <Button look="ember" onClick={onSettings}>

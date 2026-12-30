@@ -176,7 +176,8 @@ export async function pauseTasks(
 
 /**
  * Goes on with paused tasks, with all when none is chosen, each on the account, model and effort it had. Without the
- * internet nothing goes on unless `anyway`. A task on an API key, which costs money, goes on only with `keys`.
+ * internet nothing goes on unless `anyway`. A task on an API key without a monthly budget goes on only with `keys`, because
+ * nobody has said yet what it may spend.
  */
 export async function resumeTasks(
   client: EngineClient,
@@ -211,7 +212,9 @@ export async function resumeTasks(
   for (const { chatId, title, why } of answer.failed) lines.push(`${name(chatId, title)} could not go on: ${why}`)
   if (withKeys.length > 0) {
     const tasks = withKeys.map(({ chatId, title, account }) => `${name(chatId, title)} (${account})`)
-    lines.push(`Still paused, because an API key costs money: ${tasks.join(', ')}. Go on with them too: ${how('key')}`)
+    lines.push(
+      `Still paused, because an API key costs money and theirs has no monthly budget: ${tasks.join(', ')}. Go on with them too: ${how('key')}`,
+    )
   }
   // After "Pause all" only going on with everything ends the hold, not the tasks that go on one by one.
   if (answer.pause.all !== null)
