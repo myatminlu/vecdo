@@ -203,6 +203,8 @@ test('a place of git counts however its name is written, and whatever gives it',
     return [name, `${start}""${end}`, `'${start}'${end}`, `"${name}"`, `${start}\\${end}`]
   })
   const lines = names.flatMap((name) => [
+    // Words of zsh, bash and sh in front of it leave it what it is.
+    ...['noglob', 'nocorrect', '-', 'command', 'builtin'].map((before) => `${before} export ${name}=${place}`),
     ...[
       `export ${name}=${place}`,
       `declare -x ${name}=${place}`,

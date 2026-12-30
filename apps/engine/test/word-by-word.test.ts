@@ -40,3 +40,27 @@ for (const [kind, lines] of Object.entries(RUNS))
   test(`${kind} goes by itself`, () => {
     expect(lines.filter((line) => !goes(line, true))).toEqual([])
   })
+
+test('a script with a variable in its name counts as each script of the project that it may be', () => {
+  const scripts = {
+    'check:lint': 'biome check',
+    'check:types': 'tsc --noEmit',
+    'db:seed': 'node seed.js',
+    'db:clear': 'dropdb -h db.example.com shop',
+  }
+  writeFileSync(join(folder, 'package.json'), JSON.stringify({ scripts }))
+  const names = (start: string) => [`${start}:$X`, `"${start}:$X"`, `${start}:\${X}`]
+  const free = names('check').flatMap((name) => [
+    `pnpm ${name}`,
+    `yarn ${name} > "$LOGS/$X.log"`,
+    `cd . && npm run ${name}`,
+  ])
+  expect(free.filter((line) => !goes(line, true))).toEqual([])
+  // One of them is asked, none is called so, nobody can read them first, or the line may write others.
+  const asked = [...names('db'), ...names('web'), '$X', 'c$X'].flatMap((name) => [
+    ...[`pnpm ${name}`, `X=$(cat x); pnpm ${name}`, `read X < x; yarn ${name} > out.log`],
+  ])
+  const written = ['cat a > package.json', 'cat a > "$F"', 'cp a package.json', 'node a.js', 'pnpm pkg set a=b']
+  asked.push(...written.map((before) => `${before}; pnpm check:$X`), 'X=$(cat x); pnpm check:$X')
+  expect(asked.filter((line) => goes(line, true))).toEqual([])
+})

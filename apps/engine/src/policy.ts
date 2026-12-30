@@ -74,7 +74,7 @@ import {
   spacedOut,
   ownWords as wordsWithoutFiles,
 } from './shell.ts'
-import { kubectlWords, UNKNOWN } from './shows-only.ts'
+import { isHarmlessName, kubectlWords, showsAlways, UNKNOWN } from './shows-only.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, type Fill, isUnseen } from './sql.ts'
 import { knowsHost } from './ssh-hosts.ts'
 import { temporaryOf } from './temporaries.ts'
@@ -763,15 +763,20 @@ function lineConcerns(
       // asked in the line of the agent itself, like in sh -c, but not in a file of its own, where it is usual (S-10).
       // For whoever is shown what runs, not of ( … ) > "$LOG", which has no word of its own but the name of its output.
       const isCall = dialect === 'sh' && (!standing || ownWords(call).own.length > 0)
-      const given = isCall ? namedByVariable(call, command) : undefined
+      const byName = isCall ? namedByVariable(call, command) : undefined
+      const scripts = byName === null ? scriptsLike(call, at) : null
+      const given = scripts ?? byName
       const named = isCall && given === undefined ? namedByInput(call, at) : given
       const judge = () => {
         const judged = concernsOf(named ?? '', folders, at.folder, depth + 1, computer, dialect, doubtful)
         for (const one of judged) if (one.told !== undefined) again.add(one)
         return judged
       }
-      if (typeof named === 'string') found.push(...(standing ? each(call, judge) : judge()))
-      else if (named === null && depth === 0) {
+      const judged = typeof named === 'string' ? (standing ? each(call, judge) : judge()) : []
+      found.push(...judged)
+      // One of the scripts that it may be nobody can read first, so nobody knows what it is.
+      const isHidden = named === null || (scripts !== null && judged.some(({ title }) => title === UNREADABLE))
+      if (isHidden && depth === 0) {
         const says = hidesAsked(call, command, at, dialect)
         found.push(alwaysAsked(unreadable(wordsShown(call.words)), says?.length === 0 ? null : { says }))
       } else if (depth === 0 && dialect === 'powershell' && hidesWhatRuns(call)) {
@@ -5537,6 +5542,51 @@ function namedByVariable(call: Call, line: string): string | null | undefined {
   const { own, ran } = ownWords(call)
   // Once for the same words in a line, as each call of a long line read them again, as the review of 9b42fc4 found.
   return once(`named by variable ${own.join('\0')}`, line, () => namedByVariableOf(own, ran, line))
+}
+
+/** The package managers, whose own commands have no : in them, and what may stand between one and a script. */
+const MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
+const BEFORE_SCRIPT = new Set(['-s', '--silent', 'run', 'run-script'])
+/** Whether nothing else in a line may write a package.json, so that its scripts are those that are there now. */
+function keepsManifest(own: Call, line: string): boolean {
+  const mayBe = (file: string) => {
+    const from = file.lastIndexOf('$')
+    if (from < 0) return basename(file) === 'package.json'
+    const dot = file.indexOf('.', from)
+    return 'package.json'.endsWith(dot < 0 ? '' : file.slice(dot))
+  }
+  const words = ownWords(own).own.join('\0')
+  return callsOf(line, 'sh').every((call) => {
+    const { own: each } = ownWords(call)
+    const [program = ''] = each
+    const isKnown = program === '' || each.join('\0') === words || WRITES_NO_FILE.has(program) || showsAlways(program)
+    return isKnown && !(call.outputs ?? []).some(mayBe)
+  })
+}
+
+/**
+ * All scripts of the project that a call may mean whose script begins with a known name and goes on with a variable, like
+ * pnpm check:$c, each in a line of its own. `null` where Vecdo cannot tell them.
+ */
+function scriptsLike(call: Call, at: Place): string | null {
+  const words = ownWords(call).own
+  const [program = ''] = words
+  const n = words.findIndex((word, at) => at > 0 && !BEFORE_SCRIPT.has(word))
+  const name = words[n] ?? ''
+  const starts = [name.indexOf('$'), name.indexOf('`')].filter((at) => at >= 0)
+  const start = Math.min(...starts)
+  if (!MANAGERS.has(program) || starts.length === 0 || at.unsure || !name.slice(0, start).includes(':')) return null
+  if (!keepsManifest(call, at.line ?? '')) return null
+  const scripts = projectJson(join(at.folder, 'package.json'))?.scripts
+  const names = scripts && typeof scripts === 'object' ? Object.keys(scripts) : []
+  const found = names.filter((script) => script.startsWith(name.slice(0, start)))
+  if (found.length === 0 || found.length > MOST_LOOPED) return null
+  const [before, behind] = [words.slice(0, n), words.slice(n + 1)].map((part) => wordsShown(part))
+  // Once as it stands there, and once with what else the variable may add, which nobody can read first.
+  return found
+    .flatMap((script) => ['', name.slice(start)].map((more) => [before, wordsShown([script]), more, behind]))
+    .map((line) => line.filter(Boolean).join(' '))
+    .join('\n')
 }
 
 /** How many lines the words of loops may make of one call, see `namedByVariableOf`. */
@@ -11769,6 +11819,16 @@ const MAY_GIVE = new Set(
   `eval source . trap alias enable builtin exec command coproc select mapfile readarray getopts let autoload zmodload
   function set`.split(/\s+/),
 )
+/** Programs that give the shell no variable, nor run a word behind them in it: all others may, like noglob export X=1. */
+const LEAVES_SHELL = new Set(
+  `git cd pwd pushd popd echo true false : test [ ls cat head tail wc grep sort uniq cut tr sed awk date sleep mktemp mkdir
+  touch basename dirname realpath readlink which rm rmdir cp mv ln chmod tar find diff tee xargs node npm npx pnpm yarn bun
+  python python3 make sh bash zsh exit return sudo timeout fi done esac }
+  vitest jest tsc biome eslint prettier playwright vite next turbo tsx deno uv uvx pytest pip pip3 ruff cargo rustc go swift
+  xcodebuild gradle mvn java javac kotlinc ruby bundle php composer perl cmake gcc cc clang gh jq rg fd curl wget docker rsync
+  ssh scp sqlite3 psql mysql du df ps kill wait stat file touch open unzip zip gzip gunzip shasum sha256sum md5 uname whoami
+  id hostname seq yes tty clear lsof pgrep pkill brew nice nohup time`.split(/\s+/),
+)
 const isOfName = (letter: string) =>
   letter === '_' || (letter >= '0' && letter <= '9') || letter.toLowerCase() !== letter.toUpperCase()
 
@@ -11794,8 +11854,8 @@ function movesGit(line: string): boolean {
     return true
   }
   return calls.some((call) => {
-    const words = [...call.words]
-    if (words.some(isGivenIn)) return true
+    const words = [...wordsWithoutFiles(call)]
+    if ([...call.words, ...(call.inputs ?? []), ...(call.outputs ?? [])].some(isGivenIn)) return true
     const isValue = (word: string) => ASSIGNMENT.test(word)
     const nameOf = (word: string) => (word.split('=')[0] ?? '').split('+')[0] ?? ''
     while (isValue(words[0] ?? '')) if (mayBe(nameOf(words.shift() ?? ''))) return true
@@ -11803,7 +11863,8 @@ function movesGit(line: string): boolean {
     if (program === 'set')
       return rest.some((word) => word !== 'pipefail' && (!word.startsWith('-') || word.includes('A')))
     if (program.includes('$') || program.includes('`') || MAY_GIVE.has(program)) return true
-    if (!GIVES.has(program)) return false
+    // A path is always a program of its own, which cannot change the shell that starts it.
+    if (!GIVES.has(program)) return program !== '' && !program.includes('/') && !LEAVES_SHELL.has(program)
     if (program === 'for') return mayBe(rest[0] ?? '')
     if (program === 'printf')
       return rest.some((word, n) => word.startsWith('-v') && mayBe(word.slice(2) || (rest[n + 1] ?? '')))
@@ -12925,23 +12986,50 @@ function isNamedFile(word: string, at: Place): boolean {
   )
 }
 
-/**
- * Whether Vecdo can tell what comes into a call: files by their whole names, or the dump of a database, handed on by
- * programs that it knows. What env or a script prints may have passwords and keys in it.
- */
-function isKnownData(call: Call | undefined, at: Place): boolean {
-  if (call === undefined) return false
-  if (call.stdin !== '' || !(call.inputs ?? []).every((file) => isNamedFile(file, at))) return false
-  if (!call.piped) return true
-  const { producer } = call
-  if (!producer) return false
-  const [program = '', ...words] = ownWords(producer).own
+/** Whether what a program prints is known: the dump of a database, or files by their whole names, packed or not. */
+function isSource(call: Call, at: Place): boolean {
+  const [program = '', ...words] = ownWords(call).own
   if (DUMPS.has(program)) return true
   const isKnown = (word: string) =>
     word === '-' ||
     (word.startsWith('-') ? [...word.slice(1)].every((letter) => PACKS_WITH.has(letter)) : isNamedFile(word, at))
-  return HANDS_ON.has(program) && words.every(isKnown) && isKnownData(producer, at)
+  return HANDS_ON.has(program) && words.every(isKnown) && comesFromSource(call, at)
 }
+const comesFromSource = (call: Call, at: Place): boolean =>
+  call.stdin === '' &&
+  (call.inputs ?? []).every((file) => isNamedFile(file, at)) &&
+  (!call.piped || (call.producer !== undefined && isSource(call.producer, at)))
+
+/** Programs that write no file, beside those that only show something. */
+const WRITES_NO_FILE = new Set(['cd', 'mkdir', 'set', 'test', '[', 'date', 'ssh'])
+/** Whether a line writes no file but with what is known, so that a name in it has what stood there before. */
+function writesOnlyKnown(line: string, at: Place): boolean {
+  let calls: Call[]
+  try {
+    calls = callsIn(line)
+  } catch {
+    return false
+  }
+  return calls.every((call) => {
+    const { own } = ownWords(call)
+    const [program = ''] = own
+    if (DUMPS.has(program) || HANDS_ON.has(program)) return isSource(call, at)
+    // H=shop-1 alone, but not PATH=., by which cat may be another program.
+    const isGiven = own.every((word) => ASSIGNMENT.test(word) && isHarmlessName(word.split('=')[0] ?? ''))
+    const isKnown = isGiven || WRITES_NO_FILE.has(program) || showsAlways(program)
+    return isKnown && (call.outputs ?? []).every((file) => file === '/dev/null')
+  })
+}
+
+/**
+ * Whether Vecdo can tell what comes into a call: files by their whole names, or the dump of a database, handed on by
+ * programs that it knows. What env or a script prints may have passwords and keys in it, also where the same line, or
+ * one that it stands in, writes it into a file first.
+ */
+const isKnownData = (call: Call | undefined, at: Place): boolean =>
+  call !== undefined &&
+  comesFromSource(call, at) &&
+  (judgedNow()?.lineList ?? [at.line ?? '']).every((line) => writesOnlyKnown(line, at))
 
 /** Names in a sentence, like a, b and c. */
 const listed = (names: readonly string[]) =>

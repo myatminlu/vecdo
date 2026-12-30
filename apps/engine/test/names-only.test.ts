@@ -143,7 +143,7 @@ test('the command of a program is what the loops and the variables of the line g
     'for c in status "log -1"; do git $c; done',
     'for c in sta; do for d in tus; do git "$c$d"; done; done',
     'for t in node python3; do command -v $t && $t --version; done',
-    // The file that it writes is no command, nor is a script of the project whose name nobody can read to its end.
+    // The file that it writes is no command.
     'pnpm -s test > "$LOGS/test.log"',
     'git -C web status > "$LOGS/$c.log"',
   ])
@@ -167,6 +167,7 @@ test('the command of a program is what the loops and the variables of the line g
     'select c in status push; do git $c origin main; done': 'hidden',
     'for c (status push) { git $c origin main }': 'hidden',
     'npm $X': 'hidden',
+    'pnpm check:$c > "$LOGS/$c.log"': 'hidden',
     'npm -s $X': 'hidden',
     'pnpm --silent $(cat command.txt)': 'hidden',
     'cargo +nightly $X': 'hidden',
@@ -174,7 +175,7 @@ test('the command of a program is what the loops and the variables of the line g
   // No more of them than a person would write.
   const many = (count: number) =>
     `for c in ${Array.from({ length: count }, (_, n) => `v${n}`).join(' ')}; do git $c; done`
-  stays({ [many(30)]: 'hidden', [many(50)]: 'hidden' })
+  stays({ [many(30)]: 'runs', [many(50)]: 'hidden' })
 })
 
 test('a value that zsh splits into words is a command like one that sh splits', () => {
