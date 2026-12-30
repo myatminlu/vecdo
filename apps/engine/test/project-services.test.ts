@@ -74,7 +74,16 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
   const log = () => store.listPassed({}).passed.toReversed()
   const notices = (chatId: string) =>
     store.readEvents(chatId, 0, 1_000).flatMap(({ event }) => (event.type === 'notice' ? [event] : []))
-  return { docker, store, task, make, services: make(), log, notices, files, folders, inDocker }
+  const services = make()
+  /** Whether it is closed after so many minutes, in each of which Vecdo looks after it once. */
+  const isClosedAfter = async (minutes: number, by = services) => {
+    for (let n = 0; n < minutes; n++) {
+      await docker.wait(MINUTE)
+      await by.lookAfter()
+    }
+    return docker.done.includes('close')
+  }
+  return { docker, store, task, make, services, log, notices, files, folders, inDocker, isClosedAfter }
 }
 
 test('it opens Docker, waits until it is ready, starts the containers of the project, and says so once in the log', async () => {
@@ -738,43 +747,61 @@ test('where only Docker is needed, no container starts', async () => {
   expect(docker.done).toEqual(['open'])
 })
 
-test('what Vecdo opened stays open unless the user wants it closed again', async () => {
+test.each<[what: string, before: (docker: PretendDocker) => unknown]>([
+  [
+    'free memory',
+    (docker) => {
+      docker.short = 'memory'
+      docker.after(8 * HOUR + MINUTE, () => {
+        docker.short = 'free'
+      })
+    },
+  ],
+  ['Docker', (docker) => (docker.readyAfterMs = 8 * HOUR + MINUTE)],
+  [
+    'a container',
+    async (docker) => {
+      docker.opens()
+      await docker.wait(MINUTE)
+      docker.answersAfterMs['shop-postgres'] = 8 * HOUR + MINUTE
+    },
+  ],
+])('a computer that sleeps for hours takes nothing from the time in which Vecdo waits for %s', async (_, before) => {
   const { docker, services, task } = setup()
+  await before(docker)
+  // The lid is closed right after it began, and the rest takes a minute once it is open again.
+  docker.after(5_000, () => {
+    docker.now += 8 * HOUR
+  })
+  const { need, told } = task('shop')
+  expect(await services.bringUp(need())).toMatchObject({ ok: true })
+  expect(told.filter((one) => one.startsWith('YOU'))).toEqual([])
+})
+
+test('what Vecdo opened stays open unless the user wants it closed again', async () => {
+  const { services, task, isClosedAfter } = setup()
   const { need, ends } = task('shop')
   await services.bringUp(need())
   ends()
-  await docker.wait(5 * HOUR)
-  await services.lookAfter()
-  expect(docker.done).not.toContain('close')
+  expect(await isClosedAfter(5 * 60)).toBe(false)
 })
 
 test('it closes what it opened once the work is over and nobody uses it, and writes that down', async () => {
-  const { docker, services, task, store, log, make } = setup()
+  const { docker, services, task, store, log, make, isClosedAfter } = setup()
   store.changeSettings({ docker: { closes: true } } as never)
   // Docker itself starts some with it, which nobody asked for.
   docker.byItself = ['blog-db']
   const { need, ends, workspaceId } = task('shop')
   await services.bringUp(need())
-  await docker.wait(HOUR)
-  await services.lookAfter()
   // A turn that used it still works.
-  expect(docker.done).not.toContain('close')
+  expect(await isClosedAfter(60)).toBe(false)
   ends()
   await services.bringUp(need())
-  for (let n = 0; n < 9; n++) {
-    await docker.wait(MINUTE)
-    await services.lookAfter()
-  }
-  expect(docker.done).not.toContain('close')
+  expect(await isClosedAfter(10)).toBe(false)
   // Also a Vecdo that started again meanwhile knows that it was not the user, and looks for as long itself first.
   const again = make()
-  await again.lookAfter()
-  await docker.wait(9 * MINUTE)
-  await again.lookAfter()
-  expect(docker.done).not.toContain('close')
-  await docker.wait(2 * MINUTE)
-  await again.lookAfter()
-  expect(docker.done.at(-1)).toBe('close')
+  expect(await isClosedAfter(10, again)).toBe(false)
+  expect(await isClosedAfter(1, again)).toBe(true)
   expect(log().at(-1)).toMatchObject({ title: 'Close Docker Desktop?', by: 'settings', workspaceId })
   // That was Vecdo, not the user: the next work opens it.
   expect((await services.bringUp(need())).ok).toBe(true)
@@ -783,7 +810,7 @@ test('it closes what it opened once the work is over and nobody uses it, and wri
 
 test('it never closes what somebody uses, nor what the user opened', async () => {
   const closing = async (before: (docker: PretendDocker) => unknown, byUser = false) => {
-    const { docker, services, task, store } = setup()
+    const { docker, services, task, store, isClosedAfter } = setup()
     store.changeSettings({ docker: { closes: true } } as never)
     if (byUser) {
       docker.opens()
@@ -792,13 +819,8 @@ test('it never closes what somebody uses, nor what the user opened', async () =>
     const { need, ends } = task('shop')
     await services.bringUp(need())
     ends()
-    await docker.wait(HOUR)
     await before(docker)
-    for (let n = 0; n < 2; n++) {
-      await services.lookAfter()
-      await docker.wait(10 * MINUTE)
-    }
-    return docker.done.includes('close')
+    return isClosedAfter(60)
   }
   expect(await closing(() => {})).toBe(true)
   expect(await closing(() => {}, true)).toBe(false)
@@ -819,18 +841,11 @@ test('it never closes what somebody uses, nor what the user opened', async () =>
 })
 
 test('what somebody used a moment ago stays open for the whole time again, not only while they are connected', async () => {
-  const { docker, services, task, store } = setup()
+  const { docker, services, task, store, isClosedAfter } = setup()
   store.changeSettings({ docker: { closes: true } } as never)
   const { need, ends } = task('shop')
   await services.bringUp(need())
   ends()
-  const isClosedAfter = async (minutes: number) => {
-    for (let n = 0; n < minutes; n++) {
-      await docker.wait(MINUTE)
-      await services.lookAfter()
-    }
-    return docker.done.includes('close')
-  }
   expect(await isClosedAfter(8)).toBe(false)
   // The user looks into the database for a moment, a few minutes after the work.
   docker.connected.add(55432)
@@ -845,8 +860,42 @@ test('what somebody used a moment ago stays open for the whole time again, not o
   expect(await isClosedAfter(1)).toBe(true)
 })
 
+test('what Vecdo did not see itself counts for nothing, like while this was turned off or the computer slept', async () => {
+  const { docker, services, task, store, isClosedAfter } = setup()
+  const turns = (closes: boolean) => store.changeSettings({ docker: { closes } } as never)
+  turns(true)
+  const { need, ends } = task('shop')
+  await services.bringUp(need())
+  ends()
+  expect(await isClosedAfter(9)).toBe(false)
+  // The user turns it off, works with the database, and turns it on again right after that.
+  turns(false)
+  docker.connected.add(55432)
+  expect(await isClosedAfter(2)).toBe(false)
+  docker.connected.clear()
+  turns(true)
+  expect(await isClosedAfter(10)).toBe(false)
+  // The computer sleeps, and whoever wakes it may have come back to it.
+  await docker.wait(8 * HOUR)
+  expect(await isClosedAfter(10)).toBe(false)
+  // Its clock is put right, back or forward.
+  docker.now -= HOUR
+  expect(await isClosedAfter(10)).toBe(false)
+  docker.now += HOUR
+  expect(await isClosedAfter(10)).toBe(false)
+  // For a while nobody can tell what its program is.
+  const { program } = docker
+  docker.program = async () => null
+  expect(await isClosedAfter(5)).toBe(false)
+  docker.program = program
+  expect(await isClosedAfter(10)).toBe(false)
+  // A look that comes later than usual, like on a busy computer, is none of these.
+  await docker.wait(MINUTE)
+  expect(await isClosedAfter(1)).toBe(true)
+})
+
 test('after a restart of the computer the app is not the one that Vecdo opened, also when it has the same number', async () => {
-  const { docker, services, task, store } = setup()
+  const { docker, services, task, store, isClosedAfter } = setup()
   store.changeSettings({ docker: { closes: true } } as never)
   const { need, ends } = task('shop')
   await services.bringUp(need())
@@ -858,44 +907,34 @@ test('after a restart of the computer the app is not the one that Vecdo opened, 
   await docker.wait(2 * MINUTE)
   docker.opens()
   docker.program = async () => program
-  for (let n = 0; n < 3; n++) {
-    await docker.wait(HOUR)
-    await services.lookAfter()
-  }
-  expect(docker.done).not.toContain('close')
+  expect(await isClosedAfter(60)).toBe(false)
 })
 
 test('it stays open for every task that works with what runs in it, also for one that never had to ask', async () => {
-  const { docker, services, task, store, inDocker } = setup()
+  const { docker, services, task, store, inDocker, isClosedAfter } = setup()
   store.changeSettings({ docker: { closes: true } } as never)
   docker.byItself = ['blog-db']
   const { need, ends } = task('shop')
   await services.bringUp(need())
   ends()
-  await docker.wait(HOUR)
-  const isClosed = async () => {
-    await services.lookAfter()
-    return docker.done.includes('close')
-  }
   // The database runs already, so this one found it there.
   const second = task('shop')
-  expect(await isClosed()).toBe(false)
+  expect(await isClosedAfter(60)).toBe(false)
   second.ends()
   const blog = task('blog')
-  expect(await isClosed()).toBe(false)
+  expect(await isClosedAfter(60)).toBe(false)
   blog.ends()
   const builds = task('site')
   inDocker.add(builds.workspaceId)
-  expect(await isClosed()).toBe(false)
+  expect(await isClosedAfter(60)).toBe(false)
   // One that has nothing in it and does not use it is not asked for it.
   inDocker.clear()
-  expect(await isClosed()).toBe(false)
-  await docker.wait(10 * MINUTE)
-  expect(await isClosed()).toBe(true)
+  expect(await isClosedAfter(10)).toBe(false)
+  expect(await isClosedAfter(1)).toBe(true)
 })
 
 test('a container that the user started stays theirs when Docker starts again in the same app', async () => {
-  const { docker, services, task, store } = setup()
+  const { docker, services, task, store, isClosedAfter } = setup()
   store.changeSettings({ docker: { closes: true } } as never)
   const { need, ends } = task('shop')
   await services.bringUp(need())
@@ -905,19 +944,17 @@ test('a container that the user started stays theirs when Docker starts again in
   expect((await docker.look()).is).toBe('starting')
   expect((await services.bringUp(need())).ok).toBe(true)
   ends()
-  await docker.wait(HOUR)
-  await services.lookAfter()
-  expect(docker.done).not.toContain('close')
+  expect(await isClosedAfter(60)).toBe(false)
 })
 
 test('whoever needs it while it closes waits for that and gets it opened again', async () => {
-  const { docker, services, task, store } = setup()
+  const { docker, services, task, store, isClosedAfter } = setup()
   store.changeSettings({ docker: { closes: true } } as never)
   const { need, ends } = task('shop')
   await services.bringUp(need())
   ends()
-  await services.lookAfter()
-  await docker.wait(HOUR)
+  expect(await isClosedAfter(10)).toBe(false)
+  await docker.wait(MINUTE)
   let closed = () => {}
   docker.close = async () => {
     docker.done.push('close')

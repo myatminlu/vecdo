@@ -56,7 +56,8 @@ export class PretendDocker implements DockerHands {
       this.now = Math.max(this.now, each.at)
       each.does()
     }
-    this.now = until
+    // What happens meanwhile can be that the computer sleeps for hours, so that it is later than that by now.
+    this.now = Math.max(this.now, until)
     // As long as a real wait, for whoever waits beside this one.
     await new Promise((done) => setImmediate(done))
   }

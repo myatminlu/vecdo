@@ -71,6 +71,9 @@ export const SERVICE_TIMES: ServiceTimes = {
   ...{ showsMs: 20_000, leftMs: 480 * MINUTE, againMs: 10 * MINUTE, idleMs: 10 * MINUTE, tickMs: MINUTE },
 }
 
+/** The longest that it takes from one look to the next, also with a Docker that hangs. After more the computer slept. */
+const STEP_MS = 30_000
+
 /** An app that Vecdo opened itself, until it is closed. */
 interface Opened {
   app: string
@@ -262,6 +265,7 @@ export class ProjectServices {
   #needing = 0
   /** Since when Vecdo has seen that nobody uses what it opened. `null`: somebody did when it looked last. */
   #idleSince: number | null = null
+  #lookedAt = 0
   #timer: NodeJS.Timeout | null = null
   #ended = false
 
@@ -633,16 +637,31 @@ export class ProjectServices {
     return this.#untilReady(app)
   }
 
+  /**
+   * How long a wait takes, by the time from one question to the next. The computer may sleep meanwhile, like when its lid
+   * is closed, and what it had to do is not done by then: that time is none in which it waited.
+   */
+  #sinceNow(): () => number {
+    let at = this.#now()
+    let waited = 0
+    return () => {
+      const now = this.#now()
+      waited += Math.min(Math.max(now - at, 0), STEP_MS)
+      at = now
+      return waited
+    }
+  }
+
   /** Waits while the computer has too little memory or power for it, and gives up after a while. */
   async #untilRoom(app: string): Promise<string | null> {
     const { roomMs } = this.#times
-    const until = this.#now() + roomMs
+    const waited = this.#sinceNow()
     const told = new Set<Need>()
     for (;;) {
       const room = await this.#hands.room()
       if (room === 'free') return null
       const { short, waitsFor } = SHORT[room]
-      if (this.#ended || this.#now() >= until) {
+      if (waited() >= roomMs || this.#ended) {
         return `${asSentence(short)}. Vecdo waited ${minutes(roomMs)}, and did not open ${app}.`
       }
       if (this.#waiting.size === 0) return NOBODY
@@ -658,7 +677,7 @@ export class ProjectServices {
   }
 
   async #untilReady(app: string): Promise<string | null> {
-    const from = this.#now()
+    const since = this.#sinceNow()
     // One that waits for the user already gets only as long as it takes to see whether they were there meanwhile.
     const known = this.#kept.waits
     const patience = known ? Math.min(this.#times.showsMs, this.#times.readyMs) : this.#times.readyMs
@@ -671,7 +690,7 @@ export class ProjectServices {
       }
       if (this.#ended) return 'Vecdo stopped while it waited for Docker.'
       shown ||= now.is === 'starting'
-      const waited = this.#now() - from
+      const waited = since()
       if (now.is !== 'starting' && (shown || waited >= this.#times.showsMs)) {
         // The user closed it, like when they do not accept its terms, or it ended by itself. Neither is tried again.
         const leftUntil = this.#now() + this.#times.leftMs
@@ -789,7 +808,8 @@ export class ProjectServices {
     started: ServiceContainer[],
     { ports, guessed, signal }: Need,
   ): Promise<Map<string, Found>> {
-    const until = this.#now() + this.#times.healthyMs
+    const { healthyMs, settleMs, pollMs } = this.#times
+    const waited = this.#sinceNow()
     let settled = !started.some(({ health }) => health === null)
     for (;;) {
       const all = await this.#hands.containers()
@@ -817,11 +837,11 @@ export class ProjectServices {
       if (!waits && !settled) {
         // A port answers a moment before what is behind it does, and one without a check of its own does not say when.
         settled = true
-        await this.#wait(this.#times.settleMs)
+        await this.#wait(settleMs)
         continue
       }
-      if (!waits || signal.aborted || this.#ended || this.#now() >= until) return found
-      await this.#wait(this.#times.pollMs)
+      if (!waits || waited() >= healthyMs || signal.aborted || this.#ended) return found
+      await this.#wait(pollMs)
     }
   }
 
@@ -887,7 +907,8 @@ export class ProjectServices {
    * they want that, whether it can be closed again. That is so once no turn that used it works any more, nor a task of a
    * project that has something in it, and nothing runs in it but what came with it and what Vecdo started, to which
    * nobody is connected. All else keeps it open, also what Vecdo cannot tell. It has to see that for a while, each time
-   * that it looks, because the user may only have stopped for a moment, also while Vecdo itself was closed.
+   * that it looks, because the user may only have stopped for a moment, also while Vecdo itself was closed, the computer
+   * slept or they had turned this off.
    */
   async lookAfter(): Promise<void> {
     const { opened } = this.#kept
@@ -905,11 +926,19 @@ export class ProjectServices {
     if (opened.at < this.#hands.upSince()) return this.#keep({ opened: null })
     if (opened.program === null) this.#keepOpened({ program })
     else if (opened.program !== program) return this.#keep({ opened: null })
-    if (this.#store.getSettings().docker?.closes !== true) return
+    if (this.#store.getSettings().docker?.closes !== true) {
+      this.#idleSince = null
+      return
+    }
     const inUse = this.#isUsed(opened) || (await this.#isUsedByOthers(opened))
     if (busy()) return
-    this.#idleSince = inUse ? null : (this.#idleSince ?? this.#now())
-    if (this.#idleSince === null || this.#now() - this.#idleSince < this.#times.idleMs) return
+    const now = this.#now()
+    // A look may be late on a busy computer. After more than that, or with a clock that was put right, it begins anew.
+    const missed = now < this.#lookedAt || now - this.#lookedAt > 3 * this.#times.tickMs
+    this.#lookedAt = now
+    if (inUse) this.#idleSince = null
+    else if (missed || this.#idleSince === null) this.#idleSince = now
+    if (this.#idleSince === null || now - this.#idleSince < this.#times.idleMs) return
     const turn = this.#store.findTurn(opened.turns.at(-1) ?? '')
     const detail = `Vecdo had opened ${opened.app} itself, and nothing has needed it for a while.`
     const what = { category: 'tool' as const, title: `Close ${opened.app}?`, detail, by: 'settings' as const }
