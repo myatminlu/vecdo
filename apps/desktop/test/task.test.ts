@@ -1,7 +1,7 @@
 import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
-import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy, waitsWords } from '@vecdo/protocol'
+import { leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
+import { draftOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
 import { isDraft, projectTabs, sentTab, type Task, tabMark, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
 import {
@@ -715,11 +715,10 @@ test('a message says when it was sent', () => {
   expect(sentAt(new Date(2026, 11, 5, 21, 30).getTime(), now)).toBe('Dec 5, 9:30 pm')
 })
 
-test('files of a message: pictures get a preview, and too large ones are refused', async () => {
+test('files of a message: pictures get a preview, and each says how large it is', async () => {
   const picture = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
   const notes = new File(['hello'], 'notes.txt', { type: 'text/plain' })
-  const { drafts, problem } = await draftsOf([picture, notes], [])
-  expect(problem).toBeNull()
+  const drafts = [await draftOf(picture), await draftOf(notes)]
   expect(drafts.map(({ name, mediaType, size, data }) => [name, mediaType, size, data])).toEqual([
     ['shot.png', 'image/png', 4, 'iVBORw=='],
     ['notes.txt', 'text/plain', 5, 'aGVsbG8='],
@@ -732,11 +731,10 @@ test('files of a message: pictures get a preview, and too large ones are refused
     mediaType: 'image/png',
     data: 'iVBORw==',
   })
-  const huge = new File([new Uint8Array(11 * 1024 * 1024)], 'huge.mov', { type: 'video/quicktime' })
-  expect((await draftsOf([huge], [])).problem).toBe('huge.mov is larger than 10 MB')
   expect(sizeOf(5)).toBe('5 B')
   expect(sizeOf(2048)).toBe('2 KB')
   expect(sizeOf(3 * 1024 * 1024)).toBe('3.0 MB')
+  expect(sizeOf(1.25 * 1024 ** 3)).toBe('1.3 GB')
 
   // In the chat, the files stay with their message.
   const file = { id: crypto.randomUUID(), name: 'shot.png', mediaType: 'image/png', size: 4 }
@@ -751,26 +749,43 @@ test('/mcp in the composer shows the MCP servers, instead of going to the agent'
   expect([ownCommand('/mcpx'), ownCommand('Please look at /mcp'), ownCommand('')]).toEqual([null, null, null])
 })
 
-test('a task that waits for a limit says until when, and the turn Vecdo starts then says so', () => {
-  const now = new Date(2026, 11, 7, 14, 0).getTime()
-  const at = (hours: number, minutes: number, day = 7) => new Date(2026, 11, day, hours, minutes).getTime()
-  expect(goesOnAt(at(15, 30), now)).toMatch(/^It goes on by itself at 0?3:30.?PM|15:30, when the limit resets\.$/)
-  expect(goesOnAt(at(9, 0, 9), now)).toMatch(/^It goes on by itself on Wednesday at .+, when the limit resets\.$/)
-  expect(goesOnAt(null, now)).toBe('It goes on by itself when the limit has reset. Vecdo asks again every half hour.')
-  const blocks = transcript(
-    events(
-      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
-      { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' },
-      { type: 'turn.waits', accountId: work, until: null },
-      { type: 'turn.waits', accountId: work, until: null, waitsFor: 'agents' },
-      { type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true },
-    ),
-  )
-  expect(
-    blocks.flatMap((block) => (block.type === 'note' && block.note.kind === 'notice' ? [block.note.text] : [])),
-  ).toEqual([goesOnAt(null), waitsWords({ until: null, waitsFor: 'agents' })])
-  expect(waitsWords({ until: null, waitsFor: 'agents' })).toMatch(/^Its limit has reset, but as many agents/)
-  expect(blocks.filter((block) => block.type === 'user').map((block) => block.byVecdo ?? false)).toEqual([false, true])
+test('a chat that a limit stopped has one line that says for what it waits, until it goes on or does not', () => {
+  const failed = { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' } as const
+  const inChat = (...rest: TurnEvent[]) =>
+    transcript(events({ type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' }, failed, ...rest))
+  const notes = (...rest: TurnEvent[]) =>
+    inChat(...rest).flatMap((block) => (block.type === 'note' ? [block.note] : []))
+
+  // The line that it failed becomes the one of the wait, which changes when the chat waits for something else.
+  const line = { kind: 'waits', at: 2_000, said: 'You have hit your limit', ms: 1_000 }
+  const until = Date.now() + 60_000
+  const first = { type: 'turn.waits', accountId: work, until } as const
+  expect(notes(first)).toEqual([{ ...line, accountId: work, until, over: false }])
+  const second = { type: 'turn.waits', accountId: personal, until: null, waitsFor: 'signIn' } as const
+  const { type: _, ...signIn } = second
+  expect(notes(first, second)).toEqual([{ ...line, ...signIn, over: false }])
+
+  // It stands where the chat said so last, and has a key of its own as long as the chat is open.
+  const git = { type: 'notice', text: 'Put back in git' } as const
+  expect(notes(first, git, second).map(({ kind }) => kind)).toEqual(['notice', 'waits'])
+  const keyOf = (blocks: Block[]) => blocks.find((block) => block.type === 'note' && block.note.kind !== 'notice')?.key
+  expect(keyOf(inChat(first, git, second))).toBe(keyOf(inChat()))
+
+  // Once it has gone on, or somebody has ended that, it waits for nothing any more.
+  const goesOn = { type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true } as const
+  const over = inChat(first, goesOn)
+  expect(over.flatMap((block) => (block.type === 'note' ? [block.note] : []))).toEqual([
+    { ...line, accountId: work, until, over: true },
+  ])
+  expect(over.flatMap((block) => (block.type === 'user' ? [block.byVecdo ?? false] : []))).toEqual([false, true])
+  expect(notes(first, { type: 'turn.paused', by: 'user', kept: 0 })).toMatchObject([{ kind: 'waits', over: true }, {}])
+
+  // Where it does not go on by itself, it says how it stopped, and under it why, with what the user can do.
+  const why = { type: 'notice', text: 'It waits for you', needsYou: true, stays: true } as const
+  const stopped = { type: 'note', note: { kind: 'failed', reason: 'limit', message: 'You have hit your limit' } }
+  const left = { type: 'left', text: 'It waits for you', open: true }
+  expect(inChat(why)).toMatchObject([{ type: 'user' }, stopped, left])
+  expect(inChat(first, why)).toMatchObject([{ type: 'user' }, stopped, left])
 })
 
 test('a wake-up of Vecdo about the tasks of a chat keeps the tasks it tells of, for its own line', () => {

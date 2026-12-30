@@ -7,7 +7,7 @@ export type Told = Extract<FailureReason, 'network' | 'overloaded' | 'rate' | 'i
 const STATUS = /\b(?:API Error|HTTP(?:\/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?)[\s:(]{1,3}(\d{3})\b/i
 const OVERLOADED =
   /overloaded|internal server error|bad gateway|service (?:is )?(?:temporarily )?unavailable|gateway time-?out|server[_ ]error|\bapi_error\b/i
-const RATE = /rate[_ -]?limit|too many requests/i
+const RATE = /rate[_ -]?limit|too many requests|exhausted your capacity/i
 const INVALID =
   /prompt is too long|context[_ ](?:length|window)|maximum context|too many tokens|invalid[_ ]request|request (?:is )?too large|bad request|input is too long/i
 const NETWORK =
@@ -28,6 +28,28 @@ export function kindOf(text: string): Told | null {
   if (OVERLOADED.test(text)) return 'overloaded'
   if (RATE.test(text)) return 'rate'
   return NETWORK.test(text) ? 'network' : null
+}
+
+/**
+ * The usage limit of a plan in the words of any CLI, like "Individual quota reached", "5-hour usage limit reached" or
+ * "You've reached your weekly limit". Not a short limit of requests, nor one of the length of an answer or a prompt.
+ */
+const USAGE_LIMIT =
+  /\bquota\b|\b(?:usage|session|hourly|5-hour|five-hour|daily|weekly|monthly|plan) limit\b|(?:reached|hit|exceeded) your (?:[\w-]+ ){0,4}limit\b/i
+
+/** Whether the words of an error clearly say that the usage limit of the plan is reached. */
+export const saysUsageLimit = (text: string): boolean => USAGE_LIMIT.test(text)
+
+const RESETS_IN = /\bresets? (?:in|after)\s+((?:\d+(?:\.\d+)?\s*[dhms]\w*[\s,]*)+)/i
+const UNITS: Record<string, number> = { d: 24 * 60 * 60_000, h: 60 * 60_000, m: 60_000, s: 1_000 }
+
+/** When the limit resets by the words of an error, like "Resets in 126h59m49s." `undefined` when they do not say it. */
+export function resetsIn(text: string, now = Date.now()): number | undefined {
+  const parts = [...(RESETS_IN.exec(text)?.[1] ?? '').matchAll(/(\d+(?:\.\d+)?)\s*([dhms])/gi)]
+  if (parts.length === 0) return undefined
+  return (
+    now + Math.round(parts.reduce((ms, [, n, unit]) => ms + Number(n) * (UNITS[unit?.toLowerCase() ?? ''] ?? 0), 0))
+  )
 }
 
 /** The kind of an answer of HTTP that failed, by its status. `null` for one that says nothing, like 404. */

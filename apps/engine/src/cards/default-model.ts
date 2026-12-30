@@ -116,7 +116,7 @@ export const defaultModel = cardKind({
         'Tasks that have begun keep what they have, and you can still choose something else for each new one.',
         ...(changesModel
           ? [
-              `The model and effort count for new tasks on every login of ${family}, and for what Vecdo Bot and the Decider start there, unless something else is set for that.`,
+              `The model and effort count for new tasks on every account of ${family}, and for what Vecdo Bot and the Decider start there, unless something else is set for that.`,
             ]
           : []),
         // The lines say what new tasks have now, which can be of another agent.
@@ -170,7 +170,7 @@ function startOf(store: Store, set: Starts) {
 
 /** The login, when new tasks can start on it by themselves. */
 function usable(account: Account | undefined, now: number): Account {
-  if (!account) throw new CardRefused('There is no login for it, or it is gone.')
+  if (!account) throw new CardRefused('There is no account for it, or it is gone.')
   const why =
     account.kind === 'key'
       ? 'is an API key, which costs money, so no new task starts with it by itself'
@@ -205,7 +205,7 @@ function inWords(store: Store, { was, will, accountId }: Change): string {
   const account = store.getAccount(accountId)
   const set = will.defaults[account.family]
   const model = set ? `with ${withEffort(account, set)}` : `with no model set for ${FAMILY_NAMES[account.family]}`
-  const login = will.startsOn ? `on ${loginTold(store, account)}` : 'on the login of your last message'
+  const login = will.startsOn ? `on ${loginTold(store, account)}` : 'on the account of your last message'
   return [
     ...(same(was.defaults, will.defaults) ? [] : [model]),
     ...(was.startsOn === will.startsOn ? [] : [login]),

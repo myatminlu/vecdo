@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
-import { PERMISSION } from '@vecdo/protocol'
+import { CONTINUE, PERMISSION } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
@@ -155,7 +155,7 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
   // No login is left: it cannot work at all, and says why where the user looks, and the user hears it at once.
   await left('YEC', 100)
   await expect(tell('Hello')).rejects.toThrow(
-    'It has no login to work on now: Saya is paused; YEC has nothing left now',
+    'It has no account to work on now: Saya is paused; YEC has nothing left now',
   )
   expect((await get()).problem).toMatch(/Saya is paused/)
   // What is kept is kept for the user: when they write to the bot themselves, it answers with it, but starts nothing.
@@ -422,6 +422,7 @@ test('turned off while tasks run: they work on as the user’s own, and it is wo
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Long', async function* () {
     await released
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   await tell('Go', newTask(project, 'Long'))
@@ -491,7 +492,7 @@ test('its account is paused while it works: another ticked login goes on, and wi
   await client().request('account.pause', { id: idOf(other), pause: { from: Date.now() - 1, until: null, stop: true } })
   await settled()
   const before = wakesOf().length
-  expect((await get()).problem).toContain('It has no login to work on now')
+  expect((await get()).problem).toContain('It has no account to work on now')
   // What happens now waits for a login: the user works in a task that it leads, on an account that they paused.
   const mine = await task('Mine')
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
@@ -615,6 +616,7 @@ test('a task that the user handed over while it works without a guard takes noth
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Mine', async function* () {
     await released
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   const mine = await task('Mine', 'Mine works')
@@ -721,8 +723,8 @@ test('the bot itself writes to one task more than thirty times in a day, and hea
   expect(wakesOf().flatMap(({ tasks }) => tasks.map(({ kind }) => kind))).not.toContain('task.round')
 })
 
-test('a limit that resets takes nothing of what the user keeps', async () => {
-  const { tell, plan, project, has, client, idOf, eventsOf } = await setup({
+test('a limit that resets takes nothing of what the user keeps, and the task goes on once more is left', async () => {
+  const { tell, plan, project, has, client, clock, idOf, eventsOf } = await setup({
     ...{ goOnRetryMs: 30, bot: { keep: 50 } },
   })
   // What is left changes with the failure itself, so that no look of the engine in between finds enough and goes on.
@@ -734,13 +736,17 @@ test('a limit that resets takes nothing of what the user keeps', async () => {
   await client().request('account.check', { id: idOf('YEC') })
   await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'Build one', login: 'Saya' }))
   const one = await has('One', 'failed')
+  const kept = { type: 'turn.waits', accountId: idOf('Saya'), until: plan.resetsAt, waitsFor: 'kept' }
   await vi.waitFor(async () => {
-    const notes = (await eventsOf(one.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
-    expect(notes).toContainEqual(
-      'Saya has 40% left, and 50% are kept for you in Settings › Vecdo Bot. So the task waits for you.',
-    )
+    expect((await eventsOf(one.id)).findLast(({ event }) => event.type === 'turn.waits')?.event).toEqual(kept)
   }, PATIENTLY)
   expect((await has('One', 'failed')).lastTurn.text).toBe('Build one')
+  // Its week resets, with nobody there to press anything.
+  plan.tasks.delete('Build')
+  plan.used.set('Saya', 0)
+  clock.ahead += 3 * DAY + MINUTE
+  await has('One', 'finished')
+  expect((await has('One', 'finished')).lastTurn.text).toBe(CONTINUE)
 })
 
 test('a task whose limit has reset says that it waits for a place among the agents, and goes on once there is one', async () => {
@@ -786,6 +792,7 @@ test('a follow-up of a task that it leads waits while as many agents work as the
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Long', async function* () {
     await released
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   await tell('Go', newTask(project, 'Long'))

@@ -28,7 +28,6 @@ import {
   TurnReviews,
   type Woke,
   WorkClock,
-  waitsWords,
   writerOf,
 } from '@vecdo/protocol'
 import { isOfWindows, writtenAs } from '../../shared/paths.ts'
@@ -300,11 +299,22 @@ export type Block =
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
         | { kind: 'notice'; text: string; retry?: { at: number | null } }
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
+        /**
+         * A limit stopped it `at` this time, and Vecdo goes on with it by itself, as `turn.waits` says last. In the place
+         * of the line that it failed, whose words `said` keeps. `over`: something else has happened there since.
+         */
+        | ({ kind: 'waits'; at: number; said: string; over: boolean; ms?: number } & Pick<
+            Extract<ChatEvent['event'], { type: 'turn.waits' }>,
+            'accountId' | 'until' | 'waitsFor'
+          >)
         | { kind: 'stopped'; by: 'user' | 'engine'; byTask?: boolean; byBot?: boolean; ms?: number }
         /** The user, Vecdo or an account that was paused has paused the task: it goes on when they resume. */
         | { kind: 'paused'; by: 'user' | 'account'; why?: string | undefined; at: number; detail: string; ms?: number }
         | { kind: 'undone' }
     }
+
+type Note = Extract<Block, { type: 'note' }>
+type Failed = Extract<Note['note'], { kind: 'failed' }>
 
 const filesOf = ({
   attachments,
@@ -338,8 +348,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     blocks.push(fresh)
     return fresh
   }
-  const note = (key: string, value: Extract<Block, { type: 'note' }>['note']) =>
-    blocks.push({ type: 'note', key, note: value })
+  const note = (key: string, value: Note['note']) => blocks.push({ type: 'note', key, note: value })
   /** How long the turn has really worked, without the time it waited for the user. */
   const work = new WorkClock()
   /** The reviews of the running turn, and what became of what they found. */
@@ -347,6 +356,13 @@ export function transcript(events: ChatEvent[]): Block[] {
   const worked = () => {
     const ms = work.worked?.ms
     return ms === undefined ? {} : { ms }
+  }
+  /** The line at the end of a turn that a limit stopped, and how it was before it said that the chat waits. */
+  let atLimit: { line: Note; failed: Failed; at: number } | null = null
+  /** The chat goes on, or somebody ended the wait: what it waited for is over. */
+  const noLongerAtLimit = () => {
+    if (atLimit?.line.note.kind === 'waits') atLimit.line.note.over = true
+    atLimit = null
   }
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
@@ -439,6 +455,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         done = []
         skills = new Map()
         unanswered('turn')
+        noLongerAtLimit()
         if (event.movedFrom) note(`${key}:moved`, { kind: 'moved', from: event.movedFrom, to: event.accountId, at })
         blocks.push({
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
@@ -599,6 +616,11 @@ export function transcript(events: ChatEvent[]): Block[] {
         })
         break
       case 'notice':
+        // It does not go on by itself any more, and the note says why: the line says again how it stopped.
+        if (event.stays && atLimit) {
+          atLimit.line.note = atLimit.failed
+          atLimit = null
+        }
         if (forUser(event)) {
           const id = `${chatId}:${seq}`
           blocks.push({
@@ -697,21 +719,39 @@ export function transcript(events: ChatEvent[]): Block[] {
         }
         break
       }
-      case 'turn.waits':
-        note(key, { kind: 'notice', text: waitsWords(event) })
+      case 'turn.waits': {
+        const { accountId, until, waitsFor } = event
+        const waits = { kind: 'waits' as const, accountId, until, waitsFor, over: false }
+        if (!atLimit) {
+          note(key, { ...waits, at, said: '' })
+          break
+        }
+        // One line says how it stands, where the last of it was said.
+        const { line, failed } = atLimit
+        blocks.splice(blocks.indexOf(line), 1)
+        blocks.push(line)
+        const { message, ms } = failed
+        line.note = { ...waits, at: atLimit.at, said: message, ...(ms === undefined ? {} : { ms }) }
         break
-      case 'turn.failed':
+      }
+      case 'turn.failed': {
         ended(turnId, key)
-        note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked() })
+        const failed: Failed = { kind: 'failed', reason: event.reason, message: event.message, ...worked() }
+        const line: Note = { type: 'note', key, note: failed }
+        blocks.push(line)
+        atLimit = event.reason === 'limit' ? { line, failed, at } : null
         break
+      }
       case 'turn.stopped': {
         const { by, byTask, byBot } = event
         ended(turnId, key)
+        noLongerAtLimit()
         note(key, { kind: 'stopped', by, ...(byTask && { byTask }), ...(byBot && { byBot }), ...worked() })
         break
       }
       case 'turn.paused':
         ended(turnId, key)
+        noLongerAtLimit()
         note(key, { kind: 'paused', by: event.by, why: event.why, at, detail: pausedDetail(event), ...worked() })
         break
       case 'retry':

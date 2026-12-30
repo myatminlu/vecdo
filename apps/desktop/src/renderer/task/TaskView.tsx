@@ -1,4 +1,4 @@
-import { type Account, CONTINUE, EFFORT_NAMES, type Quote, retriesOf, todoOf, workOf } from '@vecdo/protocol'
+import { type Account, CONTINUE, EFFORT_NAMES, mayContinue, type Quote, todoOf, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -884,7 +884,7 @@ export function TaskView({
   const isCutOff =
     Boolean(chat.lined) ||
     chat.status === 'interrupted' ||
-    (chat.lastTurn?.failure ? retriesOf(chat.lastTurn.failure.reason) > 0 : false)
+    (chat.lastTurn?.failure ? mayContinue(chat.lastTurn.failure.reason) : false)
   const canGoOn = isCutOff || (chat.status === 'paused' && onResume !== undefined)
   const goOn = useSteady(() => {
     // A paused task goes on with what it waited for, which a message of the user would not bring back.

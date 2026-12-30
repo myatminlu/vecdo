@@ -46,7 +46,7 @@ import { execFile, spawn } from '../processes.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import { jobbed, noteStartFailure, sealPrivate } from '../windows-helper.ts'
-import { kindOf } from './failures.ts'
+import { kindOf, resetsIn, saysUsageLimit } from './failures.ts'
 import { readJson, serversOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
@@ -1129,8 +1129,10 @@ export class AntigravityParser {
     const message = this.#warning.replace('⚠', '').trim()
     this.#warning = ''
     if (message) {
-      const reason = /\bquota\b/i.test(message) ? 'limit' : (kindOf(message) ?? 'other')
-      return { type: 'turn.failed', reason, message }
+      // "Individual quota reached" until 1.5.24, and "5-hour usage limit reached" since. It updates itself, and its words
+      // with it: what they do not say clearly the engine finds in what is left of the login.
+      if (saysUsageLimit(message)) return { type: 'turn.failed', reason: 'limit', message, resetsAt: resetsIn(message) }
+      return { type: 'turn.failed', reason: kindOf(message) ?? 'other', message }
     }
     if (stopReason === 'end_turn') return { type: 'turn.finished' }
     return { type: 'turn.failed', reason: 'other', message: ENDS[stopReason] ?? `It ended with "${stopReason}"` }

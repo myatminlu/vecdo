@@ -350,7 +350,7 @@ export function endedAs({ status, failure }: Turn, events: TurnEvent[], at: numb
   if (status === 'paused') {
     const pause = events.findLast((event) => event.type === 'turn.paused')
     if (pause?.why) return { tone: 'stands', what: 'Paused by Vecdo, until you let it go on', detail: pause.why, at }
-    const by = pause?.by === 'account' ? 'Paused with its login' : 'Paused by you, until you resume it'
+    const by = pause?.by === 'account' ? 'Paused with its account' : 'Paused by you, until you resume it'
     return { tone: 'stands', what: by, at }
   }
   if (status !== 'failed') return null
@@ -359,14 +359,21 @@ export function endedAs({ status, failure }: Turn, events: TurnEvent[], at: numb
     return { tone: 'failed', what: 'Stopped, because its checks still fail', detail, at }
   }
   if (failure?.reason !== 'limit') return { tone: 'failed', what: 'Failed', detail, at }
-  const waits = events.findLast((event) => event.type === 'turn.waits')
-  if (!waits) return { tone: 'stands', what: 'Stopped at a limit, and does not go on by itself', detail, at }
+  const waits = events.findLast((event) => event.type === 'turn.waits' || (event.type === 'notice' && event.stays))
+  // The chat says why and what to press, also where it waited before.
+  if (waits?.type !== 'turn.waits')
+    return { tone: 'stands', what: 'Stopped at a limit, and does not go on by itself', detail, at }
   // Its limit has reset, and it goes on by itself when one of them has ended.
   if (waits.waitsFor === 'agents')
     return { tone: 'stands', what: 'Waits for a place among the agents of Vecdo Bot', at }
+  if (waits.waitsFor === 'signIn')
+    return { tone: 'stands', what: 'Stopped at a limit, and its login is signed out now', at }
   const isOver = waits.until !== null && waits.until < now
+  const until = isOver ? null : waits.until
+  if (waits.waitsFor === 'kept')
+    return { tone: 'stands', what: 'Waits, because its login has only left what you keep for yourself', at, until }
   const what = isOver ? 'Still waits at a limit that should have reset' : 'Waits until its limit resets'
-  return { tone: 'stands', what, at, until: isOver ? null : waits.until }
+  return { tone: 'stands', what, at, until }
 }
 
 /**
@@ -537,7 +544,7 @@ function botStands(store: Store, known: KnownNow, time: AwayTime): BotAway['bot'
   const at = then?.endedAt ?? from
   const problem = to === null ? known.problem : time.problem
   if (problem) {
-    const what = `Vecdo Bot ${to === null ? 'has' : 'had'} no login to work on`
+    const what = `Vecdo Bot ${to === null ? 'has' : 'had'} no account to work on`
     return { what, detail: inLine(problem, 300), at }
   }
   // It works again.

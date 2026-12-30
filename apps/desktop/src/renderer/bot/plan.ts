@@ -653,9 +653,9 @@ export function problemHere(bot: VecdoBot, accounts: readonly Account[], ticked:
   if (!bot.on || bot.stopped || !bot.problem) return null
   const own = accounts.filter(({ family, kind }) => family === 'claude' && kind === 'login')
   if (own.length === 0)
-    return 'It works itself only on a login of Claude, and there is none. Add one in Settings › Accounts, then tick it below.'
+    return 'It works itself only on an account of Claude, and there is none. Connect one in Settings › Accounts, then tick it below.'
   if (!own.some(({ id }) => ticked.includes(id)))
-    return 'It works itself only on a login of Claude, and none is ticked. Tick one below.'
+    return 'It works itself only on an account of Claude, and none is ticked. Tick one below.'
   return bot.problem.replace(' in Settings › Vecdo Bot', '')
 }
 

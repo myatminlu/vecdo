@@ -16,7 +16,6 @@ import {
   dollars,
   type Effort,
   FAMILY_NAMES,
-  type FailureReason,
   type Family,
   hideInChat,
   isPaused,
@@ -105,11 +104,13 @@ import {
   gaveUp,
   gaveUpInAll,
   goOn,
+  goOnAfterSilence,
   HAS_ENDED,
   inReplyTo,
   instructions,
   isOwnQuestion,
   isTakenUp,
+  isWork,
   keptThen,
   leftOutWords,
   manySecrets,
@@ -131,13 +132,16 @@ import {
   reviewRequest,
   rulesChanged,
   SAME_WORDS,
+  SILENT_AGAIN,
+  SILENT_END,
   STILL_THERE,
   sameAgain,
   secretsNotice,
-  sharedFolders,
+  sharedPlaces,
   spendAside,
   startedByAutomation,
   startedByNews,
+  staysSilent,
   TITLE_INSTRUCTIONS,
   TRIED_FIRST,
   TRY_FIRST,
@@ -161,7 +165,7 @@ import { isInside } from './platform.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
-import { sharedFolder } from './shared-folders.ts'
+import { sharedWith } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
@@ -194,14 +198,17 @@ import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './wo
 export type Adapters = Record<Family, AgentAdapter>
 
 /** How often a turn was tried again, see `Running.tries`. */
-type Tries = { row: number; unknown: number; all: number }
-const noTries = (): Tries => ({ row: 0, unknown: 0, all: 0 })
+type Tries = { row: number; unknown: number; silent: number; all: number }
+type TryKind = Exclude<keyof Tries, 'all'>
+const noTries = (): Tries => ({ row: 0, unknown: 0, silent: 0, all: 0 })
 /**
- * Whether a try was one after an error of no known kind, of which there are two: an agent that said nothing for too
- * long has the same reason, but is tried like an error that passes.
+ * What a try was for, as its event says it: an error of no known kind, or an agent that did nothing, of which there are
+ * two each. One that said nothing for too long has the same reason, but is tried like an error that passes.
  */
-const isUnknown = ({ reason, of }: { reason: FailureReason; of: number }) =>
-  reason === 'other' && of === RETRIES_UNKNOWN
+function triedFor({ reason, of, message }: Extract<TurnEvent, { type: 'retry' }>): TryKind {
+  if (reason !== 'other' || of !== RETRIES_UNKNOWN) return 'row'
+  return message === SILENT_END ? 'silent' : 'unknown'
+}
 
 /** An agent that stopped the turn of another task: Vecdo Bot, or one of a task, like the main chat of that task. */
 type StoppedFor = 'task' | 'bot' | null
@@ -242,7 +249,8 @@ type Running = {
   own: Set<string>
   /**
    * How often the turn was tried again: `row`, after errors that pass, without a step that worked in between; `unknown`,
-   * after errors of no known kind, which no step sets back; and `all` of them. Also by the turn that a restart cut off.
+   * after errors of no known kind, and `silent`, after an agent that did nothing, which no step sets back; and `all` of
+   * them. Also by the turn that a restart cut off.
    */
   tries: Tries
   /** The turn goes on with a task that the user had paused, in the turn `from`. */
@@ -972,8 +980,9 @@ export class Runner {
       // They are there, and say how it goes on.
       if (by === 'user') this.#store.asksNoMore(params.chatId)
     }
-    // The folders are looked at and the files kept before the message is stored.
-    const shared = (params.folders ?? []).map((path) => this.describeFolder(path))
+    // The places are looked at and the files kept before the message is stored.
+    const lookAt = sharedWith(this.#dataDir)
+    const shared = (params.folders ?? []).map((path) => lookAt(path))
     const files = this.#attachments.keep(params.attachments ?? [])
     const chips = textChips(
       params.text,
@@ -1287,7 +1296,7 @@ export class Runner {
       askedAbout({ text, about }) +
       this.#mentions(text, cwd, by) +
       attachedFiles(files) +
-      sharedFolders(folders)
+      sharedPlaces(folders)
     )
   }
 
@@ -1549,7 +1558,8 @@ export class Runner {
     // The last one that an agent had begun with: that is as far as it knows.
     const lastTurn = own.findLast(({ id }) => !neverRan.has(id))
     const events = lastTurn ? this.#store.readTurn(lastTurn.id) : []
-    const undone = this.#store.wasUndone(chatId) || events.at(-1)?.type === 'turn.undone'
+    const undone =
+      this.#store.wasUndone(chatId) || events.findLast(({ type }) => type !== 'notice')?.type === 'turn.undone'
     const unread = unreadIn(events).flatMap((event) => this.#toAgentAgain(chatId, event) ?? [])
     const late = missed.flatMap(({ turn, events, said }) => {
       const texts = said.map(({ told }) => told)
@@ -1658,7 +1668,7 @@ export class Runner {
     if (this.#isBot(turn.chatId))
       throw new RequestError(
         'invalid',
-        'The app chooses the login of Vecdo Bot, among those ticked in Settings › Vecdo Bot',
+        'The app chooses the account of Vecdo Bot, among those ticked in Settings › Vecdo Bot',
       )
     if (!running || running.stoppedBy)
       throw new RequestError('invalid', 'The agent has ended its answer. The next message goes to what you chose.')
@@ -1846,15 +1856,16 @@ export class Runner {
   #triesOf(turn: Turn): Tries {
     const events = this.#store.readTurn(turn.id)
     const tried = events.flatMap((event, at) => (event.type === 'retry' ? [{ ...event, eventAt: at }] : []))
-    const last = tried.at(-1)
-    if (!last) return noTries()
-    const unknown = tried.findLast((event) => isUnknown(event))
-    const passing = tried.findLast((event) => !isUnknown(event))
+    if (tried.length === 0) return noTries()
+    const lastFor = (kind: TryKind) => tried.findLast((event) => triedFor(event) === kind)
+    const used = (event = { attempt: 0, of: 0 }) => Math.min(event.attempt, event.of)
+    const passing = lastFor('row')
     // A step that worked after the last try: an error that passes is counted anew after it.
     const worked = (from: number) => events.slice(from).some((event) => event.type === 'tool.finished' && event.ok)
     return {
-      row: passing && !worked(passing.eventAt) ? Math.min(passing.attempt, passing.of) : 0,
-      unknown: unknown ? Math.min(unknown.attempt, unknown.of) : 0,
+      row: passing && worked(passing.eventAt) ? 0 : used(passing),
+      unknown: used(lastFor('unknown')),
+      silent: used(lastFor('silent')),
       all: Math.max(...tried.map((event) => event.total ?? 0)),
     }
   }
@@ -1919,9 +1930,9 @@ export class Runner {
     return turn
   }
 
-  /** A folder that the user adds to a message, which its agent reads where it is. */
+  /** A folder or a file that the user adds to a message by its place, which its agent reads where it is. */
   describeFolder(path: string): SharedFolder {
-    return sharedFolder(path, this.#dataDir)
+    return sharedWith(this.#dataDir)(path)
   }
 
   /**
@@ -2145,6 +2156,9 @@ export class Runner {
       const meanwhile = { account, session, text: writtenMeanwhile(texts), attachments: [] }
       end = await this.#agents(turn, running, { ...this.#now(turn, ready), ...meanwhile })
     }
+    // Stopped or paused with something that its agent has not read is not done, also when the agent was: it goes on with
+    // that after Resume or a restart, or gets it with the next message.
+    if (finished() && running.stoppedBy && isUnread()) end = running.stoppedBy
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
     this.#baseHeads.delete(turn.id)
@@ -3398,6 +3412,9 @@ export class Runner {
       let { end } = attempt
       worked ||= attempt.worked
       began ||= attempt.began
+      // Without a word and without a step nothing is done, whatever its CLI says: such an end is never shown as "Done".
+      const isSilent = end.type === 'turn.finished' && !attempt.worked && !this.#mayBeSilent(turn)
+      if (isSilent) end = { type: 'turn.failed', reason: 'other', message: SILENT_END }
       // It got somewhere: errors that pass are counted anew after that. Not those of no known kind, and not all of the
       // turn, or an error that comes back after every step would be tried without end.
       if (attempt.progressed) running.tries.row = 0
@@ -3449,16 +3466,18 @@ export class Runner {
         if (checked?.info?.signedIn) {
           this.#notice(
             turn,
-            `The login of ${account.label} could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.`,
+            `The sign-in of ${account.label} could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.`,
           )
-          again('the login had to be renewed', { account: checked })
+          again('the sign-in had to be renewed', { account: checked })
           continue
         }
       }
 
-      // What a CLI calls a short limit of requests is the usage limit of the plan when the login has nothing left: then
-      // it goes the way of limits, which waits for the reset or goes on with another account, and is not tried again.
-      if (end.type === 'turn.failed' && end.reason === 'rate' && (await this.#usedUp(input))) {
+      // What a CLI calls a short limit of requests, or says in words that nobody knows, is the usage limit of the plan
+      // when the login has nothing left: then it goes the way of limits, which waits for the reset or goes on with
+      // another account, and is not tried again. The words of a CLI change with an update of it, what is left does not.
+      const isUnclear = end.type === 'turn.failed' && (end.reason === 'rate' || end.reason === 'other')
+      if (end.type === 'turn.failed' && isUnclear && !attempt.final && (await this.#usedUp(input))) {
         end = { ...end, reason: 'limit' }
       }
       if (running.stoppedBy) return running.stoppedBy
@@ -3467,20 +3486,37 @@ export class Runner {
       // by what the user does about it.
       if (attempt.final) return end
 
+      // It did nothing: it is asked again, as seldom as after an error that nobody knows the kind of.
+      if (isSilent && end.type === 'turn.failed') {
+        const go = await this.#tryAgain(turn, running, account, end, 'silent')
+        if (go !== true) return typeof go === 'string' ? go : { ...end, message: staysSilent(running.tries.silent > 0) }
+        input = this.#afterSilence(turn, plain, worked)
+        continue
+      }
+
       // An error that passes, and a little of one that nobody knows the kind of.
       if (end.type === 'turn.failed' && retriesOf(end.reason) > 0) {
         const go = await this.#tryAgain(turn, running, account, end, end.reason === 'other' ? 'unknown' : 'row')
-        if (go !== true) return go
-        again(cutOffBy(end.reason), {}, true)
-        continue
+        if (go === true) {
+          again(cutOffBy(end.reason), {}, true)
+          continue
+        }
+        // A login that is refused through all of the tries is at a limit, whatever its CLI calls it: another one goes on,
+        // or the task waits and goes on much later. With a key, which costs money, it stays the user's.
+        const isLimit = typeof go === 'object' && go.type === 'turn.failed' && go.reason === 'rate'
+        if (!isLimit || account.kind !== 'login') return go
+        end = { ...go, reason: 'limit' }
       }
 
       const unusable = end.type === 'turn.failed' && UNUSABLE.has(end.reason)
       if (end.type === 'turn.failed' && end.reason === 'limit') limit ??= end
       const next = limit && unusable ? await this.#nextAccount(turn.chatId, input, tried) : null
       if (running.stoppedBy) return running.stoppedBy
-      if (!next) return unusable && limit ? limit : end
+      // What it was told first, but with the reset of the login that was tried last: that one is waited for.
+      if (!next)
+        return unusable && limit ? { ...limit, resetsAt: end.type === 'turn.failed' ? end.resetsAt : undefined } : end
       this.#store.append(turn, { type: 'account.switched', from: account.id, to: next.id })
+      running.tries.row = 0 // the errors of another login are its own
       again('the usage limit of the account was reached, and now continue with another account', { account: next })
     }
   }
@@ -3501,7 +3537,7 @@ export class Runner {
     const checked = await this.check(account.id).catch(() => null)
     if (!checked) return false
     const { left, sure } = leftNow(checked, model)
-    return sure && left === 0
+    return sure && left !== null && left < 1
   }
 
   /**
@@ -3515,13 +3551,13 @@ export class Runner {
     running: Running,
     account: Account,
     failure: Failure,
-    kind: 'row' | 'unknown',
+    kind: TryKind,
   ): Promise<true | End> {
     const host = this.#adapters[account.family].reaches ?? null
     const { reason, message } = failure
     const { tries } = running
     // Each kind has its own count: tries after lost connections take none of the two after an error nobody knows.
-    const of = kind === 'unknown' ? RETRIES_UNKNOWN : RETRIES
+    const of = kind === 'row' ? RETRIES : RETRIES_UNKNOWN
     let offline = !(await this.#online(host).catch(() => true))
     if (running.stoppedBy) return running.stoppedBy
     if (!offline) {
@@ -3621,6 +3657,36 @@ export class Runner {
     // The conversation has the files already, when the agent has worked.
     if (worked) return { ...input, session, text: goOn(why, this.#store.readTurn(turn.id)), attachments: [] }
     return began && session ? { ...input, session, text: sameAgain(why) + input.text } : { ...input, session }
+  }
+
+  /** The same turn once more for an agent that ended it without a word and without a step, which it is told. */
+  #afterSilence(turn: Turn, input: TurnInput, worked: boolean): TurnInput {
+    const session = this.#sessionOf(turn, input.account.family)
+    if (worked) return { ...input, session, text: goOnAfterSilence(this.#store.readTurn(turn.id)), attachments: [] }
+    return { ...input, session, text: session ? SILENT_AGAIN + input.text : input.text }
+  }
+
+  /**
+   * Whether the agent of a turn may end it without a word: only Vecdo Bot when Vecdo woke it, which is told to end its turn
+   * when there is nothing to do, and only where the user waits for no answer.
+   */
+  #mayBeSilent({ id, chatId }: Turn): boolean {
+    return this.#isBot(chatId) && !this.#isAwaited(id, 'message.read')
+  }
+
+  /**
+   * Whether the user waits for an answer of Vecdo Bot in a turn: they began it, wrote in it (`wrote`) or pressed Resume on
+   * the bot, or it goes on with such a turn that was cut off, like by a limit or a restart. There what they wrote counts
+   * also when the bot had not read it, because it is told of it now.
+   */
+  #isAwaited(turnId: string, wrote: 'message.read' | 'message.added'): boolean {
+    const isTheirs = (event: TurnEvent) => event.type === wrote || (event.type === 'turn.started' && !event.byVecdo)
+    if (this.#store.readTurn(turnId).some(isTheirs)) return true
+    return this.#store
+      .listWakes({ turnId })
+      .some(({ kind, about }) =>
+        kind === 'bot.cut' ? this.#isAwaited(about.turnId, 'message.added') : kind === 'bot.resumed',
+      )
   }
 
   /**
@@ -3780,13 +3846,21 @@ export class Runner {
           if (step && ok && state !== 'blocked')
             settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
         },
+        // What the agent wants here is work, and not every CLI says that it began a step for it, like Claude with its own
+        // tool for questions. Taken for an agent that did nothing, it would do the same once more.
+        useTool: (server, tool, args) => {
+          worked = true
+          return input.useTool(server, tool, args)
+        },
         ask: (question, inWords) => {
+          worked = true
           const asked = wait(input.ask(question, inWords))
           // The user is asked: a pause need not wait any longer.
           settled()
           return asked
         },
         permit: async (command, folder, about, shell, tool) => {
+          worked = true
           if (tool) asking.add(tool)
           else askingUnnamed++
           let permission: Permission
@@ -3855,8 +3929,7 @@ export class Runner {
           if (event.waiting && event.jobs.length > 0) busy.add(JOBS)
           else busy.delete(JOBS)
         }
-        if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
-          worked = true
+        worked ||= isWork(event)
         // A password or a key in what the agent writes is kept and hidden before it is stored, as the owner decided
         // on 2026-12-10 (5a). Words that wait for the end of their line go before anything else, so the order holds.
         if (event.type === 'text.delta') {

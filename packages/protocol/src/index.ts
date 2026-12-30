@@ -94,10 +94,13 @@ export type Quote = z.infer<typeof Quote>
 export const ATTACHMENT_BYTES = 10 * 1024 * 1024
 /** All the files of one message together. */
 export const MESSAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
-/** At most this many files go with one message, ten until the owner asked for more on 2026-12-23. */
+/** At most this many files come with one message, ten until the owner asked for more on 2026-12-23. */
 export const MESSAGE_FILES = 20
-/** At most this many folders go with one message. */
-export const MESSAGE_FOLDERS = 10
+/**
+ * At most this many folders, and files that are too large or too many to come with it, go with one message by their
+ * places, as the owner asked on 2026-12-28 instead of an error.
+ */
+export const MESSAGE_PLACES = 100
 
 /** A file that comes with a message, like a screenshot, with its content. It travels once, with `turn.start`. */
 export const AttachmentUpload = z.object({
@@ -116,11 +119,13 @@ export type Attachment = z.infer<typeof Attachment>
 
 /**
  * A folder that the user added to a message, which the agent reads where it is, as the owner chose on 2026-12-08.
- * Nothing of it is copied.
+ * Nothing of it is copied. Or a file (`file`) that is too large, or one too many, to come with the message.
  */
 export const SharedFolder = z.object({
   path: z.string(),
   name: z.string(),
+  /** It is one file, of `bytes`. */
+  file: z.literal(true).optional(),
   /** How many files it holds and how big they are together, without git and installed packages. */
   files: z.int().min(0),
   bytes: z.int().min(0),
@@ -166,9 +171,9 @@ export type Reference = z.infer<typeof Reference>
 /**
  * A file, a folder or a secret of a message that its words name in their place, which clients draw as a chip, as the
  * owner chose on 2026-12-10: `text.slice(at, at + length)` are its words for the agent, the name of a file, the whole
- * path of a folder or "🔑 name". Exactly one of `attachment`, a file of the message by its id, `folder`, one of its
- * folders by its path, `secret`, a secret of the task by its name, and `ref`, what the user chose from a list, which only
- * a message to Vecdo Bot has: its words are "@name" or "/name".
+ * path of a folder or of a file that stays where it is, or "🔑 name". Exactly one of `attachment`, a file of the message
+ * by its id, `folder`, one of its folders, or such a file, by its path, `secret`, a secret of the task by its name, and
+ * `ref`, what the user chose from a list, which only a message to Vecdo Bot has: its words are "@name" or "/name".
  */
 export const TextChip = z.object({
   at: z.int().min(0),
@@ -253,6 +258,9 @@ export function retriesOf(reason: FailureReason): number {
   return reason === 'other' ? RETRIES_UNKNOWN : 0
 }
 
+/** Whether "Continue" can help after a turn failed this way: with an error that passes, and once a limit has reset. */
+export const mayContinue = (reason: FailureReason): boolean => reason === 'limit' || retriesOf(reason) > 0
+
 /** Why Vecdo tries a turn again, as every client says it. */
 const RETRY_WHY: Partial<Record<FailureReason, string>> = {
   network: 'The connection to the provider was lost',
@@ -275,14 +283,16 @@ export function retryLine(
   }: { attempt: number; of: number; reason: FailureReason; message: string; at: number | null },
   since: number,
 ): string {
-  const why = RETRY_WHY[reason] ?? 'An error stopped the agent'
   const [first = ''] = message.trim().split('\n')
-  const said = first ? `: ${first.length > 200 ? `${first.slice(0, 200)}…` : first.replace(/[.:]$/, '')}` : ''
+  const said = first.length > 200 ? `${first.slice(0, 200)}…` : first.replace(/[.:]$/, '')
+  // What Vecdo itself saw of an agent is no error, like that it ended without a word, so it stands alone.
+  const own = reason === 'other' && said.startsWith('The agent ')
+  const why = own ? said : [RETRY_WHY[reason] ?? 'An error stopped the agent', said].filter(Boolean).join(': ')
   if (at === null)
-    return `${why}${said}. There is no internet now, so Vecdo waits for it and tries then. That uses none of the ${of} tries.`
+    return `${why}. There is no internet now, so Vecdo waits for it and tries then. That uses none of the ${of} tries.`
   const seconds = Math.max(1, Math.round((at - since) / 1000))
   const wait = seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`
-  return `${why}${said}. Trying again in ${wait}, try ${attempt} of ${of}.`
+  return `${why}. Trying again in ${wait}, try ${attempt} of ${of}.`
 }
 
 /** Who paused a turn, as a chat says it. `why`: Vecdo itself did, and why. */
@@ -358,8 +368,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
-  // why the task did not go on with another login when its account was paused, or that the user paused it themselves
-  // before it did. It is said once, and the task then waits for the user.
+  // why the task did not go on with another login when its account was paused, or why it does not go on after a limit, or
+  // that the user paused it themselves before it did. It is said once, and the task then waits for the user.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -385,13 +395,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.finished') }),
   /**
    * `kept`: its agent did not begin, because its login had less by then than the user keeps of it for themselves. It goes
-   * on when that limit resets, like after any other.
+   * on when that limit resets, like after any other. `resetsAt`: when the limit resets that stopped it, where its CLI
+   * said so with the refusal itself. Older engines do not say it.
    */
   z.object({
     type: z.literal('turn.failed'),
     reason: FailureReason,
     message: z.string(),
     kept: z.literal(true).optional(),
+    resetsAt: z.int().optional().catch(undefined),
   }),
 ])
 export type AgentEvent = z.infer<typeof AgentEvent>
@@ -823,7 +835,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     quote: Quote.optional().catch(undefined),
     /** The files that came with the message. */
     attachments: z.array(Attachment).optional(),
-    /** The folders that came with the message, which the agent reads where they are. */
+    /** The folders that came with the message, and the files by their places, which the agent reads where they are. */
     folders: z.array(SharedFolder).optional(),
     /** Where its words name its files and folders, which clients draw as chips. */
     chips: z.array(TextChip).optional(),
@@ -1081,11 +1093,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     effort: Effort.nullable().optional(),
   }),
   // A limit stopped the turn. Vecdo goes on with the same login when it resets, at `until`, or when it has checked
-  // again without a time. `waitsFor`: the limit has reset, but as many agents of Vecdo Bot work as the user allows, so it
-  // waits for a place among them. Older engines do not say it.
+  // again without a time. `waitsFor`: for something else than that reset. Older engines do not say it. `agents`: the limit
+  // has reset, but as many agents of Vecdo Bot work as the user allows, so it waits for a place among them. `kept`: Vecdo
+  // Bot leads the task, and the login has only left what the user keeps for themselves, until `until`. `signIn`: the login
+  // is signed out, and the task goes on once the user has signed in again. The last one of a turn is how it stands now.
   z.object({
     ...{ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() },
-    waitsFor: z.literal('agents').optional().catch(undefined),
+    waitsFor: z.enum(['agents', 'kept', 'signIn']).optional().catch(undefined),
   }),
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
@@ -1899,19 +1913,53 @@ export function ago(at: number, now = Date.now()): string {
 /** What is left of a plan or a budget is low from here down, in percent, and shows in amber. */
 export const LOW_LEFT = 10
 
-/** The words of `turn.waits`: for the limit, or for a place among the agents of Vecdo Bot once that has reset. */
-export function waitsWords({ until, waitsFor }: Pick<TurnEventOf<'turn.waits'>, 'until' | 'waitsFor'>): string {
-  if (waitsFor !== 'agents') return goesOnAt(until)
-  return 'Its limit has reset, but as many agents of Vecdo Bot work as you allow. It goes on by itself when one of them has ended. Vecdo looks again every half hour.'
+/** So long after the reset of a limit a task goes on, so that the provider has reset it too. */
+export const AFTER_RESET_MS = 60_000
+/** For so long a chat whose time has come goes on "in a moment", like while others go on before it. */
+const SOON_MS = 10 * 60_000
+
+/**
+ * The words of `turn.waits`, in one line and the same in every client: for which login the task waits, and when it goes on
+ * by itself, or what the user does so that it can. `account`: the name of that login.
+ */
+export function waitsWords(
+  { until, waitsFor }: Pick<TurnEventOf<'turn.waits'>, 'until' | 'waitsFor'>,
+  account = 'The account',
+  now = Date.now(),
+): string {
+  switch (waitsFor) {
+    case 'agents':
+      return `The limit of ${account} has reset, but as many agents of Vecdo Bot work as you allow. This chat goes on by itself when one of them has ended.`
+    case 'signIn':
+      return `${account} is signed out. Sign in again in Accounts, and this chat goes on by itself.`
+    case 'kept':
+      return `${account} has only left what you keep for yourself in Settings › Vecdo Bot. ${goesOnAt(until, now)} To go on now, press Continue.`
+    default:
+      return `${account} is at its limit. ${goesOnAt(until, now)}`
+  }
 }
 
-/** Like "It goes on by itself at 15:00, when the limit resets." */
+/** Like "at 3:01 pm", "tomorrow at 3:01 pm", "on Friday at 3:01 pm" or "on Jan 8 at 3:01 pm", where the user is. */
+export function atTime(at: number, now = Date.now()): string {
+  const date = new Date(at)
+  // Never with a format that is made once: it keeps the time zone of that moment, also after the user has travelled.
+  const says = (options: Intl.DateTimeFormatOptions) => date.toLocaleString('en-US', options)
+  const time = `at ${says({ hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase()}`
+  const isDay = (day: number) => date.toDateString() === new Date(day).toDateString()
+  if (isDay(now)) return time
+  if (isDay(now + DAY_MS)) return `tomorrow ${time}`
+  // The name of a day says which one only within a week, and for one that is over it would mean the next.
+  const isNear = at > now && at - now < 6 * DAY_MS
+  return `on ${says(isNear ? { weekday: 'long' } : { month: 'short', day: 'numeric' })} ${time}`
+}
+
+/** Like "This chat goes on by itself at 3:01 pm.", for a limit that resets at `until`. */
 export function goesOnAt(until: number | null, now = Date.now()): string {
-  if (until === null) return 'It goes on by itself when the limit has reset. Vecdo asks again every half hour.'
-  const time = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  const day = new Date(until).toDateString() === new Date(now).toDateString()
-  const when = day ? time : `${new Date(until).toLocaleDateString([], { weekday: 'long' })} at ${time}`
-  return `It goes on by itself ${day ? 'at ' : 'on '}${when}, when the limit resets.`
+  if (until === null)
+    return 'It does not say until when, so Vecdo asks it again and again, and this chat goes on by itself once that is over.'
+  const at = until + AFTER_RESET_MS
+  // Of one that was to go on long ago, like while Vecdo was closed, the time says more.
+  return `This chat goes on by itself ${at <= now && now - at < SOON_MS ? 'in a moment' : atTime(at, now)}.`
 }
 
 /** What a task is called that waits for its turn to go on by itself (`Lined`), where there is room for a word or two. */
@@ -2187,18 +2235,24 @@ export function loginsByLeft(accounts: Account[], family: Family, model: string 
 }
 
 /**
- * The accounts that can go on with a model in the place of `from`, by the one rule of Vecdo: the logins of the same
- * family that have something left and were not tried yet, the one with the most left first. Never another family, never
- * an API key, and never one that the user paused.
+ * The logins that may go on with a model in the place of `from`, whatever they have left now: of the same family and not
+ * tried yet, the one with the most left first. Never another family, never an API key, and never one that the user paused.
  */
-export function nextAccounts(accounts: Account[], from: Account, model: string, tried = new Set([from.id])): Account[] {
+export function loginsBeside(accounts: Account[], from: Account, model: string, tried = new Set([from.id])): Account[] {
   // A model that the first account does not list either is one the CLI knows under another name.
   const listed = from.info?.models.some((m) => m.id === model) ?? false
   return loginsByLeft(accounts, from.family, model)
     .filter((a) => !tried.has(a.id))
     .filter((a) => !listed || a.info?.models.some((m) => m.id === model))
-    .filter((a) => percentLeft(a.info?.limits ?? [], model) > 0)
 }
+
+/** The accounts that can go on with a model in the place of `from`, by the one rule of Vecdo: those that have something left. */
+export const nextAccounts = (
+  accounts: Account[],
+  from: Account,
+  model: string,
+  tried = new Set([from.id]),
+): Account[] => loginsBeside(accounts, from, model, tried).filter((a) => percentLeft(a.info?.limits ?? [], model) > 0)
 
 /**
  * The account that goes on with a model when `from` reaches its limit: the first of `nextAccounts`. Whether it goes on by
@@ -5117,15 +5171,18 @@ export const methods = {
       replyTo: ReplyTo.optional(),
       /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
       attachments: z.array(AttachmentUpload).max(MESSAGE_FILES).optional(),
-      /** Folders on this computer that the agent reads where they are, by their whole paths. */
-      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS).optional(),
+      /**
+       * Folders on this computer that the agent reads where they are, by their whole paths, and files that are too large
+       * or too many to come with the message. It gets no more rights by that: only where they are.
+       */
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES).optional(),
       /**
        * Where the words name these files and folders, a folder by the path it is given with here. One that is not of
        * this message, outside the words, or over another, is left out.
        */
       chips: z
         .array(TextChip)
-        .max(MESSAGE_FILES + MESSAGE_FOLDERS)
+        .max(MESSAGE_FILES + MESSAGE_PLACES)
         .optional(),
       /**
        * The earlier message that this one is, sent once more, by its id, like with /retry of the terminal. Only then an
@@ -5138,7 +5195,7 @@ export const methods = {
     }),
     result: Turn,
   },
-  /** What is in a folder that the user adds to a message, before it is sent. */
+  /** What is in a folder that the user adds to a message, or how large a file is that goes by its place, before Send. */
   'folder.describe': { params: z.object({ path: z.string().min(1).max(4096) }), result: SharedFolder },
   /** The content of a file that came with a message, like for a picture in the chat. */
   'attachment.read': {
@@ -5609,9 +5666,9 @@ export const methods = {
     params: z.object({
       id: Id,
       text: z.string().min(1).max(100_000),
-      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_FOLDERS),
+      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_PLACES),
       attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
-      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS),
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES),
       projectId: Id.nullable(),
     }),
     result: Idea,
