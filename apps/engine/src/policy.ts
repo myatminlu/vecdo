@@ -11827,7 +11827,7 @@ const LEAVES_SHELL = new Set(
   vitest jest tsc biome eslint prettier playwright vite next turbo tsx deno uv uvx pytest pip pip3 ruff cargo rustc go swift
   xcodebuild gradle mvn java javac kotlinc ruby bundle php composer perl cmake gcc cc clang gh jq rg fd curl wget docker rsync
   ssh scp sqlite3 psql mysql du df ps kill wait stat file touch open unzip zip gzip gunzip shasum sha256sum md5 uname whoami
-  id hostname seq yes tty clear lsof pgrep pkill brew nice nohup time`.split(/\s+/),
+  id hostname seq yes tty clear lsof pgrep pkill brew nice nohup`.split(/\s+/),
 )
 const isOfName = (letter: string) =>
   letter === '_' || (letter >= '0' && letter <= '9') || letter.toLowerCase() !== letter.toUpperCase()
