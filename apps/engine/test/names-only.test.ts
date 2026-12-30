@@ -571,3 +571,41 @@ test('what git fetches again is no history', () => {
   ])
     expect(titlesIn(line), line).toEqual([history])
 })
+
+test('what of gh only shows something is no change on GitHub', () => {
+  for (const line of [
+    'gh repo deploy-key list',
+    'gh repo deploy-key -R acme/shop list --json title',
+    'gh repo autolink list',
+    'gh repo gitignore view Go',
+    'gh repo license list',
+    'gh variable get BASE',
+    'gh attestation verify app.tgz --owner acme',
+    'gh project item-list 1 --owner acme',
+    'gh project field-list 1 --owner acme',
+    'gh ruleset check main',
+    'gh release verify v1',
+    'gh release verify-asset v1 app.tgz',
+    'gh pr merge --help',
+    'gh release create --help',
+  ])
+    expect(titlesIn(line), line).toEqual([])
+  for (const line of [
+    'gh repo deploy-key add key.pub -w',
+    'gh repo deploy-key delete 3',
+    // The words of an option are none of the command, which gh finds behind them.
+    'gh repo deploy-key --json list delete 3',
+    'gh repo --json deploy-key list edit --visibility public',
+    'gh repo autolink create TICKET- https://shop.example/x',
+    'gh variable set BASE -b get',
+    'gh variable delete get',
+    'gh project item-add 1 --url https://shop.example',
+    'gh project item-delete 1 --id item-list',
+    'gh repo edit --visibility public list',
+  ])
+    expect(titlesIn(line), line).toEqual(['Change something on GitHub?'])
+  // What stands after an option may be its value, like the text of a merge.
+  expect(titlesIn('gh pr merge 3 --merge --body --help')).toEqual(['Merge the pull request?'])
+  expect(titlesIn('gh pr merge 3 -b --help')).toEqual(['Merge the pull request?'])
+  expect(titlesIn('gh release create v1 --notes --help')).toEqual(['Publish a release?'])
+})

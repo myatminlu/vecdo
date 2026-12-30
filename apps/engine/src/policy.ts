@@ -11085,8 +11085,15 @@ const letsGo = (): Concern[] => [
   publish('Let what waits on GitHub be released?'),
 ]
 
+/** What only shows or checks something on GitHub, of the groups that say so in words of their own. */
+const GH_SHOWS =
+  /^(repo (deploy-key|autolink|gitignore|license) (list|view)|variable get|attestation (verify|download|trusted-root)|project (item|field)-list|ruleset check|release verify(-asset)?)( |$)/
+
 const gh: Rule = (given, at) => {
   const args = withoutRepo(given)
+  // Its help, unless that may be the value of the word before it, like the text of a merge.
+  if (GH_SHOWS.test(args.join(' ')) || (given.at(-1) === '--help' && /^\w[\w./-]*$/.test(given.at(-2) ?? '')))
+    return null
   const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
   // What gh is given looks for options among all its words, also one after -R, so that it asks rather than miss one.
   const has = (...options: string[]) => given.some((arg) => options.includes(arg))
