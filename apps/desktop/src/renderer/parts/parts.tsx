@@ -137,14 +137,17 @@ export function Toggle({
   label,
   onChange,
   disabled = false,
+  ref,
 }: {
   on: boolean
   label: string
   onChange: (on: boolean) => void
   disabled?: boolean
+  ref?: Ref<HTMLButtonElement>
 }) {
   return (
     <button
+      ref={ref}
       type="button"
       role="switch"
       aria-checked={on}

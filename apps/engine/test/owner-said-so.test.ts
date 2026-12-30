@@ -148,9 +148,10 @@ test('case 3: “Merge လုပ်ပါ” on a card of its agent merges that 
   const [asked] = await world.asked()
   await client().request('decision.answer', { id: asked?.id ?? '', answer: 'Merge လုပ်ပါ' })
   await world.has('Shop', 'finished')
-  // (c): on a card their message is what they picked, which names nothing without the question.
+  // (c): on a card their message is what they picked, which names nothing without the question. The log has both, and says
+  // which of them is theirs.
   expect(await logOf(world, own.id)).toMatchObject([
-    { detail: line, by: 'words', words: 'PR #12 က အစိမ်းပါ။ main ထဲ merge လုပ်မလား — Merge လုပ်ပါ' },
+    { detail: line, by: 'words', words: 'Merge လုပ်ပါ', wordsTo: question },
   ])
   // The check saw what they picked and what was asked, and from GitHub what goes live with it.
   const check = inputs.find(({ text }) => text.includes('it merges pull request #12'))?.text

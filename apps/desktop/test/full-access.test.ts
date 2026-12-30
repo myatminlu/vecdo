@@ -150,6 +150,35 @@ test('one switch gives it to every project, after it said how it is, how it will
   expect(dialog()).toBe('')
 })
 
+test('with the keys and a screen reader it goes as well: where they are, and which row a button is of', async () => {
+  const { client, asked } = engine()
+  await page(client, settingsOf({ all: false, merge: 'web' }), [SHOP, BANK])
+  const every = button('Full access in every project')
+  await press('Full access in every project')
+  // An Enter that was meant for the switch gives nothing, and the keys are back there after it.
+  expect(document.activeElement?.textContent).toBe('Not now')
+  await press('Not now')
+  expect(document.activeElement).toBe(every)
+  await press('Full access in every project')
+  await read()
+  await press('Give all of them Full access')
+  expect(document.activeElement).toBe(every)
+  expect(asked.splice(0)).toHaveLength(1)
+  // Three buttons say "Nowhere" or the like, so each has the name of its row.
+  const names = [...document.querySelectorAll('button[aria-haspopup="menu"]')].map((one) =>
+    one.getAttribute('aria-label'),
+  )
+  expect(names).toEqual([
+    'Merging stays yours: In web frontends',
+    'Deploying stays yours: Nowhere',
+    'Publishing and releasing stay yours: Nowhere',
+  ])
+  await pressIn('Deploying stays yours')
+  await pick('In every project')
+  expect(document.activeElement).toBe(rowOf('Deploying stays yours').querySelector('button'))
+  expect(asked).toEqual([['settings.set', { fullAccess: { deploy: 'all' } }]])
+})
+
 test('while it is on it says who has it, a project can be left out of it, and turning it off asks nothing', async () => {
   const { client, asked } = engine()
   const open = project('Atlas', { access: 'full' })

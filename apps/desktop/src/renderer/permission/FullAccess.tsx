@@ -88,6 +88,7 @@ function Everywhere({
   const [choosing, setChoosing] = useState<Stays | 'left' | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const web = useWebFrontends(client, projects)
+  const every = useRef<HTMLButtonElement>(null)
   const left = useRef<HTMLButtonElement>(null)
   const merge = useRef<HTMLButtonElement>(null)
   const deploy = useRef<HTMLButtonElement>(null)
@@ -102,6 +103,15 @@ function Everywhere({
     does.catch((error: unknown) => setProblem(messageOf(error)))
   }
   const change = (changes: Partial<typeof fullAccess>) => client.request('settings.set', { fullAccess: changes })
+  /** What opened closes, and the keys go on where they were before it. */
+  const closeMenu = () => {
+    if (choosing) buttons[choosing].current?.focus()
+    setChoosing(null)
+  }
+  const closeDialog = () => {
+    every.current?.focus()
+    setTurning(false)
+  }
   const detailOf = (what: Stays) =>
     [staysIn(fullAccess[what], web), what === 'deploy' && mergeGoesLive(fullAccess)].filter(Boolean).join(' ')
 
@@ -126,7 +136,6 @@ function Everywhere({
             rows: StaysYours.options.map((where) => ({
               ...{ key: where, name: WHERE[where], selected: choosing !== null && fullAccess[choosing] === where },
               onPick: () => {
-                setChoosing(null)
                 if (choosing && fullAccess[choosing] !== where) run(change({ [choosing]: where }))
               },
             })),
@@ -142,6 +151,7 @@ function Everywhere({
           detail={`${whoHasFullAccess(projects, fullAccess.all, true)}${isAnywhere ? ` ${FULL_ACCESS_MEANS}` : ''}`}
           control={
             <Toggle
+              ref={every}
               on={fullAccess.all}
               label="Full access in every project"
               onChange={(on) => (on ? setTurning(true) : run(change({ all: false })))}
@@ -160,6 +170,7 @@ function Everywhere({
             control={
               <Choice
                 ref={left}
+                name="But not in"
                 label={out.length === 0 ? 'None' : `${out.length} left out`}
                 open={choosing === 'left'}
                 onClick={() => setChoosing(choosing === 'left' ? null : 'left')}
@@ -176,6 +187,7 @@ function Everywhere({
             control={
               <Choice
                 ref={buttons[what]}
+                name={name}
                 label={WHERE[fullAccess[what]]}
                 open={choosing === what}
                 onClick={() => setChoosing(choosing === what ? null : what)}
@@ -197,7 +209,7 @@ function Everywhere({
           width={choosing === 'left' ? 280 : 200}
           {...(choosing === 'left' && those.length > SEARCHED ? { search: 'Find a project' } : {})}
           sections={sections}
-          onClose={() => setChoosing(null)}
+          onClose={closeMenu}
         />
       )}
       {turning && (
@@ -206,7 +218,7 @@ function Everywhere({
           projects={projects}
           web={web}
           onConfirm={() => change({ all: true })}
-          onClose={() => setTurning(false)}
+          onClose={closeDialog}
         />
       )}
     </>
@@ -214,8 +226,8 @@ function Everywhere({
 }
 
 /**
- * How it is now, how it is then and what that means, right before it takes effect. No button has the keys, and none takes
- * a press that was meant for the switch, like the second one of a double click.
+ * How it is now, how it is then and what that means, right before it takes effect. The keys start on "Not now", so that
+ * an Enter that was meant for the switch gives nothing, and no button takes the second press of a double click there.
  */
 function GiveAll({
   settings,
@@ -243,7 +255,7 @@ function GiveAll({
       action="Give all of them Full access"
       cancel="Not now"
       look="primary"
-      enter={false}
+      enter="cancel"
       ready={ready}
       says={[now, then, stays].join()}
       onConfirm={onConfirm}
