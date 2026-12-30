@@ -8,6 +8,7 @@ import { judge } from '../src/authority.ts'
 import type { Critical } from '../src/full-permission.ts'
 import { moreIn } from '../src/full-permission-lines.ts'
 import { concernsOf } from '../src/policy.ts'
+import type { Dialect } from '../src/shell.ts'
 import {
   ONLY_THEIR_WORDS,
   staysInLine,
@@ -79,9 +80,10 @@ function store(set: Partial<FullAccess>, { own = {}, task = {}, more = {} } = {}
   const why = (kinds: Stays[], text = '', place: string | null = null) =>
     staysTheirs(fake as never, 'chat', kinds, { text, folder: place })
   /** Of a line as the policy reads it, with the scripts that it runs. */
-  const ofLine = (line: string, place: string | null = null) => {
-    const about = { line, folder: place, held: false }
-    return [...staysInLine(fake as never, 'chat', concernsOf(line, at.task, undefined, 0, 'full'), about).values()]
+  const ofLine = (line: string, place: string | null = null, dialect: Dialect = 'sh') => {
+    const about = { line, folder: place, held: false, dialect }
+    const concerns = concernsOf(line, at.task, undefined, 0, 'full', dialect)
+    return [...staysInLine(fake as never, 'chat', concerns, about).values()]
   }
   return { at, why, ofLine, told: () => staysTold(fake as never, 'chat') }
 }
@@ -184,10 +186,15 @@ const inSh = (path: string) => path.replaceAll('\\', '/')
 function scripts() {
   const { at, ofLine } = store({ merge: 'web', deploy: 'web', publish: 'web' })
   const kept = /^You keep [\w ]+ for yourself in web frontends, and /
-  const whysOf = (line: string) => [...new Set(ofLine(line).map((why) => why.replace(kept, '')))]
-  const inScript = (text: string) => {
+  const whysOf = (line: string, dialect?: Dialect) => [
+    ...new Set(ofLine(line, null, dialect).map((why) => why.replace(kept, ''))),
+  ]
+  const writeScript = (name: string, text: string) => {
     mkdirSync(join(at.task, 'scripts'), { recursive: true })
-    writeFileSync(join(at.task, 'scripts', 'ship.sh'), `set -e\n${text}\n`)
+    writeFileSync(join(at.task, 'scripts', name), text)
+  }
+  const inScript = (text: string) => {
+    writeScript('ship.sh', `set -e\n${text}\n`)
     return whysOf('bash scripts/ship.sh')
   }
   const of = (text: string) => {
@@ -195,7 +202,7 @@ function scripts() {
     expect(new Set(inScript(text)), text).toEqual(new Set(whys))
     return whys
   }
-  return { at, of, inScript, ofLine }
+  return { at, of, inScript, ofLine, whysOf, writeScript }
 }
 
 const NO_PLACE = 'Vecdo cannot tell which repository this is about.'
@@ -359,6 +366,64 @@ test('a folder beside the projects says it by the files of its repository, also 
   expect(ofLine('cd ../..; gh pr merge 3', 'scripts/a')).toEqual([])
   expect(ofLine(`cd ../../../${basename(at.site)}; gh pr merge 3`, 'scripts/a').join()).toContain(IS_SITE)
 })
+
+test('in PowerShell and in cmd a line, and a script, says where it goes too', () => {
+  const { at, whysOf, writeScript } = scripts()
+  // What it is called says nothing of the site. A junction needs no rights on Windows.
+  symlinkSync(at.site, join(at.task, 'there'), 'junction')
+  mkdirSync(join(at.task, 'packages'))
+  writeScript('ship.ps1', 'Set-Location "$PSScriptRoot\\..\\there"\ngh pr merge 3\n')
+  writeScript('ship.cmd', '@echo off\r\ncd /d %~dp0..\\there\r\ngh pr merge 3\r\n')
+  writeScript('own.ps1', "Set-Location (Join-Path $PSScriptRoot '..')\ngh pr merge 3\n")
+  writeScript('own.cmd', 'cd /d "%~dp0\\.."\r\ngh pr merge 3\r\n')
+  const check = (dialect: Dialect, lines: string[], whys: string[]) => {
+    for (const line of lines) expect(whysOf(line, dialect), line).toEqual(whys)
+  }
+  const goes = ['Set-Location there', 'Set-Location -Path there', 'Set-Location -LiteralPath:there', 'sl there']
+  const others = ['Push-Location .\\there', 'chdir there', 'CD .\\there\\']
+  check(
+    'powershell',
+    [
+      ...[...goes, ...others].map((line) => `${line}; gh pr merge 3`),
+      "Start-Process vercel -WorkingDirectory there -ArgumentList 'deploy', '--prod'",
+      ...['.\\scripts\\ship.ps1', '& ./scripts/ship.ps1', 'pwsh -File scripts/ship.ps1'],
+    ],
+    [IS_SITE],
+  )
+  const inCmd = ['cd /d there', 'cd /D .\\there', 'chdir there', 'pushd there'].map(
+    (line) => `${line} && gh pr merge 3`,
+  )
+  check('cmd', [...inCmd, 'scripts\\ship.cmd', 'call scripts\\ship.cmd'], [IS_SITE])
+  check('sh', ['chdir there && gh pr merge 3', 'env --chdir=there gh pr merge 3'], [IS_SITE])
+  // What only the shell knows, and a repository that Vecdo does not.
+  check('powershell', ['Set-Location $env:WHERE; gh pr merge 3', 'gh pr merge 3 -R $env:WHERE'], [NO_PLACE])
+  check('cmd', ['cd %WHERE% && gh pr merge 3', 'gh pr merge 3 -R %WHERE%'], [NO_PLACE])
+  check('powershell', ["$env:GH_REPO = 'me/other'; gh pr merge 3"], ['Vecdo cannot tell whether me/other is one.'])
+  // In its own folder all goes on, wherever its errors go.
+  const own = ['Set-Location packages; npm publish', 'cd packages; cd..; gh pr merge 3', 'gh pr merge 3 2>$null']
+  check('powershell', [...own, '.\\scripts\\own.ps1', 'Push-Location .\\packages; npm publish; Pop-Location'], [])
+  check('cmd', ['cd /d packages && npm publish', 'gh pr merge 3 >nul 2>&1', 'scripts\\own.cmd'], [])
+})
+
+test.runIf(process.platform === 'win32')(
+  'on Windows it does with a drive too, in each way in which that is written',
+  () => {
+    const { at, whysOf } = scripts()
+    const there = join(at.task, 'there')
+    symlinkSync(at.site, there, 'junction')
+    const inBash = inSh(there).replace(/^([a-z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+    for (const path of [inBash, inSh(there), `'${there}'`])
+      for (const line of [
+        `cd ${path} && gh pr merge 3`,
+        `git -C ${path} push origin HEAD:main`,
+        `vercel deploy --prod --cwd ${path}`,
+        `vercel deploy --prod ${path}`,
+      ])
+        expect(whysOf(line), line).toEqual([IS_SITE])
+    expect(whysOf(`Set-Location '${there}'; gh pr merge 3`, 'powershell')).toEqual([IS_SITE])
+    expect(whysOf(`cd /d "${there}" && gh pr merge 3`, 'cmd')).toEqual([IS_SITE])
+  },
+)
 
 test('a remote of git by its name is the repository that the settings of the task give it', () => {
   const { at, of, ofLine } = scripts()

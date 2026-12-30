@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { wordsShown } from './databases.ts'
 import type { Critical } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
-import { isInside } from './platform.ts'
+import { isInside, isWindows, withDrive } from './platform.ts'
 import { type Concern, runs } from './policy.ts'
 import { repositoryNamed } from './remotes.ts'
 import { ASSIGNMENT, callsIn, HOME_WORD, programOf } from './shell.ts'
@@ -163,6 +163,11 @@ const OWNERS = /^(?:owner|org(?:anization)?|scope|team(?:slug)?|account|namespac
 const IS_ID = /id$/
 /** Folders of the system in which its programs are. */
 const PROGRAMS = ['/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/local/bin', '/opt/homebrew/bin']
+/** The same of Windows, where only an administrator puts something: in each folder below the first two. */
+const PROGRAMS_OF_WINDOWS =
+  /^c:\/(?:program files(?: \(x86\))?\/.+|windows\/system32(?:\/(?:openssh|windowspowershell\/v1\.0))?)$/i
+const isInstalled = (path: string): boolean =>
+  PROGRAMS.includes(dirname(path)) || (PROGRAMS_OF_WINDOWS.test(dirname(path)) && !path.includes('/..'))
 /** Folders of another computer that hold nothing for long, and the home folder of who signs in there. */
 const PASSING = /^(?:|~\/?|\.\/?|\/tmp(?:\/.*)?|\/var\/tmp(?:\/.*)?)$/
 
@@ -189,9 +194,23 @@ function fieldsOf(value: unknown, key: string | null, depth = 0): Value[] {
   return Object.entries(value).flatMap(([name, one]) => fieldsOf(one, name, depth + 1))
 }
 
-/** Paths of Windows with / as all others, in a line and in words: there a \ takes nothing from the sign after it. */
-const slashed = (text: string): string =>
-  text.replace(/(?<!\w)(?:[a-z]:\\|\\\\(?=[\w.-]+\\))[^"'|;&<>\n]*/gi, (path) => path.replaceAll('\\', '/'))
+/** Paths of Windows: from their drive or from another computer, and those that begin at the top of a drive or go up. */
+const WHOLE = /(?<!\w)(?:[a-z]:\\|\\\\(?=[\w.-]+\\))[^"'|;&<>\n]*/gi
+const LEADS_OUT =
+  /(?<![^\s"'|;&<>=(])(?:\\(?=[\w-]{2,}\\[\w-]{2,})|(?<=(?:cd|pushd|location|cwd|dir|prefix)[ \t=]["']?)\\(?=\w)|(?:[^\s"'|;&<>=(\\/]+[\\/]+)*\.\.\\)[^"'|;&<>\n]*/gi
+/** What Git Bash writes for a drive. */
+const DRIVE_FOLDER = /(?<![^\s"'|;&<>=(])\/[a-z]\//gi
+/**
+ * Paths of Windows with / as all others, in a line and in words: there a \ takes nothing from the sign after it. What
+ * says no drive is one only on Windows itself: elsewhere ..\other is a file that is called ..other.
+ */
+function slashed(text: string): string {
+  const turned = (path: string) => path.replaceAll('\\', '/')
+  const whole = text.replace(WHOLE, turned)
+  return isWindows ? whole.replace(LEADS_OUT, turned).replace(DRIVE_FOLDER, withDrive) : whole
+}
+/** The same in words that somebody wrote, where on Windows each \ but one before a quote stands in a path. */
+const inWords = (said: string): string => slashed(isWindows ? said.replace(/\\(?!["'`])/g, '/') : said)
 const DRIVE = /^[a-z]:(?=\/|$)/i
 
 /** The values in a line. `null`: Vecdo cannot read it. */
@@ -470,7 +489,7 @@ function placesIn({ key, value, program, isProgram, isUnread, after = '' }: Valu
   if (value === '') return []
   const cut = { text: value.length > 120 ? `${value.slice(0, 120)}…` : value }
   if (isUnread) return [{ ...cut, ways: [] }]
-  if (isProgram) return PROGRAMS.includes(dirname(value)) ? [] : /^[/~$]|\.\./.test(value) ? pathOf(value, own) : []
+  if (isProgram) return isInstalled(value) || !/^(?:[/~$]|[a-z]:\/)|\.\./i.test(value) ? [] : pathOf(value, own)
   if (/[$`]|%[a-z_]{4,}%/i.test(value.replace(HOME_WORD, '')) && program !== null)
     return [{ text: /\$\(|`/.test(value) ? 'what another command prints' : value, ways: [] }]
   const name = nameOf(key ?? '', program, after)
@@ -648,7 +667,7 @@ const DEEP = 2
  * neither.
  */
 export function namesPlace(said: string, { ways, within = [], repository }: Place): boolean {
-  const text = slashed(said)
+  const text = inWords(said)
   const large = text.toUpperCase()
   const has = (what: string) => large.includes(what.toUpperCase())
   const stands = (what: string, isPath = false) => has(what) && standsIn(text, what, isPath)
@@ -683,8 +702,14 @@ export function pathsTo(path: string, from: string | null): string[] {
   return [...near, ...near.map((one) => `./${one}`), ...inHome, written(path)]
 }
 
-/** Where a cd in words goes. */
-const GOES_TO = /(?<![\w/-])cd[ \t]+([^\s;&|]+)/
+/**
+ * Where a cd in words goes, also one of PowerShell or cmd: cd.. needs no space there, and /d is about the drive. After so
+ * many of them, or in a path as long as no system has one, nobody oversees that.
+ */
+const GOES_TO =
+  /(?<![\w/-])(?:cd(?=\.\.)|(?:cd|chdir|pushd|sl|[Ss]et-[Ll]ocation|[Pp]ush-[Ll]ocation)(?:[ \t]+(?:\/[dD]|-(?:[Ll]iteral)?[Pp]ath)(?=[ \t]))?[ \t]+)([^\s;&|]+)/
+const MOST_MOVES = 20
+const LONGEST_PATH = 4_096
 
 /**
  * Whether words name exactly this file, by a path to it from the folder of the task or by its whole one: never by the name
@@ -693,18 +718,21 @@ const GOES_TO = /(?<![\w/-])cd[ \t]+([^\s;&|]+)/
  */
 export function namesFile(said: string, path: string, folder: string): boolean {
   const patternFrom = (from: string | null) =>
-    new RegExp(`(?<![\\w.~/$}:-])(?:${pathsTo(path, from).map(escaped).join('|')})(?![\\w/-]|\\.\\w)`)
-  const inTask = patternFrom(folder)
-  return slashed(said)
+    new RegExp(`(?<![\\w.~/\\\\$}:-])(?:${pathsTo(path, from).map(escaped).join('|')})(?![\\w/-]|\\.\\w)`)
+  const [inTask, anywhere] = [patternFrom(folder), patternFrom(null)]
+  return inWords(said)
     .split('`')
     .some((part) => {
       let [from, pattern]: [string | null, RegExp] = [folder, inTask]
       return part.split(GOES_TO).some((words, n) => {
         if (n % 2 === 0) return pattern.test(words)
-        const target = words.replace(/^(["'])(.*)\1$/, '$2').replace(/^~(?=\/|$)/, homedir())
-        const isKnown = !/^[-~]|["'$*?[\]{}\\]/.test(target) && (from !== null || isAbsolute(target))
-        from = isKnown ? resolve(from ?? '', target) : null
-        pattern = patternFrom(from)
+        const written = words.replace(/^(["'])(.*)\1$/, '$2')
+        const target = written.replace(/^~(?=\/|$)/, () => homedir())
+        // What a shell puts in, and whose home folder it is, only the words say: that of Windows has a \ in it.
+        const isKnown = !/^-|^~[^/]|["'$*?[\]{}\\]/.test(written) && (from !== null || isAbsolute(target))
+        const isShort = n < 2 * MOST_MOVES && target.length + (from?.length ?? 0) < LONGEST_PATH
+        from = isKnown && isShort ? resolve(from ?? '', target) : null
+        pattern = from === null ? anywhere : patternFrom(from)
         return false
       })
     })

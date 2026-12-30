@@ -15,8 +15,9 @@ export const TOP = '‹top›'
 /** Stands for something of the place where it runs, like the number of its pull request, which says nothing of another. */
 export const ITS = '‹its›'
 
-/** Whether the shell makes something else of a word, of which it also makes several, like {3,-Rme/shop}. */
-export const isOpen = (word: string): boolean => /[$`]|\{(?:[^{},.]|\.(?!\.))*(?:,|\.\.)[^{}]*\}/.test(word)
+/** Whether the shell makes something else of a word, also cmd of %NAME%, or several, like of {3,-Rme/shop}. */
+export const isOpen = (word: string): boolean =>
+  /[$`]|%(?:~|[a-z_]{3,}[\w()]*%)|\{(?:[^{},.]|\.(?!\.))*(?:,|\.\.)[^{}]*\}/i.test(word)
 /** So many values a word may have, like in a loop, and so many commands all that is read. With more nobody oversees it. */
 export const MOST_VALUES = 50
 const MOST_COMMANDS = 2_000
@@ -30,9 +31,16 @@ const ITSELF: [RegExp, string][] = [
   [/\$\{(?:0|BASH_SOURCE(?:\[0\])?)(?:%\/\*|:[aA]:h)\}/g, OWN],
   [/\$(?:(?:0|BASH_SOURCE)(?!\w)|\{(?:0|BASH_SOURCE(?:\[0\])?)\})/g, `${OWN}/script`],
   [/\$(?:PWD(?!\w)|\{PWD\})/g, '.'],
+  // In PowerShell, and in a file of cmd.
+  [/\$(?:PSScriptRoot(?!\w)|\{PSScriptRoot\})/gi, OWN],
+  [/%~dp0/gi, `${OWN}/`],
 ]
 /** Whether a text looks for its own file. */
-export const findsItself = (text: string): boolean => /\$\{?(?:0|BASH_SOURCE)(?!\w)/.test(text)
+export const findsItself = (text: string): boolean =>
+  /\$\{?(?:0|BASH_SOURCE)(?!\w)|\$\{?PSScriptRoot(?!\w)|%~dp0/i.test(text)
+/** Where goes what nobody reads, like after 2>. It says nothing of a command. */
+const isNowhere = (word: string, dialect: Dialect): boolean =>
+  word === '/dev/null' || (dialect === 'powershell' && /^\$null$/i.test(word))
 
 /** What sets variables for all that comes after it, and what gives them a value that stands nowhere in the text. */
 const SETS = /^(?:export|local|readonly|declare|typeset)$/
@@ -128,8 +136,7 @@ class Values {
         inside.set(part, [last, ...(inside.get(part) ?? [])])
         waiting.pop()
       }
-      // Where its errors go says nothing, like 2>/dev/null.
-      const words = call.words.filter((word) => word !== '/dev/null')
+      const words = call.words.filter((word) => !isNowhere(word, dialect))
       const read = { ...call, words: this.#numbered(words, [...inside.values()].toReversed()) }
       waiting.push(read)
       if (call.words.some((word) => word.includes('$()'))) this.#shown.set(wordsShown(call.words), read)

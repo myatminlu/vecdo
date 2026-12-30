@@ -59,7 +59,7 @@ import {
 } from './over-there.ts'
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
-import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
+import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES, withDrive } from './platform.ts'
 import { holdsSecrets, ROOT_CERTIFICATES, secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   ASSIGNMENT,
@@ -2431,21 +2431,21 @@ function inFolder(at: Place, target: string): Place {
 
 /**
  * Whether a cd says itself where it goes. With an option like -P, or by a .. after a name, a shell may go where a link
- * leads, and by - to where it was before.
+ * leads, and by - to where it was before. And by /tmp of Git Bash to where only that shell knows.
  */
 function isPlainCd({ call }: Placed): boolean {
   const [name, target = '-', ...more] = call.words
   const parts = target.split(/[\\/]+/)
   const first = parts.findIndex((part) => !/^(?:~|\.{0,2})$/.test(part))
   const isStraight = first < 0 || !parts.slice(first).includes('..')
-  return name === 'cd' && more.length === 0 && !target.startsWith('-') && isStraight
+  return name === 'cd' && more.length === 0 && !target.startsWith('-') && isStraight && !isOfGitBash(target)
 }
 
-/** A path of Git Bash on Windows with its drive as a folder, like /c/work, as Windows names it, like C:\work. */
-function onDrive(path: string, at: Place): string {
-  const drive = at.dialect === 'sh' && sep === '\\' ? /^\/([a-zA-Z])(?=\/|$)/.exec(path)?.[1] : undefined
-  return drive === undefined ? path : resolve(`${drive.toUpperCase()}:\\`, `.${path.slice(2)}`)
-}
+/** A path as Windows names it, where sh is Git Bash. */
+const onDrive = (path: string, at: Place): string => (at.dialect === 'sh' ? withDrive(path) : path)
+
+/** Whether a path begins on Windows at the top of no drive, like /tmp, which Git Bash has somewhere else. */
+const isOfGitBash = (path: string): boolean => sep === '\\' && withDrive(path).startsWith('/')
 
 const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'function']) // time is a wrapper, with -p
 const WRAPPERS = new Set([
@@ -12897,8 +12897,8 @@ const SOUNDS_SECRET =
 
 /**
  * The whole path of the one file of this computer that scp or rsync sends. `null` where that is no file with data by what
- * it is called, but settings, a key or whatever may have a password in it, where it is a folder, a pattern or behind a
- * link, so that nobody sees what goes, and where the line has more in it than an option that only copies.
+ * it is called, but settings, a key or whatever may have a password in it, where it is a folder, a pattern, behind a
+ * link or in a file, so that nobody sees what goes, and where the line has more in it than an option that only copies.
  */
 function oneFileOf(args: readonly string[], at: Place, onlyCopies: RegExp): string | null {
   const file = args.at(-2) ?? ''
@@ -12906,9 +12906,9 @@ function oneFileOf(args: readonly string[], at: Place, onlyCopies: RegExp): stri
   if (!onlyCopies.test(options.join('')) || Object.keys(at.env ?? {}).length > 0 || at.unsure) return null
   // In quotes a ~ is a folder of that name.
   if (!PLAIN_PATH.test(file) || /["'\\]~/.test(at.line ?? '') || sendsKeys(at)) return null
-  const written = file.replace(/^~/, homedir())
+  const written = onDrive(file.replace(/^~/, homedir()), at)
   // Where its shell stands after a cd of an earlier command nobody says, and a file there may be called the same.
-  if (at.unsaid && !isAbsolute(written)) return null
+  if ((at.unsaid && !isAbsolute(written)) || isOfGitBash(written)) return null
   const path = resolve(at.folder, written)
   // What a folder of the task or the home folder is called says nothing of the file, and no agent puts a link in its place.
   const roots = [...at.workspace, homedir()]
@@ -12916,7 +12916,7 @@ function oneFileOf(args: readonly string[], at: Place, onlyCopies: RegExp): stri
   const name = root === undefined ? path.replace(/^\/private(?=\/)/, '') : relative(root, path)
   if (!isDataFile(basename(path)) || /(?:^|[\\/])\./.test(name)) return null
   if (SOUNDS_SECRET.test(name.replace(/([a-z\d])([A-Z])/g, '$1_$2'))) return null
-  if ([at.folder, dirname(path)].some((folder) => isBehindLink(folder, roots))) return null
+  if (![at.folder, dirname(path)].every((folder) => isOnlyFolders(folder, roots))) return null
   try {
     const there = lstatSync(path, { throwIfNoEntry: false })
     // One with another name elsewhere may be any file of the user, as behind a link.
@@ -12926,13 +12926,17 @@ function oneFileOf(args: readonly string[], at: Place, onlyCopies: RegExp): stri
   }
 }
 
-/** Whether a folder or one above it is a link, but for those of the system in the top folder and on the way to a root. */
-function isBehindLink(folder: string, roots: readonly string[]): boolean {
+/**
+ * Whether a folder and those above it are folders, as far as they are there: none is a link, but those of the system in the
+ * top folder and on the way to a root, and none is a file, in which nothing can be. Windows says of what lies in one only
+ * that it is not there, as of a file that comes later, so each is looked at itself and no error is waited for.
+ */
+function isOnlyFolders(folder: string, roots: readonly string[]): boolean {
   for (let one = folder; dirname(dirname(one)) !== dirname(one); one = dirname(one)) {
-    if (roots.some((root) => isWithin(one, root))) return false
-    if (isLink(one)) return true
+    if (roots.some((root) => isWithin(one, root))) return true
+    if (lstatOf(one)?.isDirectory() === false) return false
   }
-  return false
+  return true
 }
 
 /**

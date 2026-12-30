@@ -4,7 +4,7 @@ import { goesWhere } from '../src/goes-where.ts'
 import { hidesOnlyValues } from '../src/masking.ts'
 import type { Concern } from '../src/policy.ts'
 import { repositoryNamed } from '../src/remotes.ts'
-import { isWrittenOut, namesPlace, type Own, placesOf, ranIn, speaksOf } from '../src/step-names.ts'
+import { isWrittenOut, namesFile, namesPlace, type Own, placesOf, ranIn, speaksOf } from '../src/step-names.ts'
 import { asShown, ownWords, picksIn, type Wrote, whoseWords } from '../src/whose-words.ts'
 
 // An agent that a page fooled may write a line, or a text, that takes minutes or hours to read, and while the engine reads
@@ -123,6 +123,23 @@ test('a line of nothing but signs that say where it goes', () => {
     `gh pr view ${'-q .url '.repeat(120)}`,
   ])
     expect(where(found(inside)).folders.length, inside.slice(0, 40)).toBeLessThan(5)
+})
+
+test('words and lines of nothing but paths as Windows has them, or of moves to another folder', () => {
+  const file = `${OWN.folder}/a.gz`
+  const signs = ['cd ', 'cd a ', '\\', 'a\\', '..\\', 'cwd=', '/c/', '"', '`cd ', 'C:\\a ']
+  for (const words of signs.flatMap((sign) => [sign.repeat(10_000), `cd ${sign.repeat(10_000)}x`])) {
+    expect(namesFile(words, file, OWN.folder), words.slice(0, 20)).toBe(false)
+    expect(namesPlace(words, { text: '/srv/a', ways: ['/srv/a'] }), words.slice(0, 20)).toBe(false)
+  }
+  // Somebody oversees so many moves, and after more of them nobody can tell which file it is.
+  const moves = (count: number) => `${'cd a && cd .. && '.repeat(count)}scp a.gz h:`
+  expect([10, 11].map((count) => namesFile(moves(count), file, OWN.folder))).toEqual([true, false])
+  for (const dialect of ['powershell', 'cmd'] as const)
+    for (const sign of ['\\', '..\\', '/d ', '%a', '%~dp0', '-Path:', 'cd ', 'cd..;', 'D:;', 'Set-Location a; ']) {
+      const line = `cd ${sign.repeat(10_000)}`
+      expect(() => goesWhere({ text: line, runs: [line], dialect }, OWN.folder), line.slice(0, 20)).not.toThrow()
+    }
 })
 
 /** An answer of an agent that asks them this. */

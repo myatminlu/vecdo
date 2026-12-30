@@ -638,6 +638,28 @@ test('PowerShell says the same in its own words', () => {
     expect(more(line), line).toEqual([])
 })
 
+test('a script that code in the line writes is read where the line runs it, as each shell finds it', () => {
+  const found = (dialect: Dialect, file: string, then: string) => {
+    const line = `python3 -c "open('${file}', 'w').write('vercel deploy --prod')"${then}`
+    return moreIn(line, { folders: cwd, folder: cwd, held: true }, dialect).map(({ title }) => title)
+  }
+  const runs: [Dialect, string, string[]][] = [
+    ['sh', 'go.sh', ['; ./go.sh', '; bash go.sh', ' && gtimeout 9 sh ./go.sh']],
+    [
+      'powershell',
+      'go.ps1',
+      ['; ./go.ps1', '; .\\go.ps1', '; & .\\go.ps1', '; pwsh -File go.ps1', '; Start-Process .\\go.ps1'],
+    ],
+    ['cmd', 'go.cmd', [' && go.cmd', ' & .\\go.cmd', ' && call go.cmd', ' && cmd /c go.cmd']],
+  ]
+  for (const [dialect, file, ways] of runs)
+    for (const then of ways) expect(found(dialect, file, then), `${dialect}${then}`).toContain('Deploy?')
+  // What only reads it runs nothing.
+  expect(found('sh', 'go.sh', '; cat go.sh')).toEqual([])
+  expect(found('powershell', 'go.ps1', '; Get-Content .\\go.ps1')).toEqual([])
+  expect(found('cmd', 'go.cmd', ' && type go.cmd')).toEqual([])
+})
+
 test('in PowerShell options written shorter, or that Vecdo does not know, hide no address in any order', () => {
   const more = (line: string) =>
     moreIn(line, { folders: cwd, folder: cwd, held: true }, 'powershell').map(({ title }) => title)

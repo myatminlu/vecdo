@@ -422,7 +422,10 @@ test('their own words may ask for a copy of one file as it stands, and for nothi
       (file) => `scp ${file} ${to}`,
     ),
     // A file with another name elsewhere, and whatever a shell reads otherwise than it looks.
-    ...['hard.gz', '"~/a.gz"', "'~'/a.gz", '=a.gz', '^a.gz', 'a.gz/b.gz'].map((file) => `scp ${file} ${to}`),
+    ...['hard.gz', '"~/a.gz"', "'~'/a.gz", '=a.gz', '^a.gz'].map((file) => `scp ${file} ${to}`),
+    // What lies in a file is nowhere, and no file that comes later, on each system.
+    ...['a.gz/b.gz', 'a.gz/dumps/b.gz', 'dumps/a.gz/b.gz'].map((file) => `scp ${file} ${to}`),
+    `cd a.gz && scp b.gz ${to}`,
     ...[`cd .hidden && scp a.gz ${to}`, `cd .git && scp config ${to}`],
     ...[`cd - && scp a.gz ${to}`, `cd && scp a.gz ${to}`, `CDPATH=/tmp cd dumps && scp a.gz ${to}`],
     ...[`cd "$X" && scp a.gz ${to}`, `cd nowhere; scp a.gz ${to}`, `pushd dumps && scp a.gz ${to}`],
@@ -458,6 +461,35 @@ test('their own words may ask for a copy of one file as it stands, and for nothi
   if (process.platform !== 'win32')
     for (const line of [`scp ${whole} ${to}`, `cd ${folder} && scp a.gz ${to}`]) expect(lost(line)).toEqual([whole])
 })
+
+test.runIf(process.platform === 'win32')(
+  'on Windows a copy sends the file that Git Bash finds, and nothing where only that shell knows it',
+  () => {
+    for (const name of ['dumps', 'other']) mkdirSync(join(folder, name))
+    for (const name of ['a.gz', 'dumps/a.gz']) writeFileSync(join(folder, name), 'data')
+    linkSync(join(folder, 'dumps/a.gz'), join(folder, 'hard.gz'))
+    const sent = (line: string, dialect?: 'powershell') =>
+      concernsOf(line, folder, null, 0, false, dialect).flatMap(({ sends }) => sends ?? [])
+    const inBash = folder.replaceAll('\\', '/').replace(/^([A-Z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+    const to = 'shop-1:/srv/backups/'
+    for (const line of [
+      `scp ${inBash}/a.gz ${to}`,
+      `cd ${inBash} && scp a.gz ${to}`,
+      `cd ${inBash}/dumps && scp ../a.gz ${to}`,
+    ])
+      expect(sent(line), line).toEqual([join(folder, 'a.gz')])
+    // The same file under another name, and /tmp, which is a folder of Git Bash and none of the drive.
+    for (const line of [
+      `scp ${inBash}/hard.gz ${to}`,
+      `cd ${inBash} && scp hard.gz ${to}`,
+      `scp ${inBash}/a.gz/b.gz ${to}`,
+    ])
+      expect(sent(line), line).toEqual([])
+    for (const line of [`scp /tmp/a.gz ${to}`, `cd /tmp && scp a.gz ${to}`]) expect(sent(line), line).toEqual([])
+    // PowerShell knows no such folder of a drive.
+    expect(sent(`scp ${inBash}/a.gz ${to}`, 'powershell')).not.toContain(join(folder, 'a.gz'))
+  },
+)
 
 test('a file has only data by what it is called, also when it is packed', () => {
   for (const name of [
