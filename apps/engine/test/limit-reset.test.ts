@@ -755,6 +755,75 @@ test('a login that the user pauses meanwhile is not waited for: another one is t
   expect(chat.started()).toHaveLength(1)
 })
 
+test.each([
+  ['whose CLI says when it resets', 0],
+  ['which was tried in vain with it until its CLI said when it resets', 3],
+])('a login that is tried again in vain holds up no other one, %s', async (_, together) => {
+  const now = Date.now()
+  const reset = now + 2.5 * HOUR
+  // Its provider refuses it, and its CLI says all the same that something is left.
+  const says = (window: Window) => () => [{ ...window, usedPercent: 95 }]
+  const [saya, yec] = [session(100, reset), week(100, now + 4 * DAY)]
+  const { task, client, clock, plan, becomes, idOf } = await world({
+    logins: {
+      Saya: { windows: [saya], ...(together > 0 ? { says: says(saya) } : {}) },
+      YEC: { windows: [yec], says: says(yec) },
+    },
+    ...{ settings: { autoSwitch: true }, retryMs: 30 * MINUTE },
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  const failed = () => chat.types().filter((type) => type === 'turn.failed')
+  // Every half hour, and after the fourth time only an hour later, which is after the reset of the other one.
+  for (const times of [1, 2, 3, 4]) {
+    if (times === together + 1) {
+      becomes('Saya', { says: undefined })
+      await client().request('account.check', { id: idOf('Saya') })
+    }
+    clock.ahead += 31 * MINUTE
+    await vi.waitFor(() => expect(failed()).toHaveLength(1 + times), PATIENTLY)
+    await chat.stands()
+    if (times > together)
+      expect(chat.waits().at(-1)).toEqual({ type: 'turn.waits', accountId: idOf('Saya'), until: reset })
+  }
+  clock.ahead = 2.5 * HOUR + MINUTE
+  await chat.done()
+  const tried = plan.told.map(({ account }) => account)
+  expect(tried.filter((account) => account === 'YEC')).toHaveLength(5)
+  expect(tried.slice(-2)).toEqual(['YEC', 'Saya'])
+  expect(tried).toHaveLength(5 + 1 + together + 1)
+})
+
+test('another login whose reset never comes is asked more and more seldom, whoever else asks it, and holds up nothing', async () => {
+  const now = Date.now()
+  const asks = { count: 0 }
+  const says = () => {
+    asks.count++
+    return [session(100, Date.now() + 1_000)]
+  }
+  const { task, client, clock, plan, idOf } = await world({
+    logins: { Saya: { windows: [session(100, now + 5 * HOUR)] }, YEC: { windows: [week(100, now + 4 * DAY)], says } },
+    ...{ settings: { autoSwitch: true }, retryMs: 30 * MINUTE },
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  const before = asks.count
+  const others = 40
+  for (let half = 0; half < others; half++) {
+    // Like another chat that waits for it, or the page Accounts.
+    await client().request('account.check', { id: idOf('YEC') })
+    clock.ahead += MINUTE / 2
+    await settled(60)
+  }
+  // The chat itself asks a few times in the first minutes, and not in each of these twenty.
+  expect(asks.count - before - others).toBeLessThan(6)
+  clock.ahead = 5 * HOUR + MINUTE
+  await chat.done()
+  expect(plan.told.map(({ account }) => account)).toEqual(['Saya', 'Saya'])
+})
+
 test('with another login allowed, it goes on with the one that resets first, and never with one that is not', async () => {
   const now = Date.now()
   const logins = {
