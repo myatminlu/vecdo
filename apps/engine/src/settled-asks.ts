@@ -171,6 +171,7 @@ export class SettledAsks {
   /** Pull requests that are over, by their repository and number: nothing changes in them any more. */
   readonly #over = new Map<string, Over>()
   #looking: Promise<void> | null = null
+  #closed = false
 
   constructor(parts: {
     store: Store
@@ -183,6 +184,11 @@ export class SettledAsks {
     this.#github = parts.github
     this.#origin = parts.origin
     this.#pullsOf = parts.pullsOf
+  }
+
+  /** The engine ends: what GitHub still says is asked again after the start. */
+  close(): void {
+    this.#closed = true
   }
 
   /** Looks which open questions of all tasks are settled by now. A look that still runs is the one that is meant. */
@@ -201,11 +207,13 @@ export class SettledAsks {
       const left = workspace?.archivedAt === null ? asksLeft(this.#store, chat, log) : null
       if (!chat.lastTurn || !workspace || !left) continue
       const repository = await this.#repositoryOf(workspace)
+      if (this.#closed) return
       if (!repository) continue
       const since = this.#store.findTurn(left.turnId ?? chat.lastTurn.id)?.createdAt ?? now
       for (const ask of left.asks) {
         const numbers = pullsAskedFor(ask, repository)
         const over = numbers && (await this.#allOver(repository, workspace, numbers, since, room))
+        if (this.#closed) return
         if (over) this.#settle(chat.id, left.turnId, ask, over, now)
       }
     }

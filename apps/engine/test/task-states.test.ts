@@ -196,6 +196,35 @@ test('right after a turn GitHub is asked first, and never where the project is n
   expect(stands(chatId).is).toBe('done')
 })
 
+test('after a restart GitHub is asked at once about a turn that had just ended, and what is known counts until then', async () => {
+  const { clock, did, github, states, chat, pull } = setup()
+  github.onGitHub = true
+  const old = did('Old', FINISHED)
+  clock.now += 5 * MINUTE
+  const shop = did('Shop', FINISHED)
+  clock.now += 5_000
+  // So also where nobody knows yet whether its project is on GitHub, which no restart remembers.
+  const asked: string[] = []
+  const made = states({
+    pulls: {
+      ...{ known: () => ({ list: github.list, silent: null }), of: () => [], askedAt: () => null },
+      ...{ isOnGitHub: () => null, finds: async () => {} },
+      lookAt: async (chatId) => void asked.push(chat(chatId).title),
+    },
+    delays: { soonMs: 0 },
+  })
+  const heard: string[] = []
+  made.onChange(({ title, state }: Chat) => heard.push(`${title} ${state?.is}`))
+  made.begin()
+  expect([asked, heard]).toEqual([['Shop'], ['Old done', 'Shop done']])
+  pull(shop.workspaceId, 12, 'running')
+  await vi.waitFor(() => expect(heard.at(-1)).toBe('Shop watches'))
+  // Of a turn that ends from now on it says that it asks.
+  const next = did('Next', FINISHED)
+  expect(made.of(chat(next.chatId))).toMatchObject({ is: 'watches', waitsFor: 'github' })
+  expect(made.of(chat(old.chatId))).toMatchObject({ is: 'done' })
+})
+
 test('one that failed, was cut off or did not pass is never done, nor does it look like one that only waits', () => {
   const world = setup()
   const { store, clock, did, pull } = world

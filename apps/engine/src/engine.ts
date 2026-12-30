@@ -25,6 +25,7 @@ import { Cards } from './cards.ts'
 import type { Crowded } from './check-queue.ts'
 import { Checker } from './checker.ts'
 import { CleanUp } from './clean-up.ts'
+import { closesInTime } from './closing.ts'
 import { codeOf } from './code.ts'
 import { Computer } from './computer.ts'
 import type { ComputerEyes } from './computer-look.ts'
@@ -281,6 +282,8 @@ const CLI_IDLE_CHECK_MS = 60_000
 const CLI_UPDATE_EVERY_MS = 24 * 60 * 60_000
 /** How often an update that waits for its CLI looks whether it rests now. */
 const CLI_WAIT_MS = 2_000
+/** So long the end of the engine waits for a git that only reads, like in a big folder. Then nothing is lost without it. */
+const GIT_ENDS_WITHIN_MS = 10_000
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
 const hintOf = (secret: string) => secret.slice(-4)
@@ -570,14 +573,18 @@ export async function startEngine(
   runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
   // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
   // is settled. The clock of Vecdo Bot looks at them, also while it is off.
-  const origin = (id: string) => workspaces.origin(id)
   const pulls = new BotPulls({
-    ...{ store, github, origin, isAllIn: (id, commit) => workspaces.isAllIn(id, commit) },
+    ...{ store, github, origin: (id) => workspaces.origin(id) },
+    isAllIn: (id, commit) => workspaces.isAllIn(id, commit),
     ended: (pull, chatId) => vecdoBot.pullEnded(pull, chatId),
   })
-  const settledAsks = new SettledAsks({ store, github, origin, pullsOf: (id) => pulls.of(id) })
+  const settledAsks = new SettledAsks({
+    ...{ store, github, origin: (id) => pulls.origin(id), pullsOf: (id) => pulls.of(id) },
+  })
   // What became of those that ended, for good, for the chats that still link to them.
-  const endedPulls = new EndedPulls({ store, github, pulls, origin: (id) => workspaces.originOfProject(id) })
+  const endedPulls = new EndedPulls({
+    ...{ store, github, pulls, origin: (id) => pulls.read(() => workspaces.originOfProject(id)) },
+  })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
@@ -1322,6 +1329,9 @@ export async function startEngine(
       followUps.close()
       vecdoBot.close()
       states.close()
+      settledAsks.close()
+      endedPulls.close()
+      const reading = pulls.close()
       wakes.close()
       moves.close()
       authority.close()
@@ -1338,6 +1348,7 @@ export async function startEngine(
       await end('the MCP servers', mcp.close())
       await end('the hub', hub.stop())
       await end('the terminals', shells)
+      await end('git in the folders of tasks', closesInTime(reading, GIT_ENDS_WITHIN_MS))
       store.close()
     },
   }

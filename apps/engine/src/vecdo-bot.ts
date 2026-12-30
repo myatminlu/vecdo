@@ -358,7 +358,6 @@ export class VecdoBot implements BotWakes {
     this.#closed = true
     if (this.#timer) clearInterval(this.#timer)
     if (this.#telling) clearTimeout(this.#telling)
-    this.#pulls.close()
     this.#after.close()
     this.#waits.close()
     if (this.#store.getBot().chatId && this.#isOn()) this.#store.changeBot({ seenAt: this.#now() })

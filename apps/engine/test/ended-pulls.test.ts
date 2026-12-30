@@ -162,6 +162,21 @@ test('one of a fork, or of a branch with another name, is not the one of a task'
   expect(tasks.map(({ chatId }) => shown(chatId, ended))).toEqual([undefined, undefined])
 })
 
+test('once the engine ends, what GitHub still says is not written, and is asked for again after the start', async () => {
+  const { store, open, look, shown, old } = setup()
+  const { chatId, branch } = old('Shop', { number: 5, state: 'MERGED', endedAt: 1_000 })
+  old('Another', { number: 6, state: 'MERGED', endedAt: 1_000 })
+  const ended = open()
+  const writes = vi.spyOn(store, 'setEndedPulls')
+  const looking = look(ended)
+  ended.close()
+  // One was asked for already, and none after that.
+  expect([(await looking).length, writes.mock.calls.length]).toEqual([1, 0])
+  const next = open()
+  expect(await look(next)).toContain(branch)
+  expect(shown(chatId, next)).toEqual(['#5 merged'])
+})
+
 test('clients hear what became of one also when its task was put away, once', async () => {
   const { store, clock, did, pull, there, open, look, states } = setup()
   const { workspaceId } = did('Shop', FINISHED)
