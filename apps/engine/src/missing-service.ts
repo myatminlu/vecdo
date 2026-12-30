@@ -66,6 +66,10 @@ const NO_SOCKET = /refused\b|ENOENT|not found|no such file|internal server error
 const NOT_ALLOWED = /permission|not permitted|access is denied|EPERM|EACCES/i
 const TO_DOCKER = /connect to the docker|server api version|pipe[\\/]docker/i
 
+/** One of these words is in every line that says any of this, so that the many others cost little. */
+const HINT =
+  /refused|connect|reach|docker|container runtime|aggregateerror|time(?:d )?out|no response|be established|not running|the database system|loading redis/i
+
 /** As much of what came before is looked at again with what comes next, so that nothing is lost between two pieces. */
 const OVERLAP = 600
 /** A check that names more ports than this says nothing about the services of a project. */
@@ -87,6 +91,7 @@ export class Unreached {
     const text = this.#before + stripVTControlCharacters(String(piece))
     this.#before = text.slice(-OVERLAP)
     for (const line of text.split('\n')) {
+      if (!HINT.test(line)) continue
       if (NOBODY.test(line)) this.#name(line.matchAll(ADDRESS))
       this.#vague ||= (REFUSED.test(line) && !ELSEWHERE.test(line)) || VAGUE.test(line)
       this.starting ||= STARTING.test(line)
