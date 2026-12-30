@@ -72,6 +72,12 @@ export function ownWords({ words, inputs = [], outputs = [] }: Call): string[] {
 export const SPREADS = '\uE000'
 export const SPLITS = '\uE001'
 export const AS_TEXT = '\uE003'
+/** What stands for a {, a comma, a } and a . outside quotes in a word while it is read, see `wordsOfBraces`. */
+const OPENS = '\uE004'
+const PARTS = '\uE005'
+const CLOSES = '\uE006'
+const DOT = '\uE007'
+const BRACES: Record<string, string> = { '{': OPENS, ',': PARTS, '}': CLOSES, '.': DOT }
 /** Text whose $ and ` the shell leaves as they are, with its marks. */
 export const asText = (text: string) => text.replace(/[$`]/g, `${AS_TEXT}$&`)
 
@@ -139,8 +145,11 @@ function readSh(text: string, outer?: LineParts): Call[] {
   let isShort = false
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
-  /** The word with its marks, see `Call.marked`. */
+  /** The word with its marks, see `Call.marked`, and with its braces, see `wordsOfBraces`. */
   let marked = ''
+  let braced = ''
+  /** How deep the word so far stands in the braces of a ${…}, which make no words. */
+  let ofDollar = 0
   let heredocs: (Heredoc & { call: Call })[] = []
   /** Where the next word goes besides the words: the file of a < or of a >, or the text of a <<<, its input. */
   let redirect: 'in' | 'out' | 'string' | null = null
@@ -243,6 +252,23 @@ function readSh(text: string, outer?: LineParts): Call[] {
           pattern = null
           parts.close()
         }
+        // Not in X={a,b} and [[ … ]], where these make no words.
+        const isOne = redirect !== null || ASSIGNMENT.test(word) || call.words.includes('[[')
+        const made = isOne ? null : wordsOfBraces(braced)
+        if (made) {
+          for (const each of made) {
+            call.words.push(each)
+            files.push(false)
+            // A shell without braces of this kind, like dash, leaves the word as it stands there.
+            call.marked = (call.marked ?? new Map()).set(each, null)
+            if (/[$`]/.test(each)) call.literal = (call.literal ?? new Map()).set(each, !expanding)
+          }
+          word = null
+          marked = braced = ''
+          ofDollar = 0
+          expanding = false
+          return
+        }
         call.words.push(word)
         if (word === 'in' && redirect === null && groups.at(-1)?.cases && call.words.at(-3) === 'case')
           pattern = call.words.length
@@ -264,7 +290,8 @@ function readSh(text: string, outer?: LineParts): Call[] {
       appending = false
     }
     word = null
-    marked = ''
+    marked = braced = ''
+    ofDollar = 0
     expanding = false
   }
   /** In the pattern of a case, and not at the esac that ends it, like esac|cat. */
@@ -322,17 +349,19 @@ function readSh(text: string, outer?: LineParts): Call[] {
   let quoted = false
   /** The word so far has a $ or ` that the shell expands, see `Call.literal`. */
   let expanding = false
-  /** `marks`: the same with what stands before its letters in `Call.marked`. */
-  const add = (more: string, fromQuotes = false, marks = asText(more)) => {
+  /** `marks`: the same with what stands before its letters in `Call.marked`, and `braces`, with those of `BRACES`. */
+  const add = (more: string, fromQuotes = false, marks = asText(more), braces = more) => {
     if (!fromQuotes && /[$`]/.test(more)) expanding = true
     // The name of a variable ends where quotes or a \ start or end, like f of "$f"test, $f'test' or $f\x, which the shell
     // reads as ${f}test, as the review of c8796fd found scripts/"$f"test.sh read as $ftest, one never tried as empty.
     if (word !== null && (fromQuotes || quoted) && /^\w/.test(more)) {
       word = word.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
       marked = marked.replace(/(?<!\uE003)\$([A-Za-z_]\w*)$/, '$${$1}')
+      braced = braced.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
     }
     word = (word ?? '') + more
     marked += marks
+    braced += braces
     quoted = fromQuotes
   }
   /** The word so far ends with a $, like $$ before '…', the number of the shell. */
@@ -512,7 +541,10 @@ function readSh(text: string, outer?: LineParts): Call[] {
       endWord()
     } else {
       const spreads = /[*?[]/.test(c) || (c === '{' && next !== '}')
-      add(c, false, spreads ? SPREADS + c : /[$`]/.test(c) ? SPLITS + c : c)
+      const isOfDollar = ofDollar > 0 || (c === '{' && afterDollar())
+      if (isOfDollar && (c === '{' || c === '}')) ofDollar += c === '{' ? 1 : -1
+      const marks = spreads ? SPREADS + c : /[$`]/.test(c) ? SPLITS + c : c
+      add(c, false, marks, isOfDollar ? c : (BRACES[c] ?? c))
     }
   }
   endCall()
@@ -533,6 +565,67 @@ function readSh(text: string, outer?: LineParts): Call[] {
     }
   if (parts.isPlain) for (const each of calls) delete each.part
   return calls
+}
+
+/** The most words that the braces of one may make, and the most braces in it: a line with more counts as unreadable. */
+const MOST_OF_BRACES = 1000
+
+/**
+ * The words that bash and zsh make of one before anything runs, like git push of {git,push} and of git p{u..u}sh: `null`
+ * for one that they leave as it is, like {} or HEAD@{1}. `word` has the letters of `BRACES` for those outside quotes.
+ * One that counts, like v{1..30}, stays as it is: numbers make no command.
+ */
+function wordsOfBraces(word: string): string[] | null {
+  if (!word.includes(OPENS) || !word.includes(CLOSES)) return null
+  if (word.split(OPENS).length > MOST_OF_BRACES) throw new UnreadableLine('The line has too many braces to read.')
+  const made = spread(word)
+  if (made.length === 1 && made[0] === word) return null
+  const asWritten = (one: string) => Object.entries(BRACES).reduce((text, [c, own]) => text.replaceAll(own, c), one)
+  return made.map(asWritten).filter((one) => one !== '')
+}
+
+/** As bash does it: a } ends only braces with a comma or a .. of their own, so that {a},b} is a} and b. */
+function spread(word: string): string[] {
+  for (let at = word.indexOf(OPENS); at !== -1; at = word.indexOf(OPENS, at + 1)) {
+    const parts: string[] = []
+    let from = at + 1
+    let depth = 0
+    let isRange = false
+    // A word that begins with {} is none.
+    if (at === 0 && word[1] === CLOSES) continue
+    for (let n = from; n < word.length; n++) {
+      if (word[n] === OPENS) depth++
+      else if (depth > 0) depth -= word[n] === CLOSES ? 1 : 0
+      else if (word[n] === PARTS) {
+        parts.push(word.slice(from, n))
+        from = n + 1
+      } else if (word[n] === DOT && word[n + 1] === DOT && word[n + 2] !== CLOSES) isRange = true
+      else if (word[n] === CLOSES && (isRange || parts.length > 0)) {
+        parts.push(word.slice(from, n))
+        const inside = word.slice(at + 1, n)
+        // Also with a comma of others in them, or one in quotes, it takes these away.
+        const made = /[,\uE005]/.test(inside) ? parts.flatMap(spread) : lettersOf(inside)
+        const inner = made.length > 0 ? made : [word.slice(at, n + 1)]
+        const rest = spread(word.slice(n + 1))
+        if (inner.length * rest.length > MOST_OF_BRACES)
+          throw new UnreadableLine('The braces of the line make too many words to read.')
+        return inner.flatMap((one) => rest.map((more) => `${word.slice(0, at)}${one}${more}`))
+      }
+    }
+  }
+  return [word]
+}
+
+const OF_LETTERS = new RegExp(`^([A-Za-z])${DOT}{2}([A-Za-z])(?:${DOT}{2}-?(\\d+))?$`)
+/** The letters of a..e or a..e..2 in braces. */
+function lettersOf(range: string): string[] {
+  const [, first, last, step = '1'] = OF_LETTERS.exec(range) ?? []
+  if (first === undefined || last === undefined) return []
+  const [from, to] = [first.charCodeAt(0), last.charCodeAt(0)]
+  const letters: string[] = []
+  for (let n = 0; n <= Math.abs(to - from); n += Number(step) || 1)
+    letters.push(String.fromCharCode(from + (to < from ? -n : n)))
+  return letters
 }
 
 /**
