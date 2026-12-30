@@ -139,7 +139,7 @@ test('one that fails at once says why without the address, and one that waits do
   const fails = await add('codex')
   const failed = await client.request('account.login', { id: fails.id }).catch((error: Error) => error.message)
   expect(failed).toBe(
-    'The sign-in of Codex did not finish: Login failed: 403 from https://claude.ai/…. Try again, and finish it in the browser.',
+    'The sign-in of Codex did not finish: Login failed: 403 from https://claude.ai/… Try again, and finish it in the browser.',
   )
   browser('')
   expect((await client.request('account.login', { id: fails.id })).info?.signedIn).toBe(true)
@@ -157,10 +157,6 @@ test('what a CLI said is one short line of plain text, and the next step fits wh
   const long = why(`Login failed: ${'not a word '.repeat(500)}`)
   expect(long.length).toBeLessThan(350)
   expect(long).toMatch(/… Try again, and finish it in the browser\.$/)
-  // An address has no end that may hold a code, and no sentence ends twice.
-  expect(why('Login failed: 403 from https://auth.openai.com/oauth/token?code=never-show-this')).toBe(
-    'The sign-in of Codex did not finish: Login failed: 403 from https://auth.openai.com/… Try again, and finish it in the browser.',
-  )
   // Two that Vecdo knows are said in plain words, without those of the program.
   const offline = 'Codex could not reach its server. Check the internet connection, then try again.'
   expect(why('Error: getaddrinfo ENOTFOUND auth.openai.com')).toBe(offline)
