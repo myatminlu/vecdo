@@ -325,6 +325,22 @@ test('what was allowed for a task is forgotten when that is archived or deleted,
   expect([archived.count(), deleted.count(), other.count()]).toEqual([0, 0, 4])
 })
 
+posix('what they keep for themselves is asked each time, also of a script that they let run for the task', async () => {
+  const { task, client } = await setup()
+  const { run, write } = await task()
+  write('scripts/deploy.sh', FETCH)
+  const line = (page: string) =>
+    both(`https://${page}.example`, 'https://z.example').replaceAll('fetch.sh', 'deploy.sh')
+  await run(line('a'), PERMISSION.once)
+  await run(line('b'), PERMISSION.forTask)
+  await run(line('c'), null)
+  await client.request('settings.set', { fullAccess: { deploy: 'all' } })
+  const kept = await run(line('d'), PERMISSION.once)
+  expect(kept.labels).toEqual(ONCE)
+  expect(kept.asked?.consequence).toContain('for yourself')
+  expect((await run(line('e'), PERMISSION.no)).labels).toEqual(ONCE)
+})
+
 posix('nobody but the user in their app lets it run for the task', async () => {
   const { task, engine, client, waiting, accountId } = await setup()
   const { run, chatId } = await task()
