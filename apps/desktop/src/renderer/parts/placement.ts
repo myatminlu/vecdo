@@ -1,6 +1,6 @@
 import { type CSSProperties, type RefObject, useLayoutEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { besidePlacementOf, type Placement, placementOf, sidePlacementOf } from './placing.ts'
+import { besidePlacementOf, MARGIN, type Placement, placementOf, sidePlacementOf } from './placing.ts'
 
 export { GAP, MARGIN, MENU_INSET } from './placing.ts'
 
@@ -20,6 +20,9 @@ const isSamePlace = (one: Placement, other: Placement) =>
   one.bottom === other.bottom &&
   one.left === other.left &&
   one.maxHeight === other.maxHeight
+
+/** A menu beside another is at most as tall as the window: more rows than fit scroll, like the projects of a filter. */
+const SIDE_HEIGHT = `calc(100vh - ${2 * MARGIN}px)`
 
 /**
  * Places a menu beside another by `sidePlacementOf`, measured once when it opens, so that a search in it keeps its place.
@@ -41,8 +44,8 @@ export function useSidePlacement(
     const view = { width: window.innerWidth, height: window.innerHeight }
     setPlace(sidePlacementOf(menu, opener.getBoundingClientRect(), size, view, level))
   }, [beside, opener, side, level])
-  if (!place) return { style: { opacity: 0, pointerEvents: 'none' } }
-  return { style: { top: place.top, left: place.left }, 'data-popup': 'side' }
+  if (!place) return { style: { opacity: 0, pointerEvents: 'none', maxHeight: SIDE_HEIGHT } }
+  return { style: { top: place.top, left: place.left, maxHeight: SIDE_HEIGHT }, 'data-popup': 'side' }
 }
 
 /**
