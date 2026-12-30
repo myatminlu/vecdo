@@ -71,6 +71,7 @@ import {
   powerShellRuns,
   programOf,
   SHELLS,
+  type ShellText,
   shellRuns,
   spacedOut,
   ownWords as wordsWithoutFiles,
@@ -130,8 +131,9 @@ export interface Concern {
   /**
    * The command that it is about, with all of its words, and the texts in which that stands: the line, and in it a script
    * or another line that it runs, and so on. Who reads only the line does not see these (`ranIn` in step-names.ts).
+   * `dialects`: of each text the shell that reads it, where one of them is not sh.
    */
-  itself?: { command: string; texts: readonly string[] }
+  itself?: { command: string; texts: readonly string[]; dialects?: readonly Dialect[] }
   /**
    * What the command takes away, exactly as its own words name it, so that the engine can keep it first
    * (`Backups.keep`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
@@ -2154,11 +2156,11 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
   const [only, another] = [...deleting, ...changing]
   const keeps = only && !another && (only.where === 'here' || only.taken?.at?.engine === 'sqlite') ? only : undefined
   const asked = (title: string): Concern => {
-    const itself = (concern: Concern, those: readonly { client: { call: Call } }[]) =>
+    const itself = (concern: Concern, those: readonly { client: { call: Call }; at: Place }[]) =>
       withItself(
         concern,
         those.map(({ client }) => client.call),
-        command,
+        { line: command, dialect: those[0]?.at.dialect ?? 'sh' },
       )
     if (keeps?.taken?.at) return itself({ ...data(title), goes: { kind: 'database', at: keeps.taken.at } }, [keeps])
     const far = [...deleting, ...changing].filter(({ where }) => where !== 'here')
@@ -2696,19 +2698,29 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
           )
         : []
     const own = concernsOfCallItself(call, at, depth, dialect)
-    return (hidden.length > 0 ? [...hidden, ...own] : own).map((concern) => withItself(concern, [call], at.line))
+    return (hidden.length > 0 ? [...hidden, ...own] : own).map((concern) => withItself(concern, [call], at))
   } finally {
     passed = outer
   }
 }
 
 /** A concern with the calls that it is about and the text in which they stand, around what these run themselves. */
-function withItself(concern: Concern, calls: readonly Call[], text: string | undefined): Concern {
+function withItself(
+  concern: Concern,
+  calls: readonly Call[],
+  { line, dialect }: Pick<Place, 'line' | 'dialect'>,
+): Concern {
   const command = calls.map(({ words }) => wordsShown(words)).join('; ')
   const { itself = { command, texts: [] } } = concern
-  const texts = text === undefined || itself.texts[0] === text ? itself.texts : [text, ...itself.texts]
-  return { ...concern, itself: { ...itself, texts } }
+  if (line === undefined || itself.texts[0] === line) return { ...concern, itself }
+  const dialects = [dialect, ...textsOf(itself).map((text) => text.dialect)]
+  const isOther = dialects.some((one) => one !== 'sh')
+  return { ...concern, itself: { ...itself, texts: [line, ...itself.texts], ...(isOther ? { dialects } : {}) } }
 }
+
+/** The texts in which what a concern is about stands, each with the shell that reads it. */
+export const textsOf = ({ texts, dialects }: NonNullable<Concern['itself']>): ShellText[] =>
+  texts.map((text, n) => ({ text, dialect: dialects?.[n] ?? 'sh' }))
 
 /**
  * The variables that the programs which a call runs get from the calls around it, like APP_DATABASE=… in front of

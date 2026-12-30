@@ -84,7 +84,9 @@ test('a copy that names very many files, a text of nothing but tags, and an addr
 })
 
 /** Where a line, or a script, goes, whose merges and deploys the user keeps for themselves in web frontends. */
-const where = (text: string, steps: string[] = []) => goesWhere({ text, runs: [text], steps }, OWN.folder)
+const ofSh = (text: string) => ({ text, dialect: 'sh' as const })
+const where = (text: string, steps: string[] = []) =>
+  goesWhere({ text, runs: [ofSh(text)], steps: steps.map(ofSh) }, OWN.folder)
 
 test('a script with very many merges, places and values, in which nobody can tell where all of it goes', () => {
   const merges = each(5_000, (n) => `gh pr merge ${n} -R me/a${n}`)
@@ -127,7 +129,7 @@ test('a line of nothing but signs that say where it goes', () => {
 
 test('words and lines of nothing but paths as Windows has them, or of moves to another folder', () => {
   const file = `${OWN.folder}/a.gz`
-  const signs = ['cd ', 'cd a ', '\\', 'a\\', '..\\', 'cwd=', '/c/', '"', '`cd ', 'C:\\a ']
+  const signs = ['cd ', 'cd a ', 'pushd a;', 'popd;', '\\', 'a\\', '..\\', 'cwd=', '/c/', '"', '`cd ', 'C:\\a ']
   for (const words of signs.flatMap((sign) => [sign.repeat(10_000), `cd ${sign.repeat(10_000)}x`])) {
     expect(namesFile(words, file, OWN.folder), words.slice(0, 20)).toBe(false)
     expect(namesPlace(words, { text: '/srv/a', ways: ['/srv/a'] }), words.slice(0, 20)).toBe(false)
@@ -138,7 +140,10 @@ test('words and lines of nothing but paths as Windows has them, or of moves to a
   for (const dialect of ['powershell', 'cmd'] as const)
     for (const sign of ['\\', '..\\', '/d ', '%a', '%~dp0', '-Path:', 'cd ', 'cd..;', 'D:;', 'Set-Location a; ']) {
       const line = `cd ${sign.repeat(10_000)}`
-      expect(() => goesWhere({ text: line, runs: [line], dialect }, OWN.folder), line.slice(0, 20)).not.toThrow()
+      expect(
+        () => goesWhere({ text: line, runs: [{ text: line, dialect }] }, OWN.folder),
+        line.slice(0, 20),
+      ).not.toThrow()
     }
 })
 

@@ -3,9 +3,9 @@ import { basename, resolve } from 'node:path'
 import { type Project, STAYS, type Stays } from '@vecdo/protocol'
 import { type Critical, fateOf } from './full-permission.ts'
 import { goesWhere, isIn, realOf, type Says as SaysWhere } from './goes-where.ts'
-import type { Concern } from './policy.ts'
+import { type Concern, textsOf } from './policy.ts'
 import { remotesOf, rootOf } from './remotes.ts'
-import type { Dialect } from './shell.ts'
+import type { Dialect, ShellText } from './shell.ts'
 import type { Store } from './store.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { WebFrontends } from './web-frontend.ts'
@@ -101,12 +101,16 @@ export function staysInLine(
   const theirs = concerns
     .map((concern) => ({ concern, kinds: staysOfConcern(concern, held, line) }))
     .filter(({ kinds }) => kinds.length > 0)
-  const itself = theirs.map(({ concern }) => concern.itself ?? { command: line, texts: [] })
-  const steps = [...new Set(itself.map(({ command }) => command))]
+  const itself = theirs.map(({ concern: { itself } }) => {
+    const texts = itself ? textsOf(itself) : []
+    // What does it stands in the last of these, and is read as there.
+    return { texts, step: { text: itself?.command ?? line, dialect: texts.at(-1)?.dialect ?? dialect } }
+  })
+  const steps = eachOnce(itself.map(({ step }) => step))
   const says: Says = {
-    ...{ steps, folder, dialect },
-    text: [line, ...steps].join('\n'),
-    runs: [...new Set([line, ...itself.flatMap(({ texts }) => texts)])],
+    ...{ steps, folder },
+    text: [line, ...steps.map(({ text }) => text)].join('\n'),
+    runs: eachOnce([{ text: line, dialect }, ...itself.flatMap(({ texts }) => texts)]),
   }
   // All of it is read once for each kind, however much the line does.
   const known = new Map<string, string | null>()
@@ -118,6 +122,11 @@ export function staysInLine(
     }),
   )
 }
+
+/** Texts, each once, however many of the concerns stand in it. */
+const eachOnce = (texts: readonly ShellText[]): ShellText[] => [
+  ...new Map(texts.map((one) => [`${one.dialect} ${one.text}`, one])).values(),
+]
 
 /** The projects that have a web frontend, with what says so. After each the engine goes on with what waits meanwhile. */
 export async function webProjects(store: Store): Promise<{ projectId: string; name: string; by: string }[]> {

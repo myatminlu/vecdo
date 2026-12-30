@@ -2,7 +2,16 @@ import { homedir } from 'node:os'
 import { basename, dirname } from 'node:path'
 import { wordsShown } from './databases.ts'
 import type { Part } from './parts.ts'
-import { ASSIGNMENT, type Call, callsIn, type Dialect, programOf, withSubstitutions } from './shell.ts'
+import {
+  ASSIGNMENT,
+  type Call,
+  callsIn,
+  type Dialect,
+  ownWords,
+  programOf,
+  type ShellText,
+  withSubstitutions,
+} from './shell.ts'
 
 // The commands of a line and of the scripts in it, with the values that these give their variables themselves, as far as
 // anybody can tell them before it runs: R=me/shop; gh pr view -R "$R" says me/shop, and "$(cat repo)" says nothing.
@@ -15,9 +24,10 @@ export const TOP = '‹top›'
 /** Stands for something of the place where it runs, like the number of its pull request, which says nothing of another. */
 export const ITS = '‹its›'
 
-/** Whether the shell makes something else of a word, also cmd of %NAME%, or several, like of {3,-Rme/shop}. */
-export const isOpen = (word: string): boolean =>
-  /[$`]|%(?:~|[a-z_]{3,}[\w()]*%)|\{(?:[^{},.]|\.(?!\.))*(?:,|\.\.)[^{}]*\}/i.test(word)
+/** Whether the shell makes something else of a word, or several, like of {3,-Rme/shop}. Those of cmd are as `ofCmd` has them. */
+export const isOpen = (word: string): boolean => /[$`]|%~|\{(?:[^{},.]|\.(?!\.))*(?:,|\.\.)[^{}]*\}/.test(word)
+/** A word of cmd, which puts something else for %NAME%, %1, %d of a loop and !NAME!: of these only two are known. */
+const ofCmd = (word: string): string => word.replace(/%cd%/gi, '.').replace(/%(?!~dp0)|![^!\s]+!/gi, UNTOLD)
 /** So many values a word may have, like in a loop, and so many commands all that is read. With more nobody oversees it. */
 export const MOST_VALUES = 50
 const MOST_COMMANDS = 2_000
@@ -39,8 +49,7 @@ const ITSELF: [RegExp, string][] = [
 export const findsItself = (text: string): boolean =>
   /\$\{?(?:0|BASH_SOURCE)(?!\w)|\$\{?PSScriptRoot(?!\w)|%~dp0/i.test(text)
 /** Where goes what nobody reads, like after 2>. It says nothing of a command. */
-const isNowhere = (word: string, dialect: Dialect): boolean =>
-  word === '/dev/null' || (dialect === 'powershell' && /^\$null$/i.test(word))
+const NOWHERE = { sh: /^\/dev\/null$/, powershell: /^(?:\/dev\/null|\$null)$/i, cmd: /^(?:\/dev\/null|nul)$/i }
 
 /** What sets variables for all that comes after it, and what gives them a value that stands nowhere in the text. */
 const SETS = /^(?:export|local|readonly|declare|typeset)$/
@@ -115,8 +124,14 @@ class Values {
   readonly #found = new Map<number, string[] | null>()
   /** How many of these are asked for now, each by the one before it. */
   #asked = 0
-  /** Commands of which their own words do not say all, as the policy shows them. */
+  /** The commands that somebody asks for, by their words as the policy shows them: these do not say what a $( … ) in it is. */
   readonly #shown = new Map<string, Call>()
+  /** How these begin, because nobody has to know how all the others look there. */
+  readonly #asks: ReadonlySet<string>
+
+  constructor(asked: readonly string[]) {
+    this.#asks = new Set(asked.map((words) => /^(?:"(?:\\.|[^"\\])*"|\S*)/.exec(words)?.[0] ?? ''))
+  }
 
   /** The commands of a text, in which each $( … ) stands by its number. `null`: nobody can read them. */
   read(text: string, dialect: Dialect): Call[] | null {
@@ -136,16 +151,27 @@ class Values {
         inside.set(part, [last, ...(inside.get(part) ?? [])])
         waiting.pop()
       }
-      const words = call.words.filter((word) => !isNowhere(word, dialect))
-      const read = { ...call, words: this.#numbered(words, [...inside.values()].toReversed()) }
+      // The files of its < and > stand last, and say nothing of where it goes.
+      const own = this.#numbered(call.words, [...inside.values()].toReversed()).slice(0, ownWords(call).length)
+      const words = own.filter((word) => !NOWHERE[dialect].test(word))
+      const read = { ...call, words: dialect === 'cmd' ? words.map(ofCmd) : words }
       waiting.push(read)
-      if (call.words.some((word) => word.includes('$()'))) this.#shown.set(wordsShown(call.words), read)
+      if (!this.#asks.has(wordsShown(call.words.slice(0, 1)))) return read
+      // Of two that look the same there, like with a file after > and without that, the one counts that says more.
+      const shown = wordsShown(call.words)
+      if (words.length >= (this.#shown.get(shown)?.words.length ?? 0)) this.#shown.set(shown, read)
       return read
     })
   }
 
   /** The command that the policy shows with such words. */
   shown = (words: string): Call | undefined => this.#shown.get(words)
+
+  /** What runs in each $( … ) of a command, whose words may say a place of it too, and in those of these. */
+  within({ words }: Call): Call[] {
+    const numbers = words.flatMap((word) => [...word.matchAll(/\$\((\d+)\)/g)].map(([, number]) => Number(number)))
+    return numbers.flatMap((number) => (this.#inside[number] ?? []).flatMap((call) => [...this.within(call), call]))
+  }
 
   /** Words with the number of each $( … ) in them. Where one of these is only text, nobody can tell which are not. */
   #numbered(words: readonly string[], inside: readonly Call[][]): string[] {
@@ -181,13 +207,16 @@ class Values {
 
   /** A command in each way in which it may run, so that each value of its words is in one of them. */
   waysOf({ words }: Call): string[][] {
-    if (!words.some(isOpen)) return [words]
-    const values = words.map((word) => (isOpen(word) ? this.#of(word) : [word]))
-    const most = Math.max(...values.map(({ length }) => length))
+    const values = words.map((word) => (isOpen(word) ? this.#of(word) : null))
+    const most = values.reduce((count, those) => Math.max(count, those?.length ?? 0), 0)
+    if (most === 0) return [words]
     // Options in a variable are words of their own, like FLAGS="-R me/shop".
-    const apart = (value: string, word = '') => (isOpen(word) && /^-\S*\s/.test(value) ? value.split(/\s+/) : [value])
+    const apart = (value: string) => (/^-\S*\s/.test(value) ? value.split(/\s+/) : value)
     return Array.from({ length: most }, (_, n) =>
-      values.flatMap((those, at) => apart(those[Math.min(n, those.length - 1)] ?? '', words[at])),
+      words.flatMap((word, at) => {
+        const those = values[at]
+        return those ? apart(those[Math.min(n, those.length - 1)] ?? '') : word
+      }),
     )
   }
 
@@ -223,15 +252,18 @@ class Values {
     this.#found.set(number, null)
     this.#asked++
     let found: string[] | null = ['.']
+    /** What was printed already: what comes after that adds to it, like in echo web || echo api. */
+    let said: string[] = []
     // One after the other, like cd "$(dirname "$0")/.." && pwd.
     for (const [n, call] of (this.#inside[number] ?? []).entries()) {
       const ways = this.waysOf(call)
-      const line = call.words.join(' ')
-      if (FINDS.test(call.words[0] ?? '')) found = ways.some((words) => words.some(isOpen)) ? null : ways.map(placeOf)
+      const [line, program] = [call.words.join(' '), call.words[0] ?? '']
+      if (FINDS.test(program)) found = ways.some((words) => words.some(isOpen)) ? null : [...said, ...ways.map(placeOf)]
       else if (BEGINS.test(line)) found = found.map((place) => (place === '.' ? TOP : place))
-      else if (ways.every(isOfOwn)) found = [ITS]
+      else if (ways.every(isOfOwn)) found = [...said, ITS]
       else if (!STAYS.test(line) && !(n > 0 && call.piped && ways.every(takesOut))) found = null
       if (found === null) break
+      if (program !== 'cd') said = found
     }
     this.#asked--
     this.#found.set(number, found)
@@ -245,21 +277,30 @@ class Values {
  * text that nobody can read, or no more.
  */
 export function commandsIn(
-  texts: readonly string[],
-  more: readonly string[],
-  dialect: Dialect,
+  texts: readonly ShellText[],
+  more: readonly ShellText[],
 ): { texts: (string[][] | null)[]; more: string[][] } {
-  const values = new Values()
+  const values = new Values(more.map(({ text }) => text))
   let left = MOST_COMMANDS
-  const read = (text: string) => {
+  const read = ({ text, dialect }: ShellText) => {
     const calls = left > 0 ? values.read(text, dialect) : null
     left -= calls?.length ?? 0
-    return left < 0 ? null : calls
+    return { calls: left < 0 ? null : calls, dialect }
   }
-  const calls = texts.map(read)
+  const all = texts.map(read)
   left = MOST_COMMANDS
-  const steps = more.flatMap((text) => values.shown(text) ?? read(text) ?? [])
-  for (const each of calls) values.give(each ?? [])
-  const ways = (each: readonly Call[]) => each.flatMap((call) => values.waysOf(call))
-  return { texts: calls.map((each) => each && ways(each)), more: ways(steps) }
+  const steps = more.map((one) => {
+    const shown = values.shown(one.text)
+    return { ...one, calls: shown ? [...values.within(shown), shown] : (read(one).calls ?? []) }
+  })
+  for (const { calls } of all) values.give(calls ?? [])
+  const ways = (calls: readonly Call[], dialect: Dialect) => {
+    const words = calls.flatMap((call) => values.waysOf(call))
+    // PowerShell and cmd take \ like /, on every system.
+    return dialect === 'sh' ? words : words.map((each) => each.map((word) => word.replaceAll('\\', '/')))
+  }
+  return {
+    texts: all.map(({ calls, dialect }) => calls && ways(calls, dialect)),
+    more: steps.flatMap(({ calls, dialect }) => ways(calls, dialect)),
+  }
 }

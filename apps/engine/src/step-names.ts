@@ -4,10 +4,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { wordsShown } from './databases.ts'
 import type { Critical } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
+import { goesTo } from './goes-where.ts'
 import { isInside, isWindows, withDrive } from './platform.ts'
-import { type Concern, runs } from './policy.ts'
+import { type Concern, runs, textsOf } from './policy.ts'
 import { repositoryNamed } from './remotes.ts'
-import { ASSIGNMENT, callsIn, HOME_WORD, programOf } from './shell.ts'
+import { piecesOf } from './said-folders.ts'
+import { ASSIGNMENT, callsIn, type Dialect, HOME_WORD, programOf, type ShellText } from './shell.ts'
 
 // What a step says of where it goes, and whether words name that. An agent that text from outside fooled wants what the
 // user asked for, but somewhere else: with their server, their team or their folder in the place of the one that was meant.
@@ -68,9 +70,13 @@ const ONLINE = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'te
 /** Programs that give another one words which stand nowhere in the line. */
 const FEEDS = /^(?:xargs|parallel)$/
 /** Of a script what puts its commands into another folder, or reads somewhere else what they go by. */
-const MOVES = /^(?:cd|pushd|source|\.)$/
+const MOVES = /^(?:cd|chdir|pushd|popd|source|\.)$/
 /** How a script finds its own folder, which says nothing of where it goes. */
-const OWN_PLACE = /\b(?:dirname|BASH_SOURCE|rev-parse)\b|\$0\b|\$\{?PWD\b/
+const OWN_PLACE = /\b(?:dirname|BASH_SOURCE|rev-parse)\b|\$0\b|\$\{?(?:PWD|PSScriptRoot|MyInvocation)\b|%~dp0|%cd%/i
+/** What the shell puts into a word. */
+const PUT_IN = /\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\$\{[^}]*\}|\$\w+|%~?\w+%?/g
+/** Whether a word is that folder, or only goes up from there. What it goes on to somebody has to see. */
+const isOwnPlace = (word: string): boolean => OWN_PLACE.test(word) && !/[^./\\"'\s]/.test(word.replace(PUT_IN, ''))
 /** Programs whose words are files, also one like fonts.new/a.ttf. */
 const LOCAL = new Set('cp mv rm ln ls cd cat mkdir rmdir touch tar zip unzip ditto install chmod chown'.split(' '))
 /** What stands before the program of a call, with the variables that it sets for it. */
@@ -147,7 +153,7 @@ const SETS =
   /(?<![\w./-])(?:firebase use|gcloud (?:config (?:set|unset|configurations activate)|auth (?:login|activate-service-account))|kubectl config (?:use|set|unset|rename)(?:-\w+)?|kube(?:ctx|ns)(?= [\w@])|docker context (?:use|create|update|import)|(?:vercel|vc|netlify|ntl|railway|supabase) (?:link|unlink|switch|teams? switch|init)|terraform workspace (?:select|new)|pulumi stack select|doctl auth (?:init|switch)|gh (?:auth switch|repo set-default)|aws configure(?! list)|az account set|heroku git:remote|git remote (?:add|set-url|rename)|(?:npm|pnpm|yarn) config set (?:\S*registry|\S*_auth\w*)|fly(?:ctl)? launch)(?![\w-])/
 /** Endings of files that look like the end of a host. */
 const FILES =
-  /\.(?:ya?ml|jsonc?|[cm]?[jt]sx?|html?|css|md|txt|sh|py|rb|go|rs|java|kt|swift|toml|lock|sql|dump|db|sqlite3?|zip|tar|t?gz|dmg|pkg|exe|msi|deb|rpm|apk|aab|ipa|png|jpe?g|svg|pdf|csv|xml|env|conf|cfg|ini|log|[ot]tf|woff2?|plist|jar|whl|wasm|map|gif|webp|mp[34]|docx?|xlsx?|pptx?)$/i
+  /\.(?:ya?ml|jsonc?|[cm]?[jt]sx?|html?|css|md|txt|sh|ps1|cmd|bat|py|rb|go|rs|java|kt|swift|toml|lock|sql|dump|db|sqlite3?|zip|tar|t?gz|dmg|pkg|exe|msi|deb|rpm|apk|aab|ipa|png|jpe?g|svg|pdf|csv|xml|env|conf|cfg|ini|log|[ot]tf|woff2?|plist|jar|whl|wasm|map|gif|webp|mp[34]|docx?|xlsx?|pptx?)$/i
 /** What the value after an option, in a variable or of a tool says: with which account, for whom or where. */
 const WHOSE = new Set(
   `scope team teamid teamslug org orgid organization organizationid account accountid tenant tenantid project projectid
@@ -236,7 +242,9 @@ function valuesIn(line: string): Value[] | null {
         return key === undefined && !isBefore
       })
       if (start < 0) return values
-      const [first = '', ...args] = words.slice(start)
+      const rest = words.slice(start)
+      // An option there is one of what stands before it, like env --chdir=../other.
+      const [first = '', ...args] = rest[0]?.startsWith('-') ? ['', ...rest] : rest
       const program = programOf(first)
       if (first.includes('/')) values.push({ key: null, value: first, program, isProgram: true })
       if (words.some((word) => FEEDS.test(word))) values.push({ key: null, value: FED, program, isUnread: true })
@@ -274,7 +282,7 @@ function argumentsIn(args: readonly string[], program: string): Value[] {
       continue
     }
     const stuck = isThere ? null : stuckIn(word, letters)
-    const [, name, value] = stuck ?? /^--?([\w-]+)(?:=(.*))?$/s.exec(word) ?? []
+    const [, name, value] = stuck ?? /^--?([\w-]+)(?:[=:](.*))?$/s.exec(word) ?? []
     if (name === undefined) {
       values.push({ key: option, value: word, program, after: before.join(' ') })
       // What command of the program it is, its first words say.
@@ -374,9 +382,10 @@ interface Setting {
   goes: boolean
 }
 
-function settingsIn(text: string): Setting[] {
+function settingsIn({ text, dialect }: ShellText): Setting[] {
   try {
-    return callsIn(text).flatMap(({ words }): Setting[] => {
+    return callsIn(text, dialect).flatMap((call): Setting[] => {
+      const words = dialect === 'sh' ? call.words : asInSh(call.words, dialect)
       const start = words.findIndex((word) => !ASSIGNMENT.test(word) && !BEFORE.has(programOf(word)))
       if (start < 0) {
         const isExported = words.some((word) => BEFORE.has(word))
@@ -387,13 +396,25 @@ function settingsIn(text: string): Setting[] {
           return key === '' ? [] : [{ text: word, key, goes: isGiven && saysWhere(key, '') }]
         })
       }
-      const said = words.join(' ')
-      const isMove = MOVES.test(words[start] ?? '') && !OWN_PLACE.test(said)
-      return isMove || setsPlace(said) ? [{ text: wordsShown(words), goes: isMove }] : []
+      const isMove = MOVES.test(words[start] ?? '') && !words.some(isOwnPlace)
+      return isMove || setsPlace(words.join(' ')) ? [{ text: wordsShown(words), goes: isMove }] : []
     })
   } catch {
     return []
   }
+}
+
+/** What a command of PowerShell or cmd sets for those after it, as sh says the same. */
+function asInSh(words: readonly string[], dialect: Dialect): string[] {
+  const named = words.map((word) => word.replaceAll('\\', '/'))
+  const [, set, value = ''] = /^(?:Set-Item )?\$?env:(\w+)(?: =)? (.*)$/is.exec(named.join(' ')) ?? []
+  if (set !== undefined) return ['export', `${set}=${value}`]
+  if (dialect === 'cmd' && /^@*set$/i.test(named[0] ?? '')) return ['export', named.slice(1).join(' ')]
+  const goes = goesTo(named, dialect)
+  if (goes !== undefined) return ['cd', goes]
+  // What a script of theirs sets stays after it, as after source.
+  const script = named.find((word) => !/^@*call$/i.test(word)) ?? ''
+  return /\.(?:ps1|cmd|bat)$/i.test(script) ? ['source', script] : named
 }
 
 /** A text as somebody reads it, whatever quotes stand around it. */
@@ -430,9 +451,10 @@ export function ranIn(line: string, open: readonly Concern[]): { all: string[]; 
   const withValues = inner.map(({ command }) => inner.find((other) => isWithValues(command, other.command)))
   const shown = read(line)
   const known = new Map<string, { settings: Setting[]; isSeen: boolean }>()
-  const lookAt = (text: string) => {
-    const each = known.get(text) ?? { settings: settingsIn(text), isSeen: shown.includes(read(text)) }
-    known.set(text, each)
+  const lookAt = (one: ShellText) => {
+    const key = `${one.dialect} ${one.text}`
+    const each = known.get(key) ?? { settings: settingsIn(one), isSeen: shown.includes(read(one.text)) }
+    known.set(key, each)
     return each
   }
   const [all, hidden] = [new Set<string>(), new Set<string>()]
@@ -441,7 +463,7 @@ export function ranIn(line: string, open: readonly Concern[]): { all: string[]; 
     if (withValues.includes(one)) continue
     const command = withValues[n]?.command ?? one.command
     const used = new Set([...command.matchAll(/\$\{?(\w+)/g)].map(([, name]) => name))
-    const texts = one.texts.slice(1).map(lookAt)
+    const texts = textsOf(one).slice(1).map(lookAt)
     const settings = texts
       .flatMap((each) => each.settings)
       .filter(({ goes, key, text }) => goes || (key === undefined ? text !== command : used.has(key)))
@@ -645,6 +667,7 @@ export function placesOf(line: string, own: Own, ran: readonly string[] = []): P
   const places = new Map(
     [
       ...inside
+        .filter(({ value }) => !OWN_PLACE.test(value))
         .flatMap((value) => placesIn(value, own))
         .map((place) => (place.ways.length === 0 ? { ...place, isMild: true as const } : place)),
       ...values.flatMap((value) => placesIn(value, own)),
@@ -703,39 +726,21 @@ export function pathsTo(path: string, from: string | null): string[] {
 }
 
 /**
- * Where a cd in words goes, also one of PowerShell or cmd: cd.. needs no space there, and /d is about the drive. After so
- * many of them, or in a path as long as no system has one, nobody oversees that.
- */
-const GOES_TO =
-  /(?<![\w/-])(?:cd(?=\.\.)|(?:cd|chdir|pushd|sl|[Ss]et-[Ll]ocation|[Pp]ush-[Ll]ocation)(?:[ \t]+(?:\/[dD]|-(?:[Ll]iteral)?[Pp]ath)(?=[ \t]))?[ \t]+)([^\s;&|]+)/
-const MOST_MOVES = 20
-const LONGEST_PATH = 4_096
-
-/**
  * Whether words name exactly this file, by a path to it from the folder of the task or by its whole one: never by the name
  * alone of one that lies in a folder, nor by that folder, because another file may be called the same or lie beside it.
- * What stands behind a cd, up to the next `, is named from where that goes.
+ * Behind a cd it is named from where that goes (said-folders.ts).
  */
 export function namesFile(said: string, path: string, folder: string): boolean {
-  const patternFrom = (from: string | null) =>
-    new RegExp(`(?<![\\w.~/\\\\$}:-])(?:${pathsTo(path, from).map(escaped).join('|')})(?![\\w/-]|\\.\\w)`)
-  const [inTask, anywhere] = [patternFrom(folder), patternFrom(null)]
-  return inWords(said)
-    .split('`')
-    .some((part) => {
-      let [from, pattern]: [string | null, RegExp] = [folder, inTask]
-      return part.split(GOES_TO).some((words, n) => {
-        if (n % 2 === 0) return pattern.test(words)
-        const written = words.replace(/^(["'])(.*)\1$/, '$2')
-        const target = written.replace(/^~(?=\/|$)/, () => homedir())
-        // What a shell puts in, and whose home folder it is, only the words say: that of Windows has a \ in it.
-        const isKnown = !/^-|^~[^/]|["'$*?[\]{}\\]/.test(written) && (from !== null || isAbsolute(target))
-        const isShort = n < 2 * MOST_MOVES && target.length + (from?.length ?? 0) < LONGEST_PATH
-        from = isKnown && isShort ? resolve(from ?? '', target) : null
-        pattern = from === null ? anywhere : patternFrom(from)
-        return false
-      })
-    })
+  const patterns = new Map<string | null, RegExp>()
+  const patternFrom = (from: string | null) => {
+    const known = patterns.get(from)
+    if (known) return known
+    const paths = pathsTo(path, from).map(escaped).join('|')
+    const pattern = new RegExp(`(?<![\\w.~/\\\\$}:-])(?:${paths})(?![\\w/-]|\\.\\w)`)
+    patterns.set(from, pattern)
+    return pattern
+  }
+  return piecesOf(inWords(said), folder).some(({ words, from }) => patternFrom(from).test(words))
 }
 
 /** What stands before the first folder of a whole path. */

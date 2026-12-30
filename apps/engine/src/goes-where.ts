@@ -5,24 +5,23 @@ import { positionals } from './databases.ts'
 import { readItself } from './own-files.ts'
 import { withDrive } from './platform.ts'
 import { type Remote, remotesOf, repositoryNamed, rootOf } from './remotes.ts'
-import { ASSIGNMENT, type Dialect, programOf } from './shell.ts'
+import { ASSIGNMENT, type Dialect, programOf, type ShellText } from './shell.ts'
 import { commandsIn, findsItself, ITS, isOpen, MOST_VALUES, OWN, TOP, UNTOLD } from './shell-values.ts'
 
 // In which folders and in which repositories a step does something, as it says that itself, for what the user keeps for
-// themselves in web frontends (stays-yours.ts). What the shell runs is read as the shell does, with the values that it
-// gives its variables (shell-values.ts), and a script in it like the line itself. All else, like the arguments of a tool
-// or the page of a button, is read by its letters. What only the shell knows once it runs, like -R "$(cat repo)", nobody
-// can tell before.
+// themselves in web frontends (stays-yours.ts). What a shell runs is read as that shell does, with the values that it
+// gives its variables (shell-values.ts), and a script in it like the line itself, each by its own shell: sh may run a
+// script of cmd. All else, like the arguments of a tool or the page of a button, is read by its letters. What only the
+// shell knows once it runs, like -R "$(cat repo)", nobody can tell before.
 
 /** What says it. */
 export interface Says {
   /** What is read by its letters, a line too. */
   text?: string
-  /** What the shell runs: a line, and each script in it. */
-  runs?: readonly string[]
+  /** What shells run: a line, and each script in it. */
+  runs?: readonly ShellText[]
   /** The commands of these that do what the user keeps for themselves. */
-  steps?: readonly string[]
-  dialect?: Dialect
+  steps?: readonly ShellText[]
 }
 
 export interface Where {
@@ -43,6 +42,8 @@ const FILE = { limit: 200_000, follow: true }
 
 /** An option with the folder in which a program works, joined to it or before it, the last one of PowerShell. */
 const FOLDER = /^(?:-C|--(?:cwd|chdir|dir|prefix|git-dir|work-tree)(?:=(.*))?|-[Ww]orking[Dd]irectory(?::(.*))?)$/s
+/** The same of start in cmd. */
+const START = /^\/d(.+)?$/is
 /** An option of gh with the repository. To others, like cp, -R is about folders. */
 const REPOSITORY = /^(?:--repo(?:=(.*))?|-[a-zA-Z]*?R=?(.+)?)$/s
 const valued = (options: string) => new Set(options.split(/\s+/))
@@ -93,31 +94,44 @@ interface Said {
   isAny?: boolean
 }
 
-function saidBy(words: readonly string[]): Said {
+function saidBy(given: readonly string[], dialect: Dialect): Said {
+  // An @ in front of a command of cmd only hides it.
+  const words = dialect === 'cmd' ? given.map((word) => word.replace(/^@+(?=[\w:.]+$)/, '')) : given
+  const sets = words.filter((word) => word.includes('='))
   const set = (...names: string[]) =>
-    words.flatMap((word) => {
+    sets.flatMap((word) => {
       const [, name = '', value = ''] = ASSIGNMENT.exec(word) ?? []
       return names.includes(name) ? [value] : []
     })
   const [, drive, joined] = MOVES_ALONE.exec(words[0] ?? '') ?? []
   if (drive || joined) return { goes: drive ? `${drive}/` : joined, folders: [], repositories: [], addresses: [] }
-  const start = words.map(programOf).findIndex((name) => PROGRAMS.test(name) || MOVES.test(name))
+  const start = words.findIndex((word) => {
+    const name = programOf(word)
+    return PROGRAMS.test(name) || MOVES.test(name)
+  })
   const [before, args] = [words.slice(0, Math.max(start, 0)), words.slice(start + 1)]
   const program = programOf(words[start] ?? '').toLowerCase()
-  const folders = [...set('GIT_DIR', 'GIT_WORK_TREE'), ...after(words, FOLDER)]
+  const isStarted = dialect === 'cmd' && before.some((word) => /^start$/i.test(programOf(word)))
+  const folders = [
+    ...set('GIT_DIR', 'GIT_WORK_TREE'),
+    ...after(words, FOLDER),
+    ...(isStarted ? after(before, START) : []),
+  ]
   const [repositories, addresses] = [set('GH_REPO'), [] as string[]]
-  const isGit = program === 'git'
-  const named = positionals(args, isGit ? OF_GIT : OF_GH)
-  const [first = '', second = '', third = ''] = named
   if (MOVES.test(program)) {
     // With /d cmd goes to another drive too, and PowerShell may name the folder, like -Path:web.
     const to = args.filter((word, n) => !/^\/d$/i.test(word) || n === args.length - 1)
-    const [goes] = positionals(
+    const names = positionals(
       to.map((word) => word.replace(/^-\w+:(?=.)/, '')),
       OF_GH,
     )
+    // In cmd a name may have spaces without quotes.
+    const goes = dialect === 'cmd' ? names.join(' ') : names[0]
     return { ...(args.includes('-') ? {} : { goes: goes || '~' }), folders, repositories, addresses }
   }
+  const isGit = program === 'git'
+  const named = positionals(args, isGit ? OF_GIT : OF_GH)
+  const [first = '', second = '', third = ''] = named
   if (/^(?:gh|glab)$/.test(program)) {
     repositories.push(...after(args, REPOSITORY))
     if (second === 'clone') repositories.push(third)
@@ -137,6 +151,12 @@ function saidBy(words: readonly string[]): Said {
   const marks = ['{}', ...after(before, /^(?:-I(.+)?|--replace(?:=(.+))?)$/)]
   const fed = (word: string) => (word === '' || marks.some((mark) => word.includes(mark)) ? UNTOLD : word)
   return { folders: folders.map(fed), repositories: repositories.map(fed), addresses: addresses.map(fed), isAny }
+}
+
+/** The folder to which a command goes, like cd, or in which it starts another one, by its words with / in every shell. */
+export function goesTo(words: readonly string[], dialect: Dialect): string | undefined {
+  const { goes, folders } = saidBy(words, dialect)
+  return goes ?? (/^@?(?:start(?:-process)?|saps)$/i.test(words[0] ?? '') ? folders[0] : undefined)
 }
 
 /** Goes along what the shell runs, and keeps where that is. */
@@ -231,8 +251,9 @@ class Trail {
   script(words: readonly string[]): void {
     const program = words.findIndex((word) => !ASSIGNMENT.test(word))
     for (const [n, word] of words.entries()) {
+      if (n < program || word.startsWith('-') || isOpen(word)) continue
       const isRun = n === program ? /[\\/]/.test(word) : SHELL.test(programOf(words[n - 1] ?? ''))
-      if (n < program || word.startsWith('-') || isOpen(word) || !(isRun || SCRIPT.test(word))) continue
+      if (!isRun && !SCRIPT.test(word)) continue
       const path = resolve(this.at, atHome(word))
       if (this.#scripts.size < MOST_VALUES && !this.#scripts.has(path)) this.#scripts.set(path, undefined)
     }
@@ -311,30 +332,30 @@ export const isIn = (path: string, folder: string): boolean => {
 }
 
 /** Where something goes, as it says that. `from`: where it runs. */
-export function goesWhere({ text = '', runs = [], steps = [], dialect = 'sh' }: Says, from: string): Where {
-  const commands = commandsIn(runs, steps, dialect)
+export function goesWhere({ text = '', runs = [], steps = [] }: Says, from: string): Where {
+  const commands = commandsIn(runs, steps)
   const trail = new Trail(from)
-  // PowerShell and cmd take \ like /, on every system.
-  const named = (words: string[]) => (dialect === 'sh' ? words : words.map((word) => word.replaceAll('\\', '/')))
   let line = from
-  for (const [n, each] of commands.texts.entries()) {
+  for (const [n, run] of runs.entries()) {
+    const each = commands.texts[n] ?? null
     // Each script begins where the line went.
-    trail.begin(runs[n] ?? '', line)
+    trail.begin(run.text, line)
     trail.isUntold ||= each === null
-    for (const words of (each ?? []).map(named)) {
-      const said = saidBy(words)
+    for (const words of each ?? []) {
+      const said = saidBy(words, run.dialect)
       trail.script(words)
       if (said.goes !== undefined) trail.goTo(said.goes)
-      for (const folder of said.folders) trail.folder(folder)
+      for (const folder of new Set(said.folders)) trail.folder(folder)
       trail.server(said)
     }
     if (n === 0) line = trail.at
   }
-  for (const words of commands.more.map(named)) trail.step(words)
+  for (const words of commands.more) trail.step(words)
   const { repositories, addresses, known, words, isUntold } = trail
+  const dialect = runs[0]?.dialect
   return {
     // What is no sh, and no line at all, is read by its letters.
-    folders: [...trail.folders, ...(runs.length === 0 || dialect !== 'sh' ? foldersIn(text, from) : [])],
+    folders: [...trail.folders, ...(dialect === 'sh' ? [] : foldersIn(text, from, dialect))],
     repositories: [
       ...repositoriesIn([text, ...repositories, ...addresses].join('\n')),
       ...repositories.flatMap((one) => (/^(?:[\w.-]+\/)?[\w.-]+\/[\w.-]+$/.test(one) ? [repositoryNamed(one)] : [])),
@@ -350,10 +371,12 @@ const GOES_BY = [
   /(?<![\w-])(?:cd(?:\s+\/d(?=\s))?|(?:set|push)-location(?:\s+-(?:literal)?path)?)[=\s]+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/gi,
   /\s(?:-C|--(?:cwd|dir|prefix|git-dir|work-tree))[=\s]+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/g,
 ]
-const foldersIn = (text: string, from: string): string[] =>
-  GOES_BY.flatMap((pattern) => [...text.matchAll(pattern)]).map(([, double, single, plain]) =>
-    resolve(from, atHome(double ?? single ?? plain ?? '')),
-  )
+/** The same in cmd, where a name goes on up to the end of the command, also with spaces. */
+const GOES_IN_CMD = /(?<![\w-])cd(?:\s+\/d(?=\s))?\s+(?:"([^"]+)"|()([^\s"&|<>)][^"&|<>)\r\n]*))/gi
+const foldersIn = (text: string, from: string, dialect?: Dialect): string[] =>
+  (dialect === 'cmd' ? [GOES_IN_CMD, ...GOES_BY.slice(1)] : GOES_BY)
+    .flatMap((pattern) => [...text.matchAll(pattern)])
+    .map(([, double, single, plain]) => resolve(from, atHome(double || single || plain?.trim() || '')))
 
 /** How a text names a repository on a server. */
 const REPOSITORIES = [
@@ -381,7 +404,7 @@ function repositoriesIn(text: string): string[] {
   const given = repo && (repo.includes('/') ? repo : owner && `${owner}/${repo}`)
   const byOption = text
     .split(/[\n;|&()`]/)
-    .flatMap((command) => (isOfFolders(command) ? [] : [...command.matchAll(OPTION)]))
+    .flatMap((command) => (!/R|--repo/.test(command) || isOfFolders(command) ? [] : [...command.matchAll(OPTION)]))
   const named = [...byOption, ...REPOSITORIES.flatMap((pattern) => [...text.matchAll(pattern)])].map(
     ({ groups = {} }) => [groups.host, groups.name].filter(Boolean).join('/'),
   )

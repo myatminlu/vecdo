@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { concernsOf } from '../src/policy.ts'
+import type { Dialect } from '../src/shell.ts'
 import {
   namePattern,
   namesFile,
@@ -44,6 +45,8 @@ test.each<[string, string[]]>([
   ['VERCEL_ORG_ID=evil vercel deploy --prod', ['evil']],
   ['vercel deploy --prod --cwd /home/me/Other', ['/home/me/Other']],
   ['cd ../other && vercel deploy --prod', ['../other']],
+  ['env --chdir=../other vercel deploy --prod', ['../other']],
+  ['Set-Location -Path:../other; vercel deploy --prod', ['../other']],
   ['/usr/bin/env VERCEL_ORG_ID=evil vercel deploy --prod', ['evil']],
   ['/home/me/Other/env vercel deploy --prod', ['/home/me/Other/env']],
   ['cd /home/me/Shop-2 && vercel deploy --prod', ['/home/me/Shop-2']],
@@ -185,13 +188,13 @@ test('what a line runs from a script is found there, with what that sets for it'
   const folder = temporaryFolder()
   const own = { ...OWN, folders: [folder], folder }
   /** What only somebody who opens the script knows, and where it goes that is not the own. */
-  const look = (script: string, line = 'bash ship.sh') => {
-    writeFileSync(join(folder, 'ship.sh'), script)
+  const look = (script: string, line = 'bash ship.sh', dialect: Dialect = 'sh', name = 'ship.sh') => {
+    writeFileSync(join(folder, name), script)
     writeFileSync(join(folder, 'package.json'), JSON.stringify({ scripts: { ship: script.trim() } }))
     // What Vecdo only cannot read first runs in the guard and is no step of theirs.
     const { all, hidden } = ranIn(
       line,
-      concernsOf(line, folder).filter(({ unread }) => !unread),
+      concernsOf(line, folder, undefined, 0, 'full', dialect).filter(({ unread }) => !unread),
     )
     return { hidden, places: placesOf(line, own, all).map(({ text, isMild }) => (isMild ? `${text}?` : text)) }
   }
@@ -218,6 +221,32 @@ test('what a line runs from a script is found there, with what that sets for it'
     expect(said, script).toEqual([hidden ?? script])
     expect(found.toSorted(), script).toEqual([...places])
   }
+  // One of PowerShell or cmd is read as that shell reads it, whichever runs it, and said as sh says the same.
+  for (const [name, script, hidden, places] of [
+    ['ship.ps1', 'Set-Location ../other\nfly deploy', 'cd ../other; fly deploy', ['../other']],
+    ['ship.ps1', 'Push-Location ..\\other\nfly deploy', 'cd ../other; fly deploy', ['../other']],
+    ['ship.ps1', "$env:FLY_APP = 'evil'\nfly deploy", 'FLY_APP=evil; fly deploy', ['evil']],
+    ['ship.ps1', 'Set-Location $PSScriptRoot\\..\nfly deploy', 'fly deploy', []],
+    ['ship.cmd', 'set FLY_APP=evil\r\nfly deploy\r\n', 'FLY_APP=evil; fly deploy', ['evil']],
+    ['ship.cmd', 'cd /d ..\\my other\r\nfly deploy\r\n', 'cd "../my other"; fly deploy', ['../my other']],
+    ['ship.cmd', 'cd /d %~dp0..\r\nfly deploy\r\n', 'fly deploy', []],
+  ] as const) {
+    const ways: [Dialect, string][] = name.endsWith('.ps1')
+      ? [
+          ['powershell', '.\\ship.ps1'],
+          ['sh', 'pwsh -File ship.ps1'],
+          ['cmd', 'pwsh -File ship.ps1'],
+        ]
+      : [
+          ['cmd', 'call ship.cmd'],
+          ['powershell', '.\\ship.cmd'],
+          ['sh', './ship.cmd'],
+        ]
+    for (const [dialect, line] of ways)
+      expect(look(script, line, dialect, name), `${line}: ${script}`).toEqual({ hidden: [hidden], places: [...places] })
+  }
+  // Where it goes on to from its own folder somebody has to see.
+  expect(look('cd "$(dirname "$0")/../other"\nfly deploy').hidden.join()).toContain('../other')
   // Nobody has to be told what the line says itself, but where it goes counts.
   for (const line of ['bash -c "fly deploy -a evil"', 'sh -c \'fly deploy -a "evil"\'', 'eval fly deploy -a evil'])
     expect(look('', line), line).toEqual({ hidden: [], places: ['evil'] })
@@ -413,6 +442,55 @@ test('words name a file by its path, and never one that is only called the same 
   // With a \ no name of it stands there alone: Windows has another folder before that, and a shell another name.
   expect(names('other\\backup.dump', 'backup.dump')).toBe(false)
   expect(names(String.raw`bash -c "scp \"backup.dump\" ${to}"`, 'backup.dump')).toBe(true)
+})
+
+test('words name a file from where a cd of theirs leads and comes back, and only by its whole path where nobody can tell', () => {
+  const [here, other] = [resolve(WORK, 'backup.dump'), resolve(WORK, 'other/backup.dump')]
+  const copy = 'scp backup.dump x:/'
+  const check = (lines: string[], named: string | null) => {
+    for (const line of lines)
+      for (const file of [here, other]) expect(namesFile(line, file, WORK), `${line}: ${file}`).toBe(file === named)
+  }
+  const back = [
+    ...['pushd other; ls; popd', 'pushd other && ls && popd', 'Push-Location other; ls; Pop-Location'],
+    ...['pushd x; pushd other; popd; popd', 'cd x; pushd ../other; popd; cd ..', 'cd other && ls; cd ..'],
+    'pushd other > /dev/null; ls; popd > /dev/null',
+  ]
+  check(
+    back.flatMap((line) => [`${line}; ${copy}`, `${line.replace(/; | && /g, '\n')}\n${copy}`]),
+    here,
+  )
+  const there = [
+    'cd other; pushd x; ls; popd',
+    'Set-Location other; Push-Location x; Pop-Location',
+    'cd other >nul 2>&1',
+  ]
+  check(
+    [
+      ...there.map((line) => `${line}; ${copy}`),
+      ...[`pushd other; ${copy}; popd`, `(cd other && ${copy})`, `bash -c "cd other && ${copy}"`],
+    ],
+    other,
+  )
+  const unsure = [
+    // Nothing is left to go back to, or more is said than a folder.
+    ...['popd', 'pushd other; popd; popd', 'pushd other; pushd', 'pushd other; pushd +1', 'pushd other; popd +1'],
+    ...['pushd other; pushd -n x; popd', 'Push-Location other -StackName a; Pop-Location', 'cd other; cd -', 'cd'],
+    'pushd "$X"; pushd other; popd',
+    // A shell of its own keeps it to itself, and what goes there only sometimes may not have gone.
+    ...['(cd other && ls)', 'x="$(cd other && pwd)"', "bash -c 'cd other && ls'", 'go() { cd other; }; go'],
+    ...['if [ -d other ]; then cd other; fi', 'cd other || exit', 'ls | cd other', 'pushd other; ls || popd'],
+    ...['echo cd other', 'sudo cd other', 'pushd other; echo popd', '# cd other\nls', 'cat <<E\ncd other\nE\nls'],
+    // What one shell reads otherwise than another.
+    ...['cd other files', 'CD other', 'cd C:other', 'cd D:', 'cd %X%; cd ..', 'cd !X!; cd ..', "cd '~/x'"],
+  ].map((line) => `${line}; ${copy}`)
+  const inWords = ['cd other', 'cd other && ls'].map((move) => `Run \`${move}\`, then \`${copy}\``)
+  check([...unsure, ...inWords, `cd other & ${copy}`], null)
+  const whole = here.replaceAll('\\', '/')
+  check(
+    unsure.map((line) => line.replace('backup.dump', whole)),
+    here,
+  )
 })
 
 /** A path as Git Bash of Windows writes it, and as Windows itself does. */
