@@ -242,10 +242,13 @@ function slashed(text: string): string {
 const inWords = (said: string): string => slashed(isWindows ? said.replace(/\\(?!["'`])/g, '/') : said)
 const DRIVE = /^[a-z]:(?=\/|$)/i
 
-/** What eval runs is a line of its own, which may have an eval in it again: so many of these somebody still oversees. */
-const MOST_EVALS = 3
+/**
+ * What eval, npx, pnpm exec or env -S runs is a line of its own, which may have one of them in it again: so many of these
+ * somebody still oversees.
+ */
+const MOST_LINES = 3
 
-/** The values in a line. `null`: Vecdo cannot read it. `depth`: in how many eval it stands. */
+/** The values in a line. `null`: Vecdo cannot read it. `depth`: in how many others it stands. */
 function valuesIn(line: string, depth = 0): Value[] | null {
   // Of a tool its name stands before what it is given, in a line of its own.
   const [, given] = /^(?:[^\n]*\n)?\s*([{[][\s\S]*)$/.exec(line) ?? []
@@ -259,7 +262,7 @@ function valuesIn(line: string, depth = 0): Value[] | null {
   try {
     return callsIn(slashed(line)).flatMap(({ words }) => {
       // What it starts in the end, like fly in timeout 60 env -i FLY_APP=shop fly deploy, and all that is set for it.
-      const { path, args: given, env } = runs(words)
+      const { path, args: given, env, inner } = runs(words)
       const values: Value[] = [...Object.entries(env), ...declaredIn(path, given)].map(([key, value]) => ({
         key,
         value,
@@ -280,10 +283,11 @@ function valuesIn(line: string, depth = 0): Value[] | null {
       if (words.some((word) => FEEDS.test(word))) values.push({ key: null, value: FED, program, isUnread: true })
       const itself = path === '' || path === first ? [] : argumentsIn(given, programOf(path))
       const found = [...values, ...argumentsIn(args, program), ...itself]
-      if (path !== 'eval') return found
-      const text = given.join(' ')
-      const inEval = depth < MOST_EVALS ? valuesIn(text, depth + 1) : null
-      return [...found, ...(inEval ?? [{ key: null, value: text, program, isUnread: true as const }])]
+      // To another program the same words say something else, like use of firebase in npx firebase use shop.
+      const text = path === 'eval' ? given.join(' ') : inner
+      if (text === null) return found
+      const within = depth < MOST_LINES ? valuesIn(text, depth + 1) : null
+      return [...found, ...(within ?? [{ key: null, value: text, program, isUnread: true as const }])]
     })
   } catch {
     return null
@@ -435,8 +439,10 @@ function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
     const settings = callsIn(text, dialect).flatMap((call): Setting[] => {
       // A file that it writes with > says nothing of where a command goes.
       const words = dialect === 'sh' ? ownWords(call) : asInSh(call, dialect)
-      const { path: program, args } = runs(words)
+      const { path: program, args, inner } = runs(words)
       const all: Setting = { text: wordsShown(words), goes: true }
+      // What npx or env -S runs is another program: a folder and a variable of its own end with it.
+      if (inner !== null) return setsPlace(words.join(' ')) || setsInside(inner, depth) ? [{ ...all, goes: false }] : []
       const isDeclared = DECLARES.test(program)
       if (program === '' || isDeclared) {
         // Which ones it gives a value, only somebody knows who reads that too, like in export $(cat prod.env).
@@ -448,7 +454,7 @@ function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
           return key === undefined ? [] : [{ text: said, key, goes: says(key, isExported) }]
         })
       }
-      if (program === 'eval' && depth < MOST_EVALS && !args.some((word) => /[$`]/.test(word)))
+      if (program === 'eval' && depth < MOST_LINES && !args.some((word) => /[$`]/.test(word)))
         return settingsIn({ text: args.join(' '), dialect }, depth + 1)
       const to = args.filter((word) => !word.startsWith('-'))
       // Its own folder says nothing of where a script goes, but what is up from there does.
@@ -462,6 +468,21 @@ function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
     return [...named, ...settings]
   } catch {
     return []
+  }
+}
+
+/** Whether a line that another program runs `setsPlace`, however many such programs stand around it. */
+function setsInside(line: string, depth: number): boolean {
+  if (depth >= MOST_LINES) return true
+  try {
+    return callsIn(line).some(({ words }) => {
+      const { path, args, inner } = runs(words)
+      const text = path === 'eval' ? args.join(' ') : inner
+      return setsPlace(words.join(' ')) || (text !== null && setsInside(text, depth + 1))
+    })
+  } catch {
+    // What nobody can read may set it.
+    return true
   }
 }
 

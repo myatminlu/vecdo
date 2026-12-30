@@ -129,6 +129,13 @@ test.each<[string, string[]]>([
   ['gcloud config set project evil && gcloud run deploy api', ['evil']],
   ['kubectl config use-context evil && kubectl apply -f k8s.yaml', ['evil']],
   ['railway link -p evil && railway up', ['evil']],
+  // Also where another program starts that, one in the other, with the version of its package or without.
+  ['npx firebase use evil && npx firebase deploy', ['evil']],
+  ['npx -y vercel@latest switch evil && npx vercel deploy --prod', ['evil']],
+  ['env -S "vercel link --project evil" && vercel deploy --prod', ['evil']],
+  ['env -S "npx vercel link --project evil" && vercel deploy --prod', ['evil']],
+  ['pnpm exec env X=1 firebase use evil && firebase deploy', ['evil']],
+  ['npm exec -c "cd ../other && fly deploy"', ['../other']],
   ['gh repo set-default evil/tools && gh release create v1', ['evil/tools']],
   ['npm publish --userconfig=/tmp/npmrc', ['/tmp/npmrc']],
   ['NPM_CONFIG_USERCONFIG=/tmp/npmrc npm publish', ['/tmp/npmrc']],
@@ -274,6 +281,34 @@ test('what a line runs from a script is found there, with what that sets for it'
     hidden: ['wrangler deploy --name evil'],
     places: ['evil'],
   })
+})
+
+test('what a script starts with another program sets where the next command goes as well as by itself', () => {
+  const look = scripts()
+  const started = [
+    ...['npx', 'npx -y', 'npm exec --', 'npm x --yes --', 'pnpm exec', 'pnpm dlx', 'yarn dlx', 'yarn exec', 'bunx'],
+    ...['bun x', 'corepack pnpm dlx', 'env A=b', 'sudo -u me', 'timeout 60', 'pnpm exec env X=1', 'env A=b npx -y'],
+  ]
+  for (const sets of ['vercel link --project evil', 'firebase use evil', 'railway link -p evil'])
+    for (const [line, shown = line] of [
+      ...started.map((starts): [string] => [`${starts} ${sets}`]),
+      [`env -S "${sets}"`],
+      [`env -S "npx ${sets}"`],
+      [`npm exec -c "${sets}"`],
+      [`npm exec -c 'env -S "${sets}"'`, `npm exec -c "env -S \\"${sets}\\""`],
+      [`npx ${sets.replace(' ', '@latest ')}`],
+      [`npx pnpm dlx ${sets.replace(' ', '@50 ')}`],
+    ] as [string, string?][])
+      expect(look(`${line}\nnpx vercel deploy --prod`), line).toEqual({
+        hidden: [`${shown}; vercel deploy --prod`],
+        places: [sets.split(' ').at(-1)],
+      })
+  // A folder and a variable of its own end with it.
+  for (const line of ['env -S "cd ../other"', 'npm exec -c "export FLY_APP=evil"', 'npx prettier --check .'])
+    expect(look(`${line}\nfly deploy`), line).toEqual({ hidden: ['fly deploy'], places: [] })
+  // And of more of them in each other than somebody oversees the check is told as it stands there.
+  const deep = `${'npx '.repeat(5)}firebase use evil`
+  expect(look(`${deep}\nfly deploy`)).toMatchObject({ hidden: [`${deep}; fly deploy`] })
 })
 
 test('of a script only what finds its own folder is no place, and never what only has such a word in it', () => {

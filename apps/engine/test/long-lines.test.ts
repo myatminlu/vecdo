@@ -138,8 +138,18 @@ test('a script of nothing but words that find its own folder, or that give these
     expect(placesIn(script), script.slice(0, 20)).toBeLessThan(5)
 })
 
-test('a script of nothing but what eval reads once more, or what gives variables a value', () => {
-  for (const sign of ['eval ', 'eval command ', 'eval "cd a"\n', 'export $x ', 'env -i A=b '])
+test('a script of nothing but what eval or npx reads once more, or what gives variables a value', () => {
+  const signs = [
+    'eval ',
+    'eval command ',
+    'eval "cd a"\n',
+    'export $x ',
+    'env -i A=b ',
+    'npx ',
+    'npm exec -c ',
+    'env -S ',
+  ]
+  for (const sign of [...signs, 'npx env -S ', 'env -S "npx a"\n'])
     expect(placesIn(sign.repeat(3_000)), sign).toBeLessThan(5)
 })
 
