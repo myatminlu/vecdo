@@ -262,9 +262,9 @@ export async function openWindow(engine: PlayedEngine) {
     ...{ holder, button, composer, editor },
     /** Opens a task from the sidebar, also from the Decision Box there, or the chat of Vecdo Bot. */
     open: async (title: string) => {
-      const box = holder.querySelector('section[aria-label="Decision Box"]')
-      const waits = [...(box?.querySelectorAll('button') ?? [])].find((one) => one.textContent?.startsWith(title))
-      act(() => (waits ?? button(title)).click())
+      // The row of a task says more than its title: its tooltip begins with it and says below how the task stands.
+      const row = [...holder.querySelectorAll('button')].find((one) => one.title.split('\n')[0] === title)
+      act(() => (row ?? button(title)).click())
       await settle()
     },
     /** Types into the composer: these words stand there then. */
