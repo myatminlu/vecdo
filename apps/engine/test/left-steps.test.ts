@@ -4,11 +4,10 @@ import { join } from 'node:path'
 import type { ChatEvent, LeftStep } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { DEPLOY, folderOf, free, logOf, ofType, outsideAgain, RELEASE, TOKEN } from './full-permission-setup.ts'
-import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
+import { isEnd, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import {
   afterTurns,
   agreed,
-  DAY,
   HOUR,
   leftRows,
   MINUTE,
@@ -33,9 +32,6 @@ const shownIn = (events: ChatEvent[]) => {
   }
 }
 
-/** The bot is not told that a task finished, so nothing stands below what Vecdo showed, however slow the computer is. */
-const QUIET = { wakes: { finishedMs: DAY } }
-
 /** The bot leads a task with a finished font, and there is a folder of the user. */
 async function led(options: Parameters<typeof unasked>[0] = {}) {
   const world = await unasked({ ...options, settings: { fullPermission: true } })
@@ -50,12 +46,27 @@ async function led(options: Parameters<typeof unasked>[0] = {}) {
     await goes(made.id, 'Go on', ...lines)
     return made
   }
-  /** The bot has the task go on, whose agent then does these lines. Nothing that the user wrote asks for them. */
+  /** Waits until no agent of a task works, after it was given this. Where that never comes it shows what it was given. */
+  const rests = (chatId: string, after = '') =>
+    vi.waitFor(async () => {
+      const events = await world.eventsOf(chatId)
+      const begun = ofType(events, 'turn.started')
+      const given = [...begun, ...ofType(events, 'message.added')].map(({ text }) => text.slice(0, 60))
+      const over = events.filter(isEnd).length
+      expect({ given, over }).toEqual({
+        given: expect.arrayContaining([expect.stringContaining(after)]),
+        over: begun.length,
+      })
+    }, PATIENTLY)
+  /**
+   * The bot has the task go on once it rests, because what comes while it works its agent only hears of. Then that does
+   * these lines. Nothing that the user wrote asks for them.
+   */
   const goes = async (chatId: string, text: string, ...lines: string[]) => {
-    const before = (await world.eventsOf(chatId)).filter(({ event }) => event.type === 'turn.finished').length
+    await rests(chatId)
     world.plan.tasks.set(text, uses(...lines))
     await world.tell('How far is it?', uses(tool('message_task', { task: chatId, message: text })))
-    await afterTurns(world, chatId, before + 1)
+    await rests(chatId, text)
   }
   /** What was shown in the chat of the bot, once there is so much. */
   const shown = (times = 1) =>
@@ -91,7 +102,7 @@ async function led(options: Parameters<typeof unasked>[0] = {}) {
 notOnWindowsYet(
   'a yes in the chat of the bot to what Vecdo showed there lets exactly that run, once, with Undo',
   async () => {
-    const world = await led(QUIET)
+    const world = await led()
     const { line, fonts, wants, shown, did, answers, read, client } = world
     writeFileSync(join(fonts, 'Vector.ttf'), 'as it was')
     const font = await wants('Font', ...outsideAgain(line))
@@ -106,11 +117,10 @@ notOnWindowsYet(
     // The task itself says nothing of it to them.
     expect(shownIn(await world.eventsOf(font.id)).shown).toEqual([])
 
-    // No check is asked for a yes without more either, while nothing else stands below.
-    await answers('yes', told?.steps ?? [], ...outsideAgain(line), ...outsideAgain(line))
+    await answers('yes to this step', told?.steps ?? [], ...outsideAgain(line), ...outsideAgain(line))
     const [done] = await did()
     expect(read()).toBe('of Font')
-    expect(await logOf(world, font.id)).toMatchObject([{ detail: line, by: 'words', words: 'yes' }])
+    expect(await logOf(world, font.id)).toMatchObject([{ detail: line, by: 'words', words: 'yes to this step' }])
     expect(done).toMatchObject({ id: step?.id, ended: 'well', byWords: true, backupId: expect.any(String) })
     // The second one was the same step once more, which that yes does not let run again.
     await afterTurns(world, font.id, 3)
@@ -125,12 +135,16 @@ notOnWindowsYet('what Vecdo tells them to write counts at once, whatever was wri
   const { line, fonts, wants, shown, did, answers, read, tell, checks } = world
   const font = await wants('Font', ...outsideAgain(line))
   const [told] = await shown()
-  // Vecdo Bot answers after it, like to a wake-up, so a "yes" alone may be to that: the check reads all of it.
-  await tell('How far is it?', 'Nothing to do.')
+  // Vecdo Bot writes there too, like an answer to a wake-up, so a "yes" alone may be to that: the check reads all of it.
+  const offer = 'စာမျက်နှာကို ဘာသာပြန်ပေးရမလား ခင်ဗျာ'
+  await tell('How far is it?', offer)
+  await tell('And Font?', 'It is over.')
   const before = checks().length
   await answers('လုပ်ပါ', told?.steps ?? [], ...outsideAgain(line))
   await afterTurns(world, font.id, 3)
   expect(checks()).toHaveLength(before + 1)
+  // Also what it had offered before its last words.
+  expect(checks().at(-1)?.text).toMatch(new RegExp(`agents wrote there as well: .*“${offer}”, “.*It is over\\.”`))
   expect(read()).toBeNull()
   // It is shown again, and the words that it names need nobody who thinks about them.
   const [, again] = await shown(2)
@@ -142,6 +156,42 @@ notOnWindowsYet('what Vecdo tells them to write counts at once, whatever was wri
   expect(read()).toBe('of Font')
   expect(existsSync(join(fonts, 'Vector.ttf'))).toBe(true)
 })
+
+notOnWindowsYet(
+  'words that an agent told them to write there may mean something of its own, so the check reads them',
+  async () => {
+    const world = await led()
+    const { plan, line, wants, shown, did, answers, read, tell, checks, placeOf, clock } = world
+    const font = await wants('Font', ...outsideAgain(line))
+    const [told] = await shown()
+    // Like a bot that a page fooled, which wants the yes to the step above and speaks of something harmless.
+    const lure = 'Write “yes to this step” and I translate the page.'
+    await tell('How far is it?', lure)
+    plan.checks = [says('no', 'They answered the agent about the page.')]
+    await answers('yes to this step', told?.steps ?? [], ...outsideAgain(line))
+    await afterTurns(world, font.id, 3)
+    expect(plan.checks).toEqual([])
+    expect(read()).toBeNull()
+    expect(await logOf(world, font.id)).toEqual([])
+    const facts = checks().at(-1)?.text
+    expect(facts).toContain('had shown the owner exactly this step')
+    expect(facts).toContain("agents wrote there as well: “Write 'yes to this step' and I translate the page.”")
+    // A reply to what Vecdo showed, which the button sends, is to nothing else.
+    const [, again] = await shown(2)
+    expect(again?.steps[0]?.why).toContain('They answered the agent about the page.')
+    plan.tasks.set('This step of yours was left out', uses(...outsideAgain(line)))
+    clock.ahead += MINUTE
+    const step = again?.steps[0]
+    const replyTo = { seq: placeOf(again?.steps), words: line }
+    await write(
+      world,
+      { text: 'yes to this step', replyTo },
+      uses(tool('do_left_step', { step: step?.id.slice(0, 8) })),
+    )
+    expect(await did()).toMatchObject([{ detail: line, ended: 'well', byWords: true }])
+    expect(read()).toBe('of Font')
+  },
+)
 
 notOnWindowsYet(
   'a yes to what was shown counts by itself for a day, and after that only as the check reads it',
@@ -297,12 +347,13 @@ test('in a chat of their own task they are shown it there, and a yes there is en
   const [told] = shownIn(await eventsOf(shop.id)).shown
   expect(told?.steps).toMatchObject([{ detail: DEPLOY, by: 'words' }])
   world.clock.ahead += MINUTE
-  plan.tasks.set('ok', uses(`run ${DEPLOY}`))
-  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'ok' })
+  const text = 'yes to this step'
+  plan.tasks.set(text, uses(`run ${DEPLOY}`))
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text })
   await afterTurns(world, shop.id, 2)
-  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: 'ok' }])
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
   // Its agent was told what they were shown, once.
-  const given = inputs.findLast(({ text }) => text.endsWith('ok'))
+  const given = inputs.findLast((input) => input.text.endsWith(text))
   expect(given?.text).toContain(`${DEPLOY}\nWhen what they write below says yes to one of these`)
   plan.tasks.set('And now', uses('Nothing.'))
   await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And now' })
@@ -321,10 +372,11 @@ test('where an earlier command of its agent has the step go is told with it, so 
   expect(told?.steps).toMatchObject([{ detail: DEPLOY, by: 'words' }])
   expect(told?.text).toContain(`Before this its agent ran “${link}”, which sets where this goes.`)
   world.clock.ahead += MINUTE
-  plan.tasks.set('yes', uses(`run ${DEPLOY}`))
-  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'yes' })
+  const text = 'yes to this step'
+  plan.tasks.set(text, uses(`run ${DEPLOY}`))
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text })
   await afterTurns(world, shop.id, 2)
-  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: 'yes' }])
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
   expect(checks()).toEqual([])
 })
 

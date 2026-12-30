@@ -19,6 +19,7 @@ import {
   answeredFor,
   answersTo,
   asShown,
+  besides,
   isToAnother,
   lastShown,
   ownWords,
@@ -171,6 +172,8 @@ interface Said extends Whose {
   yesTo?: 'this' | 'others' | 'tooSoon' | undefined
   /** What they saw of it when they said so: only of a yes to `this`. */
   saw?: Shown | undefined
+  /** What agents wrote there, to which their yes may be instead of what Vecdo had shown them (`besides`). */
+  instead?: string[] | undefined
   /** With Reply, to what Vecdo had shown them: to this step, maybe among others, or only to `others`. */
   repliesTo?: 'this' | 'others' | undefined
 }
@@ -629,7 +632,7 @@ export class TheirWords {
   #afterShown(
     { chatId, seq, at, text }: { chatId: string; seq: number; at: number; text: string },
     shown: readonly Shown[],
-  ): Pick<Said, 'isShown' | 'yesTo' | 'saw' | 'repliesTo'> {
+  ): Pick<Said, 'isShown' | 'yesTo' | 'saw' | 'instead' | 'repliesTo'> {
     const before = shown.filter((step) => step.chatId === chatId && step.seq < seq)
     const quote = this.#store.quoteAt(chatId, seq)
     const replied = quote?.steps
@@ -638,13 +641,16 @@ export class TheirWords {
     const repliesTo = replied && (before.some(({ id }) => replied.includes(id)) ? 'this' : 'others')
     const isShown = repliesTo === undefined ? before.some(isRead) : repliesTo === 'this'
     if (plainYes(text) === null) return { isShown, repliesTo }
-    const newest = quote ? (replied ?? []) : lastShown(this.#store.wroteBefore(chatId, seq))
-    const steps = yesTo(newest, text, answersTo(this.#store, { chatId, seq, at }))
-    if (steps.length === 0) return { isShown, repliesTo }
+    const wrote = this.#store.wroteBefore(chatId, seq)
+    const steps = yesTo(quote ? (replied ?? []) : lastShown(wrote), text, answersTo(this.#store, { chatId, seq, at }))
+    const instead = quote ? [] : besides(wrote, text)
+    if (steps.length === 0) return { isShown, repliesTo, instead }
     const those = before.filter(({ id }) => steps.includes(id))
     if (those.length === 0) return { isShown, repliesTo, yesTo: 'others' }
     const saw = those.findLast(isRead)
-    return { isShown, repliesTo, yesTo: saw ? 'this' : 'tooSoon', saw }
+    if (!saw) return { isShown, repliesTo, yesTo: 'tooSoon' }
+    // Then the check reads what they may have meant.
+    return instead.length > 0 ? { isShown, repliesTo, instead } : { isShown, repliesTo, yesTo: 'this', saw }
   }
 
   /** The words of agents in a message, which never change, told apart (whose-words.ts). */
@@ -809,6 +815,13 @@ export class TheirWords {
     const later = new Set(all.filter(({ seq }) => seq > last.seq && seq < newest).map(({ id }) => id)).size
     return [
       `Vecdo, the app, had shown the owner ${pull === null ? 'exactly this step' : `the merge of pull request #${pull}`} at ${clock(last.at)} where they wrote, with the command as it is and why it was not done, and asked them to answer there. The messages after that are those of ${after.map(({ at }) => clock(at)).join(', ')}. A clear yes among them that can be meant for it asks for it, also when it names nothing else. "Not yet", "only the first", a question, or a yes to something else does not.`,
+      ...after.flatMap(({ at, instead = [] }) =>
+        instead.length === 0
+          ? []
+          : [
+              `Before the message of ${clock(at)} agents wrote there as well: ${instead.map((one) => `“${quoted(withoutSecrets(one))}”`).join(', ')}. Where the owner may have answered that, and not what Vecdo showed, the answer is not "yes".`,
+            ],
+      ),
       ...(together > 0
         ? [
             `The same message showed ${together === 1 ? 'one more step' : `${together} more steps`} that waited for their yes. A yes without more is one to all of these.`,

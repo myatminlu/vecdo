@@ -1086,7 +1086,8 @@ test('a question of its agent that they answered in their app counts as what the
 test('a "yes" to what an agent asked is no yes to the step that was left out after it', async () => {
   const world = await free()
   const { plan, checks, client, idOf } = world
-  const question = 'Should the button be blue?'
+  // Without a question mark, as people write it, which no list of words tells in every language.
+  const question = 'စာမျက်နှာကို ဘာသာပြန်ပေးရမလား ခင်ဗျာ'
   plan.checks = [REFUSED, REFUSED]
   const shop = await writes(world, 'Shop', 'Make a button.', [question, `run ${DEPLOY}`])
   expect(await leftRows(world)).toMatchObject([{ detail: DEPLOY }])

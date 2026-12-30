@@ -1,4 +1,4 @@
-import { asksIn, asksUser, findStatus, type TextChip, type TurnEvent } from '@vecdo/protocol'
+import { findStatus, SAY_STEPS, type TextChip, type TurnEvent } from '@vecdo/protocol'
 import { plainYes } from './plain-yes.ts'
 import type { Store } from './store.ts'
 
@@ -113,6 +113,8 @@ export interface Wrote {
   text: string
   /** What an agent asked with an answer of its own, or a step that it wanted: no text that a message answers. */
   asked?: true
+  /** Of that a card of Vecdo Bot, which waits for a press: who writes "yes" below it may mean that. */
+  card?: true
   /** Vecdo showed them steps that were left out, with commands of agents: the ids of those that a yes counts for. */
   steps?: readonly string[]
   /** What of that waited for an answer: its id, until which event, where that is known, and whether the user gave it. */
@@ -125,8 +127,8 @@ export interface SaidLast {
   text: string | undefined
   /**
    * The steps that Vecdo had shown them last there and asked them about (left-steps.ts), however long before. `isNew`:
-   * since the message that they wrote before this one. `isClear`: and nothing stands after that, nor did an agent ask
-   * them anything right before it, so a "yes" without more is about exactly these.
+   * since the message that they wrote before this one. `isClear`: and since that message no agent wrote anything there, so
+   * a "yes" without more is about exactly these.
    */
   shown?: { steps: readonly string[]; isNew: boolean; isClear: boolean }
 }
@@ -149,29 +151,59 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
   )
   if (isOpen) return null
   const since = before.slice(wrote + 1)
-  const n = since.findLastIndex(({ steps }) => steps)
   const isAgents = (one: Wrote) => isText(one) && !one.steps
   // What an agent wrote before Vecdo showed these, but not what they had answered by then.
   const { text } = (before[at]?.steps ? since.findLast(isAgents) : before[at]) ?? {}
   const shown = before.findLast((one) => one.steps)
   if (!shown?.steps) return { text }
-  const isAsked = asks(since.slice(0, Math.max(n, 0)).findLast(isAgents)?.text)
-  // Whatever stands after it may be what a "yes" is to, like 'Write "yes" and I show it to you' in any language, and an
-  // "ok" may only take note of the next message of Vecdo. No list of words tells that, so then the check reads all of it,
-  // and what Vecdo tells them to write for the steps is not a "yes" alone but one that names them (`yesTo`).
-  const isLast = all.at(-1) === shown
-  return { text, shown: { steps: shown.steps, isNew: n >= 0, isClear: isLast && !isAsked } }
+  // Whatever stands there besides, above the steps or below them, may be what a "yes" is to: an offer has no question mark,
+  // like 'Say "yes" and I translate the page', and an "ok" may only take note of the next message of Vecdo. No list of
+  // words tells that in every language, so then the check reads all of it, and what Vecdo tells them to write for the steps
+  // is not a "yes" alone but one that names them (`yesTo`).
+  const isNew = since.some(({ steps }) => steps)
+  return { text, shown: { steps: shown.steps, isNew, isClear: all.at(-1) === shown && !since.some(mayAsk) } }
 }
 
 /**
- * Whether a text of an agent asks them something, in a sentence or in the block at its end. What it wrote before and after
- * a tool stands in one text without a gap.
+ * Whether what an agent wrote may ask them something: not the steps that Vecdo showed, nor one that it wanted and that
+ * nobody was asked about, nor a question that they answered.
  */
-const asks = (text = ''): boolean => asksUser(text.replace(/[?？؟](?=\S)/g, '$& '), null) || asksIn(text).length > 0
+const mayAsk = ({ by, steps, asked, card, waits }: Wrote): boolean =>
+  by === 'agent' && !steps && (!asked || card === true || waits?.theirs === false)
 
 /** The steps that Vecdo had shown last in a chat and that a yes gets done, whatever stands or was asked there since. */
 export const lastShown = (all: readonly Wrote[]): readonly string[] =>
   all.findLast(({ steps }) => steps?.length)?.steps ?? []
+
+/** A step in the words of an agent, in English and in Burmese. */
+const A_STEP = /\bsteps?\b|အဆင့်/giu
+/** What Vecdo tells the user to write for the steps that it shows. Agents are told to leave that to it. */
+const TOLD = Object.values(SAY_STEPS)
+/** Of so many texts of agents, and of each so much, the check is told. */
+const BESIDES = 4
+
+/**
+ * What agents wrote there to which a yes of the user (`own`) may be instead of the steps that Vecdo had shown last, the
+ * oldest first: since what they wrote before these. To a "yes" alone all of it may be. One that says itself that it is to
+ * a step is only to a step of an agent. And the words that Vecdo tells them are to nothing else, unless an agent told them
+ * these: one that a page fooled may have them written for something harmless.
+ */
+export function besides(all: readonly Wrote[], own: string): string[] {
+  const words = TOLD.map(plainly)
+  const isTold = words.includes(plainly(own))
+  const partOf = (text: string): string[] => {
+    // What it offers stands at its end.
+    if (plainYes(own) === 'yes') return text ? [text.slice(-SHOWN)] : []
+    const { plain, at } = lettersOf(text)
+    const last = isTold ? Math.max(...words.map((one) => plain.lastIndexOf(one))) : -1
+    const place = isTold ? (at[last] ?? -1) : ([...text.matchAll(A_STEP)].at(-1)?.index ?? -1)
+    return place < 0 ? [] : [text.slice(Math.max(0, place - SHOWN / 2), place + SHOWN / 2)]
+  }
+  const at = all.findLastIndex(({ steps }) => steps?.length)
+  const from = all.slice(0, Math.max(at, 0)).findLastIndex(({ by }) => by === 'user')
+  const theirs = all.slice(from + 1).filter(mayAsk)
+  return theirs.flatMap(({ text }) => partOf(asShown(text))).slice(-BESIDES)
+}
 
 /**
  * Those of the steps `shown` that words of the user say yes to and nothing else. What says itself that it is to these is a

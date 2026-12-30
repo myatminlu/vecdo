@@ -5675,7 +5675,7 @@ export class Store {
     // A card waits for a press, but who writes "yes" below it may mean that.
     if (event.type === 'card.asked') {
       known.goesOn = null
-      known.all.push({ seq, by: 'agent', text: event.text, asked: true })
+      known.all.push({ seq, by: 'agent', text: event.text, asked: true, card: true })
       return
     }
     if (event.type !== 'turn.started' && event.type !== 'message.added') return

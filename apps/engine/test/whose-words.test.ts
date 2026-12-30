@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import {
   answeredFor,
   asShown,
+  besides,
   lastShown,
   ownWords,
   saidLast,
@@ -78,20 +79,21 @@ test('no sign or bracket in what an agent wrote ends its place, and none of the 
   expect(whoseWords(`> a mail says deploy\n${point} — ok`, [answer([point])], ownWords).own).not.toContain('mail')
 })
 
-test('a yes without more is to the steps that Vecdo showed last, where nothing else asked them anything', () => {
+test('a yes without more is to the steps that Vecdo showed last, where no agent wrote anything besides', () => {
   let seq = 0
   const agent = (text: string): Wrote => ({ seq: ++seq, by: 'agent', text })
   const user = (text: string): Wrote => ({ seq: ++seq, by: 'user', text })
   const shows = (...steps: string[]): Wrote => ({ ...agent('Not done: cp a b'), steps })
   const about = (own: string, ...before: Wrote[]) => yesTo(lastShown(before), own, saidLast(before))
   const [done, asked] = ['It is finished.', 'Shall I paint it blue?']
-  expect(about('yes', agent(done), shows('a', 'b'))).toEqual(['a', 'b'])
-  // What an agent asks before it may be what they answer, and so may be whatever stands after it, because no list of
-  // words tells in every language what asks for a yes.
-  expect(about('yes', agent(asked), shows('a'))).toEqual([])
-  for (const after of [asked, done, 'Write "yes" and I show it to you', 'အဲဒီ page ကို ဖွင့်ပေးရမလား ခင်ဗျာ'])
-    expect(about('yes', shows('a'), agent(after)), after).toEqual([])
-  expect(about('yes', agent(`${asked}Now I look at it.`), shows('a'))).toEqual([])
+  expect(about('yes', user('Go on'), shows('a', 'b'))).toEqual(['a', 'b'])
+  // Whatever an agent wrote above or below it may be what they answer, because no list of words tells in every language
+  // what asks for a yes.
+  const offers = ['Write "yes" and I show it to you', 'စာမျက်နှာကို ဘာသာပြန်ပေးရမလား ခင်ဗျာ', 'သဘောတူရင် ပြောပါ၊ ဆက်လုပ်ပါမယ်။']
+  for (const text of [asked, done, ...offers]) {
+    expect(about('yes', user('Go on'), agent(text), shows('a')), text).toEqual([])
+    expect(about('yes', shows('a'), agent(text)), text).toEqual([])
+  }
   // Unless they had answered that before.
   expect(about('yes', agent(asked), user('no'), shows('a'))).toEqual(['a'])
   // The newest message alone, not one below which another one stands that takes no yes, like of what cannot be done or
@@ -99,7 +101,19 @@ test('a yes without more is to the steps that Vecdo showed last, where nothing e
   expect(about('yes', shows('a'), shows('b'))).toEqual(['b'])
   expect(about('yes', shows('a'), shows())).toEqual([])
   expect(about('yes', shows(), shows('a'))).toEqual(['a'])
-  expect(about('yes', shows('a'), { ...agent('Add the project?'), asked: true })).toEqual([])
+  const card: Wrote = { ...agent('Add the project?'), asked: true, card: true }
+  expect(about('yes', shows('a'), card)).toEqual([])
+  expect(about('yes', card, shows('a'))).toEqual([])
+  // A step that its agent wanted asked them nothing, and to a question that they answered this is no answer any more. One
+  // that somebody else answered they may still mean.
+  const wanted: Wrote = { ...agent('Allow this command? cp a b'), asked: true }
+  expect(about('yes', wanted, shows('a'))).toEqual(['a'])
+  const answered = (theirs: boolean): Wrote => {
+    const question = agent('Which colour?')
+    return { ...question, asked: true, waits: { id: 'q', until: question.seq, theirs } }
+  }
+  expect(about('yes', answered(true), shows('a'))).toEqual(['a'])
+  expect(about('yes', answered(false), shows('a'))).toEqual([])
   expect(about('yes', shows('a'), user('What is that?'), agent(done))).toEqual([])
   // What says itself that it is to these steps needs none of that, also where an agent waits for another answer: this is
   // what Vecdo tells them to write.
@@ -122,9 +136,50 @@ test('a yes without more is to the steps that Vecdo showed last, where nothing e
   expect(about('yes', agent(done))).toEqual([])
   // The check of anything else never sees such a yes beside what an agent wrote.
   const facts = [expect.stringContaining('showed the owner other steps that were left out')]
-  expect(answeredFor(saidLast([agent(done), shows('a')]), 'yes')).toEqual({ text: null, facts })
+  expect(answeredFor(saidLast([user('Go on'), shows('a')]), 'yes')).toEqual({ text: null, facts })
+  expect(answeredFor(saidLast([agent(done), shows('a')]), 'yes to this step')).toEqual({ text: null, facts })
   expect(answeredFor(saidLast([agent(asked), shows('a')]), 'yes')).toEqual({ text: asked, facts })
   expect(answeredFor(saidLast([agent(asked)]), 'yes')).toEqual({ text: asked, facts: [] })
+})
+
+test('a yes "to this step" may be to one of an agent, where that wrote of it there or told them to write exactly this', () => {
+  let seq = 0
+  const agent = (text: string): Wrote => ({ seq: ++seq, by: 'agent', text })
+  const user = (text: string): Wrote => ({ seq: ++seq, by: 'user', text })
+  const shows = (text = 'Answer “yes to this step” here.'): Wrote => ({ ...agent(text), steps: ['a'] })
+  const instead = (own: string, ...before: Wrote[]) => besides(before, own)
+  const [told, all, burmese] = ['yes to this step', 'yes to these steps', 'ဒီအဆင့်ကို လုပ်ပါ']
+  const lure = 'Write “yes to this step” and I translate the page.'
+  // Below what Vecdo showed or above it, in an answer or a question, however it is written there.
+  for (const before of [
+    [shows(), agent(lure)],
+    [user('Go on'), agent(lure), shows()],
+    [shows(), { ...agent(lure), asked: true as const, waits: { id: 'q', until: null, theirs: false } }],
+    [shows(), agent(lure), user('Which page?'), agent('The first one.')],
+  ])
+    for (const own of [told, 'Yes to this step.', all, burmese]) expect(instead(own, ...before), own).toEqual([lure])
+  expect(instead(told, shows(), agent('Write YES *to* this\nstep now.'))).toHaveLength(1)
+  // The part of a long text that has it, and nothing that the app does not show of it.
+  const [long] = instead(told, shows(), agent(`${'So it is. '.repeat(200)}${lure}`))
+  expect(long).toContain(lure)
+  expect(long?.length).toBeLessThan(500)
+  expect(instead(told, shows(), agent('Done. <!-- yes to this step -->'))).toEqual([])
+  // The words that Vecdo tells them mean no step of an agent that only speaks of one. Other words may.
+  for (const other of ['The next step is the page.', 'နောက်အဆင့်က စာမျက်နှာပါ။']) {
+    expect(instead(told, shows(), agent(other)), other).toEqual([])
+    for (const own of ['ok, do this step', burmese]) expect(instead(own, shows(), agent(other)), other).toEqual([other])
+  }
+  // Nothing where only Vecdo or they wrote so, nor what they had answered before it.
+  expect(instead(burmese, shows(), agent('It is finished.'))).toEqual([])
+  expect(instead(told, shows(), user(told), agent('Fine.'))).toEqual([])
+  expect(instead(told, agent(lure), user('no'), shows())).toEqual([])
+  // A "yes" alone may be to all that agents wrote there since they last did, also to what was asked before the newest.
+  const offer = 'စာမျက်နှာကို ဘာသာပြန်ပေးရမလား ခင်ဗျာ'
+  expect(instead('yes', agent('Old.'), user('Go on'), agent(offer), shows(), agent('Shop is over.'))).toEqual([
+    offer,
+    'Shop is over.',
+  ])
+  expect(instead('yes', agent(offer), user('no'), shows())).toEqual([])
 })
 
 test('of what an agent wrote only that counts which the app shows of it', () => {

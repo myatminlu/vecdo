@@ -403,7 +403,9 @@ export async function setup({
       const turnId = chat.events.find(isOurs)?.turnId ?? id
       const own = () => chat.events.filter((event) => event.turnId === turnId)
       await vi.waitFor(() => expect(endsOf(own())).toHaveLength(1), PATIENTLY)
-      if (turnId === id || first === undefined) return textOf(own())
+      // One that came before the agent of that turn had begun stood in what it was given first, and is done there.
+      const isDone = turnId === id || plan.owner.length === 0
+      if (isDone || first === undefined) return textOf(own())
     }
   }
   /**
