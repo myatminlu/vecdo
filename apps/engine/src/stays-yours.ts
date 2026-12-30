@@ -151,9 +151,8 @@ const placesIn = (text: string, from: string): string[] =>
 
 /** How a line names a repository on a server. */
 const REPOSITORIES = [
-  // As gh takes it, also right behind its option, where -R of cp and the like is about folders, and as the API of GitHub
-  // has it.
-  /(?:(?<!\b(?:cp|scp|rsync|ls|chmod|chown|chgrp|grep|diff)\b[^\n;|&]*)\s(?:--repo[=\s]+|-[a-z]*R[=\s]*)|\bGH_REPO=)["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g,
+  // As gh takes it, also right behind its option (`OPTION`), and as the API of GitHub has it.
+  /\bGH_REPO=["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g,
   /(?<![\w.-])repos\/(?<name>[\w.-]+\/[\w.-]+)/g,
   // By its address, also with a name for the host that only the settings of ssh know, and by that of a page of it.
   /(?<!\bapi\.)(?<host>github\.com|gitlab\.com|bitbucket\.org)[/:](?<name>[\w.-]+\/[\w.-]+)/gi,
@@ -161,13 +160,24 @@ const REPOSITORIES = [
   /:\/\/(?:[^\s"'/@]+@)?(?<host>[\w.-]+)(?::\d+)?\/(?<name>[\w.-]+\/[\w.-]+\.git)(?![\w-])/g,
 ]
 
+const OPTION =
+  /(?:^|\s)(?:--repo[=\s]+|-[a-z]*R[=\s]*)["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g
+/** Whether -R of a command is about folders, and not of gh, where such a program is only named, like in a title. */
+const isOfFolders = (command: string): boolean => {
+  const [, program] = /(?:^|[\s/])(cp|scp|rsync|ls|chmod|chown|chgrp|grep|diff|gh|glab)(?=\s|$)/.exec(command) ?? []
+  return program !== undefined && program !== 'gh' && program !== 'glab'
+}
+
 /** The repositories that a line or the arguments of a tool name, as `remotesOf` gives them. */
 function repositoriesIn(text: string): string[] {
   const [, owner] = /"(?:owner|org|organization)"\s*:\s*"([\w.-]+)"/.exec(text) ?? []
   const [, repo] = /"repo(?:sitory)?(?:_?name)?"\s*:\s*"([\w.-]+(?:\/[\w.-]+)?)"/i.exec(text) ?? []
   const given = repo && (repo.includes('/') ? repo : owner && `${owner}/${repo}`)
-  const named = REPOSITORIES.flatMap((pattern) => [...text.matchAll(pattern)]).map(({ groups = {} }) =>
-    [groups.host, groups.name].filter(Boolean).join('/'),
+  const byOption = text
+    .split(/[\n;|&()`]/)
+    .flatMap((command) => (isOfFolders(command) ? [] : [...command.matchAll(OPTION)]))
+  const named = [...byOption, ...REPOSITORIES.flatMap((pattern) => [...text.matchAll(pattern)])].map(
+    ({ groups = {} }) => [groups.host, groups.name].filter(Boolean).join('/'),
   )
   return [...named, ...(given ? [given] : [])].map(repositoryNamed)
 }

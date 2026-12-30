@@ -53,8 +53,9 @@ class Unfit extends Error {
   }
 }
 
-/** How many files and folders one line copies at most: more takes too long to look at, and nobody oversees it. */
+/** How many files and folders one line copies at most, and how many it names: more takes too long to look at. */
 const MOST = 5_000
+const MOST_WORDS = 300
 
 /** The words of sh of which every reader knows what they are: letters of all languages, and signs that mean nothing. */
 const PLAIN = /[\p{L}\p{M}\p{N}_@%+=:,./-]+/uy
@@ -131,6 +132,8 @@ export function copiesOf(
   // Only at its start: after it the rest of the line is somewhere else.
   if (!programs.every((program, n) => Object.hasOwn(OPTIONS, program) || (program === 'cd' && n === 0))) return null
   try {
+    if (commands.flat().length > MOST_WORDS)
+      throw new Unfit('It names too many files at once. Copy a folder as a whole, or in several lines.')
     const read = readCopies(commands, { folder, own, home })
     return read && (read.over.length > 0 || read.made.length > 0) ? read : null
   } catch (error) {

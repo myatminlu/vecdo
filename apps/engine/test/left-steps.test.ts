@@ -435,6 +435,16 @@ test('what a script in the line runs is told with it, and once that is something
   expect(last?.asks).toEqual([])
   expect(last?.steps[0]?.why).toContain('It has letters that look like others')
   expect(last?.steps[0]?.why).not.toContain('too long')
+  // Nor so much that nobody oversees it, which no words let go on either: its agent has to run it in parts.
+  const many = Array.from({ length: 30 }, (_, n) => `fly deploy -a customer-${n}`).join('\n')
+  writeFileSync(join(await folderOf(world, shop.workspaceId), 'all.sh'), many)
+  const asked = checks().length
+  await goes(shop.id, 'Now all of it', 'run bash all.sh', 'run bash all.sh')
+  const long = (await shown(4)).at(-1)
+  expect(long?.steps).toMatchObject([{ detail: 'bash all.sh', by: 'agent' }])
+  expect(long?.asks).toEqual([])
+  expect(long?.steps[0]?.why).toMatch(/It runs “fly deploy -a customer-0”, .* It is too long to show you all of it\./)
+  expect(checks()).toHaveLength(asked)
 })
 
 notOnWindowsYet(

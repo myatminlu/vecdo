@@ -113,6 +113,10 @@ test('in web frontends it counts for a project that has one, and for one that a 
     'gh pr merge 3 -R github.com/Me/Site',
     'gh pr merge 3 -Rme/site',
     'gh pr merge 3 -dR=me/site',
+    'gh pr merge 3 \\\n-R me/site',
+    'gh pr merge 3 -R me/site --subject "cp the page"',
+    'gh pr merge 3 --subject "cp the page" -R me/site',
+    'cp -R a/b "$(gh pr merge 3 -R me/site)"',
     'gh api -X PUT repos/me/site/pulls/3/merge',
     'git push git@github-work:me/site.git HEAD:main',
     'git push ssh://git@ssh.github.com:443/me/site.git HEAD:main',
@@ -148,6 +152,11 @@ test('in web frontends it counts for a project that has one, and for one that a 
   expect(why(['merge'], 'gh api -X PUT repos/me/api/pulls/3/merge')).toBeNull()
   expect(why(['merge'], 'curl -X PUT https://api.github.com/repos/me/api/pulls/3/merge')).toBeNull()
   expect(why(['merge'], 'git push https://github.com/me/api.git HEAD:main')).toBeNull()
+  // However long an agent makes it, it is read at once.
+  const began = performance.now()
+  for (const long of ['-', ' -R', ' ', 'cp -R ', '/'])
+    expect(why(['merge'], MERGE + long.repeat(20_000)), long).toBeNull()
+  expect(performance.now() - began).toBeLessThan(10_000)
   // A folder beside the projects says it by its files.
   expect(why(['merge'], `cd ${folder(WEB)} && ${MERGE}`)).toContain('is one: package.json names next.')
   expect(why(['merge'], `cd ${folder()} && ${MERGE}`)).toBeNull()

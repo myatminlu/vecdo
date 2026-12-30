@@ -85,12 +85,12 @@ import {
 } from './policy.ts'
 import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
-import { MOST_SHOWN, unseenIn } from './seen-lines.ts'
+import { MOST_SHOWN, TOO_LONG, unseenIn } from './seen-lines.ts'
 import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import type { StandingOrder } from './standing-order.ts'
 import { keepsAny, ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs } from './stays-yours.ts'
-import { ranIn } from './step-names.ts'
+import { isWrittenOut, ranIn } from './step-names.ts'
 import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirMerges } from './their-merges.ts'
@@ -785,10 +785,11 @@ export class Decisions {
     // What only they decide is done when they asked for it in their own words, and nobody presses anything for it.
     const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup, stays, ran })
     // What stands in a variable neither the check nor the log can say: written out, their words may ask for it.
-    if (step && theirs && !isWrittenOut(detail)) theirs = { ...theirs, way: 'plain' }
+    const isPlain = isWrittenOut(detail) && !ran?.isMore
+    if (step && theirs && !isPlain) theirs = { ...theirs, way: 'plain' }
     if (theirs) theirs = { ...theirs, by: doneByOf(theirs, step, open) }
     let asked: Awaited<ReturnType<TheirWords['ask']>> = null
-    if (step && this.#words && isWrittenOut(detail)) {
+    if (step && this.#words && isPlain) {
       // No agent gets more than it has by words that were written before anybody knew that this brings it in.
       const looks = step.kinds.includes('main') && !unmerged?.startsWith(CHANGES_RIGHTS)
       const rights = looks ? await this.#widens?.ofLine(turn, detail, dialectOf(command, shell)) : null
@@ -1501,7 +1502,9 @@ export class Decisions {
     const takes = fate?.does === 'kept' && onlyTakes(command, workspace) !== null
     const why = read ? COPIES_OUT : theirs.why
     const stays = keptIn(line)
-    const about = { line: detail, folder: null, unmerged, backup: null, stays, ran: ranOf(command, open) }
+    const ran = ranOf(command, open)
+    if (ran.isMore) return { why: '', by: 'agent' }
+    const about = { ...{ line: detail, folder: null, unmerged, backup: null }, stays, ran }
     const step = stepOf(open, false, { ...theirs, why }, about)
     if (!step) return { why: '', by: doneByOf(theirs, null, open) }
     const beyond = read ?? (takes ? { goes: [], takes: [], runs: null } : ('exactly' as const))
@@ -2095,25 +2098,31 @@ function stepOf(
 /**
  * What a line runs that only they decide where that stands in a script, or behind another program, and does not stand in
  * the line itself (`ranIn`). `told`: that in a sentence, for them and for the check. `isUnseen`: they cannot see all of it
- * there either, so that no "yes" is one to it.
+ * there either, so that no "yes" is one to it. `isMore`: nobody can, so that its agent has to run it in parts.
  */
-function ranOf(command: string, open: readonly Concern[]): { all: string[]; told: string[]; isUnseen: boolean } {
-  const { all, hidden } = ranIn(command, open)
-  if (hidden.length === 0) return { all, told: [], isUnseen: false }
-  const unseen = unseenIn(hidden.join('\n'))
-  const runs = inWords(hidden.map((one) => `“${inLine(one, MOST_SHOWN)}”`))
-  return { all, told: [`It runs ${runs}.${unseen === null ? '' : ` ${unseen}`}`], isUnseen: unseen !== null }
+function ranOf(
+  command: string,
+  open: readonly Concern[],
+): { all: string[]; told: string[]; isUnseen: boolean; isMore: boolean } {
+  const { all, hidden, isMore } = ranIn(command, open)
+  const told = isMore && hidden.length === 0 ? all : hidden
+  if (told.length === 0) return { all, told, isUnseen: false, isMore }
+  const unseen = isMore ? TOO_LONG : unseenIn(told.join('\n'))
+  const runs = inLine(inWords(told.map((one) => `“${one}”`)), isMore ? MOST_SHOWN : Number.POSITIVE_INFINITY)
+  const text = `It runs ${runs}.${unseen === null ? '' : ` ${unseen}`}`
+  return { all, told: [text], isUnseen: unseen !== null, isMore }
 }
 
 /** Whether something of a line stands in a script, or in another line that it runs, which may be written over meanwhile. */
 const runsScript = (found: readonly Concern[]) => found.some(({ itself }) => (itself?.texts.length ?? 0) > 1)
 /** Whether it still runs the same, to the last letter of what it runs from. */
-const isSameRun = (before: readonly Concern[], now: readonly Concern[]) => {
-  const [was, is] = [before, now].map((found) =>
-    JSON.stringify(found.map(({ title, rule, itself }) => [title, rule ?? null, itself?.texts ?? []])),
-  )
-  return was === is
-}
+const isSameRun = (before: readonly Concern[], now: readonly Concern[]): boolean =>
+  before.length === now.length &&
+  before.every(({ title, rule, itself }, n) => {
+    const [texts, others] = [itself?.texts ?? [], now[n]?.itself?.texts ?? []]
+    const isSame = texts.length === others.length && texts.every((text, at) => text === others[at])
+    return isSame && title === now[n]?.title && rule === now[n]?.rule
+  })
 const CHANGED_SCRIPT = 'What it runs changed while Vecdo looked at it.'
 
 /**
@@ -2126,15 +2135,6 @@ function doneByOf(theirs: IsTheirs, step: Pick<TheirStep, 'kinds'> | null, open:
   if (step) return step.kinds.map((kind) => DONE_BY[kind]).find((by) => by !== 'words') ?? 'words'
   return open.some(({ varies }) => varies) ? 'agent' : 'terminal'
 }
-
-/**
- * Whether a line says all that it does: without a variable or another command in it, but one that is a token's value, and
- * without what makes several words of one, like {a,b}, or adds some that stand elsewhere, like xargs.
- */
-const isWrittenOut = (line: string): boolean =>
-  !/[$`]|%\w+%/.test(line.replace(/(\s--(?:token|auth|auth-token|api-key)[ =])"\$\{?\w+\}?"/g, '$1')) &&
-  !MAKES_WORDS.test(line.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/gs, '_'))
-const MAKES_WORDS = /\{\S*(?:,|\.\.)\S*\}|(?:^|[\s;|&(/])(?:xargs|parallel)\s/
 
 /** Of a merge that the engine looked into itself while nobody is asked (own-merges.ts), it says why it is the user's. */
 function withReason(

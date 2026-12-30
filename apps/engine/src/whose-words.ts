@@ -91,17 +91,25 @@ const withoutUnseen = (text: string): string =>
     .map((part, n) =>
       n % 2 === 1
         ? part.replace(/^([ \t]*(?:```|~~~))[^\n]*/, '$1')
-        : part
-            .replace(/<!--[\s\S]*?(?:-->|(?![\s\S]))/g, ' ')
-            .replace(
-              /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[[^\]\n]+\]:[^\n]*(?:\n[ \t]+(?:\S+$|["'(])[^\n]*)?/gm,
-              ' ',
-            )
-            .replace(/\]\((?:[^()\n]|\([^()\n]*\))*\)/g, ']')
-            .replace(/\]\[[^\]\n]*\]/g, ']')
-            .replace(/<(?![a-z][a-z0-9+.-]*:|[\w.+-]+@)[/!?]?[a-z][^>]*>/gi, ' '),
+        : withoutTags(
+            part
+              .replace(/<!--[\s\S]*?(?:-->|(?![\s\S]))/g, ' ')
+              .replace(
+                /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[[^\]\n]+\]:[^\n]*(?:\n[ \t]+(?:\S+$|["'(])[^\n]*)?/gm,
+                ' ',
+              )
+              .replace(/\]\((?:[^()\n]|\([^()\n]*\))*\)/g, ']')
+              .replace(/\]\[[^\]\n]*\]/g, ']'),
+          ),
     )
     .join('')
+
+/** Only up to the last sign that ends one: a long text of nothing but beginnings would hold up the engine. */
+function withoutTags(text: string): string {
+  const end = text.lastIndexOf('>') + 1
+  const upTo = text.slice(0, end).replace(/<(?![a-z][a-z0-9+.-]*:|[\w.+-]+@)[/!?]?[a-z][^>]*>/gi, ' ')
+  return upTo + text.slice(end)
+}
 
 /**
  * What somebody wrote in a chat between two of its messages, and where that began. Of the user only what they typed: a

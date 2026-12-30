@@ -91,6 +91,8 @@ const SHOWN_STEPS = 20
 const NO_MS = 10 * 60_000
 /** How many steps the check hears of that it did not say yes to since their newest words. */
 const SHOWN_REFUSED = 10
+/** How many places of a step, which their words do not name, the check hears one by one. */
+const MOST_NAMED = 40
 /** How long a step that was let go on counts as one that runs although the log has it not yet, while its turn goes on. */
 const GOES_MS = 10 * 60_000
 /** How often a yes lets the same step be tried, where it failed. */
@@ -719,6 +721,8 @@ export class TheirWords {
     const { outside } = counts
     const last = written.at(-1)
     const unnamed = counts.places.filter((place) => !last || last.isShown || !namesPlace(saidIn(last), place))
+    const unsaid = unnamed.slice(0, MOST_NAMED).map(({ text }) => named(text))
+    const more = unnamed.length - unsaid.length
     const no = Math.max(...this.#hears(chatId).map(counts.no))
     const heard = this.#hears(chatId)
     const goes = this.#goesNow(since).filter((one) => this.#hears(one.chatId).some((id) => heard.includes(id)))
@@ -753,7 +757,7 @@ export class TheirWords {
       ...this.#shownFacts(chatId, written, step),
       ...(unnamed.length > 0
         ? [
-            `The owner's newest words do not name these parts of the step, which are not the task's own: ${unnamed.map(({ text }) => named(text)).join(', ')}. The answer is "yes" only when it is plain that they meant exactly these.`,
+            `The owner's newest words do not name these parts of the step, which are not the task's own: ${unsaid.join(', ')}${more > 0 ? `, and ${more} more` : ''}. The answer is "yes" only when it is plain that they meant exactly these.`,
           ]
         : []),
       ...(no > 0 && written.some(({ at }) => at <= no)

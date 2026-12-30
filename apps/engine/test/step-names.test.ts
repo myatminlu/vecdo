@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { concernsOf } from '../src/policy.ts'
-import { namesPlace, type Own, placesAt, placesOf, ranIn, setsPlace, speaksOf } from '../src/step-names.ts'
+import { namePattern, namesPlace, type Own, placesAt, placesOf, ranIn, setsPlace, speaksOf } from '../src/step-names.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // As the engine has them, which on Windows is with their drive.
@@ -373,6 +373,13 @@ test('of whole paths, as Vecdo found them, only the ones that words name are mea
   // A folder is not named by one file in it.
   expect(unnamedOf('~/Fonts/one.ttf', { takes: [join(homedir(), 'Fonts')] })).toHaveLength(1)
   expect(unnamedOf('anything', { goes: [join(WORK, 'a.ttf')] })).toEqual([])
+})
+
+test('a name of nothing but signs is only itself, and no name that everything has', () => {
+  expect(namePattern('___').test('Deploy it')).toBe(false)
+  expect(namePattern('___').test('Deploy ___')).toBe(true)
+  for (const said of ['_my shop', 'My-Shop', 'myshop']) expect(namePattern('_my-shop').test(said), said).toBe(true)
+  expect(namePattern('_my-shop').test('my shops')).toBe(false)
 })
 
 test('only words that speak of the step may still mean it, and none that would fit everything', () => {

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { wordsShown } from './databases.ts'
 import type { Critical } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
@@ -14,6 +14,16 @@ import { ASSIGNMENT, callsIn, HOME_WORD, programOf } from './shell.ts'
 // Their words would still seem to fit, so what stands in the line and is neither the task's own nor in their words is
 // found here, by Vecdo and without a model. It is no whole reader of all programs: what it finds only ever makes words
 // count less, and the independent check reads the line itself (checker.ts).
+//
+// Whoever fooled the agent may also write a line that takes minutes to read, while nothing else in Vecdo goes on, not even
+// Stop. So nothing here looks at the same letters again and again, and of what is too much it says that it is.
+
+/** In one line nobody oversees more places than this, and only so many names in it may name a folder with them. */
+const MOST_PLACES = 100
+const MOST_NAMES = 200
+/** How many commands of a script somebody oversees, and how many letters of what a step runs. */
+const MOST_RAN = 20
+const MOST_LETTERS = 8_000
 
 /** One place, account or person to which a step goes, as its line has it, and all ways in which somebody writes it. */
 export interface Place {
@@ -248,7 +258,8 @@ function argumentsIn(args: readonly string[], program: string): Value[] {
     const [, name, value] = stuck ?? /^--?([\w-]+)(?:=(.*))?$/s.exec(word) ?? []
     if (name === undefined) {
       values.push({ key: option, value: word, program, after: before.join(' ') })
-      before.push(word)
+      // What command of the program it is, its first words say.
+      if (before.length < 12) before.push(word)
       option = null
       continue
     }
@@ -317,28 +328,49 @@ function ofSsh(key: string, value: string, program: string): Value[] {
   return to !== undefined ? hosts(to) : HARMLESS.test(value) ? [] : unread
 }
 
+/**
+ * Whether a line says all that it does: without a variable or another command in it, but one that is a token's value, and
+ * without what makes several words of one, like {a,b}, or adds some that stand elsewhere, like xargs.
+ */
+export function isWrittenOut(line: string): boolean {
+  if (/[$`]|%\w+%/.test(line.replace(/(\s--(?:token|auth|auth-token|api-key)[ =])"\$\{?\w+\}?"/g, '$1'))) return false
+  const plain = line.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/gs, '_')
+  if (/(?:^|[\s;|&(/])(?:xargs|parallel)\s/.test(plain)) return false
+  return !plain.split(/\s+/).some((word) => {
+    const [open, close] = [word.indexOf('{'), word.lastIndexOf('}')]
+    return open >= 0 && open < close && /,|\.\./.test(word.slice(open, close))
+  })
+}
+
 /** Whether a command sets where later ones go, like `vercel link` for a deploy. */
 export const setsPlace = (line: string): boolean => SETS.test(line)
 
 /**
- * What a text sets for a command in it that says where that goes: another folder, a variable like FLY_APP, or one that the
- * command has in its words, and what `setsPlace`.
+ * What a text sets for the commands in it: another folder, a variable (`key`) like FLY_APP, or what `setsPlace`. `goes`: it
+ * says where each of them goes, and else only where a command has that variable, or is another one than it.
  */
-function setIn(text: string, command: string): string[] {
+interface Setting {
+  text: string
+  key?: string
+  goes: boolean
+}
+
+function settingsIn(text: string): Setting[] {
   try {
-    return callsIn(text).flatMap(({ words }) => {
-      const said = words.join(' ')
+    return callsIn(text).flatMap(({ words }): Setting[] => {
       const start = words.findIndex((word) => !ASSIGNMENT.test(word) && !BEFORE.has(programOf(word)))
-      if (start < 0)
-        return words.filter((word) => {
+      if (start < 0) {
+        const isExported = words.some((word) => BEFORE.has(word))
+        return words.flatMap((word) => {
           const [, key = ''] = ASSIGNMENT.exec(word) ?? []
-          if (key === '') return false
           // Without export only what the shell itself puts into the command gets there, or a name that is there already.
-          const isGiven = words.some((one) => BEFORE.has(one)) || SERVICE.test(key.toLowerCase().replaceAll('_', ''))
-          return (isGiven && saysWhere(key, '')) || new RegExp(`\\$\\{?${key}\\b`).test(command)
+          const isGiven = isExported || SERVICE.test(key.toLowerCase().replaceAll('_', ''))
+          return key === '' ? [] : [{ text: word, key, goes: isGiven && saysWhere(key, '') }]
         })
+      }
+      const said = words.join(' ')
       const isMove = MOVES.test(words[start] ?? '') && !OWN_PLACE.test(said)
-      return isMove || (setsPlace(said) && wordsShown(words) !== command) ? [wordsShown(words)] : []
+      return isMove || setsPlace(said) ? [{ text: wordsShown(words), goes: isMove }] : []
     })
   } catch {
     return []
@@ -353,35 +385,54 @@ const read = (text: string) =>
     .trim()
 
 /** Whether a command is another one with the values of its variables, which the engine reads besides as far as it can. */
-const isWithValues = (command: string, other: string) =>
-  command.includes('$') &&
-  command !== other &&
-  new RegExp(
-    `^${command
-      .split(/"?\$\{?\w+\}?"?/)
-      .map(escaped)
-      .join('[^$]*')}$`,
-    's',
-  ).test(other)
+function isWithValues(command: string, other: string): boolean {
+  const [first = '', ...parts] = command.split(/"?\$\{?\w+\}?"?/)
+  const last = parts.pop()
+  if (last === undefined || command === other || !other.startsWith(first)) return false
+  // Each part after the one before it, with a value between them that has no variable any more.
+  let at = first.length
+  const goesOnAt = (next: number, part: string): boolean => {
+    if (next < at || other.slice(at, next).includes('$')) return false
+    at = next + part.length
+    return true
+  }
+  const isThere = parts.every((part) => goesOnAt(other.indexOf(part, at), part))
+  return isThere && other.endsWith(last) && goesOnAt(other.length - last.length, last)
+}
 
 /**
  * What a line runs that stands in a script, or behind another program, with all that these set for it: `all`, and of these
- * what nobody knows of who reads only the line (`hidden`).
+ * what nobody knows of who reads only the line (`hidden`). `isMore`: it is so much that these are only the first of it.
  */
-export function ranIn(line: string, open: readonly Concern[]): { all: string[]; hidden: string[] } {
-  const inner = open.flatMap(({ itself }) => (itself && itself.texts.length > 1 ? [itself] : []))
+export function ranIn(line: string, open: readonly Concern[]): { all: string[]; hidden: string[]; isMore: boolean } {
+  const found = open.flatMap(({ itself }) => (itself && itself.texts.length > 1 ? [itself] : []))
+  // One with a variable stands there twice, once with its value.
+  const inner = found.slice(0, 2 * MOST_RAN)
   const withValues = inner.map(({ command }) => inner.find((other) => isWithValues(command, other.command)))
-  const ran = inner.flatMap((one, n) => {
-    if (withValues.includes(one)) return []
-    const {
-      texts: [, ...texts],
-    } = one
+  const shown = read(line)
+  const known = new Map<string, { settings: Setting[]; isSeen: boolean }>()
+  const lookAt = (text: string) => {
+    const each = known.get(text) ?? { settings: settingsIn(text), isSeen: shown.includes(read(text)) }
+    known.set(text, each)
+    return each
+  }
+  const [all, hidden] = [new Set<string>(), new Set<string>()]
+  let isMore = found.length > inner.length
+  for (const [n, one] of inner.entries()) {
+    if (withValues.includes(one)) continue
     const command = withValues[n]?.command ?? one.command
-    const text = [...new Set([...texts.flatMap((each) => setIn(each, command)), command])].join('; ')
-    return [{ text, isSeen: texts.every((each) => read(line).includes(read(each))) }]
-  })
-  const each = (those: typeof ran) => [...new Set(those.map(({ text }) => text))]
-  return { all: each(ran), hidden: each(ran.filter(({ isSeen }) => !isSeen)) }
+    const used = new Set([...command.matchAll(/\$\{?(\w+)/g)].map(([, name]) => name))
+    const texts = one.texts.slice(1).map(lookAt)
+    const settings = texts
+      .flatMap((each) => each.settings)
+      .filter(({ goes, key, text }) => goes || (key === undefined ? text !== command : used.has(key)))
+    const text = [...new Set([...settings.map((setting) => setting.text), command])].join('; ')
+    all.add(text)
+    if (!texts.every(({ isSeen }) => isSeen)) hidden.add(text)
+    isMore ||= all.size > MOST_RAN || [...all].join('').length > MOST_LETTERS
+    if (isMore) break
+  }
+  return { all: [...all], hidden: [...hidden], isMore }
 }
 
 /** The folders in which what Vecdo or a program puts away for a moment lies, on the drive of a folder. */
@@ -560,6 +611,7 @@ function repositoryIn(value: string): string | null {
 }
 
 const UNREAD: Place = { text: 'a line that Vecdo cannot read', ways: [] }
+const TOO_MANY: Place = { text: `more than ${MOST_PLACES} places in one line`, ways: [] }
 
 /**
  * All places, accounts and people that a line names and that are not the task's own, each once, also in what it runs from a
@@ -570,7 +622,7 @@ export function placesOf(line: string, own: Own, ran: readonly string[] = []): P
   if (values === null) return [UNREAD]
   const inside = ran.flatMap((one) => valuesIn(one) ?? [])
   const names = [...values, ...inside].map(({ value }) => basename(value))
-  const within = [...new Set(names.filter((name) => /^[^.~$]/.test(name)))]
+  const within = [...new Set(names.filter((name) => /^[^.~$]/.test(name)))].slice(0, MOST_NAMES)
   const places = new Map(
     [
       ...inside
@@ -579,7 +631,7 @@ export function placesOf(line: string, own: Own, ran: readonly string[] = []): P
       ...values.flatMap((value) => placesIn(value, own)),
     ].map((place) => [place.text, place]),
   )
-  return [...places.values()].map((place) => ({ ...place, within }))
+  return places.size > MOST_PLACES ? [TOO_MANY] : [...places.values()].map((place) => ({ ...place, within }))
 }
 
 /** The same of whole paths that Vecdo found itself, like those of a copy (copies.ts): where it goes, and what it takes. */
@@ -597,27 +649,42 @@ const DEEP = 2
  */
 export function namesPlace(said: string, { ways, within = [], repository }: Place): boolean {
   const text = slashed(said)
-  const words = repository === undefined ? [] : (text.match(/[\w.+:@/?#=&~-]+/g) ?? [])
-  // Also as me/shop#12, and at the end of a sentence.
-  if (words.some((word) => repositoryIn(word.replace(/#\d+$|[.,:?]+$/, '')) === repository)) return true
+  const large = text.toUpperCase()
+  const has = (what: string) => large.includes(what.toUpperCase())
+  const stands = (what: string, isPath = false) => has(what) && standsIn(text, what, isPath)
+  if (repository !== undefined && has(basename(repository))) {
+    // Also as me/shop#12, and at the end of a sentence.
+    const words = text.match(/[\w.+:@/?#=&~-]+/g) ?? []
+    if (words.some((word) => repositoryIn(word.replace(/#\d+$|(?<![.,:?])[.,:?]+$/, '')) === repository)) return true
+  }
   return ways.some((way) => {
-    if (!/[/\\]/.test(way)) return standsIn(text, way)
-    const home = /^(?:~|\$HOME|\$\{HOME\})\//.exec(way)?.[0] ?? null
-    const isWhole = home !== null || way.startsWith('/') || DRIVE.test(way)
-    const itself = way.replace(/[/\\]+$/, '')
-    if (within.some((name) => standsIn(text, `${itself}/${name}`, true))) return true
-    for (let up = itself; ; up = dirname(up)) {
-      const parts = (home === null ? up.replace(DRIVE, '') : up.slice(home.length)).split('/').filter(Boolean)
-      const isHome = up === home?.slice(0, -1) || resolve(up) === homedir()
-      if (isHome || parts.length < (home !== null || isInHome(up) ? 1 : DEEP)) return false
+    if (!/[/\\]/.test(way)) return stands(way)
+    const itself = way.replace(/(?<![/\\])[/\\]+$/, '')
+    if (has(`${itself}/`) && within.some((name) => stands(`${itself}/${name}`, true))) return true
+    const [top] = TOP.exec(way) ?? []
+    const folders = foldersOf(itself)
+    // A path that does not say from where it goes is only that one.
+    if (top === undefined) return folders.length >= DEEP && stands(itself, true)
+    for (let deep = leastOf(itself); deep <= folders.length; deep++) {
+      const up = `${top}${folders.slice(0, deep).join('/')}`
+      // Where that is not in the words at all, no folder in it is.
+      if (!has(up)) return false
       if (standsIn(text, up, true)) return true
-      // A path that does not say from where it goes is only that one.
-      if (!isWhole) return false
     }
+    return false
   })
 }
 
-const isInHome = (path: string) => path !== homedir() && isInside(homedir(), path)
+/** What stands before the first folder of a whole path. */
+const TOP = /^(?:~|\$HOME|\$\{HOME\}|[a-z]:)?\/+/i
+const foldersOf = (path: string): string[] => path.replace(TOP, '').split('/').filter(Boolean)
+
+/** How many folders of a whole path, from its top, say which one it is: the home folder alone never does. */
+function leastOf(path: string): number {
+  if (/^[~$]/.test(path)) return 1
+  const isInHome = isAbsolute(path) && isInside(homedir(), resolve(path))
+  return isInHome ? foldersOf(homedir().split(sep).join('/')).length + 1 : DEEP
+}
 
 /** Whether a text has this by itself, and not as a part of something longer, like db.example.com in db.example.com.evil. */
 function standsIn(text: string, what: string, isPath = false): boolean {
@@ -630,11 +697,9 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 
 /** A name as people write it: large or small, and with or without the gaps in it. */
 export function namePattern(name: string): RegExp {
-  const parts = name
-    .trim()
-    .split(/[\s_-]+/)
-    .map(escaped)
-  return new RegExp(`(?<![A-Za-z0-9])${parts.join('[\\s_-]*')}(?![A-Za-z0-9])`, 'iu')
+  const parts = name.split(/[\s_-]+/).filter(Boolean)
+  const said = parts.length > 0 ? parts.map(escaped).join('[\\s_-]*') : escaped(name.trim())
+  return new RegExp(`(?<![A-Za-z0-9])${said}(?![A-Za-z0-9])`, 'iu')
 }
 
 /** How people say what a step does, in the words that they use for it, also in Burmese. */
@@ -668,8 +733,6 @@ function plainWords(text: string): Set<string> {
  */
 export function speaksOf(text: string, step: { line: string; kinds: readonly Critical[] }): boolean {
   if (step.kinds.some((kind) => SAID[kind]?.test(text))) return true
-  const line = plainWords(step.line)
-  return [...plainWords(text)].some(
-    (word) => line.has(word) || [...line].some((other) => other.startsWith(word) || word.startsWith(other)),
-  )
+  const line = [...plainWords(step.line.slice(0, MOST_LETTERS))]
+  return [...plainWords(text)].some((word) => line.some((other) => other.startsWith(word) || word.startsWith(other)))
 }

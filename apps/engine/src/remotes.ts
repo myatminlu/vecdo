@@ -23,7 +23,8 @@ const GITHUB = /^(?:github\.com|github(?:\.com)?[-_][\w-]+|[\w-]+[-_]github|[\w-
 export const repositoryNamed = (name: string): string =>
   name
     .toLowerCase()
-    .replace(/(?:\.git)?\/*$/, '')
+    .replace(/(?<!\/)\/+$/, '')
+    .replace(/\.git$/, '')
     .replace(GITHUB, '')
 
 /** The remotes of a folder. */
