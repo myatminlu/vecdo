@@ -91,6 +91,8 @@ export const mayGo = ({ kinds, outside }: Pick<TheirStep, 'kinds' | 'outside'>):
 const STANDS_MS = 7 * 24 * 60 * 60_000
 /** How many messages of each chat the check reads. */
 const WORDS = 12
+/** So many messages of a chat are looked through for these, where some of the newest have no signature of their app. */
+const ROWS = 100
 /** How many of the steps that went on by their words the check reads. It is told of how many there were. */
 const SHOWN_STEPS = 20
 /** How long a no stands for the same step while they write nothing. */
@@ -352,10 +354,10 @@ export class TheirWords {
     const { outside } = counts
     // Looked at anew once the check would be given anything else: what they wrote, what the bot passed on of it in whatever
     // order, or what the step goes by, like the checks of a merge that they tied to these.
-    const given = said.map(({ id, onlyBack }) => [id, onlyBack ?? null])
+    const given = said.map((one) => [one.id, one.onlyBack ?? null, !one.byVoice && whyNot(one) === null])
     const goesBy = [step.line, step.folder ?? null, step.facts ?? [], outside?.last ?? 0, done.length]
     const key = JSON.stringify([chatId, given, goesBy])
-    const of = written.map(({ id }) => id).join()
+    const of = written.map(({ id, isHere }) => `${id} ${isHere}`).join()
     const before = this.#refused.get(key)
     if (before && this.#now() - before.at < NO_MS) return { why: before.why }
     // Nobody lets go on what nobody sees.
@@ -630,8 +632,12 @@ export class TheirWords {
     const isHeard = (id: string, { seq, at }: { seq: number; at: number }) =>
       !isBeside(id, seq) || seq > first || at >= from
     const since = Math.min(from, order?.at ?? from)
+    const signs = (one: { id: string; text: string; byVoice: boolean }) =>
+      one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text))
     const wordsIn = (id: string) => {
-      const newest = this.#store.ownerWords(id, WORDS, Number.isFinite(since) ? since : null)
+      const rows = (most: number) => this.#store.ownerWords(id, most, Number.isFinite(since) ? since : null)
+      const some = rows(WORDS)
+      const newest = some.every(signs) ? some : newestOf(rows(ROWS), signs, since)
       const known = new Set(newest.map(({ seq }) => seq))
       const older = id === bot ? [...passed.keys()].filter((seq) => !known.has(seq)) : []
       return [...older.flatMap((seq) => this.#store.ownerWordAt(id, seq) ?? []), ...newest]
@@ -640,7 +646,7 @@ export class TheirWords {
       .flatMap((id): Said[] => [
         ...wordsIn(id)
           .filter((one) => isNow(one) && isHeard(id, one))
-          .map((one) => ({ one, isSigned: one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text)) }))
+          .map((one) => ({ one, isSigned: signs(one) }))
           // That it goes on says nothing of what: the app writes it at a press of a button.
           .filter(({ one, isSigned }) => isSigned || one.text !== CONTINUE)
           .map(({ one, isSigned }) => ({
@@ -756,7 +762,7 @@ export class TheirWords {
    * message: what the question plainly asks, and they agreed to, they ask for.
    */
   #answersIn(chatId: string, from: number): Omit<Said, 'isHere'>[] {
-    return this.#store
+    const all = this.#store
       .listDecisions({ status: 'answered', chatId })
       .flatMap((decision) => {
         const { id, category, title, detail, options, answer, answeredAt: at, byBot, byDecider, byVecdo } = decision
@@ -778,7 +784,7 @@ export class TheirWords {
         return [{ id, at, text: `${title} — ${answer}`, ...whose, ...only, byVoice: false, chatId, isToAnother: false }]
       })
       .toSorted((a, b) => a.at - b.at)
-      .filter(({ at }, n, all) => n >= all.length - WORDS || at >= from)
+    return newestOf(all, ({ onlyBack }) => !onlyBack, from)
   }
 
   /** To whom they wrote it, for the check, where that was not to the agent of the task itself. */
@@ -1045,6 +1051,15 @@ const ENDED = {
   failed: 'which ended with an error, so maybe it was not done, or only in part',
   unknown: 'of which Vecdo does not know how it ended',
 } as const
+
+/**
+ * The newest of both kinds, so many of each, with all since a time: what may only take back (`onlyBack`) never takes the
+ * place of what may ask.
+ */
+function newestOf<T extends { at: number }>(all: readonly T[], mayAsk: (one: T) => boolean, since: number): T[] {
+  const kept = new Set([true, false].flatMap((kind) => all.filter((one) => mayAsk(one) === kind).slice(-WORDS)))
+  return all.filter((one) => kept.has(one) || one.at >= since)
+}
 
 /** What asks for nothing here and may only take back: how the check reads it, and what they hear of it. */
 const ASKS_NOT = {

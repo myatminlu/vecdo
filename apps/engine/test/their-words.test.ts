@@ -88,6 +88,8 @@ function setup({
   meanwhile = () => {},
   /** Where the messages of theirs stand in the chat of the bot that it passed on to the task. */
   passes = [] as number[],
+  /** The same to its main chat. */
+  toMain = [] as number[],
   /** What Vecdo itself had shown them of the task, and where. */
   shown = [] as (Pick<ShownStep, 'chatId' | 'seq' | 'title' | 'detail'> & Partial<ShownStep>)[],
   /** What the agent of the task did since such a step was left out. */
@@ -128,7 +130,7 @@ function setup({
       return { id, name, branch: 'vecdo/checkout', projectId: 'p', leadChatId, path, repositories: [] }
     },
     listProjects: () => [{ id: 'p', name: 'Shop' }, ...projects.map((name) => ({ id: name, name }))],
-    passedOn: () => passes.map((seq) => ({ chatId: BOT, seq })),
+    passedOn: (id: string) => (id === MAIN ? toMain : passes).map((seq) => ({ chatId: BOT, seq })),
     ownerWordAt: (id: string, seq: number) => (words[id] ?? []).find((one) => one.seq === seq) ?? null,
     shownSteps: () => steps,
     readTurn: (id: string) => turns[id] ?? [],
@@ -583,6 +585,18 @@ test('nothing goes on by words after which they wrote something that the check d
   expect(typed.told()?.words.at(-1)).toMatchObject({ mayAsk: false, text: expect.stringMatching(/^\[without .*ခဏရပ်$/) })
 })
 
+test('what may only take back never takes the place of what may ask', async () => {
+  const names = (given: { id: string }[]) => given[0]?.id ?? null
+  const times = Array.from({ length: 13 }, (_, n) => n)
+  // Answers in a terminal after one in their app, and messages that are too long for a signature after one that has it.
+  const typed = times.map((n) => answered(`Which one? ${n}`, 'this', { fromTerminal: true, answeredAt: NOW - 30 + n }))
+  const card = answered('Deploy it to production?', 'yes', { answeredAt: NOW - 40 })
+  expect(await setup({ answered: { [CHAT]: [card, ...typed] }, names }).ask()).toMatchObject({ words: 'yes' })
+  const long = times.map((n) => word(`${'fine '.repeat(900)}${n}`, NOW - 30 + n, { seq: 10 + n }))
+  const order = word('Deploy it.', NOW - 40, { seq: 3 })
+  expect(await setup({ words: { [CHAT]: [order, ...long] }, names }).ask()).toMatchObject({ words: 'Deploy it.' })
+})
+
 test('a no is looked at anew once the bot passes on what they wrote, and once what it goes by is otherwise', async () => {
   const passes = [7]
   const words = { [BOT]: [word('Look at the shop.', NOW - 9, { seq: 7 }), word('Deploy it now.', NOW - 5, { seq: 9 })] }
@@ -605,6 +619,18 @@ test('a no is looked at anew once the bot passes on what they wrote, and once wh
   late.push(7)
   expect(await other.ask(run)).toMatchObject({ words: 'Deploy it now.' })
   expect(other.told()?.facts.join('\n')).not.toContain('Since their newest words that agent asked for')
+  // Nor is it the same any more once it comes to the task itself, and not only to its main chat: then it may ask here.
+  const here: number[] = []
+  const order = word('Deploy it to production.', NOW - 9, { seq: 7 })
+  const both = setup({
+    ...{ words: { [BOT]: [order], [CHAT]: [word('Go on with the shop.', NOW - 2)] }, passes: here, toMain: [7] },
+    ...{ outside: { at: NOW - 5, what: 'the web' } as never, names: (given) => given[0]?.id ?? null },
+  })
+  for (let n = 0; n < 2; n++) expect(await both.ask(run)).toHaveProperty('why')
+  expect(both.asked).toHaveBeenCalledTimes(1)
+  here.push(7)
+  expect(await both.ask(run)).toMatchObject({ words: 'Deploy it to production.' })
+  expect(both.told()?.facts.join('\n')).not.toContain('Since their newest words that agent asked for')
   const no = setup({ words: { [CHAT]: [word('Deploy it when the checks pass.')] }, says: 'no' })
   const stands = (fact: string) => no.ask(step('deploy', { facts: [fact] }))
   for (const fact of ['A check still runs.', 'A check still runs.', 'All checks passed.']) await stands(fact)
