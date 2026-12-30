@@ -81,6 +81,8 @@ export class BotPulls {
   readonly #lookingAt = new Map<string, Promise<void>>()
   /** Whether the repository of a task is on GitHub, by its workspace. */
   readonly #onGitHub = new Map<string, boolean>()
+  /** What git reads now in the folders of tasks. */
+  readonly #reading = new Set<Promise<unknown>>()
   #looking: Promise<void> | null = null
   #failed = 0
   #skip = 0
@@ -104,9 +106,29 @@ export class BotPulls {
     this.#silent = silent
   }
 
-  /** The engine ends: what GitHub still says is not written any more, and is asked again after the start. */
-  close(): void {
+  /**
+   * The engine ends: what GitHub still says is not written any more, and is asked again after the start. Waits for the git
+   * that reads a folder of a task, so that none runs there once the engine has ended. None begins after this.
+   */
+  async close(): Promise<void> {
     this.#closed = true
+    await Promise.allSettled(this.#reading)
+  }
+
+  /** Where origin of a task is. `null`: it has none, or the engine ends. */
+  origin(workspaceId: string): Promise<string | null> {
+    return this.#read(() => this.#origin(workspaceId))
+  }
+
+  async #read<T>(read: () => Promise<T>): Promise<T | null> {
+    if (this.#closed) return null
+    const reading = read()
+    this.#reading.add(reading)
+    try {
+      return await reading
+    } finally {
+      this.#reading.delete(reading)
+    }
   }
 
   /**
@@ -180,7 +202,7 @@ export class BotPulls {
   }
 
   async #repositoryOf(workspaceId: string): Promise<string | null> {
-    const origin = await this.#origin(workspaceId)
+    const origin = await this.origin(workspaceId)
     const repository = origin && repositoryOf(origin)
     this.#onGitHub.set(workspaceId, Boolean(repository))
     return repository || null
@@ -279,7 +301,7 @@ export class BotPulls {
     if (!turnId || (before?.covers === turnId && before.sha === sha)) return turnId
     const of = `${turnId} ${sha}`
     if (this.#more.get(url) === of) return undefined
-    const isAll = await this.#isAllIn(workspaceId, sha).catch(() => null)
+    const isAll = await this.#read(() => this.#isAllIn(workspaceId, sha)).catch(() => null)
     if (isAll === false) this.#more.set(url, of)
     // It may have begun to work again while its files were read.
     return isAll === true && ended() === turnId ? turnId : undefined

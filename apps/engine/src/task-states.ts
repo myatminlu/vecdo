@@ -80,6 +80,7 @@ export class TaskStates {
   #last = 0
   #took = 0
   #awakeSince = 0
+  #beganAt = 0
   #closed = false
 
   constructor(parts: StatesParts) {
@@ -89,7 +90,8 @@ export class TaskStates {
   }
 
   begin(): void {
-    this.#last = this.#awakeSince = this.#now()
+    const now = this.#now()
+    this.#last = this.#awakeSince = this.#beganAt = now
     this.#timer = setInterval(() => this.tick(), this.#parts.delays?.tickMs ?? 30_000)
     this.#timer.unref()
     this.#store.onChange(({ kind }) => {
@@ -97,6 +99,9 @@ export class TaskStates {
     })
     this.#store.onDecision(() => this.lookSoon())
     this.look()
+    // The engine before this one may have ended before GitHub said what became of these.
+    for (const { id, lastTurn } of this.#store.listChats())
+      if (now - (lastTurn?.endedAt ?? 0) <= ASKS_GITHUB_MS) this.#asks(id)
   }
 
   close(): void {
@@ -112,10 +117,12 @@ export class TaskStates {
 
   /** GitHub is asked at once for what an agent did in its turn, so that a pull request that it opened is known soon. */
   heard({ chatId, event }: ChatEvent): void {
-    const { pulls } = this.#parts
-    if (event.type === 'turn.started') void pulls.finds(chatId)
-    if (/^turn\.(finished|failed|stopped|paused)$/.test(event.type))
-      void pulls.lookAt(chatId, this.#now()).then(() => this.lookSoon())
+    if (event.type === 'turn.started') void this.#parts.pulls.finds(chatId)
+    if (/^turn\.(finished|failed|stopped|paused)$/.test(event.type)) this.#asks(chatId)
+  }
+
+  #asks(chatId: string): void {
+    void this.#parts.pulls.lookAt(chatId, this.#now()).then(() => this.lookSoon())
   }
 
   /** A chat as clients get it: with how its task stands, and with the pull requests of that. */
@@ -247,7 +254,7 @@ export class TaskStates {
 
   #facts(chats: Chat[]): Facts {
     return {
-      ...{ ...this.#parts, chats, now: this.#now(), awakeSince: this.#awakeSince },
+      ...{ ...this.#parts, chats, now: this.#now(), awakeSince: this.#awakeSince, beganAt: this.#beganAt },
       ...{ below: this.#below, known: this.#states, ends: () => this.#endsOf(chats) },
     }
   }
@@ -271,6 +278,8 @@ interface Facts extends Omit<StatesParts, 'delays' | 'now'> {
   known: ReadonlyMap<string, TaskState>
   now: number
   awakeSince: number
+  /** When the engine began. */
+  beganAt: number
   ends: () => (chat: Chat) => TurnEvent[]
 }
 
@@ -542,10 +551,13 @@ class Look {
     return reads
   }
 
-  /** Whether GitHub is still asked what became of the pull request of a turn that ended a moment ago. */
+  /**
+   * Whether GitHub is still asked what became of the pull request of a turn that ended a moment ago. Of one that ended
+   * before the engine began, what is known counts, so that nobody hears once more after a restart that it is done.
+   */
   #asksGitHub(workspaceId: string, endedAt: number): boolean {
-    const { pulls, now } = this.#facts
-    if (now - endedAt > ASKS_GITHUB_MS || this.#github().silent !== null) return false
+    const { pulls, now, beganAt } = this.#facts
+    if (endedAt < beganAt || now - endedAt > ASKS_GITHUB_MS || this.#github().silent !== null) return false
     return pulls.isOnGitHub(workspaceId) !== false && (pulls.askedAt(workspaceId) ?? 0) < endedAt
   }
 }
