@@ -1,9 +1,10 @@
 import type { BotAside, BotGoal, Chat, Project } from '@vecdo/protocol'
 import { useMemo } from 'react'
+import iconInbox from '../assets/icon-inbox.svg'
 import { FilterButton, FilteredOut } from '../parts/Filter.tsx'
 import type { Filter } from '../parts/filtering.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
-import { accountColour, Button, projectIcon } from '../parts/parts.tsx'
+import { accountColour, Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { boxOf } from '../shell/lead.ts'
 import { recentProjects, type Task } from '../shell/plan.ts'
@@ -58,14 +59,26 @@ function filtersOf(view: BoardView, projects: Project[], goals: BoardGoal[]): Fi
   return all.filter(({ options, chosen }) => options.length > 1 || chosen.length > 0)
 }
 
-/** The filters of the Board, in the bar above it: of each kind several can be chosen. */
-export function BoardFilters(board: BoardData) {
+/**
+ * In the bar above the Board: its filters, of which several things can be chosen of each kind, and the way to what is over
+ * and not on it, which was decided or done without asking.
+ */
+export function BoardBar({ onLog, ...board }: BoardData & { onLog: () => void }) {
   const { filters } = useBoard(board)
   return (
-    <span className={styles.filters}>
+    <span className={styles.bar}>
       {filters.map((filter) => (
         <FilterButton key={filter.one} align="right" filter={filter} />
       ))}
+      <button
+        type="button"
+        className={styles.log}
+        title="What was decided, and what was done without asking"
+        onClick={onLog}
+      >
+        <Icon src={iconInbox} size={14} />
+        Decision Box
+      </button>
     </span>
   )
 }
@@ -80,6 +93,7 @@ export function BoardPage({
   aside,
   taskActions,
   onOpen,
+  onOpenStep,
   onPutAway,
   onNew,
   ...board
@@ -89,6 +103,11 @@ export function BoardPage({
   /** What can be done with a task, like in the sidebar. */
   taskActions: (task: Task) => MenuRow[]
   onOpen: (workspaceId: string) => void
+  /**
+   * Opens where a step that was set aside is let or dropped. In the chat of its task it can stand far above, because that
+   * goes on.
+   */
+  onOpenStep: () => void
   /** Takes off what the last answer of a chat asked at a time, on every device. */
   onPutAway: (chatId: string, at: number) => void
   /** Starts a conversation, for who has none yet. */
@@ -125,7 +144,7 @@ export function BoardPage({
         onView={setBoardView}
         drawCard={(card, marked) => {
           const { workspace, chat } = card.task
-          const { askedAt } = card
+          const { askedAt, isStep } = card
           return (
             <TaskCard
               card={card}
@@ -134,7 +153,7 @@ export function BoardPage({
               colourOf={colourOf}
               led={led.has(workspace.id)}
               menuOpen={menu.openKey === card.id}
-              onOpen={() => onOpen(workspace.id)}
+              onOpen={() => (isStep ? onOpenStep() : onOpen(workspace.id))}
               onMenu={(anchor) => menu.open(card.id, taskActions(card.task), anchor)}
               onPutAway={askedAt === undefined ? undefined : () => onPutAway(chat.id, askedAt)}
             />

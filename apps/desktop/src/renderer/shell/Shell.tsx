@@ -29,7 +29,7 @@ import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
-import { BoardFilters, BoardPage } from '../board/BoardPage.tsx'
+import { BoardBar, BoardPage } from '../board/BoardPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
 import { AppAsked } from '../bot/app-asked.ts'
 import { SetAside } from '../bot/aside.ts'
@@ -760,8 +760,8 @@ export function Shell({ client }: { client: EngineClient }) {
                   ? {
                       open: board ?? room,
                       onToggle: () => setBoard(!(board ?? room)),
-                      name: 'Board',
-                      title: 'The board over all projects',
+                      name: 'Tasks',
+                      title: 'All tasks, and Vecdo Bot itself',
                     }
                   : undefined,
               }
@@ -770,7 +770,14 @@ export function Shell({ client }: { client: EngineClient }) {
                   kind: 'page',
                   icon: iconBoard,
                   title: 'Board',
-                  action: <BoardFilters data={lists.sidebar} tasks={lists.tasks} goals={bot?.board.goals} />,
+                  action: (
+                    <BoardBar
+                      data={lists.sidebar}
+                      tasks={lists.tasks}
+                      goals={bot?.board.goals}
+                      onLog={() => go({ kind: 'decisions' })}
+                    />
+                  ),
                 }
               : route.kind === 'project'
                 ? (() => {
@@ -791,7 +798,10 @@ export function Shell({ client }: { client: EngineClient }) {
                       : route.kind === 'accounts'
                         ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
                         : route.kind === 'decisions'
-                          ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+                          ? {
+                              ...{ kind: 'page', icon: iconInbox, title: 'Decision Box' },
+                              ...{ parent: 'Board', onParent: () => go({ kind: 'board' }) },
+                            }
                           : route.kind === 'settings'
                             ? {
                                 kind: 'page',
@@ -1395,6 +1405,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     aside={listedAside(bot) ?? undefined}
                     taskActions={taskActions}
                     onOpen={onOpenTask}
+                    onOpenStep={() => go({ kind: 'decisions', tab: 'aside' })}
                     onPutAway={putAway}
                     onNew={() => go({ kind: 'new', projectId: null })}
                   />

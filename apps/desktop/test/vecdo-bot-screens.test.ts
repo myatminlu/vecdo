@@ -349,7 +349,7 @@ test('the sidebar has the bot below New conversation and its mark on its tasks, 
   expect(older.textContent).toContain('This computer')
 })
 
-test('a task in the Decision Box has its menu there, where it is handed over, and does not open by that', async () => {
+test('a task that waits for the user has its menu in the list, where it is handed over, and does not open by that', async () => {
   const { sideOf, withoutBot } = await import('../src/renderer/bot/plan.ts')
   const { listsOf } = await import('../src/renderer/state/same.ts')
   const { data, mine } = world()
@@ -367,8 +367,7 @@ test('a task in the Decision Box has its menu there, where it is handed over, an
       ],
     } as Parameters<typeof app.Sidebar>[0]),
   )
-  const box = holder.querySelector('[aria-label="Decision Box"]')
-  const row = [...(box?.querySelectorAll('button') ?? [])].find((one) => one.textContent?.includes(mine.chat.title))
+  const row = [...holder.querySelectorAll('button')].find((one) => one.textContent?.includes(mine.chat.title))
   await act(async () => void row?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
   const hand = [...document.querySelectorAll('button')].find((one) => one.textContent?.includes('Hand to Vecdo Bot'))
   if (hand) await click(hand)
@@ -472,7 +471,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
       onManage: () => {},
     }),
   )
-  expect(holder.textContent).toContain('BOARD · 3 tasks in 1 project')
+  expect(holder.textContent).toContain('TASKS · 3 in 1 project')
   expect(button('Failed', holder).disabled).toBe(true)
   await click(button('Working', holder))
   const rows = [...holder.querySelectorAll<HTMLButtonElement>('button[title^="ဆိုင် · "]')]

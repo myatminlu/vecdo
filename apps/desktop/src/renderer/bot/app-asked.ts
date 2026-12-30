@@ -32,6 +32,7 @@ export function routeOf(place: AppPlace): Route {
     case 'aside':
     case 'done':
       return { kind: 'decisions', tab: place.kind }
+    case 'board':
     case 'automations':
     case 'ideas':
       return { kind: place.kind }

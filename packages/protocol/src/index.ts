@@ -734,8 +734,11 @@ export const SETTINGS_PLACES = [
 ] as const
 export type SettingsPlace = (typeof SETTINGS_PLACES)[number]
 
-/** The places of an app that need nothing named. `aside`: the list of what was set aside, `done`: the log. */
-export const APP_PLACES = ['new', 'accounts', 'decisions', 'aside', 'done', 'automations', 'ideas'] as const
+/**
+ * The places of an app that need nothing named. `board`: all tasks by whose turn it is, `aside`: the list of what was set
+ * aside, `done`: the log.
+ */
+export const APP_PLACES = ['new', 'board', 'accounts', 'decisions', 'aside', 'done', 'automations', 'ideas'] as const
 
 /** A place of an app. */
 export const AppPlace = z.discriminatedUnion('kind', [

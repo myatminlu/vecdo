@@ -122,7 +122,7 @@ export function botPicker(
     own: {
       label: 'Bot itself',
       note: [
-        'The default of Vecdo Bot itself, from its next turn on: the same here, on its board and in its settings.',
+        'The default of Vecdo Bot itself, from its next turn on: the same here, beside its chat and in its settings.',
         'It works only with an Opus of Claude for now, its tasks with all that you tick.',
         'Name an account for its tasks with @ in your message.',
         bot.instead,

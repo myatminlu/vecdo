@@ -75,8 +75,8 @@ export function Board({
     })
   const { agents, wakes, tasks } = board.brakes
   return (
-    <aside className={styles.board} aria-label="Board of Vecdo Bot">
-      <Part title={`BOARD · ${count(board.tasks, 'task')} in ${count(board.projects, 'project')}`} note="now">
+    <aside className={styles.board} aria-label="Tasks and Vecdo Bot">
+      <Part title={`TASKS · ${board.tasks} in ${count(board.projects, 'project')}`} note="now">
         {boardRows(bot).map(({ key, name, tasks }) => (
           <div key={key}>
             <button

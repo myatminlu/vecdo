@@ -230,7 +230,7 @@ test('the board says how the computer is, right under its tasks, in the colour o
   const { holder, asked } = await shown()
   const parts = [...holder.querySelectorAll('aside section')].map((part) => part.getAttribute('aria-label'))
   expect(parts.slice(0, 3)).toEqual([
-    ...['BOARD · 2 tasks in 1 project', 'COMPUTER · 18 cores, 48 GB', 'ACCOUNTS · kept for you 20%'],
+    ...['TASKS · 2 in 1 project', 'COMPUTER · 18 cores, 48 GB', 'ACCOUNTS · kept for you 20%'],
   ])
   const part = holder.querySelector('section[aria-label^="COMPUTER"]')
   const lines = [...(part?.querySelectorAll('button') ?? [])]
@@ -247,7 +247,7 @@ test('the board says how the computer is, right under its tasks, in the colour o
 test('a click opens its tab beside the chat, with what uses it by task and by app, and a task opens from there', async () => {
   const { holder, button, click, rows, tabs, opened, asked } = await shown()
   await click(button('Memory'))
-  expect(tabs()).toEqual(['Board', '[Computer]'])
+  expect(tabs()).toEqual(['Tasks', '[Computer]'])
   expect(asked).toEqual(['computer.now', 'computer.look'])
   const text = holder.textContent
   expect(text).toContain('Very busy. The processors are 95% busy, and macOS slows them down because the Mac is hot.')
@@ -328,7 +328,7 @@ test('it is measured again only while it is shown, and a look at all programs ta
   expect([count('computer.now'), count('computer.look')]).toEqual([5, 1])
   await after(1_000)
   expect([count('computer.now'), count('computer.look')]).toEqual([5, 2])
-  await click(button('Board'))
+  await click(button('Tasks'))
   await after(0)
   expect([count('computer.now'), count('computer.look')]).toEqual([6, 2])
 })

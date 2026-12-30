@@ -122,7 +122,7 @@ function Tabs({ pages, onPages, beside, onBack, whole, onWhole, news }: TabsProp
   return (
     <div className={styles.tabs}>
       <div ref={strip} className={styles.strip} role="tablist">
-        <ViewTab icon={iconBoard} name="Board" selected={shown === BOARD} scrolls onSelect={() => show(BOARD)} />
+        <ViewTab icon={iconBoard} name="Tasks" selected={shown === BOARD} scrolls onSelect={() => show(BOARD)} />
         {pages.list.map((tab) => (
           <ViewTab
             key={tab.name}
@@ -215,7 +215,7 @@ function Tabs({ pages, onPages, beside, onBack, whole, onWhole, news }: TabsProp
         <AllTabs
           anchor={listAnchor}
           tabs={[
-            { key: BOARD, name: 'Board', lead: <Icon src={iconBoard} size={14} /> },
+            { key: BOARD, name: 'Tasks', lead: <Icon src={iconBoard} size={14} /> },
             ...pages.list.map((tab) => ({
               ...{ key: tab.name, name: tab.title },
               lead: <Icon src={iconOf(tab)} size={14} />,

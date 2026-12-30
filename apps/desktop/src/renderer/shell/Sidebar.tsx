@@ -313,21 +313,19 @@ export const Sidebar = memo(function Sidebar({
           <span className={styles.menuName}>New conversation</span>
         </button>
         {data.bot && <BotRow bot={data.bot} selected={route.kind === 'bot'} onOpen={() => onRoute({ kind: 'bot' })} />}
-        {tasks.length > 0 && (
-          <button
-            type="button"
-            // What was decided is a part of it: it opens from there.
-            className={`${styles.menuRow} ${route.kind === 'board' || route.kind === 'decisions' ? styles.selected : ''}`}
-            title={boardTitle({ needs, aside })}
-            data-shortcut="⌘I"
-            onClick={() => onRoute({ kind: 'board' })}
-          >
-            <Icon src={iconBoard} />
-            <span className={styles.menuName}>Board</span>
-            {aside > 0 && <span className={styles.count}>{aside} aside</span>}
-            {needs > 0 && <span className={styles.needs}>{needs}</span>}
-          </button>
-        )}
+        <button
+          type="button"
+          // What was decided is a part of it: it opens from there.
+          className={`${styles.menuRow} ${route.kind === 'board' || route.kind === 'decisions' ? styles.selected : ''}`}
+          title={boardTitle({ needs, aside })}
+          data-shortcut="⌘I"
+          onClick={() => onRoute({ kind: 'board' })}
+        >
+          <Icon src={iconBoard} />
+          <span className={styles.menuName}>Board</span>
+          {aside > 0 && <span className={styles.count}>{aside} aside</span>}
+          {needs > 0 && <span className={styles.needs}>{needs}</span>}
+        </button>
         <button
           type="button"
           className={`${styles.menuRow} ${route.kind === 'accounts' ? styles.selected : ''}`}

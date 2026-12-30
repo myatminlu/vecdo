@@ -87,6 +87,8 @@ export interface BoardCard {
   until?: number
   /** Since when the last answer of its agent asks something, by which the user takes it off (`bot.dropLeft`). */
   askedAt?: number
+  /** It is a step that was set aside, and not its task. */
+  isStep?: true
 }
 
 export interface BoardGroup extends Pick<Kind, 'name' | 'mark'> {
@@ -213,7 +215,8 @@ export function boardOf(
     // One whose task has ended needs the user, and stands with those.
     if (!task || needs.has(step.workspaceId)) continue
     const { name, which } = asideName(step)
-    putNeed('aside', { id: step.decisionId, task, line: which ? `${name}: ${which}` : name, more: 0, at: step.at })
+    const line = which ? `${name}: ${which}` : name
+    putNeed('aside', { ...{ id: step.decisionId, task, line, more: 0, at: step.at }, isStep: true })
   }
   let out = 0
   for (const task of open) {

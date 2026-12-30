@@ -8,12 +8,37 @@
   animation: vecdo-fade var(--motion-fast) ease-out;
 }
 
-/* In the bar above it. A long name is cut before the title of the page is. */
-.filters {
-  flex: 0 1 auto;
+/* In the bar above it. As wide as a narrow window has room for beside the title: long names are cut before that is. */
+.bar {
   display: flex;
+  align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: calc(100vw - 390px);
+}
+
+.log {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.log:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.log:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
 }
 
 .nothing {

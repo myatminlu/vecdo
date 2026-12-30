@@ -92,7 +92,8 @@ const pull = (number: number, is: PullIs): TaskPull => ({
 
 /** The page with these tasks, as the window gives them to it, and what a test does on it. */
 async function board(tasks: Task[], { goals = [] as BotGoal[], aside = [] as BotAside[], led = [] as string[] } = {}) {
-  const [open, putAway, fresh, picked] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()]
+  const [open, openStep, putAway] = [vi.fn(), vi.fn(), vi.fn()]
+  const [fresh, picked, log] = [vi.fn(), vi.fn(), vi.fn()]
   const bot: BotSide = {
     ...{ look: 'quiet', asks: 0, aside: 0, words: '', unread: false, everything: null, hides: null },
     led: led.map((title) => `w-${title}`),
@@ -102,9 +103,9 @@ async function board(tasks: Task[], { goals = [] as BotGoal[], aside = [] as Bot
     createElement(
       'div',
       null,
-      createElement(app.BoardFilters, { data, tasks, goals }),
+      createElement(app.BoardBar, { data, tasks, goals, onLog: log }),
       createElement(app.BoardPage, {
-        ...{ data, tasks, goals, aside, onOpen: open, onPutAway: putAway, onNew: fresh },
+        ...{ data, tasks, goals, aside, onOpen: open, onOpenStep: openStep, onPutAway: putAway, onNew: fresh },
         taskActions: ({ chat }) => [{ key: 'pin', name: `Pin ${chat.title}`, onPick: () => picked(chat.title) }],
       }),
     ),
@@ -149,7 +150,7 @@ async function board(tasks: Task[], { goals = [] as BotGoal[], aside = [] as Bot
         ),
     )
   const focused = () => (document.activeElement ? titleOf(document.activeElement) : undefined)
-  return { holder, all, column, shows, card, button, press, key, focused, open, putAway, fresh, picked }
+  return { holder, all, column, shows, card, button, press, key, focused, open, openStep, putAway, fresh, picked, log }
 }
 
 test('every task stands once under whose turn it is, and what a group has in common is said above it', async () => {
@@ -321,9 +322,11 @@ test('several projects and several goals can be chosen, and what needs the user 
   ])
 })
 
-test('with one project and no goal there is nothing to filter by', async () => {
-  const { all } = await board([works('Login'), over('Icons')])
+test('with one project and no goal there is nothing to filter by, and what was decided is one press away', async () => {
+  const { all, press, button, log } = await board([works('Login'), over('Icons')])
   expect(all('[aria-label^="Filter by"]')).toEqual([])
+  await press(button('Decision Box'))
+  expect(log).toHaveBeenCalledOnce()
 })
 
 test('the arrows go from card to card and to the column beside, past one that has none', async () => {
@@ -391,7 +394,7 @@ test('a step that was set aside stands with its command, and a task that Vecdo B
     ...{ category: 'push', title: 'Push to main?', detail: 'git push origin main', about: null, consequence: null },
     ...{ backup: null, why: null, times: 1, at: NOW },
   } as BotAside
-  const { shows, all, open, press } = await board([works('Login')], { aside: [aside], led: ['Login'] })
+  const { shows, all, open, openStep, press } = await board([works('Login')], { aside: [aside], led: ['Login'] })
   expect(shows()).toMatchObject({
     // Its task goes on, so nobody waits for that yes.
     needs: ['Needs you0', 'Set aside, their tasks go on: Login'],
@@ -400,8 +403,10 @@ test('a step that was set aside stands with its command, and a task that Vecdo B
   const [step] = all('[data-card]')
   expect(step?.textContent).toContain('Push to main: git push origin main')
   expect(step?.getAttribute('aria-label')).toContain('Led by Vecdo Bot')
+  // Its chat goes on, so the step stands far above there: it opens where it is let or dropped.
   await press(step)
-  expect(open).toHaveBeenCalledExactlyOnceWith('w-Login')
+  expect(openStep).toHaveBeenCalledOnce()
+  expect(open).not.toHaveBeenCalled()
 })
 
 test('without a task it says what will stand there, and how to begin', async () => {

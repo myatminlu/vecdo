@@ -663,7 +663,8 @@ export const BOT_TOOLS: Tool[] = [
         place: {
           type: 'string',
           enum: [...APP_PLACES, 'task', 'project', 'automation', 'settings'],
-          description: 'aside: what was set aside for them. done: what was done without asking',
+          description:
+            'board: all their tasks, with what needs them first. aside: what was set aside for them. done: what was done without asking',
         },
         which: words(
           `The task, project or automation, by its name or id. For settings the page: ${SETTINGS_PLACES.join(', ')}, or the name of a project for its page`,
