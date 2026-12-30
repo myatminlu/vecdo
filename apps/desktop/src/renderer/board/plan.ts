@@ -289,14 +289,14 @@ export function cardWords(
     .split(' · ')
     .filter((part) => !says.includes(part) && !(isOnMark(part, pulls) && part === what))
     .join(' · ')
-  return [
+  const parts = [
     ...[chat.title, project, says],
     besides && more > 0 ? `${besides} +${more}` : besides,
     ...pulls.map((pull) => pullWords({ number: pull.number, now: pull }, now)),
     ...[sinceWords(at, now), led ? 'Led by Vecdo Bot' : '', unread ? 'Unread' : ''],
   ]
-    .filter(Boolean)
-    .join('. ')
+  // A question ends with its own sign.
+  return parts.filter(Boolean).reduce((all, part) => `${all}${/[.?!…။]$/.test(all) ? ' ' : '. '}${part}`)
 }
 
 /** A goal of Vecdo Bot with its tasks on the Board, by which the user looks at only those. */

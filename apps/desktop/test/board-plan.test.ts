@@ -288,7 +288,7 @@ describe('what a card says to who hears the screen', () => {
         ...['Pull request #13 · A draft · since 2:00 pm', 'Since 3:00 pm', 'Led by Vecdo Bot', 'Unread'],
       ].join('. '),
     )
-    expect(wordsOf(waits('asks', 'Which colour?'))).toBe('Task asks. shop. Needs you now: Which colour?. Since 2:00 pm')
+    expect(wordsOf(waits('asks', 'Which colour?'))).toBe('Task asks. shop. Needs you now: Which colour? Since 2:00 pm')
     expect(wordsOf(task('end', asking('Merge it?', NOW - 26 * HOUR, 3)))).toBe(
       'Task end. shop. Needs you: Merge it? +2. Since Dec 29 at 1:00 pm',
     )
