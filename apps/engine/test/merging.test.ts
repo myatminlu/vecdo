@@ -573,6 +573,22 @@ test('a merge gets the database that its checks need, and without it nothing is 
   expect(second.told.map(({ text }) => text).join('\n')).not.toContain('The checks of the project failed')
 })
 
+test('what somebody changes while the checks of a merge wait for a service is not taken for what the checks wrote', async () => {
+  const { docker, command } = withServices()
+  const { say, thought, events, merges, started, workspace } = await setup({ docker, check: command })
+  // The user writes in the folder of the task while Docker opens, and is not done yet.
+  docker.after(5_000, () => writeFileSync(join(workspace.path, 'login.ts'), 'export const login = (\n'))
+  await say('Build the login API')
+  const left = await thought()
+  expect(left.merge).toMatchObject({ state: 'left' })
+  expect(left.merge?.why).toBe('The files of the task changed while its checks waited for a service.')
+  expect(stepOf(left.merge, 'checks')).toMatchObject({ state: 'failed', text: 'the files changed' })
+  // The checks do not run on what is not in the commit, and no agent is asked to commit it.
+  expect(events.filter(({ event }) => event.type === 'check.started')).toHaveLength(1)
+  expect(started()).toHaveLength(1)
+  expect(merges()).toEqual([])
+})
+
 /** GitHub could not run its CI, so that the one on this computer stands in. */
 const NO_RUNNER = {
   checkRuns: [{ id: 7, name: 'check', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }],
@@ -606,6 +622,21 @@ test('the CI on this computer gets Docker and the services that it needs too, an
   )
   expect(two.events.some(({ event }) => event.type === 'check.started' && event.name === 'ci (CI here)')).toBe(false)
   expect([...one.merges(), ...two.merges()]).toEqual([])
+})
+
+test('nor does that CI go on with files that somebody changed while it waited for a service', async () => {
+  const { docker, command } = withServices()
+  const ci = [{ name: 'ci', command, container: false }]
+  const { say, thought, events, merges, workspace } = await setup({ plan: NO_RUNNER, docker, ci })
+  docker.after(5_000, () => writeFileSync(join(workspace.path, 'login.ts'), 'export const login = (\n'))
+  await say('Build the login API')
+  const left = await thought()
+  expect(left.merge).toMatchObject({ state: 'left' })
+  expect(left.merge?.why).toMatch(/, and the files of the task changed meanwhile\.$/)
+  expect(stepOf(left.merge, 'local')).toMatchObject({ state: 'failed', text: 'the files changed' })
+  const ran = events.flatMap(({ event }) => (event.type === 'check.started' ? [event.name] : []))
+  expect(ran).toEqual(['test', 'ci (CI here)'])
+  expect(merges()).toEqual([])
 })
 
 test('what the chat shows of the Docker for that CI has an end too, also when it cannot be had', async () => {

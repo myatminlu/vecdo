@@ -2420,7 +2420,7 @@ export class Runner {
       const leave = await this.#turnToCheck(turn, running, changed.flatMap(checksOf))
       if (!leave) return running.stoppedBy ?? 'user'
       const first = await this.#check(turn, running, changed, setUp).finally(leave)
-      const failed = await this.#withServices(turn, running, changed, setUp, first)
+      const { failed } = await this.#withServices(turn, running, changed, setUp, first)
       if (running.stoppedBy) return running.stoppedBy
       await this.#noteChecks(workspaceId, changed, failed)
       // Checks that the turn has just brought, in a new project, have nothing to compare with.
@@ -2912,8 +2912,13 @@ export class Runner {
       } finally {
         leave()
       }
-      failed = await this.#withServices(turn, running, [own], setUp, failed)
+      const waited = await this.#withServices(turn, running, [own], setUp, failed, { onlyThese: true })
       if (signal.aborted) return stopped
+      if (waited.changed) {
+        step({ kind: 'checks', state: 'failed', text: 'the files changed' })
+        return { ok: false, fix: false, why: 'The files of the task changed while its checks waited for a service.' }
+      }
+      failed = waited.failed
       if (failed === null) {
         step({ kind: 'checks', state: 'failed', text: 'cannot run here' })
         return { ok: false, fix: false, why: 'The checks cannot run on this computer.' }
@@ -3116,9 +3121,15 @@ export class Runner {
       let ended = await run()
       let why = ''
       while (ended.lack) {
+        const before = await this.#workspaces.tree(workspaceId)
         const { there, missing } = await this.#supplied(turn, running, [ended], true)
         why = missing?.text ?? ''
         if (there.length === 0) break
+        // Exactly the commit that is merged, also after it waited for a service.
+        if ((await this.#workspaces.tree(workspaceId)) !== before) {
+          step({ kind: 'local', state: 'failed', text: 'the files changed' })
+          return { ok: false, why: 'the files of the task changed meanwhile.' }
+        }
         ended = await run()
       }
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
@@ -3434,6 +3445,10 @@ export class Runner {
    * too (`isUnsure`). The checks of other tasks need not wait meanwhile, because Docker may take minutes. One that finds
    * only then what else it needs, like the database once Docker itself is there, gets that too. What a check still lacks
    * after that the chat says, and nobody is asked to change the code for it.
+   *
+   * When somebody changes files meanwhile, like the user, all checks run again, because the others have not seen these.
+   * With `onlyThese`, for a merge, none does (`changed`): the files of before are what is merged, and an agent would be
+   * asked to commit what the user is writing, as if the checks had written it.
    */
   async #withServices(
     turn: Turn,
@@ -3441,13 +3456,14 @@ export class Runner {
     folders: Checked[],
     setUp: Set<string>,
     first: FailedCheck[] | null,
-  ): Promise<FailedCheck[] | null> {
+    { onlyThese = false } = {},
+  ): Promise<{ failed: FailedCheck[] | null; changed: boolean }> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const missed: Missing[] = []
     let failed = first
     for (;;) {
       const lacking = failed?.filter(isLacking) ?? []
-      if (!failed || lacking.length === 0 || running.stoppedBy) return failed
+      if (!failed || lacking.length === 0 || running.stoppedBy) return { failed, changed: false }
       const beside = lackBeside(lacking)
       const unsure = beside ? failed.filter(isUnsure) : []
       for (const one of unsure) {
@@ -3461,16 +3477,17 @@ export class Runner {
       if (there.length === 0) {
         if (!running.stoppedBy)
           this.#store.append(turn, { type: 'notice', ...couldNotTell([...lacking, ...unsure], missed) })
-        return failed
+        return { failed, changed: false }
       }
       const those = [...there, ...unsure]
       const isOne = (folder: Checked, check: Check) => those.some(({ name }) => name === namedIn(folder, check).name)
       const again = folders.map((all) => ({ ...all, checks: all.checks.filter((check) => isOne(all, check)) }))
       const leave = await this.#turnToCheck(turn, running, again.flatMap(checksOf))
-      if (!leave) return failed
+      if (!leave) return { failed, changed: false }
       try {
-        // Files that changed meanwhile, like by the user, are not those that the other checks have seen.
+        // Files that changed meanwhile are not those that the other checks have seen.
         const changed = (await this.#changed(workspaceId, folders, trees)).length > 0
+        if (changed && onlyThese) return { failed, changed }
         const others = changed ? [] : failed.filter((one) => !those.includes(one))
         const second = await this.#check(turn, running, changed ? folders : again, setUp)
         failed = second && [...others, ...second]
