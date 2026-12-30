@@ -24,6 +24,7 @@ import {
   type LetDo,
   type LocalCi,
   leftNow,
+  leftOfBudget,
   loginChanged,
   type MergeStep,
   type News,
@@ -3969,10 +3970,10 @@ export class Runner {
 
   /** Nobody is asked while the budget of a key has room, so the log says once in a month that a task spends with it. */
   #logSpending(turn: Turn, { id }: Account): void {
-    const { kind, label, budget, spent } = this.#store.getAccount(id)
+    const account = this.#store.getAccount(id)
+    const { kind, label, budget } = account
     if (kind !== 'key' || budget === null || this.#store.saysSpending(turn.chatId, id)) return
-    const left = dollars(Math.max(0, Math.floor((budget - spent) * 100) / 100))
-    const detail = `${left} of ${dollars(budget)} is left for this month, and the agents that work with it end before they pass that.`
+    const detail = `${leftOfBudget(account)} is left for this month, and the agents that work with it end before they pass that.`
     this.#store.pass(
       turn,
       { category: 'spend', title: `Work with the key "${label}"?`, detail, by: 'budget' },
