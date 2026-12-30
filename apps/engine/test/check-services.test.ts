@@ -8,8 +8,9 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { type FailedCheck, isSupplied, lackBeside, needOf } from '../src/check-services.ts'
 import { startEngine } from '../src/engine.ts'
+import { atOnce } from '../src/in-pieces.ts'
 import type { Lack } from '../src/project-services.ts'
-import { progress, soFar } from '../src/reports.ts'
+import { soFar, writesProgress } from '../src/reports.ts'
 import {
   addAccount,
   collect,
@@ -59,6 +60,12 @@ if (lacks) {
 const LINT: Check = {
   name: 'lint',
   command: `"${process.execPath}" -e "if (require('fs').readFileSync('code.txt', 'utf8').includes('untidy')) { console.error('code.txt is untidy'); process.exitCode = 1 }"`,
+}
+
+/** What the notes of a task say that was done in its one turn, which had these events. */
+const notesOf = (events: TurnEvent[]) => {
+  const turn = { text: 'Write the code', createdAt: 0, status: 'finished', result: null } as Turn
+  return atOnce(writesProgress([{ turn, who: 'Writer', events, commits: [] }], { branch: 'main', changed: [] }))
 }
 
 /** An engine with a project that has its database in a Docker that is closed, and an agent that writes `code.txt`. */
@@ -333,10 +340,7 @@ test('without its service a check is no failure of the code: nobody fixes it, th
   const own = events.map(({ event }) => event)
   const how = 'not tested. It needs a service of the project on port 55432, where nobody answers'
   expect(soFar(own)).toContain(`**Check test:** ${how}`)
-  const turn = { text: 'Write the code', createdAt: 0, status: 'finished', result: null } as Turn
-  expect(progress([{ turn, who: 'Writer', events: own, commits: [] }], { branch: 'main', changed: [] })).toContain(
-    `- lint: passed\n- test: ${how}`,
-  )
+  expect(notesOf(own)).toContain(`- lint: passed\n- test: ${how}`)
 })
 
 test('of two checks that fail the agent hears of the one that its code fails, and leaves the other one', async () => {
@@ -527,9 +531,7 @@ test('where the database cannot be had, such a check is not tested either, and n
     [false, true],
   ])
   expect(e2e[1]?.seconds).toBe(0)
-  const turn = { text: 'Write the code', createdAt: 0, status: 'finished', result: null } as Turn
-  const notes = progress([{ turn, who: 'Writer', events: own, commits: [] }], { branch: 'main', changed: [] })
-  expect(notes).toContain('- e2e: not tested. It needs what the check test lacks, as far as Vecdo can tell.')
+  expect(notesOf(own)).toContain('- e2e: not tested. It needs what the check test lacks, as far as Vecdo can tell.')
 })
 
 test('an agent that fixes another check meanwhile leaves such a one alone', async () => {

@@ -33,6 +33,7 @@ import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
 import type { Cards } from './cards.ts'
+import { chatPart } from './chat-part.ts'
 import type { Computer } from './computer.ts'
 import type { Confirmations } from './confirmations.ts'
 import type { Context } from './context.ts'
@@ -504,6 +505,8 @@ class Connection implements Viewer, Speaker {
             ...{ chatId, workspaceId, what, at },
             text: excerpt(text, searchWords(query)),
           })),
+      'chat.part': ({ chatId, until, wanted }) => chatPart(store, chatId, until, wanted),
+      'chat.pages': ({ chatId, until }) => store.readPages(chatId, until),
       'chat.watch': (params) => this.#watch(params),
       'chat.unwatch': ({ chatId }) => {
         // Also for a chat that is gone: there is nothing to send of it.

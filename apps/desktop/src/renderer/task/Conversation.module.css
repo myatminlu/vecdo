@@ -443,6 +443,19 @@
   text-align: right;
 }
 
+/* Only of a message that takes its time: most have gone before anybody could read it. */
+.addedSending {
+  composes: meta quiet from "../type.module.css";
+  white-space: nowrap;
+  animation: shown 0s 600ms both;
+}
+
+@keyframes shown {
+  from {
+    visibility: hidden;
+  }
+}
+
 .copy {
   composes: meta quiet from "../type.module.css";
   height: 22px;

@@ -1211,6 +1211,31 @@ export const ChatEvent = z.object({
 })
 export type ChatEvent = z.infer<typeof ChatEvent>
 
+/** How much of a chat a client wants, see `Wanted`. */
+export const PartWanted = z.object({
+  messages: z.int().min(1).max(500),
+  seq: z.int().positive().optional(),
+  lines: z.boolean().optional(),
+})
+
+/** Without those that this client does not know, like of a newer engine: one of them is not all of the part. */
+const KnownEvents = z
+  .array(ChatEvent.nullable().catch(null))
+  .transform((events) => events.filter((event) => event !== null))
+
+/**
+ * A part of a chat, which begins with a message: its events in order, with the pieces of each text joined
+ * (`withTextsJoined`), so that there are gaps in their `seq` where a text was. `start`: the event before the part, 0
+ * where it has the beginning of the chat. `before`: what the turn in which it begins had before it, but for the bulk
+ * (`ONLY_THERE`), which a client does not show, but needs to say how that turn goes on.
+ */
+export const ChatPart = z.object({
+  start: z.int().min(0),
+  events: KnownEvents,
+  before: KnownEvents,
+})
+export type ChatPart = z.infer<typeof ChatPart>
+
 // ---- Decisions ----
 
 export const DecisionOption = z.object({
@@ -5126,6 +5151,13 @@ export const methods = {
     params: z.object({ query: z.string().trim().min(1).max(200), projectId: Id.optional() }),
     result: z.array(FoundMessage),
   },
+  /**
+   * The part of a chat that ends with the event `until`: its newest one with the `lastSeq` of the chat, which
+   * `chat.watch` after that event goes on with, and what is before a part with its `start`.
+   */
+  'chat.part': { params: z.object({ chatId: Id, until: z.int().min(0), wanted: PartWanted }), result: ChatPart },
+  /** The pages that agents showed in a chat up to the event `until`, for the list of them beside a part of the chat. */
+  'chat.pages': { params: z.object({ chatId: Id, until: z.int().min(0) }), result: KnownEvents },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   /**
@@ -5808,6 +5840,7 @@ export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
 export * from './memory.ts'
+export * from './part.ts'
 export * from './permission.ts'
 export * from './replies.ts'
 export * from './review.ts'

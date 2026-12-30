@@ -781,14 +781,13 @@ export class TaskTools {
   #readTask(caller: Caller, { workspace, chat }: Task): string {
     this.#gate?.spreads(chat.id, caller.turn.chatId)
     const turns = this.#store.listTurns(workspace.id).filter((turn) => turn.chatId === chat.id)
-    const done = turns.map((turn) => ({
-      turn,
-      who: `${this.#accountName(turn.accountId)} ${turn.model}`,
-      events: this.#store.readTurn(turn.id),
-      commits: [],
-    }))
+    const done = turns.map((turn) => {
+      return { turn, who: `${this.#accountName(turn.accountId)} ${turn.model}`, events: [], commits: [] }
+    })
     // Another task reads it: without the values that this one keeps as secrets, also where the user typed one.
-    const said = conversation(this.#store.quoted(chat.id, done))
+    const said = conversation(this.#store.quoted(chat.id, done), ({ turn }) =>
+      this.#store.quoted(chat.id, this.#store.readTurn(turn.id)),
+    )
     const others = workspace.repositories.map(
       ({ repository, branch, path }) => `, ${repository} on ${branch} in ${path}`,
     )

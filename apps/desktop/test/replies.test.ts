@@ -21,6 +21,7 @@ import { NO_PAGES } from '../src/renderer/panel/pages.ts'
 import { PANEL_START } from '../src/renderer/panel/tools.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { type EngineData, type EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { NOT_READ } from '../src/renderer/state/feed.ts'
 import conversation from '../src/renderer/task/Conversation.module.css'
 import { partOf, placeOf, quoteOfBlock, replyToOf, showLater } from '../src/renderer/task/replies.ts'
 import { transcript } from '../src/renderer/task/transcript.ts'
@@ -233,7 +234,7 @@ test('a sent reply shows its quote, and a click on that shows where it was said'
 })
 
 test('a quoted message of another chat shows as soon as that chat is there', async () => {
-  showLater({ chatId: 'c', seq: 1 })
+  showLater({ chatId: 'c', seq: 1, at: 1 })
   const holder = await draw(chatOf([]))
   expect(scrolledTo).toEqual([])
   await holder.render(chatOf(talk('c')))
@@ -275,9 +276,16 @@ const settings = {
 /** The engine as a window has it, with these events of each chat, which writes down what is asked of it. */
 function engine(events: Record<string, ChatEvent[]>) {
   const asked: { method: string; params: Record<string, unknown> }[] = []
-  const none: ChatEvent[] = []
   const tabs = new Set<string>()
-  const read: number[] = []
+  // What is before the first of them is not read.
+  const reads = new Map(
+    Object.entries(events).map(([chatId, all]) => {
+      const start = (all[0]?.seq ?? 1) - 1
+      return [chatId, { ...NOT_READ, opened: true, start, events: all }]
+    }),
+  )
+  /** How far back the window wanted to read. */
+  const back: (number | undefined)[] = []
   const state = {
     client: {
       write(params: Record<string, unknown>) {
@@ -295,11 +303,11 @@ function engine(events: Record<string, ChatEvent[]>) {
     browsed: { subscribe: () => () => {}, tabs: () => tabs },
     subscribeEvents: () => () => {},
     onDecision: () => () => {},
-    events: (chatId: string) => events[chatId] ?? none,
-    eventsProblem: () => null,
-    readFrom: (_chatId: string, seq: number) => void read.push(seq),
+    read: (chatId: string) => reads.get(chatId) ?? NOT_READ,
+    earlier: async (_chatId: string, _shows: string, more?: { seq?: number }) => void back.push(more?.seq),
+    cut: () => {},
   } as unknown as EngineState
-  return { state, read, sent: () => asked.filter(({ method }) => method === 'turn.start').map(({ params }) => params) }
+  return { state, back, sent: () => asked.filter(({ method }) => method === 'turn.start').map(({ params }) => params) }
 }
 
 const dataOf = (tasks: Task[], projects: Project[], more: Partial<EngineData> = {}): EngineData => ({
@@ -375,7 +383,7 @@ test('"@2" before a reply sends it to that task, with the message of the other o
   const shop = project('shop')
   const main = task(shop, 'main', 'Build the shop')
   const [one, two] = [task(shop, 'c', 'Checkout', 'main'), task(shop, 'd', 'Emails', 'main')]
-  const { state, sent } = engine({ main: talk('main'), c: talk('c') })
+  const { state, sent } = engine({ main: talk('main'), c: talk('c'), d: [] })
   saveDraft('chat:main', '@2 Do it like this')
   const holder = await draw(viewOf(state, dataOf([main, one, two], [shop]), main))
   await click(button('Reply', holder.querySelector('[data-message^="member:1:"]') as HTMLElement))
@@ -435,7 +443,7 @@ test('the chat of Vecdo Bot replies the same way, and reads further back for a q
     ...later,
     event('bot', 4_100, { type: 'turn.started', text: 'How is it?', quote: old, accountId: 'a', model: 'opus' }, 'u'),
   ]
-  const { state, sent, read } = engine({ bot: events })
+  const { state, sent, back } = engine({ bot: events })
   const bot = {
     ...{ on: true, projectId: computer.id, workspaceId: own.workspace.id, chatId: 'bot', stopped: null },
     ...{ worksOn: { accountId: 'a', model: 'opus' }, problem: null, board: { goals: [] } },
@@ -458,7 +466,7 @@ test('the chat of Vecdo Bot replies the same way, and reads further back for a q
   expect(composerIn(holder).textContent).toContain('Vecdo Bot · ')
   await click(button('Send', holder))
   expect(sent()).toMatchObject([{ chatId: 'bot', text: 'Start with this', replyTo: { seq: 4_005 } }])
-  const before = read.at(-1) ?? 0
+  expect(back).toEqual([])
   await click(holder.querySelector('button[title="Show where it was said"]') as HTMLElement)
-  expect(read.at(-1)).toBeLessThan(Math.min(before, 13))
+  expect(back).toEqual([12])
 })
