@@ -547,6 +547,44 @@ test('an agent that fixes another check meanwhile leaves such a one alone', asyn
   expect(told[1]?.text).toContain('That may be no failure of your work: change no code for it.')
 })
 
+test('what a check lacks is said once in a turn, however often an agent fixes another one meanwhile', async () => {
+  const { docker, told, events, say } = await setup({ write: (turn) => (turn < 3 ? 'untidy' : 'right') })
+  docker.app = 'none'
+  await say()
+  await ended(events)
+  expect(told).toHaveLength(3)
+  const round = (lint: string) => [`lint ${lint}`, 'test needs']
+  expect(checksIn(events)).toEqual([round('failed'), round('failed'), round('passed')].flat())
+  expect(shownIn(events)).toEqual(['lacks: Docker is not installed on this computer · test'])
+  // The agent hears it each time, because it works anew each time.
+  for (const { text } of told.slice(1)) expect(text).toContain('Besides these, the check test needs')
+})
+
+test('each wait that the chat shows has its end there, also for a check that only may have lacked it before', async () => {
+  const { client, docker, project, events, say } = await setup({
+    write: (turn) => (turn === 1 ? 'untidy' : 'right'),
+    asksDocker: true,
+  })
+  docker.readyAfterMs = Number.POSITIVE_INFINITY
+  const daemon = 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'
+  const fails = (name: string, says: string): Check => ({
+    name,
+    command: `"${process.execPath}" -e "console.error(${says}); process.exitCode = 1"`,
+  })
+  const isUntidy = "require('fs').readFileSync('code.txt', 'utf8').includes('untidy')"
+  const e2e = fails('e2e', `${isUntidy} ? '${refused(3000)}' : '${daemon}'`)
+  await client.request('checks.set', { projectId: project.id, checks: [LINT, fails('test', `'${daemon}'`), e2e] })
+  await say()
+  await ended(events)
+  expect(shownIn(events)).toEqual([
+    'runs: Vecdo opens Docker Desktop',
+    'waits: Docker Desktop may wait for you',
+    'lacks: Docker was not ready in Docker Desktop after 5 minutes · test and e2e',
+    'runs: Vecdo waits for Docker Desktop',
+    'lacks: Docker is not ready in Docker Desktop · test and e2e',
+  ])
+})
+
 test('where only its guard keeps Docker closed for a check, what fails beside it fails by the code', async () => {
   // Docker runs, so nothing is missing that a server of the code would need.
   const { told, events, say, up } = await setup({

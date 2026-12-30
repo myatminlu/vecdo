@@ -288,6 +288,8 @@ type Running = {
   check: AbortController | null
   /** What checks lacked and Vecdo looked for (`lacksOf`), once in a turn, and whether they ran again with it. */
   served?: Map<string, boolean>
+  /** What of it the chat heard that they lack, once in a turn, however often an agent fixes another check meanwhile. */
+  lacked?: Set<string>
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
   /**
@@ -3477,8 +3479,12 @@ export class Runner {
       const { there, missing } = await this.#supplied(turn, running, lacking)
       if (missing) missed.push(missing)
       if (there.length === 0) {
-        if (!running.stoppedBy)
-          this.#store.append(turn, { type: 'notice', ...couldNotTell([...lacking, ...unsure], missed) })
+        const all = [...lacking, ...unsure]
+        const lacks = all.flatMap(lacksOf)
+        // What was tried just now has a line in the chat that needs an end. Else the chat hears only what is new.
+        const isNews = missed.length > 0 || lacks.some((each) => !running.lacked?.has(each))
+        if (isNews && !running.stoppedBy) this.#store.append(turn, { type: 'notice', ...couldNotTell(all, missed) })
+        running.lacked = new Set([...(running.lacked ?? []), ...lacks])
         return { failed, changed: false }
       }
       const those = [...there, ...unsure]

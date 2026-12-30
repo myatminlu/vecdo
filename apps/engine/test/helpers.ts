@@ -138,8 +138,7 @@ export async function addAccount(
   return (await client.request('account.add', { id: randomUUID(), family, label, home })).id
 }
 
-/** A chat in a new workspace of a new repository. */
-/** `others`: repositories that its task may change too. */
+/** A chat in a new workspace of a new repository. `others`: repositories that its task may change too. */
 export async function newChat(client: EngineClient, repository = temporaryRepository(), others: string[] = []) {
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
   if (others.length > 0) await client.request('project.repositories', { projectId: project.id, paths: others })
