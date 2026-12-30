@@ -3,8 +3,12 @@ import { AS_TEXT, ASSIGNMENT, type Call, endOfParentheses, ownWords, programOf, 
 // What a shell of sh computes itself, like $((n + 1)): one word of a line, in which only what stands in $( … ) runs, like
 // in $(( $(date +%s) - start )). And what it runs because it computes: a[$(…)] as the value of a name.
 
-/** The name of a variable and the pattern of what is cut off its value, whose spaces and * are of no word and no file. */
-export const CUT = String.raw`[A-Za-z_]\w*(?:%%?|##?)[\w !#%*+,./:=?@[\]^~-]*`
+/**
+ * The name of a variable and the pattern of what is cut off its value, whose spaces and * are of no word and no file, and
+ * whose | and ; end no command, like those of ${line%%|*}. Not where two words come after such a sign: these are read as
+ * a command too, as somebody may take them for one.
+ */
+export const CUT = String.raw`[A-Za-z_]\w*(?:%%?|##?)(?:[\w !#%*+,./:=?@[\]^~-]|[|;&<>](?![^}\n]{0,200}[\w./-] +[\w./-]))*`
 /** What stands in a text at a $ that begins ${name%% *}: the value of a variable without a part of it. */
 export const cutAt = (text: string, at: number): string | undefined => CUTS.exec(text.slice(at, at + LONGEST))?.[0]
 const CUTS = new RegExp(`^\\$\\{${CUT}\\}`)

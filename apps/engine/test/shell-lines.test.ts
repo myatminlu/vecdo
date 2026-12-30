@@ -150,6 +150,34 @@ test('a function gets its words, and what it runs of them is judged', () => {
   ])
 })
 
+test('a sign in the braces of a variable that cuts its value ends no command', () => {
+  for (const line of [
+    // What stands before or after a | or a ;, as a list of names and numbers is read.
+    `l='1|a'; id=\${l%%|*}; echo "$id"`,
+    `look() { for l in $(gh api "repos/$1" --jq '.[]'); do id=\${l%%|*}; echo "$id \${l#*|}"; done; }; look a/b`,
+    `while IFS= read -r l; do n=\${l%%|*}; u=\${l##*|}; echo "$n $u"; done < list.txt`,
+    `x=\${l%%;*}; y=\${l##*;}; z=\${l%%&*}; echo "$x$y$z"`,
+    `x=\${l%% | *}; y=\${l##* > }; z=\${l%%<<*}; echo "$x$y$z"`,
+    `echo \${l%%|*} \${l#*;}`,
+  ])
+    expect(titles(line), line).toEqual([])
+  for (const line of [
+    // The braces end there, or are none: a $ before them is the number of the shell, and a \\ makes them text.
+    `x=\${l%%|*}; ${PUSH}`,
+    `x=\${l%%|*} | ${PUSH}`,
+    `echo \${l%%|*} && ${PUSH}`,
+    `echo $\${l%%|${PUSH}}`,
+    `echo \\\${l%%|${PUSH}}`,
+    `x=\${l%%;$(${PUSH})}`,
+    `x=\${l%%|\`${PUSH}\`}`,
+    `x=\${l%%|*\n${PUSH}`,
+  ])
+    expect(titles(line), line).toContain('push: Push to the server?')
+  // The part of a value that is a program, or a line of a shell, is one that Vecdo cannot tell.
+  for (const line of [`x='${PUSH}|a'; \${x%%|*}`, `x='${PUSH}|a'; sh -c "\${x%%|*}"`, `x='${PUSH};'; eval \${x%%;*}`])
+    expect(titles(line), line).not.toEqual([])
+})
+
 test('the file that a line only writes is no script that it runs, also when what it wrote the last time is there', () => {
   mkdirSync(join(folder, 'out'))
   // What tests and tools print looks like commands here and there, like at of a stack trace.
