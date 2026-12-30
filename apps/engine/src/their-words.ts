@@ -13,13 +13,13 @@ import { isInside } from './platform.ts'
 import { taskGoesBy } from './references.ts'
 import { ownRepository, remotesOf, repositoryNamed } from './remotes.ts'
 import {
-  namePattern,
   namesFile,
   namesPlace,
   type Place,
   pathsTo,
   placesAt,
   placesOf,
+  saysName,
   setsPlace,
   speaksOf,
 } from './step-names.ts'
@@ -580,7 +580,7 @@ export class TheirWords {
     // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean.
     for (const text of [namedIn(one), (one.isShown ? null : one.answers) ?? '']) {
       const said = withDigits(text)
-      const about = projects.filter(({ id, name }) => namePattern(name).test(said) || refs.some((ref) => ref.id === id))
+      const about = projects.filter(({ id, name }) => saysName(said, name) || refs.some((ref) => ref.id === id))
       if (about.some(({ id }) => id === projectId)) return null
       const other = about.find(({ name }) => name.trim().toLowerCase() !== 'vecdo')
       if (other) return other.name
@@ -985,7 +985,7 @@ export class TheirWords {
     const there = written.filter((one) => one.chatId === bot && !one.isShown)
     if (chatId === bot || there.length === 0) return []
     const projects = this.#store.listProjects().filter(({ name }) => name.trim().length >= 3)
-    const about = projects.filter(({ name }) => there.some((one) => namePattern(name).test(withDigits(namedIn(one)))))
+    const about = projects.filter(({ name }) => there.some((one) => saysName(withDigits(namedIn(one)), name)))
     return [
       `What stands after "[to Vecdo Bot]" the owner wrote in the chat of Vecdo Bot, which leads tasks of ${projects.length === 1 ? 'one project' : `${projects.length} projects`}. That it reached this task is the choice of the bot and says nothing: where these words, with what they answer, may as well be about another task, the answer is not "yes".`,
       ...(about.length > 1
@@ -1220,7 +1220,7 @@ export function namesIt({ text, chips = [] }: Pick<Said, 'text' | 'chips'>, targ
   if (chips.some(({ ref }) => ref && (ref.kind === 'project' ? ref.id === projectId : tasks.includes(ref.id))))
     return true
   const said = withDigits(text)
-  if (project && project.trim().length >= 3 && namePattern(project).test(said)) return true
+  if (project && project.trim().length >= 3 && saysName(said, project)) return true
   const pull = pullOf(line)
   if (pull !== null && namesPull(text, pull)) return true
   const versions = line.match(/(?<![\w.])v?\d+\.\d+\.\d+(?:-[\w.]+)?(?![\w.])/g) ?? []
@@ -1255,7 +1255,7 @@ function namesPull(text: string, number: number): boolean {
 }
 
 /** Whether words name a repository, like shop of me/shop. */
-const namesRepository = (text: string, repo: string): boolean => namePattern(repo.split('/').at(-1) ?? repo).test(text)
+const namesRepository = (text: string, repo: string): boolean => saysName(text, repo.split('/').at(-1) ?? repo)
 
 /**
  * Whether a step only starts a workflow as it stands on the main branch: what runs then was merged by its own rules, so it

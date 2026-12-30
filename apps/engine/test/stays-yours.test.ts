@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type FullAccess, PERMISSION, type Stays } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
@@ -716,4 +716,17 @@ test('what they keep while it is verified holds at the moment of the merge', asy
   await set(world, { merge: 'nowhere' })
   expect(await does(`run ${whole()}`)).toContain(DONE)
   expect(merged()).toHaveLength(1)
+})
+
+test('a way up is one from where the line is then, and never also from where it began', async () => {
+  const { goesWhere } = await import('../src/goes-where.ts')
+  const from = resolve('/nobody/has/this')
+  for (const [dialect, line] of [
+    ['cmd', 'cd /d more words & cd ..'],
+    ['powershell', 'Set-Location more; Set-Location ..'],
+  ] as const) {
+    const { folders } = goesWhere({ text: line, runs: [{ text: line, dialect }], steps: [] }, from)
+    expect(folders, line).toContain(from)
+    expect(folders, line).not.toContain(resolve(from, '..'))
+  }
 })

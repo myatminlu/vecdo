@@ -1,31 +1,76 @@
 import { existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import {
+  addressOf,
+  bareHost,
+  isHere,
+  isHostName,
+  isNumbered,
+  isOfEverybody,
+  isPlainAddress,
+  pathThere,
+  signInOf,
+  withPort,
+} from './addresses.ts'
 import { wordsShown } from './databases.ts'
 import type { Critical } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
 import { goesTo } from './goes-where.ts'
-import { isInside, isWindows, withDrive } from './platform.ts'
-import { type Concern, runs, textsOf } from './policy.ts'
+import {
+  ABC,
+  BLANKS,
+  cutAt,
+  cutEnd,
+  DASHED,
+  DIGITS,
+  DOTTED,
+  endOf,
+  folded,
+  hasOne,
+  inOneLine,
+  isOf,
+  lettersOf,
+  NAME,
+  nextOf,
+  PLAIN,
+  partsBetween,
+  partsWith,
+  placesWith,
+  setOf,
+  standsBetween,
+  without,
+} from './letters.ts'
+import { isInside } from './platform.ts'
+import { type Concern, textsOf } from './policy.ts'
 import { repositoryNamed } from './remotes.ts'
 import { piecesOf } from './said-folders.ts'
-import {
-  ASSIGNMENT,
-  type Call,
-  callsIn,
-  type Dialect,
-  HOME_WORD,
-  ownWords,
-  programOf,
-  type ShellText,
-} from './shell.ts'
+import { type Call, callsIn, type Dialect, ownWords, programOf, type ShellText, SPREADS } from './shell.ts'
 import { leadsFrom, OWN } from './shell-values.ts'
+import {
+  assignmentOf,
+  clusterOf,
+  isOfCmd,
+  isOfShell,
+  isSpread,
+  namesUsedIn,
+  optionOf,
+  variableAt,
+  variablesIn,
+  withHome,
+} from './shell-words.ts'
+import { type Found, isLeftOpen, isUnread, startedBy, startedIn } from './started.ts'
+import { slashedWords } from './windows-paths.ts'
 
 // What a step says of where it goes, and whether words name that. An agent that text from outside fooled wants what the
 // user asked for, but somewhere else: with their server, their team or their folder in the place of the one that was meant.
 // Their words would still seem to fit, so what stands in the line and is neither the task's own nor in their words is
 // found here, by Vecdo and without a model. It is no whole reader of all programs: what it finds only ever makes words
 // count less, and the independent check reads the line itself (checker.ts).
+//
+// As the owner asked on 2026-12-31, nothing here is decided by a pattern for a line, because such a pattern is silent about
+// what nobody thought of. Each program that a line starts is read with its words (started.ts), and these are compared one by
+// one with what is known. What nobody can read is a place too, of which the check is told.
 //
 // Whoever fooled the agent may also write a line that takes minutes to read, while nothing else in Vecdo goes on, not even
 // Stop. So nothing here looks at the same letters again and again, and of what is too much it says that it is.
@@ -69,45 +114,31 @@ export interface Own {
   remotes?: readonly { name: string; repository: string }[]
 }
 
-const HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i
-const ADDRESS = /^(?:\d{1,3}\.){3}\d{1,3}$/
-const URL_OF = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@\s]*@)?([^/:?#\s]+)/i
-const AT = /^[\w.+-]+@([\w.-]+?)(?::(.*))?$/s
-/** A host with or without its port and what comes after it, as curl takes an address without https:// too. */
-const BARE = /^([^/:]+)(?::\d+)?(\/.*)?$/s
 /** Programs that take every such word as an address. To others it may be a file or a unit, like shop.service. */
-const ONLINE = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'telnet', 'ftp'])
+const ONLINE = setOf('curl wget http https xh nc ncat telnet ftp')
 /** Programs that give another one words which stand nowhere in the line. */
-const FEEDS = /^(?:xargs|parallel)$/
+const FEEDS = setOf('xargs parallel')
 /** Of a script what puts its commands into another folder, or reads somewhere else what they go by. */
-const MOVES = /^(?:cd|chdir|pushd|popd|source|\.|eval)$/
+const MOVES = setOf('cd chdir pushd popd source . eval')
 /** Variables that say to all commands after them from where they go, or by which way, also to `leadsFrom`. */
-const FROM_WHERE =
-  /^(?:PWD|OLDPWD|CDPATH|HOME|GIT_(?:DIR|WORK_TREE|SSH(?:_COMMAND)?)|RSYNC_RSH|BASH_SOURCE|PSScriptRoot)$/
-/** What gives a variable a value that does not stand there, or one after the other. */
-const GIVES = /^(?:for|select|read|mapfile|readarray|printf|unset)$/
-/** Programs that only find where something lies, for the word in which their $( … ) stands. */
-const FINDS = /^(?:dirname|basename|realpath|readlink)$/
-/** With what a script finds its own folder, and where it gives one of these names to something of its own. */
-const FINDERS = 'cd|pwd|dirname|basename|realpath|readlink|git'
-const OWN_FINDER = new RegExp(
-  `(?<![\\w./-])(?:function\\s+(?:${FINDERS})(?![\\w.-])|(?:${FINDERS})\\s*\\(\\s*\\))[^}]{0,200}\\}?`,
-  'g',
+const FROM_WHERE = setOf(
+  'PWD OLDPWD CDPATH HOME GIT_DIR GIT_WORK_TREE GIT_SSH GIT_SSH_COMMAND RSYNC_RSH BASH_SOURCE PSScriptRoot',
 )
-const ALIAS_OF_FINDER = new RegExp(`^(?:${FINDERS})=`)
+const FROM_WHERE_FOLDED = new Set([...FROM_WHERE].map(folded))
+/** What gives a variable a value that does not stand there, or one after the other. */
+const GIVES = setOf('for select read mapfile readarray printf unset')
+/** Programs that only find where something lies, for the word in which their $( … ) stands. */
+const FINDS = setOf('dirname basename realpath readlink')
+/** With what a script finds its own folder, and where it gives one of these names to something of its own. */
+const FINDERS = setOf('cd pwd dirname basename realpath readlink git')
 /** Programs whose words are files, also one like fonts.new/a.ttf. */
-const LOCAL = new Set('cp mv rm ln ls cd cat mkdir rmdir touch tar zip unzip ditto install chmod chown'.split(' '))
+const LOCAL = setOf('cp mv rm ln ls cd cat mkdir rmdir touch tar zip unzip ditto install chmod chown')
 /** What gives variables a value for all that comes after it, whatever options it has. */
-const DECLARES = /^(?:export|local|readonly|declare|typeset)$/
+const DECLARES = setOf('export local readonly declare typeset')
 /** What stands before the program of a call, with the variables that it sets for it. */
-const BEFORE = new Set(['env', 'export', 'declare', 'typeset', 'readonly', 'command', 'exec', 'nohup', 'time', 'sudo'])
-/** Where everybody has repositories, or images of containers, so that the host alone names nothing. */
-const FORGES =
-  /^(?:(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)|ghcr\.io|docker\.io|quay\.io|registry\.gitlab\.com|public\.ecr\.aws|(?:[\w-]+\.)?gcr\.io|[\w-]+\.pkg\.dev)$/i
+const BEFORE = setOf('env export declare typeset readonly command exec nohup time sudo')
 /** Where a package goes when nobody says it. */
-const USUAL =
-  /^(?:pypi|(?:https:\/\/)?(?:registry\.npmjs\.org|upload\.pypi\.org\/legacy|crates\.io|rubygems\.org)\/?)$/i
-const HERE = /^(?:localhost|127\.0\.0\.1|\[?::1\]?|0\.0\.0\.0)$/i
+const USUAL = setOf('registry.npmjs.org upload.pypi.org/legacy crates.io rubygems.org')
 /**
  * Programs whose words name another computer, by an address or by a name of the settings of ssh, each with its options of
  * one letter that take a value, so that this is not read as the computer.
@@ -118,15 +149,22 @@ const REMOTE: ReadonlyMap<string, string> = new Map(
     ...{ rsync: 'BefMT', 'ssh-copy-id': 'Fiopt', mosh: 'p' },
   }),
 )
-/** Settings of ssh that change neither where it goes nor what runs on the way. */
-const SETTINGS_OF_SSH =
-  'StrictHostKeyChecking|(?:User|Global)KnownHostsFile|BatchMode|Connect(?:Timeout|ionAttempts)|ServerAlive\\w+|Identit(?:iesOnly|yFile)|LogLevel|Port|User|\\w*Authentications?|Compression|Control\\w+|RequestTTY|ForwardAgent|AddKeysToAgent|\\w*Algorithms|Pubkey\\w+|Ciphers|MACs|TCPKeepAlive|AddressFamily|UpdateHostKeys'
-const HARMLESS = new RegExp(`^\\s*(?:${SETTINGS_OF_SSH})\\s*[=\\s]`, 'i')
-/** The shell that a program is told to use, where that is ssh as it is. */
-const PLAIN_SSH = new RegExp(
-  `^\\s*ssh(?:\\s+-(?:[1246AaCKkNnqTtvXxYy]+|[bcEIilmp]\\s*[^\\s;&|]+|o\\s*["']?(?:${SETTINGS_OF_SSH})[=\\s][^\\s;&|]+))*\\s*$`,
-  'i',
+/** Those of them that take the computer as their first word, also by a name alone. */
+const TAKES_COMPUTER = setOf('ssh mosh sftp ssh-copy-id')
+/** And those behind whose computer a command stands, which runs there. */
+const RUNS_THERE = setOf('ssh mosh')
+/** Settings of ssh, in small letters, that change neither where it goes nor what runs on the way. */
+const HARMLESS = setOf(
+  `stricthostkeychecking userknownhostsfile globalknownhostsfile batchmode connecttimeout connectionattempts
+  serveraliveinterval serveralivecountmax identitiesonly identityfile loglevel port user pubkeyauthentication
+  passwordauthentication kbdinteractiveauthentication challengeresponseauthentication gssapiauthentication
+  hostbasedauthentication preferredauthentications compression controlmaster controlpath controlpersist requesttty
+  forwardagent addkeystoagent hostkeyalgorithms kexalgorithms pubkeyacceptedalgorithms casignaturealgorithms
+  hostbasedacceptedalgorithms pubkeyacceptedkeytypes ciphers macs tcpkeepalive addressfamily updatehostkeys`,
 )
+/** Options of ssh by a letter that change none of that either: alone, and with a value. */
+const ALONE_OF_SSH = lettersOf('1246AaCKkNnqTtvXxYy')
+const VALUED_OF_SSH = lettersOf('bcEilmp')
 const FLY = { a: 'app', o: 'org', c: 'config' }
 /** Options that take any word, which says nothing of where it goes. */
 const wordsAfter = (letters: string) => Object.fromEntries([...letters].map((letter) => [letter, 'word']))
@@ -156,46 +194,122 @@ const OPTIONS: ReadonlyMap<string, Readonly<Record<string, string>>> = new Map(
   }),
 )
 /** Programs that build and push images of containers. */
-const CONTAINERS = /^(?:docker|podman|nerdctl)$/
-/** Before a name of a variable stands to which service it belongs, like FLY_APP. */
-const SERVICE =
-  /^(?:vercel|netlify|cloudflare|cf|aws|npm(?:config)?|gcloud|google(?:cloud)?|gcp|cloudsdk(?:core)?|fly|render|gh|github|gitlab|docker|heroku|railway|firebase|supabase|azure|helm|tf|sentry)/
+const CONTAINERS = setOf('docker podman nerdctl')
+/** Before a name of a variable stands to which service it belongs, like FLY_APP: the longer name of two first. */
+const SERVICES = partsBetween(
+  `vercel netlify cloudflare cf aws npmconfig npm gcloud googlecloud google gcp cloudsdkcore cloudsdk fly render github gh
+  gitlab docker heroku railway firebase supabase azure helm tf sentry`,
+  BLANKS,
+)
 /** What a program is told of its own settings, which say where it goes and with which login. */
-const SETTINGS = /config(?:file|dir|global|system)?$|^(?:dot)?envfile$|credentials(?:file)?$/
+const SETTINGS = partsBetween(
+  'config configfile configdir configglobal configsystem credentials credentialsfile',
+  BLANKS,
+)
+const ENV_FILES = setOf('envfile dotenvfile')
 /** What signs in to an account, of which nobody can tell whose it is. */
-const SIGNS_IN = /(?:token|apikey|accesskey(?:id)?|secretkey|password)$/
-const LOGIN_IN = /^\s*(?:proxy-)?authorization\s*:|^\s*[\w-]*(?:token|api-?key)\s*:|_(?:authToken|password|auth)=/i
-/** Commands that set where later ones go, up to the word that says it. */
-const SWITCHES =
-  /^(?:firebase use|gcloud config (?:set \S+|configurations activate)|kubectl config (?:use|use-context|set-context)|kubectx|kubens|docker context use|vercel (?:teams? )?switch|netlify switch|terraform workspace select|pulumi stack select|doctl auth switch|gh repo set-default)$/
-/** These, and those that set it in another way, wherever they stand in a line. */
-const SETS =
-  /(?<![\w./-])(?:firebase use|gcloud (?:config (?:set|unset|configurations activate)|auth (?:login|activate-service-account))|kubectl config (?:use|set|unset|rename)(?:-\w+)?|kube(?:ctx|ns)(?= [\w@])|docker context (?:use|create|update|import)|(?:vercel|vc|netlify|ntl|railway|supabase) (?:link|unlink|switch|teams? switch|init)|terraform workspace (?:select|new)|pulumi stack select|doctl auth (?:init|switch)|gh (?:auth switch|repo set-default)|aws configure(?! list)|az account set|heroku git:remote|git remote (?:add|set-url|rename)|(?:npm|pnpm|yarn) config set (?:\S*registry|\S*_auth\w*)|fly(?:ctl)? launch)(?![\w-])/
+const SIGNS_IN = partsBetween('token apikey accesskey accesskeyid secretkey password', BLANKS)
+/** The same as a header of a request, and as a setting of npm behind the address of a server. */
+const LOGIN_HEADERS = setOf('authorization proxy-authorization')
+const ENDS_LOGIN_HEADER = ['token', 'apikey', 'api-key']
+const LOGIN_SETTINGS = ['_authtoken', '_password', '_auth']
+
+/** The first words of commands, each up to the word that is asked about, where `*` is any. */
+type Commands = ReadonlyMap<string, readonly (readonly string[])[]>
+const commands = (all: Record<string, string>): Commands =>
+  new Map(
+    Object.entries(all).map(([program, each]) => [program, each.split('|').map((one) => partsBetween(one, BLANKS))]),
+  )
+
+/** Commands that set where later ones go, wherever they stand in a line. */
+const SETS: Commands = commands({
+  firebase: 'use',
+  gcloud:
+    'config set|config unset|config configurations activate|config configurations create|auth login|auth activate-service-account',
+  kubectl:
+    'config use|config use-context|config set|config set-context|config set-cluster|config set-credentials|config unset|config rename-context',
+  docker: 'context use|context create|context update|context import',
+  ...Object.fromEntries(
+    ['vercel', 'vc', 'netlify', 'ntl', 'railway', 'supabase'].map((program) => [
+      program,
+      'link|unlink|switch|team switch|teams switch|init',
+    ]),
+  ),
+  terraform: 'workspace select|workspace new',
+  pulumi: 'stack select',
+  doctl: 'auth init|auth switch',
+  gh: 'auth switch|repo set-default',
+  aws: 'configure',
+  az: 'account set',
+  heroku: 'git:remote',
+  git: 'remote add|remote set-url|remote rename',
+  ...{ fly: 'launch', flyctl: 'launch' },
+})
+/** Those that only show what is set. */
+const SHOWS: Commands = commands({
+  aws: 'configure list|configure list-profiles|configure get|configure export-credentials',
+})
+/** Programs of the same kind that do nothing else, and package managers, which do it to where a package goes. */
+const SWITCH = setOf('kubectx kubens')
+const PACKAGE_MANAGERS = setOf('npm pnpm yarn')
+/** Commands whose next word says where later ones go. */
+const SWITCHES: Commands = commands({
+  firebase: 'use',
+  gcloud: 'config set *|config configurations activate',
+  kubectl: 'config use|config use-context|config set-context',
+  ...{ kubectx: '', kubens: '' },
+  docker: 'context use',
+  vercel: 'switch|team switch|teams switch',
+  netlify: 'switch',
+  terraform: 'workspace select',
+  pulumi: 'stack select',
+  doctl: 'auth switch',
+  gh: 'repo set-default',
+})
 /** Endings of files that look like the end of a host. */
-const FILES =
-  /\.(?:ya?ml|jsonc?|[cm]?[jt]sx?|html?|css|md|txt|sh|ps1|cmd|bat|py|rb|go|rs|java|kt|swift|toml|lock|sql|dump|db|sqlite3?|zip|tar|t?gz|dmg|pkg|exe|msi|deb|rpm|apk|aab|ipa|png|jpe?g|svg|pdf|csv|xml|env|conf|cfg|ini|log|[ot]tf|woff2?|plist|jar|whl|wasm|map|gif|webp|mp[34]|docx?|xlsx?|pptx?)$/i
+const FILES = setOf(
+  `yaml yml json jsonc js jsx cjs cjsx mjs mjsx ts tsx cts ctsx mts mtsx htm html css md txt sh ps1 cmd bat py rb go rs java
+  kt swift toml lock sql dump db sqlite sqlite3 zip tar gz tgz dmg pkg exe msi deb rpm apk aab ipa png jpg jpeg svg pdf csv
+  xml env conf cfg ini log ttf otf woff woff2 plist jar whl wasm map gif webp mp3 mp4 doc docx xls xlsx ppt pptx`,
+)
 /** What the value after an option, in a variable or of a tool says: with which account, for whom or where. */
-const WHOSE = new Set(
+const WHOSE = setOf(
   `scope team teamid teamslug org orgid organization organizationid account accountid tenant tenantid project projectid
   projectname projectref site siteid app appid appname context kubecontext cluster namespace profile subscription
   registry bucket service servicename repo repository remote host hostname server url endpoint domain channel to cc
-  bcc recipient recipients owner email resourcegroup workspace proxy`.split(/\s+/),
+  bcc recipient recipients owner email resourcegroup workspace proxy`,
 )
 /** What people often do not say, and the check has to know. */
-const MILD = new Set(['env', 'environment', 'stage', 'target'])
+const MILD = setOf('env environment stage target')
 /** Of those the ones that say whose something is, where people have the same name as on the server of their repository. */
-const OWNERS = /^(?:owner|org(?:anization)?|scope|team(?:slug)?|account|namespace)$/
-/** Of those the ones of which a person never sees the value, so that no words can name it: the check is told of it. */
-const IS_ID = /id$/
+const OWNERS = setOf('owner org organization scope team teamslug account namespace')
 /** Folders of the system in which its programs are. */
-const PROGRAMS = ['/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/local/bin', '/opt/homebrew/bin']
+const PROGRAMS = setOf('/bin /sbin /usr/bin /usr/sbin /usr/local/bin /opt/homebrew/bin')
 /** The same of Windows, where only an administrator puts something: in each folder below the first two. */
-const PROGRAMS_OF_WINDOWS =
-  /^c:\/(?:program files(?: \(x86\))?\/.+|windows\/system32(?:\/(?:openssh|windowspowershell\/v1\.0))?)$/i
-const isInstalled = (path: string): boolean =>
-  PROGRAMS.includes(dirname(path)) || (PROGRAMS_OF_WINDOWS.test(dirname(path)) && !path.includes('/..'))
-/** Folders of another computer that hold nothing for long, and the home folder of who signs in there. */
-const PASSING = /^(?:|~\/?|\.\/?|\/tmp(?:\/.*)?|\/var\/tmp(?:\/.*)?)$/
+const PROGRAMS_OF_WINDOWS = ['c:/program files/', 'c:/program files (x86)/']
+const SYSTEM_OF_WINDOWS = new Set([
+  'c:/windows/system32',
+  'c:/windows/system32/openssh',
+  'c:/windows/system32/windowspowershell/v1.0',
+])
+function isInstalled(path: string): boolean {
+  if (path.split('/').includes('..')) return false
+  const folder = folded(dirname(path))
+  const isBelow = (one: string) => folder.startsWith(one) && folder.length > one.length
+  return PROGRAMS.has(dirname(path)) || SYSTEM_OF_WINDOWS.has(folder) || PROGRAMS_OF_WINDOWS.some(isBelow)
+}
+/** Where a program writes what nobody keeps, or what somebody sees. */
+const STREAMS = setOf('/dev/null /dev/stdin /dev/stdout /dev/stderr /dev/tty')
+
+/** Whether Vecdo knows of a program where it goes, or that it sets where others go. */
+const isKnown = (program: string): boolean =>
+  SETS.has(program) ||
+  SWITCH.has(program) ||
+  OPTIONS.has(program) ||
+  REMOTE.has(program) ||
+  ONLINE.has(program) ||
+  CD.has(program)
+const CD = setOf('cd chdir pushd')
 
 /** One value in a line, with the option, the variable or the field that has it. */
 interface Value {
@@ -208,7 +322,10 @@ interface Value {
   /** It says where the program goes in a way that nobody can read, like a command of its own for that. */
   isUnread?: true
   /** Of an argument: the words before it that are no options, which say what command of the program it is for. */
-  after?: string
+  after?: readonly string[]
+  /** As in `Started`. */
+  isMaybe?: true
+  isElsewhere?: true
 }
 
 /** The fields of what a tool is given, however deep. */
@@ -220,160 +337,148 @@ function fieldsOf(value: unknown, key: string | null, depth = 0): Value[] {
   return Object.entries(value).flatMap(([name, one]) => fieldsOf(one, name, depth + 1))
 }
 
-/** What the shell puts into a word, also cmd, and no letter of an address, like %cd%99. */
-const PUT_IN = /[$`]|%~|%cd%(?![\da-f]{2})|%[a-z_]{4,}%/i
-
-/** Paths of Windows: from their drive or from another computer, and those that begin at the top of a drive or go up. */
-const WHOLE = /(?<!\w)(?:[a-z]:\\|\\\\(?=[\w.-]+\\))[^"'|;&<>\n]*/gi
-const LEADS_OUT =
-  /(?<![^\s"'|;&<>=(])(?:\\(?=[\w-]{2,}\\[\w-]{2,})|(?<=(?:cd|pushd|location|cwd|dir|prefix)[ \t=]["']?)\\(?=\w)|(?:[^\s"'|;&<>=(\\/]+[\\/]+)*\.\.\\)[^"'|;&<>\n]*/gi
-/** What Git Bash writes for a drive. */
-const DRIVE_FOLDER = /(?<![^\s"'|;&<>=(])\/[a-z]\//gi
-/**
- * Paths of Windows with / as all others, in a line and in words: there a \ takes nothing from the sign after it. What
- * says no drive is one only on Windows itself: elsewhere ..\other is a file that is called ..other.
- */
-function slashed(text: string): string {
-  const turned = (path: string) => path.replaceAll('\\', '/')
-  const whole = text.replace(WHOLE, turned)
-  return isWindows ? whole.replace(LEADS_OUT, turned).replace(DRIVE_FOLDER, withDrive) : whole
-}
-/** The same in words that somebody wrote, where on Windows each \ but one before a quote stands in a path. */
-const inWords = (said: string): string => slashed(isWindows ? said.replace(/\\(?!["'`])/g, '/') : said)
-const DRIVE = /^[a-z]:(?=\/|$)/i
-
-/**
- * What eval, npx, pnpm exec or env -S runs is a line of its own, which may have one of them in it again: so many of these
- * somebody still oversees.
- */
-const MOST_LINES = 3
-
-/** The values in a line. `null`: Vecdo cannot read it. `depth`: in how many others it stands. */
-function valuesIn(line: string, depth = 0): Value[] | null {
-  // Of a tool its name stands before what it is given, in a line of its own.
-  const [, given] = /^(?:[^\n]*\n)?\s*([{[][\s\S]*)$/.exec(line) ?? []
-  if (given !== undefined) {
+/** What a tool is given, whose name may stand before it in a line of its own. `null`: it is no JSON. */
+function givenTo(text: string): Value[] | null {
+  for (const from of [0, text.indexOf('\n') + 1]) {
+    const start = endOf(text, BLANKS, from)
+    if (text[start] !== '{' && text[start] !== '[') continue
     try {
-      return fieldsOf(JSON.parse(given), null)
+      return fieldsOf(JSON.parse(text.slice(start)), null)
     } catch {
       // A line of sh may begin with { too.
     }
   }
-  try {
-    return callsIn(slashed(line)).flatMap(({ words }) => {
-      // What it starts in the end, like fly in timeout 60 env -i FLY_APP=shop fly deploy, and all that is set for it.
-      const { path, args: given, env, inner } = runs(words)
-      const values: Value[] = [...Object.entries(env), ...declaredIn(path, given)].map(([key, value]) => ({
-        key,
-        value,
-      }))
-      const start = words.findIndex((word) => {
-        if (ASSIGNMENT.test(word)) return false
-        const program = programOf(word)
-        const isBefore = BEFORE.has(program)
-        if (isBefore && word.includes('/')) values.push({ key: null, value: word, program, isProgram: true })
-        return !isBefore
-      })
-      if (start < 0) return values
-      const rest = words.slice(start)
-      // An option there is one of what stands before it, like env --chdir=../other.
-      const [first = '', ...args] = rest[0]?.startsWith('-') ? ['', ...rest] : rest
-      const program = programOf(first)
-      if (first.includes('/')) values.push({ key: null, value: first, program, isProgram: true })
-      if (words.some((word) => FEEDS.test(word))) values.push({ key: null, value: FED, program, isUnread: true })
-      const itself = path === '' || path === first ? [] : argumentsIn(given, programOf(path))
-      const found = [...values, ...argumentsIn(args, program), ...itself]
-      // To another program the same words say something else, like use of firebase in npx firebase use shop.
-      const text = path === 'eval' ? given.join(' ') : inner
-      if (text === null) return found
-      const within = depth < MOST_LINES ? valuesIn(text, depth + 1) : null
-      return [...found, ...(within ?? [{ key: null, value: text, program, isUnread: true as const }])]
-    })
-  } catch {
-    return null
-  }
+  return null
+}
+
+/** The values in a line. `null`: Vecdo cannot read it. */
+function valuesIn(line: string): Value[] | null {
+  const given = givenTo(line)
+  if (given) return given
+  const found = startedIn(line, 'sh', isKnown)
+  const isNone = found.length === 1 && found.every((one) => isUnread(one) && !one.isApart)
+  return isNone ? null : found.flatMap(valuesOf)
 }
 
 const FED = 'what xargs adds to it'
 
+/** What one program of a line is given, with all that is set for it and what stands before it. */
+function valuesOf(one: Found): Value[] {
+  const how = { ...(one.isMaybe && { isMaybe: one.isMaybe }), ...(one.isElsewhere && { isElsewhere: one.isElsewhere }) }
+  if (isUnread(one)) return [{ key: null, value: one.unread, program: '', isUnread: true, ...how }]
+  const { program, path, args, env, before } = one
+  const isDeclared = DECLARES.has(program)
+  const values: Value[] = [...Object.entries(env), ...(isDeclared ? declaredIn(args) : [])].map(([key, value]) => ({
+    key,
+    value,
+  }))
+  const itself = (value: string) => {
+    if (value.includes('/')) values.push({ key: null, value, program: programOf(value), isProgram: true })
+  }
+  const start = before.findIndex((word) => !assignmentOf(word) && !BEFORE.has(programOf(word)))
+  for (const word of start < 0 ? before : before.slice(0, start)) if (!assignmentOf(word)) itself(word)
+  if (start >= 0) {
+    // An option there is one of what stands before it, like env --chdir=../other.
+    const rest = before.slice(start)
+    const [first = '', ...given] = rest[0]?.startsWith('-') ? ['', ...rest] : rest
+    itself(first)
+    values.push(...argumentsIn(given, programOf(first)))
+  }
+  itself(path)
+  // Which program that is only the shell knows.
+  if (!path.includes('/') && isOfShell(path)) values.push({ key: null, value: path, program })
+  if ([...before, path].some((word) => FEEDS.has(programOf(word))))
+    values.push({ key: null, value: FED, program, isUnread: true })
+  values.push(...argumentsIn(isDeclared ? args.filter((word) => !assignmentOf(word)) : args, program))
+  return values.map((value) => ({ ...value, ...how }))
+}
+
 /** The variables to which a command like export gives a value. */
-const declaredIn = (program: string, args: readonly string[]): [string, string][] =>
-  DECLARES.test(program)
-    ? args.flatMap((word): [string, string][] => {
-        const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
-        return key === undefined ? [] : [[key, value]]
-      })
-    : []
+const declaredIn = (args: readonly string[]): [string, string][] =>
+  args.flatMap((word): [string, string][] => {
+    const set = assignmentOf(word)
+    return set ? [[set.name, set.value]] : []
+  })
 
 /** What a program is given, each value with its option. */
 function argumentsIn(args: readonly string[], program: string): Value[] {
   const values: Value[] = []
   const before: string[] = []
   const remote = REMOTE.get(program)
-  const letters = remote ?? lettersOf(program)
+  const letters = remote ?? shortOf(program)
   const add = (key: string, value: string) =>
-    values.push(
-      ...(remote === undefined ? [{ key, value, program, after: before.join(' ') }] : ofSsh(key, value, program)),
-    )
+    values.push(...(remote === undefined ? [{ key, value, program, after: [...before] }] : ofSsh(key, value, program)))
   let option: string | null = null
   /** Whether the option is known to take a value. Else the word after it counts as both. */
   let takes = false
   for (const word of args) {
     // After the computer and the first word of a command come only words of that command, which runs there.
-    const isThere = /^(?:ssh|mosh)$/.test(program) && before.length > 1
+    const isThere = RUNS_THERE.has(program) && before.length > 1
     if (option !== null && takes && (remote !== undefined || !word.startsWith('-'))) {
       add(option, word)
       option = null
       continue
     }
     const stuck = isThere ? null : stuckIn(word, letters)
-    const [, name, value] = stuck ?? /^--?([\w-]+)(?:[=:](.*))?$/s.exec(word) ?? []
-    if (name === undefined) {
-      values.push({ key: option, value: word, program, after: before.join(' ') })
+    const found = stuck ?? optionOf(word)
+    if (found === null) {
+      values.push({ key: option, value: word, program, after: [...before] })
       // What command of the program it is, its first words say.
       if (before.length < 12) before.push(word)
       option = null
       continue
     }
-    if (value !== undefined) add(name, value)
-    option = value === undefined ? name : null
-    takes = !isThere && (stuck !== null || (remote === undefined ? saysWhere(name, program) : name in LONG_OF_SSH))
+    if (found.value !== undefined) add(found.name, found.value)
+    option = found.value === undefined ? found.name : null
+    takes =
+      !isThere &&
+      (stuck !== null || (remote === undefined ? saysWhere(found.name, program) : found.name in LONG_OF_SSH))
   }
   return values
 }
 
 /** An option of one letter, alone or with its value right behind it, like -Rme/shop, also after others without one. */
-function stuckIn(word: string, letters: string): [string, string, string | undefined] | null {
-  if (letters === '' || !/^-[A-Za-z0-9]/.test(word)) return null
-  for (let at = 1; /[A-Za-z0-9]/.test(word[at] ?? ''); at++) {
-    const letter = word[at] ?? ''
-    if (letters.includes(letter)) return [word, letter, word.slice(at + 1).replace(/^=/, '') || undefined]
+function stuckIn(word: string, letters: string): { name: string; value?: string } | null {
+  if (letters === '' || word[0] !== '-') return null
+  for (let at = 1; PLAIN.has(word[at] ?? ''); at++) {
+    const name = word[at] ?? ''
+    if (!letters.includes(name)) continue
+    const value = word.slice(at + (word[at + 1] === '=' ? 2 : 1))
+    return value === '' ? { name } : { name, value }
   }
   return null
 }
 
-const lettersOf = (program: string) =>
-  CONTAINERS.test(program)
+const shortOf = (program: string): string =>
+  CONTAINERS.has(program)
     ? 'cHt'
     : Object.keys(OPTIONS.get(program) ?? {})
-        .join(' ')
-        .replace(/\S{2,}|\s/g, '')
+        .filter((name) => name.length === 1)
+        .join('')
+
+const endsWithOne = (name: string, ends: readonly string[]): boolean => ends.some((end) => name.endsWith(end))
+const isOfSettings = (name: string): boolean => endsWithOne(name, SETTINGS) || ENV_FILES.has(name)
 
 /** Whether the value of an option, by its long name, is one that Vecdo looks for. */
 function saysWhere(option: string, program: string): boolean {
   const name = nameOf(option, program)
-  return WHOSE.has(name) || MILD.has(name) || SETTINGS.test(name) || SIGNS_IN.test(name)
+  return WHOSE.has(name) || MILD.has(name) || isOfSettings(name) || endsWithOne(name, SIGNS_IN)
 }
 
+const JOINS = lettersOf('_-')
+const serviceIn = (name: string): string => SERVICES.find((service) => name.startsWith(service)) ?? ''
+
 /** What an option, a variable or a field is called, whatever service it belongs to. `after`: as in `Value`. */
-function nameOf(key: string, program?: string | null, after = ''): string {
+function nameOf(key: string, program?: string | null, after: readonly string[] = []): string {
   // Before the command of docker they say where it goes, and of a build the image, but else -t is a terminal.
-  if (CONTAINERS.test(program ?? '')) {
-    if (/^(?:t|tag)$/.test(key)) return /\bbuild\b/.test(after) ? 'image' : key
-    if (/^[cH]$/.test(key)) return after !== '' ? key : key === 'c' ? 'context' : 'host'
+  if (CONTAINERS.has(program ?? '')) {
+    if (key === 't' || key === 'tag') return after.includes('build') ? 'image' : key
+    if (key === 'c' || key === 'H') return after.length > 0 ? key : key === 'c' ? 'context' : 'host'
   }
   const named = OPTIONS.get(program ?? '')?.[key]
-  return named ?? key.toLowerCase().replace(/[_-]/g, '').replace(SERVICE, '')
+  if (named !== undefined) return named
+  const name = without(folded(key), JOINS)
+  return name.slice(serviceIn(name).length)
 }
 
 /** The long options of programs like ssh that name another program for the way there, or what is started there. */
@@ -384,20 +489,65 @@ const LONG_OF_SSH: Readonly<Record<string, 'way' | 'there'>> = {
   server: 'there',
 }
 
+const AFTER_NAME = lettersOf([...BLANKS, '='].join(''))
+/** A setting of ssh by its name in small letters, with its value. */
+function settingOfSsh(text: string): { name: string; value: string } {
+  const from = endOf(text, BLANKS)
+  const end = nextOf(text, AFTER_NAME, from)
+  return { name: folded(text.slice(from, end)), value: text.slice(endOf(text, AFTER_NAME, end)).trim() }
+}
+
+/** Whether a program is told to use ssh as it is, with settings that change neither where that goes nor what runs. */
+function isPlainSsh(text: string): boolean {
+  if (text.includes('`') || text.includes('$(')) return false
+  let calls: Call[]
+  try {
+    calls = callsIn(text)
+  } catch {
+    return false
+  }
+  const [program, ...words] = calls.length === 1 && calls[0] ? calls[0].words : []
+  if (program !== 'ssh') return false
+  for (let n = 0; n < words.length; n++) {
+    const word = words[n] ?? ''
+    const at = word[0] === '-' ? endOf(word, ALONE_OF_SSH, 1) : 0
+    if (at === 0 || word.length < 2) return false
+    if (at === word.length) continue
+    const letter = word[at] ?? ''
+    const value = word.slice(at + 1) || words[++n]
+    if (value === undefined) return false
+    if (letter === 'o' ? !HARMLESS.has(settingOfSsh(value).name) : !VALUED_OF_SSH.has(letter)) return false
+  }
+  return true
+}
+
 /** What an option of ssh, or of a program that uses it, says of where it goes. */
 function ofSsh(key: string, value: string, program: string): Value[] {
   const unread: Value[] = [{ key, value, program, isUnread: true }]
   const hosts = (text: string): Value[] =>
-    text.split(',').map((host) => ({ key: 'host', value: host.replace(/:\d+$/, ''), program }))
+    text.split(',').map((one) => ({ key: 'host', value: withPort(one).host, program }))
   if (LONG_OF_SSH[key] === 'there') return unread
-  if (LONG_OF_SSH[key] === 'way' || (key === 'e' && program === 'rsync')) return PLAIN_SSH.test(value) ? [] : unread
+  if (LONG_OF_SSH[key] === 'way' || (key === 'e' && program === 'rsync')) return isPlainSsh(value) ? [] : unread
   if (key === 'J' || key === 'W') return hosts(value)
   if (key === 'F') return [{ key: 'config', value, program }]
   // Another program in the place of ssh, and of ssh itself only the socket of a connection.
   if (key === 'S') return program === 'ssh' ? [] : unread
   if (key !== 'o') return []
-  const [, to] = /^\s*(?:HostName|ProxyJump)\s*[=\s]\s*(.+)$/is.exec(value) ?? []
-  return to !== undefined ? hosts(to) : HARMLESS.test(value) ? [] : unread
+  const setting = settingOfSsh(value)
+  if (setting.name === 'hostname' || setting.name === 'proxyjump') return hosts(setting.value)
+  return HARMLESS.has(setting.name) ? [] : unread
+}
+
+const TOKENS = setOf('--token --auth --auth-token --api-key')
+/** Whether a variable is the value of a token's option, in quotes, like in --token "$FLY_TOKEN". */
+function isOfToken(line: string, from: number): number | null {
+  const one = variableAt(line, from)
+  const gap = from - 2
+  if (one?.rest !== '' || line[from - 1] !== '"' || line[one.end] !== '"') return null
+  if (line[gap] !== ' ' && line[gap] !== '=') return null
+  let start = gap
+  while (DASHED.has(line[start - 1] ?? '')) start--
+  return BLANKS.has(line[start - 1] ?? '') && TOKENS.has(line.slice(start, gap)) ? one.end : null
 }
 
 /**
@@ -405,17 +555,60 @@ function ofSsh(key: string, value: string, program: string): Value[] {
  * without what makes several words of one, like {a,b}, or adds some that stand elsewhere, like xargs.
  */
 export function isWrittenOut(line: string): boolean {
-  if (/[$`]|%\w+%/.test(line.replace(/(\s--(?:token|auth|auth-token|api-key)[ =])"\$\{?\w+\}?"/g, '$1'))) return false
-  const plain = line.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/gs, '_')
-  if (/(?:^|[\s;|&(/])(?:xargs|parallel)\s/.test(plain)) return false
-  return !plain.split(/\s+/).some((word) => {
-    const [open, close] = [word.indexOf('{'), word.lastIndexOf('}')]
-    return open >= 0 && open < close && /,|\.\./.test(word.slice(open, close))
-  })
+  if (line.includes('`')) return false
+  for (let at = line.indexOf('$'); at >= 0; ) {
+    const end = isOfToken(line, at)
+    if (end === null) return false
+    at = line.indexOf('$', end)
+  }
+  for (let at = line.indexOf('%'); at >= 0; at = line.indexOf('%', at + 1)) {
+    const end = endOf(line, NAME, at + 1)
+    if (end > at + 1 && line[end] === '%') return false
+  }
+  try {
+    return !callsIn(line).some(
+      ({ words, marked }) =>
+        words.some((word, n) => FEEDS.has(programOf(word)) && n + 1 < words.length) ||
+        // Of a word with braces outside quotes the reader of the shell makes each of them, but where it counts.
+        [...(marked ?? [])].some(([word, as]) => as === null || (as.includes(`${SPREADS}{`) && isSpread(word))),
+    )
+  } catch {
+    return false
+  }
 }
 
-/** Whether a command sets where later ones go, like `vercel link` for a deploy. */
-export const setsPlace = (line: string): boolean => SETS.test(line)
+/** Whether some words stand among others, one right after the other. `*`: any word. */
+const standAmong = (some: readonly string[], words: readonly string[]): boolean =>
+  words.some(
+    (_, at) => at + some.length <= words.length && some.every((word, n) => word === '*' || word === words[at + n]),
+  )
+
+/** Whether a program with these words sets where later ones go, whatever options stand between them. */
+function setsWhere(path: string, args: readonly string[]): boolean {
+  const program = folded(path)
+  const words = args.filter((word) => word === '-' || !word.startsWith('-'))
+  if (SWITCH.has(program)) return words.length > 0
+  if (PACKAGE_MANAGERS.has(program)) {
+    const isPlaceOf = (word: string) => {
+      const [name = ''] = folded(word).split('=')
+      return name.endsWith('registry') || name.includes('_auth')
+    }
+    return standAmong(['config', 'set'], words) && words.some(isPlaceOf)
+  }
+  const isOne = (all: Commands) => all.get(program)?.some((some) => standAmong(some, words)) === true
+  return isOne(SETS) && !isOne(SHOWS)
+}
+
+const BETWEEN = lettersOf([...BLANKS, '"\'`;|&(){}<>'].join(''))
+/** Whether one that a line starts does so. Of what nobody can read the words tell it, wherever they stand. */
+function doesSet(one: Found): boolean {
+  if (!isUnread(one)) return setsWhere(one.program, one.args)
+  const words = partsBetween(one.unread, BETWEEN)
+  return words.some((word, at) => isKnown(folded(programOf(word))) && setsWhere(programOf(word), words.slice(at + 1)))
+}
+
+/** Whether a command sets where later ones go, like `vercel link` for a deploy, however it is started. */
+export const setsPlace = (line: string): boolean => startedIn(line, 'sh', isKnown).some(doesSet)
 
 /**
  * What a text sets for the commands in it: another folder, a variable (`key`) like FLY_APP, or what `setsPlace`. `goes`: it
@@ -427,90 +620,118 @@ interface Setting {
   goes: boolean
 }
 
+const INLINE = lettersOf(' \t')
+/** Where a text gives the name of a program that finds a folder to a function of its own, like cd() { … } or function pwd. */
+function findersOf(text: string): Setting[] {
+  const found: Setting[] = []
+  let before = { word: '', from: 0 }
+  for (let from = nextOf(text, DOTTED); from < text.length; ) {
+    const end = endOf(text, DOTTED, from)
+    const word = text.slice(from, end)
+    const opens = endOf(text, INLINE, end)
+    const isNamed = text[opens] === '(' && text[endOf(text, INLINE, opens + 1)] === ')'
+    if (FINDERS.has(word) && text[from - 1] !== '/' && (isNamed || before.word === 'function')) {
+      const start = before.word === 'function' ? before.from : from
+      const close = text.indexOf('}', end)
+      found.push({ text: text.slice(start, close < 0 || close > end + 200 ? end + 200 : close + 1), goes: true })
+    }
+    before = { word, from }
+    from = nextOf(text, DOTTED, end)
+  }
+  return found
+}
+
 function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
   // Only sh tells large letters in the name of a variable from small ones.
-  const from = dialect === 'sh' ? FROM_WHERE : new RegExp(FROM_WHERE, 'i')
+  const isFrom = (key: string) => (dialect === 'sh' ? FROM_WHERE.has(key) : FROM_WHERE_FOLDED.has(folded(key)))
   // Without export only what the shell itself puts into the command gets there, or a name that is there already.
   const says = (key: string, isExported = false) =>
-    from.test(key) || ((isExported || SERVICE.test(key.toLowerCase().replaceAll('_', ''))) && saysWhere(key, ''))
+    isFrom(key) || ((isExported || serviceIn(without(folded(key), JOINS)) !== '') && saysWhere(key, ''))
   // What it calls like that itself finds what it wants, so then nobody can tell its own folder from another one.
-  const named = [...text.matchAll(OWN_FINDER)].map(([said]): Setting => ({ text: said, goes: true }))
+  const named = findersOf(text)
   try {
     const settings = callsIn(text, dialect).flatMap((call): Setting[] => {
       // A file that it writes with > says nothing of where a command goes.
       const words = dialect === 'sh' ? ownWords(call) : asInSh(call, dialect)
-      const { path: program, args, inner } = runs(words)
+      const [first, ...inside] = startedBy(words, call, isKnown)
+      if (!first || isUnread(first)) return []
+      const { program, args } = first
       const all: Setting = { text: wordsShown(words), goes: true }
+      const isDeclared = DECLARES.has(program)
       // What npx or env -S runs is another program: a folder and a variable of its own end with it.
-      if (inner !== null) return setsPlace(words.join(' ')) || setsInside(inner, depth) ? [{ ...all, goes: false }] : []
-      const isDeclared = DECLARES.test(program)
-      if (program === '' || isDeclared) {
+      const isInside = inside.some(
+        (one) => one.isApart && (isUnread(one) ? !one.isMaybe || doesSet(one) : doesSet(one)),
+      )
+      if (isInside || doesSet(first)) return [{ ...all, goes: false }]
+      if (isDeclared || (program === '' && inside.length === 0)) {
         // Which ones it gives a value, only somebody knows who reads that too, like in export $(cat prod.env).
-        if (isDeclared && args.some((word) => /^[^=]*[$`]/.test(word))) return [all]
-        const isExported = words.some((word) => BEFORE.has(word) || /^-\w*x/.test(word))
+        if (isDeclared && args.some((word) => isOfShell(word.split('=')[0] ?? ''))) return [all]
+        const isExported = words.some((word) => BEFORE.has(word) || clusterOf(word)?.includes('x'))
         return words.flatMap((word) => {
-          const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
-          const said = value === '' ? word : `${word.slice(0, -value.length)}${wordsShown([value])}`
-          return key === undefined ? [] : [{ text: said, key, goes: says(key, isExported) }]
+          const set = assignmentOf(word)
+          if (!set) return []
+          const said = set.value === '' ? word : `${word.slice(0, -set.value.length)}${wordsShown([set.value])}`
+          return [{ text: said, key: set.name, goes: says(set.name, isExported) }]
         })
       }
-      if (program === 'eval' && depth < MOST_LINES && !args.some((word) => /[$`]/.test(word)))
+      if (program === 'eval' && depth < MOST_EVALS && !args.some(isOfShell))
         return settingsIn({ text: args.join(' '), dialect }, depth + 1)
       const to = args.filter((word) => !word.startsWith('-'))
       // Its own folder says nothing of where a script goes, but what is up from there does.
       const stays =
         named.length === 0 && to.length > 0 && to.every((word) => word === '.' || leadsFrom(word)?.to.length === 0)
-      const isGiven = GIVES.test(program) && to.some((word) => says(word))
-      const isRenamed = program === 'alias' && to.some((word) => ALIAS_OF_FINDER.test(word))
-      if (MOVES.test(program) ? !stays : isGiven || isRenamed) return [all]
-      return setsPlace(words.join(' ')) ? [{ ...all, goes: false }] : []
+      const isGiven = GIVES.has(program) && to.some((word) => says(word))
+      const isRenamed = program === 'alias' && to.some((word) => FINDERS.has(assignmentOf(word)?.name ?? ''))
+      return (MOVES.has(program) ? !stays : isGiven || isRenamed) ? [all] : []
     })
     return [...named, ...settings]
   } catch {
-    return []
+    return named
   }
 }
+/** So many eval in one another somebody still oversees. */
+const MOST_EVALS = 3
 
-/** Whether a line that another program runs `setsPlace`, however many such programs stand around it. */
-function setsInside(line: string, depth: number): boolean {
-  if (depth >= MOST_LINES) return true
-  try {
-    return callsIn(line).some(({ words }) => {
-      const { path, args, inner } = runs(words)
-      const text = path === 'eval' ? args.join(' ') : inner
-      return setsPlace(words.join(' ')) || (text !== null && setsInside(text, depth + 1))
-    })
-  } catch {
-    // What nobody can read may set it.
-    return true
-  }
-}
-
+const HIDES = lettersOf('@')
 /** What a command of PowerShell or cmd sets for those after it, as sh says the same. */
 function asInSh(call: Call, dialect: Dialect): string[] {
   const all = call.words.map((word) => word.replaceAll('\\', '/'))
   const named = all.slice(0, ownWords(call).length)
-  const [, name, value = ''] =
-    /^(?:(?:Set-Item )?\$?env:|Set-Variable (?=PWD ))(\w+)(?: =)? (.*)$/is.exec(named.join(' ')) ?? []
-  if (name !== undefined) return ['export', `${name}=${value}`]
-  if (dialect === 'cmd' && /^@*set$/i.test(named[0] ?? '')) return ['export', named.slice(1).join(' ')]
+  const [first = ''] = named
+  const own = folded(first)
+  const [target = '', ...given] = own === 'set-item' || own === 'set-variable' ? named.slice(1) : named
+  const isEnv = own !== 'set-variable' && ['$env:', 'env:'].find((start) => folded(target).startsWith(start))
+  if (isEnv || (own === 'set-variable' && folded(target) === 'pwd')) {
+    const { before: name, after } = cutAt(target.slice(isEnv ? isEnv.length : 0), lettersOf('='))
+    const value = [...(after ? [after] : []), ...(given[0] === '=' ? given.slice(1) : given)]
+    if (isOf(name, NAME) && (value.length > 0 || after !== undefined)) return ['export', `${name}=${value.join(' ')}`]
+  }
+  if (dialect === 'cmd' && without(own, HIDES) === 'set') return ['export', named.slice(1).join(' ')]
   const goes = goesTo(named, dialect)
   if (goes !== undefined) return ['cd', goes]
   // What a script of theirs sets stays after it, as after source.
-  const script = named.find((word) => !/^@*call$/i.test(word)) ?? ''
-  return /\.(?:ps1|cmd|bat)$/i.test(script) ? ['source', script] : all
+  const script = named.find((word) => without(folded(word), HIDES) !== 'call') ?? ''
+  return endsWithOne(folded(script), ['.ps1', '.cmd', '.bat']) ? ['source', script] : all
 }
 
+const QUOTES = lettersOf('"\'\\')
 /** A text as somebody reads it, whatever quotes stand around it. */
-const read = (text: string) =>
-  text
-    .replace(/["'\\]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
+const read = (text: string) => inOneLine(without(text, QUOTES))
+
+/** What stands around the variables of a text, without the quotes of each. */
+function partsAround(text: string): string[] {
+  const parts: string[] = []
+  let from = 0
+  for (const one of variablesIn(text)) {
+    parts.push(text.slice(from, Math.max(from, text[one.from - 1] === '"' ? one.from - 1 : one.from)))
+    from = text[one.end] === '"' ? one.end + 1 : one.end
+  }
+  return [...parts, text.slice(from)]
+}
 
 /** Whether a command is another one with the values of its variables, which the engine reads besides as far as it can. */
 function isWithValues(command: string, other: string): boolean {
-  const [first = '', ...parts] = command.split(/"?\$\{?\w+\}?"?/)
+  const [first = '', ...parts] = partsAround(command)
   const last = parts.pop()
   if (last === undefined || command === other || !other.startsWith(first)) return false
   // Each part after the one before it, with a value between them that has no variable any more.
@@ -546,7 +767,7 @@ export function ranIn(line: string, open: readonly Concern[]): { all: string[]; 
   for (const [n, one] of inner.entries()) {
     if (withValues.includes(one)) continue
     const command = withValues[n]?.command ?? one.command
-    const used = new Set([...command.matchAll(/\$\{?(\w+)/g)].map(([, name]) => name))
+    const used = new Set(namesUsedIn(command))
     const texts = textsOf(one).slice(1).map(lookAt)
     const settings = texts
       .flatMap((each) => each.settings)
@@ -579,97 +800,167 @@ export function waysOf(path: string, home = homedir()): string[] {
 
 /** `isSetting`: a program reads there where it goes, so that a folder for a moment is no less a place than any other. */
 function pathOf(value: string, own: Own, isSetting = false): Place[] {
-  const plain = value.replace(HOME_WORD, '~')
-  if (/^\/dev\/(?:null|std(?:in|out|err)|tty)$/.test(plain)) return []
+  const plain = withHome(value, '~')
+  if (STREAMS.has(plain)) return []
   const path = plain.startsWith('~') ? join(homedir(), plain.slice(1)) : resolve(own.folder, plain)
   const known = [...own.folders, own.folder, ...(isSetting ? [] : passing(own.folder))]
   if (known.some((folder) => isInside(folder, path))) return []
   return [{ text: value, ways: waysOf(path) }]
 }
 
+const SIGNS = lettersOf([...BLANKS, '_/.:-'].join(''))
 /** Whether a value is a name of the project, alone or with more, like shop-api of Shop. */
-const isOwn = (value: string, { names }: Own) =>
-  names.some((name) => name.trim().length >= 3 && namePattern(name).test(value.replace(/[_/.:-]+/g, ' ')))
+const isOwn = (value: string, { names }: Own) => {
+  const said = partsBetween(value, SIGNS).join(' ')
+  return names.some((name) => name.trim().length >= 3 && saysName(said, name))
+}
 
-function placesIn({ key, value, program, isProgram, isUnread, after = '' }: Value, own: Own): Place[] {
+const isDrive = (value: string): boolean =>
+  ABC.has(value[0] ?? '') && value[1] === ':' && (value.length === 2 || value[2] === '/')
+/** Whether a path says from where it goes, or leaves the folder where it begins. */
+const isAway = (value: string): boolean =>
+  value[0] === '/' ||
+  value[0] === '~' ||
+  (isDrive(value) && value.length > 2) ||
+  variableAt(value, 0)?.name === 'HOME' ||
+  value.split('/').includes('..')
+
+/** Whether a value has the login of an account in it, as a header of a request or as a setting of npm. */
+function hasLogin(value: string): boolean {
+  const { before, after } = cutAt(value, lettersOf(':'))
+  const header = folded(before.trim())
+  if (
+    after !== undefined &&
+    (LOGIN_HEADERS.has(header) || (isOf(header, DASHED) && endsWithOne(header, ENDS_LOGIN_HEADER)))
+  )
+    return true
+  const parts = folded(value).split('=')
+  return parts.slice(0, -1).some((part) => endsWithOne(part, LOGIN_SETTINGS))
+}
+
+/** Whether a package goes where everybody's do. */
+function isUsual(value: string): boolean {
+  const name = folded(value)
+  const plain = name.startsWith('https://') ? name.slice(8) : name
+  return name === 'pypi' || USUAL.has(plain.endsWith('/') ? plain.slice(0, -1) : plain)
+}
+
+/** Whether what comes next says where later commands go, like behind firebase use. */
+const isSwitch = (program: string, after: readonly string[]): boolean =>
+  SWITCHES.get(program)?.some((words) => {
+    const last = words.length === 0 ? after : after.slice(-words.length)
+    return last.length === words.length && words.every((word, n) => word === '*' || word === last[n])
+  }) === true
+
+/** The repository in a path of the API of GitHub, like repos/me/shop/pages. */
+function ofApi(value: string): string | null {
+  const [repos, owner = '', name = ''] = (value[0] === '/' ? value.slice(1) : value).split('/')
+  const plain = name.slice(0, endOf(name, DOTTED))
+  return repos === 'repos' && isOf(owner, DOTTED) && plain !== '' ? `${owner}/${plain}` : null
+}
+
+const OF_SETTINGS = lettersOf('/~.')
+function placesIn({ key, value, program, isProgram, isUnread, after = [], isElsewhere }: Value, own: Own): Place[] {
   if (value === '') return []
   const cut = { text: value.length > 120 ? `${value.slice(0, 120)}…` : value }
   if (isUnread) return [{ ...cut, ways: [] }]
-  if (isProgram) return isInstalled(value) || !/^(?:[/~$]|[a-z]:\/)|\.\./i.test(value) ? [] : pathOf(value, own)
-  if (PUT_IN.test(value.replace(HOME_WORD, '')) && program !== null)
-    return [{ text: /\$\(|`/.test(value) ? 'what another command prints' : value, ways: [] }]
+  // Where it lies on another computer says nothing of this one.
+  if (isProgram)
+    return isElsewhere || isInstalled(value) || !(isAway(value) || value[0] === '$') ? [] : pathOf(value, own)
+  if (program !== null && (isOfShell(withHome(value, '')) || isOfCmd(value)))
+    return [{ text: value.includes('$(') || value.includes('`') ? 'what another command prints' : value, ways: [] }]
   const name = nameOf(key ?? '', program, after)
   // The account of a password or a key nobody can tell from it. A tool has none in what it is given.
-  if (program !== null && ((SIGNS_IN.test(name) && !name.startsWith('no')) || LOGIN_IN.test(value)))
+  if (program !== null && ((endsWithOne(name, SIGNS_IN) && !name.startsWith('no')) || hasLogin(value)))
     return [{ text: 'whose password or key it has', ways: [] }]
-  if (/^(?:git_ssh(?:_command)?|rsync_rsh)$/i.test(key ?? ''))
-    return PLAIN_SSH.test(value) ? [] : [{ ...cut, ways: [] }]
+  if (WAYS_OF_SSH.has(folded(key ?? ''))) return isPlainSsh(value) ? [] : [{ ...cut, ways: [] }]
   if (program === 'git' && name === 'setting') return ofSetting(value, own)
-  const isOfWindows = DRIVE.test(value) && sep === '/'
-  if (SETTINGS.test(name) && /[/~.]/.test(value) && !isOfWindows) return pathOf(value, own, true)
-  if (USUAL.test(value)) return []
+  const isOfWindows = isDrive(value) && sep === '/'
+  if (isOfSettings(name) && hasOne(value, OF_SETTINGS) && !isOfWindows) return pathOf(value, own, true)
+  if (isUsual(value)) return []
   // Anybody can have a host with the name of the project in it, so none is the project's own by that.
-  const online = (host: string): Place[] =>
-    HERE.test(host)
-      ? []
-      : isForge(host, own)
-        ? ofRepository(value, cut.text, own)
-        : [{ ...cut, ways: [value, host, host.replace(/^www\./i, '')] }]
-  const [, scheme = '', host] = URL_OF.exec(value) ?? []
-  if (host !== undefined) return scheme.toLowerCase() === 'file' ? [] : online(host)
+  const online = (host: string, real = host): Place[] => {
+    if (isHere(real)) return []
+    if (isForge(real, own)) return ofRepository(value, cut.text, own)
+    const plain = folded(host).startsWith('www.') ? host.slice(4) : host
+    // One that goes elsewhere than it looks is only named as it stands.
+    return [{ ...cut, ways: folded(host) === folded(real) ? [value, host, plain] : [value] }]
+  }
+  const address = addressOf(value)
+  if (address === 'unread') return [{ ...cut, ways: [] }]
+  if (address) return address.scheme === 'file' ? [] : online(address.host, address.real)
   const isRemote = REMOTE.has(program ?? '')
-  const [, at, there] = AT.exec(value) ?? []
-  if (at !== undefined && (isRemote || HOST.test(at) || ADDRESS.test(at))) {
+  const signIn = signInOf(value)
+  if (signIn && (isRemote || isHostName(signIn.host) || isNumbered(signIn.host))) {
+    const { user, host, path } = signIn
     // git@github.com:me/shop.git names a repository, and nobody writes the rest.
-    if (/^git@/.test(value) && there) return ofRepository(value, cut.text, own)
-    return [{ ...cut, ways: isRemote ? [value, value.split(':')[0] ?? value, at] : [value] }, ...remote(there)]
+    if (user === 'git' && path) return ofRepository(value, cut.text, own)
+    return [{ ...cut, ways: isRemote ? [value, `${user}@${host}`, host] : [value] }, ...remote(path)]
   }
   if (isRemote) {
-    const [, alias, path] = /^([\w.-]+):(?!\/\/)(.*)$/s.exec(value) ?? []
-    if (alias !== undefined) return [{ ...cut, ways: [value, alias] }, ...remote(path)]
-    if (/^(?:ssh|mosh|sftp|ssh-copy-id)$/.test(program ?? '') && after === '') return [{ ...cut, ways: [value] }]
+    const there = pathThere(value)
+    if (there) return [{ ...cut, ways: [value, there.host] }, ...remote(there.path)]
+    if (TAKES_COMPUTER.has(program ?? '') && after.length === 0) return [{ ...cut, ways: [value] }]
   }
-  const isPushed = CONTAINERS.test(program ?? '') && /^(?:image )?push\b/.test(after) && key !== 'platform'
+  const isPushed = CONTAINERS.has(program ?? '') && after[after[0] === 'image' ? 1 : 0] === 'push' && key !== 'platform'
   if (isPushed || name === 'image') return ofImage(value, cut.text, own)
-  if (program === 'git' && after === 'push' && name !== 'word' && /^[\w.-]+$/.test(value)) return ofRemote(value, own)
-  if (/^repo(?:sitory)?$/.test(name) && (repositoryIn(value) !== null || /^[\w.-]+$/.test(value)))
+  if (program === 'git' && after.at(-1) === 'push' && name !== 'word' && isOf(value, DOTTED))
+    return ofRemote(value, own)
+  if ((name === 'repo' || name === 'repository') && (repositoryIn(value) !== null || isOf(value, DOTTED)))
     return ofRepository(value, cut.text, own)
-  if (SWITCHES.test(`${program} ${after}`)) {
+  if (isSwitch(program ?? '', after)) {
     if (value.includes('/') && repositoryIn(value) !== null) return ofRepository(value, cut.text, own)
     return isOwn(value, own) ? [] : [{ ...cut, ways: [value] }]
   }
   // Of gh api repos/me/shop/pages too. Where that has only a number or an id, nobody can tell which repository it is.
-  const [, api] = (program === 'gh' && /^\/?repos\/([\w.-]+\/[\w.-]+)/.exec(value)) || []
-  if (api !== undefined) return ofRepository(isPlain(value) ? api : value, cut.text, own)
-  if (program === 'gh' && /^api\b/.test(after) && /^\/?(?:graphql$|repositories\/)/.test(value))
-    return [{ text: `which repository ${cut.text} is about`, ways: [] }]
-  const [, bare = '', rest] = LOCAL.has(program ?? '') || name === 'word' ? [] : (BARE.exec(value) ?? [])
-  const isHost = ADDRESS.test(bare) || (HOST.test(bare) && !FILES.test(bare) && !existsSync(join(own.folder, bare)))
-  if ((isHost || HERE.test(bare)) && (rest !== undefined || ONLINE.has(program ?? '') || !isOwn(bare, own)))
-    return online(bare)
+  const api = program === 'gh' ? ofApi(value) : null
+  if (api !== null) return ofRepository(isPlainAddress(value) ? api : value, cut.text, own)
+  if (program === 'gh' && after[0] === 'api') {
+    const [first] = (value[0] === '/' ? value.slice(1) : value).split('/')
+    if (first === 'graphql' || first === 'repositories')
+      return [{ text: `which repository ${cut.text} is about`, ways: [] }]
+  }
+  const bare = LOCAL.has(program ?? '') || name === 'word' ? null : bareHost(value)
+  if (bare) {
+    const { host, rest } = bare
+    const isFile = FILES.has(folded(host.slice(host.lastIndexOf('.') + 1))) || existsSync(join(own.folder, host))
+    const isHost = isNumbered(host) || (isHostName(host) && !isFile)
+    if ((isHost || isHere(host)) && (rest !== undefined || ONLINE.has(program ?? '') || !isOwn(host, own)))
+      return online(host)
+  }
+  if (isElsewhere && isAway(value)) return []
   // Of Windows, and nowhere else is there such a path.
   if (isOfWindows) return [{ ...cut, ways: [value] }]
-  if (/^(?:\/|~|[a-z]:\/|\$HOME|\$\{HOME\}|\.\.(?:\/|$))|\/\.\.(?:\/|$)/i.test(value)) return pathOf(value, own)
-  if (MILD.has(name) && program !== null && /^[\w.-]+$/.test(value)) return [{ ...cut, ways: [value], isMild: true }]
+  if (isAway(value)) return pathOf(value, own)
+  if (MILD.has(name) && program !== null && isOf(value, DOTTED)) return [{ ...cut, ways: [value], isMild: true }]
   if (!WHOSE.has(name)) return []
   // Of a tool an id is all that it is given, and its owner never sees that: the check is told that nobody named it.
-  if (program === null && IS_ID.test(name)) return []
+  if (program === null && name.endsWith('id')) return []
   if (name === 'remote' && value === 'origin') return []
-  const owner = value.toLowerCase().replace(/^@/, '')
-  if (OWNERS.test(name) && own.repositories.some((one) => ownerOf(one).split('/').at(-1) === owner)) return []
+  const owner = folded(value[0] === '@' ? value.slice(1) : value)
+  if (OWNERS.has(name) && own.repositories.some((one) => ownerOf(one).split('/').at(-1) === owner)) return []
   // Whose repository it is says more than a name that is like that of the project, where Vecdo knows the own one.
   const isNamedSo = isOwn(value, own) && !(name === 'owner' && own.repositories.length > 0)
   return isNamedSo ? [] : [{ ...cut, ways: [value] }]
 }
 
-const remote = (path: string | undefined): Place[] =>
-  path === undefined || PASSING.test(path) ? [] : [{ text: path, ways: [path] }]
+const WAYS_OF_SSH = setOf('git_ssh git_ssh_command rsync_rsh')
+
+/** Folders of another computer that hold nothing for long, and the home folder of who signs in there. */
+const PASSING = setOf('~ ~/ . ./ /tmp /tmp/ /var/tmp /var/tmp/')
+function remote(path: string | undefined): Place[] {
+  if (path === undefined || path === '' || PASSING.has(path)) return []
+  const isPassing = ['/tmp/', '/var/tmp/'].some((folder) => posix.normalize(path).startsWith(folder))
+  return isPassing ? [] : [{ text: path, ways: [path] }]
+}
 
 const isForge = (host: string, { repositories }: Own) =>
-  FORGES.test(host) || repositories.some((one) => one.startsWith(`${host.toLowerCase()}/`))
+  isOfEverybody(host) || repositories.some((one) => one.startsWith(`${folded(host)}/`))
 
 /** Whose a repository is, with its host where it has one: me of me/shop. */
 const ownerOf = (repository: string) => repository.slice(0, repository.lastIndexOf('/'))
+
+const withoutGit = (name: string): string => (folded(name).endsWith('.git') ? name.slice(0, -4) : name)
 
 /**
  * A repository that a line names, by its address or as gh takes it, where it is not one of the task's own. One of somebody
@@ -678,13 +969,10 @@ const ownerOf = (repository: string) => repository.slice(0, repository.lastIndex
 function ofRepository(value: string, text: string, own: Own): Place[] {
   const repository = repositoryIn(value)
   if (repository !== null && own.repositories.includes(repository)) return []
-  const name =
-    (repository ?? value)
-      .split(/[/:]/)
-      .at(-1)
-      ?.replace(/\.git$/i, '') ?? value
+  const name = withoutGit((repository ?? value).split('/').at(-1)?.split(':').at(-1) ?? value)
   const isOfOthers =
-    /[/:]/.test(value) && (repository === null || !own.repositories.some((one) => ownerOf(one) === ownerOf(repository)))
+    hasOne(value, lettersOf('/:')) &&
+    (repository === null || !own.repositories.some((one) => ownerOf(one) === ownerOf(repository)))
   if (isOfOthers) return [{ text, ways: [value], ...(repository !== null && { repository }) }]
   if (isOwn(name, own) || own.repositories.some((one) => one.endsWith(`/${name.toLowerCase()}`))) return []
   return [{ text, ways: [value, name], ...(repository !== null && { repository }) }]
@@ -699,45 +987,64 @@ function ofRemote(name: string, own: Own): Place[] {
   return found.length > 0 ? [] : [{ text: name, ways: [name], isMild: true }]
 }
 
+const SECTIONS = setOf('url include includeif remote credential')
 /** A setting that git gets in the line itself, like -c remote.origin.url=…, with which it may go anywhere. */
 function ofSetting(value: string, own: Own): Place[] {
-  const [, address] = /^remote\.[^=]*url=(.+)$/is.exec(value) ?? []
-  if (address !== undefined) return placesIn({ key: 'url', value: address, program: 'git' }, own)
-  const isWay = /^(?:url|include(?:if)?|remote|credential)\.|^core\.(?:sshcommand|gitproxy)|^http\..*proxy/i.test(value)
+  const { before, after = '' } = cutAt(value, lettersOf('='))
+  const name = folded(before)
+  const [section = ''] = name.split('.')
+  if (section === 'remote' && name.endsWith('url') && after !== '')
+    return placesIn({ key: 'url', value: after, program: 'git' }, own)
+  const isWay =
+    (SECTIONS.has(section) && name.includes('.')) ||
+    ['core.sshcommand', 'core.gitproxy'].some((one) => name.startsWith(one)) ||
+    (section === 'http' && name.includes('proxy'))
   return isWay ? [{ text: value, ways: [] }] : []
 }
 
 /** An image of a container, as host/me/shop:tag. One that names neither a host nor whose it is stays here. */
 function ofImage(value: string, text: string, own: Own): Place[] {
-  const plain = value.replace(/@sha256:.*$/, '').replace(/:[\w.-]+$/, '')
+  const digest = value.indexOf('@sha256:')
+  const tagged = digest < 0 ? value : value.slice(0, digest)
+  const tag = tagged.lastIndexOf(':')
+  const plain = tag >= 0 && isOf(tagged.slice(tag + 1), DOTTED) ? tagged.slice(0, tag) : tagged
   const parts = plain.split('/')
-  const host = parts.length > 1 && /[.:]|^localhost$/.test(parts[0] ?? '') ? (parts.shift() ?? '') : ''
-  if ((parts.length < 2 && host === '') || HERE.test(host.replace(/:\d+$/, ''))) return []
-  const isForges = host === '' || FORGES.test(host)
-  const owner = parts.slice(0, -1).join('/').toLowerCase()
+  const isHost = parts.length > 1 && (hasOne(parts[0] ?? '', lettersOf('.:')) || parts[0] === 'localhost')
+  const host = isHost ? (parts.shift() ?? '') : ''
+  if ((parts.length < 2 && host === '') || isHere(withPort(host).host)) return []
+  const isForges = host === '' || isOfEverybody(host)
+  const owner = folded(parts.slice(0, -1).join('/'))
   if (isForges && own.repositories.some((one) => ownerOf(one).split('/').at(-1) === owner)) return []
   return [{ text, ways: [value, plain, isForges ? parts.join('/') : host] }]
 }
 
-/** Whether an address goes where it looks: with one of these a program may read another one in it. */
-const isPlain = (address: string) => !/[\\%\s]|\.\.|^https?:\/\/[^/]*@/i.test(address)
-
+const GITHUB = setOf('github.com www.github.com')
 /**
  * The repository that an address or a name like me/shop is of, as `Own.repositories` has them: also the address of a page
  * of it, like a pull request. `null` for none, and where it may be of another one than it looks.
  */
 function repositoryIn(value: string): string | null {
-  if (!isPlain(value)) return null
-  const [, address = value] = /^(https?:\/\/[^/]+\/[^/]+\/[^/?#]+)(?:[/?#].*)?$/i.exec(value) ?? []
-  const [, name] =
-    /^(?:(?:www\.)?github\.com\/)?((?:\.?[\w-][\w.-]*\/){1,2}\.?[\w-][\w.-]*?)(?:\.git)?$/i.exec(value) ?? []
-  const found = repositoryOf(address) ?? name
-  return found === undefined ? null : repositoryNamed(found)
+  if (!isPlainAddress(value)) return null
+  const address = addressOf(value)
+  if (address === 'unread') return null
+  if (address && (address.scheme === 'http' || address.scheme === 'https')) {
+    const [owner, name] = address.path
+    const found = name === undefined ? null : repositoryOf(`https://${address.real}/${owner}/${name}`)
+    return found === null ? null : repositoryNamed(found)
+  }
+  const found = repositoryOf(value)
+  if (found !== null) return repositoryNamed(found)
+  const all = withoutGit(value).split('/')
+  const parts = GITHUB.has(folded(all[0] ?? '')) ? all.slice(1) : all
+  const isName = (part: string) => isOf(part, DOTTED) && DASHED.has(part[part[0] === '.' ? 1 : 0] ?? '')
+  return parts.length > 1 && parts.length < 4 && parts.every(isName) ? repositoryNamed(parts.join('/')) : null
 }
 
 const UNREAD: Place = { text: 'a line that Vecdo cannot read', ways: [] }
 const TOO_MANY: Place = { text: `more than ${MOST_PLACES} places in one line`, ways: [] }
+const LEFT_OPEN: Place = { text: 'a quote or a text that is still open where the line ends', ways: [], isMild: true }
 
+const OF_NAMES = lettersOf([...DOTTED, '@+ '].join(''))
 /**
  * Whether a value in a script says no other place: it finds its own folder, the one where it runs or where its repository
  * begins, or what lies there, or it only goes up from its own folder, which may still be in the task. A folder never says
@@ -746,11 +1053,14 @@ const TOO_MANY: Place = { text: `more than ${MOST_PLACES} places in one line`, w
 function isFound({ key, value, program, isUnread, after }: Value): boolean {
   const found = isUnread || WHOSE.has(nameOf(key ?? '', program, after)) ? null : leadsFrom(value)
   // What dirname gets is told with the word that has its $( … ).
-  if (found === null || FINDS.test(program ?? '')) return found !== null
+  if (found === null || FINDS.has(program ?? '')) return found !== null
   const { from, to } = found
-  return to.every((part) => /^(?!\.\.$)[\w.@+ -]+$/.test(part)) || (from === OWN && to.every((part) => part === '..'))
+  return (
+    to.every((part) => part !== '..' && isOf(part, OF_NAMES)) || (from === OWN && to.every((part) => part === '..'))
+  )
 }
 
+const HIDDEN = lettersOf('.~$')
 /**
  * All places, accounts and people that a line names and that are not the task's own, each once, also in what it runs from a
  * script (`ranIn`). What a variable is there nobody can write out, so of that only the check is told.
@@ -760,16 +1070,20 @@ export function placesOf(line: string, own: Own, ran: readonly string[] = []): P
   if (values === null) return [UNREAD]
   const inside = ran.flatMap((one) => valuesIn(one) ?? [])
   const names = [...values, ...inside].map(({ value }) => basename(value))
-  const within = [...new Set(names.filter((name) => /^[^.~$]/.test(name)))].slice(0, MOST_NAMES)
-  const places = new Map(
-    [
-      ...inside
-        .filter((value) => !isFound(value))
-        .flatMap((value) => placesIn(value, own))
-        .map((place) => (place.ways.length === 0 ? { ...place, isMild: true as const } : place)),
-      ...values.flatMap((value) => placesIn(value, own)),
-    ].map((place) => [place.text, place]),
-  )
+  const within = [...new Set(names.filter((name) => name !== '' && !HIDDEN.has(name[0] ?? '')))].slice(0, MOST_NAMES)
+  const found = (value: Value, isInside: boolean): Place[] =>
+    placesIn(value, own).map((place) =>
+      // Whether that runs at all, or what it is in a script, nobody here can tell, so the check is told of it.
+      value.isMaybe || (isInside && place.ways.length === 0) ? { ...place, isMild: true as const } : place,
+    )
+  const all = [
+    ...inside.filter((value) => !isFound(value)).flatMap((value) => found(value, true)),
+    ...(givenTo(line) === null && isLeftOpen(line) ? [LEFT_OPEN] : []),
+    ...values.flatMap((value) => found(value, false)),
+  ]
+  // One that surely is one stays that, whatever else may start it too.
+  const places = new Map<string, Place>()
+  for (const place of all) if (!place.isMild || !places.has(place.text)) places.set(place.text, place)
   return places.size > MOST_PLACES ? [TOO_MANY] : [...places.values()].map((place) => ({ ...place, within }))
 }
 
@@ -782,32 +1096,38 @@ export const placesAt = ({ goes, takes }: { goes: readonly string[]; takes: read
 /** A folder deeper than this from the top of the computer, or from the home folder, says itself which one it is. */
 const DEEP = 2
 
+const SLASHES = lettersOf('/\\')
+const OF_ADDRESS = lettersOf([...NAME, '.+:@/?#=&~-'].join(''))
+const ENDS_SENTENCE = lettersOf('.,:?')
+/** A word without the number of a pull request behind it, like me/shop#12, and without the end of a sentence. */
+function withoutNumber(word: string): string {
+  const plain = cutEnd(word, ENDS_SENTENCE)
+  const hash = plain.lastIndexOf('#')
+  return hash >= 0 && isOf(plain.slice(hash + 1), DIGITS) ? plain.slice(0, hash) : plain
+}
+
 /**
  * Whether words name a place: as it is, or the folder in which it lies. Who names another file of that folder names
  * neither.
  */
 export function namesPlace(said: string, { ways, within = [], repository }: Place): boolean {
-  const text = inWords(said)
-  const large = text.toUpperCase()
-  const has = (what: string) => large.includes(what.toUpperCase())
-  const stands = (what: string, isPath = false) => has(what) && standsIn(text, what, isPath)
-  if (repository !== undefined && has(basename(repository))) {
-    // Also as me/shop#12, and at the end of a sentence.
-    const words = text.match(/[\w.+:@/?#=&~-]+/g) ?? []
-    if (words.some((word) => repositoryIn(word.replace(/#\d+$|(?<![.,:?])[.,:?]+$/, '')) === repository)) return true
-  }
+  const words = slashedWords(said)
+  const text = folded(words)
+  const stands = (what: string, isPath = false) => standsIn(text, folded(what), isPath)
+  if (repository !== undefined && text.includes(folded(basename(repository))))
+    if (partsWith(words, OF_ADDRESS).some((word) => repositoryIn(withoutNumber(word)) === repository)) return true
   return ways.some((way) => {
-    if (!/[/\\]/.test(way)) return stands(way)
-    const itself = way.replace(/(?<![/\\])[/\\]+$/, '')
-    if (has(`${itself}/`) && within.some((name) => stands(`${itself}/${name}`, true))) return true
-    const [top] = TOP.exec(way) ?? []
+    if (!hasOne(way, SLASHES)) return stands(way)
+    const itself = cutEnd(way, SLASHES)
+    if (text.includes(folded(`${itself}/`)) && within.some((name) => stands(`${itself}/${name}`, true))) return true
+    const top = topOf(way)
     const folders = foldersOf(itself)
     // A path that does not say from where it goes is only that one.
-    if (top === undefined) return folders.length >= DEEP && stands(itself, true)
+    if (top === null) return folders.length >= DEEP && stands(itself, true)
     for (let deep = leastOf(itself); deep <= folders.length; deep++) {
-      const up = `${top}${folders.slice(0, deep).join('/')}`
+      const up = folded(`${top}${folders.slice(0, deep).join('/')}`)
       // Where that is not in the words at all, no folder in it is.
-      if (!has(up)) return false
+      if (!text.includes(up)) return false
       if (standsIn(text, up, true)) return true
     }
     return false
@@ -822,73 +1142,125 @@ export function pathsTo(path: string, from: string | null): string[] {
   return [...near, ...near.map((one) => `./${one}`), ...inHome, written(path)]
 }
 
+const OF_PATH = lettersOf([...NAME, '/-'].join(''))
+const BEFORE_FILE = lettersOf([...NAME, '.~/\\$}:-'].join(''))
+const BEFORE_PATH = lettersOf([...NAME, '.~/$}-'].join(''))
+const isLonger = (text: string, at: number, letters: ReadonlySet<string>): boolean =>
+  letters.has(text[at] ?? '') || (text[at] === '.' && NAME.has(text[at + 1] ?? ''))
+
 /**
  * Whether words name exactly this file, by a path to it from the folder of the task or by its whole one: never by the name
  * alone of one that lies in a folder, nor by that folder, because another file may be called the same or lie beside it.
  * Behind a cd it is named from where that goes (said-folders.ts).
  */
 export function namesFile(said: string, path: string, folder: string): boolean {
-  const patterns = new Map<string | null, RegExp>()
-  const patternFrom = (from: string | null) => {
-    const known = patterns.get(from)
-    if (known) return known
-    const paths = pathsTo(path, from).map(escaped).join('|')
-    const pattern = new RegExp(`(?<![\\w.~/\\\\$}:-])(?:${paths})(?![\\w/-]|\\.\\w)`)
-    patterns.set(from, pattern)
-    return pattern
-  }
-  return piecesOf(inWords(said), folder).some(({ words, from }) => patternFrom(from).test(words))
+  const known = new Map<string | null, string[]>()
+  return piecesOf(slashedWords(said), folder).some(({ words, from }) => {
+    const paths = known.get(from) ?? pathsTo(path, from)
+    known.set(from, paths)
+    const isStart = (at: number) => !BEFORE_FILE.has(words[at - 1] ?? '')
+    return paths.some((one) => standsBetween(words, one, isStart, (end) => !isLonger(words, end, OF_PATH)))
+  })
 }
 
-/** What stands before the first folder of a whole path. */
-const TOP = /^(?:~|\$HOME|\$\{HOME\}|[a-z]:)?\/+/i
-const foldersOf = (path: string): string[] => path.replace(TOP, '').split('/').filter(Boolean)
+/** What stands before the first folder of a whole path, `null` where it does not say from where it goes. */
+function topOf(path: string): string | null {
+  const home = variableAt(path, 0)
+  const start =
+    path[0] === '~' ? 1 : home?.name === 'HOME' ? home.end : ABC.has(path[0] ?? '') && path[1] === ':' ? 2 : 0
+  const end = endOf(path, lettersOf('/'), start)
+  return end > start ? path.slice(0, end) : null
+}
+const foldersOf = (path: string): string[] =>
+  path
+    .slice(topOf(path)?.length ?? 0)
+    .split('/')
+    .filter(Boolean)
 
 /** How many folders of a whole path, from its top, say which one it is: the home folder alone never does. */
 function leastOf(path: string): number {
-  if (/^[~$]/.test(path)) return 1
+  if (path[0] === '~' || path[0] === '$') return 1
   const isInHome = isAbsolute(path) && isInside(homedir(), resolve(path))
   return isInHome ? foldersOf(homedir().split(sep).join('/')).length + 1 : DEEP
 }
 
-/** Whether a text has this by itself, and not as a part of something longer, like db.example.com in db.example.com.evil. */
+/**
+ * Whether a text has this by itself, and not as a part of something longer, like db.example.com in db.example.com.evil. Both
+ * in letters of one size (`folded`).
+ */
 function standsIn(text: string, what: string, isPath = false): boolean {
-  const before = isPath ? '(?<![\\w.~/$}-])' : '(?<![\\w-]|\\w\\.)'
-  const after = isPath ? '/?(?![\\w/-]|\\.\\w)' : '(?![\\w-]|\\.\\w)'
-  return new RegExp(`${before}${escaped(what)}${after}`, 'i').test(text)
+  const isStart = (at: number) =>
+    isPath
+      ? !BEFORE_PATH.has(text[at - 1] ?? '')
+      : !DASHED.has(text[at - 1] ?? '') && !(text[at - 1] === '.' && NAME.has(text[at - 2] ?? ''))
+  const isEnd = (end: number) =>
+    !(isPath ? isLonger(text, text[end] === '/' ? end + 1 : end, OF_PATH) : isLonger(text, end, DASHED))
+  return standsBetween(text, what, isStart, isEnd)
 }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
-
-/** A name as people write it: large or small, and with or without the gaps in it. */
-export function namePattern(name: string): RegExp {
-  const parts = name.split(/[\s_-]+/).filter(Boolean)
-  const said = parts.length > 0 ? parts.map(escaped).join('[\\s_-]*') : escaped(name.trim())
-  return new RegExp(`(?<![A-Za-z0-9])${said}(?![A-Za-z0-9])`, 'iu')
+const GAPS = lettersOf([...BLANKS, '_-'].join(''))
+/** Whether words have a name as people write it: large or small, and with or without the gaps in it. */
+export function saysName(text: string, name: string): boolean {
+  const said = folded(text)
+  const [first = folded(name.trim()), ...more] = partsBetween(folded(name), GAPS)
+  for (const at of placesWith(said, first)) {
+    if (PLAIN.has(said[at - 1] ?? '')) continue
+    let end = at + first.length
+    for (const part of more) {
+      const next = endOf(said, GAPS, end)
+      end = end >= 0 && said.startsWith(part, next) ? next + part.length : -1
+      if (end < 0) break
+    }
+    if (end >= 0 && !PLAIN.has(said[end] ?? '')) return true
+  }
+  return false
 }
 
-/** How people say what a step does, in the words that they use for it, also in Burmese. */
-const SAID: Partial<Record<Critical, RegExp>> = {
-  deploy: /deploy|\bprod(?:uction)?\b|\blive\b|\bservers?\b|restart|roll ?back|\bcop(?:y|ies)\b|upload|တင်|လွှင့်|ကူး|ပိတ်|ဖွင့်/i,
-  publish: /publish|release|\bnpm\b|\bstore\b|ထုတ်|တင်|လွှင့်/i,
-  main: /merge|\bmain\b|\bmaster\b|\bpush|ပေါင်း/i,
-  unkept: /delet|remov|drop|clear|clean|eras|empty|reset|ဖျက်|ရှင်း|ဖယ်|ဖြုတ်/i,
-  send: /send|mail|post|messag|comment|repl(?:y|ies)|invit|notif|ပို့|တင်|ရေး|ဖိတ်/i,
-  outside: /cop(?:y|ies)|install|move|\bput\b|\brun\b|guard|trash|delet|clean|ကူး|ထည့်|သွင်း|ရွှေ့|တင်|ဖျက်|ရှင်း|ဖယ်/i,
+/**
+ * How people say what a step does, in the words that they use for it, also in Burmese, which has no gaps between them:
+ * `within` counts in a longer word too, and `whole` only by itself.
+ */
+const said = (within: string, whole = '') => ({ within: within.split('|'), whole: setOf(whole) })
+const SAID: Partial<Record<Critical, ReturnType<typeof said>>> = {
+  deploy: said(
+    'deploy|restart|rollback|roll back|upload|တင်|လွှင့်|ကူး|ပိတ်|ဖွင့်',
+    'prod production live server servers copy copies',
+  ),
+  publish: said('publish|release|ထုတ်|တင်|လွှင့်', 'npm store'),
+  main: said('merge|ပေါင်း', 'main master push pushed pushes pushing'),
+  unkept: said('delet|remov|drop|clear|clean|eras|empty|reset|ဖျက်|ရှင်း|ဖယ်|ဖြုတ်'),
+  send: said('send|mail|post|messag|comment|reply|replies|invit|notif|ပို့|တင်|ရေး|ဖိတ်'),
+  outside: said('copy|copies|install|move|guard|trash|delet|clean|ကူး|ထည့်|သွင်း|ရွှေ့|တင်|ဖျက်|ရှင်း|ဖယ်', 'put run'),
 }
 
 /** Words that stand in every line and every message, and say nothing of which step is meant. */
-const COMMON = new Set(
+const COMMON = setOf(
   `this that these those with from into what when then your have will them they there here also more most some none true
   false null http https name type file files folder text data task tasks project projects user users value title body
-  test tests code work done left need needs want please finish finished everything already`.split(/\s+/),
+  test tests code work done left need needs want please finish finished everything already`,
 )
+
+const SMALL = lettersOf('abcdefghijklmnopqrstuvwxyz0123456789')
+/** The parts of a name like autoDeploy. */
+function humpsOf(word: string): string[] {
+  const parts: string[] = []
+  let from = 0
+  for (let at = 1; at < word.length; at++)
+    if (SMALL.has(word[at - 1] ?? '') && ABC.has(word[at] ?? '') && !SMALL.has(word[at] ?? '')) {
+      parts.push(word.slice(from, at))
+      from = at
+    }
+  return [...parts, word.slice(from)]
+}
 
 /** Words of letters of a line or a message, small, of four letters at least, also those in one like autoDeploy. */
 function plainWords(text: string): Set<string> {
-  const whole = text.toLowerCase().match(/[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*/g) ?? []
-  const parts = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
-  const words = [...whole, ...whole.map((word) => word.replace(/[-_]/g, '')), ...(parts.match(/[a-z][a-z0-9]*/g) ?? [])]
+  const all = partsWith(text, DASHED).flatMap((word) => [
+    word,
+    without(word, JOINS),
+    ...partsBetween(word, JOINS).flatMap(humpsOf),
+  ])
+  const words = all.map((word) => word.slice(nextOf(word, ABC)).toLowerCase())
   return new Set(words.filter((word) => word.length >= 4 && !COMMON.has(word)))
 }
 
@@ -897,7 +1269,11 @@ function plainWords(text: string): Set<string> {
  * wants. That they ask for it says only the independent check.
  */
 export function speaksOf(text: string, step: { line: string; kinds: readonly Critical[] }): boolean {
-  if (step.kinds.some((kind) => SAID[kind]?.test(text))) return true
+  const small = folded(text)
+  const own = partsWith(small, NAME)
+  const isSaid = ({ within, whole }: ReturnType<typeof said>) =>
+    within.some((one) => small.includes(one)) || own.some((word) => whole.has(word))
+  if (step.kinds.some((kind) => SAID[kind] && isSaid(SAID[kind]))) return true
   const line = [...plainWords(step.line.slice(0, MOST_LETTERS))]
   return [...plainWords(text)].some((word) => line.some((other) => other.startsWith(word) || word.startsWith(other)))
 }

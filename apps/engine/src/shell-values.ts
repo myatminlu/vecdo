@@ -1,17 +1,32 @@
 import { homedir } from 'node:os'
 import { basename, dirname } from 'node:path'
 import { wordsShown } from './databases.ts'
-import type { Part } from './parts.ts'
 import {
-  ASSIGNMENT,
-  type Call,
-  callsIn,
-  type Dialect,
-  ownWords,
-  programOf,
-  type ShellText,
-  withSubstitutions,
-} from './shell.ts'
+  BLANKS,
+  DIGITS,
+  endOf,
+  folded,
+  hasOne,
+  isOf,
+  lettersOf,
+  NAME,
+  nextOf,
+  placesWith,
+  setOf,
+  wordsIn,
+} from './letters.ts'
+import type { Part } from './parts.ts'
+import { type Call, callsIn, type Dialect, ownWords, programOf, type ShellText, withSubstitutions } from './shell.ts'
+import {
+  assignmentOf,
+  hasGap,
+  isOfShell,
+  isSpread,
+  namesUsedIn,
+  type Variable,
+  variableAt,
+  withInstead,
+} from './shell-words.ts'
 
 // The commands of a line and of the scripts in it, with the values that these give their variables themselves, as far as
 // anybody can tell them before it runs: R=me/shop; gh pr view -R "$R" says me/shop, and "$(cat repo)" says nothing.
@@ -25,9 +40,33 @@ export const TOP = '‹top›'
 export const ITS = '‹its›'
 
 /** Whether the shell makes something else of a word, or several, like of {3,-Rme/shop}. Those of cmd are as `ofCmd` has them. */
-export const isOpen = (word: string): boolean => /[$`]|%~|\{(?:[^{},.]|\.(?!\.))*(?:,|\.\.)[^{}]*\}/.test(word)
+export const isOpen = (word: string): boolean => isOfShell(word) || word.includes('%~') || isSpread(word)
+
+/** A text with something else for each place where it has another one, in large letters or in small ones. */
+function instead(text: string, what: string, by: string): string {
+  let [made, from] = ['', 0]
+  for (const at of placesWith(folded(text), what)) {
+    made += text.slice(from, at) + by
+    from = at + what.length
+  }
+  return made + text.slice(from)
+}
+const withCd = (word: string): string => instead(word, '%cd%', '.')
+const ENDS_DELAYED = lettersOf([...BLANKS, '!'].join(''))
 /** A word of cmd, which puts something else for %NAME%, %1, %d of a loop and !NAME!: of these only two are known. */
-const ofCmd = (word: string): string => word.replace(/%cd%/gi, '.').replace(/%(?!~dp0)|![^!\s]+!/gi, UNTOLD)
+function ofCmd(given: string): string {
+  const word = withCd(given)
+  const small = folded(word)
+  let made = ''
+  for (let at = 0; at < word.length; at++) {
+    const end = word[at] === '!' ? nextOf(word, ENDS_DELAYED, at + 1) : at
+    if (end > at + 1 && word[end] === '!') {
+      made += UNTOLD
+      at = end
+    } else made += word[at] === '%' && !small.startsWith('~dp0', at + 1) ? UNTOLD : (word[at] ?? '')
+  }
+  return made
+}
 /** So many values a word may have, like in a loop, and so many commands all that is read. With more nobody oversees it. */
 export const MOST_VALUES = 50
 const MOST_COMMANDS = 2_000
@@ -36,77 +75,142 @@ const LONGEST = 1_000
 /** How often what a word has in it may stand for something else. */
 const DEEP = 8
 
-/** How a script finds its own file, and the folder where it runs. */
-const ITSELF: [RegExp, string][] = [
-  [/\$\{(?:0|BASH_SOURCE(?:\[0\])?)(?:%\/\*|:[aA]:h)\}/g, OWN],
-  [/\$(?:(?:0|BASH_SOURCE)(?!\w)|\{(?:0|BASH_SOURCE(?:\[0\])?(?::?-\$0)?)\})/g, `${OWN}/‹script›`],
-  [/\$(?:PWD(?!\w)|\{PWD\})/g, '.'],
-  // In PowerShell, and in a file of cmd.
-  [/\$(?:PSScriptRoot(?!\w)|\{PSScriptRoot\})/gi, OWN],
-  [/%~dp0/gi, `${OWN}/`],
-]
+const ITS_FILE = `${OWN}/‹script›`
+const FOLDER_OF_FILE = setOf('%/* :a:h :A:h')
+const FILE_ITSELF = new Set(['', ':-$0', '-$0'])
+/** How a script finds its own file, and the folder where it runs, also in PowerShell. `null`: that is another variable. */
+function foundBy({ name, rest }: Variable): string | null {
+  if (name === '0' || name === 'BASH_SOURCE') {
+    const more = name !== '0' && rest.startsWith('[0]') ? rest.slice(3) : rest
+    if (FOLDER_OF_FILE.has(more)) return OWN
+    return FILE_ITSELF.has(more) && (name !== '0' || more === '') ? ITS_FILE : null
+  }
+  if (rest !== '') return null
+  return name === 'PWD' ? '.' : folded(name) === 'psscriptroot' ? OWN : null
+}
+/** The same in a file of cmd. */
+const withItself = (text: string): string => instead(withInstead(text, foundBy), '%~dp0', `${OWN}/`)
 /** Whether a text looks for its own file. */
 export const findsItself = (text: string): boolean =>
-  /\$\{?(?:0|BASH_SOURCE)(?!\w)|\$\{?PSScriptRoot(?!\w)|%~dp0/i.test(text)
+  folded(text).includes('%~dp0') ||
+  namesUsedIn(text).some((name) => name === '0' || name === 'BASH_SOURCE' || folded(name) === 'psscriptroot')
 /** Where goes what nobody reads, like after 2>. It says nothing of a command. */
-const NOWHERE = { sh: /^\/dev\/null$/, powershell: /^(?:\/dev\/null|\$null)$/i, cmd: /^(?:\/dev\/null|nul)$/i }
+const NOWHERE = { sh: setOf('/dev/null'), powershell: setOf('/dev/null $null'), cmd: setOf('/dev/null nul') }
 
 /** What sets variables for all that comes after it, and what gives them a value that stands nowhere in the text. */
-const SETS = /^(?:export|local|readonly|declare|typeset)$/
-const READS = /^(?:read|mapfile|readarray|getopts|printf|unset)$/
+const SETS = setOf('export local readonly declare typeset')
+const READS = setOf('read mapfile readarray getopts printf unset')
+const LOOPS = setOf('for select')
+
 /** A variable, also with what it is where nothing sets it, or a $( … ) by its number (`Values.read`). */
-const STANDS = /\$\((\d+)\)|\$(?:(\w+)|\{(\w+)(?::?[-=]([^{}$`]*))?\})/g
+interface Stands {
+  text: string
+  number?: number
+  name: string
+  usual?: string
+}
+function standsIn(text: string): Stands[] {
+  const found: Stands[] = []
+  for (let at = text.indexOf('$'); at >= 0; at = text.indexOf('$', at + 1)) {
+    const end = endOf(text, DIGITS, at + 2)
+    if (text[at + 1] === '(' && end > at + 2 && text[end] === ')') {
+      found.push({ text: text.slice(at, end + 1), number: Number(text.slice(at + 2, end)), name: '' })
+      continue
+    }
+    const one = variableAt(text, at)
+    if (!one) continue
+    const said = one.rest[0] === ':' ? one.rest.slice(1) : one.rest
+    const usual = said[0] === '-' || said[0] === '=' ? said.slice(1) : undefined
+    if (one.rest !== '' && (usual === undefined || isOfShell(usual))) continue
+    found.push({ text: text.slice(at, one.end), name: one.name, ...(usual && { usual }) })
+  }
+  return found
+}
 
 /** What finds a place, or says it, and what keeps to the one that was found before it. */
-const FINDS = /^(?:cd|dirname|basename|realpath|readlink|echo)$/
-const STAYS = /^(?:pwd|true|exit)\b/
-const BEGINS = /^git rev-parse --show-toplevel$/
+const FINDS = setOf('cd dirname basename realpath readlink echo')
+const STAYS = setOf('pwd true exit')
+const BEGINS = 'git rev-parse --show-toplevel'
 /** What gh says of pull requests and repositories that is no text of somebody, like a title. */
-const FIELDS = /^(?:number|url|nameWithOwner|state|isDraft|mergeable|mergeStateStatus|(?:head|base)Ref(?:Name|Oid))$/
+const FIELDS = setOf(
+  'number url nameWithOwner state isDraft mergeable mergeStateStatus headRefName headRefOid baseRefName baseRefOid',
+)
 /** Options of gh with a text or a name, in which a / says nothing of another repository. */
-const TEXTS = /^(?:-[HBSlbtFTar]|--(?:head|base|search|label|title|body|body-file|template|reviewer|assignee|author))$/
-const FILTER = /^(?:-q|--jq)$/
+const TEXTS = setOf(
+  `-H -B -S -l -b -t -F -T -a -r --head --base --search --label --title --body --body-file --template --reviewer
+  --assignee --author`,
+)
+const FILTER = setOf('-q --jq')
+const OPENS = lettersOf('\\/$`')
+
+/** Whether one of these letters stands among those of an option like -nR. */
+const hasLetter = (word: string, letters: string): boolean =>
+  word[0] === '-' && hasOne(word.slice(1, endOf(word, NAME, 1)), lettersOf(letters))
 
 /** Whether a command gives something of the place where it runs, and of no other one. */
 function isOfOwn([first = '', ...args]: readonly string[]): boolean {
-  const [program, line] = [programOf(first), args.join(' ')]
-  if (/^mktemp$/.test(program)) return true
-  if (/^git$/.test(program))
-    return /^(?:branch --show-current$|symbolic-ref\b|rev-parse\b(?!.* --(?:show|git|absolute)))/.test(line)
+  const program = programOf(first)
+  const [what = '', how = ''] = args
+  if (program === 'mktemp') return true
+  if (program === 'git') {
+    if (what === 'rev-parse')
+      return !args.some((word) => ['--show', '--git', '--absolute'].some((start) => word.startsWith(start)))
+    return what === 'symbolic-ref' || (what === 'branch' && how === '--show-current' && args.length === 2)
+  }
   const isElse = (word: string, before = '') =>
-    /[\\/$`]/.test(word) && !TEXTS.test(before) && !(FILTER.test(before) && /\.number$/.test(word))
-  if (args.some((word, n) => /^(?:-\w*R|--repo\b)/.test(word) || isElse(word, args[n - 1]))) return false
-  if (/^p?npm$/.test(program)) return /^pack\b/.test(line)
-  if (!/^gh$/.test(program)) return false
+    hasOne(word, OPENS) && !TEXTS.has(before) && !(FILTER.has(before) && word.endsWith('.number'))
+  if (args.some((word, n) => hasLetter(word, 'R') || word.startsWith('--repo') || isElse(word, args[n - 1])))
+    return false
+  if (program === 'npm' || program === 'pnpm') return what === 'pack'
+  if (program !== 'gh') return false
+  if (what === 'pr' && how === 'create') return true
   const fields = args[args.indexOf('--json') + 1]?.split(',') ?? []
-  return (
-    /^pr create\b/.test(line) || (/^(?:pr|repo) (?:view|list)\b/.test(line) && fields.every((one) => FIELDS.test(one)))
-  )
+  const isLook = (what === 'pr' || what === 'repo') && (how === 'view' || how === 'list')
+  return isLook && fields.every((one) => FIELDS.has(one))
 }
 
+const CUTS = setOf('head tail cut')
+const PICKS = setOf('grep sed awk jq')
+const BEFORE_SLASH = lettersOf([...NAME, '.'].join(''))
 /** Whether a command only takes something out of what a pipe gives it: a file would be one word more. */
 function takesOut([first = '', ...args]: readonly string[]): boolean {
   const program = programOf(first)
-  const words = args.filter((word) => !/^-|^\d+$/.test(word))
-  if (/^tr$/.test(program)) return true
-  if (/^(?:head|tail|cut)$/.test(program)) return words.every((word) => word.length === 1)
-  if (!/^(?:grep|sed|awk|jq)$/.test(program) || args.some((word) => /^-\w*f|^--[\w-]*(?:file|recursive)/.test(word)))
-    return false
-  if (program === 'grep' && args.some((word) => /^-\w*[rR]/.test(word))) return false
+  const words = args.filter((word) => word[0] !== '-' && !isOf(word, DIGITS))
+  if (program === 'tr') return true
+  if (CUTS.has(program)) return words.every((word) => word.length === 1)
+  const isOfFile = (word: string) =>
+    hasLetter(word, 'f') || (word.startsWith('--') && (word.includes('file') || word.includes('recursive')))
+  if (!PICKS.has(program) || args.some(isOfFile)) return false
+  if (program === 'grep' && args.some((word) => hasLetter(word, 'rR'))) return false
   // Nor may it write something else to it, like the address of another repository.
-  return words.length === 1 && !/[\w.]\/\w/.test(words[0] ?? '')
+  const [said = '', ...more] = words
+  const isPath = [...placesWith(said, '/')].some(
+    (at) => BEFORE_SLASH.has(said[at - 1] ?? '') && NAME.has(said[at + 1] ?? ''),
+  )
+  return words.length === 1 && more.length === 0 && !isPath
 }
 
+const UP = new Set(['.', '..', OWN, TOP])
 /** What a command says of a place, of which it finds the folder or the name. */
 function placeOf([program = '', ...args]: readonly string[]): string {
   if (program === 'echo') {
-    const [said = '', ...more] = /^-[neE]+$/.test(args[0] ?? '') ? args.slice(1) : args
+    const [option = ''] = args
+    const isOption = option[0] === '-' && isOf(option.slice(1), lettersOf('neE'))
+    const [said = '', ...more] = isOption ? args.slice(1) : args
     return more.length > 0 ? UNTOLD : said
   }
   const first = args.find((word) => !word.startsWith('-')) ?? '.'
-  if (program === 'basename') return /^[.‹]/.test(first) ? ITS : basename(first)
+  if (program === 'basename') return first[0] === '.' || first[0] === '‹' ? ITS : basename(first)
   if (program !== 'dirname') return first
-  return /(?:^|\/)(?:\.{1,2}|‹(?:own|top)›)$/.test(first) ? `${first}/..` : dirname(first)
+  return UP.has(first.split('/').at(-1) ?? '') ? `${first}/..` : dirname(first)
+}
+
+/** The first of some words as they are shown, with the quotes around it. */
+function firstShown(words: string): string {
+  if (words[0] !== '"') return words.slice(0, nextOf(words, BLANKS))
+  let at = 1
+  while (at < words.length && words[at] !== '"') at += words[at] === '\\' ? 2 : 1
+  return words.slice(0, at + 1)
 }
 
 /** The part of the line that a $( … ) of a command is, where another command stands in it. */
@@ -130,7 +234,7 @@ class Values {
   readonly #asks: ReadonlySet<string>
 
   constructor(asked: readonly string[]) {
-    this.#asks = new Set(asked.map((words) => /^(?:"(?:\\.|[^"\\])*"|\S*)/.exec(words)?.[0] ?? ''))
+    this.#asks = new Set(asked.map(firstShown))
   }
 
   /** The commands of a text, in which each $( … ) stands by its number. `null`: nobody can read them. */
@@ -153,7 +257,7 @@ class Values {
       }
       // The files of its < and > stand last, and say nothing of where it goes.
       const own = this.#numbered(call.words, [...inside.values()].toReversed()).slice(0, ownWords(call).length)
-      const words = own.filter((word) => !NOWHERE[dialect].test(word))
+      const words = own.filter((word) => !NOWHERE[dialect].has(dialect === 'sh' ? word : folded(word)))
       const read = { ...call, words: dialect === 'cmd' ? words.map(ofCmd) : words }
       waiting.push(read)
       if (!this.#asks.has(wordsShown(call.words.slice(0, 1)))) return read
@@ -169,7 +273,7 @@ class Values {
 
   /** What runs in each $( … ) of a command, whose words may say a place of it too, and in those of these. */
   within({ words }: Call): Call[] {
-    const numbers = words.flatMap((word) => [...word.matchAll(/\$\((\d+)\)/g)].map(([, number]) => Number(number)))
+    const numbers = words.flatMap((word) => standsIn(word).flatMap(({ number }) => number ?? []))
     return numbers.flatMap((number) => (this.#inside[number] ?? []).flatMap((call) => [...this.within(call), call]))
   }
 
@@ -193,14 +297,14 @@ class Values {
     }
     for (const { words } of calls) {
       const [first = '', name = '', of] = words
-      if (/^(?:for|select)$/.test(first)) for (const value of of === 'in' ? words.slice(3) : [UNTOLD]) add(name, value)
-      else if (READS.test(first)) for (const word of words) add(word, UNTOLD)
+      if (LOOPS.has(first)) for (const value of of === 'in' ? words.slice(3) : [UNTOLD]) add(name, value)
+      else if (READS.has(first)) for (const word of words) add(word, UNTOLD)
       else
         for (const word of words) {
-          const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
-          if (key === undefined && !SETS.test(word) && !word.startsWith('-')) break
+          const set = assignmentOf(word)
+          if (!set && !SETS.has(word) && !word.startsWith('-')) break
           // What is added to a value, or is one of several, is not all of it.
-          if (key !== undefined) add(key, /^\w+(?:\[|\+=)/.test(word) ? UNTOLD : value)
+          if (set) add(set.name, set.isPart ? UNTOLD : set.value)
         }
     }
   }
@@ -211,7 +315,7 @@ class Values {
     const most = values.reduce((count, those) => Math.max(count, those?.length ?? 0), 0)
     if (most === 0) return [words]
     // Options in a variable are words of their own, like FLAGS="-R me/shop".
-    const apart = (value: string) => (/^-\S*\s/.test(value) ? value.split(/\s+/) : value)
+    const apart = (value: string) => (value[0] === '-' && hasGap(value) ? wordsIn(value) : value)
     return Array.from({ length: most }, (_, n) =>
       words.flatMap((word, at) => {
         const those = values[at]
@@ -227,11 +331,11 @@ class Values {
       const next: string[] = []
       for (const one of all) {
         if (one.length > LONGEST) return [UNTOLD]
-        const plain = ITSELF.reduce((text, [finds, place]) => text.replace(finds, place), one)
-        const [known] = [...plain.matchAll(STANDS)].flatMap(([stands, number, bare, braced = '', usual]) => {
+        const plain = withItself(one)
+        const [known] = standsIn(plain).flatMap(({ text: stands, number, name, usual }) => {
           // What comes in as $1 nobody can tell, and another one that nothing sets is what the script takes then.
-          const isUsual = usual !== undefined && usual !== '' && !/^\d/.test(braced)
-          const given = number === undefined ? this.#given.get(bare ?? braced) : this.#foundBy(Number(number))
+          const isUsual = usual !== undefined && !DIGITS.has(name[0] ?? '')
+          const given = number === undefined ? this.#given.get(name) : this.#foundBy(number)
           const values = given ?? (number !== undefined ? [UNTOLD] : isUsual ? [usual] : undefined)
           return values ? [{ stands, values }] : []
         })
@@ -258,10 +362,10 @@ class Values {
     for (const [n, call] of (this.#inside[number] ?? []).entries()) {
       const ways = this.waysOf(call)
       const [line, program] = [call.words.join(' '), call.words[0] ?? '']
-      if (FINDS.test(program)) found = ways.some((words) => words.some(isOpen)) ? null : [...said, ...ways.map(placeOf)]
-      else if (BEGINS.test(line)) found = found.map((place) => (place === '.' ? TOP : place))
+      if (FINDS.has(program)) found = ways.some((words) => words.some(isOpen)) ? null : [...said, ...ways.map(placeOf)]
+      else if (line === BEGINS) found = found.map((place) => (place === '.' ? TOP : place))
       else if (ways.every(isOfOwn)) found = [...said, ITS]
-      else if (!STAYS.test(line) && !(n > 0 && call.piped && ways.every(takesOut))) found = null
+      else if (!STAYS.has(program) && !(n > 0 && call.piped && ways.every(takesOut))) found = null
       if (found === null) break
       if (program !== 'cd') said = found
     }
@@ -277,10 +381,10 @@ class Values {
  * $(cat "$PWD/where"), or nobody can tell it, like $PWD/$NAME.
  */
 export function leadsFrom(word: string): { from: string; to: string[] } | null {
-  if (!/[$`%]/.test(word)) return null
+  if (!isOfShell(word) && !word.includes('%')) return null
   const values = new Values([])
   try {
-    const call = values.read(`: "${word.replaceAll('\\', '/').replace(/%cd%/gi, '.')}"`, 'sh')?.at(-1)
+    const call = values.read(`: "${withCd(word.replaceAll('\\', '/'))}"`, 'sh')?.at(-1)
     const [way = [], ...others] = call ? values.waysOf(call) : []
     const [from = '', ...to] = way[1]?.split('/') ?? []
     const isFound = way.length === 2 && others.length === 0 && [OWN, TOP, '.'].includes(from)

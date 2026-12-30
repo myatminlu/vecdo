@@ -2577,7 +2577,7 @@ const ENV_RUNNERS: Record<
  * or op run -- …, and whether those variables are of a service elsewhere: `null` when it runs none. heroku pg:psql
  * runs psql on the database of Heroku.
  */
-function runnerCommand(
+export function runnerCommand(
   program: string,
   args: string[],
   input?: string,
