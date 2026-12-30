@@ -4922,8 +4922,9 @@ export const methods = {
   /**
    * What agents did between the edges, which the client makes in its own time zone, like the days of a month: column i
    * counts from edges[i] up to edges[i + 1]. A turn, a decision of the Decider, tokens and costs count in the column in
-   * which they began or were said, a review with its turn. With `accountId`, only what that account did. Reads only
-   * what Vecdo has kept, nothing is asked of a CLI.
+   * which they began or were said, a review with its turn. With `accountId`, only what that account did. With `columns`,
+   * only what was done in these of them, by their places from 0, like in two days of a month: the others are empty then.
+   * Reads only what Vecdo has kept, nothing is asked of a CLI.
    */
   'usage.get': {
     params: z.object({
@@ -4933,6 +4934,7 @@ export const methods = {
         .max(400)
         .refine((edges) => edges.every((edge, index) => index === 0 || edge > (edges[index - 1] ?? 0)), 'Ascending'),
       accountId: Id.optional(),
+      columns: z.array(z.int().min(0)).min(1).max(400).optional(),
     }),
     result: Usage,
   },
@@ -5557,14 +5559,15 @@ export const methods = {
     result: z.array(Decision),
   },
   /**
-   * What went on without a question, the newest first: in one project, in one chat or in all. `before`: only what was done
-   * before that time, which is the `at` of the last one that the client has. `search`: only what has all of these words,
-   * in its title, its command or its folder. What was done in the same moment is never torn apart, so there can be a few
-   * more than `limit` (100 at first).
+   * What went on without a question, the newest first: in one project, in any of several (`projectIds`), in one chat or
+   * in all. `before`: only what was done before that time, which is the `at` of the last one that the client has.
+   * `search`: only what has all of these words, in its title, its command or its folder. What was done in the same moment
+   * is never torn apart, so there can be a few more than `limit` (100 at first).
    */
   'passed.list': {
     params: z.object({
       projectId: Id.optional(),
+      projectIds: z.array(Id).min(1).max(1_000).optional(),
       chatId: Id.optional(),
       before: z.int().optional(),
       search: z.string().trim().max(200).optional(),
