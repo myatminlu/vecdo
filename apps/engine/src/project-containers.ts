@@ -209,13 +209,16 @@ export interface Choice {
    * started: it would have the port of what a check tests, or be tested in its place, with code of another day.
    */
   code: ServiceContainer[]
+  /** The ports that are wanted and that no container of the project has. */
+  none: number[]
 }
 
 /**
  * What to start for a project: its services, which are the containers that something on this computer reaches by a port,
- * with those that they need. Where some ports are wanted, only the groups of compose that have them. Those of the task
- * itself come first and those of the user's own folder with them; the ones of another task only when there are no others,
- * and then the group that ran last, because the worktrees of a project often share one.
+ * with those that they need. Where some ports are wanted, only the groups of compose that have them, each port looked for
+ * by itself, because the checks that need them can be different ones. Those of the task itself come first and those of the
+ * user's own folder with them; the ones of another task only when there are no others, and then the group that ran last,
+ * because the worktrees of a project often share one.
  */
 export function choose(
   all: readonly ServiceContainer[],
@@ -251,13 +254,15 @@ export function choose(
   }
   const reached = own.filter((one) => one.ports.length > 0)
   const services = reached.filter((one) => !code.has(one))
-  const wanted = ports === null ? services : services.filter((one) => one.ports.some((port) => ports.includes(port)))
   const newest = (a: ServiceContainer, b: ServiceContainer) => b.finishedAt - a.finishedAt
-  const near = wanted.filter((one) => rank(one) < 2)
-  const [last] = wanted
-    .filter((one) => rank(one) === 2)
-    .sort((a, b) => Number(runs(b)) - Number(runs(a)) || newest(a, b))
-  const groups = new Set((near.length > 0 ? near : last ? [last] : []).map(groupOf))
+  const nearest = (some: readonly ServiceContainer[]) => {
+    const near = some.filter((one) => rank(one) < 2)
+    if (near.length > 0) return near
+    return some.toSorted((a, b) => Number(runs(b)) - Number(runs(a)) || newest(a, b)).slice(0, 1)
+  }
+  const having = (some: readonly ServiceContainer[], port: number) => some.filter((one) => one.ports.includes(port))
+  const wanted = ports === null ? nearest(services) : ports.flatMap((port) => nearest(having(services, port)))
+  const groups = new Set(wanted.map(groupOf))
   const candidates = services
     .filter((one) => groups.has(groupOf(one)))
     .sort((a, b) => rank(a) - rank(b) || newest(a, b))
@@ -269,7 +274,8 @@ export function choose(
     return real
   }
   const holder = new Map(all.filter(runs).flatMap((one) => one.ports.map((port) => [port, one] as const)))
-  const choice: Choice = { start: [], running: candidates.filter(runs), taken: [], left: [], code: [] }
+  const none = ports?.filter((port) => having(reached, port).length === 0) ?? []
+  const choice: Choice = { start: [], running: candidates.filter(runs), taken: [], left: [], code: [], none }
   // For the port of a service nobody has to hear of them.
   if (ports === null)
     choice.code = reached.filter((one) => code.has(one) && (rank(one) < 2 || groups.has(groupOf(one))))

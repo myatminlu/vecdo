@@ -54,7 +54,15 @@ import { asksBefore } from './asks.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { CheckQueue } from './check-queue.ts'
-import { couldNotTell, type FailedCheck, isLacking, leaveThese, needWords, ofTheCode } from './check-services.ts'
+import {
+  couldNotTell,
+  type FailedCheck,
+  isLacking,
+  isSupplied,
+  leaveThese,
+  needWords,
+  ofTheCode,
+} from './check-services.ts'
 import {
   type CheckResult,
   DETECTED_BY,
@@ -264,8 +272,8 @@ type Running = {
   left: { there: boolean } | null
   /** Ends the check that runs now, or the waiting for its turn. */
   check: AbortController | null
-  /** The checks that lacked a service of the project: Vecdo brings it up and runs them again for that once in a turn. */
-  served?: Set<string>
+  /** The checks for which Vecdo looked for a service of the project, once in a turn, and whether they ran again with it. */
+  served?: Map<string, boolean>
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
   /**
@@ -3390,7 +3398,7 @@ export class Runner {
       return null
     })
     // It ran once more with the service already, so what it says now it says of the code.
-    return lack?.back && running.served?.has(check) ? null : lack
+    return lack?.back && running.served?.get(check) ? null : lack
   }
 
   /**
@@ -3432,23 +3440,26 @@ export class Runner {
   }
 
   /**
-   * Of checks that lack a service those that find it now, because it is there again or Vecdo brings it up, each once in a
-   * turn, so that one that never finds it does not run twice at each fix. `why`: why the others do not.
+   * Of checks that lack a service those that find it now, because it is there again or Vecdo brings it up: each by its own
+   * service, and once in a turn, so that one that never finds it does not run twice at each fix. `why`: why the others do
+   * not.
    */
   async #supplied(
     turn: Turn,
     running: Running,
     lacking: FailedCheck[],
   ): Promise<{ there: FailedCheck[]; why: string }> {
-    const served = running.served ?? new Set()
-    const first = lacking.filter(({ name }) => !served.has(name))
-    running.served = new Set([...served, ...lacking.map(({ name }) => name)])
+    const served = running.served ?? new Map<string, boolean>()
+    running.served = served
+    // One whose service could not be had runs again too once that is there by itself.
+    const first = lacking.filter(({ name, lack }) => !served.has(name) || (lack?.back && !served.get(name)))
     const wanted = first.filter(({ lack }) => lack?.helps && !lack.back)
     const ports = [...new Set(wanted.flatMap(({ lack }) => lack?.ports ?? []))]
     const need = { ports: ports.length > 0 ? ports : null, onlyDocker: ports.length === 0, why: needWords(wanted) }
-    const brought = wanted.length > 0 ? await this.#bringUp(turn, running, need) : { ok: true, text: '' }
+    const brought = wanted.length > 0 ? await this.#bringUp(turn, running, need) : { ok: true, up: [], text: '' }
     if (running.stoppedBy) return { there: [], why: '' }
-    const there = first.filter(({ lack }) => lack?.back || (lack?.helps && brought.ok))
+    const there = first.filter((one) => isSupplied(one, brought.up))
+    for (const one of first) served.set(one.name, there.includes(one))
     return { there, why: brought.ok ? '' : brought.text }
   }
 
@@ -3458,7 +3469,7 @@ export class Runner {
     running: Running,
     need: Pick<Need, 'ports' | 'why'> & { onlyDocker: boolean },
   ): Promise<Brought> {
-    if (!this.#services) return { ok: false, text: '' }
+    if (!this.#services) return { ok: false, up: null, text: '' }
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const { projectId } = this.#store.getWorkspace(workspaceId)
     const stop = new AbortController()

@@ -126,6 +126,8 @@ export interface Need {
 export interface Brought {
   /** Whether all that was needed is there now. */
   ok: boolean
+  /** Of the ports that were needed those that answer now. `null`: not even Docker is ready. */
+  up: number[] | null
   /** What was done and what was not, in sentences. */
   text: string
 }
@@ -160,12 +162,14 @@ const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: '
 const portsOf = ({ name, ports }: ServiceContainer) =>
   ports.length === 0 ? name : `${name} (localhost:${ports.join(', localhost:')})`
 const firstLine = (error: unknown) => (error as Error).message.split('\n')[0]?.slice(0, 300) ?? ''
+const asSentence = (words: string) => `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`
 
 const NONE = 'Docker is not installed on this computer, and only you install it.'
 const OTHER =
   'The Docker of this computer does not answer, and it is not one that Vecdo opens: it opens only Docker Desktop, OrbStack and Rancher Desktop, and never a Docker of another computer.'
 const OFF = 'You turned off in Settings that Vecdo opens Docker and starts the containers of a project'
 const NOBODY = 'Nothing needs Docker any more.'
+const ONLY_THOSE = 'Vecdo starts only those, and makes none.'
 /** As the filter of Docker says it to a task (docker-rules.ts), which starts no container then either. */
 const openText = (port: number) =>
   `Vecdo starts no container while Docker also answers on the port ${port} of this computer, through which a container reaches every file. You can turn that off in the settings of Docker`
@@ -262,7 +266,7 @@ export class ProjectServices {
     const ready = (await this.#hands.look()).is === 'ready'
     if (unreached.ports.size > 0) {
       const ports = [...unreached.ports]
-      const containers = ready ? ((await this.#hands.containers()) ?? []) : []
+      const containers = ready ? ((await this.#containers()) ?? []) : []
       const files = await this.#files(project)
       const own = choose(containers, this.#folders(), { project, task, ports, code: files.code })
       const services = [...own.start, ...own.running, ...own.left]
@@ -308,12 +312,12 @@ export class ProjectServices {
     try {
       await this.#closing
       const why = await this.#ready(need)
-      if (why !== null) return { ok: false, text: why }
-      if (need.onlyDocker) return { ok: true, text: 'Docker is ready.' }
+      if (why !== null) return { ok: false, up: null, text: why }
+      if (need.onlyDocker) return { ok: true, up: [], text: 'Docker is ready.' }
       return await this.#start(need)
     } catch (error) {
       console.error('Docker was not brought up', error)
-      return { ok: false, text: `Vecdo could not look after Docker: ${firstLine(error)}.` }
+      return { ok: false, up: null, text: `Vecdo could not look after Docker: ${firstLine(error)}.` }
     } finally {
       this.#needing--
       this.#neededAt = this.#now()
@@ -394,7 +398,7 @@ export class ProjectServices {
     const { leftUntil, failedAt } = this.#kept
     const now = this.#now()
     if (leftUntil > now) {
-      return `${app} was closed after Vecdo had opened it, so Vecdo leaves it closed until ${clock(leftUntil)}, or until you open it yourself.`
+      return `${app} was closed after Vecdo had opened it, so Vecdo leaves it closed until ${clock(leftUntil)}, or until you open it yourself or write "open Docker".`
     }
     const failed = failedAt > 0 && now >= failedAt && now - failedAt < this.#times.againMs
     return failed ? `${app} did not open a moment ago, so Vecdo does not try it again yet.` : null
@@ -503,7 +507,7 @@ export class ProjectServices {
         // The user closed it, like when they do not accept its terms, or it ended by itself. Neither is tried again.
         const leftUntil = this.#now() + this.#times.leftMs
         this.#keep({ opened: null, waits: false, leftUntil })
-        return `${app} closed again before Docker was ready, so Vecdo leaves it closed until ${clock(leftUntil)}, or until you open it yourself.`
+        return `${app} closed again before Docker was ready, so Vecdo leaves it closed until ${clock(leftUntil)}, or until you open it yourself or write "open Docker".`
       }
       if (waited >= patience) {
         this.#keep({ waits: true })
@@ -520,7 +524,7 @@ export class ProjectServices {
   async #isReady(): Promise<void> {
     if (this.#kept.opened?.program === null) {
       // What runs at once Docker started by itself, as it does whenever the user opens it.
-      const came = ((await this.#hands.containers()) ?? []).filter(runs).map(({ id }) => id)
+      const came = ((await this.#containers()) ?? []).filter(runs).map(({ id }) => id)
       this.#keepOpened({ came: came.slice(-MOST_KEPT), program: (await this.#hands.program()) || null })
     }
     this.#keep({ waits: false })
@@ -528,12 +532,20 @@ export class ProjectServices {
 
   // The containers of the project.
 
+  /** Those that are there. Docker can be too busy for a moment to say them, so it is asked twice before that counts. */
+  async #containers(): Promise<ServiceContainer[] | null> {
+    const all = await this.#hands.containers()
+    if (all !== null || this.#ended) return all
+    await this.#wait(this.#times.pollMs)
+    return this.#hands.containers()
+  }
+
   async #start(need: Need): Promise<Brought> {
     // Which ones start is chosen and done by one after the other. Each then waits for its own.
     const mine = this.#starting.then(() => this.#startStopped(need))
     this.#starting = mine.catch(() => {})
     const done = await mine
-    if (!done) return { ok: false, text: 'Docker did not say which containers there are.' }
+    if (!done) return { ok: false, up: [], text: 'Docker did not say which containers there are.' }
     const { choice, started, wrong } = done
     const asked = choice.running.filter((one) => need.ports?.some((port) => one.ports.includes(port)) ?? true)
     for (const [id, why] of await this.#untilHealthy([...asked, ...started], started, need.signal)) wrong.set(id, why)
@@ -547,7 +559,7 @@ export class ProjectServices {
     wrong: Map<string, string>
   } | null> {
     const { project, task, ports, why, tell } = need
-    const all = await this.#hands.containers()
+    const all = await this.#containers()
     if (all === null) return null
     const { code } = await this.#files(project)
     const choice = choose(all, this.#folders(), { project, task, ports, code })
@@ -622,7 +634,7 @@ export class ProjectServices {
   }
 
   #told(
-    { running, start, taken, left, code }: Choice,
+    { running, start, taken, left, code, none }: Choice,
     started: ServiceContainer[],
     wrong: ReadonlyMap<string, string>,
     need: Need,
@@ -646,17 +658,16 @@ export class ProjectServices {
       )
     }
     for (const why of new Set(wrong.values())) said.push(`${why}.`)
-    if (running.length + start.length + taken.length + left.length + code.length === 0) {
-      const which = ports === null ? '' : ` with port ${list(ports)}`
-      said.push(
-        `Docker is ready, but ${nameOf(need)} has no container${which} that is there already. Vecdo starts only those, and makes none.`,
-      )
+    const nothing = running.length + start.length + taken.length + left.length + code.length === 0
+    if (none.length > 0 || (nothing && ports === null)) {
+      const which = none.length > 0 ? ` with port ${list(none)}` : ''
+      const what = `${nameOf(need)} has no container${which} that is there already`
+      said.push(`${nothing ? `Docker is ready, but ${what}` : asSentence(what)}. ${ONLY_THOSE}`)
     }
+    const there = ports?.filter((port) => up.some((one) => one.ports.includes(port))) ?? []
     const ok =
-      ports === null
-        ? wrong.size + taken.length + left.length === 0 && up.length > 0
-        : ports.every((port) => up.some((one) => one.ports.includes(port)))
-    return { ok, text: said.join(' ') }
+      ports === null ? wrong.size + taken.length + left.length === 0 && up.length > 0 : there.length === ports.length
+    return { ok, up: there, text: said.join(' ') }
   }
 
   // What Vecdo opened, until it is closed.

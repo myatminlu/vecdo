@@ -20,6 +20,7 @@ const FOLDERS: ProjectFolder[] = [
   { project: 'shop', task: null, path: '/dev/shop' },
   { project: 'shop', task: 'cart', path: '/work/shop/cart' },
   { project: 'shop', task: 'search', path: '/work/shop/search' },
+  { project: 'shop', task: 'old', path: '/work/shop/old' },
   { project: 'blog', task: null, path: '/dev/blog' },
   // A project in the folder of another one.
   { project: 'docs', task: null, path: '/dev/shop/docs' },
@@ -232,6 +233,26 @@ test('the services that the worktrees of a project share are found, whichever of
     })
   // Only the group that ran last, never the stacks of all other tasks at once.
   expect(pick([of('search', 5), of('old', 3)], 'cart').start).toEqual(['search-db'])
+  const still = pick([of('search', 5), { ...of('old', 3), ...running }], 'cart')
+  expect(still).toEqual({ start: [], running: ['old-db'], taken: [] })
+})
+
+test('each port is looked for by itself, because the checks that need them can be different ones', () => {
+  const ofTask = (task: string, port: number, finishedAt: number) =>
+    made(`${task}-${port}`, {
+      ...{ ports: [port], folder: `/work/shop/${task}/infra`, finishedAt },
+      compose: { project: task, service: String(port) },
+    })
+  const all = [
+    made('postgres', { ports: [55432] }),
+    // Only other tasks have a cache, with a database of their own.
+    ...[ofTask('search', 6379, 5), ofTask('search', 55432, 5), ofTask('old', 6379, 3), ofTask('old', 1025, 3)],
+  ]
+  expect(pick(all, 'cart', [6379]).start).toEqual(['search-6379', 'search-55432'])
+  // Beside the one of the user's own folder only what that one does not have, and nothing is told as missing.
+  expect(pick(all, 'cart', [55432, 6379])).toEqual({ start: ['postgres', 'search-6379'], running: [], taken: [] })
+  expect(pick(all, 'cart', [6379, 55432])).toEqual({ start: ['postgres', 'search-6379'], running: [], taken: [] })
+  expect(pick(all, 'cart', [55432]).start).toEqual(['postgres'])
 })
 
 test('it reads what Docker says, and asks for no settings of what runs inside', () => {

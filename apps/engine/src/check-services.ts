@@ -11,6 +11,12 @@ import type { Lack } from './project-services.ts'
 export type FailedCheck = Check & CheckResult & { lack: Lack | null }
 
 export const isLacking = (failed: FailedCheck): boolean => failed.lack !== null
+/**
+ * Whether what a check lacked is there now, by the ports that Vecdo brought up (`Brought.up`): each check by its own, so
+ * that one whose service cannot be had holds up no other one.
+ */
+export const isSupplied = ({ lack }: FailedCheck, up: readonly number[] | null): boolean =>
+  lack !== null && (lack.back || (lack.helps && up !== null && lack.ports.every((port) => up.includes(port))))
 /** The checks that failed by the code, as far as Vecdo can tell: the ones that an agent fixes. */
 export const ofTheCode = (failed: readonly FailedCheck[] | null): FailedCheck[] =>
   failed?.filter(({ lack }) => lack === null) ?? []

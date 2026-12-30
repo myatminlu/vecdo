@@ -173,7 +173,7 @@ test('the code of the project itself is not started with its services, because a
   // A check hears nothing of them: they are none of what it needs.
   const check = await services.bringUp(need({ ports: [55432] }))
   expect(check).toEqual({
-    ok: true,
+    ...{ ok: true, up: [55432] },
     text: 'Of this project run now: shop-postgres (localhost:55432). Vecdo started shop-postgres.',
   })
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
@@ -196,7 +196,7 @@ test('the code of the project itself is not started with its services, because a
 test('a project that has nothing but its own code in Docker is told that, and gets nothing started', async () => {
   const { docker, services, task } = setup(new PretendDocker([container('shop-web', { ports: [3000], built: true })]))
   expect(await services.bringUp(task('shop').need())).toEqual({
-    ok: false,
+    ...{ ok: false, up: [] },
     text: 'shop-web was not started: Vecdo starts no container that runs the code of the project itself, because a check would then test that one instead of the work of its task.',
   })
   expect(docker.done).toEqual(['open'])
@@ -254,7 +254,7 @@ test('with the switch off nothing is opened and nothing is started', async () =>
   store.changeSettings({ docker: { opens: false } } as never)
   const { need } = task('shop')
   expect(await services.bringUp(need())).toEqual({
-    ok: false,
+    ...{ ok: false, up: null },
     text: 'Docker is closed. You turned off in Settings that Vecdo opens Docker and starts the containers of a project.',
   })
   // Nor does anybody wait for one that the user opens.
@@ -488,7 +488,7 @@ test('an app that does not open is not tried again at once', async () => {
   const { docker, services, task, make } = setup()
   docker.refuses = '/Applications/Docker.app does not have the signature of the maker of Docker Desktop'
   const { need } = task('shop')
-  expect(await services.bringUp(need())).toEqual({ ok: false, text: `${docker.refuses}.` })
+  expect(await services.bringUp(need())).toEqual({ ok: false, up: null, text: `${docker.refuses}.` })
   for (const each of [services, make()]) {
     expect((await each.bringUp(need())).text).toContain('did not open a moment ago')
   }
@@ -550,6 +550,68 @@ test('for the port that a check needs it does not matter that another container 
   expect((await services.bringUp(task('shop').need({ ports: [55432] }))).ok).toBe(true)
 })
 
+test('of several ports it says which ones are there, and why the others are not', async () => {
+  const redis = container('shop-redis', { ports: [56379] })
+  const docker = new PretendDocker([postgres(), redis, blog({ ports: [56379] })])
+  docker.byItself = ['blog-db']
+  const { services, task } = setup(docker)
+  const { need } = task('shop')
+  expect(await services.bringUp(need({ ports: [55432, 56379] }))).toEqual({
+    ...{ ok: false, up: [55432] },
+    text: 'Of this project run now: shop-postgres (localhost:55432). Vecdo started shop-postgres. shop-redis was not started, because the container blog-db, which is not of this project, has port 56379.',
+  })
+  // One that has no container yet is said by its port, which nothing else tells then.
+  const alone = setup(new PretendDocker([postgres()]))
+  expect(await alone.services.bringUp(alone.task('shop').need({ ports: [55432, 9000, 9001] }))).toEqual({
+    ...{ ok: false, up: [55432] },
+    text: 'Of this project run now: shop-postgres (localhost:55432). Vecdo started shop-postgres. This project has no container with port 9000 and 9001 that is there already. Vecdo starts only those, and makes none.',
+  })
+})
+
+test('a service with a second port that somebody else has is there, and none that is missing', async () => {
+  const minio = container('shop-minio', { ports: [9000, 9001] })
+  const { docker, services, task } = setup(new PretendDocker([postgres(), minio, blog({ ports: [9001] })]))
+  docker.byItself = ['blog-db']
+  const { ok, text } = await services.bringUp(task('shop').need({ ports: [9000] }))
+  expect(ok).toBe(false)
+  expect(text).toContain('shop-minio was not started, because the container blog-db')
+  expect(text).not.toContain('no container')
+})
+
+/** Docker, which is ready, does not say its containers so many times, like on a computer that is very busy. */
+const silent = (docker: PretendDocker, times: number) => {
+  const containers = docker.containers.bind(docker)
+  let left = times
+  docker.containers = async () => (left-- > 0 ? null : containers())
+}
+
+test('when Docker does not say its containers for a moment, Vecdo looks once more before it judges', async () => {
+  const { docker, services, task } = setup()
+  docker.opens()
+  await docker.wait(MINUTE)
+  const shop = task('shop')
+  silent(docker, 1)
+  // No file of the project names the port, so only the container tells that the code is right.
+  expect(await services.lacking(failed(shop, REFUSED))).toMatchObject({ ports: [55432], helps: true })
+  silent(docker, 1)
+  expect(await services.bringUp(shop.need({ ports: [55432] }))).toMatchObject({ ok: true, up: [55432] })
+  expect(docker.done).toEqual(['start shop-postgres', 'start shop-mail'])
+})
+
+test('when Docker never says its containers, nothing starts and nobody waits for ever', async () => {
+  const { docker, services, task } = setup()
+  docker.opens()
+  await docker.wait(MINUTE)
+  silent(docker, Number.POSITIVE_INFINITY)
+  const from = docker.now
+  expect(await services.bringUp(task('shop').need({ ports: [55432] }))).toEqual({
+    ...{ ok: false, up: [] },
+    text: 'Docker did not say which containers there are.',
+  })
+  expect(docker.now - from).toBeLessThan(MINUTE)
+  expect(docker.done).toEqual([])
+})
+
 test('one that says nothing of its health gets a moment after its port answers', async () => {
   const { docker, services, task } = setup()
   docker.opens()
@@ -569,7 +631,7 @@ test('one that says nothing of its health gets a moment after its port answers',
 test('where only Docker is needed, no container starts', async () => {
   const { docker, services, task } = setup()
   expect(await services.bringUp(task('shop').need({ onlyDocker: true }))).toEqual({
-    ok: true,
+    ...{ ok: true, up: [] },
     text: 'Docker is ready.',
   })
   expect(docker.done).toEqual(['open'])

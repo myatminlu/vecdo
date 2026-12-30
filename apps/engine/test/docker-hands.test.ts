@@ -6,7 +6,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import type { Running } from '../src/computer-look.ts'
 import type { Here } from '../src/docker-app.ts'
 import { answersOn, connectedIn, dockerHands, type HandsParts, reasonOf, roomOf } from '../src/docker-hands.ts'
-import { serviceFiles } from '../src/local-look.ts'
+import { said, serviceFiles } from '../src/local-look.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What Vecdo sees and does on the computer when work needs Docker, with a docker command that is made up. Nothing here
@@ -117,6 +117,31 @@ test('of docker it uses four commands: three that look, and one that starts a co
   // Nor a name, which another container could have by now, or more words for docker.
   for (const id of ['shop-db', '--help', `${ID} other`, '']) await expect(some.start(id)).rejects.toThrow()
   expect(asked).toHaveLength(4)
+})
+
+test('a container that goes away while Vecdo looks takes nothing from the others', async () => {
+  // Like the real one (29.8.2): it prints those that are there, says of the others that they are not, and ends with 1.
+  const script = join(temporaryFolder(), 'docker.cjs')
+  writeFileSync(
+    script,
+    `const [there, gone] = ['a', 'b'].map((letter) => letter.repeat(64))
+const [, , , what, ...ids] = process.argv
+if (what === 'ls') console.log(process.env.ALL_GONE ? gone : [gone, there].join('\\n'))
+else {
+  const fields = [there, '/shop-db', { Status: 'exited' }, { PortBindings: { '5432/tcp': [{ HostPort: '55432' }] } }, {}]
+  process.stdout.write(ids.includes(there) ? JSON.stringify(fields) + '\\n' : '\\n')
+  console.error('Error response from daemon: No such container: ' + gone)
+  process.exitCode = 1
+}`,
+  )
+  const look = (env: NodeJS.ProcessEnv) =>
+    dockerHands({
+      isHere: () => true,
+      docker: (args, ms) => said(process.execPath, [script, ...args], { ms, env: { ...process.env, ...env } }),
+    }).containers()
+  expect(await look({})).toMatchObject([{ id: ID, name: 'shop-db', ports: [55432] }])
+  // The only one there was: then there is none, which is not the same as a Docker that says nothing.
+  expect(await look({ ALL_GONE: '1' })).toEqual([])
 })
 
 test('it finds a Docker that answers on a port to everyone', async () => {
