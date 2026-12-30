@@ -28,8 +28,8 @@ const WORDS = [
 /**
  * The events of a chat with so many turns, with all that a chat shows: words in pieces with other events between them,
  * steps, thoughts, questions, messages while the agent works, checks, reviews, notes, pages, files and skills, and turns
- * that were tried again, stopped, paused, broke or were undone. Every tenth turn is a long one, like of an agent that
- * works for hours.
+ * that were tried again, stopped, paused, broke, reached a limit or were undone. Every tenth turn is a long one, like of
+ * an agent that works for hours.
  */
 export function longChat(chatId: string, turns: number, seed = 7): ChatEvent[] {
   const random = numbers(seed)
@@ -101,7 +101,13 @@ export function longChat(chatId: string, turns: number, seed = 7): ChatEvent[] {
     if (turn % 9 === 0) add({ type: 'turn.stopped', by: 'user' })
     else if (turn % 13 === 0) add({ type: 'turn.failed', reason: 'crashed', message: `It broke in ${turn}` })
     else if (turn % 17 === 0) add({ type: 'turn.paused', by: 'user', kept: 0 })
-    else add({ type: 'turn.finished' })
+    else if (turn % 11 === 0) {
+      add({ type: 'turn.failed', reason: 'limit', message: `The limit was reached in ${turn}` })
+      add({ type: 'turn.waits', accountId, until: at + 3_600_000 })
+      add({ type: 'notice', text: `Note while ${turn} waits` })
+      if (turn % 2 === 0) add({ type: 'turn.waits', accountId: otherId, until: null, waitsFor: 'signIn' })
+      if (turn % 3 === 0) add({ type: 'notice', text: `${turn} does not go on`, needsYou: true, stays: true })
+    } else add({ type: 'turn.finished' })
     if (turn % 7 === 0) add({ type: 'turn.undone' })
   }
   return events

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ChatEvent, Decision } from '@vecdo/protocol'
+import { type Chat, type ChatEvent, CONTINUE, type Decision, type TurnEvent, waitsWords } from '@vecdo/protocol'
 import { act, createElement, createRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
@@ -30,8 +30,11 @@ function partsOf(events: ChatEvent[], lines = false) {
 
 test('each part of a chat shows exactly what the whole chat shows from there on', () => {
   for (const seed of [1, 2, 3, 4, 5]) {
-    const events = longChat(`chat-${seed}`, 120, seed)
+    // Its last turn has reached a limit, for which the chat waits now.
+    const events = longChat(`chat-${seed}`, 121, seed)
     const whole = transcript(events)
+    expect(whole.findLast(({ type }) => type === 'note')).toMatchObject({ note: { kind: 'notice' } })
+    expect(whole.some((block) => block.type === 'note' && block.note.kind === 'waits' && !block.note.over)).toBe(true)
     let read: ChatEvent[] = []
     const parts = partsOf(events)
     expect(parts.length).toBeGreaterThan(3)
@@ -141,6 +144,52 @@ test('a question that was asked far above the last part waits for the user in it
   expect(engine.asked.filter(({ method }) => method === 'decision.answer').map(({ params }) => params)).toEqual([
     { id: 'far-up', answer: 'With tax' },
   ])
+})
+
+test('a long chat that a limit stopped says for what it waits, also while its beginning is not read', async () => {
+  const events = longChat('long', 90)
+  const adds = (event: TurnEvent) =>
+    events.push({ chatId: 'long', seq: events.length + 1, turnId: 'limited', at: Date.now(), event })
+  const failure = { reason: 'limit', message: 'You have hit your limit' } as const
+  const waits = { type: 'turn.waits', accountId: account.id, until: Date.now() + 3 * 3_600_000 } as const
+  adds({ type: 'turn.started', accountId: account.id, model: 'opus', effort: null, text: 'Round them' })
+  adds({ type: 'text.delta', text: 'Half of them are' })
+  adds({ type: 'turn.failed', ...failure })
+  adds(waits)
+  const lastTurn = { id: 'limited', accountId: account.id, model: 'opus', effort: null, createdAt: 1 }
+  const limited = { ...lastTurn, status: 'failed', failure } as unknown as Chat['lastTurn']
+  const engine = engineOf({
+    tasks: [taskOf('long', 'long', { status: 'failed', lastTurn: limited })],
+    events: { long: events },
+  })
+  const window = await openWindow(engine)
+  onTestFinished(window.close)
+  await window.open('long')
+  /** How often these words stand in the chat. */
+  const count = (words: string) => (window.holder.textContent?.split(words).length ?? 0) - 1
+  const buttons = () => [...window.holder.querySelectorAll('button')].map((one) => one.textContent)
+  expect(buttons()).toContain(EARLIER)
+  expect(count(waitsWords(waits, account.label))).toBe(1)
+  // It goes on by itself, so there is nothing to press.
+  expect(buttons()).not.toContain('Continue')
+
+  // The line changes where it stands, and only what is kept for the user goes on with their own press.
+  const kept = { ...waits, waitsFor: 'kept' } as const
+  engine.comes('long', 'limited', kept)
+  await settle()
+  expect([count(waitsWords(waits, account.label)), count(waitsWords(kept, account.label))]).toEqual([0, 1])
+  await window.press(EARLIER)
+  await settle()
+  expect(count(waitsWords(kept, account.label))).toBe(1)
+  await window.press('Continue')
+  expect(engine.turns()).toMatchObject([{ chatId: 'long', text: CONTINUE }])
+
+  // Once it has gone on, it waits for nothing any more.
+  const goesOn = { type: 'turn.started', accountId: account.id, model: 'opus', effort: null, text: CONTINUE } as const
+  engine.comes('long', 'next', goesOn)
+  await settle()
+  expect([count(waitsWords(kept, account.label)), count(`${account.label} reached its limit at`)]).toEqual([0, 1])
+  expect(buttons()).not.toContain('Continue')
 })
 
 test('a main chat does not wait for a task of which nothing comes', async () => {

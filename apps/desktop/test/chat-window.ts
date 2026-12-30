@@ -159,6 +159,7 @@ export function engineOf({
     'workspace.locate': () => ({ files: [] }),
     'workspace.behind': () => null,
     'files.find': () => [],
+    'storage.finished': () => ({ tasks: [] }),
     'chat.pages': ({ chatId }) => (stored.get(String(chatId)) ?? []).filter(({ event }) => event.type === 'artifact'),
     'bot.get': () => (bot ? botOf(bot) : null),
   }

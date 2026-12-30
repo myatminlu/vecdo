@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, SharedFolder, TurnEvent } from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import { longChat } from '../../engine/test/long-chat.ts'
-import { flushDrafts, readDraft, readPick, readSending, savePick } from '../src/renderer/composer/drafts.ts'
+import { keepFile, keepFolder, placeChip, textOf } from '../src/renderer/composer/chips.ts'
+import { flushDrafts, readDraft, readPick, readSending, saveDraft, savePick } from '../src/renderer/composer/drafts.ts'
 import { ENDED_AFTER_MS, hasMessage } from '../src/renderer/composer/sending.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { account, botTask, engineOf, fillPage, openWindow, type PlayedEngine, settle, taskOf } from './chat-window.ts'
+import { edit, pasteInto, slowFile } from './editing.ts'
 
 // What the user sends leaves the box and stands in the chat in that moment, however long the chat is and however busy
 // the engine: before, both waited for its answer. It is honest all the same: what the engine does not take comes back
@@ -30,11 +32,12 @@ const begins = ({ id, accountId, model, text, about, chips }: Params): [string, 
 ]
 
 /** An engine that takes a message when the test lets it, or refuses it. */
-function slowEngine(tasks: Task[], events: Record<string, ChatEvent[]> = {}) {
+function slowEngine(tasks: Task[], events: Record<string, ChatEvent[]> = {}, accounts = [account]) {
   const waiting: { params: Params; take: () => Promise<void>; refuse: (why: string) => Promise<void> }[] = []
   const engine: PlayedEngine = engineOf({
     ...{ tasks, events },
     answers: {
+      'account.list': () => accounts,
       'turn.start': (params) =>
         new Promise((resolve, reject) => {
           const settled = async (does: () => void) => {
@@ -123,6 +126,68 @@ test('what the engine refuses is in the box again with why, and goes as the same
   expect(ids[2]).not.toBe(ids[0])
   await engine.waiting[2]?.take()
   expect([said('Round them to 10'), box(), problem()]).toEqual([1, '', null])
+})
+
+test('what the engine refuses comes back with its files, also with one that stays where it is, and goes with them', async () => {
+  const { engine, key } = prices()
+  const { press, composer, holder, problem } = await shown(engine, 'Prices')
+  const list = { id: crypto.randomUUID(), name: 'prices.csv', mediaType: 'text/csv', data: 'MSwy' }
+  keepFile({ ...list, size: 3, preview: null, from: null, thumb: null })
+  // Too large for a message: its agent reads it where it is.
+  const film: SharedFolder = {
+    ...{ path: '/Users/me/match.mov', name: 'match.mov', file: true, files: 1, bytes: 2 ** 30, more: false },
+    entries: [],
+  }
+  keepFolder(film)
+  const words = textOf(['Compare ', { k: 'file', id: list.id, name: list.name }, ' with ', placeChip(film), ' please'])
+  act(() => saveDraft(key, words))
+  const chips = (within: ParentNode | null | undefined) =>
+    [...(within?.querySelectorAll('[data-chip]') ?? [])].map((chip) => chip.textContent)
+  const both = ['prices.csv', 'match.mov']
+  expect(chips(composer())).toEqual(both)
+
+  await press('Send')
+  expect(chips(composer())).toEqual([])
+  const own = holder.querySelector('[data-message^="sending:"]')
+  expect([own?.textContent?.includes('Compare prices.csv with match.mov please'), chips(own)]).toEqual([true, both])
+  await engine.waiting[0]?.refuse('The disk is full')
+  expect([readDraft(key), chips(composer())]).toEqual([words, both])
+  expect(problem()).toContain('The disk is full')
+
+  await press('Send')
+  const [first, second] = engine.turns()
+  expect(first).toMatchObject({ attachments: [list], folders: [film.path] })
+  expect(second).toEqual(first)
+})
+
+test('a file that is still read when its message goes is not lost, but waits in the box for the next one', async () => {
+  Object.defineProperty(document, 'execCommand', { configurable: true, value: edit })
+  const { engine } = prices()
+  const { types, press, box, editor } = await shown(engine, 'Prices')
+  types('Look at this')
+  const { file, read } = slowFile('prices.csv')
+  await act(async () => pasteInto(editor(), [file]))
+  await press('Send')
+  expect(box()).toBe('')
+  await read()
+  expect(box()?.trim()).toBe('prices.csv')
+  await engine.waiting[0]?.take()
+  expect(box()?.trim()).toBe('prices.csv')
+  await press('Send')
+  expect([box(), engine.turns()]).toMatchObject([
+    '',
+    [{ text: 'Look at this' }, { attachments: [{ name: 'prices.csv' }] }],
+  ])
+})
+
+test('without an account nothing leaves the box, which connects one first', async () => {
+  const engine = slowEngine([taskOf('prices', 'Prices')], { prices: longChat('prices', 5) }, [])
+  const { says, said, box } = await shown(engine, 'Prices')
+  await says('Round them')
+  expect([box(), said('Round them'), engine.turns()]).toEqual(['Round them', 0, []])
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain(
+    'Connect an account to send your message. It stays in the box.',
+  )
 })
 
 test('messages go one after the other, and those after one that was refused come back with it, in their order', async () => {
