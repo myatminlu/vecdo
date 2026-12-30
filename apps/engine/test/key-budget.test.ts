@@ -27,10 +27,10 @@ function key(budget: number | null) {
     }),
   }
   const keys = new KeyBudget(store as unknown as ConstructorParameters<typeof KeyBudget>[0])
-  const begin = (chatId = 'one', model = 'opus') => keys.begin({ chatId, accountId: 'key', model })
+  const begin = (chatId = 'one', model = 'opus', tokens = 0) => keys.begin({ chatId, accountId: 'key', model, tokens })
   /** The same, where nothing may be in the way. */
-  const begins = (chatId = 'one', model = 'opus'): Spender => {
-    const spender = begin(chatId, model)
+  const begins = (chatId = 'one', model = 'opus', tokens = 0): Spender => {
+    const spender = begin(chatId, model, tokens)
     if (!(spender instanceof Spender)) throw new Error(spender.why)
     return spender
   }
@@ -58,9 +58,9 @@ function random(seed: number) {
 /**
  * Many tasks spend with one key until none of them can any more. Each has a step under way, whose cost nobody knows before
  * it has ended, and an agent that is stopped has begun the next one, of which a part is paid too. Gives what was spent,
- * and how often an agent was stopped although another could go on.
+ * and how often an agent was stopped although another could go on. `tokens`: how long the conversation of each is.
  */
-function race(budget: number, tasks: number, costOf: (task: number, step: number) => number, seed: number) {
+function race(budget: number, tasks: number, costOf: (task: number, step: number) => number, seed: number, tokens = 0) {
   const { begin, step, spent, charge } = key(budget)
   const next = random(seed)
   const runs = Array.from({ length: tasks }, (_, task) => {
@@ -73,7 +73,7 @@ function race(budget: number, tasks: number, costOf: (task: number, step: number
     if (!run) return { total: spent(), stops }
     const chatId = `task ${run.task}`
     if (!run.spender) {
-      const begun = begin(chatId)
+      const begun = begin(chatId, 'opus', tokens)
       if (begun instanceof Spender) run.spender = begun
       else run.over = begun.is === 'used'
       continue
@@ -200,6 +200,32 @@ test('a new conversation counts by the first steps of others with the same model
   expect(begins('new', 'opus').dear).toBe(1.5)
   // The task itself costs that much again.
   expect(begins('b', 'opus').dear).toBe(6)
+})
+
+test('a conversation that is taken along counts by its length, so many that come to a key together never pass its budget', () => {
+  // As at the limit of a login: the first step of each pays for 200,000 tokens anew, and those after it for little.
+  const long = 200_000
+  for (const tasks of [1, 3, 8])
+    for (const budget of [5, 10, 20])
+      for (let seed = 1; seed <= 20; seed++) {
+        const { total } = race(budget, tasks, (_, step) => (step === 0 ? 4 : 0.1), seed, long)
+        expect(total, `${tasks} tasks with $${budget}`).toBeLessThanOrEqual(budget)
+      }
+  // Where only that does not fit, the budget is not used up: a short one still begins.
+  const { begin, charge } = key(10)
+  charge(8.4, 'other')
+  const why = 'may cost $4, and only $1.60 of $10 is left of its budget'
+  expect(begin('long', 'opus', long)).toMatchObject({ is: 'used', onlyHere: true, why: expect.stringContaining(why) })
+  expect(begin('short')).toBeInstanceOf(Spender)
+  // Cheap steps of before say nothing of the first one, when the provider has forgotten the conversation meanwhile.
+  const { begins, step } = key(20)
+  const first = begins()
+  step(first, 0.05)
+  first.end()
+  const again = begins('one', 'opus', 100_000)
+  expect(again.dear).toBeCloseTo(2)
+  step(again, 0.05)
+  expect(again.dear).toBeCloseTo(0.075)
 })
 
 test('a new month and a higher budget let it go on, also in the middle of a turn, and a lower one ends it', () => {

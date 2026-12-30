@@ -621,10 +621,15 @@ test('a key that was taken by itself is used no more once the user turned that o
 
 test('what the bot lets go on for them spends with no key that they unticked or that is used up, also when they name the task', async () => {
   const { asks, newTask, has, worksOn, key, client, ticks, plan, inputs, idOf } = await withKey()
-  plan.tasks.set('Cart now', async function* (input, stopped) {
+  const { promise: breaks, resolve: breakIt } = Promise.withResolvers<boolean>()
+  const costly: Script = async function* (input, stopped) {
     yield { type: 'cost', usd: 2 }
+    if (await Promise.race([breaks, stopped.then(() => false)]))
+      return yield { type: 'turn.failed', reason: 'network', message: 'fetch failed' }
     yield* works(input, stopped)
-  })
+  }
+  // Also when it goes on, with what Vecdo writes to it then.
+  for (const begins of ['Cart now', '']) plan.tasks.set(begins, costly)
   await asks('Build the cart with my Work key', newTask('Cart', { login: 'Work key' }))
   const { id } = await has('Cart', 'running')
   const spent = async () => (await client().request('account.list', {})).find((account) => account.id === key)?.spent
@@ -658,6 +663,41 @@ test('what the bot lets go on for them spends with no key that they unticked or 
   await client().request('account.change', { id: key, budget: 20 })
   await asks('Resume all tasks started today', resume(['Cart']))
   await has('Cart', 'running')
+  expect(await worksOn('Cart')).toBe('Work key')
+  // But they did not press it there themselves. So once they untick the key, no other run of that turn begins with it.
+  await vi.waitFor(async () => expect(await spent()).toBe(4), PATIENTLY)
+  const runs = inputs.filter(({ account }) => account.id === key).length
+  await ticks({ keys: [] })
+  breakIt(true)
+  await has('Cart', 'failed')
+  expect(inputs.filter(({ account }) => account.id === key)).toHaveLength(runs)
+})
+
+test('a key that they name is theirs, also where the task would have got one by itself', async () => {
+  const { world, asks, newTask, has, worksOn, client, ticks, plan, idOf } = await withKey({
+    bot: { keysAtLimit: true },
+  })
+  // Neither login has anything left of the model of the tasks. The bot and the check still work.
+  for (const label of ['Saya', 'YEC']) {
+    plan.full.set(label, 'sonnet')
+    await client().request('account.check', { id: idOf(label) })
+  }
+  for (const name of ['Cart', 'List']) plan.tasks.set(`${name} now`, works)
+  await asks('Build the cart with my Work key', newTask('Cart', { login: 'Work key' }))
+  // Nobody asked for the key here, so this one has it only by itself.
+  plan.checks = [says('no', 'They name no key.')]
+  await write(world, 'Build the list', newTask('List', { login: 'Work key' }))
+  for (const name of ['Cart', 'List']) {
+    await has(name, 'running')
+    expect(await worksOn(name), name).toBe('Work key')
+  }
+  await client().request('pause.start', { id: randomUUID(), chatIds: null })
+  for (const name of ['Cart', 'List']) await has(name, 'paused')
+  await ticks({ keysAtLimit: false })
+  const { failed } = await client().request('pause.resume', { id: randomUUID(), chatIds: null })
+  expect(failed).toMatchObject([{ reason: 'login', why: expect.stringContaining('Vecdo took "Work key" by itself') }])
+  await has('Cart', 'running')
+  await has('List', 'paused')
   expect(await worksOn('Cart')).toBe('Work key')
 })
 

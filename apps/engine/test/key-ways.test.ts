@@ -311,3 +311,35 @@ test('many tasks that an agent splits off never pass the budget together, and th
   expect(woke?.type === 'turn.started' && woke.woke?.tasks.map(({ name }) => name).toSorted()).toEqual(parts)
   expect((await has('Lead', 'finished')).lastTurn).toMatchObject({ accountId: key })
 })
+
+test('a long conversation that comes from a login begins with a key only where its budget has room for it', async () => {
+  const { world, plan, task, client, key, say, eventsOf, account, inputs, idOf } = await withKey({ budget: 3 })
+  const [one, two] = [await task('One'), await task('Two')]
+  plan.tasks.set('Read', async function* () {
+    yield { type: 'session.started', nativeSessionId: 'long' }
+    yield { type: 'context.updated', usedTokens: 200_000, windowTokens: 1_000_000 }
+    yield { type: 'turn.finished' }
+  })
+  plan.tasks.set('Small', spends(0.5))
+  const read = { id: randomUUID(), chatId: one.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Read' }
+  await client().request('turn.start', read)
+  await afterTurns(world, one.id, 1)
+  await say(two.id, 'Small')
+  await afterTurns(world, two.id, 1)
+  const runs = () => inputs.filter((input) => input.account.id === key).length
+  await say(one.id, 'Go on')
+  await afterTurns(world, one.id, 2)
+  const failed = (await eventsOf(one.id)).findLast(({ event }) => event.type === 'turn.failed')?.event
+  expect(failed).toMatchObject({ reason: 'limit', message: expect.stringContaining('This conversation is so long') })
+  expect(runs()).toBe(1)
+  // Others still go on with the key, so nobody hears that its budget is used up.
+  expect((await account()).budgetTold ?? null).toBeNull()
+  await say(two.id, 'Small')
+  await afterTurns(world, two.id, 2)
+  expect(runs()).toBe(2)
+  // With room for all of it, it goes on with the same conversation.
+  await client().request('account.change', { id: key, budget: 10 })
+  await say(one.id, 'Go on')
+  await afterTurns(world, one.id, 3)
+  expect(inputs.at(-1)).toMatchObject({ account: { id: key }, session: { id: 'long' } })
+})

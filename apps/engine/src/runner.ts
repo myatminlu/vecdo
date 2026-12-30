@@ -154,7 +154,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
-import { KeyBudget, leavesKey, type Over, type Spender } from './key-budget.ts'
+import { KeyBudget, leavesKey, type Over, type Spender, type Wants } from './key-budget.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
@@ -452,7 +452,7 @@ const BY_OTHERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['task', 'bot', 'voice', 
 /**
  * How the user themselves lets a task work with the account that it has, also with an API key that they did not tick for
  * Vecdo Bot (`Running.chosen`): with a message, with what they said to Talk, which asks for a press where it costs money,
- * with a word on what the Decider answered, or with Resume, where `Pauses` looks whether they named that task.
+ * with a word on what the Decider answered, or with Resume of a task that they named (`pressed` of `Runner.start`).
  */
 const BY_HAND: ReadonlySet<TurnBy> = new Set<TurnBy>(['user', 'voice', 'correction', 'resume'])
 
@@ -480,8 +480,6 @@ const byOf = ({ byBot, byVoice, letDo, byTask }: Stored): TurnBy =>
   byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
 
 /** Who spends with a key, for its budget. */
-const wantsOf = ({ chatId }: Turn, { account, model }: TurnInput) => ({ chatId, accountId: account.id, model })
-
 /** What a reviewer hears when it would change something: it may only look. */
 const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
 /** What the agent hears when it would change something while it says what a review left to the user. */
@@ -959,6 +957,8 @@ export class Runner {
     woke: Woke | null = null,
     byHand = by === 'user' || by === 'correction' || by === 'resume',
     letDo: LetDo | null = null,
+    /** The user themselves lets it work with the account, so also with an API key that they did not tick. */
+    pressed = BY_HAND.has(by),
   ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
@@ -1034,7 +1034,7 @@ export class Runner {
     }
     // An API key that nobody chose for the chat is left for the first login that has something again.
     const key = this.#store.getAccount(params.accountId)
-    const login = BY_HAND.has(by) ? undefined : loginFirst(this.#store, params.chatId, key, params.model)
+    const login = pressed ? undefined : loginFirst(this.#store, params.chatId, key, params.model)
     if (login) params = { ...params, accountId: login.id }
     const account = this.#mayWork(params, byHand)
     const { workspaceId } = this.#store.getChat(params.chatId)
@@ -1173,7 +1173,7 @@ export class Runner {
       ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
       ...{ check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes },
-      chosen: BY_HAND.has(by) ? account.id : null,
+      chosen: pressed ? account.id : null,
       docker: input.docker !== null,
       // A turn that Vecdo goes on with after a restart keeps the tries of the one that was cut off.
       tries:
@@ -3177,7 +3177,7 @@ export class Runner {
       // A stop that came while the request was made, before the reviewer runs.
       if (running.stoppedBy) return { text: '', failed: 'Stopped' }
       const { over, goesOn, session, ...result } = await this.#reviewRun(turn, running, run, ms)
-      if (over?.is === 'used') this.#tellBudget(turn, id, true)
+      if (over?.is === 'used' && !over.onlyHere) this.#tellBudget(turn, id, true)
       if (over?.is === 'used' || over?.is === 'unticked' || (!over && !goesOn)) return result
       if (over?.is === 'held') await this.#untilFree(turn, running, input, over.why)
       // A key without a budget spends only what the user has allowed for the task, also in a review, and asks at the cap.
@@ -3465,7 +3465,7 @@ export class Runner {
       // A key with a budget spends as far as that, and nobody is asked (key-budget.ts). While what is left of it is held
       // for others that work with it now, the task waits for them.
       const { over } = attempt
-      if (over?.is === 'used') this.#tellBudget(turn, account.id, true)
+      if (over?.is === 'used' && !over.onlyHere) this.#tellBudget(turn, account.id, true)
       if (over?.is === 'held') {
         await this.#untilFree(turn, running, input, over.why, takesMessages)
         if (running.stoppedBy) return running.stoppedBy
@@ -4077,7 +4077,13 @@ export class Runner {
     const { account } = input
     if (account.kind !== 'key') return null
     const unticked = chosen === account.id ? null : untickedKey(this.#store, turn.chatId, account)
-    return unticked ? { is: 'unticked', why: unticked.why } : this.#budget.begin(wantsOf(turn, input))
+    return unticked ? { is: 'unticked', why: unticked.why } : this.#budget.begin(this.#wantsOf(turn, input))
+  }
+
+  /** For whom it spends, with how long the conversation is that its agent takes along, which the first step may pay anew. */
+  #wantsOf({ chatId }: Turn, { account, model, session }: TurnInput): Wants {
+    const tokens = session ? (this.#store.getChat(chatId).context?.usedTokens ?? 0) : 0
+    return { chatId, accountId: account.id, model, tokens }
   }
 
   /** Nobody is asked while the budget of a key has room, so the log says once in a month that a task spends with it. */
@@ -4111,7 +4117,7 @@ export class Runner {
    * A stop and a pause end that at once, and where the user may switch the agent that waits (`switches`), that too.
    */
   async #untilFree(turn: Turn, running: Running, input: TurnInput, why: string, switches = false): Promise<void> {
-    const wants = wantsOf(turn, input)
+    const wants = this.#wantsOf(turn, input)
     const waits = () => !running.stoppedBy && !(switches && running.next) && this.#budget.waits(wants)
     if (waits()) this.#notice(turn, `${why}. The task waits, and goes on by itself as soon as there is room.`)
     const enough = this.#budget.whenFree(wants.accountId, () => running.wake?.())

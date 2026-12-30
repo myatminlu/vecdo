@@ -34,6 +34,12 @@ const OF_NEW = 10
 const GROWS = 1.5
 /** What the first step of a new conversation costs at most, which nobody knows yet: it is short. */
 const NEW_USD = 1.5
+/**
+ * What a token of a conversation costs at most, with the dearest model, when the provider reads it anew and keeps it. The
+ * first step of a run may pay that for all of it: in a chat that comes from a login or from another model, and where the
+ * provider has forgotten the conversation since its last step.
+ */
+const READ_USD = 20 / 1_000_000
 /** The CLI takes no limit of nothing. */
 const LEAST_USD = 0.01
 
@@ -45,6 +51,8 @@ const LEAST_USD = 0.01
 export interface Over {
   is: 'used' | 'held' | 'asks' | 'unticked'
   why: string
+  /** Only this conversation is too long for what is left. Others still go on with the key, so it is not used up. */
+  onlyHere?: true
 }
 
 /** Who wants to spend: the chat, its key, and the model, because a step of one costs many times that of another. */
@@ -52,6 +60,8 @@ export interface Wants {
   chatId: string
   accountId: string
   model: string
+  /** How long the conversation is that it takes along, in tokens. Nothing where a new one begins. */
+  tokens?: number
 }
 
 type Kept = Pick<Store, 'getAccount' | 'lastCosts' | 'firstCosts' | 'taskSpending'>
@@ -112,7 +122,10 @@ export class KeyBudget {
       if (this.#allowanceOf(chatId, accountId) > 0) return null
       return { is: 'asks', why: `"${label}" has no budget for a month, so it spends only what you allow for each task` }
     }
-    if (spent + held([spender]) > budget) return { is: 'used', why: usedUp(account) }
+    if (spent + held([spender]) > budget) {
+      if (spent + spender.short > budget) return { is: 'used', why: usedUp(account) }
+      return { is: 'used', why: tooLong(account, spender.dear), onlyHere: true }
+    }
     const others = [...(this.#working.get(accountId) ?? [])].filter((other) => other !== spender)
     if (others.length === 0) return null
     const all = [spender, ...others]
@@ -131,24 +144,31 @@ export class KeyBudget {
     return allowed - spent < NOTHING_USD ? 0 : allowed - spent
   }
 
-  /**
-   * What a dear step of a chat may cost, by its last ones, and whether that is only guessed, because it has made none yet:
-   * by the first ones of others then. Never more than the whole budget, so that a month always begins with one.
-   */
-  #dearOf({ chatId, accountId, model }: Wants): { usd: number; guessed: boolean } {
+  /** What a dear step of a chat may cost. Never more than the whole budget, so that a month always begins with one. */
+  #dearOf({ chatId, accountId, model, tokens = 0 }: Wants): Dear {
     const { budget } = this.#store.getAccount(accountId)
-    if (budget === null) return { usd: 0, guessed: true }
-    const own = this.#store.lastCosts(accountId, model, chatId, OF_TASK)
-    if (own.length > 0) return { usd: Math.min(budget, Math.max(...own) * GROWS), guessed: false }
+    if (budget === null) return { usd: 0, short: 0, known: 0 }
+    const known = Math.min(budget, Math.max(0, ...this.#store.lastCosts(accountId, model, chatId, OF_TASK)) * GROWS)
     const firsts = this.#store.firstCosts(accountId, model, OF_NEW)
     const guess = firsts.length > 0 ? Math.max(...firsts) * GROWS : NEW_USD
-    return { usd: Math.min(budget, NEW_USD, guess), guessed: true }
+    const short = known || Math.min(budget, NEW_USD, guess)
+    return { usd: Math.min(budget, Math.max(short, tokens * READ_USD)), short, known }
   }
 }
 
+/**
+ * What a dear step may cost. `known`: by the last ones of the chat with the key, 0 while it has made none. `short`: by
+ * these, or by the first ones of others. `usd`: also by how long the conversation is, until the first step of a run says
+ * what that has cost.
+ */
+interface Dear {
+  usd: number
+  short: number
+  known: number
+}
+
 interface Parts {
-  /** What a dear step of it may cost, and whether that is only guessed. */
-  dear: { usd: number; guessed: boolean }
+  dear: Dear
   over: () => Over | null
   /** Who waits looks whether there is room now. */
   tell: () => void
@@ -175,8 +195,9 @@ export class Spender {
   /** A step has cost this much, which the store has by now. */
   spent(usd: number): void {
     const { dear } = this.#parts
-    dear.usd = dear.guessed ? usd * GROWS : Math.max(dear.usd, usd * GROWS)
-    dear.guessed = false
+    dear.known = Math.max(dear.known, usd * GROWS)
+    dear.short = dear.known
+    dear.usd = dear.known
     this.#steps.push(usd)
     this.over = this.#parts.over()
     this.#parts.tell()
@@ -190,6 +211,11 @@ export class Spender {
   /** What a dear step of it may cost. */
   get dear(): number {
     return this.#parts.dear.usd
+  }
+
+  /** The same if its conversation was short. */
+  get short(): number {
+    return this.#parts.dear.short
   }
 
   /**
@@ -239,3 +265,7 @@ export const usedUp = ({ label, spent, budget }: Pick<Account, 'label' | 'spent'
   budgetLeft({ spent, budget }) === 0
     ? `The budget of "${label}" for this month is used up (${dollars(budget ?? 0)})`
     : `The budget of "${label}" for this month is used up: ${dollars(wholeCents(spent))} of ${dollars(budget ?? 0)} is spent, and one more step could cost more than the rest`
+
+/** The same where only the conversation of the chat is too long for what is left. */
+const tooLong = ({ label, spent, budget }: Pick<Account, 'label' | 'spent' | 'budget'>, usd: number): string =>
+  `This conversation is so long that its next step with "${label}" may cost ${dollars(wholeCents(usd))}, and only ${budgetWords((budget ?? 0) - spent, budget ?? 0)} is left of its budget for this month`

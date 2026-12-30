@@ -412,19 +412,28 @@ export class BotTools {
     this.#making.add(work)
     try {
       await this.#bot.freshen()
-      const { account, model, chosen } = this.#loginFor(asked.login, asked.model)
+      const { account, model, named, byItself } = this.#loginFor(asked.login, asked.model)
       const effort = this.#effortFor(asked.effort, account, model, asked.model !== '')
       const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
-      const came = chosen ? 'words' : 'itself'
-      const begin = () =>
-        this.#beginTask(turn, { project, account, came, model, effort, name, task, given, main, goesOn }, asked.from)
-      if (!chosen) return await begin()
+      const parts = { project, account, model, effort, name, task, given, main, goesOn }
+      let begun = false
+      const begin = (came: KeyCame) => {
+        begun = true
+        return this.#beginTask(turn, { ...parts, came }, asked.from)
+      }
+      if (!named) return await begin('itself')
       const order = { project: project.id, key: account.id, name, task: asked.task }
       const known = [costsNote(account), this.#loginsNote(model)]
-      return await this.#withKey(async () => {
-        const { result } = await this.#place.do(turn, 'task.withKey', order, { work: begin, known })
-        return result as string
-      })
+      try {
+        return await this.#withKey(async () => {
+          const { result } = await this.#place.do(turn, 'task.withKey', order, { work: () => begin('words'), known })
+          return result as string
+        })
+      } catch (error) {
+        // Their words do not ask for the key, but the task gets it by itself now, until a login has something again.
+        if (begun || !byItself) throw error
+        return await begin('itself')
+      }
     } finally {
       free()
       this.#making.delete(work)
@@ -867,10 +876,10 @@ export class BotTools {
 
   /**
    * The login and model of a new task: the one it names when that may be used, else the one with the most left. Where
-   * nothing is left of the logins, a ticked API key, once the user turned that on. `chosen`: the bot named a key that
-   * would not be taken by itself, so their words of this turn have to ask for it.
+   * nothing is left of the logins, a ticked API key, once the user turned that on. `named`: the bot named a key, so their
+   * words of this turn have to ask for it, but where it would be taken by itself now too (`byItself`).
    */
-  #loginFor(which: string, wanted: string): { account: Account; model: string; chosen?: boolean } {
+  #loginFor(which: string, wanted: string): { account: Account; model: string; named?: boolean; byItself?: boolean } {
     const rules = botRules(this.#store)
     const usable = (account: Account) => wanted || taskModelOf(this.#store, account)
     const open = openLogins(this.#store, usable)
@@ -880,8 +889,9 @@ export class BotTools {
       if (!account) throw new BotRefused(`There is no login "${which}". You may use: ${others()}.`)
       const closed = closedFor(account, usable(account), rules)
       if (closed) throw new BotRefused(`${loginName(account)} ${closed}. You may use: ${others()}.`)
-      const chosen = account.kind === 'key' && !keysAtLimit(this.#store, usable).some(({ id }) => id === account.id)
-      return { account, model: this.#modelOf(account, wanted), chosen }
+      const named = account.kind === 'key'
+      const byItself = named && keysAtLimit(this.#store, usable).some(({ id }) => id === account.id)
+      return { account, model: this.#modelOf(account, wanted), named, byItself }
     }
     const has = ({ info }: Account) => !wanted || (info?.models.some(({ id }) => id === wanted) ?? false)
     const fit = open.filter(has)
