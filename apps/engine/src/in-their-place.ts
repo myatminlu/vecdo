@@ -19,7 +19,7 @@ import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
-import { inLine, shortId } from './vecdo-bot-lines.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
 import { answersTo, NOBODY_KNOWS, ownWords, type Whose, whoseWords } from './whose-words.ts'
 
@@ -520,7 +520,7 @@ export class InTheirPlace {
       const { name, projectId } = store.getWorkspace(workspaceId)
       const turn = lastTurn && store.goesOnAs(lastTurn)
       return [
-        `- ${shortId(id)} ${quote(name)} in ${quote(store.getProject(projectId).name)}`,
+        `- ${id.slice(0, 8)} ${quote(name)} in ${quote(store.getProject(projectId).name)}`,
         `led by ${led.has(id) ? 'Vecdo Bot' : 'the owner'}`,
         `begun ${clock(createdAt)}`,
         ...(turn ? [`with ${loginName(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
