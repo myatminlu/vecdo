@@ -137,6 +137,29 @@ test('by project with its tasks, the most first, and only one account when asked
   expect(own.accounts.map(({ accountId }) => accountId)).toEqual(['work'])
 })
 
+test('only what was done in some of the columns, like in two days of a month', () => {
+  const days = [0, 24 * HOUR, 48 * HOUR, 72 * HOUR]
+  const review = { accountId: 'work', model: 'fable', from: 25 * HOUR, to: 26 * HOUR }
+  const turns = [
+    turn({ endedAt: 2 * HOUR }),
+    turn({ createdAt: 24 * HOUR, endedAt: 29 * HOUR, reviews: [review], workspaceId: 'other' }),
+    turn({ createdAt: 50 * HOUR, endedAt: 53 * HOUR, projectId: 'docs', accountId: 'codex' }),
+  ]
+  const all = countUsage(input({ edges: days, turns }))
+  const two = countUsage(input({ edges: days, turns, columns: [0, 2] }))
+  // The columns keep their places, and the one that is not wanted is empty.
+  expect(two.columns).toEqual([all.columns[0], expect.objectContaining({ seconds: {}, turns: 0 }), all.columns[2]])
+  expect(two.total).toMatchObject({ seconds: { claude: 2 * 3600, codex: 3 * 3600 }, turns: 2 })
+  expect(two.projects.map(({ name, tasks }) => [name, tasks.map(({ title }) => title)])).toEqual([
+    ['docs', ['Coupon codes']],
+    ['shop-web', ['Coupon codes']],
+  ])
+  expect(two.accounts.map(({ accountId }) => accountId)).toEqual(['codex', 'main'])
+  // A review counts with its turn, in the column in which that began.
+  expect([two.reviews.count, countUsage(input({ edges: days, turns, columns: [1] })).reviews.count]).toEqual([0, 1])
+  expect(countUsage(input({ edges: days, turns, columns: [0, 1, 2] }))).toEqual(all)
+})
+
 test('claude: each answer says its tokens, and what was added to the cost of the conversation', () => {
   const result = (total: number) =>
     JSON.stringify({

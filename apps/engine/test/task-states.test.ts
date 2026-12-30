@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Chat, stateLine, type TaskState, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { dropLeft } from '../src/asks.ts'
+import { dropLeft, noteAsks, openAsks } from '../src/asks.ts'
 import { shop as shopWith } from './merges-setup.ts'
 import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, says, setup, type World } from './states-setup.ts'
 import { setup as engineWith, hands, PATIENTLY, works } from './vecdo-bot-setup.ts'
@@ -85,6 +85,23 @@ test('while everything is handed over, what Vecdo Bot left to the user still nee
   store.changeBot({ stopped: { at: clock.now, by: 'user', chatIds: [] } })
   expect(stands(main.chatId)).toMatchObject({ is: 'needs' })
   expect(github.list).toEqual([])
+})
+
+test('what a task asked before it went on by itself is said in the same words, without its choices', () => {
+  const { store, clock, chat, handOver, did, turn, stands } = setup()
+  handOver()
+  const shop = did('Shop', says([RUNNER, asks('Which name (a short one)?')]), FINISHED)
+  const was = stands(shop.chatId)
+  expect(was).toMatchObject({ is: 'needs', what: 'Asks you 2 things', detail: 'Which runner?' })
+  const open = openAsks(store, chat(shop.chatId))
+  if (!open) throw new Error('It asks nothing')
+  // Like a main chat that hears how its tasks went: that closes the questions in the chat, and they stay the user's.
+  noteAsks(store, shop.chatId, { asks: open.asks, answered: new Set() }, clock.now)
+  turn(shop.chatId, { type: 'text.delta', text: 'My task is done.' }, FINISHED)
+  expect(stands(shop.chatId)).toMatchObject({ is: 'needs', what: was.what, detail: was.detail })
+  // Only its choices go, not all that stands in brackets.
+  noteAsks(store, shop.chatId, { asks: open.asks, answered: new Set([1]) }, clock.now)
+  expect(stands(shop.chatId)).toMatchObject({ what: 'Asks you something', detail: 'Which name (a short one)?' })
 })
 
 test('what the user put away waits for them no more, on every device, and the history of its task says so', () => {
@@ -214,7 +231,7 @@ test('at a limit it waits until that resets, and needs the user once the time is
   const until = clock.now + HOUR
   store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until })
   expect(stands(limited.chatId)).toMatchObject({ is: 'watches', waitsFor: 'limit', until })
-  expect(line(world, limited.chatId)).toBe('watches: Goes on at 9:01 am · Waits until its limit resets')
+  expect(line(world, limited.chatId)).toBe('watches: Goes on at 9:01 am · At its limit')
   clock.now = until + 5 * MINUTE
   expect(stands(limited.chatId).is).toBe('watches')
   clock.now = until + 11 * MINUTE
@@ -424,6 +441,32 @@ test('clients hear a task again only when it stands otherwise, and never of an a
   expect(heard).toEqual(['Shop watches', 'Shop done'])
   // What a client asks for itself is no news for it, and the others are told what it says.
   expect(made.withStates([chat(shop.chatId)])[0]?.state).toMatchObject({ is: 'done', what: '#12 was merged' })
+})
+
+test('who asks how a task stands hears how it is now, also in the moment after something changed', () => {
+  const { store, did, task, turn, states, chat, clock } = setup()
+  const asked = did('Asks the bot')
+  const blank = { answer: null, why: null, left: null, changes: null, back: null, check: null, backup: null, at: 0 }
+  const question = { id: randomUUID(), category: 'question' as const, title: 'Which size?', detail: null, options: [] }
+  const looks = { ...blank, did: 'looks' as const }
+  store.addDecision(asked.turn, { ...question, multiple: false, bot: looks })
+  const main = task('Main')
+  const below = task('Below', { leadChatId: main.chatId })
+  turn(main.chatId, FINISHED)
+  turn(below.chatId, says([RUNNER]), FINISHED)
+  // Its look at what changed comes only later, as on a computer that is busy.
+  const made = states({ delays: { tickMs: HOUR, soonMs: HOUR } })
+  made.begin()
+  expect(made.of(chat(asked.chatId))).toMatchObject({ is: 'works', waitsFor: 'bot' })
+  expect(made.openIn(main.workspaceId)).toBe('of its 1 task, 1 needs you')
+  const heard: string[] = []
+  made.onChange(({ title, state }: Chat) => heard.push(`${title} ${state?.is}`))
+  store.setBotAnswer(question.id, { ...looks, did: 'left', left: 'Vecdo Bot left it to you.' })
+  expect(made.of(chat(asked.chatId))).toMatchObject({ is: 'needs', waitsFor: 'answer', detail: 'Which size?' })
+  store.archiveWorkspace(below.workspaceId, clock.now)
+  expect(made.openIn(main.workspaceId)).toBeNull()
+  // It looked once for each of the two, and those who watch hear what is otherwise.
+  expect(heard).toEqual(['Asks the bot needs', 'Main done'])
 })
 
 test('a client gets the pull requests of a task with how each is, also when the task was put away', () => {

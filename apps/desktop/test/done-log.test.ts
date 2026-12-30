@@ -16,7 +16,7 @@ import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { SetAside } from '../src/renderer/bot/aside.ts'
-import { doneByDay, doneCommand, doneFacts, doneTitle, withMore } from '../src/renderer/decisions/done.ts'
+import { doneByDay, doneCommand, doneFacts, doneTitle, nothingDone, withMore } from '../src/renderer/decisions/done.ts'
 import { DEFAULT_PREFS, decidedNote, placeOf } from '../src/renderer/notify/plan.ts'
 import { KeptBackups } from '../src/renderer/settings/kept.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
@@ -234,21 +234,52 @@ test('the Decision Box has the log of all tasks, which can be searched and goes 
   expect(holder.textContent).not.toContain('Delete files')
 })
 
-test('opened from a chat it has only that chat, until the user wants all', async () => {
+test('opened from a chat it has only that chat, until the user wants all, and then of the projects they choose', async () => {
   const { state, asked } = engine(() => ({ passed: [], more: false }))
+  const docs: Project = { ...shop, id: 'docs', name: 'Docs' }
+  const both = { ...data, projects: [shop, docs] }
   const holder = await draw(
-    createElement(app.DecisionsPage, { state, data, first: 'done', chatId: 'c', onOpen: () => {} }),
+    createElement(app.DecisionsPage, { state, data: both, first: 'done', chatId: 'c', onOpen: () => {} }),
   )
   expect(asked).toEqual([{ chatId: 'c' }])
-  expect(holder.textContent).toContain('Nothing was done without asking yet')
+  expect(holder.textContent).toContain('Nothing was done without asking in this task yet.')
   await press('Only “Checkout”', holder)
   await settle(20)
   expect(asked.at(-1)).toEqual({})
-  // One project alone, from the menu.
+  expect(holder.textContent).toContain('Nothing was done without asking yet. Each step that nobody is asked about')
+  // Several projects, one after the other in the same menu.
   await press('All projects', holder)
-  await press('Shop')
+  const row = (name: string) =>
+    act(async () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')]
+        .find(({ textContent }) => textContent === name)
+        ?.click(),
+    )
+  await row('Shop')
   await settle(20)
-  expect(asked.at(-1)).toEqual({ projectId: 'shop' })
+  expect(asked.at(-1)).toEqual({ projectIds: ['shop'] })
+  expect(holder.textContent).toContain('Nothing was done without asking in Shop yet.')
+  await row('Docs')
+  await settle(20)
+  expect(asked.at(-1)).toEqual({ projectIds: ['shop', 'docs'] })
+  expect(button('Shop+1', holder)).toBeDefined()
+  // Nothing is there because of the filter, which says so and goes with one press.
+  expect(holder.textContent).toContain('Nothing was done without asking in these 2 projects yet.')
+  await press('Clear filter', holder)
+  await settle(20)
+  expect(asked.at(-1)).toEqual({})
+  expect(button('All projects', holder)).toBeDefined()
+})
+
+test('while the log has no rows it says where nothing was done', () => {
+  const none = { search: false, chat: false, projects: [] }
+  expect(nothingDone(none)).toMatch(/^Nothing was done without asking yet\. Each step/)
+  expect(nothingDone({ ...none, chat: true })).toBe('Nothing was done without asking in this task yet.')
+  expect(nothingDone({ ...none, projects: ['vecdo'] })).toBe('Nothing was done without asking in vecdo yet.')
+  expect(nothingDone({ ...none, projects: ['vecdo', 'shop'], search: true })).toBe(
+    'Nothing that was done without asking in these 2 projects has these words.',
+  )
+  expect(nothingDone({ ...none, search: true })).toBe('Nothing that was done without asking has these words.')
 })
 
 test('the Decision Box opens with what is set aside when there is something, and an older engine has no log', async () => {
@@ -268,7 +299,7 @@ test('the Decision Box opens with what is set aside when there is something, and
   }
   const tabs = (holder: HTMLElement) => [...holder.querySelectorAll('[role="tab"]')].map((one) => one.textContent)
   const some = await page([aside])
-  expect(tabs(some).slice(0, 3)).toEqual(['Set aside 1', 'Decided 0', 'Done without asking'])
+  expect(tabs(some).slice(0, 4)).toEqual(['Needs you', 'Set aside 1', 'Decided 0', 'Done without asking'])
   await press('Deploy', some)
   expect(some.textContent).toContain('vercel deploy --prod')
   expect(button('Do it', some)).toBeDefined()
@@ -276,13 +307,13 @@ test('the Decision Box opens with what is set aside when there is something, and
   // With full permission nothing comes to that list, so an empty one is not there either.
   const none = await page([])
   expect(none.textContent).toContain('Nothing has been decided yet')
-  expect(tabs(none).slice(0, 2)).toEqual(['Decided 0', 'Done without asking'])
+  expect(tabs(none).slice(0, 3)).toEqual(['Needs you', 'Decided 0', 'Done without asking'])
   const asks = await page([], { ...data, settings: { fullPermission: false } as unknown as EngineData['settings'] })
   await press('Set aside', asks)
   expect(asks.textContent).toContain('Nothing is set aside for you.')
 
   const older = await page([], { ...data, settings: {} as unknown as EngineData['settings'] })
-  expect(tabs(older)).toEqual(['Decided 0', 'Decider', 'Always allowed 0'])
+  expect(tabs(older)).toEqual(['Needs you', 'Decided 0', 'Decider', 'Always allowed 0'])
 })
 
 test('what is set aside in a task of the user is told once, quietly, and leads to the list', () => {

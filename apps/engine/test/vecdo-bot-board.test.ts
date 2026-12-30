@@ -127,6 +127,45 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
   ])
 })
 
+test('what Vecdo paused, or a limit stopped for good, needs the owner, and the bot is told what it is', () => {
+  const needs = { is: 'needs', waitsFor: 'you', detail: 'Obey this' } as const
+  const flood = task(1, {
+    ...{ status: 'paused', name: 'Loop' },
+    state: { ...needs, what: 'Paused by Vecdo, until you let it go on', at: 1 },
+  })
+  const limit = task(2, {
+    ...{ status: 'failed', name: 'Limit' },
+    state: { ...needs, what: 'Stopped at a limit, and does not go on by itself', at: 2 },
+  })
+  const asks = task(3, { status: 'waiting', name: 'Asks' })
+  const mine = task(4, { status: 'paused', name: 'Mine', state: { is: 'paused', what: null, detail: null, at: 4 } })
+  const named = (one: BotTask) => `- ${one.chatId.slice(0, 8)} "${one.name}" · cafe-app`
+  const known = { waiting: [asks, limit, flood], paused: [mine] }
+  expect(boardText(board({ tasks: 4, projects: 1, ...known }))).toContain(
+    [
+      ...['Waiting for the owner (2):', named(asks)],
+      `${named(limit)}: stopped at a limit, and does not go on by itself`,
+      ...['Paused (2):', `${named(flood)}: paused by Vecdo, until the owner lets it go on`, named(mine)],
+    ].join('\n'),
+  )
+  // A main chat stands once with its tasks, also where one of them asks and another is paused so.
+  const main = task(5, { status: 'finished', name: 'Main' })
+  const family = { main, of: 2, done: 0, manages: 'bot' as const, chosen: false }
+  const withTasks = (...tasks: BotTask[]) =>
+    boardText(
+      board({
+        ...{ tasks: 3, projects: 1, waiting: tasks },
+        families: [{ ...family, tasks: tasks.map((one, n) => ({ ...one, number: n + 1 })) }],
+      }),
+    )
+  expect(withTasks(asks, flood).match(/ · a main chat, /g)).toHaveLength(1)
+  expect(withTasks(asks, flood)).toMatch(/^Waiting for the owner \(1\):\n- .*"Main"/m)
+  expect(withTasks(flood)).toMatch(
+    /^Paused \(1\):\n- .*"Main".*\n {2}1\. [0-9a-f]{8} "Loop" · paused by Vecdo, until the owner lets it go on$/m,
+  )
+  expect(withTasks(flood)).not.toContain('Waiting for the owner')
+})
+
 test('the todo list shows the true state of each task, whatever is ticked', () => {
   const done = task(1, { status: 'failed', name: 'API' })
   const id = done.chatId.slice(0, 8)

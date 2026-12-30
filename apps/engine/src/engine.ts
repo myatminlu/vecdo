@@ -1074,7 +1074,10 @@ export async function startEngine(
     })
   }
   const terminals = new Terminals(store, options.terminals)
-  const voiceTools = new VoiceTools({ store, workspaces, runner, decisions, gate: authority })
+  const voiceTools = new VoiceTools({
+    ...{ store, workspaces, runner, decisions, gate: authority },
+    stateOf: (chat) => states.of(chat),
+  })
   const voice = new Voice({
     store,
     // The voice answers how the user wants every agent to, like in Burmese.

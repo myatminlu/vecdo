@@ -183,6 +183,8 @@ export class StorageOfData {
     if (what === 'unused') {
       let freed = 0
       for (const workspace of chosen.filter((task) => isUnused(task, chats, this.#unusedMs))) {
+        // With many others at once, what is still open in one would go out of sight without a word.
+        if (this.#open(workspace.id) !== null) continue
         const before = await sizesOf(this.#foldersOf(workspace))
         // A task that started working in between stays as it is.
         const archived = await this.#workspaces.archive(workspace.id).catch(() => null)

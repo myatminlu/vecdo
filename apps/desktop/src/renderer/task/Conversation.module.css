@@ -1388,27 +1388,6 @@
   min-width: 0;
 }
 
-.splitState {
-  composes: meta quiet from "../type.module.css";
-  flex: none;
-}
-
-.splitState.waiting {
-  color: var(--status-waiting);
-}
-
-.splitState.running {
-  color: var(--status-running);
-}
-
-.splitState.done {
-  color: var(--status-done);
-}
-
-.splitState.failed {
-  color: var(--status-danger);
-}
-
 .memberLine {
   display: flex;
   align-items: flex-start;

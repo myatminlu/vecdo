@@ -116,29 +116,24 @@
   max-width: 200px;
 }
 
-.quiet,
-.waiting,
-.running,
-.failed {
-  composes: meta from "../type.module.css";
+/* What is left of a task, in one line, which leaves its title at least as much room. */
+.left {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 45%;
+}
+
+.leftText {
+  composes: meta quiet cut from "../type.module.css";
+  min-width: 0;
+}
+
+.leftMore {
+  composes: meta quiet from "../type.module.css";
   flex: none;
-  white-space: nowrap;
-}
-
-.quiet {
-  color: var(--text-quiet);
-}
-
-.waiting {
-  color: var(--status-waiting);
-}
-
-.running {
-  color: var(--status-running);
-}
-
-.failed {
-  color: var(--status-danger);
 }
 
 .time {

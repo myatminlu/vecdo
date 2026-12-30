@@ -6,6 +6,8 @@ import iconDown from '../assets/icon-chevron-down-14.svg'
 import confirm from '../parts/Confirm.module.css'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, CheckBox, Icon, Toggle } from '../parts/parts.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { markOf } from '../parts/task-marks.ts'
 import { formatBytes } from '../settings/storage.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import styles from './CleanUpTasks.module.css'
@@ -54,9 +56,10 @@ const MEASURING = 3
 
 /**
  * Cleaning up finished tasks, as the owner chose on 2026-12-17 (C1): Vecdo looks itself, in git and in the folders, which
- * tasks have nothing that would be missed, and ticks only those. The others are below with what is left in them, and are
- * ticked only by the user. Cleaning up archives: the folders go, which is what takes the space, and the chats, the
- * branches and what was not committed stay, so that all of it can be brought back, also right here.
+ * tasks are done and have nothing that would be missed, and ticks only those. The others are below with how they stand
+ * and what is left in them, and are ticked only by the user. Cleaning up archives: the folders go, which is what takes the
+ * space, and the chats, the branches and what was not committed stay, so that all of it can be brought back, also right
+ * here.
  *
  * The list is there at once, as the owner chose on 2026-12-19 (D1), from the tasks that the app knows, and fills in as
  * it is found: each project by itself what git says here, then what its server says for the tasks that only it can
@@ -186,10 +189,9 @@ export function CleanUpTasks({
     return () => document.removeEventListener('keydown', key)
   }, [cleaning, onClose])
 
-  const known = tasksOf(data.workspaces, data.chats)
+  const known = new Map(tasksOf(data.workspaces, data.chats).map(({ workspace, chat }) => [workspace.id, chat]))
   const workspaceOf = (id: string) => data.workspaces.find((workspace) => workspace.id === id)
-  const titleOf = (id: string) =>
-    known.find(({ workspace }) => workspace.id === id)?.chat.title ?? workspaceOf(id)?.name ?? 'A task'
+  const titleOf = (id: string) => known.get(id)?.title ?? workspaceOf(id)?.name ?? 'A task'
   const projectOf = (id: string) => data.projects.find((project) => project.id === workspaceOf(id)?.projectId)?.name
   const scope = cleanUpScope(data.projects, data.workspaces, data.chats, projectId)
   const all = [...looked.values()]
@@ -327,6 +329,7 @@ export function CleanUpTasks({
     const project = manyProjects ? projectOf(task.workspaceId) : undefined
     const forGood = goesForGood(task)
     const size = sizeOf(task.workspaceId)
+    const chat = known.get(task.workspaceId)
     return (
       <label key={task.workspaceId} htmlFor={id} className={styles.task}>
         <CheckBox
@@ -335,6 +338,7 @@ export function CleanUpTasks({
           disabled={open}
           onChange={(on) => choose([task.workspaceId], on)}
         />
+        {chat && <TaskMark is={markOf(chat)} colour="var(--status-running)" done="var(--status-done)" />}
         <span className={styles.words}>
           <span className={styles.name}>{titleOf(task.workspaceId)}</span>
           <span className={styles.detail}>

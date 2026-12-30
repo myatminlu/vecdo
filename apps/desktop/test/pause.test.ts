@@ -14,7 +14,7 @@ import {
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test } from 'vitest'
-import { stateOf } from '../src/renderer/project/plan.ts'
+import { markOf, NAME_OF_MARK } from '../src/renderer/parts/task-marks.ts'
 import {
   bannerWords,
   canPause,
@@ -27,12 +27,14 @@ import {
 import { DEFAULT_VIEW, isUnreadChat, type Task, tabMark, taskGroups } from '../src/renderer/shell/plan.ts'
 import { applyChange, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { type Block, transcript } from '../src/renderer/task/transcript.ts'
+import { stood } from './states.ts'
 
 // Pause all, Pause selected and Resume all (design B1): what the row of the sidebar and the banner say in each state,
 // what is asked before something happens, and that a question is answered with the same request, never a second one.
 
 type UsePause = typeof import('../src/renderer/shell/Pause.tsx').usePause
 let usePause: UsePause
+let NotListedContext: typeof import('../src/renderer/shell/Pause.tsx').NotListedContext
 
 /** The row, the banner and the dialogs, as the window puts them, and what the sidebar and a chat can do. */
 function Window({
@@ -48,14 +50,16 @@ function Window({
 }
 beforeAll(async () => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-  usePause = (await import('../src/renderer/shell/Pause.tsx')).usePause
+  ;({ usePause, NotListedContext } = await import('../src/renderer/shell/Pause.tsx'))
 }, 60_000)
 
 const unmounts: (() => void)[] = []
-afterEach(() => {
+/** Takes what a test has shown off the screen. */
+const clear = () => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
-})
+}
+afterEach(clear)
 
 /** 2:02 pm of a day, here. */
 const AT = new Date(2026, 11, 18, 14, 2).getTime()
@@ -124,7 +128,7 @@ test('what works can be paused, and what is paused says since when and what is h
 
 test('a paused task has its own mark, heading and words, and the engine says what is paused', () => {
   const paused = task('One', 'paused', AT)
-  expect(stateOf(paused)).toEqual({ text: 'Paused', tone: 'waiting' })
+  expect([markOf(paused.chat), NAME_OF_MARK.paused]).toEqual(['paused', 'Paused'])
   const groups = taskGroups([paused, task('Two', 'running')], { ...DEFAULT_VIEW, group: 'status' })
   expect(groups.map(({ name, tasks }) => [name, tasks.length])).toEqual([
     ['Working', 1],
@@ -133,13 +137,14 @@ test('a paused task has its own mark, heading and words, and the engine says wha
   // The user paused it themselves: it is not done, so it is not among the unread ones, however many were paused.
   const unseen = { lastSeq: 9, readSeq: 4 }
   expect(isUnreadChat({ ...unseen, status: 'paused' })).toBe(false)
-  expect(tabMark({ ...unseen, status: 'paused' }, 'red', false)).toBeNull()
+  expect(tabMark({ ...unseen, ...stood('paused') }, 'red', false)).toEqual({ is: 'paused', colour: 'red', news: null })
   expect(isUnreadChat({ ...unseen, status: 'stopped' })).toBe(true)
   // Nor is one that goes on by itself in a while: a restart makes nothing unread.
   const lined = { since: AT, before: 3, waitsFor: 'computer' as const }
   expect(isUnreadChat({ ...unseen, status: 'interrupted' })).toBe(true)
   expect(isUnreadChat({ ...unseen, status: 'interrupted', lined })).toBe(false)
-  expect(tabMark({ ...unseen, status: 'interrupted', lined }, 'red', false)).toBeNull()
+  const next = { is: 'next', colour: 'red', news: null }
+  expect(tabMark({ ...unseen, ...stood('interrupted', { lined }) }, 'red', false)).toEqual(next)
   const pause: PauseState = { all: AT, pausing: [], kept: 1 }
   expect(applyChange(NO_DATA, { kind: 'pause', pause }).pause).toEqual(pause)
   expect(jobsWords([{ title: 'Server', jobs: ['pnpm dev', 'tail -f log'] }])).toEqual({
@@ -223,7 +228,11 @@ test('a chat at a limit says for which login it waits and when it goes on, and o
 })
 
 /** The row, the banner and the dialogs as the window shows them, with an engine that answers what the test says. */
-async function show(tasks: Task[], pause: PauseState, answers: { look?: string[]; resume?: Partial<Resumed>[] } = {}) {
+async function show(
+  tasks: Task[],
+  pause: PauseState,
+  answers: { look?: string[]; resume?: Partial<Resumed>[]; notListed?: ReadonlySet<string> } = {},
+) {
   const asked: [string, Record<string, unknown>][] = []
   const problems: (string | null)[] = []
   const resumes = [...(answers.resume ?? [])]
@@ -250,7 +259,9 @@ async function show(tasks: Task[], pause: PauseState, answers: { look?: string[]
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   unmounts.push(() => act(() => root.unmount()))
-  await act(async () => root.render(createElement(Window, { of, hand })))
+  // What the list above the row does not show, as the sidebar says it.
+  const value = answers.notListed ?? new Set<string>()
+  await act(async () => root.render(createElement(NotListedContext, { value }, createElement(Window, { of, hand }))))
   const button = (words: string) => {
     const found = [...document.querySelectorAll('button')].find(({ textContent }) => textContent?.trim() === words)
     if (!found) throw new Error(`no button "${words}" in: ${document.body.textContent}`)
@@ -289,6 +300,30 @@ test('the row: what works with Select and Pause all, what is selected, and what 
   expect(window.sent('pause.start').at(-1)).toEqual({ id: expect.any(String), chatIds: null, except: [] })
   const ids = window.sent('pause.start').map(({ id }) => id)
   expect(new Set(ids).size).toBe(2)
+})
+
+test('Pause all and Resume all are about every task, and say how many while the filtered list does not show some', async () => {
+  const [build, ask, done] = [task('Build', 'running'), task('Ask', 'waiting'), task('Done', 'finished')]
+  const without = (...hidden: Task[]) => new Set(hidden.map(({ workspace }) => workspace.id))
+  // The list shows only "Ask" and leaves "Build" out.
+  const window = await show([build, ask, done], NO_PAUSE, { notListed: without(build, done) })
+  expect(window.text('working')).toBe('2 workingSelectPause all 2')
+  expect(window.button('Pause all 2').title).toContain('Also 1 that the filtered list does not show.')
+  await window.press('Pause all 2')
+  // It still pauses all: what the button does never changes with a filter.
+  expect(window.sent('pause.start')).toEqual([{ id: expect.any(String), chatIds: null, except: [] }])
+
+  clear()
+  const [one, two] = [task('One', 'paused', AT), task('Two', 'paused', AT)]
+  const paused = await show([one, two, done], { all: AT, pausing: [], kept: 0 }, { notListed: without(one, two) })
+  expect(paused.text('paused')).toBe('2 paused · 2:02 pmResume all 2')
+  await paused.press('Resume all 2')
+  expect(paused.sent('pause.resume')).toMatchObject([{ chatIds: null }])
+  // Where the filter leaves out nothing that they are about, they are as always.
+  clear()
+  const none = await show([build, done], NO_PAUSE, { notListed: without(done) })
+  expect(none.text('working')).toBe('1 workingSelectPause all')
+  expect(none.button('Pause all').title).not.toContain('filtered')
 })
 
 test('while tasks are paused, the row and the banner say how many, since when and what is held', async () => {

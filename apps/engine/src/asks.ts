@@ -14,13 +14,13 @@ import type { Store, TurnBy } from './store.ts'
 import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 
 // What tasks ask the user at the end of an answer, while they handed over everything and are not asked, as the owner said
-// on 2026-12-26: nothing of it stands in their Decision Box meanwhile. Vecdo Bot has it first, and what it leaves stands on
-// their list, "Set aside for you".
+// on 2026-12-26: Vecdo Bot has it first, and what it leaves stands on their list, "Set aside for you". The task itself needs
+// them then (task-states.ts), so that it is in their Decision Box too, as they asked on 2026-12-30, and nothing calls them.
 //
 // A question must never get lost on that way, so none of this goes by what the bot or an agent claims. The list is made
 // from the database each time: what the last answer of a task asks, once the bot had it, and what the bot said that its
 // messages leave open (`stays` in its log), until the user writes in that chat or drops it. Where the engine cannot tell,
-// it stands on the list. When the user takes everything back, the same question waits in their Decision Box again, because
+// it stands on the list. When the user takes everything back, the same question is in their Decision Box at once, because
 // that goes by the same answer, and what does not stand there stays on the list (`handedBack`), also what a turn asks that
 // only ends after that (`asksSinceBack`).
 //
@@ -246,6 +246,8 @@ const DROPPED = 'You dropped: '
 /** A question as the engine writes it down, by which it is known again (`isSame`). */
 export const wordsOf = ({ text, options }: Pick<Ask, 'text' | 'options'>): string =>
   inLine(options.length > 0 ? `${text} (${options.join(' · ')})` : text, ASK_LETTERS)
+/** What was asked without its choices, for one line, of a question as it was written down (`wordsOf`). */
+export const withoutChoices = (words: string): string => words.replace(/ \([^()]* · [^()]*\)$/, '')
 const plain = (text: string) =>
   text
     .normalize('NFKC')

@@ -1,22 +1,19 @@
-import type { Chat, ChatStatus } from '@vecdo/protocol'
+import type { Stood } from '@vecdo/protocol'
 import type { Suggestion, Typed } from '../composer/mentions.ts'
 import type { Mentions } from '../composer/useMentions.ts'
+import { markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import type { Member } from '../shell/lead.ts'
 
 // "@4" in a main chat, as the owner chose on 2026-12-23 (option 1, "Direct"): at the start of a message it goes straight
 // to task 4, like choosing it in To; anywhere else it only names the task for the agent of the main chat, which can tell
 // it something. "@" offers the tasks by their numbers and titles. No React here, so that tests can check it.
 
-const STATUS: Partial<Record<ChatStatus, string>> = {
-  running: 'works now',
-  waiting: 'waits for you',
-  failed: 'failed',
-  paused: 'paused',
-}
-
 /** How a task is now, in a word or two, "" where there is nothing to say. */
-export const stateOf = ({ status, lined }: Pick<Chat, 'status' | 'lined'>): string =>
-  lined ? 'goes on soon' : (STATUS[status] ?? '')
+export function stateOf(chat: Stood): string {
+  const is = markOf(chat)
+  if (is === 'new' || is === 'stopped' || is === 'done') return ''
+  return NAME_OF_MARK[is].charAt(0).toLowerCase() + NAME_OF_MARK[is].slice(1)
+}
 
 /** Whether a message can go to it: one that is archived has no folder to work in. */
 const isOpen = ({ task }: Member) => task.workspace.archivedAt === null
