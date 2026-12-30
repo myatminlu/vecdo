@@ -179,6 +179,50 @@ test('woken by Vecdo it may end without a word, but the user never gets an empty
   expect(textOf(chat.events)).toMatch(/Nothing to do\.Nothing to do\.$/)
 })
 
+test('woken where the owner waits for an answer, it does not end without a word', async () => {
+  const { plan, chat, client, idOf, tell, restart, woken, botInputs, wakesOf, project, has } = await setup()
+  const silent: Script = async function* () {
+    yield { type: 'turn.finished' }
+  }
+  /** What the last turn of its chat said, how often it was tried again, and how it ended. */
+  const last = () => {
+    const own = chat.events.filter(({ turnId }) => turnId === chat.events.at(-1)?.turnId)
+    return [textOf(own), own.filter(({ event }) => event.type === 'retry').length, own.findLast(isEnd)?.event.type]
+  }
+  // The engine ends while it works on their message, and once more while it goes on with that.
+  plan.owner = [works]
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Is it well?' },
+  })
+  await vi.waitFor(() => expect(botInputs()).toHaveLength(1), PATIENTLY)
+  plan.bot.push(works)
+  await restart()
+  await vi.waitFor(() => expect(botInputs()).toHaveLength(2), PATIENTLY)
+  plan.bot.push(silent)
+  await restart()
+  await woken(2)
+  expect(botInputs()[2]?.text).toContain('- Your last turn was cut off before its end.')
+  expect(last()).toEqual(['Nothing to do.', 1, 'turn.finished'])
+
+  // They pressed Resume: they see what came of that.
+  await client().request('bot.stop', { id: randomUUID() })
+  plan.bot.push(silent)
+  await client().request('bot.resume', { id: randomUUID() })
+  await woken(3)
+  expect(last()).toEqual(['Nothing to do.', 1, 'turn.finished'])
+
+  // Nobody waits for it when what was cut off was a wake-up itself, in which they wrote nothing.
+  await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'One' }), works)
+  await has('One', 'finished')
+  await vi.waitFor(() => expect(wakesOf()).toHaveLength(4), PATIENTLY)
+  await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
+  plan.bot.push(silent)
+  await restart()
+  await woken(5)
+  expect(botInputs().at(-1)?.text).toContain('- Your last turn was cut off before its end.')
+  expect(last()).toEqual(['', 0, 'turn.finished'])
+})
+
 test('five tasks that finish within 30 seconds wake it once', async () => {
   // Longer on Windows, where the runners of the CI needed more than three seconds between the first and the last.
   const finishedMs = process.platform === 'win32' ? 8000 : 3000

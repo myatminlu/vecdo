@@ -459,6 +459,62 @@ test('a turn in which nothing was done is never "Done", nor tried without end: i
   expect(inputs).toHaveLength(1 + RETRIES_UNKNOWN)
 })
 
+const STAYS_SILENT = 'The agent ended without saying or doing anything, also when Vecdo asked again. Write what it'
+
+test('an agent that did nothing has tries of its own: two unknown errors before that take none of them', async () => {
+  const [error, built] = [failing('other'), says('Built.')]
+  const { say } = await setup({
+    plays: [...[error, error, SILENT, built], ...[error, SILENT, error, SILENT, SILENT]],
+  })
+  const kinds = (events: ChatEvent[]) =>
+    events.flatMap(({ event }) => (event.type === 'retry' ? [[event.message, event.attempt, event.of]] : []))
+  const [unknown, silent] = ['Something broke', SILENT_END]
+  const events = await say('Build it')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(kinds(events)).toEqual([
+    [unknown, 1, 2],
+    [unknown, 2, 2],
+    [silent, 1, 2],
+  ])
+  // Mixed they are not tried without end either.
+  const later = await say('And the rest')
+  expect(kinds(later)).toEqual([
+    [unknown, 1, 2],
+    [silent, 1, 2],
+    [unknown, 2, 2],
+    [silent, 2, 2],
+  ])
+  expect(later.at(-1)?.event).toMatchObject({ type: 'turn.failed', message: expect.stringContaining(STAYS_SILENT) })
+})
+
+test('where the turn is not tried any more, nothing says that Vecdo asked again', async () => {
+  const before = Array.from({ length: RETRIES_TURN }, () => failing('network', 'worked'))
+  const { inputs, say } = await setup({ plays: [...before, SILENT] })
+  const events = await say('Build it')
+  expect(inputs).toHaveLength(RETRIES_TURN + 1)
+  expect(events.at(-1)?.event).toEqual({
+    type: 'turn.failed',
+    reason: 'other',
+    message:
+      'The agent ended without saying or doing anything. Write what it should do next, or choose another model or account.',
+  })
+})
+
+test('after a restart of the engine it is not asked anew from the first try on', async () => {
+  const { chat, events, inputs, start, restart } = await setup({
+    retryWait: (attempt) => (attempt === 2 ? 60_000 : 5),
+    plays: Array.from({ length: 9 }, () => SILENT),
+  })
+  await start('Build it')
+  // It said nothing twice, and Vecdo waits to ask it for the last time.
+  await vi.waitFor(() => expect(triesIn(events).map(({ attempt }) => attempt)).toEqual([1, 2]), PATIENTLY)
+  const later = await collect(await restart(), chat.id)
+  await ended(later, 2)
+  expect(later.at(-1)?.event).toMatchObject({ type: 'turn.failed', message: expect.stringContaining(STAYS_SILENT) })
+  expect(triesIn(later)).toHaveLength(2)
+  expect(inputs).toHaveLength(3)
+})
+
 test.each<[string, AgentEvent[] | Plays]>([
   ['a short answer', says('yes')],
   ['a step without a word', step(true)],

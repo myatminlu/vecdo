@@ -1987,8 +1987,9 @@ export const goOnAfterSilence = (events: TurnEvent[]) =>
 /** What the chat says of that, each time. */
 export const SILENT_END = 'The agent ended without saying or doing anything'
 
-/** And when it did so again each time that it was asked: what helps. */
-export const STAYED_SILENT = `${SILENT_END}, also when Vecdo asked again. Write what it should do next, or choose another model or account.`
+/** And when the turn ends with that: what helps. `again`: Vecdo has asked it again before. */
+export const staysSilent = (again: boolean) =>
+  `${SILENT_END}${again ? ', also when Vecdo asked again' : ''}. Write what it should do next, or choose another model or account.`
 
 /** Why an agent was cut off, in the words it is told when Vecdo tries again by itself. */
 export function cutOffBy(reason: FailureReason): string {

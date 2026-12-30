@@ -16,7 +16,6 @@ import {
   dollars,
   type Effort,
   FAMILY_NAMES,
-  type FailureReason,
   type Family,
   hideInChat,
   isPaused,
@@ -135,7 +134,6 @@ import {
   SAME_WORDS,
   SILENT_AGAIN,
   SILENT_END,
-  STAYED_SILENT,
   STILL_THERE,
   sameAgain,
   secretsNotice,
@@ -143,6 +141,7 @@ import {
   spendAside,
   startedByAutomation,
   startedByNews,
+  staysSilent,
   TITLE_INSTRUCTIONS,
   TRIED_FIRST,
   TRY_FIRST,
@@ -199,14 +198,17 @@ import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './wo
 export type Adapters = Record<Family, AgentAdapter>
 
 /** How often a turn was tried again, see `Running.tries`. */
-type Tries = { row: number; unknown: number; all: number }
-const noTries = (): Tries => ({ row: 0, unknown: 0, all: 0 })
+type Tries = { row: number; unknown: number; silent: number; all: number }
+type TryKind = Exclude<keyof Tries, 'all'>
+const noTries = (): Tries => ({ row: 0, unknown: 0, silent: 0, all: 0 })
 /**
- * Whether a try was one after an error of no known kind, of which there are two: an agent that said nothing for too
- * long has the same reason, but is tried like an error that passes.
+ * What a try was for, as its event says it: an error of no known kind, or an agent that did nothing, of which there are
+ * two each. One that said nothing for too long has the same reason, but is tried like an error that passes.
  */
-const isUnknown = ({ reason, of }: { reason: FailureReason; of: number }) =>
-  reason === 'other' && of === RETRIES_UNKNOWN
+function triedFor({ reason, of, message }: Extract<TurnEvent, { type: 'retry' }>): TryKind {
+  if (reason !== 'other' || of !== RETRIES_UNKNOWN) return 'row'
+  return message === SILENT_END ? 'silent' : 'unknown'
+}
 
 /** An agent that stopped the turn of another task: Vecdo Bot, or one of a task, like the main chat of that task. */
 type StoppedFor = 'task' | 'bot' | null
@@ -247,7 +249,8 @@ type Running = {
   own: Set<string>
   /**
    * How often the turn was tried again: `row`, after errors that pass, without a step that worked in between; `unknown`,
-   * after errors of no known kind, which no step sets back; and `all` of them. Also by the turn that a restart cut off.
+   * after errors of no known kind, and `silent`, after an agent that did nothing, which no step sets back; and `all` of
+   * them. Also by the turn that a restart cut off.
    */
   tries: Tries
   /** The turn goes on with a task that the user had paused, in the turn `from`. */
@@ -1849,15 +1852,16 @@ export class Runner {
   #triesOf(turn: Turn): Tries {
     const events = this.#store.readTurn(turn.id)
     const tried = events.flatMap((event, at) => (event.type === 'retry' ? [{ ...event, eventAt: at }] : []))
-    const last = tried.at(-1)
-    if (!last) return noTries()
-    const unknown = tried.findLast((event) => isUnknown(event))
-    const passing = tried.findLast((event) => !isUnknown(event))
+    if (tried.length === 0) return noTries()
+    const lastFor = (kind: TryKind) => tried.findLast((event) => triedFor(event) === kind)
+    const used = (event = { attempt: 0, of: 0 }) => Math.min(event.attempt, event.of)
+    const passing = lastFor('row')
     // A step that worked after the last try: an error that passes is counted anew after it.
     const worked = (from: number) => events.slice(from).some((event) => event.type === 'tool.finished' && event.ok)
     return {
-      row: passing && !worked(passing.eventAt) ? Math.min(passing.attempt, passing.of) : 0,
-      unknown: unknown ? Math.min(unknown.attempt, unknown.of) : 0,
+      row: passing && worked(passing.eventAt) ? 0 : used(passing),
+      unknown: used(lastFor('unknown')),
+      silent: used(lastFor('silent')),
       all: Math.max(...tried.map((event) => event.total ?? 0)),
     }
   }
@@ -3478,8 +3482,8 @@ export class Runner {
 
       // It did nothing: it is asked again, as seldom as after an error that nobody knows the kind of.
       if (isSilent && end.type === 'turn.failed') {
-        const go = await this.#tryAgain(turn, running, account, end, 'unknown')
-        if (go !== true) return typeof go === 'string' ? go : { ...end, message: STAYED_SILENT }
+        const go = await this.#tryAgain(turn, running, account, end, 'silent')
+        if (go !== true) return typeof go === 'string' ? go : { ...end, message: staysSilent(running.tries.silent > 0) }
         input = this.#afterSilence(turn, plain, worked)
         continue
       }
@@ -3532,13 +3536,13 @@ export class Runner {
     running: Running,
     account: Account,
     failure: Failure,
-    kind: 'row' | 'unknown',
+    kind: TryKind,
   ): Promise<true | End> {
     const host = this.#adapters[account.family].reaches ?? null
     const { reason, message } = failure
     const { tries } = running
     // Each kind has its own count: tries after lost connections take none of the two after an error nobody knows.
-    const of = kind === 'unknown' ? RETRIES_UNKNOWN : RETRIES
+    const of = kind === 'row' ? RETRIES : RETRIES_UNKNOWN
     let offline = !(await this.#online(host).catch(() => true))
     if (running.stoppedBy) return running.stoppedBy
     if (!offline) {
@@ -3649,13 +3653,25 @@ export class Runner {
 
   /**
    * Whether the agent of a turn may end it without a word: only Vecdo Bot when Vecdo woke it, which is told to end its turn
-   * when there is nothing to do, and not once it has read what the user wrote meanwhile.
+   * when there is nothing to do, and only where the user waits for no answer.
    */
-  #mayBeSilent(turn: Turn): boolean {
-    if (!this.#isBot(turn.chatId)) return false
-    const events = this.#store.readTurn(turn.id)
-    const isWoken = events.some((event) => event.type === 'turn.started' && event.byVecdo)
-    return isWoken && !events.some(({ type }) => type === 'message.read')
+  #mayBeSilent({ id, chatId }: Turn): boolean {
+    return this.#isBot(chatId) && !this.#isAwaited(id, 'message.read')
+  }
+
+  /**
+   * Whether the user waits for an answer of Vecdo Bot in a turn: they began it, wrote in it (`wrote`) or pressed Resume on
+   * the bot, or it goes on with such a turn that was cut off, like by a limit or a restart. There what they wrote counts
+   * also when the bot had not read it, because it is told of it now.
+   */
+  #isAwaited(turnId: string, wrote: 'message.read' | 'message.added'): boolean {
+    const isTheirs = (event: TurnEvent) => event.type === wrote || (event.type === 'turn.started' && !event.byVecdo)
+    if (this.#store.readTurn(turnId).some(isTheirs)) return true
+    return this.#store
+      .listWakes({ turnId })
+      .some(({ kind, about }) =>
+        kind === 'bot.cut' ? this.#isAwaited(about.turnId, 'message.added') : kind === 'bot.resumed',
+      )
   }
 
   /**
