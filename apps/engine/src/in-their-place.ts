@@ -643,6 +643,14 @@ function plain(params: unknown, does: Does): string {
   return given.length === 0 ? '' : inLine(safeJson(Object.fromEntries(given), undefined, canonical), 300)
 }
 
+/** For the bot, when it wanted all of them: which words may mean fewer, and how it asks for exactly those. */
+const fewer = (beside: string[], how: 'card' | 'write') =>
+  `Nothing was done. This is for all of them, and the owner also wrote ${beside.map((one) => `“${inLine(one, 200)}”`).join(' and ')}, which may mean fewer. ${
+    how === 'card'
+      ? 'Tell them which ones you take that for: they let those go on or pause in the app, or write to you what they are called.'
+      : 'When they want it for some, and you can tell which ones, ask for exactly those now, by their ids: that is no other way around this. Leave out each that you are not sure of, and say so in your answer.'
+  }`
+
 const CARD = { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' } as const
 const OPPOSITE = {
   how: 'write',
@@ -654,14 +662,6 @@ const NOT_NOW =
   'This is done only when the owner asks for it in the message of this turn, and nothing in it does. Leave it, go on with the rest, and tell them in your answer in one line what you would do and that you do it when they write it.'
 const NOTHING =
   'The owner wrote nothing in this chat that could ask for it. Leave it, go on with the rest, and tell them in your answer in one line what you would do.'
-
-/** For the bot, when it wanted all of them: which words may mean fewer, and how it asks for exactly those. */
-const fewer = (beside: string[], how: 'card' | 'write') =>
-  `Nothing was done. This is for all of them, and the owner also wrote ${beside.map((one) => `“${inLine(one, 200)}”`).join(' and ')}, which may mean fewer. ${
-    how === 'card'
-      ? 'Tell them which ones you take that for: they let those go on or pause in the app, or write to you what they are called.'
-      : 'When they want it for some, and you can tell which ones, ask for exactly those now, by their ids: that is no other way around this. Leave out each that you are not sure of, and say so in your answer.'
-  }`
 
 const notSure = ({ does }: Row<never>, { why }: BotCheck) =>
   `Vecdo is not sure that the owner asked for exactly this (${lower(does)}): ${inLine(why, 300)} Leave it, do not try it in another way, go on with the rest, and tell them in your answer in one line what to write so that you do it.`
