@@ -37,6 +37,7 @@ import {
   type LimitWindow,
   LOW_LEFT,
   type LocalCi,
+  lackWords,
   leftNow,
   letDoLine,
   loginChanged,
@@ -62,6 +63,7 @@ import {
   retriesOf,
   retryLine,
   runsOutAt,
+  type ServiceNote,
   type Settings,
   type Skill,
   STILL_GUARDED,
@@ -109,6 +111,10 @@ export function forUserWords(
   if (!notice.left && !notice.text.startsWith(OLD_LEFT)) return `${paint(`! ${LEFT_TITLE}`)}\n${notice.text}`
   return [paint(`! ${first}`), ...rest].join('\n')
 }
+
+/** Whether a note is about a Docker that waits or cannot be had, which has the colour of what waits, as in the app. */
+export const lacksDocker = ({ service }: { service?: ServiceNote | undefined }): boolean =>
+  service?.state === 'waits' || service?.state === 'lacks'
 
 const PERIODS: Record<LimitWindow['period'], string> = {
   session: 'now',
@@ -609,7 +615,7 @@ ${change}`
 
 /** What goes on while the user is away, one line each. */
 export function describeNonstop(
-  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads }: Settings,
+  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads, docker }: Settings,
   service: { supported: boolean; on: boolean },
 ): string[] {
   return [
@@ -625,6 +631,13 @@ export function describeNonstop(
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
       : 'The computer may go to sleep while agents work.',
+    ...(docker
+      ? [
+          docker.opens
+            ? `Docker that is closed is opened when work needs it, with what the project uses in it${docker.closes ? ', and closed again after the work' : ''}.`
+            : 'Docker that is closed stays closed, and a check that needs it counts as not tested.',
+        ]
+      : []),
     ...(service.supported
       ? [
           service.on
@@ -632,7 +645,7 @@ export function describeNonstop(
             : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
         ]
       : []),
-    dim('Change it: vecdo nonstop reset, restart, tell, awake or login, with on or off'),
+    dim('Change it: vecdo nonstop reset, restart, tell, awake, docker or login, with on or off, or "docker close"'),
   ]
 }
 
@@ -897,7 +910,7 @@ export class Transcript {
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break
       case 'notice':
-        this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
+        this.#line(forUser(event) ? forUserWords(event, warn) : (lacksDocker(event) ? warn : dim)(event.text))
         break
       case 'secret.saved': {
         const { line, how } = secretWords(event, this.#task)
@@ -949,10 +962,18 @@ export class Transcript {
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
         break
-      case 'check.finished':
-        if (event.ok) this.#line(dim(`  ${event.name} passed (${event.seconds} s)`))
-        else this.#line(`${warn(`  ${event.name} failed (${event.seconds} s)`)}\n${dim(lastLines(event.output, 12))}`)
+      case 'check.finished': {
+        const { name, ok, seconds, needs, output } = event
+        // One that is only said to have lacked a service did not run again for that.
+        const took = needs && seconds === 0 ? '' : ` (${seconds} s)`
+        if (ok) this.#line(dim(`  ${name} passed${took}`))
+        else {
+          // One that lacked a service of the project says nothing of the code.
+          const how = needs ? `was not tested${took}. ${lackWords(needs)}` : `failed${took}`
+          this.#line(warn(`  ${name} ${how}`) + (output ? `\n${dim(lastLines(output, 12))}` : ''))
+        }
         break
+      }
       case 'turn.undone':
         this.#line(dim('\nUndone. The files are as they were before.'))
         break

@@ -2,7 +2,6 @@ import type { EngineClient } from '@vecdo/client'
 import { AGENT_NAMES, ago, type Family, type Settings } from '@vecdo/protocol'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AddAccount } from '../accounts/AddAccount.tsx'
-import { runInstall } from '../accounts/installs.ts'
 import { SignInButtons, SignInCode, Since } from '../accounts/SigningIn.tsx'
 import {
   cancelSignIn,
@@ -19,11 +18,11 @@ import iconFolder from '../assets/icon-folder.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
-import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, Tile } from '../parts/parts.tsx'
+import { BeginOrCancel } from '../parts/BeginOrCancel.tsx'
+import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, StateMark, Tile } from '../parts/parts.tsx'
 import { Risk, Ways } from '../permission/FullPermission.tsx'
 import { knowsFullPermission } from '../permission/plan.ts'
 import { UpdateCard } from '../shell/UpdateCard.tsx'
-import { useCuts } from '../shell/use-cuts.ts'
 import styles from './FirstLaunch.module.css'
 import {
   type AgentChoice,
@@ -77,7 +76,6 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [late, setLate] = useState(false)
   /** What signs in now, each row by itself. */
   const signIns = useSignIns(client)
-  const cuts = useCuts(client)
   const signInOf = ({ id }: AgentChoice) => signIns.find((one) => one.id === id)
   /**
    * What is installed now, or "start", and since when. Two installs run at once, like those of Claude Code and Codex, and
@@ -179,21 +177,21 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       const signed = await runSignIn(client, agent.id, 'account.login', (signal) => signIn(client, agent, signal))
       if (!signed) return // cancelled
       change(signed)
-      if (signed.state !== 'ready')
-        failedAt(agent.family, `The sign-in ended, but ${AGENT_NAMES[agent.family]} is not signed in yet. Try again.`)
     } catch (error) {
       failedAt(agent.family, messageOf(error))
     }
   }
 
   /**
-   * Installs a CLI, or git, from its maker, as the owner chose on 2026-12-10, and looks for the CLIs again.
+   * Installs a CLI, or git, from its maker, as the owner chose on 2026-12-10, and looks for the CLIs again. One that was
+   * cancelled did not fail, and everything is as before.
    */
   const installIt = async (what: 'git' | 'claude' | 'codex' | 'antigravity') => {
     begin(what)
     failedAt(what, null)
     try {
-      const { ok, output, help } = await runInstall(client, what)
+      const { ok, cancelled, output, help } = await client.request('agent.install', { what })
+      if (cancelled) return
       // Its name, the last line of its installer, and what the user can do then.
       const name = what === 'git' ? 'Git for Windows' : AGENT_NAMES[what]
       const last = output.split('\n').filter(Boolean).at(-1)
@@ -209,6 +207,14 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       end(what)
     }
   }
+
+  const cancelInstall = ({ family }: AgentChoice) =>
+    family === 'echo'
+      ? Promise.resolve()
+      : client.request('agent.cancelUpdate', { what: family }).then(
+          () => {},
+          (error: unknown) => failedAt(family, messageOf(error)),
+        )
 
   const installerOf = ({ family, installable }: AgentChoice) =>
     family !== 'echo' && (installable ?? WINDOWS) ? () => void installIt(family) : null
@@ -272,7 +278,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         Vecdo installs those that are missing.
       </p>
       <div className={styles.update}>
-        <UpdateCard goOnAfterRestart cuts={cuts} />
+        <UpdateCard goOnAfterRestart client={client} />
       </div>
 
       {noGit && (
@@ -337,6 +343,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             onSignIn={() => void signInTo(agent)}
             onCancel={() => cancelSignIn(client, agent.id)}
             onInstall={installerOf(agent)}
+            onCancelInstall={() => cancelInstall(agent)}
             onSkip={() => failedAt(agent.family, null)}
           />
         ))}
@@ -490,6 +497,7 @@ function RowProblem({ text }: { text: string | undefined }) {
   if (!text) return null
   return (
     <p className={styles.rowProblem} role="alert">
+      <StateMark is="failed" label="It did not work" />
       {text}
     </p>
   )
@@ -515,6 +523,7 @@ function Agent({
   onSignIn,
   onCancel,
   onInstall,
+  onCancelInstall,
   onSkip,
 }: {
   agent: AgentChoice
@@ -530,6 +539,8 @@ function Agent({
   onCancel: () => void
   /** Installs it with the installer of its maker. */
   onInstall: (() => void) | null
+  /** Ends its installer, which runs. */
+  onCancelInstall: () => Promise<void>
   /** Leaves out an install that failed. */
   onSkip: () => void
 }) {
@@ -584,9 +595,12 @@ function Agent({
         )}
         {agent.state === 'sign-in' && <SignInButtons signIn={signIn} onSignIn={onSignIn} onCancel={onCancel} />}
         {agent.state === 'install' && onInstall && (
-          <Button look="secondary" onClick={onInstall} disabled={busy}>
-            {busy ? 'Installing…' : problem ? 'Retry' : 'Install'}
-          </Button>
+          <BeginOrCancel
+            runs={busy}
+            begin={problem ? 'Retry' : 'Install'}
+            onBegin={onInstall}
+            onCancel={onCancelInstall}
+          />
         )}
         {agent.state === 'install' && onInstall && problem && !busy && (
           <Button look="ghost" title="Leave it out for now. You can install it later under Accounts." onClick={onSkip}>

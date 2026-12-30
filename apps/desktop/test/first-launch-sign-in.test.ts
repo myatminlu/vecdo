@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Agent, Settings, SignInState } from '@vecdo/protocol'
+import type { Account, Agent, InstallNow, Settings, SignInState } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import styles from '../src/renderer/first-launch/FirstLaunch.module.css'
-import type { EngineState } from '../src/renderer/state/engine-state.ts'
+import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import type { UpdateStatus } from '../src/shared/updates.ts'
 
@@ -15,6 +15,7 @@ import type { UpdateStatus } from '../src/shared/updates.ts'
 
 let FirstLaunch: typeof import('../src/renderer/first-launch/FirstLaunch.tsx').FirstLaunch
 let GeneralPage: typeof import('../src/renderer/settings/GeneralPages.tsx').GeneralPage
+let AccountsPage: typeof import('../src/renderer/accounts/AccountsPage.tsx').AccountsPage
 /** So much later it is than the clock says, so that the tests need not wait before a press counts (`useMeant`). */
 let later = 0
 /** What the app says about its own update, and what the window asked it to do. */
@@ -42,6 +43,7 @@ beforeAll(async () => {
   }
   ;({ FirstLaunch } = await import('../src/renderer/first-launch/FirstLaunch.tsx'))
   ;({ GeneralPage } = await import('../src/renderer/settings/GeneralPages.tsx'))
+  ;({ AccountsPage } = await import('../src/renderer/accounts/AccountsPage.tsx'))
 }, 60_000)
 afterAll(() => void vi.restoreAllMocks())
 
@@ -75,6 +77,8 @@ function engine({ missing = [], known = [] }: { missing?: Family[]; known?: Acco
   const calls: { method: string; id?: string; params: Record<string, unknown> }[] = []
   const waiting: { id: string; answer: (info: Account['info']) => void; fail: (message: string) => void }[] = []
   const never = new Set<string>()
+  /** What it installs or updates now, whoever began it. */
+  const installing: InstallNow[] = []
   /** How the sign-ins of Antigravity and Claude Code get their answer. */
   const how: { state: SignInState | null } = { state: null }
   const byId = (id: unknown) => accounts.find((account) => account.id === id)
@@ -87,6 +91,7 @@ function engine({ missing = [], known = [] }: { missing?: Family[]; known?: Acco
     'settings.get': () => ({ askBefore: { push: true, publish: true, branch: false } }),
     'git.find': () => ({ path: 'C:\\Program Files\\Git\\cmd\\git.exe' }),
     'import.scan': () => [],
+    'engine.status': () => ({ running: 0, ...(installing.length > 0 && { installing: [...installing] }) }),
     'agent.install': () => ({ ok: false, output: 'Download failed' }),
     'account.list': () => accounts,
     'account.add': ({ id, family }) => {
@@ -116,7 +121,7 @@ function engine({ missing = [], known = [] }: { missing?: Family[]; known?: Acco
   /** The sign-ins that wait for the browser, by agent, the newest last. */
   const signInsOf = (family: Family) => waiting.filter(({ id }) => byId(id)?.family === family)
   const asked = (method: string) => calls.filter((call) => call.method === method)
-  return { client, accounts, asked, signInsOf, never, how }
+  return { client, accounts, asked, signInsOf, never, installing, how }
 }
 
 async function firstLaunch(client: EngineClient) {
@@ -188,6 +193,7 @@ test('every sign-in is by itself: one is cancelled, one fails and one works, wha
   await act(async () => signInsOf('codex')[0]?.fail('Codex could not sign in: the port is taken'))
   expect(row('codex').buttons).toEqual(['Sign in'])
   expect(row('codex').text).toContain('Codex could not sign in: the port is taken')
+  expect(document.querySelector('[role=alert] [role=img]')?.getAttribute('aria-label')).toBe('It did not work')
   expect(row('claude').text).not.toContain('port')
   expect(row('antigravity').buttons).toEqual(['Try again', 'Cancel'])
 
@@ -198,6 +204,36 @@ test('every sign-in is by itself: one is cancelled, one fails and one works, wha
   await press('Start using Vecdo')
   expect(done).toHaveBeenCalledOnce()
   expect(asked('account.remove')).toEqual([])
+})
+
+test('a sign-in that fails after the setup was left says why in Accounts', async () => {
+  const { client, accounts, signInsOf } = engine()
+  const { row, press, done } = await firstLaunch(client)
+  await row('claude').press('Sign in')
+  await press('Start using Vecdo')
+  expect(done).toHaveBeenCalledOnce()
+  unmounts.pop()?.()
+  document.body.replaceChildren()
+  await act(async () => signInsOf('claude')[0]?.fail('This account has no plan for Claude Code.'))
+
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  unmounts.push(() => act(() => root.unmount()))
+  const data = { accounts, chats: [], settings: undefined } as unknown as EngineData
+  const page = { state: { client } as EngineState, data, adding: false, onAdding: () => {} }
+  await act(async () => root.render(createElement(AccountsPage, page)))
+  expect(document.querySelector('[role=alert]')?.textContent).toBe('This account has no plan for Claude Code.')
+})
+
+test('a sign-in that ends without anybody signed in, or with its engine, says so in the setup', async () => {
+  const { client, signInsOf } = engine()
+  const { row } = await firstLaunch(client)
+  await row('claude').press('Sign in')
+  await act(async () => signInsOf('claude')[0]?.answer(null))
+  expect(row('claude').text).toContain('The sign-in ended, but claude is not signed in yet. Try again.')
+  await row('claude').press('Sign in')
+  expect(row('claude').text).not.toContain('The sign-in ended')
+  await act(async () => signInsOf('claude')[1]?.fail('The connection to the engine was closed'))
+  expect(row('claude').text).toContain('The connection to the engine was lost, which ended the sign-in. Try again.')
 })
 
 test('Try again asks for a new page of the same account, and what the old one says after that is no answer', async () => {
@@ -377,11 +413,12 @@ test('a ready update shows in the setup too, and asks before it cuts off a sign-
 })
 
 test('Settings asks too before a restart that cuts off a sign-in or an install, which went on after the setup', async () => {
-  const { client, never } = engine({ missing: ['codex'] })
+  const { client, never, installing } = engine({ missing: ['codex'] })
   never.add('agent.install')
   const { row } = await firstLaunch(client)
   await row('claude').press('Sign in')
   await row('codex').press('Install')
+  installing.push({ what: 'codex', update: false })
   unmounts.pop()?.() // the user started
   update.restarts.length = 0
   const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -396,6 +433,47 @@ test('Settings asks too before a restart that cuts off a sign-in or an install, 
   expect(update.restarts).toEqual([])
   expect(document.body.textContent).toContain('A sign-in still waits for your browser')
   expect(document.body.textContent).toContain('Codex is still being installed')
+})
+
+test('a restart asks before it cuts off an update of an agent too, also of one that Vecdo began by itself', async () => {
+  const { client, installing } = engine()
+  const { press, button } = await firstLaunch(client)
+  await act(async () => update.tell(READY))
+  update.restarts.length = 0
+  // It began after the screen was drawn, and nobody told this window of it.
+  installing.push({ what: 'codex', update: true })
+  await press('Restart')
+  expect(update.restarts).toEqual([])
+  expect(document.body.textContent).toContain('Codex is still being updated. Restarting now stops that')
+  await press('Not now')
+  expect(button('Restart now')).toBeUndefined()
+  expect(update.restarts).toEqual([])
+  await press('Restart')
+  await press('When it is done')
+  expect(update.restarts).toEqual(['idle'])
+  await press('Restart')
+  await press('Restart now')
+  // Tasks that run are asked about after that, as always.
+  expect(update.restarts).toEqual(['idle', 'ask'])
+
+  installing.length = 0
+  await press('Restart')
+  expect(button('Restart now')).toBeUndefined()
+  expect(update.restarts).toEqual(['idle', 'ask', 'ask'])
+})
+
+test('an engine that does not answer keeps nobody from a restart', async () => {
+  const { client } = engine()
+  const { press } = await firstLaunch(client)
+  await act(async () => update.tell(READY))
+  update.restarts.length = 0
+  const request = client.request.bind(client) as (method: string, params: unknown) => Promise<unknown>
+  ;(client as unknown as { request: typeof request }).request = async (method, params) => {
+    if (method === 'engine.status') throw new Error('The connection to the engine was closed')
+    return request(method, params)
+  }
+  await press('Restart')
+  expect(update.restarts).toEqual(['ask'])
 })
 
 test('when looking for the agents works again, the footer no longer says why it did not', async () => {

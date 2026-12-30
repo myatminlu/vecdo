@@ -1,0 +1,60 @@
+/* Message / Note, with the state of Docker in the place of the mark of Vecdo. */
+.block {
+  composes: noteBlock from "./Conversation.module.css";
+}
+
+.head {
+  composes: note from "./Conversation.module.css";
+}
+
+.head:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.icon {
+  composes: noteIcon from "./Conversation.module.css";
+}
+
+.runs {
+  composes: markRunning from "./Conversation.module.css";
+}
+
+.words {
+  composes: sentence from "./Conversation.module.css";
+}
+
+/* Until it is opened, a long name or the words of an error never make more than two lines. */
+.few {
+  composes: words;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.block .head:hover .words {
+  color: var(--text-soft);
+}
+
+.chevron {
+  composes: chevron from "./Conversation.module.css";
+  height: 1lh;
+  align-items: center;
+}
+
+.chevronOpen {
+  composes: chevronOpen from "./Conversation.module.css";
+  height: 1lh;
+  align-items: center;
+}
+
+.rule {
+  composes: line from "./Conversation.module.css";
+}
+
+.more {
+  composes: noteMore from "./Conversation.module.css";
+  user-select: text;
+}

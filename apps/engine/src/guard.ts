@@ -16,7 +16,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { fileURLToPath } from 'node:url'
 import { hooksInSettings, settingsFrom } from './git-settings.ts'
 import { readItself, wayIsClear } from './own-files.ts'
-import { cliFolders, gitProgram, isInside, realPath, samePath, systemProgram } from './platform.ts'
+import { cliFolders, gitProgram, inAnyCapitals, isInside, realPath, samePath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
 import { cachesIn, cachesOf } from './task-caches.ts'
 import { sealClosed } from './windows-helper.ts'
@@ -2634,6 +2634,17 @@ function closedData(opened: string[]): string {
 function dataFolderOf(path: string): string | null {
   for (const folder of DATA) for (const form of new Set([folder, real(folder)])) if (isInside(form, path)) return form
   return null
+}
+
+/**
+ * Where a real path is beside the data folders of the engine: `in` one, or `above` what is in one, as such a folder is
+ * itself. In any capitals, which a disk of macOS does not tell apart.
+ */
+export function besideData(path: string): 'in' | 'above' | null {
+  const at = inAnyCapitals(path)
+  const folders = [...DATA].flatMap((folder) => [folder, real(folder)]).map(inAnyCapitals)
+  if (folders.some((folder) => isInside(at, folder))) return 'above'
+  return folders.some((folder) => isInside(folder, at)) ? 'in' : null
 }
 
 /**

@@ -208,6 +208,7 @@ export function headerOf(line: string): [string, string] | null {
 
 /** What a server says next to its name, and whether it is connected. */
 export function serverStatus(server: McpServer): { text: string; tone: 'done' | 'waiting' | 'off' } {
+  if (server.signingIn) return { text: 'Signing in…', tone: 'waiting' }
   switch (server.status) {
     case 'connected':
       return { text: 'Connected', tone: 'done' }

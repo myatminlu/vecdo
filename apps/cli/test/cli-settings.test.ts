@@ -150,6 +150,12 @@ test('work goes on while the user is away, until the user says otherwise', async
   expect((await vecdo('nonstop', 'reset', 'off')).output).toContain('A task that a limit stopped waits for you.')
   expect((await vecdo('nonstop', 'restart', 'off')).output).toContain('waits for you: vecdo continue')
   expect((await vecdo('nonstop', 'awake', 'off')).output).toContain('The computer may go to sleep while agents work.')
+  // Docker, as the owner asked on 2026-12-29: opened when work needs it, and closed again only when the user wants that.
+  expect(at).toContain('Docker that is closed is opened when work needs it, with what the project uses in it.')
+  expect((await vecdo('nonstop', 'docker', 'close')).output).toContain(', and closed again after the work.')
+  expect((await vecdo('nonstop', 'docker', 'off')).output).toContain('Docker that is closed stays closed')
+  expect((await vecdo('nonstop', 'docker', 'on')).output).toContain('with what the project uses in it.')
+  expect((await vecdo('nonstop', 'docker', 'maybe')).output).toContain('"docker off"')
   expect((await vecdo('nonstop', 'sometimes')).output).toContain('Say "vecdo nonstop reset off"')
 }, 150_000)
 

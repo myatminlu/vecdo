@@ -89,6 +89,7 @@ import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { BackupLine } from './BackupLine.tsx'
+import { CheckMark } from './CheckMark.tsx'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import {
@@ -101,12 +102,13 @@ import {
   statusIn,
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
+import { DockerLine } from './DockerLine.tsx'
 import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
-import { LeftCard } from './LeftCard.tsx'
+import { LeftCard, type SignsIn } from './LeftCard.tsx'
 import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
@@ -128,8 +130,11 @@ import {
   answerWords,
   type Block,
   checksIn,
+  checksLook,
   checksWaitLine,
+  checkWords,
   currentThought,
+  dockerWait,
   doingLine,
   elapsed,
   hasFailed,
@@ -156,6 +161,8 @@ import { VecdoLine, WakeLine } from './WakeLine.tsx'
 const NO_DECISIONS: Decision[] = []
 /** The same while nothing was answered in a chat, or its decisions have not come yet. */
 const NONE_ANSWERED: ReadonlyMap<string, Decision> = new Map()
+/** The same while the user opened no line of a chat. */
+const NOTHING_OPENED: ReadonlySet<string> = new Set()
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -276,7 +283,7 @@ export const Conversation = memo(function Conversation({
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
-  onSignIn?: ((server: string) => Promise<void>) | undefined
+  onSignIn?: SignsIn | undefined
   /** What the chat does with the secrets of its task: shows or copies one for a moment. */
   secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
@@ -296,16 +303,18 @@ export const Conversation = memo(function Conversation({
   /** The chat is about to show a message further up, so that it follows its end no longer. */
   onJump?: () => void
 }) {
-  const [opened, setOpened] = useState<Set<string>>(new Set())
+  // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
+  const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
+  const opened = openedIn[chatId] ?? NOTHING_OPENED
   const toggle = (key: string) => {
     const next = new Set(opened)
     if (!next.delete(key)) next.add(key)
-    setOpened(next)
+    setOpenedIn({ ...openedIn, [chatId]: next })
   }
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
   const lastKey = blocks.findLast(
-    (block) => block.type !== 'left' && !(block.type === 'note' && block.note.kind === 'notice'),
+    (block) => block.type !== 'left' && !(block.type === 'note' && /^(notice|docker)$/.test(block.note.kind)),
   )?.key
   // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user. So does
   // what nobody answered.
@@ -502,16 +511,24 @@ export const Conversation = memo(function Conversation({
               )
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
-              const failed = block.tools.some(hasFailed) || block.checks.some((check) => check.ok === false)
+              const checks = checksLook(block)
+              const failed = block.tools.some(hasFailed) || checks === 'fails'
+              // What a check lacked is for who wants to know, with the mouse or in its steps.
+              const lacks = block.checks.filter(({ needs }) => needs).map((one) => `${one.name}: ${checkWords(one)}`)
               return (
                 <div key={block.key} className={styles.activityBlock} data-copy="skip">
                   <button
                     type="button"
                     className={styles.activity}
                     aria-expanded={opened.has(block.key)}
+                    title={lacks.length > 0 ? lacks.join('\n') : undefined}
                     onClick={() => toggle(block.key)}
                   >
-                    {failed && <span className={styles.markFailed} />}
+                    {failed ? (
+                      <span className={styles.markFailed} />
+                    ) : (
+                      checks === 'lacks' && <span className={styles.markSkipped} />
+                    )}
                     <span className={styles.activityText}>{line || 'Working'}</span>
                     <span className={opened.has(block.key) ? styles.chevronOpen : styles.chevron}>
                       <Icon src={iconChevronRight} size={12} />
@@ -840,6 +857,15 @@ export const Conversation = memo(function Conversation({
                 )
               }
               if (note.kind === 'notice') return <Note key={block.key}>{note.text}</Note>
+              if (note.kind === 'docker')
+                return (
+                  <DockerLine
+                    key={block.key}
+                    note={note}
+                    open={opened.has(block.key)}
+                    onToggle={() => toggle(block.key)}
+                  />
+                )
               if (note.kind === 'undone') {
                 return (
                   <Note key={block.key}>
@@ -1047,15 +1073,23 @@ function Working({
         : 'Trying again'
   // Nothing works while the checks wait for their turn, and the user has nothing to do: no light runs, no word shines.
   const checksWait = turn.waiting ? null : checksWaitLine(blocks, turn.id)
+  // The same while Docker waits for memory or power. What it is, is in the line of that.
+  const docker = turn.waiting ? null : dockerWait(blocks, turn.id)
+  const stands = checksWait !== null || docker === 'waits'
   const label = turn.waiting
     ? (turn.waitsFor ?? 'Waiting for you')
-    : checksWait || turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+    : checksWait ||
+      (docker && 'Waiting for Docker') ||
+      turn.label ||
+      trying ||
+      doing ||
+      (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
-  const thought = turn.waiting || checksWait ? null : currentThought(blocks)
+  const thought = turn.waiting || stands || docker ? null : currentThought(blocks)
   return (
     <div className={styles.workingBlock} data-copy="skip">
       <div className={styles.working} aria-live="polite">
-        {checksWait ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={turn.waiting} />}
+        {stands ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={turn.waiting} />}
         <span ref={clock} className={styles.clock}>
           {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
         </span>
@@ -1073,9 +1107,7 @@ function Working({
             </span>
           </button>
         ) : (
-          <span
-            className={turn.waiting ? styles.workingWaiting : checksWait ? styles.workingStands : styles.workingText}
-          >
+          <span className={turn.waiting ? styles.workingWaiting : stands ? styles.workingStands : styles.workingText}>
             {label}
           </span>
         )}
@@ -1999,15 +2031,12 @@ function Steps({
       {checksIn(block).map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
-          <div className={styles.checkRow}>
-            <span className={check.waits ? styles.markWaits : markOf(check.ok)} />
+          <div className={styles.checkRow} title={checkWords(check)}>
+            <CheckMark check={check} className={styles.checkMark} />
             <span className={styles.stepVerb}>Check</span>
             <code className={styles.stepText}>
               {check.command ? `${check.name} · ${withoutFolder(check.command, folder)}` : check.name}
             </code>
-            <span className={check.ok === false ? styles.statusFailed : styles.status}>
-              {check.ok === null ? (check.waits ? 'waits' : 'running') : check.ok ? 'passed' : 'failed'}
-            </span>
           </div>
           {check.ok === false && check.output && <pre className={styles.output}>{check.output}</pre>}
         </div>

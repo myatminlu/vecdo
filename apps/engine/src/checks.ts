@@ -5,6 +5,7 @@ import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import { giveWay, givingWay } from './give-way.ts'
 import { type Guard, gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
+import { Unreached } from './missing-service.ts'
 import { readOwn } from './own-files.ts'
 import { gitAsksNobody, inShell, isWindows, killTree } from './platform.ts'
 import { execFile, spawn } from './processes.ts'
@@ -153,6 +154,8 @@ export interface CheckResult {
   ok: boolean
   seconds: number
   output: string
+  /** What it says that it could not reach on this computer. Not of one in a container, for which that is another place. */
+  unreached?: Unreached
 }
 
 /**
@@ -181,8 +184,10 @@ export function runCheck(
   })
   giveWay(child.pid)
   let output = ''
+  const unreached = new Unreached()
   const keep = (data: Buffer) => {
     output = (output + data).slice(-OUTPUT_LENGTH)
+    unreached.add(data)
   }
   child.stdout.on('data', keep)
   child.stderr.on('data', (data: Buffer) => {
@@ -219,7 +224,7 @@ export function runCheck(
       clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
       const seconds = Math.round((Date.now() - started) / 100) / 10
-      resolve({ ok, seconds, output: `${output}${more}${why}`.trim().slice(-OUTPUT_LENGTH) })
+      resolve({ ok, seconds, output: `${output}${more}${why}`.trim().slice(-OUTPUT_LENGTH), unreached })
     }
     child.on('error', (error) => end(false, `\n${error.message}`))
     child.on('exit', (code) => {

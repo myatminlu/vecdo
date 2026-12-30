@@ -1,9 +1,13 @@
 import type { Account, Family, Project } from '@vecdo/protocol'
 import { type ButtonHTMLAttributes, type ReactNode, type Ref, useId } from 'react'
+import iconClock from '../assets/icon-clock-12.svg'
 import iconComputer from '../assets/icon-computer.svg'
+import iconDone from '../assets/icon-done-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconPause from '../assets/icon-pause-12.svg'
+import iconProblem from '../assets/icon-problem-12.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import iconSync from '../assets/icon-sync-12.svg'
 import logoAntigravity from '../assets/logo-antigravity.svg'
 import logoClaude from '../assets/logo-claude.svg'
 import logoCodex from '../assets/logo-codex.svg'
@@ -56,6 +60,32 @@ export function PauseMark() {
   return (
     <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
       <Icon src={iconPause} size={12} />
+    </span>
+  )
+}
+
+const STATES = {
+  /** It goes on by itself. */
+  works: { src: iconSync, colour: 'var(--status-running)' },
+  /** It begins by itself, once something else has ended. */
+  waits: { src: iconClock, colour: 'var(--status-running)' },
+  /** The user goes on with it, like in their browser. */
+  asks: { src: iconClock, colour: 'var(--status-waiting)' },
+  done: { src: iconDone, colour: 'var(--status-done)' },
+  failed: { src: iconProblem, colour: 'var(--status-danger)' },
+}
+export type State = keyof typeof STATES
+
+/**
+ * How something is that takes a while: an icon in its colour, because words for it take the room of what the user has to
+ * read, as the owner asked on 2026-12-30. `label` are these words, for the pointer and for who hears the screen. Without
+ * one the words beside it say it already.
+ */
+export function StateMark({ is, label }: { is: State; label?: string | undefined }) {
+  const said = label ? { role: 'img', 'aria-label': label, title: label } : { 'aria-hidden': true }
+  return (
+    <span className={is === 'works' ? styles.stateWorks : styles.state} {...said}>
+      <Icon {...STATES[is]} size={12} />
     </span>
   )
 }

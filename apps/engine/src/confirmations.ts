@@ -180,6 +180,8 @@ const SWITCHES: Record<string, [on: string, off: string]> = {
     'ask before scripts that Vecdo cannot read first',
     'stop asking before scripts that Vecdo cannot read first, in the data guard',
   ],
+  'docker.opens': ['open Docker by itself when work needs it', 'stop opening Docker by itself'],
+  'docker.closes': ['close Docker again when it opened it itself', 'leave Docker open that it opened itself'],
   'decider.merge': ['let the Decider merge when everything is green', 'stop the Decider from merging'],
 }
 
@@ -216,10 +218,10 @@ export function settingInWords(key: string, value: unknown): string[] {
       return `set ${part} of Vecdo Bot to ${JSON.stringify(each)}`
     })
   }
-  if (key === 'askBefore' && value && typeof value === 'object') {
+  if ((key === 'askBefore' || key === 'docker') && value && typeof value === 'object') {
     return Object.entries(value).map(([part, each]) => {
-      const words = SWITCHES[`askBefore.${part}`]
-      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set askBefore.${part}`
+      const words = SWITCHES[`${key}.${part}`]
+      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set ${key}.${part}`
     })
   }
   const words = SWITCHES[key]
