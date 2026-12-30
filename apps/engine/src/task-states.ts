@@ -21,7 +21,7 @@ import { asksLeft, isLooked, LOOKS_MS, type Standing, standing } from './asks.ts
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, isOver } from './vecdo-bot-pulls.ts'
-import { against, endedAs, readBy } from './while-away.ts'
+import { against, endedAs, readBy, WAITS_AT_LIMIT } from './while-away.ts'
 
 // How each task stands (`TaskState` in the protocol), in one place for all that shows it, as the owner asked on
 // 2026-12-30: "Done" only said that the turn of an agent had ended. A task is done only when nothing in it is open, by what
@@ -409,7 +409,9 @@ class Look {
       return this.#is('paused', at, `${all ? 'You paused everything' : 'You stopped Vecdo Bot'}, until you resume it`)
     }
     const waits = is === 'needs' ? { waitsFor: 'you' as const } : is === 'watches' ? { waitsFor: 'limit' as const } : {}
-    const state = this.#said(chat.id, this.#is(is, at, what, { ...waits, detail, ...(until ? { until } : {}) }))
+    // Beside the time when it goes on, few words say why it waits.
+    const why = until && what === WAITS_AT_LIMIT ? 'At its limit' : what
+    const state = this.#said(chat.id, this.#is(is, at, why, { ...waits, detail, ...(until ? { until } : {}) }))
     // What it asked before stands also when its turn did not end well.
     const asks = is === 'paused' ? null : this.#asks(chat)
     return asks?.is === 'needs' ? { ...asks, what: `${what}, and asks you something` } : state

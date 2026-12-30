@@ -22,6 +22,7 @@ import {
   PERMISSION,
   type Project,
   type Settings,
+  stateOf,
   type TaskIs,
   taskIs,
   unaskedTasks,
@@ -188,8 +189,6 @@ export interface BotSide {
   led: string[]
   /** Everything as it is handed over at once, for the mark on the projects that came with it. */
   everything: VecdoBot['everything']
-  /** What the user dropped of what the last answers of tasks ask, which the Decision Box leaves out. */
-  dropped: NonNullable<VecdoBot['board']['dropped']>
   /** This computer while only the bot has its chat there: an empty project that the user never asked for. */
   hides: string | null
 }
@@ -233,8 +232,7 @@ export function sideOf(
   const used = data.workspaces.some(({ id, projectId }) => projectId === computer && id !== bot.workspaceId)
   const hides = bot.workspaceId && !used ? computer : null
   const all = bot.on ? (bot.everything ?? null) : null
-  const dropped = bot.board?.dropped ?? []
-  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, dropped, hides }
+  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, hides }
 }
 
 /** The quiet words beside its name, like "Saya · Opus 5.5 · 31 wake-ups today". */
@@ -290,6 +288,15 @@ export function haltedWords(
  * every screen read this, and the window never fails for it.
  */
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
+
+/**
+ * How much is set aside for the user in tasks that go on meanwhile. A task that has ended and only waits for their yes
+ * needs them, so it stands in the Decision Box itself.
+ */
+export function asideMeanwhile(bot: VecdoBot | null, chats: readonly Chat[]): number {
+  const needs = new Set(chats.flatMap((chat) => (stateOf(chat).is === 'needs' ? [chat.id] : [])))
+  return (listedAside(bot) ?? []).filter(({ chatId }) => !needs.has(chatId)).length
+}
 
 /**
  * What tasks ask at the end of an answer and Vecdo Bot left to the user, on the same list, without what they took off it

@@ -214,7 +214,7 @@ test('at a limit it waits until that resets, and needs the user once the time is
   const until = clock.now + HOUR
   store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until })
   expect(stands(limited.chatId)).toMatchObject({ is: 'watches', waitsFor: 'limit', until })
-  expect(line(world, limited.chatId)).toBe('watches: Goes on at 9:01 am · Waits until its limit resets')
+  expect(line(world, limited.chatId)).toBe('watches: Goes on at 9:01 am · At its limit')
   clock.now = until + 5 * MINUTE
   expect(stands(limited.chatId).is).toBe('watches')
   clock.now = until + 11 * MINUTE

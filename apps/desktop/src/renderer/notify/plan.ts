@@ -6,12 +6,15 @@ import {
   dollars,
   type FollowUp,
   PERMISSION,
+  stateOf,
   todoOf,
   type VecdoBot,
+  type WaitsFor,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
 import { asideTitle } from '../bot/aside.ts'
 import { BOT_NAME, botLooks, type Unasked } from '../bot/plan.ts'
+import { leftLine } from '../parts/task-marks.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
 
@@ -119,13 +122,31 @@ export function todoNote(
   prefs: NotePrefs,
 ) {
   return {
-    ...{ id: todoId(chat.id, at), title: `${chat.title} waits for you` },
+    ...{ id: todoId(chat.id, at), title: `${chat.title} needs you` },
     body: short(count > 1 ? `${text} (and ${count - 1} more)` : text),
     ...{ sound: prefs.sound, actions: [], reply: false, group: chat.id },
   } satisfies Note
 }
 
 const todoId = (chatId: string, at: number) => `todo:${chatId}:${at}`
+
+/** What the ended answer of a task leaves to the user: its questions, or a step that waits for their yes. */
+function leftBy(chat: Chat): { id: string; text: string; more: number } | null {
+  const { is, waitsFor, asks, at } = stateOf(chat)
+  if (chat.status !== 'finished' || is !== 'needs' || !(asks || waitsFor === 'step')) return null
+  const { text, more } = leftLine(chat) ?? { text: '', more: 0 }
+  return { id: `asks:${chat.id}:${asks?.at ?? at}`, text, more }
+}
+
+/**
+ * Whether it is not known yet how a task stands whose turn has ended: GitHub is asked what became of its pull request, or
+ * somebody looks at what it asks before the user does. It is told once that is known.
+ */
+function isLooked(chat: Chat): boolean {
+  const { is, waitsFor } = stateOf(chat)
+  return chat.status === 'finished' && is === 'watches' && LOOKED.has(waitsFor)
+}
+const LOOKED = new Set<WaitsFor | undefined>(['github', 'bot', 'decider', 'main'])
 
 /** One notification for several decisions that came together, instead of one each. */
 export function waitingNote(decisions: Decision[], chats: Chat[], prefs: NotePrefs): Note {
@@ -146,7 +167,11 @@ export function waitingNote(decisions: Decision[], chats: Chat[], prefs: NotePre
 const toldAsGoals = (goals: ReadonlySet<string> | undefined, { kinds }: NotePrefs): ReadonlySet<string> =>
   (kinds.bot && goals) || new Set()
 
-/** What changed that the user wants to hear of, and the notifications of decisions that no longer wait. */
+/**
+ * What changed that the user wants to hear of, and the notifications of decisions that no longer wait. Of a turn that ended
+ * they hear once, by how its task stands then (`stateOf`): that it needs them, is done, or has only answered while
+ * something in it is still open. That a task stands otherwise later calls nobody, nor how those from before an update do.
+ */
 export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: Note[]; close: string[] } {
   const show: Note[] = []
   const still = new Set(after.waiting.map(({ id }) => id))
@@ -166,26 +191,38 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     const was = earlier.get(chat.id)
     const [todo, asked] = [todoOf(chat), was ? todoOf(was) : null]
     if (asked && asked.at !== todo?.at) close.push(todoId(chat.id, asked.at))
+    const [left, before] = [leftBy(chat), was ? leftBy(was) : null]
+    if (before && before.id !== left?.id) close.push(before.id)
     if (quiet?.chats.has(chat.id)) continue
     // Only when it asks this for the first time: an agent that went on in between and still waits for the same is no news.
     if (was && todo && todo.at !== asked?.at && todo.at === chat.rests?.since && prefs.kinds.needs)
       show.push(todoNote(chat, todo, prefs))
     const turn = chat.lastTurn
-    if (!was || !turn || was.lastTurn?.id !== turn.id || goals.has(chat.id)) continue
+    if (!was || !turn || was.lastTurn?.id !== turn.id) continue
     const worked = was.status === 'running' || was.status === 'waiting'
     const silent = { sound: false, actions: [], reply: false, group: chat.id }
-    if (worked && chat.status === 'finished' && prefs.kinds.done && !after.looked?.has(chat.id)) {
+    const ended = chat.status === 'finished' && (worked || isLooked(was)) && !isLooked(chat)
+    if (ended && left && prefs.kinds.needs)
+      show.push({
+        ...{ id: left.id, title: `${chat.title} needs you` },
+        body: short(left.more > 0 ? `${left.text} (and ${left.more} more)` : left.text),
+        ...{ ...silent, sound: prefs.sound },
+      })
+    if (goals.has(chat.id)) continue
+    if (ended && !left && prefs.kinds.done && !after.looked?.has(chat.id)) {
       const said = turn.result?.split('\n').find((line) => line.trim())
       show.push({
         id: `done:${chat.id}:${turn.id}`,
-        title: `${chat.title} is done`,
+        title: `${chat.title} ${stateOf(chat).is === 'done' ? 'is done' : 'has answered'}`,
         body: short(said ?? 'It finished.'),
         ...silent,
       })
     }
     if (worked && chat.status === 'failed' && prefs.kinds.failed) {
       const why = turn.failure?.message ?? 'It stopped with a problem.'
-      show.push({ id: `failed:${chat.id}:${turn.id}`, title: `${chat.title} stopped`, body: short(why), ...silent })
+      const { is } = stateOf(chat)
+      const how = is === 'needs' ? 'needs you' : is === 'watches' ? 'waits for its limit to reset' : 'stopped'
+      show.push({ id: `failed:${chat.id}:${turn.id}`, title: `${chat.title} ${how}`, body: short(why), ...silent })
     }
     const from = was.lastTurn?.accountId
     if (worked && prefs.kinds.switched && from && from !== turn.accountId) {

@@ -1,4 +1,4 @@
-import { ago, type Chat, FAMILY_NAMES, type Project, type Workspace } from '@vecdo/protocol'
+import { ago, type Chat, FAMILY_NAMES, type Project, stateOf, type Workspace } from '@vecdo/protocol'
 import { memo, type ReactNode, useRef, useState } from 'react'
 import { lastName } from '../../shared/paths.ts'
 import { Logo } from '../appearance/Brand.tsx'
@@ -16,6 +16,7 @@ import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconIdea from '../assets/icon-idea.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconMore from '../assets/icon-more.svg'
+import iconNotes from '../assets/icon-notes-12.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import iconSearch from '../assets/icon-search.svg'
@@ -28,12 +29,12 @@ import { stillHanded } from '../bot/everything.ts'
 import { endOfTask, ledUntil } from '../bot/hand-overs.ts'
 import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { accountColour, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { accountColour, Icon, projectIcon, Tile } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
-import { answeredSince, setAside, useAllKept } from '../task/left-answers.ts'
-import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
+import { type BoxEntry, boxOf, familyQuestions, foldedBox, type Member } from './lead.ts'
 import { MarkOrCheck } from './Pause.tsx'
 import {
   boxCount,
@@ -44,7 +45,6 @@ import {
   isRunning,
   isUnreadChat,
   keptView,
-  markStatus,
   movedTabs,
   orderedProjects,
   type ProjectSort,
@@ -118,6 +118,7 @@ export const Sidebar = memo(function Sidebar({
   onShowProject,
   finished = 0,
   aside = 0,
+  onPutAway,
   onCleanUp,
   notice,
   pause,
@@ -146,8 +147,10 @@ export const Sidebar = memo(function Sidebar({
   onShowProject: (projectId: string) => void
   /** How many tasks are finished and still have folders, for the row that offers to clean them up. 0: no row. */
   finished?: number
-  /** How much is set aside for the user, which waits in the Decision Box while its tasks go on. */
+  /** How much is set aside for the user in tasks that go on meanwhile, and so are not in the Decision Box themselves. */
   aside?: number
+  /** Takes out of the Decision Box what the last answer of a chat asked at a time, on every device. */
+  onPutAway?: (chatId: string, at: number) => void
   onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
@@ -163,6 +166,8 @@ export const Sidebar = memo(function Sidebar({
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [kept, setKept] = useState(readView)
   const [viewing, setViewing] = useState(false)
+  /** The older ones of the Decision Box are open. */
+  const [olderOpen, setOlderOpen] = useState(false)
   const viewButton = useRef<HTMLButtonElement>(null)
   /** The menu of a task or a project, under the row it belongs to. */
   const [rowMenu, setRowMenu] = useState<{ key: string; rows: MenuRow[] } | null>(null)
@@ -192,19 +197,9 @@ export const Sidebar = memo(function Sidebar({
           mainOf,
         )
       : null
-  // What questions wait for comes from every task, also of a hidden project.
-  const answers = useAllKept()
-  const waiting = decisionBoxOf(
-    tasks.filter(({ workspace }) => workspace.projectId !== data.bot?.hides),
-    data.chats,
-    data.waiting,
-    // Vecdo Bot reads what the tasks that it leads left.
-    ({ id, workspaceId, lastTurn }) => led.has(workspaceId) || answeredSince(answers, id, lastTurn?.endedAt ?? 0),
-    undefined,
-    ({ id, lastTurn }) =>
-      data.bot?.dropped.find(({ chatId, turnId }) => chatId === id && turnId === lastTurn?.id)?.asks ?? [],
-  )
-  const leftCount = waiting.filter(({ left }) => left !== undefined).length
+  // What needs the user comes from every task, also of a hidden project, and also of those that Vecdo Bot leads.
+  const box = boxOf(data, tasks)
+  const inBox = foldedBox(box)
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
   // This computer does not show for the chat of Vecdo Bot alone, which has its own row.
   const shownProjects = data.bot?.hides ? data.projects.filter(({ id }) => id !== data.bot?.hides) : data.projects
@@ -213,7 +208,7 @@ export const Sidebar = memo(function Sidebar({
   const colourOf = (chat: Chat) => {
     const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
     if (account) return accountColour(account)
-    return chat.status === 'finished' ? 'var(--status-done)' : 'var(--status-running)'
+    return stateOf(chat).is === 'done' ? 'var(--status-done)' : 'var(--status-running)'
   }
   const filters = taskFiltersOf(unfiltered, data.accounts)
   const view = viewOf(kept, listed, filters)
@@ -259,6 +254,63 @@ export const Sidebar = memo(function Sidebar({
     if (!next.delete(projectId)) next.add(projectId)
     setClosed(next)
     localStorage.setItem(CLOSED_KEY, JSON.stringify([...next]))
+  }
+
+  /** A task in the Decision Box: what it is, and what it needs under that. */
+  const boxRow = ({ task, task: { workspace, chat }, need, updatedAt, left }: BoxEntry) => {
+    const asked = left === undefined ? undefined : stateOf(chat).asks
+    return (
+      <div key={workspace.id} className={styles.boxRow}>
+        <button
+          type="button"
+          title={[chat.title, need].filter(Boolean).join('\n')}
+          className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
+          onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+          // The same menu as in the list below, like to hand the task to Vecdo Bot.
+          onContextMenu={(event) => {
+            event.preventDefault()
+            openMenu(workspace.id, taskActions(task), event.currentTarget)
+          }}
+        >
+          <span className={styles.dot}>
+            <MarkOrCheck
+              workspaceId={workspace.id}
+              chat={chat}
+              mark={<TaskMark is={left === undefined ? 'needs' : 'asks'} colour={colourOf(chat)} />}
+            />
+          </span>
+          <span className={styles.boxText}>
+            <span className={styles.boxTop}>
+              <span className={styles.boxTask}>{chat.title}</span>
+              {led.has(workspace.id) && <BotMark led />}
+              <span className={styles.time}>
+                {workspace.automationId && <RunMark />}
+                {ago(updatedAt)}
+              </span>
+            </span>
+            {left === undefined ? (
+              <span className={styles.need}>{need}</span>
+            ) : (
+              <span className={styles.leftLine}>
+                <span className={styles.leftNeed}>{need}</span>
+                {left > 1 && <span className={styles.leftMore}>+{left - 1}</span>}
+              </span>
+            )}
+          </span>
+        </button>
+        {asked && onPutAway && (
+          <button
+            type="button"
+            className={styles.aside}
+            title="Take it out of the Decision Box. It stays in the chat."
+            aria-label={`Take ${chat.title} out of the Decision Box`}
+            onClick={() => onPutAway(chat.id, asked.at)}
+          >
+            <Icon src={iconClose} size={12} />
+          </button>
+        )}
+      </div>
+    )
   }
 
   return (
@@ -354,14 +406,14 @@ export const Sidebar = memo(function Sidebar({
             className={styles.boxCount}
             title={
               [
-                leftCount > 0 ? `${leftCount} left to you by finished tasks` : '',
+                box.length > 0 ? `${box.length} ${box.length === 1 ? 'task needs' : 'tasks need'} you` : '',
                 aside > 0 ? `${aside} set aside for you, while their tasks go on` : '',
               ]
                 .filter(Boolean)
                 .join('\n') || undefined
             }
           >
-            {boxCount({ waiting: waiting.length - leftCount, left: leftCount, aside })}
+            {boxCount({ waiting: box.length, aside })}
           </span>
           <button
             type="button"
@@ -372,59 +424,24 @@ export const Sidebar = memo(function Sidebar({
             Open
           </button>
         </div>
-        {waiting.length > 0 && (
+        {box.length > 0 && (
           <div className={styles.boxList}>
-            {waiting.map(({ task, task: { workspace, chat }, need, updatedAt, left }) => (
-              <div key={workspace.id} className={styles.boxRow}>
-                <button
-                  type="button"
-                  className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
-                  onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
-                  // The same menu as in the list below, like to hand the task to Vecdo Bot.
-                  onContextMenu={(event) => {
-                    event.preventDefault()
-                    openMenu(workspace.id, taskActions(task), event.currentTarget)
-                  }}
-                >
-                  <span className={styles.dot}>
-                    <MarkOrCheck
-                      workspaceId={workspace.id}
-                      chat={chat}
-                      mark={left ? <span className={styles.ring} /> : <Dot colour="var(--status-waiting)" size={7} />}
-                    />
-                  </span>
-                  <span className={styles.boxText}>
-                    <span className={styles.boxTop}>
-                      <span className={styles.boxTask}>{chat.title}</span>
-                      {led.has(workspace.id) && <BotMark led />}
-                      <span className={styles.time}>
-                        {workspace.automationId && <RunMark />}
-                        {ago(updatedAt)}
-                      </span>
-                    </span>
-                    {left ? (
-                      <span className={styles.leftLine}>
-                        <span className={styles.leftNeed}>{need}</span>
-                        {left > 1 && <span className={styles.leftMore}>+{left - 1}</span>}
-                      </span>
-                    ) : (
-                      <span className={styles.need}>{need}</span>
-                    )}
-                  </span>
-                </button>
-                {left && chat.lastTurn && (
-                  <button
-                    type="button"
-                    className={styles.aside}
-                    title="Take it out of the Decision Box. It stays in the chat."
-                    aria-label={`Take ${chat.title} out of the Decision Box`}
-                    onClick={() => chat.lastTurn && setAside(chat.id, chat.lastTurn.id)}
-                  >
-                    <Icon src={iconClose} size={12} />
-                  </button>
-                )}
-              </div>
-            ))}
+            {inBox.open.map(boxRow)}
+            {inBox.older.length > 0 && (
+              <button
+                type="button"
+                className={styles.older}
+                aria-expanded={olderOpen}
+                title="What tasks asked more than a week ago, and nobody has answered"
+                onClick={() => setOlderOpen(!olderOpen)}
+              >
+                <span className={`${styles.olderArrow} ${olderOpen ? '' : styles.folded}`}>
+                  <Icon src={iconDisclosure} size={12} />
+                </span>
+                {inBox.older.length} older
+              </button>
+            )}
+            {olderOpen && inBox.older.map(boxRow)}
           </div>
         )}
       </section>
@@ -853,12 +870,12 @@ function ProjectRows({
                   <div className={styles.members}>
                     {own.map(({ task: member, number }) => {
                       const memberUnread = isUnreadChat(member.chat, member.chat.id === seeingChatId)
-                      const memberReadDone = member.chat.status === 'finished' && !memberUnread
+                      const memberReadDone = markOf(member.chat) === 'done' && !memberUnread
                       return (
                         <button
                           key={member.workspace.id}
                           type="button"
-                          title={member.chat.title}
+                          title={`${member.chat.title}\n${standsWords(member.chat)}`}
                           className={`${styles.member} ${selected === member.workspace.id ? styles.selectedTask : ''} ${memberUnread ? styles.unreadTask : ''} ${memberReadDone ? styles.readDone : ''}`}
                           onClick={() => onRoute({ kind: 'task', workspaceId: member.workspace.id })}
                           onContextMenu={(event) => {
@@ -871,9 +888,9 @@ function ProjectRows({
                             chat={member.chat}
                             mark={
                               <TaskMark
-                                status={markStatus(member.chat)}
-                                next={!!member.chat.lined}
+                                is={markOf(member.chat)}
                                 colour={colourOf(member.chat)}
+                                says={standsWords(member.chat)}
                               />
                             }
                           />
@@ -881,6 +898,7 @@ function ProjectRows({
                           <span className={styles.taskTitle}>{member.chat.title}</span>
                           <span className={isRunning(member.chat) ? styles.running : styles.time}>
                             {memberUnread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
+                            <NotesMark chat={member.chat} />
                             {ago(member.chat.updatedAt)}
                           </span>
                         </button>
@@ -906,9 +924,22 @@ function RunMark() {
   )
 }
 
+/** The answer of a task that is done mentions something that nobody has to do: three short lines before its time. */
+function NotesMark({ chat }: { chat: Chat }) {
+  const notes = notesOf(chat)
+  if (notes === 0) return null
+  const says = `${notes} ${notes === 1 ? 'note' : 'notes'} in its last answer`
+  return (
+    <span className={styles.runMark} role="img" aria-label={says} title={says}>
+      <Icon src={iconNotes} size={12} />
+    </span>
+  )
+}
+
 /**
- * Sidebar / Task of the design: a dot while it runs or waits, its title, and when it last did something. Under a heading
- * of all projects, the name of its project is under its title. A run of an automation has a clock before its time.
+ * Sidebar / Task of the design: the mark of how it stands, its title, and when it last did something. Under its title is
+ * what is left of it, where something is, and under a heading of all projects the name of its project. A run of an
+ * automation has a clock before its time.
  */
 function TaskRow({
   task: { workspace, chat },
@@ -940,13 +971,15 @@ function TaskRow({
   /** Opens its menu, like Archive and Delete, under `anchor`. */
   onMenu: (anchor: HTMLElement) => void
 }) {
-  const readDone = chat.status === 'finished' && !unread
+  const is = markOf(chat)
+  const readDone = is === 'done' && !unread
+  const left = leftLine(chat)
   return (
     <div className={`${styles.taskLine} ${menuOpen ? styles.taskLineOpen : ''}`}>
       <button
         type="button"
-        title={project ? `${chat.title}\n${project}` : chat.title}
-        className={`${styles.task} ${project ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''} ${unread ? styles.unreadTask : ''} ${readDone ? styles.readDone : ''}`}
+        title={[chat.title, project, left && standsWords(chat)].filter(Boolean).join('\n')}
+        className={`${styles.task} ${project || left ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''} ${unread ? styles.unreadTask : ''} ${readDone ? styles.readDone : ''}`}
         onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
         onContextMenu={(event) => {
           event.preventDefault()
@@ -956,18 +989,29 @@ function TaskRow({
         <MarkOrCheck
           workspaceId={workspace.id}
           chat={chat}
-          mark={<TaskMark status={markStatus(chat)} next={!!chat.lined} colour={colour} />}
+          mark={<TaskMark is={is} colour={colour} says={left ? undefined : standsWords(chat)} />}
         />
         <span className={styles.taskText}>
-          <span className={styles.taskTitle}>{chat.title}</span>
-          {project && <span className={styles.taskProject}>{project}</span>}
-        </span>
-        {led && <BotMark led until={until} />}
-        {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
-        <span className={isRunning(chat) ? styles.running : styles.time}>
-          {unread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
-          {workspace.automationId && <RunMark />}
-          {ago(chat.updatedAt)}
+          <span className={styles.taskTop}>
+            <span className={styles.taskTitle}>{chat.title}</span>
+            {led && <BotMark led until={until} />}
+            {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
+            <span className={isRunning(chat) ? styles.running : styles.time}>
+              {unread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
+              <NotesMark chat={chat} />
+              {workspace.automationId && <RunMark />}
+              {ago(chat.updatedAt)}
+            </span>
+          </span>
+          {left ? (
+            <span className={styles.leftLine}>
+              <span className={styles.leftNeed}>{left.text}</span>
+              {left.more > 0 && <span className={styles.leftMore}>+{left.more}</span>}
+              {project && <span className={styles.leftProject}>· {project}</span>}
+            </span>
+          ) : (
+            project && <span className={styles.taskProject}>{project}</span>
+          )}
         </span>
       </button>
       <button

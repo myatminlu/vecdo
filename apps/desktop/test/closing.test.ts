@@ -82,7 +82,7 @@ test('closing many asks once, only when some have news: none, unread, asking, wo
   // A question.
   expect(chatCloseQuestion([tab('a', null), tab('b', 'question')])).toEqual({
     title: 'Close 2 tabs?',
-    words: `1 asks you something. ${KEEP}`,
+    words: `1 needs you. ${KEEP}`,
     keep: ['b'],
     keepLabel: 'Keep that one open',
     closeLabel: 'Close all 2',
@@ -107,7 +107,7 @@ test('closing many asks once, only when some have news: none, unread, asking, wo
   ]
   expect(chatCloseQuestion(seven)).toEqual({
     title: 'Close 7 tabs?',
-    words: `2 have answers you haven't read, 1 asks you something and 1 is still working. ${KEEP}`,
+    words: `2 have answers you haven't read, 1 needs you and 1 is still working. ${KEEP}`,
     keep: ['report', 'pricing', 'invoice', 'sizes'],
     keepLabel: 'Keep those 4 open',
     closeLabel: 'Close all 7',
@@ -131,7 +131,7 @@ test('the list of all tabs copes with 30 of them: every tab, those seen, and the
   const question = chatCloseQuestion(thirty.map((key) => tab(key, news(key))))
   expect(question).toMatchObject({
     title: 'Close 30 tabs?',
-    words: `3 have answers you haven't read, 1 asks you something and 4 are still working. ${KEEP}`,
+    words: `3 have answers you haven't read, 1 needs you and 4 are still working. ${KEEP}`,
     keepLabel: 'Keep those 8 open',
     closeLabel: 'Close all 30',
   })

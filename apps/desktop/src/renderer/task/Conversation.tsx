@@ -81,10 +81,11 @@ import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile, pictureType } from '../parts/viewer.ts'
-import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { BackupLine } from './BackupLine.tsx'
@@ -2193,17 +2194,12 @@ function FolderCard({ folder }: { folder: SharedFolder }) {
 }
 
 /** The number of a task of a main chat, in the colour of how it is now. */
-function TaskNumber({ member, tone }: { member: number; tone: 'waiting' | 'running' | 'failed' | 'done' | 'quiet' }) {
+function TaskNumber({ member, tone }: { member: number; tone: MarkTone }) {
   return (
     <span className={`${styles.number} ${styles[tone]}`} data-copy="skip">
       {member}
     </span>
   )
-}
-
-const toneOf = (task: Member['task']): 'waiting' | 'running' | 'failed' | 'done' | 'quiet' => {
-  const { tone } = stateOf(task)
-  return task.chat.status === 'finished' ? 'done' : tone
 }
 
 /** In a main chat: the tasks it split off at one time, each with how it is now. A click opens one. */
@@ -2223,20 +2219,20 @@ function SplitCard({
         {ofBot ? `by ${BOT_NAME}` : 'from here'}
       </p>
       {members.map((member) => {
-        const tone = toneOf(member.task)
-        const { text } = stateOf(member.task)
+        const { chat } = member.task
+        const is = markOfTask(chat)
         return (
           <button
             key={member.task.workspace.id}
             type="button"
             className={styles.splitRow}
             title="Open this task by itself"
-            data-copy-text={`${member.task.chat.title} · ${tone === 'done' ? 'Done' : text}`}
+            data-copy-text={`${chat.title} · ${NAME_OF_MARK[is]}`}
             onClick={() => onOpen?.(member.task.workspace.id)}
           >
-            <TaskNumber member={member.number} tone={tone} />
-            <span className={styles.splitTitle}>{member.task.chat.title}</span>
-            <span className={`${styles.splitState} ${styles[tone]}`}>{tone === 'done' ? 'Done' : text}</span>
+            <TaskNumber member={member.number} tone={toneOfMark(is)} />
+            <span className={styles.splitTitle}>{chat.title}</span>
+            <TaskMark is={is} colour="var(--status-running)" done="var(--status-done)" says={standsWords(chat)} />
           </button>
         )
       })}
