@@ -933,7 +933,7 @@ const MOST_IN_CODE = 40
  * f push git $n origin main: what it runs then is asked every time, as git $n is by itself.
  */
 function hidesInWords({ words }: Call, line: string): boolean {
-  if (!definesFunction(words[0] ?? '', [line])) return false
+  if (!mayDefine(words[0] ?? '', [line])) return false
   return words.some((word, n) => n > 0 && /[$`]/.test(verbOf(programOf(word), words.slice(n + 1)) ?? ''))
 }
 
@@ -950,7 +950,7 @@ function textsIn(
   const texts = new Set<string>()
   const rests = new Set<string>()
   for (const { call } of placed) {
-    const isOwn = definesFunction(call.words[0] ?? '', [command])
+    const isHanding = handsOn(call.words, command)
     const onlyTexts = new Set(shown.has(call) ? textsShown(new Set([call])) : [])
     for (const [n, word] of call.words.entries()) {
       if (onlyTexts.has(word)) continue
@@ -959,7 +959,7 @@ function textsIn(
       // A program with commands after another word, which may run it.
       if (n > 0 && HAS_COMMANDS.has(programOf(word))) texts.add(wordsShown(call.words.slice(n)))
       // A function of the line may run any of its words, like run rm -rf dist of run() { "$@"; }.
-      else if (n > 0 && isOwn) rests.add(wordsShown(call.words.slice(n)))
+      else if (n > 0 && isHanding) rests.add(wordsShown(call.words.slice(n)))
     }
     // What another of its group leaves of a text begins at any of its lines.
     const lines = isShared(call) ? call.stdin.split('\n') : []
@@ -978,13 +978,15 @@ function textsIn(
 /**
  * What the texts in a line ask, which something that Vecdo cannot read may run as a command, like
  * CMD="git push origin main"; eval "$CMD", run git push origin main with a run that Vecdo does not know, or a
- * statement that deletes data, like $PSQL -c 'drop table users'; `null` where they are too many to read. The texts of
- * PowerShell and cmd it reads only for full permission, so that their lines are asked as before (`stillAsked`).
+ * statement that deletes data, like $PSQL -c 'drop table users'; `null` where they are too many to read, or one hides a
+ * command itself, like git "$@". The texts of PowerShell and cmd it reads only for full permission, so that their lines
+ * are asked as before (`stillAsked`).
  */
 function saysAsked(texts: ReadonlySet<string>, placed: readonly Placed[], dialect: Dialect): Concern[] | null {
   if (texts.size > MOST_TEXTS) return null
   const at = placed[0]?.at
   if (at === undefined) return []
+  if (dialect === 'sh' && [...texts].some((text) => hiddenIn(text, at) === null)) return null
   // A text of PowerShell or cmd may be a line of its own shell or of another one.
   const dialects: Dialect[] = dialect === 'sh' ? ['sh'] : [dialect, 'sh']
   return [...texts].flatMap((text) => [
@@ -1055,6 +1057,65 @@ function hidesAsked(call: Call, line: string, at: Place, dialect: Dialect): Conc
   return programs.flatMap((program) => askedIn(`${program} ${wordsShown(ran.args)}`, at))
 }
 
+/** The same of all calls in a text of sh that stands in the line, like that of bash -c or what comes in after <<. */
+function hiddenIn(text: string, at: Place): Concern[] | null {
+  const hidden = callsOf(text, 'sh').filter((call) => namedByVariable(call, text) === null)
+  const says = hidden.map((call) => hidesAsked(call, text, at, 'sh'))
+  return says.includes(null) ? null : says.flatMap((each) => each ?? [])
+}
+
+/** Whether a call gives its words to a function of its line, or makes them those of the line itself, like set -- a b. */
+const handsOn = ([first = '', ...args]: readonly string[], line: string): boolean =>
+  first === 'set' ? args.includes('--') : mayDefine(first, [line])
+
+/** The words that a text of sh gets, where it names them, like "$@" and ${1}. */
+const GIVEN_WORDS = /^\$(?:[@*]|\{[@*](?::\d+)?\})$/
+const GIVEN_WORD = /\$(?:([1-9])|\{([1-9])\})/g
+
+/** Words in which those that a text gets stand in the place of "$@", "$1" and the like. */
+const withGiven = (words: readonly string[], given: readonly string[]): string[] =>
+  words.flatMap((word) =>
+    GIVEN_WORDS.test(word)
+      ? given
+      : [word.replace(GIVEN_WORD, (_, bare?: string, braced?: string) => given[Number(bare ?? braced) - 1] ?? '')],
+  )
+
+/**
+ * What a text of sh may run that it does not say itself: where it has something like "$@", git "$@" or eval "$1", which
+ * Vecdo cannot tell, each of the words that the line gives it, like those of sh -c '"$@"' _ rm -rf dist and of
+ * sh with-env.sh git push, and each that it gives its own functions, may begin a command. `null` where nobody can tell.
+ * In a file (`isFile`), a program is often named by a variable, and nothing says that this hides something.
+ */
+function mayRunIn(text: string, given: readonly string[], at: Place, isFile: boolean): Concern[] | null {
+  const calls = callsOf(text, 'sh')
+  const own = calls.map((call) => ownWords(call).own)
+  const open = own.filter((words, n) => {
+    const { path, args } = runs([...words])
+    const runsText = path === 'eval' || SHELLS.has(nameOfProgram(path, 'sh'))
+    return namedByVariable(calls[n] as Call, text) === null || (runsText && args.some((arg) => arg.includes('$')))
+  })
+  if (open.length === 0) return []
+  const hidden = isFile ? [] : hiddenIn(text, at)
+  if (hidden === null) return null
+  const lines = new Set<string>()
+  const handed = own.flatMap((words) => (handsOn(words, text) ? [withGiven(words.slice(1), given)] : []))
+  for (const words of [given, ...handed])
+    for (let from = 0; from < words.length; from++) {
+      const rest = words.slice(from)
+      for (const each of [rest, ...open.map((call) => withGiven(call, rest))]) lines.add(wordsShown(each))
+      // As eval reads them.
+      lines.add(rest.join(' '))
+    }
+  const start = { ...at, line: text }
+  const placed = placedIn(calls, start)
+  if (!isFile) {
+    const { texts, rests } = textsIn(text, placed, shownIn(text, placed, 'sh'))
+    for (const one of [...texts, ...rests]) lines.add(one)
+  }
+  const says = saysAsked(lines, [{ call: calls[0] as Call, at: start }], 'sh')
+  return says && [...hidden, ...says]
+}
+
 /**
  * Whether PowerShell runs something here that Vecdo cannot tell, also after it put in what the line says of its variables
  * (`powershell.ts`): a program by a variable, like & $runner push, a script in a folder that nobody says, or the command
@@ -1081,8 +1142,7 @@ const HOME_NAMED = /\$(?:HOME(?!\w)|\{HOME\})/g
 
 /** A value with the name of the program in place of $(which node), where the line does not make `which` another one. */
 function printedProgram(value: string | undefined, line: string): string | undefined {
-  const own =
-    ['which', 'command', 'type'].some((name) => definesFunction(name, [line])) || /\b(alias|enable)\b/.test(line)
+  const own = ['which', 'command', 'type'].some((name) => mayDefine(name, [line])) || /\b(alias|enable)\b/.test(line)
   return own ? value : value?.replace(PRINTS_PROGRAM, '$1')
 }
 
@@ -1930,6 +1990,20 @@ let unsureOutside = false
 /** The line that is judged next begins in a folder that Vecdo cannot tell, like that of sh -c after cd "$D". */
 let beginsUnsure = false
 
+/** Whether the text that is judged now is one of a file, like a script or package.json, and not of the line itself. */
+let ofFile = false
+
+/** Judges what a file says, where a program or its command is often named by a variable. */
+function inFile<T>(judge: () => T): T {
+  const outer = ofFile
+  ofFile = true
+  try {
+    return judge()
+  } finally {
+    ofFile = outer
+  }
+}
+
 /** Judges the text of another shell in a line, which begins where the line is. */
 function judgedFrom(at: Place, judge: () => Concern[]): Concern[] {
   beginsUnsure = at.unsure === true
@@ -2731,25 +2805,30 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   // What a shell, PowerShell or cmd runs, from its words, a file or its input, as the re-review of cc88d93 asked: judged
   // like the line of sh -c, and asked when Vecdo cannot read it first, like curl … | sh or echo "$X" | sh.
   // `file`: a file of its own, like sh deploy.sh, in which a program named by a variable is usual.
-  const script = (inner: string | null, language: Dialect, file = false): Concern[] =>
-    inner === null || unknownScript(inner, language, file)
-      ? [unreadable(wordsShown(words))]
-      : inner.trim()
-        ? judgedFrom(at, () =>
-            concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, doubtOf(at)),
-          )
-        : []
+  // `given`: the words that it gets, like those behind sh deploy.sh, and the name that is its $0 in sh -c.
+  const script = (inner: string | null, language: Dialect, file = false, given: readonly string[] = []): Concern[] => {
+    const unread = unreadable(wordsShown(words))
+    if (inner === null) return [unread]
+    const isUnknown = unknownScript(inner, language, file)
+    // What it may run that it does not say itself, like git "$@", and nothing of what it says stays unread for that.
+    const says = language === 'sh' ? mayRunIn(inner, given, at, file || ofFile) : []
+    const own = says?.length !== 0 ? [alwaysAsked(unread, { says })] : isUnknown ? [unread] : []
+    if (!inner.trim() || wholeIsUnknown(inner, language) || (isUnknown && language !== 'sh')) return own
+    const judge = () =>
+      judgedFrom(at, () => concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, doubtOf(at)))
+    return [...own, ...(file ? inFile(judge) : judge())]
+  }
   // What comes in. Of what others of its group read too, like head of { head -1; sh; } <<EOF, nobody can tell what is
   // left: it counts as not read, besides all that the whole of it says.
-  const incoming = (language: Dialect): Concern[] => {
-    const all = script(allInputOf(call, dialect, at), language, fromFile(call))
+  const incoming = (language: Dialect, given: readonly string[] = []): Concern[] => {
+    const all = script(allInputOf(call, dialect, at), language, fromFile(call), given)
     return isShared(call) && !all.some(({ unread }) => unread) ? [...all, unreadable(wordsShown(words))] : all
   }
 
   // What goes into a function of the line, like f() { sh; }; echo '…' | f: each of its calls may run it, as the re-review
   // of 65dbce5 found (S-11).
   const fed = piped === true || stdin !== '' || (call.inputs?.length ?? 0) > 0
-  if (fed && dialect === 'sh' && definesFunction(program, [at.line ?? '', ...(judgedNow()?.lines ?? [])]))
+  if (fed && dialect === 'sh' && mayDefine(program, [at.line ?? '', ...(judgedNow()?.lines ?? [])]))
     return [unreadable(wordsShown(words))]
   if (program === 'powershell' || program === 'pwsh') {
     // -File runs a file, and -Command - or -File -, or no command at all, what comes in.
@@ -2779,10 +2858,13 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     if (takes === 'nothing') return []
     const xargs = xargsOf(call, path)
     if (xargs && !isShellOfItsOwn(xargs, args)) return script(null, 'sh')
-    if (takes === 'input') return incoming('sh')
+    if (takes === 'input') return incoming('sh', args.slice(args.findIndex((arg) => /^-[a-z]*s$/.test(arg)) + 1))
+    const own = 'line' in takes ? takes.line : takes.file
+    // Behind xargs, more comes in than stands there.
+    const given = [...args.slice(args.indexOf(own) + 1), ...(xargs ? ['$_'] : [])]
     return 'line' in takes
-      ? [takes.line, ...withLinesOf(takes.line, call, at)].flatMap((line) => script(line, 'sh'))
-      : script(scriptFile(takes.file, at), 'sh', true)
+      ? [own, ...withLinesOf(own, call, at)].flatMap((line) => script(line, 'sh', false, given))
+      : script(scriptFile(own, at), 'sh', true, given)
   }
   // source and . run a file in the shell itself, like source <(curl …).
   if (program === 'source' || (program === '.' && dialect === 'sh')) {
@@ -2797,7 +2879,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
         ...changed.flatMap((path) => script(scriptText(path), 'sh', true)),
       ]
     }
-    return script(scriptFile(args[0], at), 'sh', true)
+    return script(scriptFile(args[0], at), 'sh', true, args.slice(1))
   }
   if (program === 'eval') {
     const text = args.join(' ').trim()
@@ -2843,7 +2925,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   // A script of the task, named with its folder, like ./deploy.sh, or one without .sh that sh runs, also one that the
   // line writes, like ./x after curl -o x …, as the re-review of ead0d89 found.
   const ownText = ownScript(path, at)
-  if (ownText !== undefined) return script(ownText, 'sh', true)
+  if (ownText !== undefined) return script(ownText, 'sh', true, args)
   // A program of Windows that the line brought from elsewhere, like .\tool.exe after curl.exe -o tool.exe ….
   if (runsBrought(path, program, args, at)) return [alwaysAsked(unreadable(wordsShown(words)), { says: null })]
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
@@ -2869,7 +2951,9 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
         : tasksIn(at.folder, tasks.names, tasks.filters).flatMap(({ folder, line, doubt }) =>
             line === null
               ? [unreadable(wordsShown(words))]
-              : concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+              : inFile(() =>
+                  concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+                ),
           )
 
   // What options of the program run, like tar -I 'sh -c …' or rsync -e …, what find runs for each file that it finds,
@@ -3195,8 +3279,9 @@ function concernsOfPackageItself(program: string, args: string[], at: Place, dep
   }
   const run = packageRun(program, args, at)
   const { place, words, name, extra, ran, unread } = run
-  const judge = (line: string) =>
+  const judged = (line: string) =>
     concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubtOf(place))
+  const judge = (line: string) => inFile(() => judged(line))
   // The scripts that it runs before and after, like pretest of npm test or prepare of npm install, as the review of
   // c8796fd found npm t and npm rum free with a script that pushes (B5); each concern once.
   const { script, others } = scriptsRun(program, run)
@@ -3208,7 +3293,7 @@ function concernsOfPackageItself(program: string, args: string[], at: Place, dep
   // take x or exec for a script of that name, as the review of c8796fd found (B5).
   if (!ran && EXEC_COMMANDS.has(name)) {
     const line = execLine(extra)
-    return distinct([...(line === null ? [] : judge(line)), ...(program !== 'npm' && script ? judge(script) : [])])
+    return distinct([...(line === null ? [] : judged(line)), ...(program !== 'npm' && script ? judge(script) : [])])
   }
   // --dry-run publishes nothing, but its scripts still run, like prepack of npm publish --dry-run.
   const said = ONLY_CHECKS.test(name) ? [] : [name]
@@ -3230,7 +3315,7 @@ function concernsOfPackageItself(program: string, args: string[], at: Place, dep
   if (script) return distinct([...judge(withExtra(script)), ...around()])
   // Without a script of that name, pnpm, yarn and bun run the program of the project, like pnpm prisma migrate reset;
   // yarn and bun also after run, like yarn run prisma migrate reset --force (#176).
-  const binary = runsProgram(program, ran, name) ? judge(wordsShown([name, ...extra])) : []
+  const binary = runsProgram(program, ran, name) ? judged(wordsShown([name, ...extra])) : []
   return distinct([...binary, ...owns, ...around()])
 }
 
@@ -5334,14 +5419,23 @@ function unknownScript(text: string, dialect: Dialect, file: boolean): boolean {
   return calls.some((call) => /[%!]/.test(runs(call.words).path))
 }
 
-/** Whether one of the lines defines a function of this name, like f() { …; } or function f { …; }. */
-function definesFunction(name: string, lines: readonly string[]): boolean {
-  if (!/^[\w.:-]+$/.test(name)) return false
-  const defined = once('function', name, () => {
+/** How a line of sh defines a function of this name, like f() { …; } or function f { …; }, also after a quote or a \\n. */
+const definitionOf = (name: string): RegExp =>
+  once('function', name, () => {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return new RegExp(`(?:^|[\\s;&|({])(?:function\\s+${escaped}(?![\\w.:-])|${escaped}\\s*\\(\\s*\\))`)
+    return new RegExp(`(?:^|[\\s;&|({'"\`]|\\\\[nrt])(?:function\\s+${escaped}(?![\\w.:-])|${escaped}\\s*\\(\\s*\\))`)
   })
-  return lines.some((line) => once(`defines ${name}`, line, () => defined.test(line)))
+
+/** Whether one of the lines may define a function of this name: also in a text in quotes, which eval may run. */
+function mayDefine(name: string, lines: readonly string[]): boolean {
+  if (!/^[\w.:-]+$/.test(name)) return false
+  return lines.some((line) => once(`may define ${name}`, line, () => definitionOf(name).test(line)))
+}
+
+/** Whether one of the lines defines it itself, and does not only say so in quotes or after a #. */
+export function definesFunction(name: string, lines: readonly string[]): boolean {
+  const defines = (line: string) => definitionOf(name).test(once('without texts', line, () => withoutTexts(line)))
+  return mayDefine(name, lines) && lines.some((line) => once(`defines ${name}`, line, () => defines(line)))
 }
 
 /** Whether a program is a function of the line in which it stands, or of one around it that hands it on, with export -f. */
@@ -7560,7 +7654,7 @@ function fileId(path: string): string | null {
 }
 
 /** The place of a path on the disk, through the links of the folders above it that are there already. */
-function realOf(path: string): string {
+export function realOf(path: string): string {
   return once('real', path, () => {
     let place = path
     const rest: string[] = []
@@ -9409,11 +9503,23 @@ function onlyPrints({ call, at }: Placed, program: string, args: string[], own: 
     return code?.whole === true && !code.unknown && code.files.length === 0 && !code.module && onlyReads(code.text)
   }
   if (own.slice(0, own.length - args.length - 1).some((word) => programOf(word) === 'xargs')) return false
-  const isText = (word: string) => !/[$`]/.test(word) || call.literal?.get(word) === true
+  return printsByWords(program, args, (word) => call.literal?.get(word) === true)
+}
+
+/**
+ * The same of sed, awk and the others by their words alone. `isLiteral`: whether a $ in a word is text. `isNoOption`:
+ * whether a word that does not begin with a - is none either once the shell has put in what its $ stands for.
+ */
+export function printsByWords(
+  program: string,
+  args: string[],
+  isLiteral: (word: string) => boolean,
+  isNoOption = (word: string) => !/^[$`*?[{]/.test(word) || isLiteral(word),
+): boolean | null {
+  const isText = (word: string) => !/[$`]/.test(word) || isLiteral(word)
   if (AWK.test(program)) return awkPrints(args, isText)
   const name = program === 'gsed' ? 'sed' : program
   const known = Object.hasOwn(PRINTS_WITH, name) ? PRINTS_WITH[name] : undefined
-  const isNoOption = (word: string) => !/^[$`*?[{]/.test(word) || call.literal?.get(word) === true
   if (!known || !args.every((arg) => (arg.startsWith('-') ? isText(arg) && known.test(arg) : isNoOption(arg))))
     return false
   // Its second word is the file that uniq writes.
@@ -9715,7 +9821,7 @@ const KNOWN_TOOLS: Record<string, RegExp> = {
   gh: /^((pr|issue) (view|list|create|status|diff|checks|comment|edit|close|reopen|ready)|run (list|view|watch)|(repo|release|workflow) (view|list)|auth status|api|search|status)\b/,
 }
 /** Options by which programs that run nothing else start one all the same, like split --filter='sh x.sh'. */
-const RUNS_BY_OPTION =
+export const RUNS_BY_OPTION =
   /^--?(filter|replacers?|extract-with|compress-program|use-compress-program|strip-program|pager|pre|hostname-bin|use-askpass|to-command|unzip-command|checkpoint-action|rsh|rsync-path)(=|$)/
 /** Whether a tool gets no option that loads code or settings of the project in a way that its words do not show. */
 function onlyPlainOptions(name: string, args: string[]): boolean {

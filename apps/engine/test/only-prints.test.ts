@@ -170,3 +170,16 @@ test('a shell behind xargs writes what its line says, and nothing else', () => {
   for (const line of ['xargs sh < list.txt', 'xargs -n1 sh -c < list.txt', `xargs sh -c 'cp list.txt "$0"' < list.txt`])
     expect(titles(`${line}; ${RUN}`), line).toContain(UNREADABLE)
 })
+
+// A name in a comment or in quotes makes no function, so the program of that name is itself, with all that it writes.
+test('a function that a line only speaks of hides nothing of the program with its name', () => {
+  expect(titles(`tar() { head -1 "$1"; }; tar list.txt; ${RUN}`)).toEqual([])
+  for (const line of [
+    `echo 'tar() { head -1 "$1"; }'; tar xf list.tar`,
+    `echo "tar() { :; }" > /dev/null; tar xf list.tar`,
+    '# tar() { head -1 "$1"; }\ntar xf list.tar',
+    `cat <<'E'\ntar() { head -1 "$1"; }\nE\ntar xf list.tar`,
+    'tar xf list.tar',
+  ])
+    expect(titles(`${line}\n${RUN}`), line).toContain(UNREADABLE)
+})

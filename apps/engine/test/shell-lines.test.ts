@@ -221,3 +221,137 @@ test('the file that a line only writes is no script that it runs, also when what
     expect(titles(line), line).not.toEqual([])
   }
 })
+
+test('a text that stands in the line hides the command of a program no more than the line itself', () => {
+  const hides = [
+    'git "$@"',
+    'git $* --all',
+    'git "$1" origin main',
+    'git $X origin main',
+    'git $(echo push) origin main',
+    'npm "$@"',
+    '$X push origin main',
+  ]
+  const isHidden = (line: string) =>
+    expect([line, concernsOf(line, folder, undefined, 0, false)]).toEqual([
+      line,
+      expect.arrayContaining([expect.objectContaining({ title: 'Run a script that Vecdo cannot read first?' })]),
+    ])
+  for (const text of hides)
+    for (const line of [
+      text,
+      `bash -c '${text}' _ push origin main`,
+      `eval '${text}'`,
+      `bash <<'E'\n${text}\nE`,
+      `sh -c "sh -c '${text.replace(/[$"]/g, '\\\\$&')}' _ push"`,
+      `f() { ${text}; }; f push origin main`,
+      `bash -c 'f() { ${text}; }; f push origin main'`,
+      // A function that eval makes, also with the name of a program that only prints.
+      `eval 'ls() { ${text}; }'; ls push origin main`,
+      `. <(echo 'ls() { ${text}; }'); ls push origin main`,
+    ]) {
+      isHidden(line)
+      // Asked every time, also where Vecdo runs what it only cannot read.
+      expect([line, concernsOf(line, folder, undefined, 0, false).filter(({ unread }) => unread)]).toEqual([line, []])
+    }
+  // By the values that the text gives it, it is that command, and what is known says nothing more.
+  expect(titles("sh -c 'X=push; git $X origin main'")).toEqual(['push: Push to the server?'])
+  for (const line of [
+    "bash <<'E'\nfor c in status log; do git $c; done\nE",
+    'bash -c \'PY=$(command -v python3); "$PY" --version\'',
+    'bash -c \'cd "$1" && git status\' _ pages',
+  ])
+    expect([line, titles(line)]).toEqual([line, []])
+  // In a file of its own a program is often named so, and nothing says that the file hides something.
+  mkdirSync(join(folder, 'bin'), { recursive: true })
+  writeFileSync(join(folder, 'bin/run.sh'), '"$PYTHON" -m pytest "$@"\ngit "$@"\n')
+  expect(concernsOf('sh bin/run.sh status', folder, undefined, 0, false).filter(({ unread }) => !unread)).toEqual([])
+})
+
+test('which is itself, but where a text of the line may make it another one', () => {
+  expect(titles('$(which node) push origin main')).toEqual([])
+  for (const line of [
+    'which() { echo git; }; $(which node) push origin main',
+    "eval 'which() { echo git; }'; $(which node) push origin main",
+  ])
+    expect([line, titles(line)]).toEqual([line, ['data: Run a script that Vecdo cannot read first?']])
+})
+
+test('what a text or a script runs of the words that it gets is judged as that command', () => {
+  const files = {
+    'wrap.sh': '#!/bin/sh\nset -e\nexec "$@"\n',
+    'eval.sh': '#!/bin/sh\neval "$*"\n',
+    'rest.sh': '#!/bin/sh\nname="$1"; shift\necho "$name"\n"$@"\n',
+    'git.sh': '#!/bin/sh\ngit "$@"\n',
+    'log.sh': '#!/bin/sh\necho "$@" >> log.txt\n',
+  }
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(folder, name), text, { mode: 0o755 })
+  /** Each way to hand these words on. A file of its own has the function of `run.sh` and gives it the words itself. */
+  const ways = (words: string) => {
+    writeFileSync(join(folder, 'run.sh'), `run() { echo "+ $*"; "$@"; }\nrun ${words}\n`)
+    return [
+      `sh -c '"$@"' _ ${words}`,
+      `sh -c 'exec "$@"' sh ${words}`,
+      `zsh -c 'time "$@"' _ ${words}`,
+      `bash -c 'shift; "$@"' _ x ${words}`,
+      `bash <<'E'\nf() { "$@"; }\nf ${words}\nE`,
+      `bash -s -- ${words} <<'E'\n"$@"\nE`,
+      `f() { "$@"; }; f ${words}`,
+      `eval 'f() { "$@"; }'; f ${words}`,
+      `set -- ${words}; "$@"`,
+      `bash <<'E'\nset -- ${words}\n"$@"\nE`,
+      `sh wrap.sh ${words}`,
+      `./wrap.sh ${words}`,
+      `. ./wrap.sh ${words}`,
+      `sh eval.sh ${words}`,
+      `sh rest.sh x ${words}`,
+      'sh run.sh',
+    ]
+  }
+  const saidOf = (line: string) => {
+    const found = concernsOf(line, folder, undefined, 0, 'full')
+    const all = [...found, ...found.flatMap(({ still }) => still?.says ?? [])]
+    return {
+      says: [...new Set(all.map(({ title }) => title))],
+      isAsked: found.some(({ unread, told }) => !unread && !told),
+    }
+  }
+  for (const [words, title] of [
+    ['rm -rf ~/Documents', 'Delete files?'],
+    [PUSH, 'Push to the server?'],
+    ['psql -h db.example.com -c "drop table users"', 'Delete database data?'],
+    ['ssh shop-1 rm -rf /srv', 'Delete data on shop-1?'],
+    ['vercel deploy --prod', 'Deploy?'],
+  ] as const)
+    for (const line of ways(words))
+      expect([words, line, saidOf(line)]).toEqual([
+        words,
+        line,
+        { says: expect.arrayContaining([title]), isAsked: true },
+      ])
+  // Nothing is asked about where the words only look or build, and no longer as "more scripts than Vecdo reads".
+  for (const words of ['ls -la', 'node -v', 'curl -s http://localhost:3000/health'])
+    for (const line of ways(words)) expect([line, saidOf(line).isAsked]).toEqual([line, false])
+  // The words after the program or the command of it, and behind xargs also those that nobody can read first.
+  expect(saidOf('sh git.sh push origin main').says).toContain('Push to the server?')
+  expect(saidOf('sh git.sh status')).toEqual({ says: [], isAsked: false })
+  expect(saidOf('sh log.sh rm -rf ~/Documents')).toEqual({ says: [], isAsked: false })
+  expect(saidOf('ls | xargs sh -c \'"$@"\' _ rm -rf').says).toContain('Delete files?')
+  expect(saidOf('ls ~ | xargs sh wrap.sh rm -rf').says).toContain('Delete files?')
+})
+
+test('a program that nobody can tell hides nothing else in the text of a shell', () => {
+  const texts = (command: string) => [
+    `bash <<'E'\n$X foo\n${command}\nE`,
+    `bash <<'E'\n"$TOOL" foo; ${command}\nE`,
+    `bash <<< '$X foo; ${command}'`,
+    `cat <<'E' | bash\n$X foo\n${command}\nE`,
+    `bash -c '$X foo; ${command}'`,
+  ]
+  for (const [command, title] of [
+    [PUSH, 'push: Push to the server?'],
+    ['psql -h db.example.com -f drop.sql', 'data: Change a database elsewhere?'],
+    ['ssh shop-1 rm -rf /srv', 'data: Delete data on shop-1?'],
+  ] as const)
+    for (const line of texts(command)) expect([line, titles(line)]).toEqual([line, expect.arrayContaining([title])])
+})
