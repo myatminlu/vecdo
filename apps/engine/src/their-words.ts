@@ -166,6 +166,8 @@ interface Said extends Whose {
   wrote: string
   /** Whether it replies to a message in another task than the one that hears it. */
   isToAnother: boolean
+  /** They wrote it to Vecdo Bot after what that passed on to a task of theirs, and it did not pass this on. */
+  isBeside?: boolean
   /** Whether they wrote it in the chat of the task, or to Vecdo Bot, which passed it on to that. */
   isHere: boolean
   /** What an agent had said before their newest words, which may only be "yes" to that. */
@@ -241,7 +243,8 @@ export class TheirWords {
   may({ chatId }: Turn, step: TheirStep): boolean {
     if (!mayGo(step) || !this.#counts(chatId)) return false
     const counts = this.#from(chatId, step)
-    const written = this.#said(chatId, step).filter(({ byVoice }) => !byVoice)
+    // The same that may ask for it once the check looks, or a merge would go on that nobody asked GitHub about.
+    const written = this.#said(chatId, step).filter(({ byVoice, isBeside }) => !byVoice && !isBeside)
     const newest = written.at(-1)
     if (newest) newest.answers = this.#answered(newest).text
     return written.some((one) => whyItCounts(one, counts) === null)
@@ -318,7 +321,9 @@ export class TheirWords {
 
   async #look(turn: Turn, step: TheirStep, said: Said[]): Promise<TheyAsked | { why: string } | null> {
     const { chatId } = turn
-    const written = said.filter(({ byVoice }) => !byVoice)
+    // What the bot did not pass on asks for nothing here, but may take back what it did.
+    const read = said.filter(({ byVoice }) => !byVoice)
+    const written = read.filter(({ isBeside }) => !isBeside)
     const newest = written.at(-1)
     if (!newest) return null
     const answered = this.#answered(newest)
@@ -331,7 +336,7 @@ export class TheirWords {
     const done = this.#doneBy(chatId, written)
     // A yes to exactly this, where Vecdo had said that it is enough: nobody thinks about that once more, while all is as
     // they saw it.
-    if (newest.saw && against.at(-1) === null && this.#now() - newest.at < YES_MS) {
+    if (newest.saw && said.at(-1)?.id === newest.id && against.at(-1) === null && this.#now() - newest.at < YES_MS) {
       const why = this.#wasDone(chatId, step, newest, { counts, done })
       if (why !== null) return { why }
       const isFirst = !done.some((one) => one.at >= newest.at && this.#isSameIn(one, chatId, step))
@@ -349,10 +354,10 @@ export class TheirWords {
     const check = await this.#checker.asked(
       turn,
       {
-        words: written.map(({ id, at, shown, own, chatId: of, isToAnother: another }) => ({
+        words: read.map(({ id, at, shown, own, chatId: of, isToAnother: another, isBeside }) => ({
           id,
           at,
-          text: `${this.#to(of, chatId)}${another ? TO_ANOTHER : ''}${shown}`,
+          text: `${isBeside ? NOT_PASSED_ON : this.#to(of, chatId)}${another ? TO_ANOTHER : ''}${shown}`,
           own,
         })),
         heard: said.flatMap(({ byVoice, at, own }) => (byVoice ? [{ at, text: own }] : [])),
@@ -361,6 +366,7 @@ export class TheirWords {
         exact,
         facts: [
           ...this.#facts(turn, step, { counts, written, done, newest: newest.at }),
+          ...(read.length > written.length ? [MAY_TAKE_BACK] : []),
           ...(came === null ? [] : [came]),
           ...answered.facts,
         ],
@@ -368,7 +374,7 @@ export class TheirWords {
       },
       this.#own(turn),
     )
-    const asks = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
+    const asks = check.says === 'yes' ? read.find(({ id }) => id === check.from) : undefined
     const missing = asks ? (whyNot(asks) ?? this.#wasDone(chatId, step, asks, { counts, done })) : null
     if (asks && missing === null) return { ...saidSo(asks), at: asks.at }
     const why = asks
@@ -590,8 +596,11 @@ export class TheirWords {
     const { chatId: bot } = this.#store.getBot()
     const passed = this.#passed(chatId)
     const shown = this.#shownTo(chatId, step)
-    // Of what they wrote to the bot, a task that it does not lead hears only what it passed on to it.
-    const isHeard = (id: string, seq: number) => id !== bot || passed.has(seq) || this.#store.ledByBot(chatId)
+    // Of what they wrote to the bot, a task that it does not lead hears what it passed on to it, and what came after that.
+    const isLed = this.#store.ledByBot(chatId)
+    const first = Math.min(...passed.keys())
+    const isBeside = (id: string, seq: number) => id === bot && !isLed && !passed.has(seq)
+    const isHeard = (id: string, seq: number) => !isBeside(id, seq) || seq > first
     const wordsIn = (id: string) => {
       const newest = this.#store.ownerWords(id, WORDS, order?.at)
       const known = new Set(newest.map(({ seq }) => seq))
@@ -611,7 +620,7 @@ export class TheirWords {
             chatId: id,
             isToAnother: isToAnother(this.#store, { chatId: id, seq: one.seq }, chatId),
             isHere: id === chatId || (id === bot && passed.get(one.seq) === true),
-            ...this.#afterShown({ ...one, chatId: id }, shown),
+            ...(isBeside(id, one.seq) ? { isBeside: true } : this.#afterShown({ ...one, chatId: id }, shown)),
           })),
         ...this.#answersIn(id)
           .filter(isNow)
@@ -990,6 +999,11 @@ const ENDED = {
   unknown: 'of which Vecdo does not know how it ended',
 } as const
 
+/** Before what they wrote to the bot after what that passed on to a task, in what the check reads. */
+const NOT_PASSED_ON = '[to Vecdo Bot, which did not pass this on] '
+const MAY_TAKE_BACK =
+  'What Vecdo Bot did not pass on they wrote to it after what it did pass on. It asks for nothing here. But where it says no, stop or wait, and may be meant for this too, what they wrote before it asks for nothing any more.'
+
 /**
  * Why words of theirs cannot ask for a step, for them. `null`: they may. It says only what is so: how they get it done
  * all the same, Vecdo tells them once beside the step itself (left-steps.ts), so that no sentence is promised here that is
@@ -997,6 +1011,8 @@ const ENDED = {
  */
 function whyItCounts(one: Said, counts: Counts): string | null {
   const { no, outside, only, names, namesOnly, orders, speaks, places, exactly, runs, about } = counts
+  if (one.isBeside)
+    return 'You wrote that to Vecdo Bot, which did not pass it on to this task, so it asks for nothing here.'
   // Whether a no came after it was looked at with the order itself, in every chat of the task.
   if (one.id === orders.covers) return null
   if (one.at <= no(one.chatId))

@@ -482,6 +482,28 @@ test('a yes with Reply to something else that stood there is none to the step th
   expect(same.asked).toHaveBeenCalledTimes(1)
 })
 
+test('what they wrote to the bot since, which it did not pass on, asks for nothing here, but the check reads it', async () => {
+  const shown = [{ chatId: BOT, seq: 5, title: 'Deploy?', detail: DEPLOY }]
+  const yes = word('yes to this step', NOW - 5, { seq: 7 })
+  const ask = (...later: Word[]) => {
+    const world = setup({ words: { [BOT]: [yes, ...later] }, shown, passes: [7] })
+    return { ...world, answer: world.ask(step()) }
+  }
+  const alone = ask()
+  expect(await alone.answer).toHaveProperty('words')
+  expect(alone.asked).not.toHaveBeenCalled()
+  // The pretended check names the newest of all that it reads.
+  const waits = ask(word('ခဏရပ်', NOW - 2, { seq: 9 }))
+  expect(await waits.answer).toEqual({ why: expect.stringContaining('did not pass it on to this task') })
+  expect(waits.asked).toHaveBeenCalledTimes(1)
+  expect(waits.told()?.words.at(-1)?.text).toBe('[to Vecdo Bot, which did not pass this on] ခဏရပ်')
+  expect(waits.told()?.facts.join('\n')).toContain('what they wrote before it asks for nothing any more')
+  // What they say is heard too, although a program wrote it down.
+  const said = ask(word('ခဏရပ်', NOW - 2, { seq: 9, byVoice: true }))
+  await said.answer
+  expect(said.asked).toHaveBeenCalledTimes(1)
+})
+
 test('a step that Vecdo itself showed them needs only a yes, for exactly that one', async () => {
   const line = 'scp backup.dump root@db.example.com:/root/drill/'
   const outside = { at: NOW - 3, what: 'the web' }

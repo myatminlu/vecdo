@@ -181,6 +181,24 @@ test('to take everything back takes back too what they wrote to the bot before, 
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
 })
 
+test('what they write to the bot after that, like to wait, is read with what it had passed on', async () => {
+  const world = await free({ on: true })
+  const { plan, task, has, project, start, checks } = world
+  const shop = await task('Shop', 'Hello')
+  await has('Shop', 'finished')
+  const text = `${project.name} ကို production တင်လိုက်`
+  // The first is for the message to a task of their own, the second for the step.
+  plan.checks = [agreed(text), JSON.stringify({ says: 'no', why: 'They wrote to wait.' })]
+  await write(world, text, uses(tool('message_task', { task: 'Shop', message: 'The owner wants it live.' })))
+  await afterTurns(world, shop.id, 2)
+  await write(world, 'ခဏရပ်၊ မတင်သေးနဲ့', 'Fine.')
+  await start(shop.id, `run ${DEPLOY}`)
+  await afterTurns(world, shop.id, 3)
+  expect(await logOf(world, shop.id)).toEqual([])
+  expect(plan.checks).toEqual([])
+  expect(checks().at(-1)?.text).toContain('[to Vecdo Bot, which did not pass this on] ခဏရပ်၊ မတင်သေးနဲ့')
+})
+
 test('what goes to a main chat counts in its tasks as what they write there, and a no takes it back', async () => {
   const world = await free({ on: true })
   const { client, plan, task, has, project, start, checks } = world

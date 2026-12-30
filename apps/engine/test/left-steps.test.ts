@@ -245,6 +245,23 @@ notOnWindowsYet('"not yet" is no yes, and neither is what they wrote before Vecd
   expect(again?.why).toContain('They wrote that it is not time yet.')
 })
 
+notOnWindowsYet('what they write after the yes, like to wait, has the check look before the step goes', async () => {
+  const world = await led()
+  const { plan, line, wants, shown, goes, answers, read, checks } = world
+  const font = await wants('Font', ...outsideAgain(line))
+  const [told] = await shown()
+  // Its agent does something else first, and they write to wait before it comes to the step.
+  await answers('yes to this step', told?.steps ?? [], 'echo busy')
+  await afterTurns(world, font.id, 2)
+  await write(world, 'ခဏရပ်', 'Fine.')
+  plan.checks = [says('no', 'They wrote to wait.')]
+  await goes(font.id, 'Copy it now', ...outsideAgain(line))
+  expect(plan.checks).toEqual([])
+  expect(checks().at(-1)?.text).toContain('ခဏရပ်')
+  expect(read()).toBeNull()
+  expect(await logOf(world, font.id)).toEqual([])
+})
+
 notOnWindowsYet('what was shown is shown once, however often a task wants it, until they write', async () => {
   const world = await led()
   const { line, fonts, wants, goes, shown, chat } = world
