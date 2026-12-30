@@ -36,7 +36,7 @@ test('for a task that it leads it has Docker opened and the database of its proj
   const why = `Vecdo Bot needs it for the task "The API": "${WHY}"`
   expect(noticesIn(chat.events)).toEqual([
     `Vecdo opens Docker Desktop, because ${why}.`,
-    `Vecdo started shop-postgres of the project "${project.name}", because ${why}.`,
+    `Vecdo opened Docker Desktop and started shop-postgres of the project "${project.name}".`,
   ])
   // One line in the log of what went on without a question, and one of what the bot did.
   const { passed } = await client().request('passed.list', { chatId: chat.id })

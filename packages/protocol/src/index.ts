@@ -4,7 +4,7 @@ import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
-import { DockerSettings } from './docker.ts'
+import { DockerSettings, ServiceNote } from './docker.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
@@ -370,7 +370,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
   // why the task did not go on with another login when its account was paused, or why it does not go on after a limit, or
-  // that the user paused it themselves before it did. It is said once, and the task then waits for the user.
+  // that the user paused it themselves before it did. It is said once, and the task then waits for the user. `service`:
+  // how it is with the Docker that the work waits for, for a client that shows that by an icon and a few words.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -378,6 +379,7 @@ export const AgentEvent = z.discriminatedUnion('type', [
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
     stays: z.literal(true).optional().catch(undefined),
+    service: ServiceNote.optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),

@@ -1,7 +1,7 @@
 import type { Check } from '@vecdo/protocol'
 import type { CheckResult } from './checks.ts'
 import { andList } from './instructions.ts'
-import type { Lack, Need } from './project-services.ts'
+import type { Brought, Lack, Need, Told } from './project-services.ts'
 
 // What becomes of a check that fails because a service of its project is not there, like the database in a Docker that is
 // closed, as the owner asked on 2026-12-29: Vecdo brings it up and runs the check once more (`Runner`), and where it
@@ -68,9 +68,21 @@ export const needsOf = (checks: readonly { name: string; needs: string }[], whos
     })
     .join('; ')
 
-/** What the chat says of them. `why`: why Vecdo could not bring it up, in sentences. */
-export function couldNotTell(lacking: readonly FailedCheck[], why: string): string {
-  return `${asSentence(needWords(lacking))} ${why ? `${why} ` : ''}That ${isOrMayBe(lacking)} no failure of the code, so no agent changes it for this, and the work counts as not tested.`
+/** Why Vecdo could not bring up what checks need (`Brought`). */
+export type Missing = Pick<Brought, 'text' | 'short'>
+/**
+ * What the chat says of them. In few words these are the checks and what stands in the way, or what they need where Vecdo
+ * did not try: that they are not tested is in the icon.
+ */
+export function couldNotTell(lacking: readonly FailedCheck[], missing: readonly Missing[]): Told {
+  const each = (of: keyof Missing) => [...new Set(missing.map((one) => one[of]))].filter(Boolean)
+  const first = lacking.find(({ lack }) => !lack?.guessed) ?? lacking[0]
+  const shorts = missing.length > 0 ? each('short') : [`needs ${first?.lack?.text.split(',', 1)[0]}`]
+  const why = each('text').join(' ')
+  return {
+    text: `${asSentence(needWords(lacking))} ${why ? `${why} ` : ''}That ${isOrMayBe(lacking)} no failure of the code, so no agent changes it for this, and the work counts as not tested.`,
+    service: { state: 'lacks', line: [andList(lacking.map(({ name }) => name)), ...shorts].join(' · ') },
+  }
 }
 
 /** For the agent that fixes the other checks, so that it does not look for this one in its code. */

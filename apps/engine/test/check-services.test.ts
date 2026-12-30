@@ -194,6 +194,11 @@ const checksIn = (events: ChatEvent[]) =>
     event.type === 'check.finished' ? [`${event.name} ${event.ok ? 'passed' : event.needs ? 'needs' : 'failed'}`] : [],
   )
 const noticesIn = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+/** What a client with icons shows of these: how far it is, and a few words. */
+const shownIn = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) =>
+    event.type === 'notice' && event.service ? [`${event.service.state}: ${event.service.line}`] : [],
+  )
 const endIn = (events: ChatEvent[]) => events.at(-1)?.event as TurnEvent
 
 test('a test that cannot reach the database of the project has Docker opened, its container started, and runs again', async () => {
@@ -208,7 +213,11 @@ test('a test that cannot reach the database of the project has Docker opened, it
   expect(endIn(events)).toEqual({ type: 'turn.finished' })
   expect(noticesIn(events)).toEqual([
     'Vecdo opens Docker Desktop, because the check test needs a service of the project on port 55432, where nobody answers, and Docker is closed.',
-    'Vecdo started shop-postgres of this project, because the check test needs a service of the project on port 55432, where nobody answers, and Docker is closed.',
+    'Vecdo opened Docker Desktop and started shop-postgres.',
+  ])
+  expect(shownIn(events)).toEqual([
+    'runs: Vecdo opens Docker Desktop',
+    'ready: Vecdo opened Docker Desktop and started shop-postgres',
   ])
   // One line in the log: when, for which task and why.
   const { passed } = await client.request('passed.list', { chatId: chat.id })
@@ -294,6 +303,11 @@ test('where the service that such a check may lack does not start, the chat does
   expect(noticesIn(events).at(-1)).toBe(
     'The check test needs shop-postgres, where nobody answers. Vecdo started shop-postgres. shop-postgres ended again with the code 1. That may be no failure of the code, so no agent changes it for this, and the work counts as not tested.',
   )
+  expect(shownIn(events)).toEqual([
+    'runs: Vecdo opens Docker Desktop',
+    'ready: Vecdo opened Docker Desktop',
+    'lacks: test · shop-postgres ended again with the code 1',
+  ])
 })
 
 test('without its service a check is no failure of the code: nobody fixes it, the chat says what is missing, and it is not green', async () => {
@@ -309,8 +323,10 @@ test('without its service a check is no failure of the code: nobody fixes it, th
   const [said, ...more] = noticesIn(events)
   expect(more).toEqual([])
   expect(said).toContain('The check test needs a service of the project on port 55432, where nobody answers')
-  expect(said).toContain('Docker is not installed on this computer, and only you install it.')
+  expect(said).toContain('Docker is not installed on this computer. Only you install it.')
   expect(said).toContain('no agent changes it for this, and the work counts as not tested')
+  // That it is not tested is in the icon, so the few words are only which check it is and what stands in the way.
+  expect(shownIn(events)).toEqual(['lacks: test · Docker is not installed on this computer'])
   const failed = events.flatMap(({ event }) => (event.type === 'check.finished' && !event.ok ? [event] : []))
   expect(failed[0]).toMatchObject({ needs: expect.stringContaining('port 55432'), output: expect.any(String) })
   // Whoever reads later what this task did reads that too, and not that its test failed.
@@ -378,6 +394,7 @@ test('for a database that runs without Docker none is opened, and its check is n
   expect(noticesIn(events).at(-1)).toBe(
     `The check test needs a service of the project on port ${PORT}, where nobody answers. That is no failure of the code, so no agent changes it for this, and the work counts as not tested.`,
   )
+  expect(shownIn(events)).toEqual([`lacks: test · needs a service of the project on port ${PORT}`])
 })
 
 test('files that the user changes while Docker opens are seen by all checks', async () => {
@@ -442,8 +459,13 @@ test('of two checks the one whose service is there runs again, also when that of
   const said = noticesIn(events).at(-1)
   expect(said).toMatch(/^The check e2e needs a service of the project on port 56379, where nobody answers/)
   expect(said).toContain(
-    'shop-redis was not started, because the container bakery-redis, which is not of this project, has port 56379.',
+    'Port 56379 is taken by the container bakery-redis. That one is not of this project, so shop-redis was not started.',
   )
+  expect(shownIn(events)).toEqual([
+    'runs: Vecdo opens Docker Desktop',
+    'ready: Vecdo opened Docker Desktop and started shop-postgres',
+    'lacks: e2e · Port 56379 is taken by the container bakery-redis',
+  ])
   expect(docker.of('bakery-redis').status).toBe('running')
 })
 
@@ -476,8 +498,9 @@ test('where the database cannot be had, such a check is not tested either, and n
   expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'e2e failed', 'e2e needs'])
   expect(endIn(events)).toEqual({ type: 'turn.finished' })
   expect(noticesIn(events)).toEqual([
-    'The check test needs a service of the project on port 55432, where nobody answers, and Docker is not installed; the check e2e needs what the check test lacks, as far as Vecdo can tell. Docker is not installed on this computer, and only you install it. That may be no failure of the code, so no agent changes it for this, and the work counts as not tested.',
+    'The check test needs a service of the project on port 55432, where nobody answers, and Docker is not installed; the check e2e needs what the check test lacks, as far as Vecdo can tell. Docker is not installed on this computer. Only you install it. That may be no failure of the code, so no agent changes it for this, and the work counts as not tested.',
   ])
+  expect(shownIn(events)).toEqual(['lacks: test and e2e · Docker is not installed on this computer'])
   // It ran once, and what it printed stays with that.
   const own = events.map(({ event }) => event)
   const e2e = own.flatMap((event) => (event.type === 'check.finished' && event.name === 'e2e' ? [event] : []))
@@ -573,7 +596,7 @@ test('two checks that need different services get both, with one opening of Dock
   const why = `${need('test', PORT)}; ${need('e2e', CACHE)}`
   expect(noticesIn(events)).toEqual([
     `Vecdo opens Docker Desktop, because ${why}.`,
-    `Vecdo started shop-postgres and shop-redis of this project, because ${why}.`,
+    'Vecdo opened Docker Desktop and started shop-postgres and shop-redis.',
   ])
 })
 
@@ -586,7 +609,11 @@ test('a check that finds only then what else it needs gets that too, and nobody 
   expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test needs', 'test needs', 'test passed'])
   expect(runs()).toBe(4)
   expect(told).toHaveLength(1)
-  expect(noticesIn(events)).toHaveLength(3)
+  expect(shownIn(events)).toEqual([
+    ...['runs: Vecdo opens Docker Desktop', 'ready: Vecdo opened Docker Desktop'],
+    ...['runs: Vecdo starts shop-postgres', 'ready: Vecdo started shop-postgres'],
+    ...['runs: Vecdo starts shop-redis', 'ready: Vecdo started shop-redis'],
+  ])
 })
 
 test('a check that ran while Docker was opened for another task only runs once more', async () => {
@@ -657,7 +684,7 @@ test('what a check found out later and could not have is told with what stood in
   expect(runs()).toBe(2)
   expect(told).toHaveLength(1)
   expect(noticesIn(events).at(-1)).toBe(
-    'The check test needs shop-redis on port 56379, where nobody answers. shop-redis was not started, because it is a privileged container. Only you start such a one. That is no failure of the code, so no agent changes it for this, and the work counts as not tested.',
+    'The check test needs shop-redis on port 56379, where nobody answers. Only you start shop-redis. Vecdo does not, because it is a privileged container. That is no failure of the code, so no agent changes it for this, and the work counts as not tested.',
   )
 })
 

@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Turn } from '@vecdo/protocol'
+import { isUnderWay, type ServiceNote, type Turn } from '@vecdo/protocol'
 import type { ServiceFiles } from './local-look.ts'
 import { Unreached } from './missing-service.ts'
 import {
@@ -77,9 +77,8 @@ interface Opened {
   at: number
   /** Its program, once it was seen. Another one is one that the user opened. */
   program: number | null
-  /** The turns that used it, and when the last one began to. */
+  /** The turns that used it. */
   turns: string[]
-  usedAt: number
   /** The containers that Docker started with it by itself, and those that Vecdo did. */
   came: string[]
   started: string[]
@@ -121,8 +120,17 @@ export interface Need {
   signal: AbortSignal
   /** Whether nobody needs it any more, where the signal comes a moment later. Asked right before something is done. */
   over?: () => boolean
-  /** Tells the chat something. `needsYou`: only the user can do what comes next. */
-  tell(text: string, needsYou?: boolean): void
+  tell(said: Told): void
+  /** Nobody else tells the chat when it cannot be had, as Vecdo does itself of a check (`couldNotTell`). */
+  tellsMissing?: boolean
+}
+
+/** What a chat hears of it: all in words, and in few for a client that shows how it is by an icon. */
+export interface Told {
+  text: string
+  service: ServiceNote
+  /** Only the user can do what comes next. */
+  needsYou?: true
 }
 
 export interface Brought {
@@ -132,6 +140,8 @@ export interface Brought {
   up: number[] | null
   /** What was done and what was not, in sentences. */
   text: string
+  /** What stands in the way first of all, in a few words, and nothing when all is there. */
+  short: string
 }
 
 /** What a failed check needs and has not got. */
@@ -170,8 +180,9 @@ export interface Failed {
 const list = (all: readonly (string | number)[]) =>
   all.length < 2 ? String(all[0] ?? '') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`
 const isOver = ({ signal, over }: Need) => signal.aborted || over?.() === true
-/** The project as the chat names it for which this is done. */
+/** The project as the chat names it for which this is done, and in few words only where it is not that of the chat. */
 const nameOf = ({ called = 'this project' }: Need) => called
+const ofOther = ({ called }: Need) => (called ? ` of ${called}` : '')
 const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 const portsOf = ({ name, ports }: ServiceContainer) =>
   ports.length === 0 ? name : `${name} (localhost:${ports.join(', localhost:')})`
@@ -180,9 +191,14 @@ const isStarting = (one: ServiceContainer) => runs(one) && one.health === 'start
 const firstLine = (error: unknown) => (error as Error).message.split('\n')[0]?.slice(0, 300) ?? ''
 const asSentence = (words: string) => `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`
 
-const NONE = 'Docker is not installed on this computer, and only you install it.'
+// Why something cannot be had. The first sentence of each is short, because the line in the chat has only that one, and
+// what comes after it is for whoever wants to know more.
+const shortOf = (why: string) => why.split(/\.(?:\s|$)/, 1)[0] ?? ''
+const cannot = (why: string): Brought => ({ ok: false, up: null, text: why, short: shortOf(why) })
+
+const NONE = 'Docker is not installed on this computer. Only you install it.'
 const OTHER =
-  'The Docker of this computer does not answer, and it is not one that Vecdo opens: it opens only Docker Desktop, OrbStack and Rancher Desktop, and never a Docker of another computer.'
+  'The Docker of this computer does not answer. It is none that Vecdo opens: these are only Docker Desktop, OrbStack and Rancher Desktop, and never a Docker of another computer.'
 const OFF = 'You turned off in Settings that Vecdo opens Docker and starts the containers of a project'
 const NOBODY = 'Nothing needs Docker any more.'
 /** How Docker is when it is not ready, for what a check needs. */
@@ -193,12 +209,22 @@ const AWAY = {
   other: 'does not answer',
 }
 const ONLY_THOSE = 'Vecdo starts only those, and makes none.'
+/** What the computer is short of, and what is waited for then. */
+const SHORT = {
+  memory: { short: 'this computer has too little free memory', waitsFor: 'free memory' },
+  battery: { short: 'this computer runs on a battery that is low', waitsFor: 'power' },
+}
 /** As the filter of Docker says it to a task (docker-rules.ts), which starts no container then either. */
 const openText = (port: number) =>
-  `Vecdo starts no container while Docker also answers on the port ${port} of this computer, through which a container reaches every file. You can turn that off in the settings of Docker`
+  `Docker also answers on the port ${port} of this computer. Through that a container reaches every file, so Vecdo starts none. You can turn that off in the settings of Docker`
 /** What only the user can do, once an app is open and Docker does not get ready. */
 const waitsText = (app: string) =>
-  `${app} is open, but Docker does not get ready in it. It may wait for you, for its terms, a sign-in or a password, which only you give: look at its window. Vecdo goes on with the next check or task that needs it, once Docker is ready.`
+  `${app} may wait for you, for its terms, a sign-in or a password, which only you give: look at its window. Once Docker is ready, Vecdo goes on with the next check or task that needs it.`
+/** How the user has an app opened that stays closed for hours. */
+const YOU_OPEN = 'open it yourself, or write "open Docker"'
+/** What the chat shows as long as an app opens, the same for all who wait for it, and for one that Vecdo did not open. */
+const opens = (app: string): ServiceNote => ({ state: 'runs', line: `Vecdo opens ${app}` })
+const comes = (app: string): ServiceNote => ({ state: 'runs', line: `Vecdo waits for ${app}` })
 
 type Kept = Pick<Store, 'getSettings' | 'getDockerKept' | 'keepDocker' | 'findTurn' | 'pass' | 'workingTasks'>
 
@@ -220,11 +246,16 @@ export class ProjectServices {
   #closing: Promise<void> | null = null
   /** What is done for these is in the log already, with its opening of Docker. */
   readonly #logged = new WeakSet<Need>()
+  /** Those that waited for an app, and whether Vecdo opened it, for what their chat hears at the end. */
+  readonly #waited = new WeakMap<Need, { app: string; byVecdo: boolean }>()
+  /** What their chat heard last of it. */
+  readonly #heard = new WeakMap<Need, ServiceNote>()
   /** The starts of containers, one after the other: two tasks of a project start each of them once. */
   #starting: Promise<unknown> = Promise.resolve()
-  /** How many need something right now, so that nothing is closed under them, and when the last one did. */
+  /** How many need something right now, so that nothing is closed under them. */
   #needing = 0
-  #neededAt = 0
+  /** Since when Vecdo has seen that nobody uses what it opened. `null`: somebody did when it looked last. */
+  #idleSince: number | null = null
   #timer: NodeJS.Timeout | null = null
   #ended = false
 
@@ -390,18 +421,45 @@ export class ProjectServices {
   async bringUp(need: Need): Promise<Brought> {
     this.#needing++
     try {
-      await this.#closing
-      const why = await this.#ready(need)
-      if (why !== null) return { ok: false, up: null, text: why }
-      if (need.onlyDocker) return { ok: true, up: [], text: 'Docker is ready.' }
-      return await this.#start(need)
-    } catch (error) {
-      console.error('Docker was not brought up', error)
-      return { ok: false, up: null, text: `Vecdo could not look after Docker: ${firstLine(error)}.` }
+      const brought = await this.#brought(need).catch((error) => {
+        console.error('Docker was not brought up', error)
+        return cannot(`Vecdo could not look after Docker: ${firstLine(error)}.`)
+      })
+      const { ok, text, short } = brought
+      // The chat has a line that says that Vecdo is at it, so it hears how that ended too.
+      if (!ok && need.tellsMissing && !isOver(need) && isUnderWay(this.#heard.get(need))) {
+        this.#tell(need, text, { state: 'lacks', line: short })
+      }
+      return brought
     } finally {
       this.#needing--
-      this.#neededAt = this.#now()
+      this.#idleSince = null
     }
+  }
+
+  async #brought(need: Need): Promise<Brought> {
+    await this.#closing
+    const why = await this.#ready(need)
+    if (why !== null) return cannot(why)
+    if (!need.onlyDocker) return this.#start(need)
+    this.#isThere(need, [])
+    return { ok: true, up: [], text: 'Docker is ready.', short: '' }
+  }
+
+  #tell(need: Need, text: string, service: ServiceNote, needsYou = false): void {
+    this.#heard.set(need, service)
+    need.tell({ text, service, ...(needsYou ? { needsYou } : {}) })
+  }
+
+  /** Says at the end of a wait what is there now, by what Vecdo did for it. Where nobody had to wait, it says nothing. */
+  #isThere(need: Need, started: readonly ServiceContainer[]): void {
+    if (isOver(need)) return
+    const waited = this.#waited.get(need)
+    const names = started.length > 0 ? `started ${list(started.map(({ name }) => name))}${ofOther(need)}` : ''
+    const did = [waited?.byVecdo ? `opened ${waited.app}` : '', names].filter(Boolean).join(' and ')
+    if (!did && !(waited && isUnderWay(this.#heard.get(need)))) return
+    const line = did ? `Vecdo ${did}` : `${waited?.app} is ready`
+    this.#tell(need, `${line}.`, { state: 'ready', line })
   }
 
   // Opening the app.
@@ -417,10 +475,11 @@ export class ProjectServices {
     if (now.is === 'other') return OTHER
     if (!this.opens) return `Docker ${AWAY[now.is]}. ${OFF}.`
     if (this.#opening) {
-      need.tell(`Vecdo opens ${now.app} already, and this task waits for it too, because ${need.why}.`)
+      const text = `Vecdo opens ${now.app} already, and this task waits for it too, because ${need.why}.`
+      this.#tell(need, text, opens(now.app))
     } else if (now.is === 'starting') {
       // Somebody opened it a moment ago, the user or Vecdo before it started again, or it still waits for the user.
-      need.tell(`Vecdo waits until Docker is ready in ${now.app}, because ${need.why}.`)
+      this.#tell(need, `Vecdo waits until Docker is ready in ${now.app}, because ${need.why}.`, comes(now.app))
       this.#opening = this.#shared(this.#untilReady(now.app))
     } else {
       this.#wasClosed()
@@ -429,7 +488,7 @@ export class ProjectServices {
       if (why !== null) return why
       this.#opening = this.#shared(this.#open(now.app))
     }
-    return this.#join(need)
+    return this.#join(need, now.app)
   }
 
   #shared(opening: Promise<string | null>): Promise<string | null> {
@@ -444,7 +503,7 @@ export class ProjectServices {
   }
 
   /** Waits for the opening that runs, but not longer than the turn that needs it. */
-  async #join(need: Need): Promise<string | null> {
+  async #join(need: Need, app: string): Promise<string | null> {
     const { signal } = need
     const stopped = 'The task was stopped while it waited for Docker.'
     if (signal.aborted) return stopped
@@ -456,7 +515,10 @@ export class ProjectServices {
     this.#waiting.add(need)
     try {
       const why = await Promise.race([this.#opening ?? Promise.resolve(null), aborted])
-      if (why === null) this.#uses(need)
+      if (why === null) {
+        this.#waited.set(need, { app, byVecdo: this.#kept.opened !== null })
+        this.#uses(need)
+      }
       return why
     } finally {
       this.#waiting.delete(need)
@@ -469,7 +531,7 @@ export class ProjectServices {
     if (this.#store.getDockerKept() === null) return
     const { opened, closedAt } = this.#kept
     const turns = [...new Set([...(opened?.turns ?? []), turn.id])].slice(-MOST_KEPT)
-    if (opened) this.#keep({ ...NOTHING, closedAt, opened: { ...opened, turns, usedAt: this.#now() } })
+    if (opened) this.#keep({ ...NOTHING, closedAt, opened: { ...opened, turns } })
     else this.#keep(NOTHING)
   }
 
@@ -478,10 +540,10 @@ export class ProjectServices {
     const { leftUntil, failedAt } = this.#kept
     const now = this.#now()
     if (leftUntil > now) {
-      return `${app} was closed after Vecdo had opened it, so Vecdo leaves it closed until ${clock(leftUntil)}, or until you open it yourself or write "open Docker".`
+      return `${app} stays closed until ${clock(leftUntil)}. It was closed after Vecdo had opened it. ${asSentence(YOU_OPEN)}, to have it before that.`
     }
     const failed = failedAt > 0 && now >= failedAt && now - failedAt < this.#times.againMs
-    return failed ? `${app} did not open a moment ago, so Vecdo does not try it again yet.` : null
+    return failed ? `${app} did not open a moment ago. Vecdo does not try it again yet.` : null
   }
 
   /**
@@ -501,6 +563,14 @@ export class ProjectServices {
 
   #isUsed({ turns }: Opened): boolean {
     return turns.some((id) => this.#store.findTurn(id)?.status === 'running')
+  }
+
+  /** Whether anybody else uses what Vecdo opened, like the user, by what runs in it and who is connected to that. */
+  async #isUsedByOthers({ came, started }: Opened): Promise<boolean> {
+    const running = (await this.#hands.containers())?.filter(runs)
+    const own = new Set([...came, ...started])
+    if (!running?.every(({ id }) => own.has(id)) || this.#isWorkedWith(running)) return true
+    return (await this.#hands.used(running.flatMap(({ ports }) => ports))) !== false
   }
 
   /** Whether a task works that may use Docker any time without a word to Vecdo, because it found it there. */
@@ -529,11 +599,12 @@ export class ProjectServices {
       const text = `Vecdo opens ${app}, because ${need.why}.`
       const detail = `${app} was closed, and ${need.why}.`
       const what = { category: 'tool' as const, title: `Open ${app}?`, detail, by: 'settings' as const }
-      this.#store.pass(need.turn, what, { type: 'notice', text })
+      this.#store.pass(need.turn, what, { type: 'notice', text, service: opens(app) })
+      this.#heard.set(need, opens(app))
       this.#logged.add(need)
       const at = this.#now()
       this.#keep({
-        opened: { app, at, program: null, turns: [need.turn.id], usedAt: at, came: [], started: [] },
+        opened: { app, at, program: null, turns: [need.turn.id], came: [], started: [] },
         ...{ leftUntil: 0, waits: false, failedAt: 0 },
       })
       try {
@@ -544,6 +615,12 @@ export class ProjectServices {
       }
       this.#watch()
     }
+    const [text, service] =
+      now.is === 'closed'
+        ? [`Vecdo opens ${app} now.`, opens(app)]
+        : [`Vecdo waits until Docker is ready in ${app}.`, comes(app)]
+    // There is room now, which the log told only one of those that waited for it.
+    for (const one of this.#waiting) if (this.#heard.get(one)?.state === 'waits') this.#tell(one, text, service)
     return this.#untilReady(app)
   }
 
@@ -554,12 +631,15 @@ export class ProjectServices {
     for (;;) {
       const room = await this.#hands.room()
       if (room === 'free') return null
-      const short =
-        room === 'memory' ? 'this computer has too little free memory' : 'this computer runs on a battery that is low'
-      if (this.#ended || this.#now() >= until) return `Vecdo did not open ${app}, because ${short}.`
+      const { short, waitsFor } = SHORT[room]
+      if (this.#ended || this.#now() >= until) {
+        const minutes = Math.round(this.#times.roomMs / MINUTE)
+        return `${asSentence(short)}. Vecdo waited ${minutes} minutes, and did not open ${app}.`
+      }
       if (this.#waiting.size === 0) return NOBODY
       for (const need of this.#waiting) {
-        if (!told.has(need)) need.tell(`Vecdo waits before it opens ${app}, because ${short}.`)
+        const text = `Vecdo waits before it opens ${app}, because ${short}.`
+        if (!told.has(need)) this.#tell(need, text, { state: 'waits', line: `${app} waits for ${waitsFor}` })
         told.add(need)
       }
       await this.#wait(this.#times.pollMs)
@@ -587,14 +667,14 @@ export class ProjectServices {
         // The user closed it, like when they do not accept its terms, or it ended by itself. Neither is tried again.
         const leftUntil = this.#now() + this.#times.leftMs
         this.#keep({ opened: null, waits: false, leftUntil })
-        return `${app} closed again before Docker was ready, so Vecdo leaves it closed until ${clock(leftUntil)}, or until you open it yourself or write "open Docker".`
+        return `${app} closed again before Docker was ready. It stays closed until ${clock(leftUntil)}, or until you ${YOU_OPEN}.`
       }
       if (waited >= patience) {
         this.#keep({ waits: true })
         const [need] = this.#waiting
-        if (known) return `${app} is open, but Docker is not ready in it: it may still wait for you.`
-        need?.tell(waitsText(app), true)
-        return `Docker was not ready in ${app} after ${Math.max(1, Math.round(waited / MINUTE))} minutes: it may wait for you.`
+        if (known) return `Docker is not ready in ${app}. It may still wait for you.`
+        if (need) this.#tell(need, waitsText(app), { state: 'waits', line: `${app} may wait for you` }, true)
+        return `Docker was not ready in ${app} after ${Math.max(1, Math.round(waited / MINUTE))} minutes. It may wait for you.`
       }
       await this.#wait(this.#times.pollMs)
     }
@@ -625,10 +705,17 @@ export class ProjectServices {
     const mine = this.#starting.then(() => this.#startStopped(need))
     this.#starting = mine.catch(() => {})
     const done = await mine
-    if (!done) return { ok: false, up: [], text: 'Docker did not say which containers there are.' }
+    if (!done) {
+      this.#isThere(need, [])
+      return { ...cannot('Docker did not say which containers there are.'), up: [] }
+    }
     const { choice, started, found } = done
     const asked = choice.running.filter((one) => need.ports?.some((port) => one.ports.includes(port)) ?? true)
     for (const [id, now] of await this.#untilHealthy([...asked, ...started], started, need)) found.set(id, now)
+    this.#isThere(
+      need,
+      started.filter(({ id }) => !found.get(id)?.why),
+    )
     return this.#told(choice, started, found, need)
   }
 
@@ -638,7 +725,7 @@ export class ProjectServices {
     /** What did not start, by its id. */
     found: Map<string, Found>
   } | null> {
-    const { project, task, ports, why, tell } = need
+    const { project, task, ports } = need
     const all = await this.#containers()
     if (all === null) return null
     const { code } = await this.#files(project)
@@ -652,7 +739,7 @@ export class ProjectServices {
       else if (!this.opens) isNot(one, `${one.name} is stopped. ${OFF}`)
       else if (open !== null) isNot(one, openText(open))
       else {
-        this.#writeDown(need, choice.start)
+        this.#begins(need, choice.start)
         try {
           await this.#hands.start(one.id)
           started.push(one)
@@ -665,18 +752,23 @@ export class ProjectServices {
     if (started.length > 0) {
       const ids = [...(this.#kept.opened?.started ?? []), ...started.map(({ id }) => id)]
       this.#keepOpened({ started: [...new Set(ids)].slice(-MOST_KEPT) })
-      tell(`Vecdo started ${list(started.map(({ name }) => name))} of ${nameOf(need)}, because ${why}.`)
     }
     return { choice, started, found }
   }
 
-  /** One line in the log for what is done for a need, before it is done: when, for which task and why. */
-  #writeDown(need: Need, starts: readonly ServiceContainer[]): void {
+  /**
+   * One line in the log for what is done for a need, before it is done: when, for which task and why. Its chat hears it
+   * then too, where it has not heard yet that Docker opens for it, because it can take minutes until all of it answers.
+   */
+  #begins(need: Need, starts: readonly ServiceContainer[]): void {
     if (this.#logged.has(need)) return
     this.#logged.add(need)
+    const names = list(starts.map(({ name }) => name))
     const detail = `${starts.length === 1 ? 'It was' : 'They were'} stopped, and ${need.why}.`
-    const title = `Start ${list(starts.map(({ name }) => name))}?`
-    this.#store.pass(need.turn, { category: 'tool', title, detail, by: 'settings' }, null)
+    this.#store.pass(need.turn, { category: 'tool', title: `Start ${names}?`, detail, by: 'settings' }, null)
+    if (isUnderWay(this.#heard.get(need))) return
+    const text = `Vecdo starts ${names} of ${nameOf(need)}, because ${need.why}.`
+    this.#tell(need, text, { state: 'runs', line: `Vecdo starts ${names}${ofOther(need)}` })
   }
 
   /**
@@ -735,19 +827,20 @@ export class ProjectServices {
     const all = [...running, ...started, ...code.filter(runs)]
     const up = all.filter(({ id }) => !found.get(id)?.why)
     const old = code.filter((one) => !runs(one)).map(({ name }) => name)
+    const did: string[] = []
+    if (up.length > 0) did.push(`Of ${nameOf(need)} run now: ${list(up.map(portsOf))}.`)
+    if (started.length > 0) did.push(`Vecdo started ${list(started.map(({ name }) => name))}.`)
     const said: string[] = []
-    if (up.length > 0) said.push(`Of ${nameOf(need)} run now: ${list(up.map(portsOf))}.`)
-    if (started.length > 0) said.push(`Vecdo started ${list(started.map(({ name }) => name))}.`)
     // Never stopped for it: they are somebody else's.
     for (const { name, port, by } of taken) {
-      said.push(`${name} was not started, because the container ${by}, which is not of this project, has port ${port}.`)
+      said.push(
+        `Port ${port} is taken by the container ${by}. That one is not of this project, so ${name} was not started.`,
+      )
     }
-    for (const { name, why } of left) {
-      said.push(`${name} was not started, because it is ${why}. Only you start such a one.`)
-    }
+    for (const { name, why } of left) said.push(`Only you start ${name}. Vecdo does not, because it is ${why}.`)
     if (old.length > 0) {
       said.push(
-        `${list(old)} ${old.length === 1 ? 'was' : 'were'} not started: Vecdo starts no container that runs the code of the project itself, because a check would then test that one instead of the work of its task.`,
+        `${list(old)} ${old.length === 1 ? 'was' : 'were'} not started. Vecdo starts no container that runs the code of the project itself, because a check would then test that one instead of the work of its task.`,
       )
     }
     for (const why of new Set(wrong)) said.push(`${why}.`)
@@ -760,7 +853,7 @@ export class ProjectServices {
     const there = ports?.filter((port) => all.some(({ id }) => found.get(id)?.answering.includes(port))) ?? []
     const ok =
       ports === null ? wrong.length + taken.length + left.length === 0 && up.length > 0 : there.length === ports.length
-    return { ok, up: there, text: said.join(' ') }
+    return { ok, up: there, text: [...did, ...said].join(' '), short: ok ? '' : shortOf(said[0] ?? '') }
   }
 
   // What Vecdo opened, until it is closed.
@@ -783,8 +876,9 @@ export class ProjectServices {
   /**
    * Looks after the app that Vecdo opened: whether the user closed it or opened it anew, which makes it theirs, and, when
    * they want that, whether it can be closed again. That is so once no turn that used it works any more, nor a task of a
-   * project that has something in it, nothing needed it for a while, and nothing runs in it but what came with it and
-   * what Vecdo started, to which nobody is connected. All else keeps it open, also what Vecdo cannot tell.
+   * project that has something in it, and nothing runs in it but what came with it and what Vecdo started, to which
+   * nobody is connected. All else keeps it open, also what Vecdo cannot tell. It has to see that for a while, each time
+   * that it looks, because the user may only have stopped for a moment, also while Vecdo itself was closed.
    */
   async lookAfter(): Promise<void> {
     const { opened } = this.#kept
@@ -798,14 +892,15 @@ export class ProjectServices {
     const program = await this.#hands.program()
     if (program === null || busy()) return
     if (program === 0) return this.#wasClosed()
+    // After a restart of the computer it is another one, also when its program has the same number.
+    if (opened.at < this.#hands.upSince()) return this.#keep({ opened: null })
     if (opened.program === null) this.#keepOpened({ program })
     else if (opened.program !== program) return this.#keep({ opened: null })
-    if (this.#store.getSettings().docker?.closes !== true || this.#isUsed(opened)) return
-    if (this.#now() - Math.max(opened.usedAt, this.#neededAt) < this.#times.idleMs) return
-    const running = (await this.#hands.containers())?.filter(runs)
-    const own = new Set([...opened.came, ...opened.started])
-    if (!running?.every(({ id }) => own.has(id)) || this.#isWorkedWith(running)) return
-    if ((await this.#hands.used(running.flatMap(({ ports }) => ports))) !== false || busy()) return
+    if (this.#store.getSettings().docker?.closes !== true) return
+    const inUse = this.#isUsed(opened) || (await this.#isUsedByOthers(opened))
+    if (busy()) return
+    this.#idleSince = inUse ? null : (this.#idleSince ?? this.#now())
+    if (this.#idleSince === null || this.#now() - this.#idleSince < this.#times.idleMs) return
     const turn = this.#store.findTurn(opened.turns.at(-1) ?? '')
     const detail = `Vecdo had opened ${opened.app} itself, and nothing has needed it for a while.`
     const what = { category: 'tool' as const, title: `Close ${opened.app}?`, detail, by: 'settings' as const }

@@ -63,6 +63,7 @@ import {
   lackBeside,
   lacksOf,
   leaveThese,
+  type Missing,
   needOf,
   needWords,
   ofTheCode,
@@ -3113,10 +3114,10 @@ export class Runner {
         return ended
       }
       let ended = await run()
-      let missing = ''
+      let why = ''
       while (ended.lack) {
-        const { there, why } = await this.#supplied(turn, running, [ended])
-        missing = why
+        const { there, missing } = await this.#supplied(turn, running, [ended])
+        why = missing?.text ?? ''
         if (there.length === 0) break
         ended = await run()
       }
@@ -3124,7 +3125,7 @@ export class Runner {
       if (ended.lack) {
         step({ kind: 'local', state: 'failed', text: `${name} needs ${ended.lack.text}` })
         const says = `its CI on this computer says nothing of the code, because ${needWords([ended])}.`
-        return { ok: false, why: `${says} ${missing}`.trim() }
+        return { ok: false, why: `${says} ${why}`.trim() }
       }
       if (!ended.ok) {
         step({ kind: 'local', state: 'failed', text: `${name} fails on ${short}` })
@@ -3442,7 +3443,7 @@ export class Runner {
     first: FailedCheck[] | null,
   ): Promise<FailedCheck[] | null> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    const missing = new Set<string>()
+    const missed: Missing[] = []
     let failed = first
     for (;;) {
       const lacking = failed?.filter(isLacking) ?? []
@@ -3455,10 +3456,11 @@ export class Runner {
         this.#ended(turn, { ...one, seconds: 0, output: '' })
       }
       const trees = await this.#workspaces.trees(workspaceId).catch(() => null)
-      const { there, why } = await this.#supplied(turn, running, lacking)
-      if (why) missing.add(why)
+      const { there, missing } = await this.#supplied(turn, running, lacking)
+      if (missing) missed.push(missing)
       if (there.length === 0) {
-        if (!running.stoppedBy) this.#notice(turn, couldNotTell([...lacking, ...unsure], [...missing].join(' ')))
+        if (!running.stoppedBy)
+          this.#store.append(turn, { type: 'notice', ...couldNotTell([...lacking, ...unsure], missed) })
         return failed
       }
       const those = [...there, ...unsure]
@@ -3480,14 +3482,14 @@ export class Runner {
 
   /**
    * Of checks that lack a service those that find it now, because it is there again or Vecdo brings it up: each by its own
-   * service, and each of these once in a turn, so that a check that never finds it does not run twice at each fix. `why`:
-   * why the others do not.
+   * service, and each of these once in a turn, so that a check that never finds it does not run twice at each fix.
+   * `missing`: why the others do not.
    */
   async #supplied(
     turn: Turn,
     running: Running,
     lacking: FailedCheck[],
-  ): Promise<{ there: FailedCheck[]; why: string }> {
+  ): Promise<{ there: FailedCheck[]; missing: Missing | null }> {
     const served = running.served ?? new Map<string, boolean>()
     running.served = served
     // One whose service could not be had runs again too once that is there by itself.
@@ -3495,17 +3497,16 @@ export class Runner {
       lacksOf(one).some((each) => !served.has(each) || (one.lack?.back && !served.get(each))),
     )
     const wanted = first.filter(({ lack }) => lack?.helps && !lack.back)
-    const brought =
-      wanted.length > 0 ? await this.#bringUp(turn, running, needOf(wanted)) : { ok: true, up: [], text: '' }
-    if (running.stoppedBy) return { there: [], why: '' }
-    const there = first.filter((one) => isSupplied(one, brought.up))
+    const brought = wanted.length > 0 ? await this.#bringUp(turn, running, needOf(wanted)) : null
+    if (running.stoppedBy) return { there: [], missing: null }
+    const there = first.filter((one) => isSupplied(one, brought ? brought.up : []))
     for (const one of first) for (const each of lacksOf(one)) served.set(each, there.includes(one))
-    return { there, why: brought.ok ? '' : brought.text }
+    return { there, missing: brought?.ok === false && brought.text ? brought : null }
   }
 
   /** Opens Docker where it is closed and starts what a turn needs of its project, until it is there or cannot be had. */
   async #bringUp(turn: Turn, running: Running, need: CheckNeed): Promise<Brought> {
-    if (!this.#services) return { ok: false, up: null, text: '' }
+    if (!this.#services) return { ok: false, up: null, text: '', short: '' }
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const { projectId } = this.#store.getWorkspace(workspaceId)
     const stop = new AbortController()
@@ -3514,7 +3515,7 @@ export class Runner {
     try {
       return await this.#services.bringUp({
         ...{ ...need, turn, project: projectId, task: workspaceId, signal: stop.signal },
-        tell: (text, needsYou) => this.#notice(turn, text, needsYou),
+        tell: (said) => this.#store.append(turn, { type: 'notice', ...said }),
       })
     } finally {
       running.check = null

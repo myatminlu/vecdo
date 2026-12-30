@@ -103,7 +103,8 @@ async function setup({
       const from = events.length
       await start(text)
       await ended(events, ++turns)
-      return { text: textOf(events.slice(from)), notices: noticesIn(events.slice(from)) }
+      const now = events.slice(from)
+      return { text: textOf(now), notices: noticesIn(now), shown: shownIn(now) }
     }
     return { project, workspace, chat, events, start, say }
   }
@@ -111,18 +112,27 @@ async function setup({
 }
 
 const noticesIn = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+/** What a client with icons shows of these: how far it is, and a few words. */
+const shownIn = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) =>
+    event.type === 'notice' && event.service ? [`${event.service.state}: ${event.service.line}`] : [],
+  )
 
 test('an agent that needs the database of its project gets it, and nobody is asked', async () => {
   const { client, docker, chatOf } = await setup()
   const { say, chat, project } = await chatOf()
-  const { text, notices } = await say(NEEDS, opens())
+  const { text, notices, shown } = await say(NEEDS, opens())
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
   expect(text).toContain('Of this project run now: shop-postgres (localhost:55432).')
   expect(text).toContain('What your own commands may do with Docker stays as it was')
   const why = 'the agent of this task needs it: "The tests need the database"'
   expect(notices).toEqual([
     `Vecdo opens Docker Desktop, because ${why}.`,
-    `Vecdo started shop-postgres of this project, because ${why}.`,
+    'Vecdo opened Docker Desktop and started shop-postgres.',
+  ])
+  expect(shown).toEqual([
+    'runs: Vecdo opens Docker Desktop',
+    'ready: Vecdo opened Docker Desktop and started shop-postgres',
   ])
   expect(await client.request('decision.list', {})).toEqual([])
   const { passed } = await client.request('passed.list', { chatId: chat.id })
@@ -152,16 +162,37 @@ test('it says only why: an app, a container, a project or a command that it name
   expect(tool?.annotations?.readOnlyHint).toBe(false)
 })
 
+test('a line that says that Vecdo is at it never stays that way: what it cannot have ends it', async () => {
+  const { docker, chatOf } = await setup()
+  docker.readyAfterMs = Number.POSITIVE_INFINITY
+  const { say } = await chatOf()
+  const { text, shown } = await say(NEEDS, opens())
+  expect(text).toContain('Docker was not ready in Docker Desktop after 5 minutes. It may wait for you.')
+  expect(shown).toEqual([
+    'runs: Vecdo opens Docker Desktop',
+    'waits: Docker Desktop may wait for you',
+    'lacks: Docker was not ready in Docker Desktop after 5 minutes',
+  ])
+  expect(docker.done).toEqual(['open'])
+  // Nor when it asks once more, for which the app is open already and waits only a moment. The user hears nothing twice.
+  const again = await say('Once more', opens())
+  expect(again.text).toContain('Docker is not ready in Docker Desktop. It may still wait for you.')
+  expect(again.shown).toEqual(['runs: Vecdo waits for Docker Desktop', 'lacks: Docker is not ready in Docker Desktop'])
+})
+
 test('what the user closed while the work used it no agent has opened again, and the user has with a word', async () => {
   const { docker, chatOf } = await setup()
   const { say } = await chatOf()
   const closed = await say(NEEDS, opens(), () => docker.closes(), opens({ why: 'The user wants Docker open' }))
-  expect(closed.text).toMatch(/Docker Desktop was closed after Vecdo had opened it, so Vecdo leaves it closed until/)
+  expect(closed.text).toMatch(/Docker Desktop stays closed until .{7,8}\. It was closed after Vecdo had opened it\./)
   expect(closed.text).toContain('Go on with what does not need it')
-  expect((await say('Go on', opens({ why: 'open docker' }))).text).toContain('leaves it closed until')
+  const still = await say('Go on', opens({ why: 'open docker' }))
+  expect(still.text).toContain('Docker Desktop stays closed until')
+  // Nothing was begun, so it is only the answer of the tool, and the agent says it in its own.
+  expect(still.notices).toEqual([])
   // A question and a remark are no such word.
   for (const words of ['Is Docker running?', 'Docker is running all day, I closed it']) {
-    expect((await say(words, opens({ why: 'open docker' }))).text).toContain('leaves it closed until')
+    expect((await say(words, opens({ why: 'open docker' }))).text).toContain('Docker Desktop stays closed until')
   }
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
   await say('Docker ကို ဖွင့်ပြီး ဆက်လုပ်ပါ', opens())

@@ -47,9 +47,10 @@ export async function openDocker(
     const { ok, text } = await services.bringUp({
       ...{ turn, project: project ?? '', task, ports: null, onlyDocker: project === null, why },
       ...{ asked: byUser, signal: stop.signal, over: isOver, ...(called ? { called } : {}) },
-      tell: (said, needsYou) => {
-        if (!isOver()) store.append(turn, { type: 'notice', text: said, ...(needsYou ? { needsYou } : {}) })
+      tell(said) {
+        if (!isOver()) store.append(turn, { type: 'notice', ...said })
       },
+      tellsMissing: true,
     })
     if (ok) return [text, project !== null && BY_PORT, UNCHANGED].filter(Boolean).join(' ')
     return `Not all of it is there. As Vecdo says it to the user: ${text}\n${GO_ON}`
