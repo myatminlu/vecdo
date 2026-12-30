@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Chat, stateLine, type TaskState, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { dropLeft, leftToThem, noteAsks, openAsks, STANDS } from '../src/asks.ts'
+import { dropLeft, forgetLog, leftToThem, noteAsks, openAsks } from '../src/asks.ts'
 import { shop as shopWith } from './merges-setup.ts'
 import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, says, setup, type World } from './states-setup.ts'
 import { setup as engineWith, hands, PATIENTLY, works } from './vecdo-bot-setup.ts'
@@ -136,10 +136,35 @@ test('what the messages of Vecdo Bot left to the user needs them for as long, un
   expect(how()).toEqual(['needs', 'done', 'done'])
   // The log of the bot keeps its last word about each chat, also when it forgets the rest.
   clock.now += 100 * DAY
-  store.forgetBotLog(clock.now - 90 * DAY, STANDS)
+  forgetLog(store, clock.now - 90 * DAY)
   expect(how()).toEqual(['needs', 'done', 'done'])
   turn(still, FINISHED)
   expect(how()).toEqual(['done', 'done', 'done'])
+})
+
+test('what the user put away stays so for months, also when something else was left to them or put away after it', () => {
+  const { store, clock, chat, turn, did, stands } = setup()
+  /** They put away what a task asks, and after a message of the bot it asks the same once more, and something else. */
+  const asksMore = (name: string) => {
+    const { chatId } = did(name, says([RUNNER]), FINISHED)
+    expect(dropLeft(store, chat(chatId), clock.now, clock.now)).toBe(true)
+    turn(chatId, says([RUNNER, asks('Which name?')]), FINISHED)
+    return chatId
+  }
+  const both = asksMore('Both put away')
+  expect(dropLeft(store, chat(both), clock.now, clock.now)).toBe(true)
+  const one = asksMore('One left')
+  noteAsks(store, one, { asks: openAsks(store, chat(one))?.asks ?? [], answered: new Set() }, clock.now)
+  const isSo = () => {
+    expect(stands(both).is).toBe('done')
+    expect(stands(one)).toMatchObject({ is: 'needs', detail: 'Which name?', asks: { count: 1 } })
+  }
+  isSo()
+  clock.now += 20 * DAY
+  isSo()
+  clock.now += 100 * DAY
+  forgetLog(store, clock.now - 90 * DAY)
+  isSo()
 })
 
 test('what the user put away waits for them no more, on every device, and the history of its task says so', () => {

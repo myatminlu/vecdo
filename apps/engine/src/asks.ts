@@ -29,14 +29,14 @@ import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 // is asked by itself, like money, a password, production or a release, by the gate in authority.ts.
 
 /**
- * So far back the log of the bot is read each time. Of what is older only its last word about each chat counts, which is
- * read once a day: what it left to the user is open until somebody answers it, however long ago that was, like what the
- * last answer of a task asks itself.
+ * So far back the log of the bot is read each time. What still counts of what is older is read once a day (`stillCounts`):
+ * what it left to the user is open until somebody answers it, however long ago that was, like what the last answer of a
+ * task asks itself, and what they dropped stays dropped as long.
  */
 const LISTED_MS = 14 * 24 * 60 * 60_000
 const OLDER_AGAIN_MS = 24 * 60 * 60_000
 /** The kinds in the log of the bot of what it left to the user, that this was settled, and what they dropped. */
-export const STANDS = ['stays', 'settled', 'passed']
+const STANDS = ['stays', 'settled', 'passed']
 /** How long the bot may take to look at something, before it stands on the list although it did not. */
 export const LOOKS_MS = 30 * 60_000
 const ASK_LETTERS = 600
@@ -287,17 +287,33 @@ interface Older {
 }
 const older = new WeakMap<Store, Older>()
 
+/**
+ * What still counts of the log from before a time, the newest first: each drop, because it is written only once, and of the
+ * rest the last word about each chat, because what the bot leaves to the user is written anew as a whole each time. None of
+ * it counts once the user wrote there.
+ */
+function stillCounts(store: Store, before: number): BotAction[] {
+  const chats = new Map<string, { last: number; isOver: boolean }>()
+  return store.listBotLog(MOST_STAYS, { kinds: STANDS, to: before - 1 }).filter(({ chatId, kind, at }) => {
+    if (!chatId) return false
+    const one = chats.get(chatId) ?? { last: at, isOver: false }
+    chats.set(chatId, one)
+    if (one.isOver || (kind !== 'passed' && at !== one.last)) return false
+    one.isOver = store.userWroteSince(chatId, at)
+    return !one.isOver
+  })
+}
+
+/** Forgets the log of the bot from before a time, but for what still counts of it. */
+export function forgetLog(store: Store, before: number): void {
+  const keeps = stillCounts(store, before).map(({ id }) => id)
+  store.forgetBotLog(before, keeps)
+}
+
 function olderOf(store: Store, from: number): Older {
   const known = older.get(store)
   if (known && from >= known.from && from - known.from < OLDER_AGAIN_MS) return known
-  /** The last word about each chat, and none where the user wrote since: neither changes any more. */
-  const last = new Map<string, number | null>()
-  const rows = store.listBotLog(MOST_STAYS, { kinds: STANDS, to: from - 1 }).filter(({ chatId, at }) => {
-    if (!chatId) return false
-    if (!last.has(chatId)) last.set(chatId, store.userWroteSince(chatId, at) ? null : at)
-    return last.get(chatId) === at
-  })
-  const found = { from, rows }
+  const found = { from, rows: stillCounts(store, from) }
   older.set(store, found)
   return found
 }
@@ -324,7 +340,9 @@ export function standing(store: Store, now: number, chatId?: string): Map<string
   for (const [id, one] of all) {
     const isOpen = ({ at }: Logged) => !store.userWroteSince(id, at)
     if (one.stays[0] && !isOpen(one.stays[0])) one.stays = []
-    one.dropped = one.dropped.filter(isOpen)
+    // The oldest is the last one, and where that still counts, all of them do.
+    const oldest = one.dropped.at(-1)
+    if (oldest && !isOpen(oldest)) one.dropped = one.dropped.filter(isOpen)
   }
   return all
 }

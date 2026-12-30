@@ -935,17 +935,11 @@ export class Store {
     return this.#db.select({ id: botLog.id }).from(botLog).where(eq(botLog.id, id)).get() !== undefined
   }
 
-  /** Forgets what Vecdo Bot did before a time, but for its last word of these kinds about each chat (`keeps`). */
+  /** Forgets what Vecdo Bot did before a time, but for the rows with these ids (`keeps`). */
   forgetBotLog(before: number, keeps: string[]): void {
-    const last = this.#db
-      .select({ chatId: botLog.chatId, at: max(botLog.at) })
-      .from(botLog)
-      .where(inArray(botLog.kind, keeps))
-      .groupBy(botLog.chatId)
-    const isOver = or(notInArray(botLog.kind, keeps), sql`(${botLog.chatId}, ${botLog.at}) not in ${last}`)
     this.#db
       .delete(botLog)
-      .where(and(lt(botLog.at, before), isOver))
+      .where(and(lt(botLog.at, before), notInArray(botLog.id, keeps)))
       .run()
   }
 
