@@ -10,15 +10,23 @@ on:
 permissions:
   contents: read
 
+# A new commit of a pull request stops the run of the one before it, whose result nobody uses any more. It goes by the
+# number of the pull request, because two forks may give their branches the same name. On main a run that has begun goes on
+# to its end, and of those that wait for it only the newest stays: no workflow needs the CI of each commit there. What
+# somebody starts by hand stops nothing and waits for nothing.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those. Windows is not
-        # a required check of the ruleset, but it stays green like the others, because the Decider merges only when every
-        # check is: a test that cannot run there yet is marked with notOnWindowsYet (apps/engine/test/helpers.ts).
-        os: [macos-15-intel, ubuntu-latest]
+        # Windows is not a required check of the ruleset, but it stays green like the others, because the Decider merges
+        # only when every check is: a test that cannot run there yet is marked with notOnWindowsYet
+        # (apps/engine/test/helpers.ts).
+        os: [ubuntu-latest]
         # Windows runs its tests in two parts, on a machine each, and all else in both. Vitest gives every test file to
         # exactly one of them. More than half of the Windows runners are slow, and on those the tests of a big pull request
         # were stopped after 90 minutes three times on 2026-12-27, with more than half of the files not begun.
@@ -51,3 +59,39 @@ jobs:
       # The same: pnpm hands the option on to the last command of `check`, which is the tests.
       - if: matrix.part
         run: pnpm check --shard=${{ matrix.part }}
+
+  # The Mac runs its tests in two parts like Windows. In one they took 66 to 90 minutes on 2026-12-30, and a slow runner was
+  # stopped in the middle of them. A job of its own, so that `macos` below hears of these two parts and of nothing else.
+  macos-parts:
+    name: check (macos-15-intel, ${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/2, 2/2]
+    # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check --shard=${{ matrix.part }}
+
+  # The ruleset of main asks for a check of exactly this name. It passes only when both parts passed, and it runs whatever
+  # became of them: GitHub takes a required check that was skipped for one that passed.
+  macos:
+    name: check (macos-15-intel)
+    needs: macos-parts
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ needs.macos-parts.result }}
+        run: |
+          echo "Both parts on the Mac together: $PARTS"
+          test "$PARTS" = success
