@@ -215,6 +215,72 @@ test('an engine from before the parts gives the window all of a chat, and nothin
   expect(window.holder.textContent).not.toContain(EARLIER)
 })
 
+test('a chat whose end fills the window only with several parts reads them once, not with each step of its agent', async () => {
+  // A layout that only pretends: the box is 900 high, a message 60 and any other line 24.
+  const isBox = (one: Element) => [...one.children].some((child) => child.hasAttribute('data-copy-area'))
+  const heightOf = (box: Element) =>
+    [...(box.querySelector('[data-copy-area]')?.children ?? [])]
+      .map((one) => (one.hasAttribute('data-message') ? 60 : 24))
+      .reduce((all, height) => all + height, 0)
+  const tops = new WeakMap<Element, number>()
+  const layout: PropertyDescriptorMap & ThisType<HTMLElement> = {
+    clientHeight: {
+      get: function () {
+        return isBox(this) ? 900 : 0
+      },
+    },
+    scrollHeight: {
+      get: function () {
+        return isBox(this) ? heightOf(this) : 0
+      },
+    },
+    scrollTop: {
+      get: function () {
+        return tops.get(this) ?? 0
+      },
+      set: function (top: number) {
+        tops.set(this, Math.max(0, Math.min(top, this.scrollHeight - this.clientHeight)))
+      },
+    },
+  }
+  for (const [name, of] of Object.entries(layout))
+    Object.defineProperty(HTMLElement.prototype, name, { ...of, configurable: true })
+  onTestFinished(() => {
+    for (const name of Object.keys(layout)) Reflect.deleteProperty(HTMLElement.prototype, name)
+  })
+  // An agent that has worked for hours, with 300 events between its words.
+  const events: ChatEvent[] = []
+  const adds = (event: TurnEvent) =>
+    events.push({ chatId: 'long', seq: events.length + 1, turnId: 'turn', at: events.length, event })
+  adds({ type: 'turn.started', accountId: account.id, model: 'opus', effort: null, text: 'Do all of it' })
+  for (let step = 0; step < 6_000; step++) {
+    if (step % 100 === 0) adds({ type: 'text.delta', text: `Now part ${step / 100}.` })
+    adds({ type: 'thinking', text: `**Looking**\n\nat row ${step}` })
+    adds({ type: 'tool.started', id: `${step}`, kind: 'command', title: `row ${step}` })
+    adds({ type: 'tool.finished', id: `${step}`, ok: true })
+  }
+  const engine = engineOf({ tasks: [taskOf('long', 'long', { status: 'running' })], events: { long: events } })
+  const window = await openWindow(engine)
+  onTestFinished(window.close)
+  await window.open('long')
+  const goesOn = async (steps: number) => {
+    for (let step = 0; step < steps; step++) {
+      const id = crypto.randomUUID()
+      const does = { type: 'tool.started', id, kind: 'command', title: 'one more' } as const
+      engine.comes('long', 'turn', does, { type: 'tool.finished', id, ok: true })
+      await settle(20)
+    }
+  }
+  await goesOn(5)
+  const [shown, sent] = [window.messages(), engine.sent.get('long') ?? 0]
+  expect(shown.length).toBeGreaterThan(20)
+  expect(sent).toBeLessThan(events.length)
+  await goesOn(20)
+  expect(window.messages()).toEqual(shown)
+  // Only what is new has come.
+  expect(engine.sent.get('long')).toBe(sent + 2 * 20)
+})
+
 test('what the user reads stays where it is while earlier messages come in above it', () => {
   // A layout that only pretends: every message is 20 high.
   const box = createRef<HTMLDivElement>()

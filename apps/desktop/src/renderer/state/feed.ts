@@ -16,7 +16,10 @@ export const MESSAGES = 60
  */
 export const linesOfEach = (tasks: number): number =>
   Math.min(MESSAGES, Math.max(10, Math.ceil((2 * MESSAGES) / tasks)))
-/** A chat that stays open for days and shows its end keeps only its newest part once it has so many events. */
+/**
+ * A chat that stays open for days and shows its end keeps only its newest part once it has so many events, or twice as
+ * many as fill the window with its end (`View.needs`).
+ */
 export const MOST_EVENTS = 2 * PART_EVENTS
 
 /** What of a chat is shown: all of it, or only its `lines`, as a task in its main chat (`onlyLines`). */
@@ -62,6 +65,8 @@ class View {
   earlier: Promise<void> | null = null
   /** What came and is not drawn yet. */
   waiting: ChatEvent[] = []
+  /** How many events filled the window with its end, `null` until that is known, also after each cut (`Feed.cut`). */
+  needs: number | null = null
 
   constructor(lines: boolean) {
     this.lines = lines
@@ -234,12 +239,22 @@ export class Feed {
     }
   }
 
-  /** Keeps only the newest part of a chat that shows its end, once it has become long while it was shown. */
+  /**
+   * Keeps only the newest part of a chat that shows its end, once it has become long while it was shown. The window calls
+   * this at each drawing there, after it has asked for more where the end does not fill it. An agent that does much and
+   * says little fills it only with several parts: cut too early, they would be read again with each of its steps.
+   */
   cut(shows: Shows): void {
     const view = this.#views[shows]
-    if (view.read.events.length <= MOST_EVENTS || view.earlier) return
+    // An engine from before the parts could not give what is cut off once more.
+    if (view.earlier || this.#isWhole()) return
+    const has = view.read.events.length
+    view.needs ??= has
+    if (has <= Math.max(MOST_EVENTS, 2 * view.needs)) return
     const part = newestPart(view.read, view.wants({ messages: view.newest }))
-    if (part) view.set(part)
+    if (!part) return
+    view.needs = null
+    view.set(part)
   }
 
   #each(): View[] {
@@ -260,13 +275,18 @@ export class Feed {
     for (const view of this.#each()) view.draw()
   }
 
-  /** Lets a chat that nothing shows rest after a moment: the engine stops sending its events, and those so far stay. */
+  /**
+   * Lets a chat that nothing shows rest after a moment: the engine stops sending its events, and those so far stay. Not
+   * while it opens, which does this again at its end: who came back before a slow engine had answered would find a chat
+   * that nobody follows any more, without what comes next and without the message that they send there.
+   */
   #restLater(): void {
     const isShown = () => this.#each().some(({ listeners }) => listeners.size > 0)
+    const opens = () => this.#each().some(({ opening }) => opening !== null)
     if (isShown() || !this.#followed) return
     clearTimeout(this.#resting)
     this.#resting = setTimeout(() => {
-      if (isShown() || !this.#followed) return
+      if (isShown() || opens() || !this.#followed) return
       this.#followed = null
       this.#stopped = this.#client.unwatch(this.#chatId).catch(() => {})
     }, this.#restAfterMs)

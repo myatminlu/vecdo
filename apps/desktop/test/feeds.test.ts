@@ -103,11 +103,18 @@ function fakeEngine(stored: ChatEvent[] = [], parts = true) {
   let listener: ((event: ChatEvent) => void) | null = null
   /** When it has stopped, after it was told to. */
   const stopping = { until: Promise.resolve() }
+  /** When it answers what it is asked for a chat that opens. */
+  const opening = { part: Promise.resolve(), watch: Promise.resolve() }
   const client = {
-    part: vi.fn(async (_: string, until: number, wanted: Wanted) => (parts ? partOf(stored, until, wanted) : null)),
+    part: vi.fn(async (_: string, until: number, wanted: Wanted) => {
+      await opening.part
+      return parts ? partOf(stored, until, wanted) : null
+    }),
+    // Like the client of Vecdo, which listens from the moment that it asks until it is told to stop.
     watch: vi.fn(async (_: string, after: number, to: (event: ChatEvent) => void) => {
       listener = to
-      for (const event of stored) if (event.seq > after) to(event)
+      await opening.watch
+      if (listener === to) for (const event of stored) if (event.seq > after) to(event)
     }),
     unwatch: vi.fn(async (_: string) => {
       listener = null
@@ -123,7 +130,7 @@ function fakeEngine(stored: ChatEvent[] = [], parts = true) {
   }
   const says = (words: number) => add(...Array.from({ length: words }, (_, n) => word(n)))
   const feed = new Feed(client as unknown as EngineClient, 'a', () => stored.length, REST_AFTER_MS)
-  return { ...client, feed, stored, stopping, add, says }
+  return { ...client, feed, stored, stopping, opening, add, says }
 }
 const word = (n: number): TurnEvent => ({ type: 'text.delta', text: `${n} ` })
 const passes = (ms: number) => vi.advanceTimersByTimeAsync(ms)
@@ -177,6 +184,32 @@ test('a chat that is only read early, and then never shown, rests too, and what 
   expect(unwatch).toHaveBeenCalledTimes(1)
   feed.stop()
 })
+
+for (const what of ['part', 'watch'] as const) {
+  test(`a chat that is left while it opens and shown again goes on, also when the engine is slow to answer chat.${what}`, async () => {
+    vi.useFakeTimers()
+    const { feed, opening, unwatch, stored, says } = fakeEngine(longChat('a', 5))
+    let answers = () => {}
+    opening[what] = new Promise((resolve) => (answers = resolve))
+    const hide = feed.subscribe('all', () => {})
+    await passes(20)
+    // To another chat, for longer than a chat is followed that nothing shows, and back before the engine has answered.
+    hide()
+    await passes(REST_AFTER_MS * 2)
+    const leave = feed.subscribe('all', () => {})
+    await passes(20)
+    answers()
+    await passes(20)
+    says(3)
+    await passes(20)
+    expect(withTextsJoined(feed.read('all').events)).toEqual(withTextsJoined(stored))
+    // Left again, it rests like any other.
+    expect(unwatch).not.toHaveBeenCalled()
+    leave()
+    await passes(REST_AFTER_MS)
+    expect(unwatch).toHaveBeenCalledTimes(1)
+  })
+}
 
 test('a long chat opens with its newest part, and what is before it comes once and in order while more is said', async () => {
   vi.useFakeTimers()
@@ -344,6 +377,59 @@ test('a chat that stays open for days keeps its newest part, and the rest comes 
   expect(withTextsJoined(feed.read('all').events)).toEqual(withTextsJoined(stored))
 })
 
+test('an agent that does much and says little: what fills the window with its end is read once, not with each step', async () => {
+  vi.useFakeTimers()
+  const { feed, part, says, add } = fakeEngine()
+  const step = (n: number) => {
+    add(
+      { type: 'tool.started', id: `${n}`, kind: 'read', title: 'one' },
+      { type: 'tool.finished', id: `${n}`, ok: true },
+    )
+  }
+  /** One of its messages, and 300 events until the next. */
+  const works = (messages: number) => {
+    for (let n = 0; n < 150 * messages; n++) {
+      if (n % 150 === 0) says(1)
+      step(n)
+    }
+  }
+  works(100)
+  const events = () => feed.read('all').events
+  /** What the window does at each drawing of its end, which 25 messages fill here. */
+  const draws = async () => {
+    const messages = events().filter(({ event }) => event.type === 'text.delta').length
+    if (feed.read('all').start > 0 && messages < 25) void feed.earlier('all')
+    feed.cut('all')
+    await passes(20)
+  }
+  feed.subscribe('all', () => {})
+  await passes(20)
+  for (let n = 0; n < 5; n++) await draws()
+  const opened = part.mock.calls.length
+  expect(opened).toBe(3)
+  for (let n = 0; n < 100; n++) {
+    step(n)
+    await draws()
+  }
+  expect(part).toHaveBeenCalledTimes(opened)
+
+  // It works on for days: the window keeps about as much as it needs, and for that little is read once more.
+  let most = 0
+  for (let n = 0; n < 200; n++) {
+    works(1)
+    await draws()
+    most = Math.max(most, events().length)
+  }
+  expect(most).toBeLessThan(4 * MOST_EVENTS)
+  expect(part.mock.calls.length - opened).toBeLessThan(20)
+
+  // Who has read far back and comes to the end again does not go on with all of that.
+  while (feed.read('all').start > 0) await feed.earlier('all')
+  expect(events().length).toBeGreaterThan(10 * MOST_EVENTS)
+  feed.cut('all')
+  expect(events().length).toBeLessThan(MOST_EVENTS)
+})
+
 test('an engine from before the parts gives a chat with all of its events, also as a task of a main chat', async () => {
   vi.useFakeTimers()
   const { feed, watch, stored, says } = fakeEngine(longChat('a', 60), false)
@@ -359,6 +445,17 @@ test('an engine from before the parts gives a chat with all of its events, also 
   for (const shows of ['all', 'lines'] as const)
     expect(feed.read(shows)).toMatchObject({ start: 0, events: stored, opened: true })
   for (const draw of drawn) expect(draw).toHaveBeenCalled()
+})
+
+test('nothing is cut off a chat of such an engine, which could not give it once more', async () => {
+  vi.useFakeTimers()
+  const { feed, stored } = fakeEngine(longChat('a', 400), false)
+  feed.subscribe('all', () => {})
+  await passes(20)
+  expect(stored.length).toBeGreaterThan(MOST_EVENTS)
+  feed.cut('all')
+  expect(feed.read('all').start).toBe(0)
+  expect(feed.read('all').events).toHaveLength(stored.length)
 })
 
 test('such an engine gives all of a chat that had nothing yet when its main chat showed it, once it is shown itself', async () => {
