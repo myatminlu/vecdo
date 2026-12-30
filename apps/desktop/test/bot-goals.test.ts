@@ -291,6 +291,35 @@ test('many goals are one line together, which says what to look at, and what the
   expect(next.textContent).toContain('Three')
 })
 
+test('the keys go to the line for all goals with the goal that goes under it, and are never taken from elsewhere', () => {
+  const goals = ['One', 'Two', 'Three'].map((title) => goal([step('A', 'open')], {}, title))
+  const cards = (some: KnownBotGoal[]) => createElement(app.GoalCards, { ...onGoals, goals: some })
+  const { holder, again } = draw(cards(goals.slice(0, 2)))
+  const press = (words: string) => {
+    const line = button(words, holder)
+    act(() => line.focus())
+    click(line)
+  }
+  const keysOn = () => document.activeElement?.closest('button')?.textContent
+  // Opened while there were two, it stays open with the third. Folded, it has no line of its own any more.
+  press('Two')
+  again(cards(goals))
+  expect(keysOn()).toContain('Two')
+  press('Two')
+  expect([holder.textContent, keysOn()]).toEqual(['Goals · 3', 'Goals · 3'])
+  // The same without a press: the line that they are on goes when one of the three is over, and when a third comes.
+  again(cards(goals.slice(0, 2)))
+  expect(keysOn()).toContain('One')
+  again(cards(goals))
+  expect(keysOn()).toBe('Goals · 3')
+  // Who writes meanwhile goes on writing.
+  const box = document.body.appendChild(document.createElement('textarea'))
+  box.focus()
+  again(cards(goals.slice(0, 2)))
+  again(cards(goals))
+  expect(document.activeElement).toBe(box)
+})
+
 test('what a window kept of the goals that is no list of them opens nothing', () => {
   for (const kept of ['{"all":true}', '"all"', 'all', '[7, null]']) {
     localStorage.setItem('vecdo.goals-open', kept)
