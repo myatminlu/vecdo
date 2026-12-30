@@ -533,9 +533,9 @@ export function clientStatements(
   /** Whether the shell puts something into a word of a call, or a part of it like the value of --command=…. */
   const expands = ({ literal }: Call, part: string) =>
     [...(literal ?? [])].some(([word, isText]) => !isText && word.endsWith(part))
-  // `folder` null: the client runs on another computer, whose files are not those of this one.
+  // `folder` null: the client runs on another computer, whose files are not those of this one, as in a container.
   const file = (path: string) => {
-    const text = folder === null ? null : readSmall(resolve(folder, path))
+    const text = folder === null || client.inside ? null : readSmall(resolve(folder, path))
     if (text === null) unseen = true
     else texts.push(text)
   }
@@ -591,6 +591,11 @@ export function clientStatements(
       if (!producer.piped) break
       at--
     }
+  }
+  // What comes into its container from this computer, where nothing in there gives it something else.
+  if (client.inside && !call.piped && !call.stdin && !call.inputs?.length) {
+    unseen ||= client.inside.unseen === true
+    if (client.inside.text) texts.push(client.inside.text)
   }
   // Statements that load others, which Vecdo does not follow.
   const loads = /\\i\b|\\ir\b|\\include\b|\.read\s|\bsource\s|(^|[;\n])[ \t]*\\\.\s|(^|\n)[ \t]*:r\s/
@@ -785,7 +790,13 @@ function literal(text: string): string | null {
  * computer, which count like commands of their own, and whether they connect elsewhere, so that the client's database
  * cannot be known. A shell of psql in a database here may not delete what a command of its own would be asked for.
  */
-export function clientEscapes(client: Client, calls: readonly Call[], index: number, folder: string | null): Escapes {
+export function clientEscapes(
+  client: Client,
+  calls: readonly Call[],
+  index: number,
+  folder: string | null,
+  fill?: Fill,
+): Escapes {
   const escapes: Escapes = { commands: [], server: [], unreadable: false, switches: false }
   const { name } = client
   const command = (text: string | null | undefined) => {
@@ -793,7 +804,7 @@ export function clientEscapes(client: Client, calls: readonly Call[], index: num
     if (inner === '') escapes.unreadable = true
     else escapes.commands.push(inner)
   }
-  const { texts } = clientStatements(client, calls, index, folder)
+  const { texts } = clientStatements(client, calls, index, folder, fill)
   // What gets the rows with -o, like psql -o '|sh'.
   if (['psql', 'pgcli', 'usql'].includes(name))
     for (const to of allOptions(client.args, ['-o'], ['--output'])) if (/^\s*\|/.test(to)) command(to.replace('|', ''))

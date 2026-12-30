@@ -550,6 +550,14 @@ function carried({ producer }: Call): Call {
  */
 export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)$/s
 
+/** Names of variables that only a script itself looks at: small letters, but those of zsh, and one or two capitals. */
+export const isScriptName = (name: string): boolean =>
+  (/^[a-z_][a-z\d_]*$/.test(name) &&
+    !/^(f?path|cdpath|mailpath|manpath|module_path|fignore|prompt|psvar|watch|histchars|\w*aliases|functions|commands|options|parameters|dis_\w+|\w*_proxy|ps\d)$/.test(
+      name,
+    )) ||
+  /^[A-Z]{1,2}\d?$/.test(name)
+
 /** Words of sh and zsh that only shape the line in front of the program of a call, like then in if …; then psql …; fi. */
 const RESERVED = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'coproc'])
 
@@ -561,7 +569,9 @@ const RESERVED = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while',
  * - with the files of < and > after the other words, wherever they stood, so that 2>/dev/null git push … is git push,
  *   also after sudo, and >nul git push … of cmd too; before, the first file was taken for the program;
  * - and only files, with one to read, like $(< ~/.npmrc), which bash reads like $(cat ~/.npmrc), or < ~/.npmrc alone,
- *   which zsh shows, are read by cat, as the re-review of cc88d93 found.
+ *   which zsh shows, are read by cat, as the re-review of cc88d93 found;
+ * - and only files to write, like ( npm test ) > test.log or > test.log alone, are : > test.log, which runs nothing:
+ *   before, the log of the last time was read as a script that the line runs.
  */
 function asRun(all: string[], allFiles: boolean[], reads: boolean, sh: boolean): string[] {
   let start = 0
@@ -576,6 +586,7 @@ function asRun(all: string[], allFiles: boolean[], reads: boolean, sh: boolean):
   const others = words.filter((_, n) => files[n] !== true)
   const ordered = [...others, ...words.filter((_, n) => files[n] === true)]
   const program = others.some((word) => !(sh && ASSIGNMENT.test(word)))
+  if (sh && !reads && others.length === 0 && ordered.length > 0) return [':', ...ordered]
   return program || !reads ? ordered : ['cat', ...ordered]
 }
 

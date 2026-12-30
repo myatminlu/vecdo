@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, expect, test } from 'vitest'
 import { concernsOf } from '../src/policy.ts'
 import { callsIn, shellRuns } from '../src/shell.ts'
@@ -146,4 +148,48 @@ test('a function gets its words, and what it runs of them is judged', () => {
   expect(concernsOf(`${run}run push git $n origin main`, folder, undefined, 0, false)).toMatchObject([
     { title: 'Run a script that Vecdo cannot read first?', still: { says: null } },
   ])
+})
+
+test('the file that a line only writes is no script that it runs, also when what it wrote the last time is there', () => {
+  mkdirSync(join(folder, 'out'))
+  // What tests and tools print looks like commands here and there, like at of a stack trace.
+  for (const name of ['test.log', 'deploy.sh', 'test'])
+    writeFileSync(
+      join(folder, 'out', name),
+      `> npm test\n    at Socket.emit (net.js:1)\n${PUSH}\nrm -rf /\nkubectl apply -f x\n`,
+    )
+  for (const file of ['out/test.log', './out/deploy.sh', 'out/test', '"$PWD/out/test.log"']) {
+    for (const line of [
+      `(npm test) > ${file} 2>&1; tail -3 ${file}`,
+      `(time npm test) >> ${file}`,
+      `(npm test; npm run lint) &> ${file}`,
+      `(npm test) 2> ${file}`,
+      `{ npm test; } > ${file}`,
+      `( ( npm test ) ) > ${file}`,
+      `> ${file}`,
+      `>> ${file} 2>&1`,
+      `: > ${file}; npm test >> ${file}`,
+      `if npm test; then echo ok; fi > ${file}`,
+    ]) {
+      expect(titles(line), line).toEqual([])
+    }
+  }
+  expect(callsIn('(ls a) > b').map(({ words }) => words)).toEqual([
+    ['ls', 'a'],
+    [':', 'b'],
+  ])
+
+  // What it writes counts where the line runs it, or keeps it for later.
+  for (const line of [
+    `(echo '${PUSH}') > out/new.sh; sh out/new.sh`,
+    `(echo '#!/bin/sh'; echo '${PUSH}') > out/new.sh && chmod +x out/new.sh && ./out/new.sh`,
+    `(echo '${PUSH}') > out/test.log; bash out/test.log`,
+    `(ls) > out/test.log; bash out/deploy.sh`,
+    `./out/deploy.sh > out/test.log`,
+    `(./out/deploy.sh) > out/test.log`,
+    `(${PUSH}) > out/test.log`,
+    `> out/test.log ${PUSH}`,
+  ]) {
+    expect(titles(line), line).not.toEqual([])
+  }
 })

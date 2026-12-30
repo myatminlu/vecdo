@@ -6,7 +6,7 @@ import { listenersIn, probe } from './local-servers.ts'
 import { withoutSecrets } from './masking.ts'
 import { readItself } from './own-files.ts'
 import { isInside } from './platform.ts'
-import { ASSIGNMENT, type Call, ownWords, programOf } from './shell.ts'
+import { ASSIGNMENT, type Call, isScriptName, ownWords, programOf } from './shell.ts'
 
 // What looks at this computer, for the tests that replace it.
 export { listenersIn, probe }
@@ -708,7 +708,7 @@ function postgresWhere(args: readonly string[], env: Record<string, string | und
   ]
   const targets: Target[] = []
   for (const value of values) {
-    if (/^\$|\$\{|\$\(/.test(value)) return [{ kind: 'unknown' }]
+    if (/^\$|\$\{|\$\(|\$.*(:\/\/|=)/.test(value)) return [{ kind: 'unknown' }]
     const set = connectionString(value)
     if (set === 'unknown') return [{ kind: 'unknown' }]
     if (set !== null) targets.push(...at(set.hosts ?? host, set.ports ?? port))
@@ -1199,8 +1199,20 @@ function podmanDefault(): Where {
 }
 
 /** Variables of a container that only say who connects, not where. */
-const CREDENTIALS =
+export const CREDENTIALS =
   /^(PGPASSWORD|PGUSER|PGDATABASE|MYSQL_PWD|MYSQL_PASSWORD|MYSQL_USER|MYSQL_DATABASE|REDISCLI_AUTH)(=|$)/
+
+/**
+ * A line that a shell runs in a container, like that of docker exec -i shop-db-1 sh -c '…' < fill.sql: `words`, what runs
+ * it there, `folder`, where docker runs, and `text`, what comes in from this computer, for a client that gets nothing
+ * else, or `unseen` where Vecdo cannot read that first.
+ */
+export interface Inside {
+  words: readonly string[]
+  folder: string
+  text?: string
+  unseen?: boolean
+}
 
 /** A client of a database in a call, with where it runs. */
 export interface Client {
@@ -1226,6 +1238,8 @@ export interface Client {
   env: Record<string, string>
   /** Its options are not all its own, like a misspelt or unknown one: where it goes cannot be told. */
   unread?: boolean
+  /** It stands in a line that runs in its container, whose files are not those of this computer. */
+  inside?: Inside
 }
 
 /** A client with its arguments as its getopt reads them, `unread` when they cannot be read so. */
@@ -1285,6 +1299,10 @@ export function clientIn(call: Call, passed: Record<string, string> = {}): Clien
   }
   const of = words[i] ?? ''
   i++ // the container, the service or the image
+  // Also behind what starts it there, like env PGHOST=… psql.
+  const behind = withoutWrappers(words.slice(i))
+  i += behind.start
+  if (Object.keys(behind.env).some((name) => !CREDENTIALS.test(name))) containerEnv = true
   const inner = programOf(words[i] ?? '')
   if (!DATABASE_CLIENTS.has(inner)) return null
   const engine = engineWhere(program === 'docker-compose' ? 'docker' : program, globals.options, env)
@@ -1301,6 +1319,29 @@ export function clientIn(call: Call, passed: Record<string, string> = {}): Clien
         },
     env,
   })
+}
+
+/** The client of a database that a call of a line in a container runs, see `Inside`: as docker runs it there itself. */
+export function clientInside(call: Call, inside: Inside): Client | null {
+  const words = ownWords(call)
+  const { start, env } = withoutWrappers(words)
+  if (!DATABASE_CLIENTS.has(programOf(words[start] ?? ''))) return null
+  const there = clientIn({ words: [...inside.words, ...words.slice(start)], stdin: '' })
+  return there && { ...there, call, env, inside }
+}
+
+/**
+ * Whether a client in a container that docker finds by its name only goes to the server in there: then nothing that a line
+ * sets on this computer leads it elsewhere, but which engine docker talks to (`changesEngine`).
+ */
+export function staysInside(client: Client): boolean {
+  return (
+    client.container?.how === 'exec' &&
+    client.unread !== true &&
+    clientTargets(client.name, client.args, {}).every(
+      (target) => target.kind === 'default' || (target.kind === 'tcp' && isLoopback(target.host)),
+    )
+  )
 }
 
 /** Where a client goes: every place it may connect to has to be here. */
@@ -1379,6 +1420,9 @@ const ENV_PROGRAMS = new Set([
   'with-env',
 ])
 const ENV_FILE = /(^|[\\/])\.env(\.[\w.-]+)?$/
+/** The options of set by their names that change nothing about variables, unlike allexport and keyword. */
+const SET_OPTIONS =
+  /^(pipefail|errexit|nounset|xtrace|verbose|noglob|noclobber|errtrace|functrace|posix|monitor|notify)$/
 const COPIES = new Set(['cp', 'mv', 'ln', 'tee', 'install', 'rsync', 'ditto'])
 
 /**
@@ -1387,18 +1431,52 @@ const COPIES = new Set(['cp', 'mv', 'ln', 'tee', 'install', 'rsync', 'ditto'])
  */
 export function changesEnv(call: Call): boolean {
   const { words } = call
-  if (words.length > 0 && words.every((word) => ASSIGNMENT.test(word))) return true
+  // One that only the line itself looks at, like n=3, says nothing to others: what it puts into their words is looked at
+  // there.
+  if (words.length > 0 && words.every((word) => ASSIGNMENT.test(word)))
+    return words.some((word) => !isScriptName(ASSIGNMENT.exec(word)?.[1] ?? ''))
   const { start } = withoutWrappers(words)
   const program = programOf(words[start] ?? '').toLowerCase()
   const rest = words.slice(start + 1)
   if (ENV_PROGRAMS.has(program) || program === 'eval') return true
-  if (program === 'set' && rest.some((word) => /^(-a|-o|allexport|\w+=)/.test(word))) return true
+  // set -a exports each, set -k those behind a program too, and cmd sets one with set NAME=….
+  const isOption = (n: number) => /^[-+]\w*o$/.test(rest[n - 1] ?? '')
+  if (
+    program === 'set' &&
+    rest.some((word, n) => (isOption(n) ? !SET_OPTIONS.test(word) : /^-(?!-)\w*[ak]|^(allexport|\w+=)/.test(word)))
+  )
+    return true
   if (program === 'op' && rest[0] === 'run') return true
   if (program === 'vercel' && /^env\s+pull/.test(rest.join(' '))) return true
   if (program === 'netlify' && /^env:/.test(rest[0] ?? '')) return true
   if (switchesEngine(program, rest)) return true
   if ((call.outputs ?? []).some((file) => ENV_FILE.test(file))) return true
   return COPIES.has(program) && rest.some((word) => ENV_FILE.test(word))
+}
+
+/** The variables by which docker or podman find their engine and their settings, or a shell its programs. */
+const FINDS_ENGINE = /^(DOCKER_|PODMAN_|CONTAINER|COMPOSE_|XDG_|LD_|DYLD_|BASH_|(HOME|PATH|ENV|ZDOTDIR|IFS|TMPDIR)$)/
+
+/**
+ * Whether a call may change which engine later calls of docker talk to: of what changes the variables of a line
+ * (`changesEnv`), all but those that it names itself and docker does not read, and the .env files, which only compose does.
+ */
+export function changesEngine(call: Call): boolean {
+  if (!changesEnv(call)) return false
+  const words = ownWords(call)
+  const others = (named: readonly string[]) =>
+    named.every((word) => {
+      const name = /^([A-Za-z_]\w*)(=|$)/.exec(word)?.[1]
+      return name !== undefined && !FINDS_ENGINE.test(name)
+    })
+  if (words.length > 0 && words.every((word) => ASSIGNMENT.test(word))) return !others(words)
+  const { start } = withoutWrappers(words)
+  const program = programOf(words[start] ?? '')
+  const rest = words.slice(start + 1)
+  if (program === 'export' || program === 'unset') return !others(rest)
+  // What is left of those that only write a .env file, or copy one.
+  if (ENV_PROGRAMS.has(program) || /^(eval|set|op|vercel|netlify)$/.test(program)) return true
+  return switchesEngine(program, rest)
 }
 
 /**
@@ -1424,6 +1502,10 @@ export const changesEnvIn = (text: string) =>
 
 /** The environments of a project that are this computer. Any other, like production_eu, is unknown. */
 const LOCAL_ENVIRONMENTS = /^(development|dev|local|test|testing)$/i
+
+/** The url of prisma.config.ts that is one variable alone, like process.env["DATABASE_URL"]! or env("DATABASE_URL"). */
+const OF_PRISMA =
+  /\burl\s*:\s*(?:env\(\s*["'](\w+)["']\s*\)|process\.env\.(\w+)|process\.env\[\s*["'](\w+)["']\s*\])\s*(?:!|\bas\s+string\b)?\s*(?=[,}])/
 
 /**
  * Where the database is of a tool that changes it by the settings of the project, like prisma or rails, as the review
@@ -1464,11 +1546,17 @@ export function toolWhere(
               .find((text) => text !== null)
       if (named !== undefined && config === null) return 'unknown'
       if (config) {
-        const loadsEnv = /['"]dotenv\/config['"]/.test(config) && !/config\(\s*\{|\.env\.|loadEnvFile/.test(config)
+        const loadsEnv =
+          /['"]dotenv\/config['"]/.test(config) && !/config\(\s*\{|(?<!\bprocess)\.env\.|loadEnvFile/.test(config)
         const literal = /\burl\s*:\s*["'`]([^"'`$]+)["'`]/.exec(config)?.[1]
         if (literal) return addressOfTool(literal, place)
-        const name = /\burl\s*:\s*env\(\s*["'](\w+)["']\s*\)|process\.env\.(\w+)/.exec(config)
-        const variable = name?.[1] ?? name?.[2]
+        // The variable that is all of its url, as prisma init writes it, else the first one that it names with a dot.
+        const own = OF_PRISMA.exec(config)
+        const other =
+          own || /\burl\s*:\s*process\.env\[/.test(config)
+            ? null
+            : /\burl\s*:\s*env\(\s*["'](\w+)["']\s*\)|process\.env\.(\w+)/.exec(config)
+        const variable = own?.[1] ?? own?.[2] ?? own?.[3] ?? other?.[1] ?? other?.[2]
         if (!variable) {
           // A config that only names the schema: the datasource is in the schema, as before.
           if (/datasource\s*:/.test(config)) return 'unknown'

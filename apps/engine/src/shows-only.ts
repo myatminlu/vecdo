@@ -1,4 +1,5 @@
 import { composeStart, dockerGlobals } from './databases.ts'
+import { isScriptName } from './shell.ts'
 import { perlShows } from './shows-perl.ts'
 
 // Programs that only show something, as a line for another computer runs them (`over-there.ts`): each with the words with
@@ -285,15 +286,11 @@ const tests: Shows = (args) => {
 const number: Shows = (args) => args.length === 0 || (args.length === 1 && /^\d{1,3}$/.test(args[0] ?? ''))
 
 /**
- * Names of variables that only a script itself looks at: small letters, but those of zsh, and one or two capitals. And
- * the settings of language, time and of the clients of PostgreSQL that start nothing.
+ * Names of variables that only a script itself looks at (`isScriptName`), and the settings of language, time and of the
+ * clients of PostgreSQL that start nothing.
  */
 export const isHarmlessName = (name: string): boolean =>
-  (/^[a-z_][a-z\d_]*$/.test(name) &&
-    !/^(f?path|cdpath|mailpath|manpath|module_path|fignore|prompt|psvar|watch|histchars|\w*aliases|functions|commands|options|parameters|dis_\w+|\w*_proxy|ps\d)$/.test(
-      name,
-    )) ||
-  /^[A-Z]{1,2}\d?$/.test(name) ||
+  isScriptName(name) ||
   /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|COLUMNS|LINES|NO_COLOR|PG(HOST|PORT|USER|DATABASE|PASSWORD|SSLMODE|APPNAME|TZ|CONNECT_TIMEOUT)|MYSQL_PWD|SYSTEMD_COLORS)$/.test(
     name,
   )
