@@ -25,6 +25,7 @@ import {
   says,
   settled,
   takesIn,
+  together,
   tool,
   uses,
   windowOf,
@@ -114,6 +115,38 @@ test('a "yes" from the phone lets no step of a task out, and the same words in t
   plan.checks = [says('no', 'They said that it is enough.')]
   expect(await deploys()).toContain(LEFT_OUT)
   expect(checks().at(-1)?.text).toContain('[on their phone] Enough, do not deploy again.')
+})
+
+test('no "yes" from the phone copies a file to a server, also where the bot asked for exactly that one, and one in the app does', async () => {
+  const world = await open()
+  const { task, has, plan, checks, tell, line, clock } = world
+  await tell('Build the shop.', 'Yes.')
+  await hands(world).handEverything(true)
+  const shop = await task('Shop', 'Say it')
+  await has('Shop', 'finished')
+  const to = 'root@db.example.com:/root/drill/'
+  const copy = `scp backup.dump ${to}`
+  // Its agent hears first how a new file needs nobody, and when it wants the same again, that it is left out.
+  const copies = () => does(world, 'Shop', shop.id, together(`run ${copy}`, `run ${copy}`))
+  const asks = () => tell('What is left?', `Shall the Shop copy backup.dump to ${to}?`)
+
+  for (const words of ['yes', 'ကူးလိုက်', `Copy backup.dump of the Shop to ${to}, I allow it.`]) {
+    await asks()
+    plan.checks = [agreed(words)]
+    await onPhone(world, line, words, 'I tell its task.')
+    const said = await copies()
+    expect(said, words).toMatch(new RegExp(`let the shell there keep each file[^]*${LEFT_OUT}`))
+    expect(said, words).not.toContain(RAN)
+  }
+  // Nobody even looked at these words, and Vecdo let nothing go.
+  expect([checks(), await logOf(world, shop.id)]).toEqual([[], []])
+
+  await asks()
+  clock.ahead += MINUTE
+  plan.checks = [agreed('yes')]
+  await write(world, 'yes', 'I tell its task.')
+  expect(await copies()).toContain(RAN)
+  expect((await logOf(world, shop.id))[0]).toMatchObject({ detail: copy, by: 'words', words: 'yes' })
 })
 
 /**
