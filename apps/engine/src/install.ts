@@ -319,11 +319,17 @@ async function installCli(
       const why = now ? `does not start any more (${now.message})` : 'is gone'
       return { ok: false, output: `The update was cancelled, but ${name} ${why}. Install it again.` }
     }
-    return { ok: false, cancelled: true, output: `The ${update ? 'update' : 'installation'} of ${name} was cancelled.` }
+    return wasCancelled(what, update)
   } finally {
     kept?.forget()
   }
 }
+
+/** The answer to who began an installation or an update that the user cancelled: nothing of it is there, and nothing failed. */
+export const wasCancelled = (what: CliFamily, update: boolean): Result<'agent.install'> => ({
+  ...{ ok: false, cancelled: true },
+  output: `The ${update ? 'update' : 'installation'} of ${AGENT_NAMES[what]} was cancelled.`,
+})
 
 /** After why an update did not work, where it had left nothing that starts. */
 const IS_BACK = 'Vecdo put the earlier version back.'

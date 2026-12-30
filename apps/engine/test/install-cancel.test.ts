@@ -338,6 +338,33 @@ test('a running update is cancelled from every window, is no failure, and what w
   await vi.waitFor(async () => expect(await agent()).toMatchObject(done), WAIT())
 })
 
+test('who begins anew in the moment of the Cancel gets a new one, and not the one that ends', async () => {
+  const { code, program, client, pids, agent } = await updating()
+  code.now = `require('node:fs').writeFileSync(${JSON.stringify(program)}, 'whole 2.0.0')`
+  const cancelled = client.request('agent.cancelUpdate', { what: 'codex' })
+  const [first, second] = await Promise.all([
+    client.request('agent.install', { what: 'codex', update: true }),
+    client.request('agent.install', { what: 'codex', update: true }),
+  ])
+  expect(first).toMatchObject({ ok: true })
+  expect(second).toEqual(first)
+  await cancelled
+  expect(pids.map(isAlive)).toEqual([false, false])
+  expect(await agent()).toMatchObject({ version: '2.0.0', update: { state: 'done' } })
+})
+
+test('one that waits for the end of a cancelled one is cancelled too, and never begins', async () => {
+  const { folder, client, pids, agent } = await updating()
+  const cancelled = client.request('agent.cancelUpdate', { what: 'codex' })
+  const next = client.request('agent.install', { what: 'codex', update: true })
+  await client.request('agent.cancelUpdate', { what: 'codex' })
+  expect(await next).toEqual({ ok: false, cancelled: true, output: 'The update of Codex was cancelled.' })
+  await cancelled
+  expect(pids.map(isAlive)).toEqual([false, false])
+  expect(existsSync(join(folder, 'pids'))).toBe(false)
+  expect(await agent()).not.toHaveProperty('maintenance')
+})
+
 test('the engine says what a restart would cut off, also what it began itself, and only while it runs', async () => {
   const { folder, engine, client, pids } = await updating()
   // A window that knows nothing of it.
