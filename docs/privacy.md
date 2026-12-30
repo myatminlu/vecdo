@@ -15,7 +15,7 @@ Four things to know first:
 
 With each message, an agent sends its company what you wrote, what was said before in the conversation, and what it read for the work: files, what commands printed, web pages, answers of tools. Vecdo adds its own instructions, your rules and notes about the project and the task, so these go there too. [An agent can read most of your files](sandbox.md#what-it-does-not-block), and what it reads, it sends.
 
-When you move a task to another agent, or let another one review it, that company gets it as well.
+When you move a task to another agent, or let another one review it, that company gets it as well. So does the company of a login with which [Vecdo starts a model by itself](#when-vecdo-starts-a-model-by-itself).
 
 Agents also use your git login. With [full permission](../README.md#full-permission), which a new Vecdo begins with, they push the branch of their task to the server of your repository and open its pull request there without asking you.
 
@@ -39,17 +39,17 @@ This was read in the code and not tried.
 
 ## When Vecdo starts a model by itself
 
-These runs use your logins and your limits, and they send what they need to the same companies.
+These runs use your logins and your limits, and they send what they need to the same companies. **The login of the run says which company gets it**, also when another agent works on the task: a review with a login of Codex sends the change of Claude Code to OpenAI.
 
 | What | What it gets | Whose login | At first | Turn it off |
 |---|---|---|---|---|
 | The title of a new chat | The start of your message, the start of the answer when the first try did not work, and how you want to be talked to | That of the task, never an API key | On | There is no switch |
-| The review of a change | What you asked for, the change, and what it reads in the folder of the task | That of the task, or the one that you choose | On | Settings › General › **Review what a task changed** |
+| The review of a change | What you asked for, the change, and what it reads in the folder of the task. Before a merge by Vecdo, all that the pull request changes | That of the task, or the one that you choose | On | Settings › General › **Review what a task changed** |
 | Checks that fail | The end of what they printed goes back to the agent, up to three times | That of the task | On | `vecdo checks off` in the project |
-| Telling a chat about the tasks that it started | What became of these tasks | That of the chat, never an API key | On | Settings › General › **Tell a chat about the tasks it started** |
-| The independent check | What you wrote, and the exact step that an agent wants to take | A Claude login that you ticked for Vecdo Bot, else that of the task. Never an API key | Runs only with [full permission](../README.md#full-permission), Vecdo Bot or a merge by Vecdo | Turn these off |
-| [The Decider](../README.md#the-decider) | The question of an agent, and the code and notes that it reads for it | That of the task, or those that you choose | Off | |
-| [Vecdo Bot](../README.md#vecdo-bot) | What Vecdo knows of your tasks in all projects, also of those that Codex or Antigravity works on | A Claude login that you tick, so this goes to Anthropic | Off | |
+| Telling a chat about the tasks that it started | How these tasks ended, what they ask, with the command that waits for you, and the end of their last answers | That of the chat, never an API key | On | Settings › General › **Tell a chat about the tasks it started** |
+| The independent check | What you wrote or said by voice, the end of what an agent wrote before that, and the exact step that an agent wants to take. For a script that Vecdo cannot read first, also the text of the files that it runs, what the task was given to do, and what ran there before. For a pull request that changes what agents may do, also the files that decide it, with what changes in them. **So code of yours can be in it** | A Claude login that you ticked for Vecdo Bot, so this goes to Anthropic, also from a task that Codex or Antigravity works on. Without one, that of the task, or the check does not run. Never an API key | Runs only with [full permission](../README.md#full-permission), Vecdo Bot or a merge by Vecdo | Turn these off |
+| [The Decider](../README.md#the-decider) | The question or the answer of an agent, what you asked for, what the agent did before, and the code and notes that it reads for it | That of the task, or those that you choose. A second opinion comes from another company only when you choose that | Off | |
+| [Vecdo Bot](../README.md#vecdo-bot) | What Vecdo knows of your tasks in all projects, also of those that Codex or Antigravity works on: what was said and done in them, and how this computer is. It can also read their files and what changed in them, and it gets the text of a script that it may let run | A Claude login that you tick, so this goes to Anthropic | Off | |
 | [Automations](../README.md#automations) and [follow-ups](../README.md#follow-ups) | What stands in them | The login that they were made with | None. An agent can plan a follow-up itself | The page Automations |
 
 ## What Vecdo itself connects to
