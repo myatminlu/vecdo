@@ -6,7 +6,7 @@ import { listenersIn, probe } from './local-servers.ts'
 import { withoutSecrets } from './masking.ts'
 import { readItself } from './own-files.ts'
 import { isInside } from './platform.ts'
-import { ASSIGNMENT, type Call, programOf } from './shell.ts'
+import { ASSIGNMENT, type Call, ownWords, programOf } from './shell.ts'
 
 // What looks at this computer, for the tests that replace it.
 export { listenersIn, probe }
@@ -1241,7 +1241,7 @@ function withArgs(client: Omit<Client, 'unread'>): Client {
  * the variables that it gets from the calls around it, like PGHOST=… in front of npm run db:drop.
  */
 export function clientIn(call: Call, passed: Record<string, string> = {}): Client | null {
-  const { words } = call
+  const words = ownWords(call)
   const { start, env: own } = withoutWrappers(words)
   const env = { ...passed, ...own }
   const program = programOf(words[start] ?? '')

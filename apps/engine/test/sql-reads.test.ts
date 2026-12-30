@@ -53,6 +53,12 @@ test('what only reads a database elsewhere needs nobody', () => {
     'mysqladmin -h db.example.com status',
     `${MYSQL} -e 'show tables'`,
     `${REDIS} get user:1`,
+    // The file that gets what it prints is no word of the client, nor is the one after 2>.
+    `${REDIS} get user:1 > user.txt`,
+    'mysqladmin -h db.example.com status > status.txt 2> errors.txt',
+    `${PSQL} -Atc 'select count(*) from orders' > "$OUT/count"`,
+    'sqlite3 "$D/shop.db" "select count(*) from orders" > "$OUT/count"',
+    "sqlite3 shop.db 'select count(*) from orders' >> counts.txt",
     `${REDIS} --scan --pattern 'user:*'`,
     `${MONGO} 'db.a.find({n: 1}).limit(5)'`,
     `${MONGO} 'db.a.countDocuments({at: {$gt: ISODate("2026-01-01")}})'`,

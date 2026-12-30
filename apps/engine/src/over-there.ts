@@ -7,6 +7,7 @@ import {
   type Call,
   callsIn,
   endOfParentheses,
+  ownWords,
   programOf,
   SHELLS,
   SPLITS,
@@ -15,6 +16,7 @@ import {
 } from './shell.ts'
 import {
   isHarmlessName,
+  knowsWords,
   kubectlWords,
   showsAlways,
   showsSome,
@@ -47,6 +49,8 @@ export interface Done {
   deletes: string | null
   /** Vecdo cannot read it first: a script there, code, or what comes in from elsewhere to run. */
   unread: string | null
+  /** What it runs comes in, like for sh without a file. */
+  runsInput: boolean
   /** It changes a database there. */
   database: string | null
   /** It may write over what is there, like `cat > dump.sql` or mv. */
@@ -67,7 +71,7 @@ export const doneThere = (line: string, input: Input = 'nothing'): Done => doneB
 /** The same of a command whose words no shell there reads once more, like what kubectl exec runs. */
 export const doneWith = (words: readonly string[], input: Input = 'nothing'): Done =>
   judged({
-    ...{ text: wordsShown(words), clear: true, forces: false, input, depth: 0, values: new Map() },
+    ...{ text: wordsShown(words), clear: true, forces: false, input, depth: 0, values: new Map(), ofTool: true },
     calls: [{ words: [...words], stdin: '', marked: new Map(words.map((word) => [word, asText(word)])) }],
   })
 
@@ -96,14 +100,16 @@ const OF_WINDOWS =
  * A line looked at letter by letter, `null` where not every shell reads it as Vecdo does, so that something in it could
  * run unseen: letters that only some take for a space, escapes that not all know, arithmetic, which runs what stands in
  * the brackets of a name, functions, lists, and what zsh runs for a file. `forces`: it has a > that also writes over a
- * file after `set -C`, like >|.
+ * file after `set -C`, like >|. `lines`: the lines in its quotes, but the first of each, which csh begins anew.
  */
-export function asShellsRead(text: string): { forces: boolean } | null {
+export function asShellsRead(text: string): { forces: boolean; lines: string[] } | null {
   // Only a space, a tab and a new line part words. A letter that only looks like one hides what comes after its #.
   if (/[^\S \t\n]|[\uE000-\uF8FF]/.test(text) || OF_WINDOWS.test(text)) return null
   if ([...text].some((letter) => letter < ' ' && letter !== '\t' && letter !== '\n')) return null
   let at = 0
   let forces = false
+  let escapes = false
+  const lines: string[] = []
   let heredocs: { end: string; tabs: boolean; expands: boolean }[] = []
 
   const dollar = (inQuotes: boolean): boolean => {
@@ -120,17 +126,18 @@ export function asShellsRead(text: string): { forces: boolean } | null {
     return true
   }
   const doubleQuotes = (): boolean => {
-    at++
+    const start = ++at
     while (at < text.length) {
       const letter = text[at]
       if (letter === '"') {
+        lines.push(...text.slice(start, at).split('\n').slice(1))
         at++
         return true
       }
       if (letter === '`') return false
       if (letter === '\\') {
-        // csh ends the quotes at \" too.
-        if (/["`]/.test(text[at + 1] ?? '"')) return false
+        if (/`/.test(text[at + 1] ?? '`')) return false
+        escapes ||= text[at + 1] === '"'
         at += 2
       } else if (letter === '$') {
         if (!dollar(true)) return false
@@ -200,6 +207,12 @@ export function asShellsRead(text: string): { forces: boolean } | null {
         const end = text.indexOf("'", at + 1)
         // fish takes \' in them for a letter.
         if (end < 0 || text[end - 1] === '\\') return false
+        lines.push(
+          ...text
+            .slice(at + 1, end)
+            .split('\n')
+            .slice(1),
+        )
         add('', false)
         at = end + 1
       } else if (letter === '"' || (letter === '$' && next === '"')) {
@@ -258,7 +271,33 @@ export function asShellsRead(text: string): { forces: boolean } | null {
     }
     return ends() && !nested
   }
-  return commands(false) && heredocs.length === 0 ? { forces } : null
+  return commands(false) && heredocs.length === 0 && !(escapes && isOtherToCsh(text)) ? { forces, lines } : null
+}
+
+/**
+ * Whether csh, which ends double quotes at \\" too, finds a line in which all quotes end once more, so that it runs what
+ * stands in quotes to the other shells. Where they do not end it runs nothing of that line, and only says so.
+ */
+function isOtherToCsh(text: string): boolean {
+  // Its line goes on after a \\ at the end, in quotes also after two.
+  if (/\\\\\n/.test(text)) return true
+  const lines = text.replaceAll('\\\n', '  ').split('\n')
+  return lines.some((line) => {
+    let quote = ''
+    let isOther = false
+    for (let at = 0; at < line.length; at++) {
+      const letter = line[at] ?? ''
+      // A comment, with the quotes in it.
+      if (quote === '' && letter === '#') break
+      if (quote === '' && letter === '\\') at++
+      else if (quote === '' && /["']/.test(letter)) quote = letter
+      else if (quote !== '' && letter === quote) {
+        isOther ||= letter === '"' && /(?<!\\)(?:\\\\)*\\$/.test(line.slice(0, at))
+        quote = ''
+      }
+    }
+    return isOther && quote === ''
+  })
 }
 
 // ---- What its variables and its $(…) may be ----
@@ -268,7 +307,7 @@ type Values = Map<string, readonly string[] | null>
 
 /** Lists of containers, a date, and names of the system: letters that neither end a word nor begin an option. */
 const LISTS_CONTAINERS =
-  /^docker(?: container)? (?:ps|ls)(?: (?:-[alq]+|--all|--latest|--quiet|(?:-f|--filter)[ =]['"]?[\w.=/:-]+['"]?|-n ?1|--format[ =]['"]?\{\{ ?\.(?:ID|Names) ?\}\}['"]?))*$/
+  /^docker(?: container)? (?:ps|ls)(?: (?:-[alq]+|--all|--latest|--quiet|--no-trunc|(?:-[alq]*f|--filter)[ =]['"]?[\w.=/:-]+['"]?|-n ?1|--format[ =]['"]?\{\{ ?\.(?:ID|Names) ?\}\}['"]?))*$/
 const NAMES_ONLY = / (?:-\w*q\w*|--quiet|--format[ =]['"]?\{\{ ?\.(?:ID|Names) ?\}\}['"]?)(?= |$)/
 const PRINTS_NAMES =
   /^(?:docker compose(?: -[fp] [\w./-]+)* ps -q(?: [\w.-]+)?|hostname|uname -[a-z]+|whoami|date(?: -u)? \+['"]?[%\w.:-]+['"]?)$/
@@ -336,12 +375,6 @@ function textsOf(
     at += length
   }
   return texts.length > MOST_WAYS ? null : [...new Set(texts)]
-}
-
-/** The words of a call without the files of its < and >, which come last. */
-function ownWords({ words, inputs = [], outputs = [] }: Call): string[] {
-  const files = inputs.length + outputs.length
-  return files > 0 ? words.slice(0, -files) : words
 }
 
 /** A word of a call with its marks, `null` where they are not the same each time that it stands there. */
@@ -444,7 +477,8 @@ export function inputsHere(call: Call, valuesOf: ValuesHere, piped: string | nul
 export function mayRead(call: Call): boolean {
   const words = ownWords(call)
   const [path = '', ...args] = words.slice(withoutWrappers(words).start)
-  return path !== '' && !SHAPES.has(path) && takesInput(programOf(path), args)
+  // case x in only compares: what comes in goes to the calls behind its patterns.
+  return path !== '' && path !== 'case' && !SHAPES.has(path) && takesInput(programOf(path), args)
 }
 
 // ---- A line ----
@@ -461,6 +495,8 @@ interface Line {
   values: Values
   input: Comes
   depth: number
+  /** The words of a tool here, like docker -H, and no line for a shell there. */
+  ofTool?: boolean
   found: Done
   /** What it writes with >, and the commands that make a folder for that or say who may read it. */
   writes: { file: string; call: Call; by: string }[]
@@ -475,7 +511,7 @@ const NOWHERE = /^\/dev\/(null|stdout|stderr|tty|fd\/[12])$/
 /** What does nothing at all. */
 const NOTHING: Done = {
   ...{ reads: false, adds: null, deletes: null, unread: null, database: null, over: null, other: null, unclear: null },
-  ...{ secrets: false, couldAdd: false },
+  ...{ runsInput: false, secrets: false, couldAdd: false },
 }
 
 function doneBy(text: string, input: Comes, depth: number): Done {
@@ -487,9 +523,10 @@ function doneBy(text: string, input: Comes, depth: number): Done {
   } catch {
     return { ...NOTHING, unread: text }
   }
-  return judged({
-    ...{ text, clear: shell !== null, forces: shell?.forces === true, calls, input, depth, values: valuesIn(calls) },
-  })
+  // csh ends its quotes with the line, and reads the next one as a line of its own.
+  const hides = shell?.lines.some((each) => each.trim() !== '' && doneBy(each, 'nothing', depth + 1).deletes !== null)
+  const clear = shell !== null && !hides
+  return judged({ text, clear, forces: shell?.forces === true, calls, input, depth, values: valuesIn(calls) })
 }
 
 function judged(given: Omit<Line, 'found' | 'writes' | 'makes'>): Done {
@@ -703,7 +740,17 @@ function runs(line: Line, words: readonly string[], call: Call, input: Comes): v
   } else if (inner) {
     if (!inner.clear || given(line, words.slice(start, inner.at), call) === null) found.unclear ??= shown
     if (words[inner.at] === undefined) found.unread ??= shown
-    runs(line, words.slice(inner.at), call, inner.passes ? input : 'nothing')
+    const own = words.slice(inner.at)
+    const passed = inner.passes ? input : 'nothing'
+    const inside: Line = { ...line, found: { ...NOTHING } }
+    runs(inside, own, call, passed)
+    // A script of an image is none of the server: that it runs there is asked, and not as if data went.
+    const isOfServer = line.ofTool !== true && !/^(kubectl|oc)$/.test(programOf(path))
+    if (isOfServer && !inside.found.runsInput && !clientIn({ words: own, stdin: '' })) {
+      found.other ??= inside.found.unread
+      inside.found.unread = null
+    }
+    join(found, inside.found)
   } else ofProgram(line, [programOf(path), ...args], call, input, shown)
 }
 
@@ -713,7 +760,7 @@ function ofProgram(line: Line, words: readonly string[], call: Call, input: Come
   const [program = '', ...args] = words
   if (!USES_KEYS.has(program) && secretWords(args, '/', { program, onDisk: false }).length > 0) found.secrets = true
   // What it takes of the script itself is missing there for the shell, which then reads on in the middle of it.
-  if (input === 'script' && takesInput(program, args)) found.unread ??= shown
+  if (input === 'script' && takesInput(program, args)) runsWhatComes(found, shown)
   if (clientIn({ words: [...words], stdin: '' })) ofClient(line, words, call, input, shown)
   else if (SHELLS.has(program)) ofShell(line, words, call, input, shown)
   else if (program === 'xargs') ofXargs(found, args, shown)
@@ -734,14 +781,35 @@ function ofOther(
 ): void {
   const { found } = line
   if (deletesThere(program, args)) found.deletes ??= shown
-  else if (/^(mv|dd)$/.test(program) || (program === 'git' && GIT_REPLACES.test(wordsOfGit(args)))) found.over ??= shown
+  else if (replaces(program, args)) found.over ??= shown
   else if (runsUnread(program, args)) found.unread ??= shown
+  // One that Vecdo does not know may run what comes in, like the client of another database.
+  else if (input !== 'nothing' && !knowsWords(program) && takesInput(program, args) && !keepsInput(program, args))
+    runsWhatComes(found, shown)
   else {
     const isUnclear = showsSome(program) && (ways === null || ways.flat().some((word) => word.includes(UNKNOWN)))
     found[isUnclear ? 'unclear' : 'other'] ??= shown
     if (RUNS_ANOTHER.has(program)) ofRunner(line, args, input, shown)
   }
 }
+
+/** Whether a program puts something in the place of what is there, or may, like > does. */
+function replaces(program: string, args: readonly string[]): boolean {
+  if (program === 'git') return GIT_REPLACES.test(wordsOfGit(args))
+  if (/^(tee|sponge)$/.test(program))
+    return !args.some((arg) => /^(-[a-z]*a|--append)/.test(arg)) && args.some((arg) => !/^-|^\/dev\/null$/.test(arg))
+  return /^(mv|dd)$/.test(program)
+}
+
+/** Whether a program only stores or unpacks what comes in, like tar xz, docker load or kubectl apply -f -. */
+function keepsInput(program: string, args: readonly string[]): boolean {
+  if (/^(docker|podman|nerdctl)$/.test(program)) return /^(image )?(load|import)\b/.test(wordsOfGit(args))
+  if (program === 'kubectl' || program === 'oc') return /^(apply|create|replace)$/.test(kubectlWords(args)[0] ?? '')
+  return KEEPS_INPUT.has(program)
+}
+const KEEPS_INPUT = split(
+  'tar bsdtar cpio pax tee gzip gunzip bzip2 bunzip2 xz unxz zstd unzstd lz4 base64 pv split install cat sed',
+)
 
 /** Programs that run another one, or a line, that stands among their words. */
 const RUNS_ANOTHER = split(
@@ -836,7 +904,8 @@ function ofShell(line: Line, words: readonly string[], call: Call, input: Comes,
   if (takes === 'nothing') return
   // A file there, what nobody can read, or one that waits for a person.
   if (typeof takes === 'object' ? 'file' in takes : typeof input !== 'object') {
-    found.unread ??= shown
+    if (takes === 'input' && input !== 'nothing') runsWhatComes(found, shown)
+    else found.unread ??= shown
     return
   }
   const text = typeof takes === 'object' && 'line' in takes ? takes.line : undefined
@@ -853,10 +922,17 @@ function ofShell(line: Line, words: readonly string[], call: Call, input: Comes,
   } else if (typeof input === 'object') join(found, doneBy(input.text, 'script', depth + 1))
 }
 
+/** Finds that a program runs what comes in, which Vecdo cannot read first. */
+function runsWhatComes(found: Done, shown: string): void {
+  found.unread ??= shown
+  found.runsInput = true
+}
+
 /** Adds what a line in a line does to what is found. */
 function join(found: Done, inner: Done): void {
   found.deletes ??= inner.deletes
   found.unread ??= inner.unread
+  found.runsInput ||= inner.runsInput
   found.database ??= inner.database
   found.over ??= inner.over
   found.other ??= inner.other

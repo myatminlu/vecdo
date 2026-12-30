@@ -57,6 +57,12 @@ export interface Call {
   from?: string
 }
 
+/** The words of a call without the files of its < and >, which come last. */
+export function ownWords({ words, inputs = [], outputs = [] }: Call): string[] {
+  const files = inputs.length + outputs.length
+  return files > 0 ? words.slice(0, -files) : words
+}
+
 /** What stands in `Call.marked` before a letter: no line that Vecdo reads has them itself. */
 export const SPREADS = '\uE000'
 export const SPLITS = '\uE001'

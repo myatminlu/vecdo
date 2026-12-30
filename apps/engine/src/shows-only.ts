@@ -478,8 +478,10 @@ export const showsWith = (program: string, args: readonly string[]): boolean =>
   (args.length === 1 && VERSIONS.has(program) && /^(--version|-V|-v|-version|version)$/.test(args[0] ?? '')) ||
   (Object.hasOwn(SHOWS, program) && SHOWS[program]?.(args) === true)
 
+/** Whether Vecdo knows the words with which a program only shows something, and not its version alone. */
+export const knowsWords = (program: string) => Object.hasOwn(SHOWS, program)
 /** Whether a program shows nothing but by words that Vecdo has to know. */
-export const showsSome = (program: string) => Object.hasOwn(SHOWS, program) || VERSIONS.has(program)
+export const showsSome = (program: string) => knowsWords(program) || VERSIONS.has(program)
 
 // ---- What comes in ----
 
@@ -514,7 +516,8 @@ const TAKES: Record<string, number> = {
 const TAKES_ALL = split('tr tee read jq openssl nslookup top')
 /** Programs that do more than show, and read nothing of it, but to ask a person with -i. */
 const TAKES_NOTHING = split(
-  'systemctl service mkdir rmdir chmod chown chgrp cp mv rm ln touch kill pkill killall reboot shutdown ufw truncate',
+  `systemctl service mkdir rmdir chmod chown chgrp cp mv rm ln touch kill pkill killall reboot shutdown ufw truncate
+  export unset local readonly declare typeset shift ulimit useradd usermod groupadd`,
 )
 
 /**

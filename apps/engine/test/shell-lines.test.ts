@@ -74,9 +74,36 @@ test('each call of a group knows the others that read the same text', () => {
   const [head, sh] = callsIn("{ head -1; sh; } <<'EOF'\nls\nEOF")
   expect(head?.shares).toEqual([sh])
   expect(sh?.shares).toEqual([head])
-  // So a shell that reads what is left of it runs what nobody can read, here the second line as a command.
-  expect(titles("{ head -1; sh; } <<'EOF'\necho '\ngit push origin main\n'\nEOF")).toEqual([
-    'data: Run a script that Vecdo cannot read first?',
+  // So a shell that reads what is left of it runs what nobody can tell, which may begin at each line: here the second one
+  // as a command, that all of it only has in quotes. It is asked every time, and says what it shows.
+  const asked = (line: string) =>
+    concernsOf(line, folder, undefined, 0, false).map(({ category, title, unread, still }) => [
+      `${category}: ${title}`,
+      unread === true,
+      (still?.says ?? []).map((one) => one.title),
+    ])
+  expect(asked("{ head -1; sh; } <<'EOF'\necho '\ngit push origin main\n'\nEOF")).toEqual([
+    ['data: Run a script that Vecdo cannot read first?', false, ['Push to the server?']],
+  ])
+  // What all of it says counts as before, whoever reads some of it.
+  for (const line of [
+    "{ head -1 >/dev/null; sh; } <<'EOF'\nls\ngit push origin main\nEOF",
+    "{ read a; bash -s; } <<'EOF'\nls\ngit push origin main\nEOF",
+    "(cat | head -1; bash) <<< 'git push origin main'",
+  ])
+    expect(titles(line), line).toEqual([
+      'push: Push to the server?',
+      'data: Run a script that Vecdo cannot read first?',
+    ])
+  // The pattern of a case and the end of a loop read nothing.
+  for (const line of [
+    "for a in 1; do case x in *) sh;; esac; done <<< 'git push origin main'",
+    "case x in *) sh;; esac <<< 'git push origin main'",
+  ])
+    expect(titles(line), line).toEqual(['push: Push to the server?'])
+  // Where nothing in it is asked, it only counts as not read.
+  expect(asked("{ read a; sh; } <<'EOF'\nx\nls\nEOF")).toEqual([
+    ['data: Run a script that Vecdo cannot read first?', true, []],
   ])
 })
 
@@ -112,6 +139,9 @@ test('a function gets its words, and what it runs of them is judged', () => {
       line,
     ).toBe(true)
   }
+  // Many calls of one are no line with too many texts, which is asked every time.
+  const shots = Array.from({ length: 15 }, (_, n) => `run shot-${n} ./shot "$OUT/${n}" ${n} a.html`).join('; ')
+  expect(concernsOf(`${run}${shots}`, folder, undefined, 0, false).every(({ unread }) => unread)).toBe(true)
   // And a command that comes from one of them is asked as one that nobody can tell.
   expect(concernsOf(`${run}run push git $n origin main`, folder, undefined, 0, false)).toMatchObject([
     { title: 'Run a script that Vecdo cannot read first?', still: { says: null } },

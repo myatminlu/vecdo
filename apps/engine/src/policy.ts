@@ -65,6 +65,7 @@ import {
   SHELLS,
   shellRuns,
   spacedOut,
+  ownWords as wordsWithoutFiles,
 } from './shell.ts'
 import { kubectlWords, UNKNOWN } from './shows-only.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, type Fill, isUnseen } from './sql.ts'
@@ -813,9 +814,11 @@ function stillAsked(command: string, placed: readonly Placed[], dialect: Dialect
   // `null` where its texts are too many to read, or take longer than there is time for: they are in the line, so what they
   // say may be asked, and nobody can tell.
   let says: Concern[] | null = null
-  const texts = textsIn(command, placed)
+  const { texts, rests } = textsIn(command, placed)
   try {
-    says = placed.some(({ call }) => hidesInWords(call, command)) ? null : saysAsked(texts, placed, dialect)
+    says = placed.some(({ call }) => hidesInWords(call, command))
+      ? null
+      : saysAsked(new Set([...texts, ...rests]), placed, dialect)
   } catch (error) {
     if (!anyway) throw error
   }
@@ -885,24 +888,35 @@ function hidesInWords({ words }: Call, line: string): boolean {
   return words.some((word, n) => n > 0 && /[$`]/.test(verbOf(programOf(word), words.slice(n + 1)) ?? ''))
 }
 
-/** The texts of a line that may be commands: words with blanks, what follows the name of a program, and values. */
-function textsIn(command: string, placed: readonly Placed[]): Set<string> {
+/**
+ * The texts of a line that may be commands: words with blanks, what follows the name of a program, and values. `rests`:
+ * those that Vecdo knows as such, which are no sign that the line has too many to read.
+ */
+function textsIn(command: string, placed: readonly Placed[]): { texts: Set<string>; rests: Set<string> } {
   const texts = new Set<string>()
+  const rests = new Set<string>()
   for (const { call } of placed) {
+    const isOwn = definesFunction(call.words[0] ?? '', [command])
     for (const [n, word] of call.words.entries()) {
       const text = word.replace(/^[A-Za-z_]\w*\+?=/, '')
       if (/\s/.test(text.trim())) texts.add(text)
-      // A program with commands after another word, which may run it. A function of the line may run any of its words,
-      // like run rm -rf dist of run() { "$@"; }.
-      if (n > 0 && (HAS_COMMANDS.has(programOf(word)) || definesFunction(call.words[0] ?? '', [command])))
-        texts.add(wordsShown(call.words.slice(n)))
+      // A program with commands after another word, which may run it.
+      if (n > 0 && HAS_COMMANDS.has(programOf(word))) texts.add(wordsShown(call.words.slice(n)))
+      // A function of the line may run any of its words, like run rm -rf dist of run() { "$@"; }.
+      else if (n > 0 && isOwn) rests.add(wordsShown(call.words.slice(n)))
+    }
+    // What another of its group leaves of a text begins at any of its lines.
+    const lines = isShared(call) ? call.stdin.split('\n') : []
+    for (let n = 1; n < lines.length; n++) {
+      const text = lines.slice(n).join('\n')
+      if (text.trim()) rests.add(text)
     }
   }
   for (const [, , one, other] of command.matchAll(/(?<![\w$])[A-Za-z_]\w*\+?=(["'])((?:(?!\1).)*)\1/gs)) {
     const text = one ?? other ?? ''
     if (/\s/.test(text.trim())) texts.add(text)
   }
-  return texts
+  return { texts, rests }
 }
 
 /**
@@ -2519,6 +2533,12 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
             concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, doubtOf(at)),
           )
         : []
+  // What comes in. Of what others of its group read too, like head of { head -1; sh; } <<EOF, nobody can tell what is
+  // left: it counts as not read, besides all that the whole of it says.
+  const incoming = (language: Dialect): Concern[] => {
+    const all = script(allInputOf(call, dialect, at), language, fromFile(call))
+    return isShared(call) && !all.some(({ unread }) => unread) ? [...all, unreadable(wordsShown(words))] : all
+  }
 
   // What goes into a function of the line, like f() { sh; }; echo '…' | f: each of its calls may run it, as the re-review
   // of 65dbce5 found (S-11).
@@ -2528,21 +2548,17 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   if (program === 'powershell' || program === 'pwsh') {
     // -File runs a file, and -Command - or -File -, or no command at all, what comes in.
     const { line = null, file } = powerShellRuns(args)
-    const fromInput = file === '-' || line?.trim() === '-' || (file === undefined && line === null)
-    return script(
-      fromInput ? inputOf(call, dialect, at) : file !== undefined ? scriptFile(file, at) : line,
-      'powershell',
-      fromInput ? fromFile(call) : file !== undefined,
-    )
+    if (file === '-' || line?.trim() === '-' || (file === undefined && line === null)) return incoming('powershell')
+    return script(file !== undefined ? scriptFile(file, at) : line, 'powershell', file !== undefined)
   }
   if (program === 'cmd') {
     const line = cmdLine(args)
-    return script(line ?? inputOf(call, dialect, at), 'cmd', line === null && fromFile(call))
+    return line === null ? incoming('cmd') : script(line, 'cmd')
   }
   if (program === 'invoke-expression' || program === 'iex') {
     // Its words, or what a pipe gives it, like irm … | iex.
     const own = args.filter((arg) => !/^-command$/i.test(arg)).join(' ')
-    return script(own || inputOf(call, dialect, at), 'powershell', !own && fromFile(call))
+    return own ? script(own, 'powershell') : incoming('powershell')
   }
   // A script of the project, like .\deploy.ps1: what it runs counts.
   // Each is read before the first is judged, as what one of them runs may write the next.
@@ -2560,11 +2576,8 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     const xargs = xargsOf(call, path)
     if (xargs && (xargs.replaces || takes === 'input' || ('line' in takes && !takes.line.trim())))
       return script(null, 'sh')
-    return script(
-      takes === 'input' ? inputOf(call, dialect, at) : 'line' in takes ? takes.line : scriptFile(takes.file, at),
-      'sh',
-      takes === 'input' ? fromFile(call) : !('line' in takes),
-    )
+    if (takes === 'input') return incoming('sh')
+    return 'line' in takes ? script(takes.line, 'sh') : script(scriptFile(takes.file, at), 'sh', true)
   }
   // source and . run a file in the shell itself, like source <(curl …).
   if (program === 'source' || (program === '.' && dialect === 'sh')) {
@@ -9589,8 +9602,7 @@ function movesPath(line: string, at: Place): boolean {
 function ownWords(call: Call): { own: string[]; ran: ReturnType<typeof runs> } {
   let found = ownWordsOf.get(call)
   if (!found) {
-    const files = (call.inputs?.length ?? 0) + (call.outputs?.length ?? 0)
-    const own = files > 0 ? call.words.slice(0, -files) : call.words
+    const own = wordsWithoutFiles(call)
     found = { own, ran: runs(own) }
     ownWordsOf.set(call, found)
   }
@@ -9604,9 +9616,18 @@ const ownWordsOf = new WeakMap<Call, { own: string[]; ran: ReturnType<typeof run
  * Vecdo cannot read it first, like a variable, $(…), a file or what curl downloads. '' when nothing comes in.
  */
 function inputOf(call: Call, dialect: Dialect, at: Place): string | null {
-  const { stdin, piped, producer, inputs = [], expands, shares } = call
-  // The others of its group read from it too, like head of { head -1; sh; } <<EOF, and nobody can tell what is left.
-  if (stdin !== '' && shares?.some(mayRead)) return null
+  return isShared(call) ? null : allInputOf(call, dialect, at)
+}
+
+/**
+ * Whether others of its group may read some of the text that comes in, like head of { head -1; sh; } <<EOF: then nobody
+ * can tell what is left of it.
+ */
+const isShared = ({ stdin, shares }: Call): boolean => stdin !== '' && shares?.some(mayRead) === true
+
+/** The same, but all that comes into its group where others read from it too. */
+function allInputOf(call: Call, dialect: Dialect, at: Place): string | null {
+  const { stdin, piped, producer, inputs = [], expands } = call
   // A heredoc that expands, like tee -a ~/.zshrc <<EOF with $X in it, as the review of #267 found (A4).
   if (stdin !== '') return heredocText(stdin, expands, at)
   // A file after <, like sh -s < deploy.sh, which runs it like sh deploy.sh.
@@ -11901,8 +11922,9 @@ const otherComputer: Rule = (args, at) => {
   const names = [...hosts]
   const place = names.length === 0 ? 'another computer' : names.length > 3 ? `${names.length} computers` : listed(names)
   const asked = askedThere(done, { there, deletes: `Delete data on ${place}?`, place, sure: isAlone })
-  // Data that Vecdo cannot see goes there, though the line there only reads.
-  return asked === null && isSent ? there : asked
+  // Data that Vecdo cannot see goes there, though the line there only reads: to a computer of which nobody says that it is
+  // the user's, or it may have keys.
+  return asked === null && isSent && (!isKnown || sendsKeys(at)) ? there : asked
 }
 
 /**
