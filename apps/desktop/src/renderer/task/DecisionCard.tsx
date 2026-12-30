@@ -1,5 +1,6 @@
 import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION, type TrashItem, trashOnly } from '@vecdo/protocol'
 import {
+  type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -33,6 +34,7 @@ import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { onMac, theTrash } from '../where.ts'
+import { answerOnce, useAnswering } from './answering.ts'
 import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
@@ -142,12 +144,8 @@ export function DecisionCard({
     if (isTrash) return
     keepCardDraft(decision.id, scope === starting ? { picked, words } : { picked, words, scope })
   }, [decision.id, isTrash, starting, picked, words, scope])
-  /** An answer, from any part of the card: what was kept for it goes once it went. */
-  const onAnswer = (answer: string) =>
-    answerIt(answer).then((done) => {
-      if (done) forgetCardDraft(decision.id)
-      return done
-    })
+  const { answer: sending, late } = useAnswering(decision.id)
+  const onAnswer = (answer: string) => sendOnce(decision.id, answer, answerIt)
   const command = decision.detail === null ? null : commandOf(decision.detail, folder)
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
@@ -189,18 +187,15 @@ export function DecisionCard({
   // while the user still thinks, costs nothing. The buttons of a permission name what they do, and do it at once.
   const picks = look === 'question' && decision.options.length > 0
   const choose = (label: string) => {
+    if (sending !== null) return
     if (!decision.multiple) return setPicked([label])
     const next = picked.includes(label) ? picked.filter((other) => other !== label) : [...picked, label]
     // In the order of the question, however they were clicked.
     setPicked(decision.options.flatMap((option) => (next.includes(option.label) ? [option.label] : [])))
   }
-  const [sending, setSending] = useState(false)
   const ready = answerOf(picked, words)
   const sendPicked = () => {
-    if (ready === null || sending) return
-    setSending(true)
-    // Not sent, like while the engine starts again: all of it is still there.
-    void onAnswer(ready).finally(() => setSending(false))
+    if (ready !== null) void onAnswer(ready)
   }
 
   const pager = count > 1 ? { position, count, onMove } : null
@@ -288,13 +283,15 @@ export function DecisionCard({
       {look === 'signIn' && (
         <div className={styles.choices} data-copy="skip">
           {decision.options.map((option, index) => (
-            <Button
+            <AnswerButton
               key={option.label}
               look={index === 0 ? 'primary' : 'secondary'}
-              onClick={() => onAnswer(option.label)}
+              answer={option.label}
+              sending={sending}
+              onAnswer={onAnswer}
             >
               {option.label}
-            </Button>
+            </AnswerButton>
           ))}
         </div>
       )}
@@ -324,7 +321,7 @@ export function DecisionCard({
           data-copy="list"
           role={decision.multiple ? 'group' : 'radiogroup'}
           aria-label={decision.title}
-          onKeyDown={decision.multiple ? undefined : (event) => pickByArrow(event, setPicked)}
+          onKeyDown={decision.multiple || sending !== null ? undefined : (event) => pickByArrow(event, setPicked)}
         >
           {decision.options.map((option, index) => {
             const on = picked.includes(option.label)
@@ -366,15 +363,16 @@ export function DecisionCard({
           hint={ownAnswerHint(decision)}
           words={words}
           onWords={setWords}
+          sending={sending !== null}
           onAnswer={onAnswer}
           onEnter={sendPicked}
         />
       )}
 
-      {(permission || look === 'spend' || note || handOver) && (
+      {(permission || look === 'spend' || note || handOver || late) && (
         <Footer
-          note={note}
-          status={picks}
+          note={late ? SENDING : note}
+          status={picks || sending !== null}
           bot={
             handOver && (
               <Button look="ghost" title={handOver.title} onClick={() => handOver.onPick?.()}>
@@ -393,6 +391,7 @@ export function DecisionCard({
                 <select
                   className={styles.scopeSelect}
                   aria-label="How long it lasts"
+                  disabled={sending !== null}
                   value={scope}
                   onChange={(event) => setScope(event.target.value)}
                 >
@@ -409,54 +408,103 @@ export function DecisionCard({
           {picks && (
             <>
               {picked.length > 0 && (
-                <Button look="ghost" disabled={sending} onClick={() => setPicked([])}>
+                <Button look="ghost" disabled={sending !== null} onClick={() => setPicked([])}>
                   Clear
                 </Button>
               )}
               <Button
-                disabled={ready === null || sending}
+                disabled={ready === null}
+                aria-disabled={sending !== null || undefined}
                 title={`Send this answer · ${keysOf('⌘Return', onMac)}`}
                 onClick={sendPicked}
               >
-                {sending ? 'Sending…' : 'Send'}
+                {sending !== null ? 'Sending…' : 'Send'}
               </Button>
             </>
           )}
           {permission && (
             <>
               {otherAnswers(decision).map((option) => (
-                <Button
+                <AnswerButton
                   key={option.label}
                   look={option.label === FULL_ACCESS ? 'secondary' : 'ghost'}
                   title={option.description ?? option.label}
-                  onClick={() => onAnswer(option.label)}
+                  answer={option.label}
+                  sending={sending}
+                  onAnswer={onAnswer}
                 >
                   {option.label === PERMISSION.everything ? 'Bypass all permissions' : option.label}
-                </Button>
+                </AnswerButton>
               ))}
-              <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
+              <AnswerButton look="ghost" answer={PERMISSION.no} sending={sending} onAnswer={onAnswer}>
                 Don’t allow
-              </Button>
-              <Button onClick={() => onAnswer(look === 'once' ? PERMISSION.once : scope)}>
+              </AnswerButton>
+              <AnswerButton answer={look === 'once' ? PERMISSION.once : scope} sending={sending} onAnswer={onAnswer}>
                 {look === 'once' ? 'Allow once' : 'Allow'}
-              </Button>
+              </AnswerButton>
             </>
           )}
           {look === 'spend' &&
             decision.options.toReversed().map((option, index) => (
-              <Button
+              <AnswerButton
                 key={option.label}
                 look={index === 0 ? 'ghost' : 'primary'}
-                onClick={() => onAnswer(option.label)}
+                answer={option.label}
+                sending={sending}
+                onAnswer={onAnswer}
               >
                 {option.label}
-              </Button>
+              </AnswerButton>
             ))}
         </Footer>
       )}
 
-      {!picks && <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />}
+      {!picks && (
+        <OwnAnswer
+          hint={ownAnswerHint(decision)}
+          words={words}
+          onWords={setWords}
+          sending={sending !== null}
+          onAnswer={onAnswer}
+        />
+      )}
     </Card>
+  )
+}
+
+/** What a card says when the engine needs a while for the answer. */
+const SENDING = 'Sending your answer…'
+
+/** An answer from any part of a card, once: what was kept for the card goes when it went. */
+const sendOnce = (id: string, answer: string, go: (answer: string) => Promise<boolean>): Promise<boolean> =>
+  answerOnce(id, answer, async () => {
+    const went = await go(answer)
+    if (went) forgetCardDraft(id)
+    return went
+  })
+
+/**
+ * A button that answers with one press. While an answer is on its way it takes none, and the one that was pressed stands
+ * out. It keeps the keys, which a disabled one loses, for when the engine does not take the answer.
+ */
+function AnswerButton({
+  answer,
+  sending,
+  onAnswer,
+  ...button
+}: {
+  answer: string
+  /** The answer that is on its way. */
+  sending: string | null
+  onAnswer: (answer: string) => Promise<boolean>
+} & Omit<ComponentProps<typeof Button>, 'onClick'>) {
+  return (
+    <Button
+      {...button}
+      aria-disabled={sending !== null || undefined}
+      data-pressed={sending === answer || undefined}
+      onClick={() => void onAnswer(answer)}
+    />
   )
 }
 
@@ -803,11 +851,8 @@ function TrashCard({
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(cardDraft(decision.id).picked))
   const [words, setWords] = useState(() => cardDraft(decision.id).words)
   useEffect(() => keepCardDraft(decision.id, { picked: [...kept], words }), [decision.id, kept, words])
-  const onAnswer = (answer: string) =>
-    answerIt(answer).then((done) => {
-      if (done) forgetCardDraft(decision.id)
-      return done
-    })
+  const { answer: sending, late } = useAnswering(decision.id)
+  const onAnswer = (answer: string) => sendOnce(decision.id, answer, answerIt)
   const going = items.filter(({ path }) => !kept.has(path))
   const known = going.every(({ bytes }) => bytes !== null)
   const total = going.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0)
@@ -818,7 +863,7 @@ function TrashCard({
     setKept(next)
   }
   const { trash, back } = theTrash()
-  const move = () => onAnswer(kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path)))
+  const move = kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path))
   return (
     <Card
       decision={decision}
@@ -844,6 +889,8 @@ function TrashCard({
               <CheckBox
                 id={`${decision.id}-${index}`}
                 checked={!kept.has(path)}
+                // What goes is what was ticked at the press.
+                disabled={sending !== null}
                 label={`Move ${path} to the ${trash}`}
                 onChange={(on) => toggle(path, on)}
               />
@@ -855,17 +902,23 @@ function TrashCard({
           </li>
         ))}
       </ul>
-      <Footer note="Vecdo measured the sizes itself.">
-        <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
+      <Footer note={late ? SENDING : 'Vecdo measured the sizes itself.'} status={sending !== null}>
+        <AnswerButton look="ghost" answer={PERMISSION.no} sending={sending} onAnswer={onAnswer}>
           Don’t allow
-        </Button>
-        <Button disabled={going.length === 0} onClick={move}>
+        </AnswerButton>
+        <AnswerButton disabled={going.length === 0} answer={move} sending={sending} onAnswer={onAnswer}>
           {going.length === 0
             ? `Move to the ${trash}`
             : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the ${trash}`}
-        </Button>
+        </AnswerButton>
       </Footer>
-      <OwnAnswer hint="Or answer in your own words" words={words} onWords={setWords} onAnswer={onAnswer} />
+      <OwnAnswer
+        hint="Or answer in your own words"
+        words={words}
+        onWords={setWords}
+        sending={sending !== null}
+        onAnswer={onAnswer}
+      />
     </Card>
   )
 }
@@ -975,26 +1028,24 @@ function OwnAnswer({
   hint,
   words,
   onWords: setWords,
+  sending,
   onAnswer,
   onEnter,
 }: {
   hint: string
   words: string
   onWords: (words: string) => void
+  /** An answer is on its way: the words stay as they are until the card goes, or until it did not go. */
+  sending: boolean
   onAnswer: (answer: string) => Promise<boolean>
   /** Return sends with this, like the words with what was picked: the card has a Send of its own then. */
   onEnter?: () => void
 }) {
   const send = () => {
     if (onEnter) return onEnter()
-    if (!words.trim()) return
-    const sent = words
-    setWords('')
-    // Not sent, like while the engine starts again: the words come back.
-    void onAnswer(sent.trim()).then((done) => {
-      if (!done) setWords(sent)
-    })
+    if (words.trim()) void onAnswer(words.trim())
   }
+  const ready = words.trim() !== '' && !sending
   return (
     <form
       className={styles.own}
@@ -1009,6 +1060,7 @@ function OwnAnswer({
         rows={1}
         placeholder={hint}
         aria-label={hint}
+        readOnly={sending}
         value={words}
         onChange={(event) => setWords(event.target.value)}
         onKeyDown={(event) => {
@@ -1020,8 +1072,8 @@ function OwnAnswer({
         }}
       />
       {!onEnter && (
-        <button type="submit" className={words.trim() ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
-          <Icon src={iconArrowUp} size={14} colour={words.trim() ? 'var(--action-text)' : 'var(--text-main)'} />
+        <button type="submit" className={ready ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
+          <Icon src={iconArrowUp} size={14} colour={ready ? 'var(--action-text)' : 'var(--text-main)'} />
         </button>
       )}
     </form>

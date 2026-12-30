@@ -1,6 +1,7 @@
 import type { Chat } from '@vecdo/protocol'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { BotSide } from '../bot/plan.ts'
+import { type Member, membersOf } from '../shell/lead.ts'
 import type { Task } from '../shell/plan.ts'
 import type { EngineData } from './engine-state.ts'
 
@@ -104,6 +105,28 @@ export function listsOf(before: Lists | undefined, data: EngineData, tasks: Task
 export function useLists(data: EngineData, tasks: Task[], bot: BotSide | null = null): Lists {
   const last = useRef<Lists | undefined>(undefined)
   last.current = listsOf(last.current, data, tasks, bot)
+  return last.current
+}
+
+/** The members of now, each the same object as before until a list would show it differently, and so is the list. */
+export function keepMembers(before: Member[], now: Member[]): Member[] {
+  const known = new Map(before.map((member) => [member.task.workspace.id, member]))
+  const kept = now.map((member) => {
+    const old = known.get(member.task.workspace.id)
+    const same =
+      old?.number === member.number &&
+      sameInLists(old.task.chat, member.task.chat) &&
+      sameDeep(old.task.workspace, member.task.workspace)
+    return same ? old : member
+  })
+  return kept.length === before.length && kept.every((member, at) => member === before[at]) ? before : kept
+}
+
+/** The tasks of a main chat (`membersOf`). What another chat does draws nothing of it. */
+export function useMembers(leadId: string, tasks: Task[], chats: Chat[]): Member[] {
+  const now = useMemo(() => membersOf(leadId, tasks, chats), [leadId, tasks, chats])
+  const last = useRef<Member[]>([])
+  last.current = keepMembers(last.current, now)
   return last.current
 }
 

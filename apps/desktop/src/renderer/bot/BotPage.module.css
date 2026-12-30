@@ -117,12 +117,6 @@
   composes: scroll from "../task/TaskView.module.css";
 }
 
-.earlier {
-  display: flex;
-  justify-content: center;
-  padding: 14px 0 0;
-}
-
 .dock {
   composes: dockUnderChat from "../task/TaskView.module.css";
 }
