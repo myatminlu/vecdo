@@ -63,6 +63,7 @@ import { pickedOf, startChoice } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
 import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
+import { onReturned } from '../composer/sending.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
 import { bridge, pathOfFile } from '../engine.ts'
@@ -497,6 +498,20 @@ export function Shell({ client }: { client: EngineClient }) {
   const { bot } = everything
   /** The chat of Vecdo Bot, while its page shows. */
   const botChat = route.kind === 'bot' ? everything.chats.find(({ id }) => id === bot?.chatId) : undefined
+  // A message that did not go is in the message box of its chat again, which says why. Where another chat is on the
+  // screen by then, the user hears of it here.
+  const nowShown = useRef<{ chatId: string | undefined; chats: Chat[] }>({ chatId: undefined, chats: [] })
+  nowShown.current = { chatId: task?.chat.id ?? botChat?.id, chats: everything.chats }
+  useEffect(
+    () =>
+      onReturned((key) => {
+        const { chatId, chats } = nowShown.current
+        if (key === `chat:${chatId}`) return
+        const title = chats.find(({ id }) => key === `chat:${id}`)?.title
+        setNote(`Your message to ${title ? `“${title}”` : 'a task'} was not sent. It is in its message box again.`)
+      }),
+    [],
+  )
   /** The chat on the screen lies under its panel now, so that nothing in it is seen. */
   const covered = wholeNow || (botTabs && !room)
   const seeing = !front || covered ? null : (botChat ?? (task && !keptOpenUnread ? task.chat : null))
@@ -1324,7 +1339,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 {pausing.banner}
                 {problem && <p className={styles.problem}>{problem}</p>}
                 {note && (
-                  <p className={styles.note}>
+                  <p className={styles.note} role="status">
                     {note}{' '}
                     <button type="button" className={styles.noteClose} onClick={() => setNote(null)}>
                       OK
@@ -1356,6 +1371,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}
                     onSeeLog={(log) => go({ kind: 'decisions', ...(log === 'done' ? { tab: log } : { log }) })}
+                    onNote={setNote}
                   />
                 )}
                 {route.kind === 'bot' && everything.loaded && !bot && (
@@ -1577,6 +1593,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     }
                     tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
                     handOver={(one) => bots.taskRows(one)[0]}
+                    onNote={setNote}
                   />
                 )}
                 {route.kind === 'task' && !task && !activePending && data.loaded && (

@@ -5,7 +5,7 @@ import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { readItself } from './own-files.ts'
 import { samePath } from './platform.ts'
 import { SHARED } from './policy.ts'
-import { execFile, execFileSync } from './processes.ts'
+import { execFile } from './processes.ts'
 import type { Store } from './store.ts'
 
 // Which branches a task made itself beside the one that Vecdo made for it, for the pull request that it opens after its
@@ -47,22 +47,22 @@ export class OwnBranches {
     this.#store = store
   }
 
-  /** Before the agent of a turn starts, at once, so that it has not changed anything yet. */
-  begins({ id, chatId }: Pick<Turn, 'id' | 'chatId'>): void {
+  /** Before the agent of a turn starts, which waits for it, so that it has not changed anything yet. */
+  async begins({ id, chatId }: Pick<Turn, 'id' | 'chatId'>): Promise<void> {
     const { id: workspaceId, path: folder } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
     try {
       const at = Date.now()
-      const said = execFileSync(gitProgram(), [...unguardedGit(folder), ...NAMES], {
-        ...{ encoding: 'utf8', env: gitEnv(), stdio: ['ignore', 'pipe', 'ignore'] },
-      })
-      const names = String(said).split('\n')
+      const said = await git(folder, NAMES)
+      // No repository, or git cannot read it: then nothing of this turn is told as the task's own.
+      if (said === null) return
+      const names = said.split('\n')
       const here = new Set(names.flatMap((name) => /^refs\/heads\/(.+)$/.exec(name)?.[1] ?? []))
       const away = names.flatMap((name) => /^refs\/remotes\/[^/]+\/(.+)$/.exec(name)?.[1] ?? [])
       this.#starts.set(id, { workspaceId, folder, at, there: new Set([...here, ...away]) })
       // One that is gone may come back as somebody else's.
       this.#store.keepOwnBranches(workspaceId, [...here])
-    } catch {
-      // No repository, or git cannot read it: then nothing of this turn is told as the task's own.
+    } catch (error) {
+      console.error(`Which branches there were before turn ${id} could not be told`, error)
     }
   }
 
