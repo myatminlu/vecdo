@@ -85,6 +85,10 @@ async function world({
   logins = {} as Record<string, Login>,
   settings = {} as Partial<Settings>,
   bot = null as Partial<BotSettings> | null,
+  /**
+   * When a login is tried again whose CLI does not say until when it is at its limit. This is real time: a test that has
+   * to do something before that gives more than it takes itself, because this computer may be slow.
+   */
   retryMs = 100,
   tickMs = 20,
   line = { gapMs: 0, lookMs: 20 } as LineTimes,
@@ -243,7 +247,8 @@ test('a chat that a limit stopped goes on by itself after the reset, once', asyn
   })
   const chat = await task()
   await chat.say()
-  await chat.stands()
+  // It may have gone on already by the time that a slow computer looks.
+  await vi.waitFor(() => expect(chat.waits()).toHaveLength(1), PATIENTLY)
   const until = known.get('Saya')?.windows[0]?.resetsAt
   expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until }])
   await chat.done()
@@ -756,17 +761,25 @@ test('with another login allowed, it goes on with the one that resets first, and
     Saya: { windows: [session(100, now + 6 * HOUR)] },
     // Its CLI had said that something is left, so the turn went on there, and met the end of its week.
     YEC: { windows: [week(100, now + 4 * DAY)], says: () => [week(95, now + 4 * DAY)] },
+    // The user has paused this one, so it is not taken, whatever it has left.
+    Mine: { windows: [week(0, now + 5 * DAY)] },
   }
-  const { task, clock, becomes, client, idOf } = await world({ logins, settings: { autoSwitch: true } })
+  const { task, clock, plan, becomes, client, idOf } = await world({
+    // As in the app: YEC is not tried again before its CLI is asked below, however slow this computer is.
+    ...{ logins, settings: { autoSwitch: true }, retryMs: 30 * MINUTE },
+  })
+  await client().request('account.pause', { id: idOf('Mine'), pause: { from: now, until: null } })
   const chat = await task()
   await chat.say()
   await chat.stands()
+  expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until: now + 6 * HOUR }])
   becomes('YEC', { says: undefined })
   await client().request('account.check', { id: idOf('YEC') })
   clock.ahead += 6 * HOUR + MINUTE
   await chat.done()
   expect(chat.started().at(-1)).toMatchObject({ accountId: idOf('Saya'), text: CONTINUE })
   expect(chat.notes().at(-1)?.text).toBe('Saya has something left before YEC, so this chat goes on with it.')
+  expect(plan.told.map(({ account }) => account)).toEqual(['Saya', 'YEC', 'Saya'])
 })
 
 test('it never goes on with an API key or a login that the user did not allow', async () => {
@@ -775,7 +788,8 @@ test('it never goes on with an API key or a login that the user did not allow', 
     logins: { Saya: { windows: [session(100, now + 5 * HOUR)] }, YEC: { windows: [session(0, now + HOUR)] } },
   })
   const key = { secret: 'sk-test-0123456789', budget: 50 }
-  await client().request('account.add', { id: randomUUID(), family: 'claude', label: 'Paid', key })
+  const { id } = await client().request('account.add', { id: randomUUID(), family: 'claude', label: 'Paid', key })
+  await client().request('account.check', { id }) // it could work as well as a login
   const chat = await task()
   await chat.say()
   await chat.stands()
@@ -786,9 +800,11 @@ test('it never goes on with an API key or a login that the user did not allow', 
   becomes('YEC', { windows: [session(100, now + HOUR)] })
   await client().request('account.check', { id: idOf('YEC') })
   await client().request('settings.set', { autoSwitch: true })
+  const other = { accountId: idOf('YEC'), until: now + HOUR }
+  await vi.waitFor(() => expect(chat.waits().at(-1)).toMatchObject(other), PATIENTLY)
   await settled()
   expect(plan.told.map(({ account }) => account)).toEqual(['Saya'])
-  expect(chat.waits().at(-1)).toMatchObject({ accountId: idOf('YEC'), until: now + HOUR })
+  expect(chat.waits().at(-1)).toMatchObject(other)
 })
 
 test('the limit of one model holds up only what works with that model', async () => {
