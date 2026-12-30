@@ -2,6 +2,7 @@ import {
   type Change,
   type Chat,
   type ChatEvent,
+  type ChatPart,
   type Decision,
   type Device,
   type DeviceSigner,
@@ -18,6 +19,7 @@ import {
   ServerMessage,
   type Subject,
   type Turn,
+  type Wanted,
   WORDS,
   type Workspace,
 } from '@vecdo/protocol'
@@ -41,6 +43,8 @@ export class EngineClient {
   readonly #listeners = new Map<string, (event: ChatEvent) => void>()
   /** Whether the engine knows `chat.unwatch`. One from before it is asked once. */
   #unwatches = true
+  /** The same of `chat.part`. */
+  #parts = true
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   readonly #terminalListeners = new Set<(message: TerminalMessage) => void>()
@@ -204,6 +208,21 @@ export class EngineClient {
       })
       this.#socket.send(JSON.stringify(proof ? { id, method, params, proof } : { id, method, params }))
     })
+  }
+
+  /**
+   * The part of a chat that ends with the event `until`, so that a long one opens with its end (`chat.part`). `watch`
+   * goes on after it. `null`: the engine is from before the parts, and gives a chat only with all of its events.
+   */
+  async part(chatId: string, until: number, wanted: Wanted): Promise<ChatPart | null> {
+    if (!this.#parts) return null
+    try {
+      return await this.request('chat.part', { chatId, until, wanted })
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'invalid') throw error
+      this.#parts = false
+      return null
+    }
   }
 
   /**

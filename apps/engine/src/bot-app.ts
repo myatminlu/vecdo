@@ -27,7 +27,7 @@ import { wordsOf } from './asks.ts'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
 import { timeOf } from './follow-ups.ts'
-import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
+import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { APP, type AppThing, type Does, REQUESTS } from './in-their-place-table.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
@@ -111,7 +111,7 @@ type Json = z.core.JSONSchema.BaseSchema
 type Args = Record<string, unknown>
 
 /** What only the engine does itself, because the request alone would write down that the user did it. */
-type Works = { [D in Does]?: (turn: Turn, params: never) => unknown }
+type Works = { [D in Does]?: (turn: Turn, params: never, because: Because) => unknown }
 
 export class BotApp {
   readonly #store: Store
@@ -139,11 +139,13 @@ export class BotApp {
         }
         return state
       },
-      'pause.resume': async (_: Turn, params: Params<'pause.resume'>) => {
-        const all = await parts.pauses.resume(params)
+      'pause.resume': async (_: Turn, params: Params<'pause.resume'>, because: Because) => {
+        // Of "all that I started today" the bot named the tasks. So as with "Resume all" nobody chose the account of each.
+        const chosen = because.by === 'words' && because.named === true
+        const all = await parts.pauses.resume(params, { chosen })
         if (all.keys.length === 0 || params.keys !== undefined) return all
         // Nothing went on, because some of them cost money. All others do, and these are the user's.
-        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false })
+        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false }, { chosen })
         return {
           ...rest,
           keys: all.keys,
@@ -213,13 +215,13 @@ export class BotApp {
       : this.#given(does as Method, params, task)
     const drops = does === 'bot.dropLeft' ? this.#drops(wanted as Params<'bot.dropLeft'>) : null
     const given = drops?.given ?? wanted
-    const work = this.#works[does] as ((turn: Turn, params: unknown) => unknown) | undefined
+    const work = this.#works[does] as ((turn: Turn, params: unknown, because: Because) => unknown) | undefined
     const before = await this.#before(turn, does, given)
     const access = isAccess(does, given) ? await this.#access(given as Params<'settings.set'>) : null
     const known = access?.known ?? drops?.known
     const { result, because } = await this.#refusing(() =>
       this.#place.do(turn, does, given as never, {
-        ...(work ? { work: () => work(turn, given) } : {}),
+        ...(work ? { work: (because) => work(turn, given, because) } : {}),
         ...(before ? { before } : {}),
         ...(known ? { known } : {}),
       }),

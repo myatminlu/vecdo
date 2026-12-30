@@ -1,0 +1,172 @@
+/*
+ * The one filter of the app (Filter.tsx). Every rule about a button has two classes, so that it counts more than what the
+ * sidebar says about each button in it.
+ */
+
+/* Above a list, as high as the choice of a setting, and round like it. */
+.filter {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 320px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: var(--bg-control);
+}
+
+/* Something is chosen: the line that also marks the tab that is open. */
+.on {
+  border-color: var(--line-focus);
+}
+
+/* A chip under a heading. There it is only while something is chosen, so it needs no line. */
+.small {
+  max-width: 100%;
+  height: 20px;
+  border: none;
+  border-radius: 6px;
+}
+
+.filter .value {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 10px;
+  border: none;
+  border-radius: 13px;
+  background: transparent;
+}
+
+.on .value {
+  padding-right: 4px;
+}
+
+.small .value {
+  gap: 4px;
+  padding: 0 1px 0 7px;
+  border-radius: 6px;
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.name {
+  composes: ui soft from "../type.module.css";
+  min-width: 0;
+  margin-block: -4px;
+  padding-block: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* How many more are chosen is never cut: without it, one name would look like all of the filter. */
+.more {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.on .name,
+.on .more {
+  color: var(--text-main);
+}
+
+.small .name,
+.small .more {
+  color: var(--text-soft);
+  font: 400 12px / 18px var(--font-ui);
+}
+
+/* While its list is open. */
+.value[aria-expanded="true"] .name {
+  color: var(--text-main);
+}
+
+.filter .clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 13px;
+  background: transparent;
+}
+
+.small .clear {
+  width: 18px;
+  border-radius: 6px;
+}
+
+.filter .value:hover,
+.filter .clear:hover {
+  background: var(--line-card);
+}
+
+.filter .value:focus-visible,
+.filter .clear:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -1px;
+}
+
+/* Under a heading, with "Clear" at the end of the first line, so that it never takes a line of its own. */
+.chips {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* The chips are in one line, and in another only where their names need it. */
+.each {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* A press in words, like "Clear" after the chips. */
+.words {
+  composes: meta quiet from "../type.module.css";
+}
+
+.chips .words,
+.out .words {
+  flex: none;
+  padding: 1px 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.chips .words:hover,
+.out .words:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.chips .words:focus-visible,
+.out .words:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -1px;
+}
+
+/* At the end of a list: how much of it is not shown. */
+.out {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 6px 2px 10px;
+}
+
+.outCount {
+  composes: meta quiet cut from "../type.module.css";
+  flex: 1;
+}

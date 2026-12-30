@@ -69,6 +69,8 @@ export interface UsageInput {
   charged: UsageCharge[]
   /** Only what this account did. */
   only: string | null
+  /** Only what was done in these columns, by their places. Without them, in all. */
+  columns?: readonly number[] | undefined
 }
 
 /** One thing that was done, by one account, in one column. */
@@ -205,8 +207,9 @@ export function countUsage(input: UsageInput): Usage {
   const accounts = new Map<string, UsageAmount>()
   const models = new Map<string, { family: Family; model: string; amount: UsageAmount }>()
   for (const piece of piecesOf(input)) {
-    const column = columns[columnOf(input.edges, piece.at)]
-    if (!column) continue
+    const place = columnOf(input.edges, piece.at)
+    const column = columns[place]
+    if (!column || input.columns?.includes(place) === false) continue
     const account = input.accounts.get(piece.accountId)
     const group: UsageGroup = !account ? 'echo' : account.kind === 'key' ? 'key' : account.family
     add(column, piece, group)

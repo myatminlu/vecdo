@@ -1,9 +1,11 @@
-import { ago } from '@vecdo/protocol'
+import type { EngineClient } from '@vecdo/client'
+import { ago, type ChatEvent } from '@vecdo/protocol'
+import { useEffect, useMemo, useState } from 'react'
 import iconFile from '../assets/icon-file-14.svg'
 import { Icon } from '../parts/parts.tsx'
 import { stateOf } from '../project/plan.ts'
 import type { FamilyQuestion, Member } from '../shell/lead.ts'
-import type { Plan } from './family.ts'
+import { type Plan, plansOf } from './family.ts'
 import styles from './TasksTool.module.css'
 
 /**
@@ -14,7 +16,7 @@ import styles from './TasksTool.module.css'
 export function TasksTool({
   members,
   questions,
-  plans,
+  pages,
   doing,
   onOpen,
   onMessage,
@@ -25,7 +27,8 @@ export function TasksTool({
   members: Member[]
   /** What waits in the main chat, in the order the user answers it. */
   questions: FamilyQuestion[]
-  plans: Plan[]
+  /** What is read of the main chat and of each task, whose pages the list has. */
+  pages: PagesOf[]
   /** What each task does now or said last, by its workspace. */
   doing: ReadonlyMap<string, string>
   onOpen: (workspaceId: string) => void
@@ -35,6 +38,7 @@ export function TasksTool({
   onAnswer: (order: number) => void
   onPlan: (plan: Plan) => void
 }) {
+  const plans = usePlans(pages)
   return (
     <div className={styles.tool}>
       <p className={styles.heading}>In the order they were made</p>
@@ -86,5 +90,41 @@ export function TasksTool({
         </button>
       ))}
     </div>
+  )
+}
+
+/** What is read of one chat of a main chat, after the event `start`. `member`: none for the main chat itself. */
+interface PagesOf {
+  client: EngineClient
+  chatId: string
+  member: Member | null
+  start: number
+  events: readonly ChatEvent[]
+}
+
+/** The pages of all of these chats: of what is read of each, and of what is before that, which is asked once. */
+function usePlans(chats: PagesOf[]): Plan[] {
+  /** By chat, up to which event it was asked. */
+  const [older, setOlder] = useState<Record<string, { until: number; events: ChatEvent[] }>>({})
+  const missing = chats.filter(({ chatId, start }) => start > (older[chatId]?.until ?? 0))
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the chats are in the key
+  useEffect(() => {
+    for (const { client, chatId, start: until } of missing) {
+      client.request('chat.pages', { chatId, until }).then(
+        (events) => setOlder((known) => ({ ...known, [chatId]: { until, events } })),
+        // Without them the list has the pages of what is read.
+        () => {},
+      )
+    }
+  }, [missing.map(({ chatId, start }) => `${chatId}:${start}`).join()])
+  return useMemo(
+    () =>
+      plansOf(
+        chats.map(({ chatId, member, start, events }) => ({
+          member,
+          events: [...(older[chatId]?.events.filter(({ seq }) => seq <= start) ?? []), ...events],
+        })),
+      ),
+    [chats, older],
   )
 }

@@ -73,6 +73,7 @@ import {
   type NetworkHost,
   type News,
   OLD_BRAKES,
+  ONLY_THERE,
   type Params,
   type Passed,
   type PassedOn,
@@ -1843,7 +1844,7 @@ export class Store {
   }
 
   /** What agents did between the edges, see `usage.get`. */
-  usage({ edges, accountId }: Params<'usage.get'>, now = Date.now()): Usage {
+  usage({ edges, accountId, columns }: Params<'usage.get'>, now = Date.now()): Usage {
     const from = edges[0] ?? 0
     const to = edges.at(-1) ?? 0
     const place = { workspaceId: workspaces.id, projectId: workspaces.projectId }
@@ -1944,7 +1945,7 @@ export class Store {
       titles.set(chat.workspaceId, chat.title) // the oldest chat of a task comes last and stays
     }
     return countUsage({
-      ...{ edges, now, tasks: titles, turns: [...byTurn.values()], decider, said, charged },
+      ...{ edges, columns, now, tasks: titles, turns: [...byTurn.values()], decider, said, charged },
       accounts: new Map(
         known.map(({ id, label, family, kind }): [string, UsageAccount] => [id, { id, label, family, kind }]),
       ),
@@ -2448,7 +2449,7 @@ export class Store {
     return this.#db
       .select({ turnId: events.turnId, event: events.event })
       .from(events)
-      .where(and(eq(events.chatId, chatId), sql`${events.event} ->> '$.type' = 'task.moved'`))
+      .where(and(eq(events.chatId, chatId), isKind('task.moved')))
       .orderBy(asc(events.seq))
       .all()
       .flatMap(({ turnId, event }) => (event.type === 'task.moved' ? [{ ...event, turnId }] : []))
@@ -2839,6 +2840,20 @@ export class Store {
     else
       this.#resting.set(chatId, { ...before, rests: null, ...(event.type === 'message.added' ? { asked: null } : {}) })
     return before.rests !== null
+  }
+
+  /** The tasks with a chat that waits for its turn to go on by itself (`setLined`), by their ids. */
+  linedTasks(): Set<string> {
+    if (this.#lined.size === 0) return new Set()
+    const ofThem = inArray(chats.id, [...this.#lined.keys()])
+    return new Set(
+      this.#db
+        .select({ id: chats.workspaceId })
+        .from(chats)
+        .where(ofThem)
+        .all()
+        .map(({ id }) => id),
+    )
   }
 
   /** Where a chat is in the line of those that go on by themselves (`start-line.ts`), `null` when it is not in it. */
@@ -3252,6 +3267,21 @@ export class Store {
       .map(({ turn }) => turn)
   }
 
+  /** The first and the last turn of a task. `null`: it has none. */
+  endsOfTurns(workspaceId: string): [first: Turn, last: Turn] | null {
+    const end = (order: SQL) =>
+      this.#db
+        .select({ turn: turns })
+        .from(turns)
+        .innerJoin(chats, eq(turns.chatId, chats.id))
+        .where(eq(chats.workspaceId, workspaceId))
+        .orderBy(order)
+        .limit(1)
+        .get()?.turn
+    const [first, last] = [end(asc(turns.createdAt)), end(desc(turns.createdAt))]
+    return first && last ? [first, last] : null
+  }
+
   /** The newest turns of a chat, the newest first. `before`: only those that came before this one. */
   lastTurns(chatId: string, most: number, before: string | null = null): Turn[] {
     const at = sql`(${turns.createdAt}, ${turns}.rowid)`
@@ -3409,11 +3439,7 @@ export class Store {
       .select({ turnId: events.turnId })
       .from(events)
       .where(
-        and(
-          eq(events.chatId, chatId),
-          sql`json_extract(${events.event}, '$.type') = 'message.added'`,
-          sql`json_extract(${events.event}, '$.id') = ${id}`,
-        ),
+        and(eq(events.chatId, chatId), isKind('message.added'), sql`json_extract(${events.event}, '$.id') = ${id}`),
       )
       .get()
     return row && this.findTurn(row.turnId)
@@ -3597,7 +3623,7 @@ export class Store {
   }
 
   /** What went on without a question, the newest first. A page never ends between two of the same moment. */
-  listPassed({ projectId, chatId, before, search = '', limit = 100 }: Params<'passed.list'>): {
+  listPassed({ projectId, projectIds, chatId, before, search = '', limit = 100 }: Params<'passed.list'>): {
     passed: Passed[]
     more: boolean
   } {
@@ -3608,6 +3634,7 @@ export class Store {
     }
     const wanted = [
       projectId === undefined ? undefined : eq(passed.projectId, projectId),
+      projectIds === undefined ? undefined : inArray(passed.projectId, projectIds),
       chatId === undefined ? undefined : eq(passed.chatId, chatId),
       ...searchWords(search).map(has),
     ]
@@ -3792,7 +3819,7 @@ export class Store {
 
   /**
    * `deleted`: also those of deleted tasks, which are gone for everyone, but whose answers the notes of the project keep
-   * (`listProjectDecisions`).
+   * (`listAnswers`).
    */
   listDecisions(filter: {
     status?: Decision['status'] | undefined
@@ -3891,14 +3918,20 @@ export class Store {
     this.#db.insert(learned).values(row).onConflictDoUpdate({ target: learned.id, set: row }).run()
   }
 
-  /** The answered decisions in all tasks of a project, oldest first. */
-  listProjectDecisions(projectId: string): (Decision & { workspaceId: string; task: string })[] {
+  /**
+   * The answered questions of all tasks of a project, or of one of them, the oldest first, also of tasks that are deleted
+   * since. Not the permissions, of which a project has thousands.
+   */
+  listAnswers(projectId: string, workspaceId?: string): (Decision & { workspaceId: string; task: string })[] {
+    const answered = and(eq(decisions.status, 'answered'), eq(decisions.category, 'question'))
     return this.#db
       .select({ decision: decisions, workspace: workspaces })
       .from(decisions)
       .innerJoin(chats, eq(decisions.chatId, chats.id))
       .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
-      .where(and(eq(workspaces.projectId, projectId), eq(decisions.status, 'answered')))
+      .where(
+        and(eq(workspaces.projectId, projectId), workspaceId ? eq(workspaces.id, workspaceId) : undefined, answered),
+      )
       .orderBy(asc(decisions.createdAt))
       .all()
       .map(({ decision, workspace }) => ({
@@ -5517,6 +5550,41 @@ export class Store {
       .all()
   }
 
+  /** The newest events of a chat up to `until`, the newest first. */
+  readEventsBack(chatId: string, until: number, limit: number): ChatEvent[] {
+    return this.#db
+      .select()
+      .from(events)
+      .where(and(eq(events.chatId, chatId), lte(events.seq, until)))
+      .orderBy(desc(events.seq))
+      .limit(limit)
+      .all()
+  }
+
+  /** What a turn had up to `until` that a part of its chat needs which begins after that (`ONLY_THERE`). */
+  readNeededAfter(turnId: string, until: number): ChatEvent[] {
+    const type = sql`json_extract(${events.event}, '$.type')`
+    return this.#db
+      .select()
+      .from(events)
+      .where(and(eq(events.turnId, turnId), lte(events.seq, until), notInArray(type, [...ONLY_THERE])))
+      .orderBy(asc(events.seq))
+      .all()
+  }
+
+  /**
+   * The pages that agents showed in a chat up to `until`. By how the words of an event begin, which takes 1 ms for 20,000
+   * events: to read each of them as JSON takes three times that.
+   */
+  readPages(chatId: string, until: number): ChatEvent[] {
+    return this.#db
+      .select()
+      .from(events)
+      .where(and(eq(events.chatId, chatId), lte(events.seq, until), sql`${events.event} like '{"type":"artifact"%'`))
+      .orderBy(asc(events.seq))
+      .all()
+  }
+
   /** The events of one turn. */
   readTurn(turnId: string): TurnEvent[] {
     const ofTurn = this.#db.select({ event: events.event }).from(events).where(eq(events.turnId, turnId))
@@ -5524,6 +5592,20 @@ export class Store {
       .orderBy(asc(events.seq))
       .all()
       .map(({ event }) => event)
+  }
+
+  /** The events of some kinds in the turns of a task, by their turns: a few of the thousands that a long one has. */
+  readKinds(workspaceId: string, kinds: readonly TurnEvent['type'][]): Map<string, TurnEvent[]> {
+    const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
+    const rows = this.#db
+      .select({ turnId: events.turnId, event: events.event })
+      .from(events)
+      .where(and(inArray(events.chatId, ofTask), or(...kinds.map(isKind))))
+      .orderBy(asc(events.chatId), asc(events.seq))
+      .all()
+    return new Map(
+      [...Map.groupBy(rows, ({ turnId }) => turnId)].map(([turnId, all]) => [turnId, all.map(({ event }) => event)]),
+    )
   }
 
   /** Which of these chats an agent stopped, and not the user: the agent of another task, or Vecdo Bot. By their ids. */
@@ -5853,6 +5935,9 @@ function windowOf(tx: Pick<ReturnType<typeof drizzle>, 'select'>, model: string)
 
 /** Steps after which the agent answers anew: what it did, and what Vecdo checked and reviewed after its answer. */
 const ANSWERS_ANEW = new Set<TurnEvent['type']>(['tool.started', 'skill.used', 'check.finished', 'review.finished'])
+
+/** Whether an event is of a kind, by how its JSON begins: SQLite tells it without reading all of it. */
+const isKind = (type: TurnEvent['type']) => sql`${events.event} like ${`{"type":"${type}"%`}`
 
 /**
  * The last answer of the agent in a turn, like the report after a review of its fixes, without the answers before.

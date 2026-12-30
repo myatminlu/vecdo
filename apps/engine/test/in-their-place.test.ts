@@ -45,6 +45,8 @@ function setup({
   stoppedAt = 0,
   /** Whether a question of the bot waited while they wrote. */
   waits = false,
+  /** The chats whose task is paused. All others work. */
+  paused = [] as string[],
   /** What GitHub said of the pull requests of the tasks. */
   pulls = { list: [] as object[], others: [] as object[], silent: null },
 } = {}) {
@@ -54,7 +56,11 @@ function setup({
     { id: OURS.chat, workspaceId: OURS.workspace, title: 'Fix the login' },
     { id: THEIRS.chat, workspaceId: THEIRS.workspace, title: 'Voice' },
     { id: BOT_CHAT, workspaceId: id(3), title: 'Vecdo Bot' },
-  ]
+  ].map((chat, n) => {
+    const status = paused.includes(chat.id) ? 'paused' : 'running'
+    const lastTurn = { ...by, id: chat.id, status, createdAt: NOW, endedAt: null }
+    return { ...chat, status, lastTurn, createdAt: NOW - n }
+  })
   const workspaces = [
     { id: OURS.workspace, name: 'Fix the login', projectId: SHOP, archivedAt: null },
     { id: THEIRS.workspace, name: 'Voice of the app', projectId: SHOP, archivedAt: null },
@@ -93,6 +99,17 @@ function setup({
     ],
     findLocal: (one: string) => (one === id(62) ? { projectId: HOME } : undefined),
     ledByBot: (one: string) => one === OURS.chat,
+    ledChats: () => new Set([OURS.chat]),
+    getPause: () => ({ all: null, pausing: {} }),
+    goesOnAs: (turn: object) => turn,
+    readTurn: (one: string) => [
+      {
+        type: 'turn.paused',
+        kept: 0,
+        ...(one === OURS.chat ? { by: 'account' } : { by: 'user', why: 'It asked too often.' }),
+      },
+    ],
+    getAccount: () => ({ id: LOGIN, label: 'Work', family: 'claude' }),
     listBotLog: () => [{ at: NOW, text: 'Give the voice task another name' }],
     getPulls: () => pulls,
   }
@@ -617,6 +634,90 @@ test('to let everything go on, their words have to say everything', async () => 
   await all.place.do(all.turn, 'pause.resume', params, { work })
   const one = setup({ events: [wrote('Resume the login task')], says: 'no' })
   expect((await refused(one.place.do(one.turn, 'pause.resume', params, { work }))).how).toBe('write')
+  expect(work).toHaveBeenCalledOnce()
+})
+
+test('of words that may mean fewer than all the check sees which tasks it takes, and the bot hears what they are', async () => {
+  const words = 'Resume all tasks started today'
+  const all = { id: id(70), chatIds: null }
+  const work = vi.fn((_: unknown) => 'goes on')
+  const paused = [OURS.chat, THEIRS.chat]
+  const ours = `- ${OURS.chat.slice(0, 8)} "Fix the login" in "Shop", led by Vecdo Bot, begun `
+  const theirs = `- ${THEIRS.chat.slice(0, 8)} "Voice of the app" in "Shop", led by the owner, begun `
+
+  const no = setup({ events: [wrote(words)], says: 'no', paused })
+  const may = await refused(no.place.do(no.turn, 'pause.resume', all, { work }))
+  const told = no.checked.mock.calls[0]?.[1] as (Told & { what: string }) | undefined
+  expect(told?.what).toMatch(/^Let paused tasks go on: all of them, in every project/)
+  expect(told?.facts.join('\n')).toMatch(/which it takes: 2\n[\s\S]*which it leaves alone: 0$/m)
+  // "Vecdo Bot" at the beginning of their words is most often only whom they write to, which the check cannot know.
+  expect(told?.facts.join('\n')).toContain('They wrote this to Vecdo Bot itself')
+  expect(may).toMatchObject({
+    how: 'write',
+    why: expect.stringContaining('the owner wrote “resume all tasks started today”, which may mean fewer'),
+  })
+  for (const each of [ours, theirs]) expect(may.why).toContain(each)
+  expect(work).not.toHaveBeenCalled()
+
+  // Those that the bot found for these words, with what it leaves alone. The user did not name them.
+  const some = setup({ events: [wrote(words)], paused })
+  await some.place.do(some.turn, 'pause.resume', { ...all, chatIds: [THEIRS.chat] }, { work })
+  const facts = some.checked.mock.calls[0]?.[1].facts.join('\n') ?? ''
+  expect(facts).toContain(`which it takes: 1\n${theirs}`)
+  expect(facts).toContain(`which it leaves alone: 1\n${ours}`)
+  expect(facts).toMatch(/^- .*"Voice of the app".* with Work \(Claude\), opus, last turn .* to now, paused by Vecdo$/m)
+  expect(facts).toMatch(/^- .*"Fix the login".*, paused by Vecdo, with its login$/m)
+  expect(work.mock.lastCall?.[0]).toEqual({ by: 'words', messageId: TURN, words, at: NOW })
+  // What works is nothing that could go on, and the bot itself is none of its tasks.
+  const none = setup({ events: [wrote(words)], paused: [BOT_CHAT] })
+  await none.place.do(none.turn, 'pause.resume', all, { work })
+  expect(none.checked.mock.calls[0]?.[1].facts.join('\n')).toMatch(/which it takes: 0\n.*which it leaves alone: 0$/m)
+  // Those that they name themselves need no check.
+  const named = setup({ events: [wrote('Resume the voice task')], paused, says: 'no' })
+  await named.place.do(named.turn, 'pause.resume', { ...all, chatIds: [THEIRS.chat] }, { work })
+  expect(work.mock.lastCall?.[0]).toMatchObject({ words: 'Resume the voice task', named: true })
+  expect(named.checked).not.toHaveBeenCalled()
+  const plain = setup({ events: [wrote('Resume all')], paused, says: 'no' })
+  await plain.place.do(plain.turn, 'pause.resume', all, { work })
+  expect(work.mock.lastCall?.[0]).not.toHaveProperty('named')
+  expect(plain.log[0]).toContain('Let paused tasks go on: all of them, in every project')
+
+  // Of a pause what works is listed, and what it leaves out stays.
+  const stop = setup({ events: [wrote('Pause all tasks but the login')], says: 'no' })
+  const but = { ...all, except: [OURS.chat] }
+  const left = await refused(stop.place.do(stop.turn, 'pause.start', but, { work }))
+  const leaves = stop.checked.mock.calls[0]?.[1] as (Told & { what: string }) | undefined
+  expect(leaves?.what).toMatch(/^Pause tasks: all that work, .* goes on again, but for the task “Fix the login”$/)
+  expect(left.why).toContain('the owner wrote “pause all tasks but the login”')
+  expect(left.why).toMatch(/which it takes: 1\n.*"Voice of the app"[\s\S]*which it leaves alone: 1\n.*"Fix the login"/)
+  // Where the user presses it, they hear which ones it is about.
+  const off = setup({ events: [wrote(words)], paused, full: false })
+  const card = await refused(off.place.do(off.turn, 'pause.resume', all, { work }))
+  expect(card).toMatchObject({
+    how: 'card',
+    why: expect.stringContaining('the owner wrote “resume all tasks started today”, which may mean fewer'),
+  })
+  expect(card.why).not.toContain(ours)
+  // Words that ask for nothing of the kind mean no fewer ones.
+  const asks = setup({ events: [wrote('What is paused?')], says: 'no', paused })
+  expect((await refused(asks.place.do(asks.turn, 'pause.resume', all, { work }))).why).not.toContain('may mean fewer')
+  expect(work).toHaveBeenCalledTimes(4)
+})
+
+test('what they wrote before they paused everything says nothing about a "Resume all" after it', async () => {
+  const events = [
+    wrote('Look at Shop and pause all'),
+    { type: 'message.added', id: id(71), text: 'Resume all' } as const,
+  ]
+  const work = vi.fn()
+  const params = { id: id(70), chatIds: null }
+  const since = setup({ events, says: 'no', pausedAt: (chat) => (chat === null ? NOW : null) })
+  await since.place.do(since.turn, 'pause.resume', params, { work })
+  expect(since.checked).not.toHaveBeenCalled()
+  // Without a pause between them the first one may say of what it is all.
+  const both = setup({ events, says: 'no' })
+  await refused(both.place.do(both.turn, 'pause.resume', params, { work }))
+  expect(both.checked).toHaveBeenCalledOnce()
   expect(work).toHaveBeenCalledOnce()
 })
 
