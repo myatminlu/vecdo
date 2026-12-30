@@ -748,7 +748,8 @@ function lineConcerns(
       // asked in the line of the agent itself, like in sh -c, but not in a file of its own, where it is usual (S-10).
       // For whoever is shown what runs, not of ( … ) > "$LOG", which has no word of its own but the name of its output.
       const isCall = dialect === 'sh' && (!standing || ownWords(call).own.length > 0)
-      const named = isCall ? namedByVariable(call, command) : undefined
+      const given = isCall ? namedByVariable(call, command) : undefined
+      const named = isCall && given === undefined ? namedByInput(call, at) : given
       const judge = () => concernsOf(named ?? '', folders, at.folder, depth + 1, computer, dialect, doubtful)
       if (typeof named === 'string') found.push(...(standing ? each(call, judge) : judge()))
       else if (named === null && depth === 0) {
@@ -2965,7 +2966,8 @@ function concernsOfPackageItself(program: string, args: string[], at: Place, dep
     return distinct([...(line === null ? [] : judge(line)), ...(program !== 'npm' && script ? judge(script) : [])])
   }
   // --dry-run publishes nothing, but its scripts still run, like prepack of npm publish --dry-run.
-  const own = args.includes('--dry-run') ? null : (registry(words, place) ?? byName([name], place))
+  const said = ONLY_CHECKS.test(name) ? [] : [name]
+  const own = args.includes('--dry-run') ? null : (registry(words, place) ?? byName(said, place))
   const owns = (own === null ? [] : Array.isArray(own) ? own : [own]).map((concern) => ({
     ...concern,
     rule: concern.rule ?? [program, ...args].join(' '),
@@ -3832,15 +3834,19 @@ function fedOf(call: Call, path: string, at: Place): string[] | null | undefined
 
 /**
  * Whether xargs runs the program with words from its input: then whether they take the place of a word of its own, like
- * xargs -I{} sh -c '{}', and whether they come from a file, like xargs -a list.txt.
+ * xargs -I{} sh -c '{}', and of which letters in it, and whether they come from a file, like xargs -a list.txt.
  */
-function xargsOf(call: Call, path: string): { replaces: boolean; fromFile: boolean } | null {
+function xargsOf(call: Call, path: string): { replaces: boolean; stands: string | null; fromFile: boolean } | null {
   const before = call.words.slice(0, Math.max(0, call.words.indexOf(path)))
   const at = before.findIndex((word) => programOf(word) === 'xargs')
   if (at < 0) return null
   const options = before.slice(at + 1)
+  const replacing = options.findIndex((word) => /^(-[IiJ]|--replace)/.test(word))
+  // -I x and -Ix, and -i and --replace, which take {} where they name nothing.
+  const own = options[replacing]?.replace(/^(-[IiJ]|--replace=?)/, '') ?? null
   return {
-    replaces: options.some((word) => /^(-[IiJ]|--replace)/.test(word)),
+    replaces: replacing >= 0,
+    stands: own === '' ? (/^-[IJ]$/.test(options[replacing] ?? '') ? (options[replacing + 1] ?? '') : '{}') : own,
     fromFile: options.some((word) => /^(-a|--arg-file)(=|$)/.test(word) || /^-a./.test(word)),
   }
 }
@@ -4990,6 +4996,10 @@ export const HAS_COMMANDS: ReadonlySet<string> = new Set(
   doppler security systemctl`.split(/\s+/),
 )
 
+/** Options of npm, pnpm, yarn and bun that take no value, so that what comes after them is the command. */
+const PACKAGE_FLAGS =
+  /^(?:-[sgrDPEO]+|--(?:silent|quiet|verbose|recursive|global|workspace-root|workspaces|if-present|offline|prefer-offline|parallel|stream|bun|json|yes|force|ignore-scripts|frozen-lockfile|no-[\w-]+))$/
+
 /**
  * The command of a program with commands, after its own options, like push of git -C x push: the first word that is
  * no option nor follows one, like s3 of aws --profile prod s3 rm.
@@ -4999,7 +5009,26 @@ function verbOf(program: string, args: string[]): string | undefined {
   if (program === 'git') return gitParts(args, { workspace: [], folder: '', computer: false, dialect: 'sh' }).command
   if (program === 'docker' || program === 'podman') return args[dockerGlobals(args, 0).next]
   if (program === 'kubectl' || program === 'oc') return kubectlWords(args)[0]
-  return args.find((arg, n) => !arg.startsWith('-') && !/^-[^=]*$/.test(args[n - 1] ?? ''))
+  // Like check of pnpm -s check, and of cargo +nightly check.
+  const isPackages = /^(?:npm|pnpm|yarn|bun)$/.test(program)
+  const words = program === 'cargo' && args[0]?.startsWith('+') ? args.slice(1) : args
+  const mayTake = (option = '') => /^-[^=]*$/.test(option) && !(isPackages && PACKAGE_FLAGS.test(option))
+  return words.find((arg, n) => !arg.startsWith('-') && !mayTake(words[n - 1]))
+}
+
+/**
+ * A call whose command xargs takes from what comes in, like push of echo push origin main | xargs git: the call as a
+ * line with these words, `null` where Vecdo cannot read them first, like from a file, and `undefined` where it is not so.
+ */
+function namedByInput(call: Call, at: Place): string | null | undefined {
+  const { path, args, inner } = ownWords(call).ran
+  const program = nameOfProgram(path, 'sh')
+  const xargs = inner === null && HAS_COMMANDS.has(program) ? xargsOf(call, path) : null
+  if (xargs === null) return undefined
+  const verb = verbOf(program, args)
+  if (verb) return xargs.stands !== null && verb.includes(xargs.stands) ? null : undefined
+  const fed = xargs.replaces ? null : fedOf(call, path, at)
+  return fed ? wordsShown([path, ...args, ...fed]) : null
 }
 
 /**
@@ -5010,15 +5039,37 @@ function verbOf(program: string, args: string[]): string | undefined {
  * neither is a variable.
  */
 function namedByVariable(call: Call, line: string): string | null | undefined {
+  // Without the files that it reads and writes, as "$log" of pnpm -s test > "$log" is no command of pnpm.
+  const { own, ran } = ownWords(call)
   // Once for the same words in a line, as each call of a long line read them again, as the review of 9b42fc4 found.
-  return once(`named by variable ${call.words.join('\0')}`, line, () => namedByVariableOf(call, line))
+  return once(`named by variable ${own.join('\0')}`, line, () => namedByVariableOf(own, ran, line))
 }
 
-function namedByVariableOf(call: Call, line: string): string | null | undefined {
+/** How many lines the words of loops may make of one call, see `namedByVariableOf`. */
+const MOST_LOOPED = 40
+/** The words of a value that a shell only splits, and reads nothing else in. */
+const PLAIN_VALUE = /^[\w@%+=:,./\s-]*$/
+
+/**
+ * The words that the loops of a line give a variable, with the values that it has besides, like status and log of
+ * for c in status log; do git $c; done: `null` where Vecdo cannot tell all of them, `undefined` where no loop has it.
+ */
+function loopedValues(name: string, line: string): string[] | null | undefined {
+  const words = forLists(name, line)
+  if (words?.length === 0) return undefined
+  if (words === null || setsOtherwise(name, line.replace(forLoopsOf(name), ' '))) return null
+  const values = [...new Set([...words, ...valuesOfWhole(name, line)])]
+  return values.every((value) => PLAIN_VALUE.test(value)) ? values : null
+}
+
+function namedByVariableOf(
+  given: readonly string[],
+  ran: ReturnType<typeof runs>,
+  line: string,
+): string | null | undefined {
   const variable = /[$`]/
   // A glob, like /usr/bin/gi? or g[i]t, which the shell makes the name of a file, as the review of c8796fd found (B7).
   const glob = /[*?]|\[[^\]]+\]/
-  const ran = runs(call.words)
   if (ran.inner !== null) return undefined
   // $(which node) x.js is node x.js. Without quotes the reader leaves $(), told only where the line has no other $(…).
   const bare = ran.path === '$()' && line.split('$(').length === 2 ? /\$\([^$`]*$/.exec(line)?.[0] : undefined
@@ -5028,65 +5079,87 @@ function namedByVariableOf(call: Call, line: string): string | null | undefined 
   const program = nameOfProgram(ran.path, 'sh')
   const special = (word: string) => variable.test(word) || glob.test(word)
   const verb = special(ran.path) ? undefined : verbOf(program, ran.args)
-  const named = special(ran.path) ? ran.path : verb !== undefined && special(verb) ? verb : undefined
+  // A script of the project, like check:$c of pnpm check:$c: no command of a package manager has a : in it.
+  const isScript = /^(?:npm|pnpm|yarn|bun)$/.test(program) && /^[\w-]+:/.test(verb ?? '')
+  const named = special(ran.path) ? ran.path : verb !== undefined && !isScript && special(verb) ? verb : undefined
   // Nothing to read in the words: not the line either.
-  if (named === undefined && !call.words.some((word) => variable.test(word))) return undefined
+  if (named === undefined && !given.some((word) => variable.test(word))) return undefined
   // With / on Windows too, as sh has it there: a \ would only take its meaning from the letter after it.
   const folder = homedir().replaceAll('\\', '/')
   const home = !touches('HOME', line)
   // A line that sets IFS splits values at its letters, like IFS=,; X=push,--force,…; git $X (B7).
   const ifs = touches('IFS', line) ? (setsOtherwise('IFS', line) ? null : valuesOf('IFS', line).at(-1)) : ' \t\n'
   const splits = ifs === undefined || ifs === null || variable.test(ifs) ? null : ifs
-  let unknown = false
-  let changed = false
-  const value = (word: string, all: boolean) =>
-    word.replace(/\$(\w+)|\$\{(\w+)\}|\$\{[^}]*\}|\$\(|`/g, (whole, bare?: string, braced?: string) => {
-      const name = bare ?? braced
-      if (name === 'HOME' && home) return all ? folder : whole
-      const last = name === undefined || setsOtherwise(name, line) ? undefined : valuesOfWhole(name, line).at(-1)
-      // The program with the home folder in it and what $(which node) prints, like $ADB of ADB="$HOME/sdk/adb". Not in
-      // other words: what sets up a shell, like export PATH="$PYENV_ROOT/bin:$PATH", is known as it is written.
-      const given = all ? printedProgram(last, line)?.replace(HOME_NAMED, (named) => (home ? folder : named)) : last
-      if (given === undefined || variable.test(given) || splits === null) {
-        if (all) unknown = true
-        return whole
-      }
-      changed = true
-      // Split as the shell splits it, at the letters of IFS.
-      return [...splits].reduce((text, letter) => text.replaceAll(letter, ' '), given)
-    })
-  // The program or its command, whose value Vecdo must know; or its words from variables that the line sets, like
-  // X=--force; git push $X origin main, which was free with Full access (B7). Words of other letters stay one word.
-  const safe = /^[\w@%+=:,./\s-]*$/
-  // Without a program by a variable, only where a word changes, as each call of a long line wrote all its words again,
-  // as the review of 9b42fc4 found.
-  if (named === undefined) {
-    for (const word of call.words) if (variable.test(word)) value(word, false)
-    if (!changed) return undefined
+  // Each set of words that loops give the variables of a program or a script, one after the other.
+  let sets: Map<string, string>[] = [new Map()]
+  for (const [, bare, braced] of (named ?? (isScript ? verb : undefined))?.matchAll(/\$(\w+)|\$\{(\w+)\}/g) ?? []) {
+    const name = bare ?? braced ?? ''
+    const values = sets[0]?.has(name) ? undefined : loopedValues(name, line)
+    if (values === undefined) continue
+    // Which script of the project that is, is as unknown as in pnpm run "check:$c".
+    if (values === null || values.length * sets.length > MOST_LOOPED) return named === undefined ? undefined : null
+    sets = sets.flatMap((set) => values.map((value) => new Map([...set, [name, value]])))
   }
-  const words = call.words.map((word) => {
-    if (word === named) {
-      const found = value(word, true)
-      // Nothing of it is known, like "$@" of a function.
-      if (found === word && variable.test(word)) unknown = true
-      if (glob.test(found)) {
-        // A program by a glob is one of the files that it names, which Vecdo finds where it can.
-        const matches = word === ran.path ? programsOf(found) : null
-        if (matches === null || matches.length !== 1) unknown = true
-        else return matches[0] ?? ''
-      }
-      return found
+  const lines = sets.map((looped) => lineWith(looped))
+  if (lines.includes(null)) return null
+  // Each in a line of its own, so that nothing in one hides the next.
+  const said = [...new Set(lines.filter((each) => each !== undefined))]
+  return said.length === 0 ? undefined : said.join('\n')
+
+  // The line with the values of its variables, `null` where it cannot be told, and `undefined` where they say no more.
+  function lineWith(looped: ReadonlyMap<string, string>): string | null | undefined {
+    let unknown = false
+    let changed = false
+    const value = (word: string, all: boolean) =>
+      word.replace(/\$(\w+)|\$\{(\w+)\}|\$\{[^}]*\}|\$\(|`/g, (whole, bare?: string, braced?: string) => {
+        const name = bare ?? braced
+        if (name === 'HOME' && home) return all ? folder : whole
+        const known = name === undefined ? undefined : looped.get(name)
+        const last =
+          known ?? (name === undefined || setsOtherwise(name, line) ? undefined : valuesOfWhole(name, line).at(-1))
+        // The program with the home folder in it and what $(which node) prints, like $ADB of ADB="$HOME/sdk/adb". Not in
+        // other words: what sets up a shell, like export PATH="$PYENV_ROOT/bin:$PATH", is known as it is written.
+        const given = all ? printedProgram(last, line)?.replace(HOME_NAMED, (named) => (home ? folder : named)) : last
+        if (given === undefined || variable.test(given) || splits === null) {
+          if (all) unknown = true
+          return whole
+        }
+        changed = true
+        // Split as the shell splits it, at the letters of IFS.
+        return [...splits].reduce((text, letter) => text.replaceAll(letter, ' '), given)
+      })
+    // The program or its command, whose value Vecdo must know; or its words from variables that the line sets, like
+    // X=--force; git push $X origin main, which was free with Full access (B7). Words of other letters stay one word.
+    // Without a program by a variable, only where a word changes, as each call of a long line wrote all its words again,
+    // as the review of 9b42fc4 found.
+    if (named === undefined) {
+      for (const word of given) if (variable.test(word)) value(word, false)
+      if (!changed) return undefined
     }
-    if (!variable.test(word)) return wordsShown([word])
-    const found = value(word, false)
-    return found !== word && safe.test(found) ? found : wordsShown([word])
-  })
-  if (named === undefined && !changed) return undefined
-  if (unknown) return null
-  const said = words.join(' ')
-  // Where the line tells nothing of these words, judging them once more would say the same, again and again until they
-  // are too deep, as the owner found on 2026-12-28.
-  return said === wordsShown(call.words) ? undefined : said
+    const words = given.map((word) => {
+      if (word === named) {
+        const found = value(word, true)
+        // Nothing of it is known, like "$@" of a function.
+        if (found === word && variable.test(word)) unknown = true
+        if (glob.test(found)) {
+          // A program by a glob is one of the files that it names, which Vecdo finds where it can.
+          const matches = word === ran.path ? programsOf(found) : null
+          if (matches === null || matches.length !== 1) unknown = true
+          else return matches[0] ?? ''
+        }
+        return found
+      }
+      if (!variable.test(word)) return wordsShown([word])
+      const found = value(word, false)
+      return found !== word && PLAIN_VALUE.test(found) ? found : wordsShown([word])
+    })
+    if (named === undefined && !changed) return undefined
+    if (unknown) return null
+    const said = words.join(' ')
+    // Where the line tells nothing of these words, judging them once more would say the same, again and again until they
+    // are too deep, as the owner found on 2026-12-28.
+    return said === wordsShown(given) ? undefined : said
+  }
 }
 
 /** The programs that a glob of a path names, like /usr/bin/git of /usr/bin/gi?: `null` where Vecdo cannot list them. */
@@ -11394,6 +11467,11 @@ const registry = when(
     publish('Change a package or its owners on the registry?'),
   ],
 )
+/**
+ * A script of a package.json that says that it checks what comes after, like check:deploy. Not test:deploy, which may
+ * put something onto a server for tests, and not a runner like nx, where the first part is the name of a project.
+ */
+const ONLY_CHECKS = /^(?:checks?|lint|typecheck|validate|verify):/
 /** For tasks that are defined where this does not look. */
 const byName = when([
   /(^|[\s:#])((deploy|publish|release)(:\S*)?|deploy[-_]\S*)(\s|$)/,

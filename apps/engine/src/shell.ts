@@ -19,6 +19,8 @@ export interface Call {
   appends?: string[]
   /** Its heredoc has a word without quotes after <<, so that $ and ` in it run when the line runs. */
   expands?: boolean
+  /** `stdin` is of more than one heredoc or herestring: sh gives it the last of them alone, and zsh all. */
+  several?: true
   /**
    * Its words with $ or ` in sh: true for one whose $ and ` are text wherever it is, as they came from single quotes or
    * after a \, like 'export PATH=$HOME/bin:$PATH', and false for one that the shell expands somewhere. $HOME and
@@ -174,8 +176,10 @@ function readSh(text: string, outer?: LineParts): Call[] {
 
   const endWord = () => {
     if (word !== null) {
-      if (redirect === 'string') call.stdin += `${word}\n`
-      else {
+      if (redirect === 'string') {
+        if (call.stdin !== '' || heredocs.some((heredoc) => heredoc.call === call)) call.several = true
+        call.stdin += `${word}\n`
+      } else {
         // { as the first word starts a group, and } as the first word ends one; so do if, while, until, for, case and
         // select with fi, done and esac, whose calls all get the pipe into them, as the re-review of 65dbce5 found
         // echo '…' | if true; then sh; fi free (S-11).
@@ -380,6 +384,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
     } else if (c === '<' && next === '<' && text.charAt(i + 2) !== '<') {
       const found = heredocAt(text, i)
       endWord()
+      if (found && (call.stdin !== '' || heredocs.some((heredoc) => heredoc.call === call))) call.several = true
       if (found) heredocs.push({ ...found, call })
       if (found?.expands) call.expands = true
       i += (found?.length ?? 2) - 1
@@ -497,6 +502,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
       } else {
         inner.stdin = from.stdin
         if (from.expands) inner.expands = true
+        if (from.several) inner.several = true
         if (to.length > 1) inner.shares = to.filter((other) => other !== inner)
       }
     }
