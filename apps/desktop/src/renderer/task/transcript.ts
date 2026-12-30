@@ -35,6 +35,7 @@ import {
   writerOf,
 } from '@vecdo/protocol'
 import { isOfWindows, writtenAs } from '../../shared/paths.ts'
+import type { GoalSaid } from '../bot/goals.ts'
 import type { DoneStep } from '../decisions/done.ts'
 import type { Member } from '../shell/lead.ts'
 import type { Read } from '../state/feed.ts'
@@ -221,8 +222,11 @@ export type Block =
   | { type: 'done'; key: string; steps: DoneStep[] }
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
-  /** In the chat of Vecdo Bot: how a goal goes on, and what came out of it. How it stands now is on its card. */
-  | ({ type: 'goal'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'goal' }>, 'type'>)
+  /**
+   * In the chat of Vecdo Bot: that nothing goes on in a goal any more, and what came out of one. How each stands now, with
+   * its steps, is at the end of the chat (GoalCards.tsx).
+   */
+  | ({ type: 'goal'; key: string } & Omit<GoalSaid, 'type'>)
   /** In the chat of Vecdo Bot: what it asks of the app itself, because the user wrote so. */
   | ({ type: 'app.asked'; key: string; at: number } & Omit<Extract<ChatEvent['event'], { type: 'app.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks and projects that the user asked it to lead. */
@@ -681,12 +685,17 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'backup':
       case 'learned':
       case 'handed':
-      case 'goal':
       case 'lead.asked':
       case 'lend.asked':
       case 'card.asked':
         blocks.push({ ...event, key })
         break
+      case 'goal': {
+        // A step that is done stands at its goal. Here it only hid what the user and the bot say to each other.
+        const { did } = event
+        if (did !== 'step') blocks.push({ ...event, did, key })
+        break
+      }
       case 'tasks.renamed':
         blocks.push({ ...event, key })
         break
@@ -1275,8 +1284,14 @@ const cutOff = (merge: DeciderMerge): DeciderMerge => ({
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>
 
-/** What the chat shows: its blocks, with answers that follow each other in one card. */
-export type Shown = Block | { type: 'answers'; key: string; answers: AnswerBlock[] }
+/** That nothing goes on in a goal of Vecdo Bot any more. */
+export type StuckBlock = Extract<Block, { type: 'goal' }> & { did: 'stuck' }
+
+/** What the chat shows: its blocks, with answers that follow each other in one card, and many goals that got stuck. */
+export type Shown =
+  | Block
+  | { type: 'answers'; key: string; answers: AnswerBlock[] }
+  | { type: 'stuck'; key: string; goals: StuckBlock[] }
 
 /**
  * Answers that follow each other, like those to the questions an agent asked at once, become one card, as the owner

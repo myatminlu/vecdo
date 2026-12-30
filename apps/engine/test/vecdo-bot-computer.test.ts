@@ -157,17 +157,18 @@ test('each wake-up says how the computer is, and waits a moment for it, but not 
     if (!answer) await new Promise(() => {})
     return { total: 16 * GB, used: 6 * GB, swapped: 0, short: false }
   }
-  const { led, wakesOf, botInputs, clock } = await setup({
+  const { led, botInputs, clock } = await setup({
     computer: pretendEyes({ memory }),
     delays: { measureMs: 300 },
   })
-  const wokenOf = async (name: string) => {
-    await vi.waitFor(
-      () => expect(wakesOf().flatMap(({ tasks }) => tasks.map((one) => one.name))).toContain(name),
-      PATIENTLY,
-    )
-    return botInputs().at(-1)?.text ?? ''
-  }
+  // What it was given when it was woken for this task. Its turn stands in the chat a moment before its agent begins, so
+  // these words are waited for, not the turn.
+  const wokenOf = (name: string) =>
+    vi.waitFor(() => {
+      const given = botInputs().find(({ text }) => text.split('# ENGINE: what happened')[1]?.includes(`"${name}"`))
+      if (!given) throw new Error(`Vecdo Bot was given nothing about ${name} yet`)
+      return given.text
+    }, PATIENTLY)
   await led('First', 'Hello')
   expect(await wokenOf('First')).toContain(
     '- This computer has room: processors 25% busy, load 2 on 8 processors, memory 6 of 16 GB used, 200 GB of disk free, heat normal.',
