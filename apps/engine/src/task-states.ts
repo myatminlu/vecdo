@@ -73,6 +73,8 @@ export class TaskStates {
   /** What says how an ended turn ended, by its chat, until something more was written there. */
   readonly #ends = new Map<string, { seq: number; events: TurnEvent[] }>()
   readonly #listeners: ((chat: Chat) => void)[] = []
+  /** Something changed since the last look at all tasks, so what it found may not be so any more. */
+  #isBehind = false
   #timer: NodeJS.Timeout | null = null
   #soon: NodeJS.Timeout | null = null
   #last = 0
@@ -148,8 +150,12 @@ export class TaskStates {
     return { ...chat, pulls }
   }
 
-  /** How the task of a chat stands. `undefined`: the chat is none of a task, or its task was put away. */
+  /**
+   * How the task of a chat stands now, also when something changed a moment ago and nobody looked since. `undefined`: the
+   * chat is none of a task, or its task was put away.
+   */
   of(chat: Chat): TaskState | undefined {
+    this.#catchUp()
     return this.#states.get(chat.id) ?? this.withState(chat).state
   }
 
@@ -158,6 +164,8 @@ export class TaskStates {
    * also of a chat in which nobody ever wrote.
    */
   openIn(workspaceId: string): string | null {
+    // How the tasks of a main chat stand it takes from the last look.
+    this.#catchUp()
     const chats = this.#store.listChats(workspaceId)
     const look = new Look(this.#facts(chats))
     const open = chats.map((chat) => look.of(chat)).find(({ is }) => is !== 'done' && is !== 'new')
@@ -174,8 +182,9 @@ export class TaskStates {
     this.look()
   }
 
-  /** Looks at all tasks in a moment, once for all that changes until then. */
+  /** Looks at all tasks in a moment, once for all that changes until then. Who asks before that has it looked at once. */
   lookSoon(): void {
+    this.#isBehind = true
     if (this.#closed || this.#soon) return
     const run = () => {
       this.#soon = null
@@ -185,9 +194,15 @@ export class TaskStates {
     this.#soon.unref()
   }
 
+  /** Looks at once where something changed since the last look, once for all who ask. */
+  #catchUp(): void {
+    if (this.#isBehind) this.look()
+  }
+
   /** Looks at all tasks now, and tells of those that stand otherwise than before. */
   look(): void {
     if (this.#closed) return
+    this.#isBehind = false
     const from = performance.now()
     const { chatId: botId } = this.#store.getBot()
     const open = new Map(

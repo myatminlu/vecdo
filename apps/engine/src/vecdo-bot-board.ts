@@ -273,7 +273,9 @@ const URGENCY: Record<TaskIs, number> = {
 }
 const GOES_ON = 3.5
 const urgencyOf = (task: BotTask): number => (task.asksBot ? 0 : task.lined ? GOES_ON : URGENCY[taskIs(task)])
-const familyUrgency = ({ main, tasks }: BotFamily): number => Math.min(...[main, ...tasks].map(urgencyOf))
+const familyUrgency = ({ main, tasks }: BotFamily, of = urgencyOf): number => Math.min(...[main, ...tasks].map(of))
+/** The same for the bot: a task that Vecdo paused needs its owner, but no answer of theirs lets it go on. It is paused. */
+const rankOf = (task: BotTask): number => (task.status === 'paused' ? URGENCY.paused : urgencyOf(task))
 
 function detailOf({ status, waitingFor, lastTurn }: Chat): string | null {
   if (status === 'waiting' && waitingFor) return inLine(waitingFor.title, 200)
@@ -461,6 +463,13 @@ const WAITS_FOR: Partial<Record<WaitsFor, string>> = {
   ...{ github: 'Vecdo asks GitHub about its pull request', time: 'looks at something again later' },
 }
 
+/** What cut a task short that cannot go on without the owner, in words for the bot. `null`: it only asks them something. */
+function cutShortBy({ status, state }: BotTask): string | null {
+  if (state?.is !== 'needs' || state.waitsFor !== 'you' || state.asks) return null
+  if (status === 'paused') return 'paused by Vecdo, until the owner lets it go on'
+  return status === 'failed' ? 'stopped at a limit, and does not go on by itself' : null
+}
+
 /** The status of a task in words, for the bot: of one whose last turn ended well also what is still open. */
 function statusOf(task: BotTask): string {
   const { status, asksBot, stoppedBy, lined, state } = task
@@ -470,7 +479,7 @@ function statusOf(task: BotTask): string {
   const is = taskIs(task)
   if (is === 'watches') return (state?.waitsFor && WAITS_FOR[state.waitsFor]) || 'waits for something'
   if (is === 'problem' && state?.what && status !== 'failed' && status !== 'interrupted') return lowerFirst(state.what)
-  return STATUS_WORDS[is === 'needs' ? 'waiting' : status] ?? status
+  return cutShortBy(task) ?? STATUS_WORDS[is === 'needs' ? 'waiting' : status] ?? status
 }
 
 /** A main chat with its tasks below it, each with its number and how it stands. */
@@ -492,7 +501,8 @@ function familyLines({ main, tasks, of, done, manages, chosen }: BotFamily): str
 export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
   const line = (task: BotTask) => {
     const { chatId, name, project, lined } = task
-    const why = !lined && ['watches', 'problem'].includes(taskIs(task)) ? `: ${statusOf(task)}` : ''
+    const isTold = ['watches', 'problem'].includes(taskIs(task)) || cutShortBy(task) !== null
+    const why = !lined && isTold ? `: ${statusOf(task)}` : ''
     return `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}${why}`
   }
   // A main chat stands once, with all of its tasks, where the one of them stands that needs someone first.
@@ -504,13 +514,15 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
   const part = (title: string, tasks: BotTask[], mine: boolean) => {
     const own = tasks.filter(({ led }) => led === mine)
     const alone = own.filter((task) => !ofFamily.has(task.chatId) && !isBelow(task))
-    const at = Math.min(...own.map(urgencyOf))
-    const together = mine && own.length > 0 ? families.filter((family) => familyUrgency(family) === at) : []
+    const at = Math.min(...own.map(rankOf))
+    const together = mine && own.length > 0 ? families.filter((family) => familyUrgency(family, rankOf) === at) : []
     return alone.length + together.length === 0
       ? []
       : [`${title} (${alone.length + together.length}):`, ...alone.map(line), ...together.flatMap(familyLines)]
   }
-  const { waiting, failed, working, lined = [], watching = [], paused, finished, pulls } = board
+  const { failed, working, lined = [], watching = [], finished, pulls } = board
+  const waiting = board.waiting.filter(({ status }) => status !== 'paused')
+  const paused = [...board.waiting.filter(({ status }) => status === 'paused'), ...board.paused]
   const mine = [
     ...part(
       'Waiting for your answer',
