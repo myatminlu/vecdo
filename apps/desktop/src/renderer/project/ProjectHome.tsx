@@ -145,14 +145,16 @@ export function ProjectHome({
                     done={account ? undefined : 'var(--status-done)'}
                     says={left ? undefined : standsWords(task.chat)}
                   />
-                  <span className={styles.what}>{task.chat.title}</span>
+                  <span className={styles.words}>
+                    <span className={styles.what}>{task.chat.title}</span>
+                    {left && (
+                      <span className={styles.left}>
+                        <span className={styles.leftText}>{left.text}</span>
+                        {left.more > 0 && <span className={styles.leftMore}>+{left.more}</span>}
+                      </span>
+                    )}
+                  </span>
                   {unread && <Dot colour="var(--status-running)" size={7} label="Unread" />}
-                  {left && (
-                    <span className={styles.left}>
-                      <span className={styles.leftText}>{left.text}</span>
-                      {left.more > 0 && <span className={styles.leftMore}>+{left.more}</span>}
-                    </span>
-                  )}
                   {/* A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */}
                   {task.workspace.branch && !task.workspace.copy && (
                     <span className={styles.branch}>{task.workspace.branch}</span>
@@ -192,7 +194,9 @@ export function ProjectHome({
                       onClick={() => onOpen(task.workspace.id)}
                     >
                       <span className={styles.noTile} />
-                      <span className={styles.what}>{task.chat.title}</span>
+                      <span className={styles.words}>
+                        <span className={styles.what}>{task.chat.title}</span>
+                      </span>
                       {task.workspace.branch && !task.workspace.copy && (
                         <span className={styles.branch}>{task.workspace.branch}</span>
                       )}

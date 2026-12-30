@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Chat, stateLine, type TaskState, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { dropLeft, noteAsks, openAsks } from '../src/asks.ts'
+import { dropLeft, leftToThem, noteAsks, openAsks } from '../src/asks.ts'
 import { shop as shopWith } from './merges-setup.ts'
 import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, says, setup, type World } from './states-setup.ts'
 import { setup as engineWith, hands, PATIENTLY, works } from './vecdo-bot-setup.ts'
@@ -102,6 +102,18 @@ test('what a task asked before it went on by itself is said in the same words, w
   // Only its choices go, not all that stands in brackets.
   noteAsks(store, shop.chatId, { asks: open.asks, answered: new Set([1]) }, clock.now)
   expect(stands(shop.chatId)).toMatchObject({ what: 'Asks you something', detail: 'Which name (a short one)?' })
+})
+
+test('what nobody answered for weeks needs the user still, and stands on the list of Vecdo Bot as long', () => {
+  const { store, clock, chat, handOver, did, stands } = setup()
+  handOver()
+  const shop = did('Shop', says([RUNNER]), FINISHED)
+  clock.now += 40 * DAY
+  expect(stands(shop.chatId)).toMatchObject({ is: 'needs', detail: 'Which runner?' })
+  const listed = leftToThem(store, [chat(shop.chatId)], () => ({ name: 'Shop', project: 'shop' }), clock.now)
+  expect(listed.map(({ name, asks: open }) => [name, open.map(({ text }) => text)])).toEqual([
+    ['Shop', ['Which runner?']],
+  ])
 })
 
 test('what the user put away waits for them no more, on every device, and the history of its task says so', () => {

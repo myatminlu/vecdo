@@ -901,7 +901,7 @@ function TaskRow({
     <div className={`${styles.taskLine} ${menuOpen ? styles.taskLineOpen : ''}`}>
       <button
         type="button"
-        title={[chat.title, project, left && standsWords(chat)].filter(Boolean).join('\n')}
+        title={[chat.title, project, standsWords(chat)].filter(Boolean).join('\n')}
         className={`${styles.task} ${project || left ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''} ${unread ? styles.unreadTask : ''} ${readDone ? styles.readDone : ''}`}
         onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
         onContextMenu={(event) => {

@@ -152,7 +152,7 @@ test('all that need the user are in the number beside "Board", and each says in 
     task('Import', undefined, { status: 'waiting', waitingFor: waits, updatedAt: now - 180_000 }),
     task('Release', stands('watches', { waitsFor: 'checks', what: 'Checks run on #12', at: now })),
   ]
-  const { board, says } = await sidebar(tasks, { led: ['Shop'] })
+  const { board, row, says } = await sidebar(tasks, { led: ['Shop'] })
   expect([board?.textContent, board?.title]).toEqual(['Board3', '3 tasks need you'])
   expect(['Import', 'Colours', 'Shop', 'Release'].map(says)).toEqual([
     ['Delete the old table?', 'Needs you now'],
@@ -160,6 +160,8 @@ test('all that need the user are in the number beside "Board", and each says in 
     ['Merge #12?', 'Needs you'],
     ['Checks run on #12', 'Watching'],
   ])
+  // The pointer that rests on the row reads its whole name and the same words.
+  expect(row('Release')?.querySelector('button')?.title).toBe('Release\nWatching: Checks run on #12')
   // With nothing that needs them there is no number to look at.
   const quiet = await sidebar(tasks.slice(3))
   expect([quiet.board?.textContent, quiet.board?.title]).toEqual(['Board', 'Nothing needs you now'])
@@ -179,6 +181,8 @@ test('what an answer only mentions is a small mark on a task that is done, never
     ...['3 notes in its last answer', '1 note in its last answer', undefined, undefined],
   ])
   expect(row('Footer')?.querySelector('[class*="leftLine"]')).toBeNull()
+  // Where the mark says all, the pointer that rests on the row reads it in words too.
+  expect(row('Footer')?.querySelector('button')?.title).toBe('Footer\nDone')
   expect(tasks.map(({ chat }) => notesOf(chat))).toEqual([3, 1, 0, 0])
 })
 

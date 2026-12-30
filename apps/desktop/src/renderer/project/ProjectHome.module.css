@@ -70,14 +70,14 @@
   height: 6px;
 }
 
-/* One task: who worked on it, its title, what it does now, its branch and when. A click opens it. */
+/* One task: who worked on it, how it stands, its title over what is left of it, its branch and when. A click opens it. */
 .row {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  height: 36px;
-  padding: 0 16px;
+  min-height: 36px;
+  padding: 5px 16px;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -100,9 +100,22 @@
   height: 18px;
 }
 
+.words {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.what,
+.leftText {
+  margin-block: -4px;
+  padding-block: 4px;
+}
+
 .what {
   composes: ui soft cut from "../type.module.css";
-  flex: 1;
 }
 
 .unreadRow .what {
@@ -116,19 +129,16 @@
   max-width: 200px;
 }
 
-/* What is left of a task, in one line, which leaves its title at least as much room. */
+/* What is left of a task, in one line under its title, so that neither takes the room of the other. */
 .left {
-  flex: 0 1 auto;
   display: flex;
   align-items: baseline;
   gap: 6px;
   min-width: 0;
-  max-width: 45%;
 }
 
 .leftText {
   composes: meta quiet cut from "../type.module.css";
-  min-width: 0;
 }
 
 .leftMore {
