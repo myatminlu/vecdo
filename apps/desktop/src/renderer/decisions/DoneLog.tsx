@@ -1,14 +1,14 @@
 import type { Passed } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconSearch from '../assets/icon-search-14.svg'
-import { Menu } from '../parts/Menu.tsx'
+import { FilterButton } from '../parts/Filter.tsx'
+import { stillThere } from '../parts/filtering.ts'
 import { Icon, projectIcon } from '../parts/parts.tsx'
-import { Choice } from '../settings/rows.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import page from './DecisionsPage.module.css'
 import styles from './DoneLog.module.css'
 import { DoneRow } from './DoneRow.tsx'
-import { doneByDay, withMore } from './done.ts'
+import { doneByDay, nothingDone, withMore } from './done.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -18,7 +18,7 @@ const LOOK_AGAIN_MS = 2_000
 /**
  * Decision Box / Done without asking: each step that an agent did and that nobody was asked about, the newest first, by
  * day, as the owner asked on 2026-12-25: with its whole command, its task, why nobody was asked, and Undo. It can be
- * searched, and it shows one project or one chat alone.
+ * searched, and it shows some projects or one chat alone.
  */
 export function DoneLog({
   state,
@@ -34,23 +34,23 @@ export function DoneLog({
 }) {
   const { client } = state
   const [chatId, setChatId] = useState(firstChat)
-  const [projectId, setProjectId] = useState<string | null>(null)
+  const [projectIds, setProjectIds] = useState<string[]>([])
   const [typed, setTyped] = useState('')
-  const [choosing, setChoosing] = useState(false)
-  const projects = useRef<HTMLButtonElement>(null)
   /** `null` until the engine said it. */
   const [steps, setSteps] = useState<Passed[] | null>(null)
   const [more, setMore] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const search = typed.trim()
+  // A project that was removed meanwhile filters nothing any more.
+  const chosen = stillThere(projectIds, data.projects)
   const asked = {
-    ...(chatId ? { chatId } : projectId ? { projectId } : {}),
+    ...(chatId ? { chatId } : chosen.length > 0 ? { projectIds: chosen } : {}),
     ...(search ? { search } : {}),
   }
   const key = JSON.stringify(asked)
   const shown = useRef(key)
 
-  // Another project, chat or word reads the log anew, a moment after the last letter.
+  // Other projects, another chat or word read the log anew, a moment after the last letter.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` says all that is asked
   useEffect(() => {
     let gone = false
@@ -119,7 +119,6 @@ export function DoneLog({
       .join(' · ') || 'A task that is not here any more'
   const folderOf = (workspaceId: string | null) => data.workspaces.find(({ id }) => id === workspaceId)?.path ?? null
   const chat = chatId ? data.chats.find(({ id }) => id === chatId) : undefined
-  const project = projectId ? data.projects.find(({ id }) => id === projectId) : undefined
 
   return (
     <>
@@ -140,60 +139,35 @@ export function DoneLog({
             <span aria-hidden="true">×</span>
           </button>
         ) : (
-          <Choice
-            ref={projects}
-            label={project?.name ?? 'All projects'}
-            open={choosing}
-            onClick={() => setChoosing(!choosing)}
-          />
-        )}
-        {choosing && (
-          <Menu
-            anchor={projects}
+          <FilterButton
             align="right"
-            width={260}
-            search="Search projects"
-            sections={[
-              {
-                key: 'all',
-                searched: false,
-                rows: [
-                  {
-                    key: 'all',
-                    name: 'All projects',
-                    selected: projectId === null,
-                    onPick: () => {
-                      setProjectId(null)
-                      setChoosing(false)
-                    },
-                  },
-                ],
-              },
-              {
-                key: 'projects',
-                searched: true,
-                rows: data.projects.map((one) => ({
-                  key: one.id,
-                  icon: projectIcon(one),
-                  name: one.name,
-                  selected: one.id === projectId,
-                  onPick: () => {
-                    setProjectId(one.id)
-                    setChoosing(false)
-                  },
-                })),
-              },
-            ]}
-            onClose={() => setChoosing(false)}
+            filter={{
+              ...{ one: 'project', many: 'projects', chosen, onChoose: setProjectIds },
+              options: data.projects.map((one) => ({ id: one.id, name: one.name, icon: projectIcon(one) })),
+            }}
           />
         )}
       </div>
       {problem && <p className={page.problem}>{problem}</p>}
       {steps?.length === 0 && !problem && (
         <p className={page.empty}>
-          {search
-            ? 'Nothing that was done without asking has these words.'
-            : 'Nothing was done without asking yet. Each step that nobody is asked about comes here, with its command.'}
+          {nothingDone({
+            search: search !== '',
+            chat: chatId !== null,
+            projects: chosen.map((id) => data.projects.find((one) => one.id === id)?.name ?? ''),
+          })}
+          {(chatId || chosen.length > 0) && (
+            <button
+              type="button"
+              className={styles.all}
+              onClick={() => {
+                setChatId(null)
+                setProjectIds([])
+              }}
+            >
+              Clear filter
+            </button>
+          )}
         </p>
       )}
       {doneByDay(steps ?? []).map(({ day, steps: ofDay }) => (
