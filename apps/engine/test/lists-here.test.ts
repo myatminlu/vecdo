@@ -17,7 +17,8 @@ const command = (line: string) => listingIn(line)?.command.slice(1) ?? null
 /** A Docker of the test on PATH, which says what it was asked. */
 function withDocker(): void {
   const folder = temporaryFolder()
-  const file = join(folder, 'docker')
+  // Windows knows a program by its name, and there none of these tests starts it.
+  const file = join(folder, process.platform === 'win32' ? 'docker.exe' : 'docker')
   writeFileSync(file, '#!/bin/sh\necho "docker was told: $*"\n')
   chmodSync(file, 0o755)
   vi.stubEnv('PATH', `${folder}${delimiter}${process.env.PATH ?? ''}`)

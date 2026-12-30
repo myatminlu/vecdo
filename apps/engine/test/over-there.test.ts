@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, expect, onTestFinished, test } from 'vitest'
+import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { fateOfLine } from '../src/full-permission.ts'
 import { wayWords } from '../src/instructions.ts'
 import { asShellsRead, doneThere, doneWith } from '../src/over-there.ts'
@@ -20,10 +20,10 @@ beforeEach(() => {
   const home = temporaryFolder()
   mkdirSync(join(home, '.ssh'))
   writeFileSync(join(home, '.ssh/known_hosts'), 'shop-1,203.0.113.7 ssh-ed25519 AAAA\n')
-  const { HOME } = process.env
-  process.env.HOME = home
+  // By the second one Windows knows where it is.
+  for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, home)
   onTestFinished(() => {
-    process.env.HOME = HOME
+    vi.unstubAllEnvs()
   })
 })
 
