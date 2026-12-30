@@ -11727,6 +11727,9 @@ const NO_PLACE =
 /** The variables of git that may say where its repository, its files or its settings are: all but a few. */
 const PLACES_OF_GIT = /\bGIT_(?!(?:AUTHOR|COMMITTER)_|(?:SEQUENCE_)?EDITOR|PAGER|TERMINAL_PROMPT|ASKPASS|SSH)/
 
+/** Not on Windows yet, whose paths and links nobody tried this with: there it is asked as before. */
+const CAN_BE_THROWN = process.platform !== 'win32'
+
 /**
  * Whether git works in a throwaway repository: one that lies in a temporary folder with its branches and its history,
  * so that a command may delete all of it without a question. Never one of the task or its project, also where these are
@@ -11737,6 +11740,7 @@ const PLACES_OF_GIT = /\bGIT_(?!(?:AUTHOR|COMMITTER)_|(?:SEQUENCE_)?EDITOR|PAGER
 function isThrowaway(all: readonly string[], at: Place): boolean {
   const context = judgedNow()
   if (
+    !CAN_BE_THROWN ||
     !context ||
     at.dialect !== 'sh' ||
     Object.keys({ ...process.env, ...at.env }).some((name) => PLACES_OF_GIT.test(name))
@@ -11760,6 +11764,7 @@ function isThrowaway(all: readonly string[], at: Place): boolean {
 
 /** Whether git may work in a temporary folder there, as far as the words of the line say it. */
 function mayBeThrown(all: readonly string[], at: Place): boolean {
+  if (!CAN_BE_THROWN) return false
   const [first, folder = ''] = all
   if (first === '-C' ? /[$`]/.test(folder) : at.unsure) return true
   const place = first === '-C' ? placeOf(folder, at) : at.folder

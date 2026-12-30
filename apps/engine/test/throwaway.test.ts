@@ -8,7 +8,7 @@ import { macGuard, ownTemporary } from '../src/guard.ts'
 import { wayWords } from '../src/instructions.ts'
 import { concernsOf } from '../src/policy.ts'
 import { givesTemporary, temporaryOf } from '../src/temporaries.ts'
-import { temporaryFolder, temporaryRepository } from './helpers.ts'
+import { notOnWindowsYet, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 /** The project, the worktree of a task in it, and the temporary folder that the guard gives the task. */
 let project: string
@@ -44,7 +44,7 @@ const onMain = 'Work directly on the main branch?'
 const branches = 'Delete or move a branch?'
 const rewrites = 'Rewrite the git history?'
 
-test('a repository that the task made in a temporary folder is its own to work in', () => {
+notOnWindowsYet('a repository that the task made in a temporary folder is its own to work in', () => {
   free([
     `git -C ${demo} switch main`,
     `git -C ${demo} branch -D other`,
@@ -92,7 +92,7 @@ test('the repository of the project stays as it is, wherever its worktrees and i
   expect(titlesIn(`git -C ${elsewhere} switch main`)).toEqual([onMain])
 })
 
-test('where git may work in another repository after all, it is asked as before', () => {
+notOnWindowsYet('where git may work in another repository after all, it is asked as before', () => {
   for (const line of [
     // In the folder of the task, where the folder is not there, or where cd may not run.
     'cd "$TMPDIR/nowhere"; git update-ref refs/heads/other HEAD',
@@ -129,7 +129,7 @@ test('where git may work in another repository after all, it is asked as before'
   vi.unstubAllEnvs()
 })
 
-test('what goes out of a throwaway repository is judged as from any other', () => {
+notOnWindowsYet('what goes out of a throwaway repository is judged as from any other', () => {
   git(demo, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
   expect(titlesIn(`git -C ${demo} push origin main`)).toEqual(['Push to the server?'])
   expect(titlesIn(`cd ${demo} && git switch main && git push --force`)).toEqual([
@@ -140,7 +140,7 @@ test('what goes out of a throwaway repository is judged as from any other', () =
   expect(titlesIn(`git -C ${demo} filter-branch --tree-filter 'rm -rf ~/Documents' HEAD`)).toContain(rewrites)
 })
 
-test('the temporary folder of a task is the one that its own guard gave it last', () => {
+notOnWindowsYet('the temporary folder of a task is the one that its own guard gave it last', () => {
   const others = temporaryFolder()
   mkdirSync(join(others, 'demo'), { recursive: true })
   git(project, 'worktree', 'add', '--quiet', '-b', 'try/it', join(others, 'demo', 'repo'))
@@ -167,7 +167,7 @@ test.runIf(process.platform === 'darwin')('the guard of a turn says which tempor
   expect(temporaryOf([task])).toBe(process.env.TMPDIR)
 })
 
-test('where Vecdo cannot tell that a repository is thrown away, its agent hears how it can', () => {
+notOnWindowsYet('where Vecdo cannot tell that a repository is thrown away, its agent hears how it can', () => {
   const words = (line: string): string | null => {
     const asked = concernsOf(line, [task], task).filter(({ told }) => !told)
     const fate = fateOfLine(asked, true)
@@ -187,4 +187,11 @@ test('where Vecdo cannot tell that a repository is thrown away, its agent hears 
     expect(words(line) ?? '', line).not.toContain('git -C /tmp')
   // Nor of what goes out of it.
   expect(words('cd "$TMPDIR/new" && git push origin main') ?? '').not.toContain('git -C /tmp')
+})
+
+test.runIf(process.platform === 'win32')('on Windows such a repository is asked as any other', () => {
+  const path = demo.replaceAll('\\', '/')
+  expect(titlesIn(`git -C ${path} switch main`)).toEqual([onMain])
+  expect(titlesIn(`git -C ${path} branch -D other`)).toEqual([branches])
+  expect(titlesIn(`git -C ${path} update-ref refs/heads/other HEAD`)).toEqual([rewrites])
 })
