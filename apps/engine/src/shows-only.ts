@@ -175,9 +175,16 @@ const git: Shows = (args) => {
 
 // ---- Text ----
 
+/**
+ * A pattern between two /. One sed or awk sees its end also in brackets, and another does not: so these have no / and no
+ * \ in them, no ] but the last, and a [ only for the name of a class, like [[:space:]].
+ */
+const PATTERN = String.raw`(?:[^\/\\\n[]|\\.|\[\^?(?:\[:[a-z]+:\]|[^\]\[\n\/\\])+\])*`
+const AWK_PATTERN = new RegExp(String.raw`^\/${PATTERN}\/`)
+
 /** The scripts of sed that only print: their addresses, and commands that neither write a file nor run a program. */
-const SED_ADDRESS = String.raw`(?:\d+(?:~\d+)?|\$|\/(?:[^\/\\\n]|\\.)*\/I?)`
-const SED_COMMAND = String.raw`(?:[pdqQ=lnNgGhHxDP]|s\/(?:[^\/\\\n]|\\.)*\/(?:[^\/\\\n]|\\.)*\/[gpiI\d]*|s([|#,:@!~%+])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)`
+const SED_ADDRESS = String.raw`(?:\d+(?:~\d+)?|\$|\/${PATTERN}\/I?)`
+const SED_COMMAND = String.raw`(?:[pdqQ=lnNgGhHxDP]|s\/${PATTERN}\/(?:[^\/\\\n]|\\.)*\/[gpiI\d]*|s([|#,:@!~%+])(?:(?!\1)[^\\\n[]|\\.|\[\^?(?:\[:[a-z]+:\](?<!\1\])|(?!\1)[^\]\[\n\\])+\])*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)`
 const SED_SCRIPT = new RegExp(`^\\s*(?:${SED_ADDRESS}(?:,[+~]?${SED_ADDRESS})?\\s*!?\\s*)?${SED_COMMAND}\\s*$`)
 const sed: Shows = (args) => {
   const scripts: string[] = []
@@ -200,20 +207,25 @@ const sed: Shows = (args) => {
 
 /** After these a / of awk begins a pattern; after a name, a number, a text or a ] it divides. */
 const BEFORE_PATTERN = /^$|^[\n(,~!&|{};=?:*%<>]$|^(print|printf|return|in|case|else|do|exit|delete)$|^(\|\||&&|>=)$/
+/** Where a line of awk ends what it says. After all else, like a comma or an &&, the next line goes on with it. */
+const ENDS_STATEMENT = /^(\w+|["\])};{]|)$/
 /** Whether a program of awk only prints: it runs nothing, and writes and reads no file but those that it is given. */
 export function awkShows(program: string): boolean {
   if (/system|getline|ENVIRON|PROCINFO|close|fflush|@|\\\r?\n/.test(program) || program.includes(UNKNOWN)) return false
   let at = 0
   let before = ''
   let prints = false
+  let remark = false
   while (at < program.length) {
     const rest = program.slice(at)
     const space = /^\s+/.exec(rest)?.[0]
     if (space) {
       at += space.length
       if (!space.includes('\n')) continue
+      // Behind a remark the last word is not known, so a print may go on.
+      if (!remark && ENDS_STATEMENT.test(before)) prints = false
       before = '\n'
-      prints = false
+      remark = false
       continue
     }
     const text = /^"(?:[^"\\\n]|\\.)*"/.exec(rest)?.[0]
@@ -225,7 +237,7 @@ export function awkShows(program: string): boolean {
     if (rest[0] === '/') {
       if (BEFORE_PATTERN.test(before)) {
         // Not with a / or a ] of its own in brackets, which not every awk reads alike.
-        const pattern = /^\/(?:[^/\\\n[]|\\.|\[\^?[^\]\n/\\]+\])*\//.exec(rest)?.[0]
+        const pattern = AWK_PATTERN.exec(rest)?.[0]
         if (pattern === undefined) return false
         before = '"'
         at += pattern.length
@@ -238,6 +250,7 @@ export function awkShows(program: string): boolean {
     // A quote that does not end, and what goes to or comes from a program or, after print, into a file.
     if (token === '"' || token === '|' || (token.startsWith('>') && prints)) return false
     if (token === 'print' || token === 'printf') prints = true
+    if (token === '#') remark = true
     if (/^[;{}]$/.test(token)) prints = false
     before = token
     at += token.length
@@ -328,6 +341,9 @@ const CURL_VALUED =
   /^(-[mwHAer]|--(max-time|connect-timeout|write-out|header|user-agent|resolve|retry|retry-delay|max-redirs|range|referer|connect-to|interface))$/
 /** Those that name a file: of the answer, and of what comes before it. */
 const CURL_FILES = /^--(output|dump-header)$/
+/** The addresses of pages, also without http://, where curl guesses from these first names that it is no page. */
+const CURL_PAGE =
+  /^(?:https?:\/\/\S+|(?!(?:ftp|dict|ldap|imap|smtp|pop3)\.)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?(?:\/\S*)?)$/i
 /** curl of a page, whose answer it shows or throws away: nothing that it sends, saves or reads its options from. */
 const curl: Shows = (args) => {
   let pages = 0
@@ -336,7 +352,7 @@ const curl: Shows = (args) => {
     const arg = args[n] ?? ''
     if (CURL_ALONE.test(arg)) continue
     if (!isOption(arg)) {
-      if (!/^(https?:\/\/\S+|[\w.[\]:-]+(\/\S*)?)$/.test(arg)) return false
+      if (!CURL_PAGE.test(arg)) return false
       pages++
       continue
     }
@@ -345,7 +361,8 @@ const curl: Shows = (args) => {
     const [, last, stuck] = /^-[sSfkLIigv46#]*(?:([omwXD])|([oD])(?:-|\/dev\/null))$/.exec(arg) ?? []
     if (stuck !== undefined) continue
     const value = inline ?? args[++n]
-    if (value === undefined || value.startsWith('@') || /%output\{/.test(value)) return false
+    // A line of its own would be a command for a service that reads each line by itself.
+    if (value === undefined || value.startsWith('@') || /%output\{|[\r\n]/.test(value)) return false
     if (name === '--request' || last === 'X') {
       if (!/^(GET|HEAD)$/.test(value)) return false
     } else if (CURL_FILES.test(name) || /^[oD]$/.test(last ?? '')) {

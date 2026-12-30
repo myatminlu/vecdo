@@ -45,8 +45,8 @@ const CONNECTS = new Set(
 )
 /** Those that run a command here. */
 const RUNS_HERE = new Set(['proxycommand', 'localcommand', 'knownhostscommand'])
-/** Those by which the host may be another one than it says. */
-const ELSEWHERE = new Set(['hostname', 'proxyjump', 'proxycommand', 'hostkeyalias'])
+/** Those by which the host may be another one than it says, also through a connection that is there already. */
+const ELSEWHERE = new Set(['hostname', 'proxyjump', 'proxycommand', 'hostkeyalias', 'controlpath'])
 
 /** What ssh does with its words, without `ssh` itself. */
 export function askedOfSsh(words: readonly string[]): AskedOfSsh {
@@ -71,7 +71,7 @@ export function askedOfSsh(words: readonly string[]): AskedOfSsh {
     if (MORE_HERE.has(letter) || (!ALONE.has(letter) && !VALUED.has(letter))) asked.known = false
     if (/[nf]/.test(letter)) asked.closed = true
     if (/[VGQ]/.test(letter)) asked.shows = true
-    if (/[FJ]/.test(letter)) asked.direct = false
+    if (/[FJS]/.test(letter)) asked.direct = false
     if (letter === 'F') asked.settings = value
     if (letter === 'o') set(value)
   }

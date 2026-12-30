@@ -201,3 +201,21 @@ notOnWindowsYet('nothing that the settings of such a repository name is started 
   expect(git(worktree, '-c', 'core.hooksPath=/dev/null', 'rev-parse', 'HEAD')).toBe(tip)
   expect(started()).toEqual([])
 })
+
+notOnWindowsYet('what an agent says that a server has is kept all the same', async () => {
+  const { say, backups, undo, api } = await setup()
+  git(api, 'switch', '--quiet', '-c', 'only-here')
+  const tip = commitIn(api, 'only-here')
+  git(api, 'switch', '--quiet', 'main')
+  // As if the server had it, which never heard of it.
+  git(api, 'update-ref', 'refs/remotes/origin/only-here', tip)
+
+  expect(await say(`do git -C ${api} branch -D only-here`)).toMatchObject({ text: 'ran', asked: [] })
+  const [backup] = await backups()
+  expect(backup).toMatchObject({ kind: 'branches', status: 'kept' })
+  expect(backup?.bytes).toBeGreaterThan(0)
+  git(api, 'update-ref', '-d', 'refs/remotes/origin/only-here')
+  forgetLost(api)
+  await undo(backup?.id)
+  expect(git(api, 'rev-parse', 'only-here')).toBe(tip)
+})

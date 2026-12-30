@@ -1354,14 +1354,11 @@ export class Backups {
 
   /**
    * The commits that the copy of a repository surely has, which a backup need not hold again: its main branch, as the
-   * copy has it since the last turn began. Of one that a task has in its own folder, those that a server has too, as
-   * far as its branches of servers say.
+   * copy has it since the last turn began. None of one that a task has in its own folder: what a server has only its
+   * branches of servers say there, which an agent can write, and no server is asked with its settings.
    */
   async #known(repository: KeptRepository, cwd: string): Promise<string[]> {
-    if (repository.inside) {
-      const listed = await reads(cwd, ['for-each-ref', '--format=%(objectname)', 'refs/remotes'])
-      return [...new Set(listed.split('\n').filter(Boolean))].slice(0, MOST_KNOWN)
-    }
+    if (repository.inside) return []
     const backup = join(this.#root, `${repository.backup}.git`)
     if (!repository.main || !existsSync(backup)) return []
     const sha = await shaOf(backup, `refs/heads/${repository.main}`)
@@ -1393,8 +1390,7 @@ export class Backups {
       if (there !== sha) throw new NotKept('the copy does not have the commit that was there')
     }
     const main = repository.main && !inside ? await shaOf(backup, `refs/heads/${repository.main}`) : ''
-    const known = inside ? (await this.#known(repository, repository.source)).map((sha) => `^${sha}`) : []
-    if (main) known.push(`^${main}`)
+    const known = main ? [`^${main}`] : []
     await git(backup, ['rev-list', '--objects', '--verify-objects', '--quiet', ...shas, ...known])
     const only = Number(await git(backup, ['rev-list', '--count', ...shas, ...known]))
     const bundle = join(folder, 'git.bundle')
@@ -2063,7 +2059,7 @@ export interface KeptRepository extends Pick<Kept, 'backup' | 'source' | 'plain'
   /**
    * One that the task has in its own folder `path`, like a clone of a repository of a folder without git. The guard
    * leaves its settings and hooks open there, so an agent can write them, and the engine reads it only with `reads`.
-   * Nothing of it is in a copy (`backup` is empty): each backup has in its bundle all that no server has.
+   * Nothing of it is in a copy (`backup` is empty): each backup has all of its history in its bundle.
    */
   inside?: true
 }
@@ -2225,9 +2221,6 @@ const refOfRepository = ({ backup, source, inside }: KeptRepository): Repository
 
 /** Why nothing is kept of a repository that the engine does not know as one of the task. */
 const OF_NONE = 'this folder is of no repository of the task'
-
-/** How many commits of branches of servers a bundle leaves out at most. */
-const MOST_KNOWN = 2_000
 
 /**
  * Whether a worktree of a repository whose settings an agent may write has files that are not as its commit has them:

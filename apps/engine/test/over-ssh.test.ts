@@ -51,6 +51,10 @@ test('what opens a tunnel, runs something here or goes elsewhere is told apart',
   expect(askedOfSsh(['-F', 'x.conf', 'shop-1', 'ls'])).toMatchObject({ settings: 'x.conf', direct: false })
   for (const words of [
     ['-J', 'other', 'shop-1', 'ls'],
+    // Through a connection that is there, to whatever computer that goes.
+    ['-S', '/tmp/c', 'shop-1', 'ls'],
+    ['-S/tmp/c', 'shop-1', 'ls'],
+    ['-o', 'ControlPath=/tmp/c', 'shop-1', 'ls'],
     ['-o', 'HostName=other', 'shop-1', 'ls'],
     ['-oproxyjump=other', 'shop-1'],
   ])
