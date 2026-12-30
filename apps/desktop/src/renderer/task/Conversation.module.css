@@ -883,6 +883,11 @@
   gap: 4px;
 }
 
+/* Its icon takes the room of the dot of a step, so that the words after both begin at the same place. */
+.checkMark {
+  margin: 0 -3px;
+}
+
 .output {
   composes: code soft from "../type.module.css";
   max-height: 240px;

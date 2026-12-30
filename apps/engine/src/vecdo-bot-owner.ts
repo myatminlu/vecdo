@@ -370,7 +370,7 @@ const ORDINARY = new Set(
 )
 
 /** Letters like those of Burmese can be written in more than one way, and some that nobody sees stand between them. */
-const plainly = (text: string) =>
+export const plainly = (text: string) =>
   text
     .normalize('NFC')
     .toLowerCase()
@@ -378,7 +378,7 @@ const plainly = (text: string) =>
     .replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
 
 /** Burmese has no spaces between its words, and everybody puts some where they like. */
-const closed = (text: string) => text.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '').trim()
+export const closed = (text: string) => text.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '').trim()
 
 /** Words that the engine looks for, in every way in which their letters can be written. English in whole words only. */
 export const wordsOf = (english: string, burmese: string): RegExp =>
@@ -431,9 +431,11 @@ const ABOUT = new RegExp(
 const ASKS = /\?|(?:လား|လဲ)[။!\s]*$/
 const KINDLY = wordsOf('(?:can|could|would|will) you', 'ပေး(?:ပါ|လို့ရ|နိုင်)?မ?လား')
 
+/** Whether it is a question, and none that asks kindly for something. */
+export const isQuestion = (said: string): boolean => ASKS.test(said) && !KINDLY.test(said)
 const takesBack = (said: string, stops: boolean) => NOT.test(said) || (!stops && WAIT.test(said))
 const doubts = (said: string, stops: boolean) =>
-  takesBack(said, stops) || LATER.test(said) || ABOUT.test(said) || (ASKS.test(said) && !KINDLY.test(said))
+  takesBack(said, stops) || LATER.test(said) || ABOUT.test(said) || isQuestion(said)
 
 /**
  * Whether a sentence of the user asks for nothing by itself, as the gate reads it: it says no, puts it off, asks about it

@@ -42,6 +42,7 @@ import {
   type DeciderTopicState,
   type Decision,
   type Device,
+  DOCKER_DEFAULTS,
   type Effort,
   type Family,
   type FollowUp,
@@ -255,6 +256,8 @@ const AFTER = 'vecdoBotAfter'
 const WAITS = 'vecdoBotWaits'
 /** The key of how long the microphone was open on the last day that it was, beside the settings. */
 const VOICE_DAY = 'voiceDay'
+/** What Vecdo knows of the Docker that it opened (`DockerKept`), so that a restart of the engine changes nothing. */
+const DOCKER_KEPT = 'dockerKept'
 /** The setting that says how full permission began after an update (`beginPermission`), which only the engine changes. */
 const BEGAN = 'fullPermissionBegan'
 
@@ -740,6 +743,7 @@ export class Store {
       decider: DECIDER_DEFAULTS,
       vecdoBot: BOT_DEFAULTS,
       voice: VOICE_DEFAULTS,
+      docker: DOCKER_DEFAULTS,
     }
     const all = Object.fromEntries(changed.map((row) => [row.key, row.value]))
     if (all.vecdoBot) all.vecdoBot = this.#withoutOldBrakes(all.vecdoBot as Partial<BotSettings>)
@@ -751,7 +755,24 @@ export class Store {
     // A limit of wake-ups that was saved before 2026-12-23 counts no more, nor one that an older window sends.
     const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined), wakesADay: null }
     const voice = { ...VOICE_DEFAULTS, ...(stored.voice as object | undefined) }
-    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice })
+    const docker = { ...DOCKER_DEFAULTS, ...(stored.docker as object | undefined) }
+    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice, docker })
+  }
+
+  /** What was kept of the Docker that Vecdo opened, `null` for nothing. */
+  getDockerKept(): unknown {
+    return this.#db.select().from(settings).where(eq(settings.key, DOCKER_KEPT)).get()?.value ?? null
+  }
+
+  keepDocker(value: object | null): void {
+    if (value === null) this.#db.delete(settings).where(eq(settings.key, DOCKER_KEPT)).run()
+    else {
+      this.#db
+        .insert(settings)
+        .values({ key: DOCKER_KEPT, value })
+        .onConflictDoUpdate({ target: settings.key, set: { value } })
+        .run()
+    }
   }
 
   /** For how many seconds the microphone was open, on the last day that it was. */
@@ -1260,6 +1281,8 @@ export class Store {
         if (canonical(each) === canonical(begins) || this.isGranted({ what, value: canonical(each) })) {
           return [[part, each]]
         }
+        // That Vecdo opens Docker is on at first. Off grants nothing here either, also when the app that said it is gone.
+        if (key === 'docker' && each === false) return [[part, each]]
         // The logins of Vecdo Bot that the user ticked: the engine takes one out itself when its account is removed, so
         // fewer of them than a device granted still count, and never one more.
         if (key === 'vecdoBot' && part === 'logins' && Array.isArray(each)) {
@@ -1449,7 +1472,7 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, vecdoBot, voice, startsOn, cliPaths = {} } = changes
+    const { reviewer, decider, vecdoBot, voice, docker, startsOn, cliPaths = {} } = changes
     // A key would be charged for every review, every decision and every new task, which the user did not choose to pay
     // for, and for everything that Vecdo Bot does.
     const chosen = [startsOn, ...(vecdoBot?.logins ?? [])].flatMap((accountId) => (accountId ? [{ accountId }] : []))
@@ -1480,6 +1503,7 @@ export class Store {
         ? { vecdoBot: { ...BOT_DEFAULTS, ...set.vecdoBot, ...vecdoBot, on: set.vecdoBot?.on ?? false } }
         : {}),
       ...(voice ? { voice: { ...VOICE_DEFAULTS, ...set.voice, ...voice } } : {}),
+      ...(docker ? { docker: { ...DOCKER_DEFAULTS, ...set.docker, ...docker } } : {}),
       // A client that does not know a question of "When to ask" leaves it as the user set it.
       ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),
     }

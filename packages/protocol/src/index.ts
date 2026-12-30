@@ -4,6 +4,7 @@ import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
+import { DockerSettings, ServiceNote } from './docker.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
@@ -369,7 +370,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
   // why the task did not go on with another login when its account was paused, or why it does not go on after a limit, or
-  // that the user paused it themselves before it did. It is said once, and the task then waits for the user.
+  // that the user paused it themselves before it did. It is said once, and the task then waits for the user. `service`:
+  // how it is with the Docker that the work waits for, for a client that shows that by an icon and a few words.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -377,6 +379,7 @@ export const AgentEvent = z.discriminatedUnion('type', [
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
     stays: z.literal(true).optional().catch(undefined),
+    service: ServiceNote.optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -1186,6 +1189,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     seconds: z.number(),
     /** The end of what it printed, when it failed. */
     output: z.string(),
+    /**
+     * It failed because a service that it needs was not there, like Docker or the database of the project, as the engine
+     * found itself: what was missing, in words after "it needs". That says nothing of the code, and is no failure of it.
+     * Where the engine knows that only once others lacked the same, it says so in one more event of the run that has
+     * ended, without seconds and output.
+     */
+    needs: z.string().optional(),
   }),
 ])
 export type TurnEvent = z.infer<typeof TurnEvent>
@@ -2838,6 +2848,8 @@ export const Settings = z.object({
   vecdoBot: BotSettings.optional(),
   /** Speaking to Vecdo. Older engines cannot listen and do not say it. */
   voice: VoiceSettings.optional(),
+  /** Whether Vecdo opens Docker by itself, and closes it again. Older engines do neither and do not say it. */
+  docker: DockerSettings.optional(),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -4478,7 +4490,7 @@ export const BotAction = z.object({
    * while the user is not asked `chose` for an answer of Vecdo itself, `way`, `aside`, `flood` when a task was paused for
    * wanting too much and `merged` for a pull request that Vecdo merged, of what was set aside for them `letDo`, `done`,
    * `notDone`, `dropped` and `unwanted` when its task wanted that once more, and of what it learned: `learned`, `offered`,
-   * `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
+   * `handedOver`, `kept`, `takenBack`, `week`. `docker` when it asked for Docker. Open, for more to come.
    */
   kind: z.string(),
   /**
@@ -4650,6 +4662,7 @@ export const methods = {
         decider: DeciderSettings.partial().optional(),
         vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
         voice: VoiceSettings.partial().optional(),
+        docker: DockerSettings.partial().optional(),
       }),
     result: Settings,
   },
@@ -5844,6 +5857,7 @@ export * from './clean-up.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
+export * from './docker.ts'
 export * from './goals.ts'
 export * from './holding.ts'
 export * from './leading.ts'
