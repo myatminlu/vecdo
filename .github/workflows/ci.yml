@@ -1,97 +1,74 @@
 name: CI
 
+# A probe of vecdo/ci-macos-run, never merged: what a job with always() says of two parts that passed, failed, were
+# skipped, ran out of time or were stopped, and what happens to runs that wait in one group.
 on:
-  push:
-    branches: [main]
-  pull_request:
-  # For a branch without a pull request, like work on Windows that needs its job: gh workflow run ci.yml --ref <branch>
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new commit of a pull request stops the run of the one before it, whose result nobody uses any more. It goes by the
-# number of the pull request, because two forks may give their branches the same name. On main a run that has begun goes on
-# to its end, and of those that wait for it only the newest stays: no workflow needs the CI of each commit there. What
-# somebody starts by hand stops nothing and waits for nothing.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  group: ci-probe
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Windows is not a required check of the ruleset, but it stays green like the others, because the Decider merges
-        # only when every check is: a test that cannot run there yet is marked with notOnWindowsYet
-        # (apps/engine/test/helpers.ts).
-        os: [ubuntu-latest]
-        # Windows runs its tests in two parts, on a machine each, and all else in both. Vitest gives every test file to
-        # exactly one of them. More than half of the Windows runners are slow, and on those the tests of a big pull request
-        # were stopped after 90 minutes three times on 2026-12-27, with more than half of the files not begun.
-        include:
-          - { os: windows-latest, part: 1/2 }
-          - { os: windows-latest, part: 2/2 }
-    runs-on: ${{ matrix.os }}
-    # A check stops only when something hangs, not because a runner is slow that day. On 2026-12-24 Windows took 43 to 57
-    # minutes, and one of its slower runners was stopped after 60 in the middle of tests that all passed until then.
-    timeout-minutes: 90
+  passed-parts:
+    strategy: { fail-fast: false, matrix: { part: [1/2, 2/2] } }
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # The helper of the engine on Windows, which the tests there use. Built in its folder, whose .cargo/config.toml
-      # keeps the telemetry of MXC off. Its tests in a step of their own: PowerShell goes on after a program that fails,
-      # so a step gives only the result of its last line, and a failed test was green before the build.
-      - if: runner.os == 'Windows'
-        working-directory: apps/engine/native/windows
-        run: cargo test --release --locked
-      - if: runner.os == 'Windows'
-        working-directory: apps/engine/native/windows
-        run: cargo build --release --locked
-      - if: ${{ !matrix.part }}
-        run: pnpm check
-      # The same: pnpm hands the option on to the last command of `check`, which is the tests.
-      - if: matrix.part
-        run: pnpm check --shard=${{ matrix.part }}
-
-  # The Mac runs its tests in two parts like Windows. In one they took 66 to 90 minutes on 2026-12-30, and a slow runner was
-  # stopped in the middle of them. A job of its own, so that `macos` below hears of these two parts and of nothing else.
-  macos-parts:
-    name: check (macos-15-intel, ${{ matrix.part }})
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
-    # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those.
-    runs-on: macos-15-intel
-    timeout-minutes: 90
+      - run: echo ${{ matrix.part }}
+  failed-parts:
+    strategy: { fail-fast: false, matrix: { part: [1/2, 2/2] } }
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm check --shard=${{ matrix.part }}
-
-  # The ruleset of main asks for a check of exactly this name. It passes only when both parts passed, and it runs whatever
-  # became of them: GitHub takes a required check that was skipped for one that passed.
-  macos:
-    name: check (macos-15-intel)
-    needs: macos-parts
+      - run: test ${{ matrix.part }} = 1/2
+  skipped-parts:
+    if: false
+    strategy: { fail-fast: false, matrix: { part: [1/2, 2/2] } }
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ matrix.part }}
+  slow-parts:
+    strategy: { fail-fast: false, matrix: { part: [1/2, 2/2] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - if: matrix.part == '2/2'
+        run: sleep 100
+  passed:
+    needs: passed-parts
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
-      - env:
-          PARTS: ${{ needs.macos-parts.result }}
+      - env: { PARTS: "${{ needs.passed-parts.result }}" }
         run: |
-          echo "Both parts on the Mac together: $PARTS"
+          echo "Both parts together: $PARTS"
+          test "$PARTS" = success
+  failed:
+    needs: failed-parts
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env: { PARTS: "${{ needs.failed-parts.result }}" }
+        run: |
+          echo "Both parts together: $PARTS"
+          test "$PARTS" = success
+  skipped:
+    needs: skipped-parts
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env: { PARTS: "${{ needs.skipped-parts.result }}" }
+        run: |
+          echo "Both parts together: $PARTS"
+          test "$PARTS" = success
+  slow:
+    needs: slow-parts
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env: { PARTS: "${{ needs.slow-parts.result }}" }
+        run: |
+          echo "Both parts together: $PARTS"
           test "$PARTS" = success
