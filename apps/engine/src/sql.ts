@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { allOptions, type Client, clientValues, positionals, readSmall } from './databases.ts'
-import { type Call, programOf } from './shell.ts'
+import { type Call, programOf, SPLITS, SPREADS } from './shell.ts'
 
 /**
  * What a client of a database is about to do, as far as Vecdo can see it, as the review of #167 asked: only reading
@@ -596,7 +596,24 @@ export function clientEffect(
   const effect = effectOf(client, calls, index, folder, fill)
   // What it reads first by itself may be a file that nobody read, where the line says which.
   const startsWithOwn = calls.slice(0, index + 1).some(({ words }) => words.some((word) => STARTS_WITH.test(word)))
-  return effect === 'read' && startsWithOwn ? 'change' : effect
+  return effect === 'read' && (startsWithOwn || mayGetOptions(client, fill)) ? 'change' : effect
+}
+/** "$@", $* and "${A[@]}", of which the shell makes as many words as there are. */
+const AS_MANY = /^\uE001?\$(?:[@*]|\{(?:[@*]|\w+\[[@*]\])\})/
+/**
+ * Whether the shell may give a client an option that does not stand there as one, like -f wipe.sql: by a word that it
+ * makes several of, like "$@" or $(cat a), or by a value that the line gives a variable.
+ */
+function mayGetOptions({ args, call }: Client, fill?: Fill): boolean {
+  return args.some((arg, n) => {
+    const marks = (call.marked?.get(arg) ?? arg).replaceAll(SPREADS, '')
+    if (AS_MANY.test(marks)) return true
+    // What stands behind an option is its value.
+    if (!marks.includes('$') || /^-/.test(args[n - 1] ?? '')) return false
+    if (marks.startsWith(`${SPLITS}$(`)) return true
+    const given = marks.startsWith(SPLITS) ? /^-|\s-/ : /^-/
+    return fill?.(arg)?.some((text) => given.test(text)) === true
+  })
 }
 /** Variables by which a client reads a file with statements before all else, like ~/.psqlrc. */
 const STARTS_WITH =

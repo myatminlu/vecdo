@@ -95,7 +95,7 @@ test('every script of mongosh to a server elsewhere is asked, also one that only
   })
 })
 
-test('a client of a database starts with no file that the line names, also not in braces', () => {
+test('a client of a database gets no file that hides in what the shell makes of a word', () => {
   tells(isAsked, {
     hides: [
       ...[`PSQLRC=/tmp/x psql -h db.example.com -c 'select 1'`, `HOME=/tmp/h psql -h db.example.com -c 'select 1'`],
@@ -103,8 +103,15 @@ test('a client of a database starts with no file that the line names, also not i
       ...[`psql -h db.example.com {-f,wipe.sql} -c 'select 1'`, `psql {-h,db.example.com,-f,wipe.sql} -c 'select 1'`],
       ...[`mysql -h db.example.com {--init-command='drop table a',-e} 'select 1'`],
       ...[`sqlcmd {-S,db.example.com,-i,wipe.sql} -Q 'select 1'`],
+      ...[`f() { psql -h db.example.com "$@" -c 'select 1'; }; f -f wipe.sql`, `psql -h a.example $* -c 'select 1'`],
+      ...[`set -- -f wipe.sql; psql -h db.example.com "$@" -c 'select 1'`, `mysql -h a.example $(cat a) -e 'select 1'`],
+      ...[`A=(-f wipe.sql); psql -h db.example.com "\${A[@]}" -c 'select 1'`],
+      ...[`for A in '-f wipe.sql'; do psql -h db.example.com $A -c 'select 1'; done`],
+      ...[`for A in --file=wipe.sql; do psql -h db.example.com "$A" -c 'select 1'; done`],
     ],
     reads: [
+      ...[`for d in a b; do psql -h db.example.com -d $d -c 'select 1'; done`, `psql "$DATABASE_URL" -c 'select 1'`],
+      ...[`U=$(cat url.txt); psql "$U" -c 'select 1'`, `psql -h db.example.com -U $(whoami) -c 'select 1'`],
       ...[`psql -h db.example.com -c 'select 1'`, `psql {-h,db.example.com} -c 'select 1'`],
       `PGOPTIONS='-c statement_timeout=5s' psql -h db.example.com -c 'select 1'`,
     ],
