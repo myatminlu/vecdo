@@ -12,6 +12,7 @@ import type {
   LeftToYou,
   News,
   Quote,
+  SharedFolder,
   TriedInGuard,
   Turn,
   TurnEvent,
@@ -19,6 +20,7 @@ import type {
 } from '@vecdo/protocol'
 import { answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
+import { bytesInWords } from './trash.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
@@ -1241,8 +1243,13 @@ export function attachedFiles(files: { name: string; path: string }[]): string {
   return `\n\nThe user attached ${those}, which are kept outside the project. Read ${them} with your tools when you need to, and copy into the project only what the task needs:\n${list}`
 }
 
-/** The folders that the user added to a message, which the agent reads where they are, as the owner chose. */
-export function sharedFolders(folders: { path: string; files: number; more: boolean }[]): string {
+/** What the user added to a message by its place, which the agent reads where it is, as the owner chose. */
+export const sharedPlaces = (places: Place[]): string =>
+  sharedFolders(places.filter(({ file }) => !file)) + sharedFiles(places.filter(({ file }) => file))
+
+type Place = Pick<SharedFolder, 'path' | 'file' | 'files' | 'bytes' | 'more'>
+
+function sharedFolders(folders: Place[]): string {
   if (folders.length === 0) return ''
   const one = folders.length === 1
   const list = folders.map(({ path, files, more }) => `- ${path} (${files}${more ? '+' : ''} files)`).join('\n')
@@ -1250,10 +1257,34 @@ export function sharedFolders(folders: { path: string; files: number; more: bool
   return `\n\nThe user added ${those} to read where ${where}, outside the project:\n${list}\nRead in ${them} what you need, with your tools. ${one ? 'It is' : 'They are'} not part of this task, so change nothing there; when the user wants ${them} changed, say that ${one ? 'it' : 'they'} can be added as a project.`
 }
 
+/** Files that are too large, or too many, to come with a message, which only say where they are. */
+function sharedFiles(files: Place[]): string {
+  if (files.length === 0) return ''
+  const one = files.length === 1
+  const list = files.map(({ path, bytes }) => `- ${path} (${bytesInWords(bytes)})`).join('\n')
+  const which = one
+    ? 'this file by its place, because it is too large, or one too many,'
+    : 'these files by their places, because they are too large, or too many,'
+  const [there, own] = one
+    ? ['Read it there', "It is the user's own, not a copy: change, move or delete it"]
+    : ['Read them there', "They are the user's own, not copies: change, move or delete one"]
+  return `\n\nThe user added ${which} to come with the message:\n${list}\n${there} with your tools, of a large file only the parts that you need. ${own} only when the user asks for exactly that, and copy into the project only what the task needs.`
+}
+
 /** The messages that were added to a turn and that its agent has not taken in. */
 export function unreadIn(events: TurnEvent[]) {
   const read = new Set(events.flatMap((event) => (event.type === 'message.read' ? [event.id] : [])))
   return events.filter((event) => event.type === 'message.added').filter(({ id }) => !read.has(id))
+}
+
+/**
+ * Whether an agent did something, however little: it said a word, began a step, used a skill or showed a page. Not what it
+ * only thinks, nor what its CLI says by itself, like how full the window is or that nothing runs in the background.
+ */
+export function isWork(event: TurnEvent): boolean {
+  if (event.type === 'text.delta') return event.text.trim() !== ''
+  if (event.type === 'jobs') return event.jobs.length > 0
+  return ['tool.started', 'tool.finished', 'skill.used', 'artifact'].includes(event.type)
 }
 
 /** Whether a CLI has taken up what a turn began with, so that it is in the conversation of its agent. */
@@ -1975,6 +2006,25 @@ export const sameAgain = (why: string) =>
   note(
     `You were cut off because ${why}, before you answered. What follows is the same message once more, not a new one. When this conversation has it already, go on with it and do nothing twice.`,
   )
+
+/**
+ * For an agent that ended its turn without a word and without a step, which is no end: after Resume a task said "Done"
+ * and had done nothing, as the owner asked on 2026-12-25. This stands in front of the same message.
+ */
+export const SILENT_AGAIN = note(
+  'You ended without a word and without a step. The user sees nothing of that, so for them nothing happened. What follows is the same message once more, not a new one. Do what it says, and nothing twice that is done already. When nothing of it is left to do, say so in one sentence.',
+)
+
+/** The same for one that had worked in this turn before, like until it lost its connection. */
+export const goOnAfterSilence = (events: TurnEvent[]) =>
+  `You ended without a word and without a step. The user sees nothing of that. Go on exactly where you stopped. When nothing is left to do, say so in one sentence.${unknownResults(events)}`
+
+/** What the chat says of that, each time. */
+export const SILENT_END = 'The agent ended without saying or doing anything'
+
+/** And when the turn ends with that: what helps. `again`: Vecdo has asked it again before. */
+export const staysSilent = (again: boolean) =>
+  `${SILENT_END}${again ? ', also when Vecdo asked again' : ''}. Write what it should do next, or choose another model or account.`
 
 /** Why an agent was cut off, in the words it is told when Vecdo tries again by itself. */
 export function cutOffBy(reason: FailureReason): string {

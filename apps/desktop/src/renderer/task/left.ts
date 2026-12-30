@@ -162,7 +162,7 @@ export function signInProblem(server: McpServer, accountId: string | null): stri
   if (server.status === 'direct') {
     const login = server.logins.find((one) => one.accountId === accountId)
     if (login?.state === 'signedIn') return null
-    return login?.error ? `${name}: ${login.error}` : `The login of this task did not sign in to ${name}. ${later}`
+    return login?.error ? `${name}: ${login.error}` : `The account of this task did not sign in to ${name}. ${later}`
   }
   if (server.status === 'login' || server.status === 'failed') {
     return server.error ? `${name}: ${server.error}` : `Vecdo is not signed in to ${name}. ${later}`

@@ -126,7 +126,7 @@ export function inTheWay(
     : paused
       ? 'All is paused. Until you resume it, what its tasks ask is kept for you.'
       : problem &&
-        'The bot has no login to work on. Until it has one, Vecdo answers what its tasks ask, or leaves it undone.'
+        'The bot has no account to work on. Until it has one, Vecdo answers what its tasks ask, or leaves it undone.'
   return [again, still].filter(Boolean).join(' ') || null
 }
 

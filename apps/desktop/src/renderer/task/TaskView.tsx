@@ -3,10 +3,10 @@ import {
   type Account,
   CONTINUE,
   EFFORT_NAMES,
+  mayContinue,
   type PassedOn,
   type Quote,
   type ReplyTo,
-  retriesOf,
   todoOf,
   workOf,
 } from '@vecdo/protocol'
@@ -766,9 +766,7 @@ export function TaskView({
   const goOn =
     // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does. Also where it goes on
     // by itself in a while, for whoever wants that now.
-    chat.lined ||
-    chat.status === 'interrupted' ||
-    (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
+    chat.lined || chat.status === 'interrupted' || (chat.lastTurn?.failure && mayContinue(chat.lastTurn.failure.reason))
       ? () => {
           setProblem(null)
           say(wordsOnly(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
@@ -1116,7 +1114,11 @@ export function TaskView({
                     />
                   </>
                 )}
-                {problem && <p className={styles.problem}>{problem}</p>}
+                {problem && (
+                  <p className={styles.problem} role="alert">
+                    {problem}
+                  </p>
+                )}
                 {choosingTo && (
                   <Menu
                     anchor={toAnchor}

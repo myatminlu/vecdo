@@ -170,7 +170,11 @@ export function IdeaFields({
           onClose={() => setChoosing(false)}
         />
       )}
-      {problem && <p className={styles.problem}>{problem}</p>}
+      {problem && (
+        <p className={styles.problem} role="alert">
+          {problem}
+        </p>
+      )}
     </div>
   )
 }

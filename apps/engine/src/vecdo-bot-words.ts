@@ -4,7 +4,7 @@ import {
   buttonsOf,
   type Holding,
   MESSAGE_FILES,
-  MESSAGE_FOLDERS,
+  MESSAGE_PLACES,
   PAUSE_ALL,
   type ProjectAccess,
   SETTINGS_PLACES,
@@ -526,7 +526,7 @@ const GIVES = {
   files: {
     type: 'array' as const,
     items: { type: 'string' as const },
-    description: `What the owner added here and the task needs: a file by its id, a folder by its path. At most ${MESSAGE_FILES} files and ${MESSAGE_FOLDERS} folders`,
+    description: `What the owner added here and the task needs: a file by its id, or by its path where Vecdo gave only that, and a folder by its path. At most ${MESSAGE_FILES} by id and ${MESSAGE_PLACES} by path`,
   },
   owner_words: {
     type: 'array' as const,

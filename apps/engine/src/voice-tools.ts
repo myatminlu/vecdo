@@ -217,7 +217,7 @@ export class VoiceTools {
         throw new VoiceRefused(`Everything is paused. Nothing new starts before a click on "${RESUME_ALL}".`)
       }
       if (here.start) return this.#turn(here.start, words)
-      throw new VoiceRefused('No login is chosen for new tasks.', {
+      throw new VoiceRefused('No account is chosen for new tasks.', {
         hint: 'Tell the user to choose one where they write a new task, and to say it again then.',
       })
     }
@@ -338,7 +338,7 @@ export class VoiceTools {
     const last = chat.lastTurn ?? here.start
     if (!last) {
       const hint = 'Tell the user to write to it there.'
-      throw new VoiceRefused(`${name} has no login yet.`, { hint, open: workspace.id })
+      throw new VoiceRefused(`${name} has no account yet.`, { hint, open: workspace.id })
     }
     const goesOn = chat.lastTurn ? this.#store.goesOnAs(chat.lastTurn) : last
     return this.#turn(goesOn, words, chat.lastTurn?.status === 'running')
@@ -354,7 +354,7 @@ export class VoiceTools {
     if (!works && (account.removedAt !== null || isPaused(account, this.#now()))) {
       const why = account.removedAt === null ? 'is paused' : 'was removed'
       const hint = 'Tell the user to choose another one there.'
-      throw new VoiceRefused(`The login "${account.label}" ${why}.`, { hint })
+      throw new VoiceRefused(`The account "${account.label}" ${why}.`, { hint })
     }
     const turn = methods['turn.start'].params.safeParse({
       ...{ id: randomUUID(), chatId: randomUUID(), accountId, model, effort: effort ?? null, text: words },

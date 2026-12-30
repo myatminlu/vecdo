@@ -917,7 +917,7 @@ export class Transcript {
         if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))
         break
       case 'turn.waits':
-        this.#line(warn(waitsWords(event)))
+        this.#line(warn(waitsWords(event, this.#name(event.accountId))))
         break
       case 'review.started':
         this.#fixes = event.fixes === true
@@ -1050,7 +1050,7 @@ function describeEnd(
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {
     const hint = dim(
-      '\nGo on with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on',
+      '\nGo on now with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on',
     )
     // An error that may pass, after which Vecdo tried again as often as it does: the user can go on when it has.
     const again = retriesOf(event.reason) > 0 ? dim('\nGo on when it works again: vecdo continue <task>') : ''
@@ -1080,7 +1080,10 @@ export function printDecision(decision: Decision): void {
   if (multiple) console.log(dim('  Several are possible, like 1,3'))
 }
 
-/** How long to wait for another account to go on with a task whose account was paused. */
+/**
+ * How long to wait for what comes next in a task whose account was paused, which another one may go on with, or that a
+ * limit stopped, of which the chat says when it goes on by itself or why it does not.
+ */
 const MOVING_MS = 10_000
 
 /** Prints a chat from `afterSeq` on until the turn that is running ends. Returns whether it finished well. */
@@ -1124,8 +1127,8 @@ export async function follow(
       running = true
       clearTimeout(moving)
     }
-    // Why a task whose account was paused goes on with no other one.
-    if (event.type === 'notice' && moving && event.stays) finish()
+    // Why a task whose account was paused goes on with no other one, or how it goes on after a limit.
+    if (moving && (event.type === 'turn.waits' || (event.type === 'notice' && event.stays))) finish()
     if (event.type === 'decision.asked' && !event.unasked) {
       if (caughtUp) askHere(event.decisionId)
       else open.set(event.decisionId, new AbortController())
@@ -1146,7 +1149,8 @@ export async function follow(
       good = event.type === 'turn.finished'
       if (!caughtUp) return
       // Its account was paused at its time: the task goes on with another one at once, or a notice says why it cannot.
-      if (event.type === 'turn.paused' && event.by === 'account') moving = setTimeout(finish, MOVING_MS)
+      const isMoving = event.type === 'turn.paused' && event.by === 'account'
+      if (isMoving || (event.type === 'turn.failed' && event.reason === 'limit')) moving = setTimeout(finish, MOVING_MS)
       else finish()
     }
   })

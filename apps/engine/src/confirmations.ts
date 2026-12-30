@@ -211,15 +211,15 @@ export function settingInWords(key: string, value: unknown): string[] {
       }
       if (part === 'logins') {
         const logins = Array.isArray(each) ? each.length : 0
-        return `let Vecdo Bot use ${logins} ${logins === 1 ? 'login' : 'logins'} that you ticked`
+        return `let Vecdo Bot use ${logins} ${logins === 1 ? 'account' : 'accounts'} that you ticked`
       }
       if (part === 'agents' && each === null)
         return 'let as many agents of Vecdo Bot work at once as this computer has room for'
       if (part === 'tasksADay' && each === null) return 'let Vecdo Bot start as many tasks a day as the work needs'
       if (part === 'agents') return `let ${String(each)} agents of Vecdo Bot work at once at most`
       if (part === 'worksOn')
-        return each === null ? 'let Vecdo choose the login of Vecdo Bot' : 'choose the login of Vecdo Bot'
-      if (part === 'keep') return `keep ${String(each)} percent of every login from Vecdo Bot`
+        return each === null ? 'let Vecdo choose the account of Vecdo Bot' : 'choose the account of Vecdo Bot'
+      if (part === 'keep') return `keep ${String(each)} percent of every account from Vecdo Bot`
       if (part === 'tasksADay') return `let Vecdo Bot start ${String(each)} tasks a day at most`
       return `set ${part} of Vecdo Bot to ${JSON.stringify(each)}`
     })
@@ -248,7 +248,7 @@ export function settingInWords(key: string, value: unknown): string[] {
     return [value === null ? 'never answer a question by itself' : `answer a question after ${String(value)} minutes`]
   }
   if (key === 'startsOn') {
-    return [value === null ? 'start new tasks on the login of your last message' : 'choose the login of new tasks']
+    return [value === null ? 'start new tasks on the account of your last message' : 'choose the account of new tasks']
   }
   return [`change the setting ${key}`]
 }
@@ -383,8 +383,8 @@ export function describe(store: Store, method: string, params: unknown): { title
         : 'let a main chat manage its own tasks again, not Vecdo Bot',
     'bot.lend':
       given.until === null
-        ? 'take back what is kept for you of a login'
-        : 'let Vecdo Bot use what is kept for you of a login until its limit resets',
+        ? 'take back what is kept for you of an account'
+        : 'let Vecdo Bot use what is kept for you of an account until its limit resets',
     'bot.handOver': `let Vecdo Bot do this by itself from now on: ${String(given.rule || given.title || '')}`,
     'bot.note': given.text ? `change the note ${String(given.name ?? '')} of Vecdo Bot` : 'delete a note of Vecdo Bot',
   }

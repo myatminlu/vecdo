@@ -117,7 +117,7 @@ export function GeneralPage({
         <SettingsList>
           <SettingsRow
             name="Go on with another account at a limit"
-            detail="Only with a login of the same agent that has more left. Never with an API key."
+            detail="Only with an account of the same agent that has more left. Never with an API key."
             control={
               <Toggle
                 on={settings.autoSwitch}
@@ -145,7 +145,7 @@ export function GeneralPage({
         <SettingsList>
           <SettingsRow
             name="Go on when a limit resets"
-            detail="A task that a limit stopped goes on with the same login when it resets. Never with an API key."
+            detail="A task that a limit stopped goes on with the same account when it resets. Never with an API key."
             control={
               <Toggle
                 on={settings.goOnAtReset}
@@ -167,7 +167,7 @@ export function GeneralPage({
           />
           <SettingsRow
             name="Tell a chat about the tasks it started"
-            detail="Vecdo wakes it when one finishes, asks or fails, with the same login. Never with an API key."
+            detail="Vecdo wakes it when one finishes, asks or fails, with the same account. Never with an API key."
             control={
               <Toggle
                 on={settings.wakeLeads ?? true}

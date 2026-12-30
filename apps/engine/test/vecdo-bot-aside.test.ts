@@ -268,7 +268,7 @@ test('while the bot cannot answer, nothing waits either, and nothing is allowed'
   // It has no login to work on.
   await usedUp(world)
   await task('Shop', `run ${OWN_PUSH}`)
-  expect((await decided('Push its own branch?', isAside)).bot?.left).toBe('Vecdo Bot has no login to work on now.')
+  expect((await decided('Push its own branch?', isAside)).bot?.left).toBe('Vecdo Bot has no account to work on now.')
   expect((await has('Shop', 'finished')).lastTurn.result).toContain('try exactly the same once more')
   await usedUp(world, 20)
 

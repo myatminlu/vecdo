@@ -230,7 +230,7 @@ export class Checker {
       'problem' in ofBot && own && account?.kind === 'login'
         ? { account, model: own.model, effort: null, instead: null }
         : ofBot
-    if ('problem' in worker) return unsure('There was no login to check it with.')
+    if ('problem' in worker) return unsure('There was no account to check it with.')
     const { family } = worker.account
     if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family))
       return unsure('The program that checks was being updated.')

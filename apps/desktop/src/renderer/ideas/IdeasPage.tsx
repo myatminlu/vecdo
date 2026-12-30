@@ -6,7 +6,7 @@ import iconRestore from '../assets/icon-restore.svg'
 import iconEdit from '../assets/icon-square-pen.svg'
 import iconTrash from '../assets/icon-trash.svg'
 import { readDraft, saveDraft, useDraft } from '../composer/drafts.ts'
-import { bridge } from '../engine.ts'
+import { pathOfFile } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
@@ -58,6 +58,7 @@ export function IdeasPage({
     () => ({
       describe: (path: string) => client.request('folder.describe', { path }),
       readSent: (id: string) => client.request('attachment.read', { id }),
+      pathOf: pathOfFile,
     }),
     [client],
   )
@@ -139,7 +140,7 @@ export function IdeasPage({
         // The composer takes what is dropped on it.
         if (event.defaultPrevented) return
         event.preventDefault()
-        const dropped = droppedOf(event.dataTransfer, bridge?.pathOf ?? null)
+        const dropped = droppedOf(event.dataTransfer, pathOfFile)
         void act(
           textOfDropped(dropped, reads, readDraft(NEW_IDEA)).then(({ text: words, problem: wrong }) => {
             if (words) saveDraft(NEW_IDEA, after(readDraft(NEW_IDEA), words))
@@ -155,7 +156,11 @@ export function IdeasPage({
           it.
         </p>
         <IdeaEditor client={client} projects={data.projects} text={text} onText={setText} />
-        {problem && <p className={styles.problem}>{problem}</p>}
+        {problem && (
+          <p className={styles.problem} role="alert">
+            {problem}
+          </p>
+        )}
         {open.length > 0 ? (
           <div className={styles.cards}>{open.map(card)}</div>
         ) : (

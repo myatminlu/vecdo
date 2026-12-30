@@ -627,8 +627,8 @@ export class Decisions {
     const decision = {
       category: 'signIn' as const,
       title: yes,
-      about: `${name} needs a sign-in for this login`,
-      detail: `${name} is added in Vecdo, but the login ${login} of ${cli} has not signed in to it yet. Your browser opens ${name}: choose Allow access there. The agent goes on by itself when you are done.`,
+      about: `${name} needs a sign-in for this account`,
+      detail: `${name} is added in Vecdo, but the account ${login} of ${cli} has not signed in to it yet. Your browser opens ${name}: choose Allow access there. The agent goes on by itself when you are done.`,
       options: [yes, no].map((label) => ({ label, description: null })),
       multiple: false,
     }

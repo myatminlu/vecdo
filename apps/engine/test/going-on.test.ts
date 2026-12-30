@@ -13,6 +13,7 @@ import {
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Awake, goesOnFrom, resetOf } from '../src/going-on.ts'
 import type { LineTimes } from '../src/start-line.ts'
@@ -256,6 +257,37 @@ test('after a shutdown, what was cut off goes on when the engine runs again', as
   )
   // The agent hears that its last turn was cut off.
   expect(plan.told.at(-1)).toContain('cut off')
+})
+
+test('what the user writes as a turn ends is not lost when the app is quit in that moment', async () => {
+  const folder = temporaryFolder()
+  const plan = newPlan()
+  plan.limited = false
+  const first = await setup({ folder, plan })
+  // Its agent is done, and Vecdo still looks what became of the env files.
+  const { settleEnv } = Backups.prototype
+  let closed: Promise<void> | undefined
+  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementationOnce(async function (this: Backups, id) {
+    await first.say('And use tabs')
+    closed = first.engine.close()
+    // The engine has told the turn to end, and waits for that, which waits for this.
+    await vi.waitFor(() => expect(first.engine.closingAt()).toBe('the agents'), { timeout: 10_000 })
+    return settleEnv.call(this, id)
+  })
+  onTestFinished(() => settles.mockRestore())
+  await first.say()
+  await vi.waitFor(() => expect(closed).toBeDefined(), { timeout: 10_000 })
+  await closed
+  expect(plan.told).toHaveLength(1)
+
+  const engine = await first.start()
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const events = await collect(client, first.chat.id)
+  await vi.waitFor(() => expect(plan.told).toHaveLength(2), { timeout: 10_000 })
+  expect(plan.told.at(-1)).toContain('And use tabs')
+  await vi.waitFor(() => expect(events.map(typeOf).at(-1)).toBe('turn.finished'), { timeout: 10_000 })
+  expect(events.filter((event) => typeOf(event) === 'turn.started')).toHaveLength(2)
 })
 
 test('cut off while it waited for the user, it hears what nobody answered and asks it again', async () => {

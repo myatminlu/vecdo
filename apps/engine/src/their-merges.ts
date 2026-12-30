@@ -227,7 +227,7 @@ export class TheirMerges {
       `GitHub says of it: it merges pull request #${pr.number} of ${repo}${repo === ofProject ? '' : ', which is not the repository of the project,'} into ${into}, with all up to the commit ${head.slice(0, 12)}, which is its newest one, and nothing that is pushed later.`,
       own
         ? 'It is the pull request of this task itself.'
-        : `It is not the pull request of this task: it comes from ${from}, and ${pr.author === login ? 'the login of the owner' : others} opened it. Only words that name it ask for it.`,
+        : `It is not the pull request of this task: it comes from ${from}, and ${pr.author === login ? 'the GitHub account of the owner' : others} opened it. Only words that name it ask for it.`,
       ...(openedAt ? [`It was opened at ${clock(openedAt)}.`] : []),
       ...(pr.isDraft ? ['It is a draft.'] : []),
       checksOf(now),
@@ -249,7 +249,7 @@ export class TheirMerges {
     const warns = [
       own
         ? null
-        : `It is not the pull request of this task: ${pr.author === login ? 'your login' : others} opened it, from ${from}.`,
+        : `It is not the pull request of this task: ${pr.author === login ? 'your GitHub account' : others} opened it, from ${from}.`,
       live?.why,
       bad?.why,
     ].filter((one) => typeof one === 'string')
