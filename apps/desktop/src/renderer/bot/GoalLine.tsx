@@ -59,7 +59,7 @@ export function GoalLine({
   children: ReactNode
 }) {
   const goal = useRef<HTMLElement>(null)
-  const holds = !opens && (is === 'stuck' || is === 'waits') ? STEP_WORDS[is] : null
+  const holds = !opens && (is === 'stuck' || is === 'look' || is === 'waits') ? STEP_WORDS[is] : null
   return (
     <section ref={goal} className={opens ? styles.over : styles.goal} aria-label={open ? label : undefined}>
       <button

@@ -116,19 +116,30 @@ export function goalRows({ steps, now: stands }: KnownBotGoal, now: number): Goa
   return rows.filter((row) => row !== null)
 }
 
-/** The mark of a goal as a whole: `stuck` and `waits` are what the user should look at, `null` is any other that goes on. */
+/** The mark of a goal as a whole: `stuck`, `look` and `waits` are for the user to see, `null` is any other that goes on. */
 export type GoalIs = 'done' | 'untested' | 'look' | 'dropped' | 'stuck' | 'waits' | null
 
-/** How a goal that is not over stands, for its line. */
-export const goalTone = ({ now: { stuck }, steps }: KnownBotGoal): 'stuck' | 'waits' | null =>
-  stuck ? 'stuck' : steps.some(({ now }) => now?.is === 'waits') ? 'waits' : null
+/** How a goal stands that the user should look at. */
+type ToSee = 'stuck' | 'look' | 'waits'
+
+/**
+ * How a goal that is not over stands, for its line, which is all of it that shows until the user opens it. The engine says
+ * `stuck` only once nothing goes on in it any more. A step that failed or needs a look beside one that works shows here at
+ * once, because nothing else calls the user for the task of a goal (`inGoals`).
+ */
+export function goalTone({ now: { stuck }, steps }: KnownBotGoal): ToSee | null {
+  if (stuck) return 'stuck'
+  if (steps.some(({ now }) => now?.is === 'stuck' || now?.is === 'look')) return 'look'
+  return steps.some(({ now }) => now?.is === 'waits') ? 'waits' : null
+}
 
 /** What the one line for many goals says besides how many there are: those that the user should look at. */
-export function toLookAt(goals: readonly KnownBotGoal[]): { is: 'stuck' | 'waits'; text: string }[] {
-  const number = (is: 'stuck' | 'waits') => goals.filter((goal) => goalTone(goal) === is).length
-  const [stuck, waits] = [number('stuck'), number('waits')]
+export function toLookAt(goals: readonly KnownBotGoal[]): { is: ToSee; text: string }[] {
+  const number = (is: ToSee) => goals.filter((goal) => goalTone(goal) === is).length
+  const [stuck, look, waits] = [number('stuck'), number('look'), number('waits')]
   return [
     ...(stuck > 0 ? [{ is: 'stuck' as const, text: `${stuck} stuck` }] : []),
+    ...(look > 0 ? [{ is: 'look' as const, text: look === 1 ? '1 needs a look' : `${look} need a look` }] : []),
     ...(waits > 0 ? [{ is: 'waits' as const, text: waits === 1 ? '1 waits' : `${waits} wait` }] : []),
   ]
 }
@@ -177,14 +188,22 @@ export function withStuckTogether(blocks: readonly Shown[]): Shown[] {
   return shown
 }
 
-/** How a goal ended, for its line: it says "Done" only when nothing is left, and what nothing tested counts too. */
+/**
+ * How a goal ended, for its line: it says "Done" only when nothing is left, and how much was not done or not tested, also
+ * of one that was given up, because its report opens only with a press.
+ */
 export function endedAs({ did, report }: Pick<GoalSaid, 'did' | 'report'>): { is: GoalIs; words: string } {
-  if (did === 'dropped') return { is: 'dropped', words: 'Given up' }
-  if (!report) return { is: 'untested', words: 'Done' }
+  const dropped = did === 'dropped'
+  if (!report) return dropped ? { is: 'dropped', words: 'Given up' } : { is: 'untested', words: 'Done' }
   const left = notDone(report).length
   const untested = report.steps.filter(({ is }) => is === 'untested').length
-  const words = [left > 0 ? `Ended · ${left} not done` : 'Done', untested > 0 && `${untested} not tested`]
-  return { is: left > 0 ? 'look' : untested > 0 ? 'untested' : 'done', words: words.filter(Boolean).join(' · ') }
+  const words = [
+    dropped ? 'Given up' : left > 0 ? 'Ended' : 'Done',
+    left > 0 && `${left} not done`,
+    untested > 0 && `${untested} not tested`,
+  ]
+  const is = dropped ? 'dropped' : left > 0 ? 'look' : untested > 0 ? 'untested' : 'done'
+  return { is, words: words.filter(Boolean).join(' · ') }
 }
 
 /** What was not done: the steps that are not over, then what is left besides them, each with why. */
