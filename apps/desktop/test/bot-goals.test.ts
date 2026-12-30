@@ -124,7 +124,11 @@ test('the line of a goal that is over is as good as the goal is, and what was no
   expect(ended({})).toEqual(['untested', 'Done · 1 not tested'])
   expect(ended({ left, out: 1 })).toEqual(['look', 'Ended · 1 not done · 1 not tested'])
   expect(ended({ steps: [open], left })).toEqual(['look', 'Ended · 2 not done'])
-  expect(ended({}, 'dropped')).toEqual(['dropped', 'Given up'])
+  // One that was given up says it too, because its report opens only with a press.
+  expect(ended({}, 'dropped')).toEqual(['dropped', 'Given up · 1 not tested'])
+  expect(ended({ steps: [open], left }, 'dropped')).toEqual(['dropped', 'Given up · 2 not done'])
+  expect(ended({ steps: REPORT.steps.slice(0, 1) }, 'dropped')).toEqual(['dropped', 'Given up'])
+  expect(endedAs({ did: 'dropped', report: undefined })).toEqual({ is: 'dropped', words: 'Given up' })
   // Of one whose report cannot be read nothing more is claimed than that it is over.
   expect(endedAs({ did: 'done', report: undefined })).toEqual({ is: 'untested', words: 'Done' })
   expect(notDone({ ...REPORT, steps: [...REPORT.steps, open], left }).map(({ text, why }) => [text, why])).toEqual([
@@ -255,6 +259,26 @@ test('of many steps only what happens now shows, and all of them after a press, 
   expect([names(), holder.querySelectorAll('li').length]).toEqual([['Why'], 12])
   click(button('Hide the steps', holder))
   expect(holder.querySelectorAll('li')).toHaveLength(0)
+})
+
+test('that a step failed or needs a look stands on the line of its goal at once, also while another one works', () => {
+  const beside = (is: StepIs, title: string) => goal([step('A', is), step('B', 'works')], {}, title)
+  const goals = [beside('stuck', 'One'), beside('look', 'Two'), beside('waits', 'Three'), beside('open', 'Four')]
+  // Nothing else calls the user for a task of a goal that failed (`inGoals`), and the engine calls the goal itself stuck
+  // only once nothing goes on in it any more.
+  const lineOf = (one: (typeof goals)[number]) =>
+    draw(createElement(app.GoalCards, { ...onGoals, goals: [one] })).holder.textContent
+  expect(goals.map(lineOf)).toEqual([
+    'OneNeeds a look · 0 of 2 steps done',
+    'TwoNeeds a look · 0 of 2 steps done',
+    'ThreeWaits · 0 of 2 steps done',
+    'Four0 of 2 steps done',
+  ])
+  const all = draw(createElement(app.GoalCards, { ...onGoals, goals })).holder
+  expect(all.textContent).toBe('Goals · 4 · 2 need a look · 1 waits')
+  // Once nothing goes on there, that is what it says.
+  const stuck = goal([step('A', 'stuck'), step('B', 'open')], { stuck: { at: NOW, what: 'Failed' } }, 'Five')
+  expect(toLookAt([stuck, ...goals.slice(0, 1)]).map(({ text }) => text)).toEqual(['1 stuck', '1 needs a look'])
 })
 
 test('many goals are one line together, which says what to look at, and what the user opened stays open', () => {
