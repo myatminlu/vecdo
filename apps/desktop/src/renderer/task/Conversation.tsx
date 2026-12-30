@@ -56,7 +56,8 @@ import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
 import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
 import { isAboutAll } from '../bot/everything.ts'
-import { GoalSaidLine } from '../bot/GoalSaid.tsx'
+import { GoalSaidLine, StuckGoals } from '../bot/GoalSaid.tsx'
+import { withStuckTogether } from '../bot/goals.ts'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
@@ -309,7 +310,7 @@ export function Conversation({
     block.byBot === true ||
     block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
-  const shown = withAnswersTogether(blocks, notOfUser)
+  const shown = withStuckTogether(withAnswersTogether(blocks, notOfUser))
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
@@ -344,9 +345,6 @@ export function Conversation({
     blocks.findLast((block) => block.type === 'lead.asked' && block.everything)?.key,
     blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
   ])
-
-  // Of the reports of its goals the last one is open.
-  const lastReport = blocks.findLast((block) => block.type === 'goal' && block.report)?.key
 
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
@@ -630,16 +628,16 @@ export function Conversation({
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
                 />
               )
+            case 'stuck':
+              return <StuckGoals key={block.key} goals={block.goals} />
             case 'goal':
               return (
                 <GoalSaidLine
                   key={block.key}
-                  id={block.key}
                   did={block.did}
                   title={block.title}
                   text={block.text}
                   report={block.report}
-                  last={lastReport === block.key}
                   picture={({ file, title }) => (
                     <AgentFile file={file} title={title} from={null} read={readAttachment} />
                   )}

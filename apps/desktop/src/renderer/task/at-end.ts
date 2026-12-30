@@ -32,3 +32,26 @@ export function useStaysAtEnd(
   const byUser = useCallback((box: HTMLElement) => height.current === null || height.current === box.clientHeight, [])
   return { box, byUser }
 }
+
+/** So far from the edges of a chat, where it fades out, what was opened in it comes to rest. */
+const EDGE_PX = 40
+
+/**
+ * Shows what the user just opened in a chat: all that it stands `among` where there is room for that, and else it, from
+ * its beginning. What they see moves no further than that needs. The chat is told where it is now also when nothing moved:
+ * it may have shown its end, and would go on to the end of what was opened.
+ */
+export function showOpened(opened: HTMLElement, among: HTMLElement = opened): void {
+  let box = opened.parentElement
+  while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement
+  if (!box) return
+  const view = box.getBoundingClientRect()
+  const room = view.height - 2 * EDGE_PX
+  const all = among.getBoundingClientRect()
+  const { top, bottom, height } = all.height <= room ? all : opened.getBoundingClientRect()
+  const above = top - (view.top + EDGE_PX)
+  const below = bottom - (view.bottom - EDGE_PX)
+  if (height > room || above < 0) box.scrollTop += above
+  else if (below > 0) box.scrollTop += below
+  box.dispatchEvent(new Event('scroll'))
+}

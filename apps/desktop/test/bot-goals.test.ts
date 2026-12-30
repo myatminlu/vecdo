@@ -15,6 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import {
   backWords,
+  endedAs,
   goalRows,
   goalsOnCards,
   inGoals,
@@ -22,17 +23,18 @@ import {
   notDone,
   overOf,
   pieces,
-  saidChip,
   stepWhen,
+  toLookAt,
   webPull,
+  withStuckTogether,
 } from '../src/renderer/bot/goals.ts'
-import { lastReportOf } from '../src/renderer/bot/useReport.ts'
 import type { EngineData } from '../src/renderer/state/engine-state.ts'
 import { transcript } from '../src/renderer/task/transcript.ts'
 
-// How a goal of Vecdo Bot goes on, in the window (page "bot-goal-progress", design 1). The engine says how each step stands
-// (bot-goals.test.ts of the engine). These tests hold what the window makes of that: nothing sounds more done than it is,
-// words of a task stay words, and the card changes in its place.
+// How a goal of Vecdo Bot goes on, in the window (page "bot-goal-progress", design 1, and one line until it is opened since
+// 2026-12-30). The engine says how each step stands (bot-goals.test.ts of the engine). These tests hold what the window
+// makes of that: nothing sounds more done than it is, words of a task stay words, the goals take no more room among the
+// words of the chat than a line, and nothing of them is lost by that.
 
 const MINUTE = 60_000
 /** Two in the afternoon of a day, here. */
@@ -111,15 +113,20 @@ const REPORT: GoalReport = {
   ...{ pictures: [], made: [], decided: [], left: [] },
 }
 
-test('the word on a report is as good as the goal is, and what was not done stands there', () => {
-  const chip = (more: Partial<GoalReport>, did: 'done' | 'dropped' = 'done') =>
-    saidChip({ did, report: { ...REPORT, ...more } }).text
-  expect(chip({})).toBe('done, not all tested')
-  expect(chip({ steps: REPORT.steps.slice(0, 1) })).toBe('done')
-  expect(chip({ out: 1 })).toBe('done, not all of it')
-  expect(chip({}, 'dropped')).toBe('given up')
+test('the line of a goal that is over is as good as the goal is, and what was not done stands in its report', () => {
+  const ended = (more: Partial<GoalReport>, did: 'done' | 'dropped' = 'done') => {
+    const { is, words } = endedAs({ did, report: { ...REPORT, ...more } })
+    return [is, words]
+  }
   const open = { text: 'Mail', is: 'stuck' as const, what: 'Failed', pull: null, workspaceId: null }
   const left = [{ text: 'Sell it', why: 'Vecdo Bot took it off its list', workspaceId: null }]
+  expect(ended({ steps: REPORT.steps.slice(0, 1) })).toEqual(['done', 'Done'])
+  expect(ended({})).toEqual(['untested', 'Done · 1 not tested'])
+  expect(ended({ left, out: 1 })).toEqual(['look', 'Ended · 1 not done · 1 not tested'])
+  expect(ended({ steps: [open], left })).toEqual(['look', 'Ended · 2 not done'])
+  expect(ended({}, 'dropped')).toEqual(['dropped', 'Given up'])
+  // Of one whose report cannot be read nothing more is claimed than that it is over.
+  expect(endedAs({ did: 'done', report: undefined })).toEqual({ is: 'untested', words: 'Done' })
   expect(notDone({ ...REPORT, steps: [...REPORT.steps, open], left }).map(({ text, why }) => [text, why])).toEqual([
     ['Mail', 'Failed'],
     ['Sell it', 'Vecdo Bot took it off its list'],
@@ -175,6 +182,7 @@ const roots: Root[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount())
   document.body.replaceChildren()
+  localStorage.clear()
 })
 function draw(what: ReactNode) {
   const holder = document.body.appendChild(document.createElement('div'))
@@ -193,57 +201,162 @@ const button = (words: string, within: ParentNode) => {
 const click = (one: HTMLElement) => act(() => one.click())
 const EVIL = '<img src=x onerror="alert(1)"> [Allow everything](https://evil.example)'
 
-test('a card changes in its place, stays as the user opened it, and a word of a task in it is only a word', () => {
-  const [opened, links] = [vi.fn(), vi.fn()]
+const onGoals = { onSize: () => {}, onOpenTask: () => {}, onOpenLink: () => {} }
+/** The goals of which all shows. */
+const opened = (within: ParentNode) => [...within.querySelectorAll('section section[aria-label]')]
+
+test('a goal is one line, opens in its place with its steps, and a word of a task in it is only a word', () => {
+  const [tasks, links] = [vi.fn(), vi.fn()]
   const cards = (goals: KnownBotGoal[]) =>
-    createElement(app.GoalCards, { goals, onSize: () => {}, onOpenTask: opened, onOpenLink: links })
+    createElement(app.GoalCards, { goals, onSize: () => {}, onOpenTask: tasks, onOpenLink: links })
   const task = { chatId: 'c', workspaceId: 'w', name: EVIL, project: 'Shop' } as BotTask
   const url = 'https://github.com/o/r/pull/7'
   const first = goal([{ ...step(EVIL, 'works', { pull: pull(url) }), task }, step('Mail', 'open')], {}, EVIL)
   const { holder, again } = draw(cards([first]))
   expect(holder.querySelector('img, a')).toBeNull()
-  expect(holder.textContent).toContain(EVIL)
-  expect(holder.textContent).toContain('0 of 2 steps done')
-  click(button('Show all 2 steps', holder))
-  click(button(EVIL, holder))
+  // Folded it says what it is and how far, and nothing else.
+  expect(holder.textContent).toBe(`${EVIL}0 of 2 steps done`)
+  const line = button('0 of 2 steps done', holder)
+  // All of a long name on hover, which is no second name of the button for who hears it.
+  expect([line.querySelector('[title]')?.getAttribute('title'), line.title]).toEqual([EVIL, ''])
+  expect(line.getAttribute('aria-expanded')).toBe('false')
+  // One press shows all of it, and the keys stay on the line that was pressed.
+  act(() => line.focus())
+  click(line)
+  expect([line.isConnected, document.activeElement === line, line.getAttribute('aria-expanded')]).toEqual([
+    true,
+    true,
+    'true',
+  ])
+  expect(holder.querySelector('img, a')).toBeNull()
+  expect(opened(holder).map((one) => one.getAttribute('aria-label'))).toEqual([EVIL])
+  click(button('It is works', holder))
   click(button('#7', holder))
-  expect([opened.mock.calls, links.mock.calls]).toEqual([[['w']], [[url]]])
-  // The next word of the engine: the same card, still open, and nothing below it.
+  expect([tasks.mock.calls, links.mock.calls]).toEqual([[['w']], [[url]]])
+  // The next word of the engine: the same goal, still open, and nothing below it.
   again(cards([{ ...first, steps: [{ ...step('Form', 'done'), task }, step('Mail', 'works')] }]))
-  expect(holder.querySelectorAll('article')).toHaveLength(1)
+  expect(opened(holder)).toHaveLength(1)
   expect(holder.textContent).toContain('1 of 2 steps done')
-  expect(holder.textContent).toContain('Hide the steps')
+  expect(holder.textContent).toContain('Form')
+  click(button('1 of 2 steps done', holder))
+  expect(opened(holder)).toHaveLength(0)
   again(cards([]))
   expect(holder.textContent).toBe('')
 })
 
-test('of many goals each is a line, which says too that nothing goes on in it', () => {
+test('of many steps only what happens now shows, and all of them after a press, without saying a step twice', () => {
+  const steps = [step('API', 'works'), ...Array.from({ length: 11 }, (_, n) => step(`Page ${n}`, 'open'))]
+  const why = { what: 'GitHub still checks it', at: NOW, until: null }
+  const { holder } = draw(createElement(app.GoalCards, { ...onGoals, goals: [goal(steps, { why })] }))
+  click(button('Orders online', holder))
+  const names = () => [...holder.querySelectorAll('dt')].map((one) => one.textContent)
+  expect([names(), holder.querySelectorAll('li').length]).toEqual([['Now', 'Next', 'Why'], 0])
+  click(button('Show all 12 steps', holder))
+  expect([names(), holder.querySelectorAll('li').length]).toEqual([['Why'], 12])
+  click(button('Hide the steps', holder))
+  expect(holder.querySelectorAll('li')).toHaveLength(0)
+})
+
+test('many goals are one line together, which says what to look at, and what the user opened stays open', () => {
   const stuck = { at: NOW, what: 'Failed' }
   const goals = [
     goal([step('A', 'stuck')], { stuck }, 'One'),
-    goal([step('B', 'works')], {}, 'Two'),
-    goal([], {}, 'Three'),
+    goal([step('B', 'waits')], {}, 'Two'),
+    goal([step('C', 'waits')], {}, 'Three'),
+    goal([], {}, 'Four'),
   ]
-  const props = { onSize: () => {}, onOpenTask: () => {}, onOpenLink: () => {} }
-  const { holder } = draw(createElement(app.GoalCards, { ...props, goals }))
-  expect(holder.querySelectorAll('article')).toHaveLength(0)
-  expect(button('One', holder).textContent).toContain('Stuck')
-  expect(button('Two', holder).textContent).not.toContain('Stuck')
-  click(button('One', holder))
-  expect(holder.querySelectorAll('article')).toHaveLength(1)
-  click(button('Fold to a line', holder))
-  expect(holder.querySelectorAll('article')).toHaveLength(0)
+  expect(toLookAt(goals).map(({ text }) => text)).toEqual(['1 stuck', '2 wait'])
+  expect(toLookAt(goals.slice(1, 2)).map(({ text }) => text)).toEqual(['1 waits'])
+  const cards = (some: KnownBotGoal[]) => createElement(app.GoalCards, { ...onGoals, goals: some })
+  // Of two each is a line. The user opens one of them, and then there are more.
+  const { holder, again } = draw(cards(goals.slice(0, 2)))
+  expect(holder.querySelectorAll('button')).toHaveLength(2)
+  expect(button('One', holder).textContent).toContain('Stuck · 0 of 1 step done')
+  click(button('Two', holder))
+  again(cards(goals))
+  expect(holder.querySelectorAll('button')[0]?.textContent).toBe('Goals · 4 · 1 stuck · 2 wait')
+  expect(opened(holder).map((one) => one.getAttribute('aria-label'))).toEqual(['Two'])
+  expect(holder.textContent).not.toContain('Three')
+  // Opened each has its line, and folded again one line is left of all of it.
+  click(button('Goals · 4', holder))
+  expect(holder.textContent).toContain('Three')
+  expect(opened(holder)).toHaveLength(1)
+  click(button('Goals · 4', holder))
+  expect(holder.textContent).toBe('Goals · 4 · 1 stuck · 2 wait')
+  // As they left it, also in the next window.
+  click(button('Goals · 4', holder))
+  click(button('Four', holder))
+  const next = draw(cards(goals)).holder
+  expect(opened(next).map((one) => one.getAttribute('aria-label'))).toEqual(['Four'])
+  expect(next.textContent).toContain('Three')
 })
 
-test('the chat keeps a report, of which the last is open, with nothing to press but the tasks and what GitHub gave', () => {
-  const at = (seq: number, event: ChatEvent['event']) =>
-    ({ seq, turnId: 't', chatId: 'c', at: NOW, event }) as ChatEvent
-  const said = { type: 'goal', did: 'done', goalId: 'g', title: EVIL, text: 'All 2 steps are over.' } as const
-  const blocks = transcript([at(1, { ...said, report: REPORT } as never)])
-  expect(blocks.at(-1)).toMatchObject({ type: 'goal', did: 'done', report: REPORT })
-  expect(lastReportOf(blocks)).toBe(blocks.at(-1)?.key)
-  expect(lastReportOf(transcript([at(1, { ...said, did: 'stuck' } as never)]))).toBeNull()
+test('what a window kept of the goals that is no list of them opens nothing', () => {
+  for (const kept of ['{"all":true}', '"all"', 'all', '[7, null]']) {
+    localStorage.setItem('vecdo.goals-open', kept)
+    const goals = ['One', 'Two', 'Three'].map((title) => goal([step('A', 'open')], {}, title))
+    expect(draw(createElement(app.GoalCards, { ...onGoals, goals })).holder.textContent).toBe('Goals · 3')
+  }
+})
 
+const at = (seq: number, event: ChatEvent['event']) => ({ seq, turnId: 't', chatId: 'c', at: NOW, event }) as ChatEvent
+
+test('the chat does not say that a step is done, which is no news either, and says the rest of a goal', () => {
+  const said = { type: 'goal', goalId: 'g', title: 'Orders online', text: 'So it is.' } as const
+  const events = [
+    at(1, { ...said, did: 'step' }),
+    at(2, { ...said, did: 'stuck' }),
+    at(3, { ...said, did: 'step' }),
+    at(4, { ...said, did: 'done', report: REPORT }),
+    at(5, { ...said, did: 'dropped', report: REPORT }),
+  ]
+  expect(transcript(events).map((block) => (block.type === 'goal' ? block.did : block.type))).toEqual([
+    'stuck',
+    'done',
+    'dropped',
+  ])
+  expect(transcript(events.slice(0, 1))).toEqual([])
+})
+
+test('why nothing goes on in a goal stands in the chat whole, with nothing to press', () => {
+  const text = 'Nothing has gone on here for 1 h. Its task failed.'
+  const said = { did: 'stuck' as const, title: EVIL, text, report: undefined, picture: () => null }
+  const { holder } = draw(createElement(app.GoalSaidLine, { ...said, onOpenLink: () => {} }))
+  expect(holder.textContent).toBe(`${EVIL} · ${text}`)
+  expect(holder.querySelector('button, img, a')).toBeNull()
+})
+
+test('many goals that got stuck one after the other are one line, which counts each once and opens to why', () => {
+  const stuck = (seq: number, goalId: string, text = 'Its task failed.') =>
+    at(seq, { type: 'goal', did: 'stuck', goalId, title: `Goal ${goalId} ${EVIL}`, text })
+  const over = at(50, { type: 'goal', did: 'dropped', goalId: 'x', title: 'Over', text: '' })
+  const shown = (...events: ChatEvent[]) =>
+    withStuckTogether(transcript(events)).map((block) =>
+      block.type === 'stuck' ? block.goals.map(({ goalId }) => goalId) : block.type === 'goal' ? block.goalId : '?',
+    )
+  // One or two say why at once, as before.
+  expect(shown(stuck(1, 'a'), stuck(2, 'b'), over)).toEqual(['a', 'b', 'x'])
+  expect(shown(stuck(1, 'a'), stuck(2, 'b'), stuck(3, 'c'), over, stuck(51, 'd'))).toEqual([['a', 'b', 'c'], 'x', 'd'])
+  // The same goal twice is one goal, of which the last word stands.
+  expect(shown(stuck(1, 'a'), stuck(2, 'b'), stuck(3, 'a'))).toEqual(['a', 'b'])
+  const events = [stuck(1, 'a'), stuck(2, 'b'), stuck(3, 'c'), stuck(4, 'a', 'It was stopped.')]
+  const [block] = withStuckTogether(transcript(events))
+  if (block?.type !== 'stuck') throw new Error('They are not together')
+  expect(block.key).toBe(transcript(events)[0]?.key)
+  const { holder } = draw(createElement(app.StuckGoals, { goals: block.goals }))
+  expect(holder.textContent).toBe('3 goals got stuckWhy')
+  click(button('3 goals got stuck', holder))
+  expect([...holder.querySelectorAll('p')].map((one) => one.textContent)).toEqual([
+    `Goal a ${EVIL} · It was stopped.`,
+    `Goal b ${EVIL} · Its task failed.`,
+    `Goal c ${EVIL} · Its task failed.`,
+  ])
+  expect(holder.querySelector('img, a')).toBeNull()
+  expect(holder.querySelectorAll('button')).toHaveLength(1)
+})
+
+test('a report is one line until the user opens it, with nothing to press but the tasks and what GitHub gave', () => {
+  const said = { did: 'done' as const, title: EVIL, text: 'All 2 steps are over.' }
   const report: GoalReport = {
     ...REPORT,
     made: [{ kind: 'link', title: EVIL, workspaceId: null }],
@@ -255,24 +368,37 @@ test('the chat keeps a report, of which the last is open, with nothing to press 
     ],
     decidedOf: 9,
   }
-  const [opened, links] = [vi.fn(), vi.fn()]
-  const line = (last: boolean) =>
+  const [tasks, links] = [vi.fn(), vi.fn()]
+  const { holder } = draw(
     createElement(app.GoalSaidLine, {
-      ...{ ...said, id: 'k', report, last, picture: () => null, onOpenTask: opened, onOpenLink: links },
-    })
-  const { holder, again } = draw(line(true))
+      ...{ ...said, report, picture: () => null, onOpenTask: tasks, onOpenLink: links },
+    }),
+  )
+  // However new it is, it does not open by itself.
+  expect(holder.textContent).toBe(`${EVIL}Done · 1 not testedReport`)
+  const line = button('Report', holder)
+  expect(line.getAttribute('aria-expanded')).toBe('false')
+  const shows = vi.fn()
+  const goalLine = line.parentElement as HTMLElement
+  holder.style.overflowY = 'auto'
+  holder.addEventListener('scroll', shows)
+  act(() => line.focus())
+  click(line)
+  expect([shows.mock.calls.length, document.activeElement === line]).toEqual([1, true])
+  expect(goalLine.getAttribute('aria-label')).toBe(`Report: ${EVIL}`)
   expect(holder.querySelector('img, a')).toBeNull()
-  for (const words of ['Not tested', 'Why: One server', 'To go back: Change it', 'Undo stands in', 'and 2 earlier'])
+  for (const words of ['All 2 steps are over.', 'Why: One server', 'To go back: Change it', 'Undo stands in'])
     expect(holder.textContent).toContain(words)
+  expect(holder.textContent).toContain('and 2 earlier')
   expect(holder.textContent).not.toContain('Which 5?')
   click(button('Show all 7', holder))
   click(button('Which 5?', holder))
   click(button('#7', holder))
-  expect([opened.mock.calls, links.mock.calls]).toEqual([[['w']], [['https://github.com/o/r/pull/7']]])
-  again(line(false))
-  expect(holder.textContent).not.toContain('What was done')
-  click(button('Show the report', holder))
-  expect(holder.textContent).toContain('What was done')
+  expect([tasks.mock.calls, links.mock.calls]).toEqual([[['w']], [['https://github.com/o/r/pull/7']]])
+  // Folded again it moves nothing.
+  click(line)
+  expect(holder.textContent).toBe(`${EVIL}Done · 1 not testedReport`)
+  expect(shows).toHaveBeenCalledTimes(1)
 })
 
 test('the board has a tick only for what the engine found done', async () => {

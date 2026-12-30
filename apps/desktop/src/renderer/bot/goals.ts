@@ -13,10 +13,12 @@ import {
   stepsNow,
 } from '@vecdo/protocol'
 import type { EngineData } from '../state/engine-state.ts'
+import type { Shown, StuckBlock } from '../task/transcript.ts'
 import { lookedAfter, untilWord } from './plan.ts'
 
-// The words and the rows of a goal of Vecdo Bot in the window (page "bot-goal-progress", design 1). How it stands is what
-// the engine says (`BotGoal.now`), never a tick of the bot, and nothing here guesses how much of it is done or when it ends.
+// The words and the rows of a goal of Vecdo Bot in the window (page "bot-goal-progress", design 1, and since 2026-12-30 one
+// line until it is opened, as the owner asked). How it stands is what the engine says (`BotGoal.now`), never a tick of the
+// bot, and nothing here guesses how much of it is done or when it ends.
 
 /** A goal as the engine knows it. An older one does not say how its goals stand, and those show only on the board. */
 export type KnownBotGoal = BotGoal & { now: NonNullable<BotGoal['now']> }
@@ -44,8 +46,8 @@ export function inGoals(data: Pick<EngineData, 'bot' | 'projects' | 'workspaces'
   return new Set([...found].filter((id) => looked.has(id)))
 }
 
-/** More goals than this show as a line each at first, so that the chat above them stays in sight. */
-export const OPEN_GOALS = 2
+/** Of more goals than this one line says how many there are, so that what the user and the bot say stays in sight. */
+export const ONE_BY_ONE = 2
 
 /** How a step stands in a few words, for its mark and for who does not see it. */
 export const STEP_WORDS: Record<StepIs, string> = {
@@ -114,9 +116,22 @@ export function goalRows({ steps, now: stands }: KnownBotGoal, now: number): Goa
   return rows.filter((row) => row !== null)
 }
 
-/** The mark of a goal as a whole, for the line that it folds to: only what the user should look at has one. */
+/** The mark of a goal as a whole: `stuck` and `waits` are what the user should look at, `null` is any other that goes on. */
+export type GoalIs = 'done' | 'untested' | 'look' | 'dropped' | 'stuck' | 'waits' | null
+
+/** How a goal that is not over stands, for its line. */
 export const goalTone = ({ now: { stuck }, steps }: KnownBotGoal): 'stuck' | 'waits' | null =>
   stuck ? 'stuck' : steps.some(({ now }) => now?.is === 'waits') ? 'waits' : null
+
+/** What the one line for many goals says besides how many there are: those that the user should look at. */
+export function toLookAt(goals: readonly KnownBotGoal[]): { is: 'stuck' | 'waits'; text: string }[] {
+  const number = (is: 'stuck' | 'waits') => goals.filter((goal) => goalTone(goal) === is).length
+  const [stuck, waits] = [number('stuck'), number('waits')]
+  return [
+    ...(stuck > 0 ? [{ is: 'stuck' as const, text: `${stuck} stuck` }] : []),
+    ...(waits > 0 ? [{ is: 'waits' as const, text: waits === 1 ? '1 waits' : `${waits} wait` }] : []),
+  ]
+}
 
 /** How far it is. */
 export const goalCount = ({ steps }: Pick<BotGoal, 'steps'>): string => goalWords(goalCounts(steps))
@@ -130,17 +145,46 @@ export function overOf({ steps }: Pick<BotGoal, 'steps'>): string {
 
 // ---- What the chat says of a goal ----
 
-export type GoalSaid = Extract<ChatEvent['event'], { type: 'goal' }>
+type GoalEvent = Extract<ChatEvent['event'], { type: 'goal' }>
 
-/** The chip before the line, and its colour. */
-export function saidChip({ did, report }: Pick<GoalSaid, 'did' | 'report'>): { text: string; tone: StepIs } {
-  if (did === 'step') return { text: 'step done', tone: 'done' }
-  if (did === 'stuck') return { text: 'stuck', tone: 'stuck' }
-  if (did === 'dropped') return { text: 'given up', tone: 'look' }
-  // What the bot left out is no detail: a goal is not done like one of which everything is.
-  if (report && report.out > 0) return { text: 'done, not all of it', tone: 'look' }
-  const isUntested = report?.steps.some(({ is }) => is === 'untested')
-  return isUntested ? { text: 'done, not all tested', tone: 'untested' } : { text: 'done', tone: 'done' }
+/** That a step is done is not said in the chat, as the owner asked on 2026-12-30: it stands at its goal. */
+export type GoalSaid = Omit<GoalEvent, 'did'> & { did: Exclude<GoalEvent['did'], 'step'> }
+
+const isStuck = (block: Shown): block is StuckBlock => block.type === 'goal' && block.did === 'stuck'
+
+/**
+ * Many goals can stand still at once, like after a night. Of more than two that the chat tells one after the other it has
+ * one line, as of those at its end, and of one that it told twice in a row what it said last.
+ */
+export function withStuckTogether(blocks: readonly Shown[]): Shown[] {
+  const shown: Shown[] = []
+  let told: StuckBlock[] = []
+  const tell = () => {
+    const [first] = told
+    const goals = [...new Map(told.map((goal) => [goal.goalId, goal])).values()]
+    if (first && goals.length > ONE_BY_ONE) shown.push({ type: 'stuck', key: first.key, goals })
+    else shown.push(...goals)
+    told = []
+  }
+  for (const block of blocks) {
+    if (isStuck(block)) told.push(block)
+    else {
+      tell()
+      shown.push(block)
+    }
+  }
+  tell()
+  return shown
+}
+
+/** How a goal ended, for its line: it says "Done" only when nothing is left, and what nothing tested counts too. */
+export function endedAs({ did, report }: Pick<GoalSaid, 'did' | 'report'>): { is: GoalIs; words: string } {
+  if (did === 'dropped') return { is: 'dropped', words: 'Given up' }
+  if (!report) return { is: 'untested', words: 'Done' }
+  const left = notDone(report).length
+  const untested = report.steps.filter(({ is }) => is === 'untested').length
+  const words = [left > 0 ? `Ended · ${left} not done` : 'Done', untested > 0 && `${untested} not tested`]
+  return { is: left > 0 ? 'look' : untested > 0 ? 'untested' : 'done', words: words.filter(Boolean).join(' · ') }
 }
 
 /** What was not done: the steps that are not over, then what is left besides them, each with why. */
