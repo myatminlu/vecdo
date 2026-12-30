@@ -10,6 +10,7 @@ import { NO_PAGES } from '../src/renderer/panel/pages.ts'
 import { PANEL_START } from '../src/renderer/panel/tools.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
+import { NOT_READ } from '../src/renderer/state/feed.ts'
 
 let NewConversation: typeof import('../src/renderer/new-conversation/NewConversation.tsx').NewConversation
 let TaskView: typeof import('../src/renderer/task/TaskView.tsx').TaskView
@@ -315,7 +316,6 @@ test('steering a running turn falls back from an unavailable saved pick while fi
   savePick(`chat:${chatId}`, unavailablePick)
   saveDraft(`chat:${chatId}`, 'Keep going with tests')
   const { state: baseState, requests } = fakeState()
-  const emptyEvents: never[] = []
   const emptyTabs = new Set<string>()
   const taskState = {
     ...baseState,
@@ -337,8 +337,9 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     onDecision: () => () => {},
     browsed: { subscribe: () => () => {}, tabs: () => emptyTabs },
     subscribeEvents: () => () => {},
-    events: () => emptyEvents,
-    eventsProblem: () => null,
+    read: () => NOT_READ,
+    earlier: async () => {},
+    cut: () => {},
   } as unknown as EngineState
 
   const holder = document.createElement('div')
