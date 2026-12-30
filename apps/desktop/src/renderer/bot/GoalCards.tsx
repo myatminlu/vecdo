@@ -54,6 +54,12 @@ export function GoalCards({
     watching.observe(end.current)
     return () => watching.disconnect()
   }, [onSize, none])
+  // What the keys are on can go under the line for all of them, by a press or when more goals come. They go with it, and
+  // nothing that the user reads moves for that.
+  const keysOn = end.current?.contains(document.activeElement) ? document.activeElement : null
+  useLayoutEffect(() => {
+    if (keysOn && !keysOn.isConnected) end.current?.querySelector('button')?.focus({ preventScroll: true })
+  })
   useEveryMinute()
   if (none) return null
   const now = Date.now()
