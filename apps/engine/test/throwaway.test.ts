@@ -195,3 +195,28 @@ test.runIf(process.platform === 'win32')('on Windows such a repository is asked 
   expect(titlesIn(`git -C ${path} branch -D other`)).toEqual([branches])
   expect(titlesIn(`git -C ${path} update-ref refs/heads/other HEAD`)).toEqual([rewrites])
 })
+
+test('a place of git counts however its name is written, and whatever gives it', () => {
+  const place = `${project}/.git`
+  const names = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'].flatMap((name) => {
+    const [start, end] = [name.slice(0, 3), name.slice(3)]
+    return [name, `${start}""${end}`, `'${start}'${end}`, `"${name}"`, `${start}\\${end}`]
+  })
+  const lines = names.flatMap((name) => [
+    ...[
+      `export ${name}=${place}`,
+      `declare -x ${name}=${place}`,
+      `typeset -x ${name}=${place}`,
+      `read ${name} <<< ${place}`,
+    ],
+    ...[
+      `printf -v ${name} %s ${place}`,
+      `N=${name}; export $N=${place}`,
+      `eval 'export ${name}=${place}'`,
+      'source ./x.sh',
+    ],
+  ])
+  expect(lines.filter((line) => titlesIn(`${line}; git -C ${demo} branch -D other`).length === 0)).toEqual([])
+  const own = `git -C ${demo} branch -D other`
+  free([`export X=1; ${own}`, `set -euo pipefail; ${own}`, `GIT_AUTHOR_NAME=x ${own}`, `echo GIT; ${own}`])
+})

@@ -145,7 +145,6 @@ test('the command of a program is what the loops and the variables of the line g
     'for t in node python3; do command -v $t && $t --version; done',
     // The file that it writes is no command, nor is a script of the project whose name nobody can read to its end.
     'pnpm -s test > "$LOGS/test.log"',
-    'pnpm -s check:$c > "$LOGS/$c.log"',
     'git -C web status > "$LOGS/$c.log"',
   ])
   stays({
@@ -154,7 +153,7 @@ test('the command of a program is what the loops and the variables of the line g
     'for c in status; do c=push; git $c origin main; done': 'main',
     'for c in deploy; do pnpm $c; done': 'deploy',
     'for c in deploy scope; do pnpm web:$c; done': 'deploy',
-    'pnpm deploy:$c': 'deploy',
+    'pnpm deploy:$c': 'hidden',
     'for c in publish; do npm -s $c; done': 'publish',
     // Nobody can tell all that these may be.
     'for c in status "$X"; do git $c origin main; done': 'hidden',
@@ -175,7 +174,7 @@ test('the command of a program is what the loops and the variables of the line g
   // No more of them than a person would write.
   const many = (count: number) =>
     `for c in ${Array.from({ length: count }, (_, n) => `v${n}`).join(' ')}; do git $c; done`
-  stays({ [many(30)]: 'runs', [many(50)]: 'hidden' })
+  stays({ [many(30)]: 'hidden', [many(50)]: 'hidden' })
 })
 
 test('a value that zsh splits into words is a command like one that sh splits', () => {
