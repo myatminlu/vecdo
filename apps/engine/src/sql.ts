@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { allOptions, type Client, clientValues, positionals, readSmall } from './databases.ts'
-import { isPlainMongo, MONGO_READS } from './mongo-reads.ts'
+import { onlyConnects, readsMongo } from './mongo-reads.ts'
 import { type Call, programOf } from './shell.ts'
 
 /**
@@ -462,28 +462,6 @@ function redisEffect(args: readonly string[]): Effect | null {
   return REDIS_READS.has(command) ? 'read' : 'change'
 }
 
-/** What hides a word of a script of mongosh, like $out in "$o" + "ut" or "\x24out", or runs a text. */
-const HIDES_IN_MONGO = /`|=>|\+|\\[xu\d]|[)\]]\s*\(|\bfunction\b/
-
-/** What mongosh evaluates: only reading with find, count and the like, without $out or $merge. */
-function mongoEffect(script: string): Effect {
-  if (DESTROYS_DATA.test(script)) return 'delete'
-  const calls = [...script.matchAll(/([\w$]+)\s*\(/g)].map(([, name = '']) => name)
-  if (HIDES_IN_MONGO.test(script) || !calls.every((name) => MONGO_READS.test(name))) return 'change'
-  if (!isPlainMongo(script)) return 'change'
-  const reads =
-    /^\s*((db\.\w+\.|db\.getCollection\([^)]*\)\.)(find|findOne|countDocuments|estimatedDocumentCount|count|distinct|aggregate|getIndexes|stats)\(|db\.(stats|getCollectionNames|getName)\(|show\s+\w+)/
-  const statements = script
-    .split(/;|\n/)
-    .map((part) => part.trim())
-    .filter(Boolean)
-  // Also as "$\out", which is the same to JavaScript.
-  const visiblyReads = statements.every(
-    (part) => reads.test(part) && !/\$(out|merge|function|accumulator|where)/.test(part.replaceAll('\\', '')),
-  )
-  return statements.length > 0 && visiblyReads ? 'read' : 'change'
-}
-
 /** Programs that only write their own words or files to a pipe, whose output Vecdo can read. */
 const LITERAL_PRODUCERS = new Set(['echo', 'printf', 'cat'])
 
@@ -616,6 +594,15 @@ export function clientEffect(
   folder: string | null,
   fill?: Fill,
 ): Effect {
+  const effect = effectOf(client, calls, index, folder, fill)
+  // What it reads first by itself may be a file that nobody read, where the line says which.
+  const startsWithOwn = calls.slice(0, index + 1).some(({ words }) => words.some((word) => STARTS_WITH.test(word)))
+  return effect === 'read' && startsWithOwn ? 'change' : effect
+}
+/** Variables by which a client reads a file with statements or code before all else, like ~/.psqlrc or .mongoshrc.js. */
+const STARTS_WITH =
+  /^(?:HOME|USERPROFILE|APPDATA|XDG_CONFIG_HOME|PSQLRC|PGSYSCONFDIR|MYSQL_HOME|MARIADB_HOME|SQLCMDINI|NODE_OPTIONS|NODE_PATH|MONGOSH_\w+)=/
+function effectOf(client: Client, calls: readonly Call[], index: number, folder: string | null, fill?: Fill): Effect {
   const { name, args, call } = client
   if (name === 'dropdb') return 'delete'
   if (name === 'pg_restore') {
@@ -638,7 +625,7 @@ export function clientEffect(
   if (/(^|\n)[ \t]*\.restore\b/.test(all)) return 'delete'
   if (name === 'mongosh' || name === 'mongo') {
     if (DESTROYS_DATA.test(all)) return 'delete'
-    return !unseen && all.trim() !== '' ? mongoEffect(all) : 'change'
+    return !unseen && onlyConnects(args) && readsMongo(all) ? 'read' : 'change'
   }
   if (DESTROYS_DATA.test(all)) return 'delete'
   // psql -l only lists the databases.
