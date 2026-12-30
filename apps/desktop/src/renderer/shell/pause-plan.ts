@@ -1,4 +1,4 @@
-import type { Chat, PauseState } from '@vecdo/protocol'
+import { type Chat, type PauseState, stateOf } from '@vecdo/protocol'
 import { timeOfDay } from '../task/transcript.ts'
 import type { Task } from './plan.ts'
 
@@ -64,11 +64,23 @@ export const isPaused = ({ paused, held }: PauseView) => paused.length > 0 || he
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
-/** The row of the sidebar while tasks work, like "2 working · 5 soon", with those that go on by themselves in a while. */
-export function workingWords({ working, soon }: PauseView): string {
-  if (soon.length === 0) return working.length > 0 ? `${working.length} working` : ''
-  if (working.length > 0) return `${working.length} working · ${soon.length} soon`
-  return `${soon.length} ${soon.length === 1 ? 'goes' : 'go'} on soon`
+/**
+ * The row of the sidebar while tasks work, like "2 working · 5 soon", with those that go on by themselves in a while,
+ * and how many tasks that is. "Working" is what works as on the Board. Those whose agent is there and waits, for the
+ * user or for a command, are only said where none works: "Pause all" is about them too, and then says how many it is.
+ */
+export function workingWords({ working, soon }: PauseView): { words: string; count: number } {
+  const works = working.filter(({ chat }) => stateOf(chat).is === 'works').length
+  const now = works || working.length
+  const words = [
+    now > 0 ? `${now} ${works > 0 ? 'working' : 'waiting'}` : '',
+    soon.length === 0
+      ? ''
+      : now > 0
+        ? `${soon.length} soon`
+        : `${soon.length} ${soon.length === 1 ? 'goes' : 'go'} on soon`,
+  ]
+  return { words: words.filter(Boolean).join(' · '), count: now + soon.length }
 }
 
 /** The row of the sidebar while tasks are paused, like "3 paused · 2:02 pm". */
