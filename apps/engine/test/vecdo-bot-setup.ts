@@ -204,6 +204,8 @@ export async function setup({
   guard = ((command: string[]) => command) as (command: string[]) => string[],
   githubCommand = undefined as string[] | undefined,
   goOnRetryMs = 60_000,
+  /** How often it looks at what waits for a limit by the clock, for a test that moves it. */
+  goOnTickMs = undefined as number | undefined,
   /** Whether the internet is there. A test may let the engine look for it as long as it wants. */
   online = async () => true,
   /** How long tasks that go on by themselves wait for each other. Not at all, unless a test wants it. */
@@ -243,6 +245,8 @@ export async function setup({
   const plan = {
     /** How much of each login is used, in percent. `null`: its CLI does not say. */
     used: new Map<string, number | null>(),
+    /** The model of which each login has nothing left, while the others still have what `used` leaves. */
+    full: new Map<string, string>(),
     resetsAt: Date.now() + 3 * DAY,
     /** What the bot does in its next turns, one after the other: a line for the echo agent, or a script. */
     bot: [] as (string | Script)[],
@@ -269,10 +273,12 @@ export async function setup({
     keyPattern: /^sk-test-/,
     async check(account) {
       const used = plan.used.get(account.label) === undefined ? 20 : plan.used.get(account.label)
+      const week = (model: string | null, usedPercent: number) => ({
+        ...{ period: 'week' as const, model, usedPercent, resetsAt: plan.resetsAt, minutes: 10_080 },
+      })
+      const full = plan.full.get(account.label)
       const limits =
-        used === null || used === undefined
-          ? []
-          : [{ period: 'week' as const, model: null, usedPercent: used, resetsAt: plan.resetsAt, minutes: 10_080 }]
+        used === null || used === undefined ? [] : [week(null, used), ...(full === undefined ? [] : [week(full, 100)])]
       const limitsAt = used === null ? null : Date.now()
       return { ...(await echo.check(account, null)), limits, limitsAt, models: MODELS } as Awaited<
         ReturnType<AgentAdapter['check']>
@@ -344,6 +350,7 @@ export async function setup({
         ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
         ...(roomMs === undefined ? {} : { roomMs }),
+        ...(goOnTickMs === undefined ? {} : { goOnTickMs }),
         ...(merging ? { merging } : {}),
         ...(userSkills ? { userSkills } : {}),
       },

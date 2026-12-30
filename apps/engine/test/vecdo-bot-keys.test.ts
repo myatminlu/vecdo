@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import type { BotSettings } from '@vecdo/protocol'
+import { type BotSettings, CONTINUE } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { connect, withoutBudget, writeDatabase } from './helpers.ts'
 import {
   afterTurns,
   agreed,
   atLimit,
+  DAY,
   PATIENTLY,
   type Script,
   says,
@@ -28,12 +29,16 @@ const NOT_TICKED = 'is an API key that is not ticked in Settings › Vecdo Bot'
 
 /** The world of the bot with an API key "Work key" of $20, ticked unless a test says else. */
 async function withKey({
-  fullPermission = true as boolean | null,
+  fullPermission = true,
   ticked = true,
   budget = 20,
-  bot = {} as Partial<BotSettings>,
-} = {}) {
-  const world = await setup({ settings: { fullPermission }, bot })
+  bot = {},
+  ...times
+}: { fullPermission?: boolean | null; ticked?: boolean; budget?: number; bot?: Partial<BotSettings> } & Pick<
+  NonNullable<Parameters<typeof setup>[0]>,
+  'goOnRetryMs' | 'goOnTickMs'
+> = {}) {
+  const world = await setup({ settings: { fullPermission, wakeLeads: true }, bot, ...times })
   const { client, project, chatNamed } = world
   const key = await world.key('Work key', budget)
   const ticks = (change: Partial<BotSettings>) => client().request('settings.set', { vecdoBot: change })
@@ -377,4 +382,133 @@ test('tasks are switched to a ticked key by the words of the user, and Undo give
     tool('switch_tasks', { tasks: ['Working'], login: 'Work key' }),
   )
   expect(said).toContain('1 task works on Work key (Claude): $20 of $20 is left there of its budget for this month')
+})
+
+/** What a chat says that it waits for, each time. */
+const waitsOf = async (world: World, id: string) =>
+  (await world.eventsOf(id)).flatMap(({ event }) => (event.type === 'turn.waits' ? [event] : []))
+
+test('a task that waits for the limit of a login goes on soon with the key to which the user switches it', async () => {
+  const { world, asks, task, has, key, plan, client, idOf } = await withKey({ goOnRetryMs: 50 })
+  plan.tasks.set('Limited', atLimit)
+  plan.used.set('YEC', 100)
+  await client().request('account.check', { id: idOf('YEC') })
+  const own = await task('Own', 'Limited now', { account: 'YEC' })
+  await vi.waitFor(
+    async () => expect((await waitsOf(world, own.id)).at(-1)).toMatchObject({ accountId: idOf('YEC') }),
+    PATIENTLY,
+  )
+  plan.tasks.set(CONTINUE, spends(1, 2))
+  await asks('Switch Own to my Work key', tool('switch_tasks', { tasks: ['Own'], login: 'Work key' }))
+  expect((await waitsOf(world, own.id)).at(-1)).toMatchObject({ accountId: key, waitsFor: 'soon' })
+  expect((await has('Own', 'finished')).lastTurn).toMatchObject({ accountId: key })
+  expect(await afterTurns(world, own.id, 2)).toContain('step 2')
+})
+
+test('a task that waits begins nothing on the key that was chosen for it once another one has used up its budget', async () => {
+  const { world, asks, task, led, start, has, key, plan, client, idOf, inputs, clock, eventsOf } = await withKey({
+    goOnTickMs: 20,
+  })
+  // Neither login has anything left of the model of the tasks, and the bot works with another one.
+  for (const label of ['Saya', 'YEC']) {
+    plan.full.set(label, 'sonnet')
+    await client().request('account.check', { id: idOf(label) })
+  }
+  plan.tasks.set('Limited', atLimit)
+  const own = await task('Own', 'Limited now', { account: 'YEC' })
+  const ours = await led('Ours')
+  await start(ours.id, 'Limited now', 'YEC')
+  const lastOf = async (id: string) => (await waitsOf(world, id)).at(-1)
+  for (const { id } of [own, ours])
+    await vi.waitFor(async () => expect(await lastOf(id)).toMatchObject({ accountId: idOf('YEC') }), PATIENTLY)
+  const before = await lastOf(ours.id)
+  await asks('Switch Own and Ours to my Work key', tool('switch_tasks', { tasks: ['Own', 'Ours'], login: 'Work key' }))
+  for (const { id } of [own, ours]) expect(await lastOf(id)).toMatchObject({ accountId: key, waitsFor: 'soon' })
+
+  // It is a minute until they go on. Meanwhile the user spends what the key may spend in another task.
+  plan.tasks.set('Spend', spends(8, 5))
+  const other = await task('Other')
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: other.id, accountId: key, model: 'sonnet', text: 'Spend it' },
+  })
+  await has('Other', 'failed')
+  clock.ahead += 2 * 60_000
+
+  // The one of the user says why, and the one of the bot waits for a login that may take its place again.
+  await vi.waitFor(async () => {
+    const said = (await eventsOf(own.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+    expect(said.at(-1)).toBe(
+      'This chat does not go on by itself, because the budget of "Work key" for this month is used up. Set a higher one in Settings › Accounts or choose another account, then press Continue.',
+    )
+  }, PATIENTLY)
+  await vi.waitFor(async () => {
+    const now = await lastOf(ours.id)
+    expect(now?.accountId).not.toBe(key)
+    expect(now).toMatchObject({ until: before?.until })
+  }, PATIENTLY)
+  await settled()
+  expect(inputs.filter(({ account: { id } }) => id === key)).toHaveLength(1)
+})
+
+test('Undo of a switch gives a task that the bot started its key back, which counts only while it is ticked', async () => {
+  const { world, asks, newTask, has, worksOn, key, ticks, plan, client, idOf } = await withKey()
+  plan.tasks.set('Ours now', spends(1))
+  await asks('Build it with my Work key', newTask('Ours', { login: 'Work key' }))
+  const ours = await has('Ours', 'finished')
+  expect(ours.lastTurn).toMatchObject({ accountId: key })
+  await asks('Switch Ours to YEC', tool('switch_tasks', { tasks: ['Ours'], login: 'YEC' }))
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: ours.id, accountId: idOf('YEC'), model: 'sonnet', text: 'Go on' },
+  })
+  await afterTurns(world, ours.id, 2)
+  await asks('Switch it back', tool('switch_tasks', { back: true }))
+  expect(await worksOn('Ours')).toBe('Work key')
+  await ticks({ keys: [] })
+  expect(await worksOn('Ours')).toBe('YEC')
+  await ticks({ keys: [key] })
+  expect(await worksOn('Ours')).toBe('Work key')
+})
+
+test('no wake-up and no follow-up goes on with a key that the user unticked in a task that the bot started', async () => {
+  const { world, asks, newTask, has, key, ticks, plan, clock, eventsOf, nameOf, project, wakesOf, inputs } =
+    await withKey()
+  const startsOf = async (id: string) => (await eventsOf(id)).filter(({ event }) => event.type === 'turn.started')
+  let ends = () => {}
+  const ended = new Promise<void>((resolve) => (ends = resolve))
+  plan.tasks.set('Part', async function* (_, stopped) {
+    await Promise.race([ended, stopped])
+    yield { type: 'text.delta', text: 'Built.' }
+    yield { type: 'turn.finished' }
+  })
+  const at = new Date(Date.now() + 2 * DAY)
+  const when = new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  plan.tasks.set(
+    'Main now',
+    uses(
+      tool('new_task', { project: project.name, name: 'Part', task: 'Part of it' }),
+      tool('follow_up', { when, title: 'Look again', task: 'Look at the logs', changes: false }),
+    ),
+  )
+  await asks('Build it with my Work key', newTask('Main', { login: 'Work key' }))
+  const main = await has('Main', 'finished')
+  expect(main.lastTurn).toMatchObject({ accountId: key })
+  expect((await has('Part', 'running')).lastTurn).toMatchObject({ accountId: key })
+
+  await ticks({ keys: [] })
+  ends()
+  await has('Part', 'finished')
+  // The bot hears of it, because nobody else would.
+  const told = () => wakesOf().flatMap(({ tasks }) => tasks.map(({ name, kind }) => `${name} ${kind}`))
+  await vi.waitFor(() => expect(told()).toContain('Part task.finished'), PATIENTLY)
+  await settled()
+  expect(await startsOf(main.id)).toHaveLength(1)
+
+  const before = inputs.length
+  clock.ahead += 2 * DAY + 60_000
+  await vi.waitFor(async () => expect(await startsOf(main.id)).toHaveLength(2), PATIENTLY)
+  const { lastTurn } = await has('Main', 'finished')
+  expect(lastTurn.text).toBe('Look at the logs')
+  expect(['Saya', 'YEC']).toContain(nameOf(lastTurn.accountId))
+  expect(inputs.slice(before).some(({ account: { id } }) => id === key)).toBe(false)
+  expect(await world.decisions()).toEqual([])
 })

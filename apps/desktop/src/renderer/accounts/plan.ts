@@ -269,14 +269,18 @@ export function budgetMeans({ spent }: Pick<Account, 'spent'>, budget: number | 
 
 /** Under a key that nothing goes on with: why, and what a budget changes. `null`: nothing is in the way. */
 export function budgetNeeds(account: Account, now = Date.now()): string | null {
-  const { kind, budget, spent } = account
-  if (kind !== 'key') return null
-  if (budget === null)
+  if (account.kind !== 'key') return null
+  if (account.budget === null)
     return 'It has no budget for a month, so each task stops and asks before it spends, and again after each $5. With a budget nobody is asked as far as that.'
-  return isUsedUp(account)
-    ? `Its budget for this month is used up: ${dollars(wholeCents(spent))} of ${dollars(budget)} is spent. What worked with it stopped at a safe point, and nothing is lost. It starts again on ${nextMonth(now)}.`
-    : null
+  return isUsedUp(account) ? `Its budget for this month is used up: ${budgetEnded(account, now)}` : null
 }
+
+/**
+ * What the end of the budget of a key means, under words that say already that it is used up. The new month begins with
+ * the whole budget, but what had stopped waits for the user then too, or goes on with a login.
+ */
+export const budgetEnded = ({ budget, spent }: Pick<Account, 'budget' | 'spent'>, now = Date.now()): string =>
+  `${dollars(wholeCents(spent))} of ${dollars(budget ?? 0)} is spent. What worked with it stopped at a safe point, and nothing is lost. The budget starts again on ${nextMonth(now)}, but what stopped does not go on with it by itself.`
 
 /**
  * The logins that share the folder of the terminal's CLI, which change whenever the terminal signs in with another

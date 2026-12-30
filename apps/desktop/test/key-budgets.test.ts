@@ -6,8 +6,10 @@ import {
   BOT_DEFAULTS,
   type BotSettings,
   type Chat,
+  type ChatEvent,
   type Settings,
   type Turn,
+  type TurnEvent,
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
@@ -19,7 +21,8 @@ import { keyWord } from '../src/renderer/bot/plan.ts'
 import type { Member } from '../src/renderer/shell/lead.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
-import { goesOnWith, limitMove, limitTitle, movesTo } from '../src/renderer/task/moving.ts'
+import { goesOnWith, limitMove, limitTitle, movesTo, saysOfKey } from '../src/renderer/task/moving.ts'
+import { transcript } from '../src/renderer/task/transcript.ts'
 
 // An API key and its budget for a month, as the owner decided on 2026-12-28: as far as the budget nobody is asked, at the
 // end of it the tasks stop at a safe point, and only the user ticks a key for Vecdo Bot or changes a budget. The engine
@@ -32,6 +35,7 @@ const load = async () => ({
   ...(await import('../src/renderer/composer/LimitsMenu.tsx')),
   ...(await import('../src/renderer/settings/AgentsPage.tsx')),
   ...(await import('../src/renderer/settings/VecdoBotPage.tsx')),
+  ...(await import('../src/renderer/task/Conversation.tsx')),
   ...(await import('../src/renderer/task/LimitCard.tsx')),
 })
 let app: Awaited<ReturnType<typeof load>>
@@ -117,7 +121,7 @@ test('a key says why nothing goes on with it, and nothing while its budget has r
   expect(budgetNeeds(keyOf('Work key', 20, 19), NOW)).toBeNull()
   expect(budgetNeeds(keyOf('Work key', null, 3), NOW)).toContain('With a budget nobody is asked as far as that.')
   expect(budgetNeeds(usedUp('Work key', 20, 19.1), NOW)).toBe(
-    'Its budget for this month is used up: $19.10 of $20 is spent. What worked with it stopped at a safe point, and nothing is lost. It starts again on 1 January.',
+    'Its budget for this month is used up: $19.10 of $20 is spent. What worked with it stopped at a safe point, and nothing is lost. The budget starts again on 1 January, but what stopped does not go on with it by itself.',
   )
 })
 
@@ -202,6 +206,23 @@ test('a login at its limit and a key at the end of its budget are both named for
   )
   // One of them after the other: once the first has room again, the card is about the next one.
   expect(move?.key).toBe(key)
+})
+
+test('the card speaks for the note of a chat only where it is about the key of that chat itself', () => {
+  const [key, saya, full] = [usedUp('Work key', 20, 19.1), login('Saya', 0), login('Personal', 90)]
+  const says = (chat: Task, ...others: Task[]) => {
+    const move = limitMove(chat, members(...others), [key, saya, full], settings)
+    return move && saysOfKey(move, chat.chat.id)
+  }
+  expect(says(task('A', key))).toBe(true)
+  // Also once the user has raised the budget, when it says how much there is.
+  const raised = { ...key, budget: 60, budgetTold: null }
+  const chat = task('A', raised)
+  const move = limitMove(chat, [], [raised], settings)
+  expect(move && saysOfKey(move, chat.chat.id)).toBe(true)
+  // A limit of a login stopped this one, and the key one of its tasks: what this chat waits for the card does not say.
+  expect(says(task('A', saya), task('B', key))).toBe(false)
+  expect(says(task('A', key, false), task('B', key))).toBe(false)
 })
 
 // ---- On the screen ----
@@ -365,6 +386,30 @@ test('Settings › Accounts › API keys says what is spent, and sets a budget f
   ])
 })
 
+test('why a chat does not go on at the end of a budget stands there once: in its card, or without that in the chat', async () => {
+  const why = 'This chat does not go on by itself, because the budget of "Work key" for this month is used up.'
+  const at = (seq: number, event: object) =>
+    ({ chatId: 'c', turnId: 't', seq, at: NOW, event: event as TurnEvent }) satisfies ChatEvent
+  const blocks = transcript([
+    at(1, { type: 'turn.started', id: 't', text: 'Go', accountId: 'k', model: 'opus', effort: null }),
+    at(2, { type: 'turn.failed', reason: 'limit', message: 'The budget of "Work key" for this month is used up' }),
+    at(3, { type: 'notice', text: why, needsYou: true, stays: true }),
+  ])
+  const chat = (limitCard: boolean) =>
+    createElement(app.Conversation, {
+      ...{ blocks, turn: null, folder: null, limitCard },
+      nameOf: () => ({ name: 'Work key', account: null }),
+      onContinue: () => {},
+    })
+  const { holder, again } = await draw(chat(true))
+  expect(holder.textContent).toContain('Stopped: The budget of "Work key" for this month is used up')
+  expect(holder.textContent).not.toContain(why)
+  expect(button('Continue', holder)).toBeDefined()
+  // "Not now" puts the card away, and the chat still says what to press.
+  await again(chat(false))
+  expect(holder.textContent).toContain(why)
+})
+
 test('a task that stopped at the end of a budget goes on with the same key once the user raised it, in its card', async () => {
   const { client, asked } = engine()
   const key = usedUp('Work key', 20, 19.1)
@@ -376,7 +421,7 @@ test('a task that stopped at the end of a budget goes on with the same key once 
   }
   const { holder, again } = await draw(card([key]))
   expect(holder.textContent).toContain('Work key has used its budget for this month')
-  expect(holder.textContent).toContain('nothing is lost')
+  expect(holder.textContent).toMatch(/Not now\$19\.10 of \$20 is spent\..*nothing is lost\./)
   // Nobody has anything left, so there is nothing to go on with, only the budget to change.
   expect(buttons(holder).map(({ textContent }) => textContent)).toEqual(['Not now', 'Change the budget'])
   await click(button('Change the budget', holder))

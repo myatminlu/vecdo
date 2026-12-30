@@ -205,6 +205,7 @@ export function Conversation({
   secrets = null,
   skills = [],
   onOpenSkill,
+  limitCard = false,
   onRef,
   chatId = '',
   agent,
@@ -279,6 +280,8 @@ export function Conversation({
   skills?: { name: string; description: string }[]
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill?: (name: string) => void
+  /** The card above the composer says why the chat does not go on after a limit, so its note does not say it once more. */
+  limitCard?: boolean
   /** Opens what the user picked with "@" or "/" in a message to Vecdo Bot. */
   onRef?: (ref: Reference) => void
   /** Which chat it is, for replies to its messages. */
@@ -719,7 +722,7 @@ export function Conversation({
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
               // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
-              if (block.superseded || block.left?.decisionId) return null
+              if (block.superseded || block.left?.decisionId || (limitCard && block.atLimit && block.open)) return null
               return (
                 <LeftCard
                   key={block.id}

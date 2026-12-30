@@ -78,7 +78,7 @@ import { LatestTab } from './LatestTab.tsx'
 import { LimitCard } from './LimitCard.tsx'
 import { signInProblem } from './left.ts'
 import { Moving } from './MovedLine.tsx'
-import { differs, limitMove } from './moving.ts'
+import { differs, limitMove, saysOfKey } from './moving.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
 import { replyToOf, showLater } from './replies.ts'
@@ -328,6 +328,7 @@ export function TaskView({
   )
   const moveKey = move ? move.stopped.map(({ chatId }) => chatId).join() + (chat.lastTurn?.id ?? '') : ''
   const [movedAway, setMovedAway] = useState('')
+  const limitCard = movedAway !== moveKey && task.workspace.archivedAt === null && !decision ? move : null
   // Pixel V of a running turn takes the colour of the agent of its account, the colour of running when it is gone.
   const worker = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
   const workingColour = worker ? accountColour(worker) : 'var(--status-running)'
@@ -920,6 +921,7 @@ export function TaskView({
                   secrets={secrets}
                   skills={data.skills ?? []}
                   onOpenSkill={onOpenSkill}
+                  limitCard={limitCard !== null && saysOfKey(limitCard, chat.id)}
                   chatId={chat.id}
                   // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
                   onReplyTo={decision || task.workspace.archivedAt !== null ? undefined : beginReply}
@@ -999,12 +1001,12 @@ export function TaskView({
                   )
                 ) : (
                   <>
-                    {move && data.settings && movedAway !== moveKey && (
+                    {limitCard && data.settings && (
                       <LimitCard
                         key={moveKey}
                         state={state}
                         settings={data.settings}
-                        move={move}
+                        move={limitCard}
                         onClose={() => setMovedAway(moveKey)}
                       />
                     )}

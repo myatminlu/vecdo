@@ -332,13 +332,18 @@ export function mayTakeOver(store: Store, chatId: string, from: Account, model: 
 /**
  * Why Vecdo does not go on by itself with an account in a chat of Vecdo Bot, like when its limit resets: it has less
  * than the user keeps for themselves. `null` for every other chat. A task that the user handed over stays on the login
- * that they chose for it, also when they did not tick it for new ones.
+ * that they chose for it, also when they did not tick it for new ones. `left`: in percent, unless what its CLI said last.
  */
-export function keptFrom(store: Store, chatId: string, account: Account, model: string): string | null {
+export function keptFrom(
+  store: Store,
+  chatId: string,
+  account: Account,
+  model: string,
+  left = leftNow(account, model).left,
+): string | null {
   if (!ofBot(store, chatId)) return null
   const rules = botRules(store)
   const { keep } = rules
-  const { left } = leftNow(account, model)
   return left === null || left >= keptOf(account, rules, Date.now())
     ? null
     : `${account.label} has ${Math.floor(left)}% left, and ${keep}% are kept for you in Settings › Vecdo Bot.`

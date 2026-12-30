@@ -70,6 +70,18 @@ export function limitMove(task: Task, members: Member[], accounts: Account[], se
   return to.length + again.length > 0 || key ? { stopped, to: [...again, ...to], key } : null
 }
 
+/**
+ * Whether the card says of a chat itself that the budget of its API key is used up, or has room again since. The note in
+ * that chat, which says the same and what to press, does not stand beside it then.
+ */
+export const saysOfKey = ({ stopped, to, key }: LimitMove, chatId: string): boolean =>
+  stopped.some(
+    ({ chatId: id, account }) =>
+      id === chatId &&
+      account?.kind === 'key' &&
+      (key?.id === account.id || to.some((one) => one.account.id === account.id)),
+  )
+
 /** What of it goes on with an account: a key only with what it worked on before, so that nothing else spends with it. */
 export const movesTo = ({ stopped }: LimitMove, { id, kind }: Pick<Account, 'id' | 'kind'>): Stopped[] =>
   stopped.filter(({ account }) => kind === 'login' || account?.id === id)

@@ -157,10 +157,13 @@ export class LimitWait {
     return { turn: goesOn, wait }
   }
 
-  /** Whether it goes on with its own account at all: with an API key only when that is not the one that ended it. */
+  /** Whether it goes on with its own account at all: with an API key only when the user chose it after it had ended here. */
   #mayStay(own: Account): boolean {
     if (own.kind === 'login') return own.removedAt === null
-    return own.id !== this.#failed.accountId && staysOnKey(this.#store, this.#failed.chatId, own)
+    const { chatId, accountId, endedAt } = this.#failed
+    const chosen = this.#store.chosenFor(chatId)
+    const isSince = chosen?.accountId === own.id && (own.id !== accountId || chosen.at > (endedAt ?? 0))
+    return isSince && staysOnKey(this.#store, chatId, own)
   }
 
   /** A clock that was ahead when the limit stopped the chat, and is right again, makes it wait no longer than it would. */
@@ -227,8 +230,10 @@ export class LimitWait {
   #usedUp(account: Account, { chatId, model }: Turn, now: number): Pick<Wait, 'until' | 'waitsFor'> | null {
     const limits = account.info?.limits ?? []
     const at = now - this.#times.afterMs
-    if (limits.length > 0 && percentLeft(limits, model, at) === 0) return { until: resetOf(account, model, at) }
-    if (keptFrom(this.#store, chatId, account, model) === null) return null
+    // A window that has reset since its CLI told of it counts as unused: that is asked again before anything begins.
+    const left = percentLeft(limits, model, at)
+    if (left === 0) return { until: resetOf(account, model, at) }
+    if (keptFrom(this.#store, chatId, account, model, left) === null) return null
     return { until: tightestLimit(limits, model, at)?.resetsAt ?? null, waitsFor: 'kept' }
   }
 

@@ -259,7 +259,8 @@ export type Block =
    * of a turn and left again at the end of a later one, before the user wrote. `carry`: the cards whose things this one
    * took on, the oldest first, so that answers given in them are not lost. `dropped`: its question is no longer asked,
    * since its turn ended without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that
-   * closed it, which is the card's own when its answers went. `page`: the page it is about, like mock-ups.
+   * closed it, which is the card's own when its answers went. `page`: the page it is about, like mock-ups. `atLimit`: it
+   * says why the chat does not go on by itself after a limit.
    */
   | {
       type: 'left'
@@ -277,6 +278,7 @@ export type Block =
       dropped?: boolean
       replyId?: string
       page?: PageBeside
+      atLimit?: boolean
     }
   /** Message / Note: a quiet line from Vecdo. */
   | {
@@ -627,6 +629,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           blocks.push({
             ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },
             ...{ open: true, answered: null, source: 'decider', ...beside() },
+            ...(event.stays ? { atLimit: true } : {}),
           })
         } else note(key, { kind: 'notice', text: event.text })
         break

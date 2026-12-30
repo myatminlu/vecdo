@@ -64,7 +64,7 @@ test('a task that the budget of its key ended says how to raise it, and one at t
     'Give the key a larger budget, and go on: vecdo accounts budget "Shop" <dollars>, then vecdo continue <task>',
   )
   expect(says('Saya')).not.toContain('larger budget')
-  for (const who of ['Shop', 'Saya']) expect(says(who)).toContain('Go on with another account or agent')
+  for (const who of ['Shop', 'Saya']) expect(says(who)).toContain('Go on now with another account or agent')
 
   const screen = (accountId: string) => {
     const shown = new Screen(
@@ -76,7 +76,7 @@ test('a task that the budget of its key ended says how to raise it, and one at t
   }
   expect(screen('Shop')).toContain('Give the key a larger budget with /budget, or choose another account or agent')
   expect(screen('Saya')).not.toContain('larger budget')
-  expect(screen('Saya')).toContain('Choose another account or agent with /account, then /continue')
+  expect(screen('Saya')).toContain('To go on now, choose another account or agent with /account, then /continue')
 })
 
 test('what the terminal says of asking and of going on holds for keys too', () => {

@@ -1,7 +1,7 @@
 import { CONTINUE, EFFORT_NAMES, FAMILY_NAMES, leftOfBudget, type Settings } from '@vecdo/protocol'
 import { useState } from 'react'
 import { BudgetField } from '../accounts/BudgetField.tsx'
-import { budgetNeeds } from '../accounts/plan.ts'
+import { budgetEnded } from '../accounts/plan.ts'
 import { leftLabel } from '../composer/choice.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import { Button, CheckBox, Tile } from '../parts/parts.tsx'
@@ -62,7 +62,7 @@ export function LimitCard({
           Not now
         </button>
       </div>
-      {key && <p className={styles.heading}>{budgetNeeds(key)}</p>}
+      {key && <p className={styles.heading}>{budgetEnded(key)}</p>}
       {!key && room && (
         <p className={styles.heading}>
           {leftOfBudget(room)} is left of its budget for this month, so its task can go on.
