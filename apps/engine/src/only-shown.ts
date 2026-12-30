@@ -110,13 +110,19 @@ export const textsShown = (shown: ReadonlySet<Call>): string[] =>
   [...shown].flatMap((call) => (programIn(call)?.given ?? []).filter((word) => isText(word, call)))
 
 /**
+ * Where a line reads a variable, like $NAME, ${NAME:-x}, ${#NAME} or ${=NAME} and ${(z)NAME} of zsh: not where it sets it
+ * too, like ${NAME:=x} and ${NAME::=x}.
+ */
+export const readsOf = (name: string): RegExp =>
+  new RegExp(`\\$(?:[=~^]{0,3}${name}|\\{(?:\\([^(){}]*\\))?[#=~^]*${name}(?!:{0,2}=))(?!\\w)`, 'g')
+
+/**
  * Whether a line of sh names a variable only in such texts, like DOCKER_HOST of env | grep DOCKER_HOST, and in $NAME:
  * then it does not set it. Each place where the name stands has to be one of these.
  */
 export function onlyLookedFor(name: string, line: string): boolean {
-  const reads = new RegExp(`\\$(?:${name}|\\{${name}(?!:?=))(?!\\w)`, 'g')
   const names = new RegExp(`(?<![\\w$])${name}(?!\\w)`, 'g')
-  const count = (text: string) => text.replace(reads, '').match(names)?.length ?? 0
+  const count = (text: string) => text.replace(readsOf(name), '').match(names)?.length ?? 0
   let calls: Call[]
   try {
     calls = callsIn(line)

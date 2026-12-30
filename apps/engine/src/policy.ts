@@ -36,7 +36,7 @@ import { isEnvFile } from './env-files.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { hooksInSettings, pathInSettings, settingsFrom } from './git-settings.ts'
 import { programFolders } from './guard.ts'
-import { onlyLookedFor, onlyShown, textsShown } from './only-shown.ts'
+import { onlyLookedFor, onlyShown, readsOf, textsShown } from './only-shown.ts'
 import { askedOfSsh, isGitServer, isHost } from './over-ssh.ts'
 import {
   type Done,
@@ -4183,8 +4183,7 @@ const isLookedFor = (name: string, line: string): boolean =>
  * export HO""ME=/tmp/x or "${h}ME=…" (`buildsNames`), touches every one, as the review of c8796fd found (B2).
  */
 function touchesByName(name: string, line: string): boolean {
-  const reads = new RegExp(`\\$(?:${name}|\\{${name}(?!:?=))(?!\\w)`, 'g')
-  return new RegExp(`(?:^|[^\\w$])${name}(?!\\w)`).test(line.replace(reads, ''))
+  return new RegExp(`(?:^|[^\\w$])${name}(?!\\w)`).test(line.replace(readsOf(name), ''))
 }
 
 /** The assignments of a variable that `valuesOf` reads, like NVM_DIR="$HOME/.nvm" or export ZSH=…. */

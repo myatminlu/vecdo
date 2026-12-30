@@ -358,14 +358,20 @@ function readSh(text: string, outer?: LineParts): Call[] {
       i = end
     } else if (c === '"') {
       const end = endOfDoubleQuotes(text, i)
-      const inside = text.slice(i + 1, end)
+      let inside = text.slice(i + 1, end)
       if (/[$`]/.test(inside.replace(/\\./g, '').replace(HOME_WORD, ''))) expanding = true
       for (const inner of substitutionsIn(inside)) calls.push(...callsInside(inner, parts))
+      inside = inside.replace(SPLIT_IN_QUOTES, '$${$2}')
       const marks = inside.replace(/\\(["\\$`])/g, (_, letter: string) => asText(letter))
       add(inside.replace(/\\(["\\$`])/g, '$1'), true, marks)
       i = end
     } else if (RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
       throw new UnreadableLine('The line runs commands in the braces after a $.')
+    } else if (c === '$' && !afterDollar() && ofZsh(text, i)) {
+      // ${=NAME} and the like, whose ( and = are no words of the line.
+      const value = ofZsh(text, i)
+      add(value?.word ?? '', false, SPLITS + value?.word)
+      i += (value?.length ?? 1) - 1
     } else if (c === '$' && !afterDollar() && (cutAt(text, i) ?? sumAt(text, i))) {
       // ${name%% *} and $((n + 1)): one word, in which nothing runs.
       const cut = cutAt(text, i)
@@ -672,6 +678,25 @@ const SUM = /^\$\(\(\s*(\w+(?:\s*[-+*/%]\s*\w+)*)\s*\)\)/
 const LONGEST = 200
 /** What stands in a text at a $ that begins ${name%% *}: the value of a variable without a part of it. */
 const cutAt = (text: string, at: number): string | undefined => CUTS.exec(text.slice(at, at + LONGEST))?.[0]
+
+/** In braces a variable of zsh whose value is split into words, like =NAME, (z)NAME or (s: :)NAME, or NAME alone. */
+const SPLIT = String.raw`\{(?:\((?:[zf@]|s([:,.|/])[^(){}"'\`$\\]{0,3}\1)+\))?[=~^]*([A-Za-z_]\w*)\}`
+const SPLIT_IN_QUOTES = new RegExp(`\\$${SPLIT}`, 'g')
+const SPLITS_VALUE = new RegExp(`^\\$(?:${SPLIT}|[~^]{0,2}=[~^]{0,2}([A-Za-z_]\\w*))`)
+/** One that zsh changes otherwise, like ${(U)NAME}, or that of the variable whose name another one has. */
+const CHANGED = /^\$\{\([^(){}"'`$\\]*\)[^(){}"'`$\\\s]*\}/
+/**
+ * What stands in a text at a $ that begins a variable as only zsh writes it: `word` as sh calls it, which splits the
+ * value of $NAME too, or as it stands there, where nobody can tell its value.
+ */
+function ofZsh(text: string, at: number): { word: string; length: number } | undefined {
+  const rest = text.slice(at, at + LONGEST)
+  const [split, , braced, bare] = SPLITS_VALUE.exec(rest) ?? []
+  const word = `\${${braced ?? bare}}`
+  if (split !== undefined && split !== word) return { word, length: split.length }
+  const [changed] = CHANGED.exec(rest) ?? []
+  return changed === undefined ? undefined : { word: changed, length: changed.length }
+}
 /** What stands in a text at a $ that begins $((n + 1)), with the names in it, whose values some shells compute too. */
 export function sumAt(text: string, at: number): { text: string; names: string[] } | null {
   const [all, sum = ''] = SUM.exec(text.slice(at, at + LONGEST)) ?? []

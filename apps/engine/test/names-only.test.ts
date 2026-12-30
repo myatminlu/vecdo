@@ -171,6 +171,29 @@ test('the command of a program is what the loops and the variables of the line g
   stays({ [many(30)]: 'runs', [many(50)]: 'hidden' })
 })
 
+test('a value that zsh splits into words is a command like one that sh splits', () => {
+  const client = 'P="/tmp/shop/pg/bin/psql -h 127.0.0.1 -p 5432 -U shop -d postgres -At"'
+  runs([
+    `${client}; \${=P} -c "select 1"; \${=P} -c "select 2"`,
+    `for p in "web dev" "api main"; do set -- \${=p}; git -C $1 log --oneline $2..HEAD; done`,
+    `P="git status"; \${=P} --short; \${(z)P}; echo \${(U)P} \${#P}`,
+  ])
+  stays({
+    'P="git push"; ${=P} origin main': 'main',
+    'P="git push"; $=P origin main': 'main',
+    'P="git push"; "${=P}" origin main': 'main',
+    'P="git push"; ${(z)P} origin main': 'main',
+    'P="git push"; ${(s: :)P} origin main': 'main',
+    'P="git push"; ${(@s: :)=P} origin main': 'main',
+    'P="psql -h db.example.com -At"; ${=P} -c "delete from users"': 'unkept',
+    // It gives the variable another value whatever it had.
+    'X=status; : ${X::=push}; git $X origin main': 'hidden',
+    'X=status; : "${X:=push}"; git $X origin main': 'hidden',
+    // By the name in another variable nobody can tell which it is.
+    'git ${(P)X} origin main': 'hidden',
+  })
+})
+
 test('the file that a command writes or reads is no word of it', () => {
   runs([
     'gh api repos/acme/shop/actions/jobs/12/logs > "$TMPDIR/job.log" 2> "$TMPDIR/error.txt"',
