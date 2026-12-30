@@ -1190,6 +1190,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /**
      * It failed because a service that it needs was not there, like Docker or the database of the project, as the engine
      * found itself: what was missing, in words after "it needs". That says nothing of the code, and is no failure of it.
+     * Where the engine knows that only once others lacked the same, it says so in one more event of the run that has
+     * ended, without seconds and output.
      */
     needs: z.string().optional(),
   }),

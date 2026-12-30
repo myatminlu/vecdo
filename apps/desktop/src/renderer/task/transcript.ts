@@ -347,6 +347,12 @@ export function transcript(events: ChatEvent[]): Block[] {
     return fresh
   }
   const note = (key: string, value: Note['note']) => blocks.push({ type: 'note', key, note: value })
+  /** The last run of a check, where it began, whatever was said since. */
+  const lastRun = (name: string): CheckStep | undefined => {
+    const isIt = (check: CheckStep) => check.name === name
+    const block = blocks.findLast((block) => block.type === 'activity' && block.checks.some(isIt))
+    return block?.type === 'activity' ? block.checks.findLast(isIt) : undefined
+  }
   /** How long the turn has really worked, without the time it waited for the user. */
   const work = new WorkClock()
   /** The reviews of the running turn, and what became of what they found. */
@@ -567,11 +573,12 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       }
       case 'check.finished': {
-        const block = activity(key)
-        const check = block.checks.findLast((c) => c.name === event.name && c.ok === null)
+        const run = lastRun(event.name)
         const ended = { ok: event.ok, output: event.output, ...(event.needs ? { needs: event.needs } : {}) }
-        if (check) Object.assign(check, ended)
-        else block.checks.push({ name: event.name, command: '', ...ended })
+        if (run?.ok === null) Object.assign(run, ended)
+        // Told of the run that has ended already: what it lacked, which Vecdo knew only when others lacked it too.
+        else if (run?.ok === false && event.needs) run.needs = event.needs
+        else activity(key).checks.push({ name: event.name, command: '', ...ended })
         break
       }
       case 'review.started': {

@@ -111,16 +111,21 @@ test('a check that lacked a service is not told as failed, but with what it need
     { type: 'check.finished', name: 'lint', ok: false, seconds: 2, output: 'Unused import' },
     { type: 'check.started', name: 'test', command: 'npm test' },
     { type: 'check.finished', name: 'test', ok: false, seconds: 9, output: 'connect ECONNREFUSED', needs },
+    // Of one that ran before it Vecdo says so afterwards, without another run.
+    { type: 'check.finished', name: 'e2e', ok: false, seconds: 0, output: '', needs: 'the same' },
   ]
   const words = `It needs ${needs}. Without that it says nothing of the code.`
+  const same = 'It needs the same. Without that it says nothing of the code.'
   const screen = new Transcript(() => 'Parrot')
   for (const event of events) screen.show({ event, at: 0 })
   const lines = screen.render(160).map((line) => line.replace(ANSI, '').trim())
   expect(lines).toEqual(expect.arrayContaining(['└ failed · 2 s', '└ not tested · 9 s', words, 'connect ECONNREFUSED']))
   expect(lines).not.toContain('└ failed · 9 s')
+  expect(lines.slice(lines.indexOf('└ not tested e2e')).filter(Boolean)).toEqual(['└ not tested e2e', same])
   const out = printed(events)
   expect(out).toContain('  lint failed (2 s)\n    Unused import')
   expect(out).toContain(`  test was not tested (9 s). ${words}\n    connect ECONNREFUSED`)
+  expect(out).toMatch(new RegExp(`  e2e was not tested\\. ${same}\n$`))
 })
 
 test('vecdo new says the same of a review of the fixes', () => {

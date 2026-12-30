@@ -139,9 +139,14 @@ export async function addAccount(
 }
 
 /** A chat in a new workspace of a new repository. */
-export async function newChat(client: EngineClient, repository = temporaryRepository()) {
+/** `others`: repositories that its task may change too. */
+export async function newChat(client: EngineClient, repository = temporaryRepository(), others: string[] = []) {
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
-  const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Test' })
+  if (others.length > 0) await client.request('project.repositories', { projectId: project.id, paths: others })
+  const workspace = await client.request('workspace.create', {
+    ...{ id: randomUUID(), projectId: project.id, name: 'Test' },
+    ...(others.length > 0 ? { repositories: others } : {}),
+  })
   const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Test' })
   return { project, workspace, chat }
 }

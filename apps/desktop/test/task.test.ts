@@ -246,11 +246,20 @@ test('a check that lacked a service is not told as failed, and no more once it r
   ])
   const fails = activity(...run('test', false, { needs }), ...run('test', false))
   expect(fails).toMatchObject({ line: 'Test fails', look: 'fails' })
-  // One that failed beside it ran again with it, because it had not reached something here either.
+  // One that failed beside it, because it had not reached something here either, is told of right after that: it lacks the
+  // same, as far as Vecdo can tell. It did not run for that, and what it printed stays.
+  const same = 'what the check test lacks, as far as Vecdo can tell'
+  const beside: TurnEvent = { type: 'check.finished', name: 'e2e', ok: false, seconds: 0, output: '', needs: same }
   const [first, then] = [
-    [...run('e2e', false), ...run('test', false, { needs })],
+    [...run('e2e', false), ...run('test', false, { needs }), beside],
     [...run('e2e', true), ...run('test', true)],
   ]
+  const told = activity(...first)
+  expect(told).toMatchObject({ line: 'E2e and test lack a service that they need', look: 'lacks' })
+  expect(told.checks.map((check) => [check.name, check.needs, check.output])).toEqual([
+    ['e2e', same, 'connect ECONNREFUSED'],
+    ['test', needs, 'connect ECONNREFUSED'],
+  ])
   expect(activity(...first, ...then)).toMatchObject({ line: 'E2e and test pass', look: null })
   const panel = (...list: TurnEvent[]) => lastChecks(transcript(events(...list))).map(({ name, ok }) => `${name} ${ok}`)
   expect(panel(...first, ...then)).toEqual(['e2e true', 'test true'])
@@ -258,7 +267,15 @@ test('a check that lacked a service is not told as failed, and no more once it r
   expect(panel(...run('lint', true), ...first, started, ...then)).toEqual(['lint true', 'e2e true', 'test true'])
   // Between these the agent worked, so what failed before that stands there too, but for what lacked a service.
   const fixes: TurnEvent = { type: 'tool.started', id: 'e', kind: 'edit', title: 'cart.ts' }
-  expect(panel(...first, started, fixes, ...then)).toEqual(['e2e false', 'e2e true', 'test true'])
+  const [untidy, tidy] = [run('lint', false), run('lint', true)]
+  expect(panel(...untidy, ...first, started, fixes, ...tidy, ...then)).toEqual([
+    ...['lint false', 'lint true', 'e2e true', 'test true'],
+  ])
+  // A run stays one, where it began, whatever Vecdo said since.
+  const [begins, ends] = run('e2e', false) as [TurnEvent, TurnEvent]
+  const blocks = transcript(events(begins, started, ends, started, beside))
+  expect(blocks.map(({ type }) => type)).toEqual(['activity', 'note', 'note'])
+  expect(lastChecks(blocks)).toMatchObject([{ name: 'e2e', ok: false, needs: same, output: 'connect ECONNREFUSED' }])
 })
 
 test('stops, failures and undoing are notes, and a finished turn says how long it worked', () => {

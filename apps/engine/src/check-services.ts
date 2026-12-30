@@ -12,10 +12,21 @@ export type FailedCheck = Check & CheckResult & { lack: Lack | null }
 
 export const isLacking = (failed: FailedCheck): boolean => failed.lack !== null
 /**
- * Whether one that failed by the code, by what it says itself, may have failed by what another one lacked: it did not
+ * Whether one that failed by the code, by what it says itself, may have failed by what another one lacks: it did not
  * reach something here, like its own server, which does not start without the database.
  */
 export const isUnsure = ({ lack, unreached }: FailedCheck): boolean => lack === null && unreached?.any === true
+/**
+ * What such a one lacks beside these, as far as Vecdo can tell: it says nothing of the code until it ran again with that.
+ * `null` where only their guard keeps Docker closed for them, because then nothing is missing for it.
+ */
+export function lackBeside(lacking: readonly FailedCheck[]): Lack | null {
+  const away = lacking.filter(({ lack }) => lack && (lack.helps || lack.ports.length > 0))
+  if (away.length === 0) return null
+  const names = andList(away.map(({ name }) => name))
+  const what = away.length === 1 ? `what the check ${names} lacks` : `what the checks ${names} lack`
+  return { text: `${what}, as far as Vecdo can tell`, ports: [], helps: false, back: false, guessed: true }
+}
 
 /** What Vecdo brings up for checks, all at once. */
 export type CheckNeed = Pick<Need, 'ports' | 'guessed' | 'why'> & { onlyDocker: boolean }
@@ -59,14 +70,14 @@ export const needsOf = (checks: readonly { name: string; needs: string }[], whos
 
 /** What the chat says of them. `why`: why Vecdo could not bring it up, in sentences. */
 export function couldNotTell(lacking: readonly FailedCheck[], why: string): string {
-  const is = lacking.some(({ lack }) => lack?.guessed) ? 'may be' : 'is'
-  return `${asSentence(needWords(lacking))} ${why ? `${why} ` : ''}That ${is} no failure of the code, so no agent changes it for this, and the work counts as not tested.`
+  return `${asSentence(needWords(lacking))} ${why ? `${why} ` : ''}That ${isOrMayBe(lacking)} no failure of the code, so no agent changes it for this, and the work counts as not tested.`
 }
 
 /** For the agent that fixes the other checks, so that it does not look for this one in its code. */
 export const leaveThese = (lacking: readonly FailedCheck[]): string =>
   lacking.length === 0
     ? ''
-    : `\n\nBesides these, ${needWords(lacking)}. That is no failure of your work: change no code for it.`
+    : `\n\nBesides these, ${needWords(lacking)}. That ${isOrMayBe(lacking)} no failure of your work: change no code for it.`
 
+const isOrMayBe = (lacking: readonly FailedCheck[]) => (lacking.some(({ lack }) => lack?.guessed) ? 'may be' : 'is')
 const asSentence = (words: string) => `${words.slice(0, 1).toUpperCase()}${words.slice(1)}.`

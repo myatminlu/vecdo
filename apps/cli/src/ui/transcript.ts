@@ -306,13 +306,13 @@ export class Transcript extends Container {
       case 'check.finished': {
         // Right below it when nothing came in between, otherwise with the name.
         const name = this.#lastTool === `check ${event.name}` ? '' : ` ${event.name}`
-        const took = `${event.seconds} s`
-        if (event.ok) this.#tool(`  ${green('└ passed')}${quiet(`${name} · ${took}`)}`)
+        const how = quiet(`${name}${event.seconds > 0 ? ` · ${event.seconds} s` : ''}`)
+        if (event.ok) this.#tool(`  ${green('└ passed')}${how}`)
         else {
           // One that lacked a service of the project says nothing of the code.
-          this.#tool(`  ${event.needs ? amber('└ not tested') : red('└ failed')}${quiet(`${name} · ${took}`)}`)
+          this.#tool(`  ${event.needs ? amber('└ not tested') : red('└ failed')}${how}`)
           if (event.needs) this.addChild(new Text(quiet(lackWords(event.needs)), 4, 0))
-          this.#tool(quiet(lastLines(event.output, 12)))
+          if (event.output) this.#tool(quiet(lastLines(event.output, 12)))
         }
         break
       }

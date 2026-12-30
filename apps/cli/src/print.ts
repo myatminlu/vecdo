@@ -957,15 +957,17 @@ export class Transcript {
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
         break
-      case 'check.finished':
-        if (event.ok) this.#line(dim(`  ${event.name} passed (${event.seconds} s)`))
+      case 'check.finished': {
+        const { name, ok, seconds, needs, output } = event
+        const took = seconds > 0 ? ` (${seconds} s)` : ''
+        if (ok) this.#line(dim(`  ${name} passed${took}`))
         else {
           // One that lacked a service of the project says nothing of the code.
-          const { name, seconds, needs, output } = event
-          const how = needs ? `was not tested (${seconds} s). ${lackWords(needs)}` : `failed (${seconds} s)`
-          this.#line(`${warn(`  ${name} ${how}`)}\n${dim(lastLines(output, 12))}`)
+          const how = needs ? `was not tested${took}. ${lackWords(needs)}` : `failed${took}`
+          this.#line(warn(`  ${name} ${how}`) + (output ? `\n${dim(lastLines(output, 12))}` : ''))
         }
         break
+      }
       case 'turn.undone':
         this.#line(dim('\nUndone. The files are as they were before.'))
         break

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { EngineClient } from '@vecdo/client'
 import type { ChatEvent, Check, Turn, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { type FailedCheck, isSupplied, needOf } from '../src/check-services.ts'
+import { type FailedCheck, isSupplied, lackBeside, needOf } from '../src/check-services.ts'
 import { startEngine } from '../src/engine.ts'
 import type { Lack } from '../src/project-services.ts'
 import { progress, soFar } from '../src/reports.ts'
@@ -68,6 +69,7 @@ async function setup({
   cache = false,
   server = false,
   asksDocker = false,
+  backend = false,
   reached = true,
   says = refused(PORT),
   wait,
@@ -89,6 +91,8 @@ async function setup({
   server?: boolean
   /** Whether the tests ask Docker itself first, before they look for the database. That needs Full access here. */
   asksDocker?: boolean
+  /** Whether its task may change another repository too, which has a check of its own. */
+  backend?: boolean
   /** Whether the tests reach a service that Vecdo starts, or look for it in a wrong way until the file `up` is there. */
   reached?: boolean
   /** What the tests say when they find no database. */
@@ -156,7 +160,8 @@ async function setup({
   const client = await connect(engine)
   await client.request('settings.set', { review: false })
   const accountId = await addAccount(client, 'claude', 'Writer', temporaryFolder())
-  const { chat, project, workspace } = await newChat(client, repository)
+  const other = backend ? await otherRepository(client) : null
+  const { chat, project, workspace } = await newChat(client, repository, other ? [other.path] : [])
   const needs: [up: string, says: string][] = [[up, says]]
   if (asksDocker) {
     await client.request('project.access', { id: project.id, access: 'full' })
@@ -171,7 +176,15 @@ async function setup({
     client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'm1', text })
   const runs = () => (existsSync(join(folder, 'runs')) ? readFileSync(join(folder, 'runs'), 'utf8').length : 0)
   const files = { up, cacheUp, dockerUp, dataDir }
-  return { client, engine, docker, told, chat, project, repository, workspace, events, say, runs, ...files }
+  return { client, engine, docker, told, chat, project, repository, workspace, other, events, say, runs, ...files }
+}
+
+/** A project beside it, whose only check passes. */
+async function otherRepository(client: EngineClient) {
+  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const checks = [{ name: 'test', command: `"${process.execPath}" -e "0"` }]
+  await client.request('checks.set', { projectId: project.id, checks })
+  return project
 }
 
 const checksIn = (events: ChatEvent[]) =>
@@ -437,8 +450,100 @@ test('a check that failed beside it because its own server did not start without
   await say()
   await ended(events)
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
-  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'e2e failed', 'test passed', 'e2e passed'])
+  expect(checksIn(events)).toEqual([
+    'lint passed',
+    'test needs',
+    'e2e failed',
+    'e2e needs',
+    'test passed',
+    'e2e passed',
+  ])
   expect(told).toHaveLength(1)
+  // Docker was opened for the one that names it.
+  expect(noticesIn(events).join()).not.toContain('e2e')
+})
+
+test('where the database cannot be had, such a check is not tested either, and nobody changes the code for it', async () => {
+  const { docker, told, events, say } = await setup({ server: true, write: () => 'right' })
+  docker.app = 'none'
+  await say()
+  await ended(events)
+  expect(told).toHaveLength(1)
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'e2e failed', 'e2e needs'])
+  expect(endIn(events)).toEqual({ type: 'turn.finished' })
+  expect(noticesIn(events)).toEqual([
+    'The check test needs a service of the project on port 55432, where nobody answers, and Docker is not installed; the check e2e needs what the check test lacks, as far as Vecdo can tell. Docker is not installed on this computer, and only you install it. That may be no failure of the code, so no agent changes it for this, and the work counts as not tested.',
+  ])
+  // It ran once, and what it printed stays with that.
+  const own = events.map(({ event }) => event)
+  const e2e = own.flatMap((event) => (event.type === 'check.finished' && event.name === 'e2e' ? [event] : []))
+  expect(e2e.map(({ output, needs }) => [output.includes('ECONNREFUSED'), needs !== undefined])).toEqual([
+    [true, false],
+    [false, true],
+  ])
+  expect(e2e[1]?.seconds).toBe(0)
+  const turn = { text: 'Write the code', createdAt: 0, status: 'finished', result: null } as Turn
+  const notes = progress([{ turn, who: 'Writer', events: own, commits: [] }], { branch: 'main', changed: [] })
+  expect(notes).toContain('- e2e: not tested. It needs what the check test lacks, as far as Vecdo can tell.')
+})
+
+test('an agent that fixes another check meanwhile leaves such a one alone', async () => {
+  const { docker, told, events, say } = await setup({
+    server: true,
+    write: (turn) => (turn === 1 ? 'untidy' : 'right'),
+  })
+  docker.app = 'none'
+  await say()
+  await ended(events)
+  expect(told).toHaveLength(2)
+  expect(told[1]?.text).toContain('code.txt is untidy')
+  expect(told[1]?.text).not.toContain('ECONNREFUSED')
+  expect(told[1]?.text).toContain('the check e2e needs what the check test lacks')
+  expect(told[1]?.text).toContain('That may be no failure of your work: change no code for it.')
+})
+
+test('where only its guard keeps Docker closed for a check, what fails beside it fails by the code', async () => {
+  // Docker runs, so nothing is missing that a server of the code would need.
+  const { told, events, say, up } = await setup({
+    ...{ says: 'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock' },
+    server: true,
+    write(turn) {
+      if (turn === 2) writeFileSync(up, '')
+      return 'right'
+    },
+  })
+  await say()
+  await ended(events)
+  expect(checksIn(events)).toEqual([
+    ...['lint passed', 'test needs', 'e2e failed'],
+    ...['lint passed', 'test passed', 'e2e passed'], // after the fix
+  ])
+  expect(told).toHaveLength(2)
+  expect(told[1]?.text).toContain(refused(3000))
+  expect(told[1]?.text).toContain('the check test needs Docker itself, which stays closed for the checks of this task')
+})
+
+test('packages that could not be installed stay a failure when a check of another repository runs again', async () => {
+  const where = { backend: '' }
+  const { told, events, say, workspace, other } = await setup({
+    backend: true,
+    write(turn) {
+      // Installing them says that it does not reach something here, like a registry.
+      const preinstall = `node -e "console.error('${refused(4873)}'); process.exit(1)"`
+      if (turn === 1) writeFileSync(join(where.backend, 'package.json'), JSON.stringify({ scripts: { preinstall } }))
+      return `right ${turn}`
+    },
+  })
+  where.backend = workspace.repositories[0]?.path ?? ''
+  await say()
+  await ended(events)
+  const there = `in ${other?.name}`
+  expect(checksIn(events)).toEqual([
+    ...['lint passed', 'test needs', `install ${there} failed`, 'test passed'],
+    ...['lint passed', 'test passed', `test ${there} passed`], // after the fix
+  ])
+  expect(told).toHaveLength(2)
+  expect(told[1]?.text).toContain(refused(4873))
 })
 
 test('one that fails by the code beside it, and says nothing of a connection, does not run again for it', async () => {
@@ -593,6 +698,21 @@ test('a port that one check names is waited for, also when another one only may 
   expect(both).toMatchObject({ ports: [PORT, CACHE], guessed: [CACHE], onlyDocker: false })
   expect(needOf([may] as FailedCheck[])).toMatchObject({ ports: [PORT, CACHE], guessed: [PORT, CACHE] })
   expect(needOf([check({})])).toMatchObject({ ports: null, guessed: [], onlyDocker: true })
+})
+
+test('what fails beside checks may lack what they do, but not what only their guard keeps from them', () => {
+  const named = (name: string, lack: Partial<Lack>) => ({ ...check(lack), name })
+  const [db, docker] = [named('test', { ports: [PORT], helps: false }), named('images', {})]
+  const closed = named('build', { helps: false })
+  expect([[db], [docker], [closed], [closed, db, docker], []].map((all) => lackBeside(all)?.text)).toEqual([
+    'what the check test lacks, as far as Vecdo can tell',
+    'what the check images lacks, as far as Vecdo can tell',
+    undefined,
+    'what the checks test and images lack, as far as Vecdo can tell',
+    undefined,
+  ])
+  // Vecdo brings nothing up for that alone.
+  expect(lackBeside([db])).toMatchObject({ ports: [], helps: false, back: false, guessed: true })
 })
 
 test('each check is judged by its own service, and one that needs only Docker by Docker', () => {

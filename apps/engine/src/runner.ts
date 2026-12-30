@@ -60,6 +60,7 @@ import {
   isLacking,
   isSupplied,
   isUnsure,
+  lackBeside,
   lacksOf,
   leaveThese,
   needOf,
@@ -3365,7 +3366,9 @@ export class Runner {
         try {
           const { guard, closed } = await this.#guardOfChecks(turn, path)
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
-          if (!result.ok && own !== setup) lack = await this.#lackOf(turn, running, check.name, result, closed)
+          // Packages come from no service of the project, and are not installed once more with one.
+          if (own === setup) delete result.unreached
+          else if (!result.ok) lack = await this.#lackOf(turn, running, check.name, result, closed)
         } catch (error) {
           // Like on a computer without the data guard.
           const output = (error as Error).message
@@ -3444,14 +3447,21 @@ export class Runner {
     for (;;) {
       const lacking = failed?.filter(isLacking) ?? []
       if (!failed || lacking.length === 0 || running.stoppedBy) return failed
+      const beside = lackBeside(lacking)
+      const unsure = beside ? failed.filter(isUnsure) : []
+      for (const one of unsure) {
+        one.lack = beside
+        // Said of its run that has ended already, so that nobody takes that for a failure of the code meanwhile.
+        this.#ended(turn, { ...one, seconds: 0, output: '' })
+      }
       const trees = await this.#workspaces.trees(workspaceId).catch(() => null)
       const { there, why } = await this.#supplied(turn, running, lacking)
       if (why) missing.add(why)
       if (there.length === 0) {
-        if (!running.stoppedBy) this.#notice(turn, couldNotTell(lacking, [...missing].join(' ')))
+        if (!running.stoppedBy) this.#notice(turn, couldNotTell([...lacking, ...unsure], [...missing].join(' ')))
         return failed
       }
-      const those = [...there, ...failed.filter(isUnsure)]
+      const those = [...there, ...unsure]
       const isOne = (folder: Checked, check: Check) => those.some(({ name }) => name === namedIn(folder, check).name)
       const again = folders.map((all) => ({ ...all, checks: all.checks.filter((check) => isOne(all, check)) }))
       const leave = await this.#turnToCheck(turn, running, again.flatMap(checksOf))
