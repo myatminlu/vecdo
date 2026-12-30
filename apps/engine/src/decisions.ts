@@ -76,6 +76,7 @@ import { maskedIn, withoutSecrets } from './masking.ts'
 import { outsideTold } from './outside-mark.ts'
 import type { Answer as Merged, OwnMerges } from './own-merges.ts'
 import {
+  COPY_THERE,
   type Concern,
   concernsOf,
   forReadOnlyTurns,
@@ -712,7 +713,7 @@ export class Decisions {
     const stops = stopsTooMuch(command, shell)
     if (stops) return { allowed: false, message: stops }
     const since = Date.now()
-    const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
+    const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, said, shell)
     const at = placeIn(workspace, folder)
     const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
     if (merged && 'told' in merged) return { allowed: false, message: merged.told, instead: 'way' }
@@ -797,14 +798,18 @@ export class Decisions {
     const itsFate = fate && (theirsOf(fate) ?? critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE))
     let theirs = itsFate && withReason(itsFate, first, line.stays, unmerged)
     const itsWhy = theirs?.why ?? ''
+    // What they said of such a copy lets nothing else go, so its agent does each in a line of its own.
+    const isBeside = open.length > 1 && open.some(({ title, way }) => way !== undefined && title === COPY_THERE)
+    if (theirs && isBeside) theirs = { ...theirs, way: 'alone' }
     const ran = theirs && ranOf(command, open)
     if (theirs && ran) theirs = withWarns(theirs, ran.told)
     // What only they decide is done when they asked for it in their own words, and nobody presses anything for it.
-    const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup, stays, ran })
+    const ofLine = { line: detail, folder: at, unmerged, backup, stays, ran }
+    const step = theirs && stepOf(open, guarded, asItStands(theirs, open), ofLine)
     // What stands in a variable neither the check nor the log can say: written out, their words may ask for it.
     const isWhole = isWrittenOut(detail) && !ran?.isMore
     if (step && theirs && !isWhole) theirs = { ...theirs, way: 'plain' }
-    if (theirs) theirs = { ...theirs, by: doneByOf(theirs, step, open) }
+    if (theirs) theirs = { ...theirs, by: doneByOf(isWhole ? asItStands(theirs, open) : theirs, step, open) }
     let asked: Awaited<ReturnType<TheirWords['ask']>> = null
     if (step && this.#words && isWhole) {
       // No agent gets more than it has by words that were written before anybody knew that this brings it in.
@@ -846,11 +851,14 @@ export class Decisions {
           },
         })
         const isAsked = asked !== null && 'words' in asked
-        const isOther = async () =>
-          runsScript(found) &&
-          !isSameRun(found, (await this.#concernsOf(turn, command, workspace, folder, shell)).concerns)
-            ? CHANGED_SCRIPT
+        const isOther = async () => {
+          if (!runsScript(found) && !step.sends?.length) return null
+          const { concerns } = await this.#concernsOf(turn, command, workspace, said, shell)
+          if (runsScript(found) && !isSameRun(found, concerns)) return CHANGED_SCRIPT
+          return step.sends?.every((file) => concerns.some(({ sends }) => sends === file)) === false
+            ? CHANGED_FILE
             : null
+        }
         const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes()) ?? (await isOther())) : null
         if (changed) asked = { why: changed }
         // They may have stopped it, or taken it back, while it was looked at.
@@ -891,7 +899,8 @@ export class Decisions {
       const itself = theirsOf(fateOf(concern, guarded)) ?? { ...theirs, why: itsWhy, way: others }
       // Whichever of them is told, with all that they have to know of the line before they say yes to it.
       const told = `${why ?? itself.why}${addedTo(itsWhy, theirs)}`
-      return { ...part, way: step && theirs.way === 'plain' ? theirs.way : itself.way, why: told }
+      const way = isBeside || (step && theirs.way === 'plain') ? theirs.way : itself.way
+      return { ...part, way, why: told }
     })
     // A database of this computer that the line takes besides is not asked, but who answers for the user has to know
     // of it: it would go on without a proof.
@@ -1199,14 +1208,14 @@ export class Decisions {
     turn: Turn,
     command: string,
     workspace: string | readonly string[],
-    folder: string | undefined,
+    folder: string | null | undefined,
     shell: Dialect,
     unguarded = false,
   ): Promise<{ concerns: Concern[]; taken: Taken[]; reached: Reached[] }> {
     const { found: read, reached: inVecdo } = this.#read(turn.chatId, command, workspace, folder, shell, unguarded)
     const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const { judged, starts, ...databases } = read
-    const more = this.#more(turn, command, workspace, folder, shell, { unguarded, judged, starts })
+    const more = this.#more(turn, command, workspace, folder ?? undefined, shell, { unguarded, judged, starts })
     const concerns = [...judged, ...more]
     if (inVecdo) this.#gate?.touched(turn.chatId)
     if (!concerns.some((concern) => concern.worktree)) return { concerns: bySeverity(concerns), ...databases }
@@ -1263,7 +1272,7 @@ export class Decisions {
     chatId: string,
     command: string,
     workspace: string | readonly string[],
-    folder: string | undefined,
+    folder: string | null | undefined,
     shell: Dialect,
     unguarded = false,
   ) {
@@ -2198,6 +2207,15 @@ const ONLY_MINIMUM =
 const theirsOf = (fate: Fate): IsTheirs | null => (fate.does === 'critical' ? fate : null)
 
 /**
+ * What is the user's, for their own words: that a copy could be done in a way that needs nobody holds these up no more,
+ * because nothing is hidden in it as it stands (`Concern.sends`). Its agent hears of that way all the same.
+ */
+function asItStands(theirs: IsTheirs, open: readonly Concern[]): IsTheirs {
+  const { way: _, ...rest } = theirs
+  return open.every(({ sends }) => sends !== undefined) ? rest : theirs
+}
+
+/**
  * A line of which something is only theirs, for their own words (their-words.ts). `null` where words are not enough:
  * when it can be done in a way that needs nobody, which its agent is told, when a part of it is not written out, and when
  * it goes around what protects the main branch of the repository.
@@ -2233,6 +2251,7 @@ function stepOf(
   const titles = open.map(({ title }) => title)
   return {
     ...{ line, folder, kinds, titles, title: titles[0] ?? '', facts: [...new Set(facts.filter(Boolean))] },
+    sends: open.flatMap(({ sends }) => sends ?? []),
     ...(ran && ran.all.length > 0 ? { runs: ran.all, warns: ran.told } : {}),
   }
 }
@@ -2266,6 +2285,8 @@ const isSameRun = (before: readonly Concern[], now: readonly Concern[]): boolean
     return isSame && title === now[n]?.title && rule === now[n]?.rule
   })
 const CHANGED_SCRIPT = 'What it runs changed while Vecdo looked at it.'
+/** The same of the file that a copy sends, like with a link in its place. */
+const CHANGED_FILE = 'The file that it sends became something else while Vecdo looked at it.'
 const INTO_MAIN =
   'What goes into the main branch goes there only by an ordinary command of its task, where Vecdo looks at exactly what goes in, and never outside the data guard.'
 

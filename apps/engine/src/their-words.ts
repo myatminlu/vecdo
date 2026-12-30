@@ -9,9 +9,20 @@ import { hidesOnlyValues, withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { readsOnly } from './over-there.ts'
 import { plainYes } from './plain-yes.ts'
+import { isInside } from './platform.ts'
 import { taskGoesBy } from './references.ts'
 import { ownRepository, remotesOf, repositoryNamed } from './remotes.ts'
-import { namePattern, namesPlace, type Place, placesAt, placesOf, setsPlace, speaksOf } from './step-names.ts'
+import {
+  namePattern,
+  namesFile,
+  namesPlace,
+  type Place,
+  pathsTo,
+  placesAt,
+  placesOf,
+  setsPlace,
+  speaksOf,
+} from './step-names.ts'
 import type { OwnerWords, ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
@@ -136,6 +147,8 @@ export interface TheirStep {
   warns?: readonly string[]
   /** The commands that it runs from a script, or behind another program, as the engine read them there (`ranIn`). */
   runs?: readonly string[]
+  /** The files that a copy to another computer sends, by their whole paths, which a "yes" has to have read of. */
+  sends?: readonly string[]
   /** Where a command runs, from the folder of the task. `null`: in that folder. */
   folder?: string | null
   /** What else the engine knows, like why it did not merge itself, or that nothing takes it back. */
@@ -222,6 +235,8 @@ interface Counts {
   speaks: (text: string) => boolean
   /** Where the step goes and to whom, but for what is the task's own. */
   places: readonly Place[]
+  /** The files that it sends from here to another computer, and whether words name exactly that one. */
+  sent: readonly { text: string; isNamedIn: (said: string) => boolean }[]
   /** The line itself, of a step outside the guard of which only words count that have it. */
   exactly: string | null
   /** What the agent may have changed since they wrote, that this step runs, or puts where something else runs it. */
@@ -544,6 +559,7 @@ export class TheirWords {
         of === chatId || namesIt({ text: own, chips }, { ...target, projectId: null, project: null }),
       speaks: (text) => speaksOf(text, step),
       places: beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs),
+      sent: (step.sends ?? []).map((path) => fileSent(path, workspace.path)),
       exactly: beyond === 'exactly' ? step.line : null,
       runs: beyond === 'exactly' ? 'this command' : (beyond?.runs ?? null),
       about: (one) => this.#aboutAnother(one, target),
@@ -847,6 +863,7 @@ export class TheirWords {
     const { outside } = counts
     const last = written.at(-1)
     const unnamed = counts.places.filter((place) => !last || last.isShown || !namesPlace(saidIn(last), place))
+    const sends = counts.sent.filter(({ isNamedIn }) => last && !last.isShown && !isNamedIn(saidIn(last)))
     const unsaid = unnamed.slice(0, MOST_NAMED).map(({ text }) => named(text))
     const more = unnamed.length - unsaid.length
     const no = Math.max(...this.#hears(chatId).map(counts.no))
@@ -885,6 +902,14 @@ export class TheirWords {
       ...(unnamed.length > 0
         ? [
             `The owner's newest words do not name these parts of the step, which are not the task's own: ${unsaid.join(', ')}${more > 0 ? `, and ${more} more` : ''}. The answer is "yes" only when it is plain that they meant exactly these.`,
+          ]
+        : []),
+      ...(sends.length > 0
+        ? [
+            `It sends ${sends
+              .slice(0, MOST_NAMED)
+              .map(({ text }) => named(text))
+              .join(', ')} from here to that computer, which the owner's newest words do not name.`,
           ]
         : []),
       ...(no > 0 && written.some(({ at }) => at <= no)
@@ -1107,13 +1132,20 @@ const bare = (text: string): Whose => ({
   ...{ about: [], seen: [], to: [] },
 })
 
+/** A file that a copy sends, as it is called from the folder of the task. */
+function fileSent(path: string, folder: string): Counts['sent'][number] {
+  const [near = path, , ...whole] = pathsTo(path, folder)
+  const text = isInside(folder, path) ? near : (whole[0] ?? path)
+  return { text, isNamedIn: (said) => namesFile(said, path, folder) }
+}
+
 /**
  * Why words of theirs cannot ask for a step, for them. `null`: they may. It says only what is so: how they get it done
  * all the same, Vecdo tells them once beside the step itself (left-steps.ts), so that no sentence is promised here that is
  * refused again.
  */
 function whyItCounts(one: Said, counts: Counts): string | null {
-  const { no, outside, only, names, namesOnly, orders, speaks, places, exactly, runs, about } = counts
+  const { no, outside, only, names, namesOnly, orders, speaks, places, sent, exactly, runs, about } = counts
   if (one.onlyBack) return ASKS_NOT[one.onlyBack].why
   // Whether a no came after it was looked at with the order itself, in every chat of the task.
   if (one.id === orders.covers) return null
@@ -1152,7 +1184,11 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   // Of a "yes" they have to have seen where it goes, however new it is, and so of what they only picked.
   const isUnnamed = (place: Place) => !place.isMild && !namesPlace(said, place)
   const unnamed = isOlder || !speaks(one.byHand) ? places.find(isUnnamed) : undefined
-  if (!unnamed) return null
+  if (!unnamed) {
+    // Who orders a copy seldom says the name of the file, but a "yes" is one only to what they read of.
+    const unread = speaks(one.byHand) ? undefined : sent.find(({ isNamedIn }) => !isNamedIn(said))
+    return unread ? `It sends “${inLine(unread.text, 200)}”, which your words do not name.` : null
+  }
   if (unnamed.ways.length === 0)
     return `Vecdo cannot read a part of it (${inLine(unnamed.text, 120)}), so nobody can tell whether you meant that.`
   return `It ${unnamed.isTaken ? 'takes' : 'goes to'} “${inLine(unnamed.text, 200)}”, which your words do not name.`

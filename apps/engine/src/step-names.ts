@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { wordsShown } from './databases.ts'
 import type { Critical } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
@@ -673,6 +673,41 @@ export function namesPlace(said: string, { ways, within = [], repository }: Plac
     }
     return false
   })
+}
+
+/** The paths that mean a file: from a folder, where that is known, from the home folder, and the whole one. */
+export function pathsTo(path: string, from: string | null): string[] {
+  const written = (one: string) => one.split(sep).join('/')
+  const near = from === null || from === path ? [] : [written(relative(from, path))]
+  const inHome = isInside(homedir(), path) ? [`~/${written(relative(homedir(), path))}`] : []
+  return [...near, ...near.map((one) => `./${one}`), ...inHome, written(path)]
+}
+
+/** Where a cd in words goes. */
+const GOES_TO = /(?<![\w/-])cd[ \t]+([^\s;&|]+)/
+
+/**
+ * Whether words name exactly this file, by a path to it from the folder of the task or by its whole one: never by the name
+ * alone of one that lies in a folder, nor by that folder, because another file may be called the same or lie beside it.
+ * What stands behind a cd, up to the next `, is named from where that goes.
+ */
+export function namesFile(said: string, path: string, folder: string): boolean {
+  const patternFrom = (from: string | null) =>
+    new RegExp(`(?<![\\w.~/$}:-])(?:${pathsTo(path, from).map(escaped).join('|')})(?![\\w/-]|\\.\\w)`)
+  const inTask = patternFrom(folder)
+  return slashed(said)
+    .split('`')
+    .some((part) => {
+      let [from, pattern]: [string | null, RegExp] = [folder, inTask]
+      return part.split(GOES_TO).some((words, n) => {
+        if (n % 2 === 0) return pattern.test(words)
+        const target = words.replace(/^(["'])(.*)\1$/, '$2').replace(/^~(?=\/|$)/, homedir())
+        const isKnown = !/^[-~]|["'$*?[\]{}\\]/.test(target) && (from !== null || isAbsolute(target))
+        from = isKnown ? resolve(from ?? '', target) : null
+        pattern = patternFrom(from)
+        return false
+      })
+    })
 }
 
 /** What stands before the first folder of a whole path. */

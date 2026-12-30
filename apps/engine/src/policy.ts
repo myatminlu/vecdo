@@ -51,6 +51,7 @@ import {
   doneWith,
   type Input,
   inputsHere,
+  isDataFile,
   isForData,
   mayRead,
   type ValuesHere,
@@ -147,6 +148,12 @@ export interface Concern {
   adds?: true
   /** How the same can be done so that Vecdo can tell more of it, and it may need nobody (`wayWords`). */
   way?: Way
+  /**
+   * The one file that it sends to another computer (`oneFileOf`), by its whole path and alone in its line. That way is only
+   * the better one then: nothing is hidden in it as it stands, so the own words of the user may ask for it too (`permit`
+   * in decisions.ts).
+   */
+  sends?: string
   /**
    * What the answer brings about, in exact words, where those of its category would be wrong, like what deleting
    * stashed changes or a worktree loses.
@@ -667,7 +674,7 @@ export type Outside = boolean | 'full'
 export function concernsOf(
   command: string,
   workspace: string | readonly string[],
-  folder?: string,
+  folder?: string | null,
   depth = 0,
   computer: Outside = false,
   dialect: Dialect = 'sh',
@@ -715,7 +722,7 @@ function inTime(): void {
 function lineConcerns(
   command: string,
   workspace: string | readonly string[],
-  folder: string | undefined,
+  folder: string | null | undefined,
   depth: number,
   computer: Outside,
   dialect: Dialect,
@@ -743,6 +750,7 @@ function lineConcerns(
     ...(doubt === false && !changesEnvIn(command) && !calls.some(changesEngine) ? { sameEngine: true } : {}),
     ...(doubt === 'elsewhere' ? { elsewhere: true } : {}),
     ...((standing && unsureOutside) || beginsUnsure ? { unsure: true } : {}),
+    ...(folder === null ? { unsaid: true } : {}),
     line: command,
   }
   // For this line alone, and not for what it runs from a file.
@@ -750,12 +758,15 @@ function lineConcerns(
   const placed = placedIn(calls, start)
   // What goes is only said of a command that stands alone in the line of the agent, but for cd: after anything else,
   // what is there when it runs is not what is there now, like a commit made, or a stash dropped, just before it.
-  const doing = placed.filter(({ call }) => !CHANGES_FOLDER.has(nameOfProgram(runs(call.words).path, dialect)))
+  const goesThere = ({ call }: Placed) => CHANGES_FOLDER.has(nameOfProgram(runs(call.words).path, dialect))
+  const doing = placed.filter((each) => !goesThere(each))
   const alone = depth === 0 && doing.length === 1 && !doing[0]?.also
   const exact = (concern: Concern): Concern => {
-    if (alone || concern.goes === undefined) return concern
-    const { goes: _, ...rest } = concern
-    return { ...rest, notAlone: true }
+    const { goes, sends, ...rest } = concern
+    // What they said of a copy lets nothing else of its line go, nor a file of a folder that nobody can tell.
+    if (sends !== undefined)
+      return alone && placed.every((each) => !goesThere(each) || isPlainCd(each)) ? concern : rest
+    return alone || goes === undefined ? concern : { ...rest, notAlone: true }
   }
   const outside = unsureOutside
   /** What PowerShell runs by a variable, which is asked only where the line says something that is asked, as in sh. */
@@ -2371,6 +2382,8 @@ interface Place {
   line?: string
   /** The folder is not known, after cd to a variable: relative names count by themselves. */
   unsure?: boolean
+  /** The CLI does not say where the line runs, which is judged as in the folder of the task, until it goes to a whole path. */
+  unsaid?: boolean
   /** After cd to the git folder of a repository, like cd "$(git rev-parse --git-common-dir)": relative names are in it. */
   inGit?: boolean
   /** The call gets its input through a pipe, or from a heredoc. */
@@ -2412,7 +2425,20 @@ function inFolder(at: Place, target: string): Place {
   // PowerShell takes \ like / on every system.
   const folder = onDrive(at.dialect !== 'sh' && sep === '/' ? path.replaceAll('\\', '/') : path, at)
   const unsure = isStrange || (at.unsure === true && !isAbsolute(folder))
-  return { ...at, folder: resolve(at.folder, folder), unsure, inGit: false }
+  const isWhole = isAbsolute(folder)
+  return { ...at, folder: resolve(at.folder, folder), unsure, inGit: false, ...(isWhole ? { unsaid: false } : {}) }
+}
+
+/**
+ * Whether a cd says itself where it goes. With an option like -P, or by a .. after a name, a shell may go where a link
+ * leads, and by - to where it was before.
+ */
+function isPlainCd({ call }: Placed): boolean {
+  const [name, target = '-', ...more] = call.words
+  const parts = target.split(/[\\/]+/)
+  const first = parts.findIndex((part) => !/^(?:~|\.{0,2})$/.test(part))
+  const isStraight = first < 0 || !parts.slice(first).includes('..')
+  return name === 'cd' && more.length === 0 && !target.startsWith('-') && isStraight
 }
 
 /** A path of Git Bash on Windows with its drive as a folder, like /c/work, as Windows names it, like C:\work. */
@@ -12821,7 +12847,7 @@ const otherComputer: Rule = (args, at) => {
   const isAlone = sure && !more
   if (isAlone && done.every(({ reads, adds }) => reads || adds !== null) && done.some(({ adds }) => adds !== null))
     return {
-      ...deploy('Copy files to another computer?'),
+      ...deploy(COPY_THERE),
       ...(isKnown && !sendsKeys(at) ? { adds: true as const } : {}),
     }
   const names = [...hosts]
@@ -12855,29 +12881,87 @@ const shortly = (what: string) => {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line
 }
 
+/** What is asked about a copy to another computer. */
+export const COPY_THERE = 'Copy files to another computer?'
+
+/** The options with which scp only copies what it is given, each with a blank behind it. */
+const SCP_COPIES = /^(?:(?:-[46BCOpqv]+|-[Pl] \d+|-i \S+) )*$/
+/** Those of rsync, where -P, -l and -i take no word after them. */
+const RSYNC_COPIES = /^(?:(?:-[46hpqtvz]+|--(?:compress|human-readable|partial|progress|stats|times|verbose)) )*$/
+/** A path that says itself where it is, in letters that no shell reads otherwise: nothing hidden, and no .. after a name. */
+const PLAIN_PATH =
+  /^(?:~\/|\/|(?:\.\.?\/)+)?(?:(?![.=-])[\p{L}\p{M}\p{N}_.@+,=%-]+\/)*(?![.=-])[\p{L}\p{M}\p{N}_.@+,=%-]+$/u
+/** A file that may be settings or a key, or have a password in it, by what it or its folder is called. */
+const SOUNDS_SECRET =
+  /(?:^|[^a-z])(?:pass(?:wd|words?|phrases?)?|pwd|secrets?|tokens?|cred(?:ential)?s?|(?:access|api|auth|deploy|license|master|private|root|secret|ssh)?keys?|keystores?|cert(?:ificate)?s?|private|cookies?|wallets?|vault|ssh|gpg|gnupg|id_(?:rsa|dsa|ecdsa|ed25519)|(?:kube)?conf(?:ig)?s?|settings?|htpasswd|pgpass|(?:git|net|npm|pypi|yarn)rc|cnf|env|tfstate|tfvars)(?:[^a-z]|$)/i
+
+/**
+ * The whole path of the one file of this computer that scp or rsync sends. `null` where that is no file with data by what
+ * it is called, but settings, a key or whatever may have a password in it, where it is a folder, a pattern or behind a
+ * link, so that nobody sees what goes, and where the line has more in it than an option that only copies.
+ */
+function oneFileOf(args: readonly string[], at: Place, onlyCopies: RegExp): string | null {
+  const file = args.at(-2) ?? ''
+  const options = args.slice(0, -2).map((arg) => `${arg} `)
+  if (!onlyCopies.test(options.join('')) || Object.keys(at.env ?? {}).length > 0 || at.unsure) return null
+  // In quotes a ~ is a folder of that name.
+  if (!PLAIN_PATH.test(file) || /["'\\]~/.test(at.line ?? '') || sendsKeys(at)) return null
+  const written = file.replace(/^~/, homedir())
+  // Where its shell stands after a cd of an earlier command nobody says, and a file there may be called the same.
+  if (at.unsaid && !isAbsolute(written)) return null
+  const path = resolve(at.folder, written)
+  // What a folder of the task or the home folder is called says nothing of the file, and no agent puts a link in its place.
+  const roots = [...at.workspace, homedir()]
+  const root = roots.find((folder) => isWithin(folder, path))
+  const name = root === undefined ? path.replace(/^\/private(?=\/)/, '') : relative(root, path)
+  if (!isDataFile(basename(path)) || /(?:^|[\\/])\./.test(name)) return null
+  if (SOUNDS_SECRET.test(name.replace(/([a-z\d])([A-Z])/g, '$1_$2'))) return null
+  if ([at.folder, dirname(path)].some((folder) => isBehindLink(folder, roots))) return null
+  try {
+    const there = lstatSync(path, { throwIfNoEntry: false })
+    // One with another name elsewhere may be any file of the user, as behind a link.
+    return !there || (there.isFile() && there.nlink < 2) ? path : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether a folder or one above it is a link, but for those of the system in the top folder and on the way to a root. */
+function isBehindLink(folder: string, roots: readonly string[]): boolean {
+  for (let one = folder; dirname(dirname(one)) !== dirname(one); one = dirname(one)) {
+    if (roots.some((root) => isWithin(one, root))) return false
+    if (isLink(one)) return true
+  }
+  return false
+}
+
 /**
  * scp and rsync. Copying from another computer only reads there, as the owner decided on 2026-12-10, and needs no
  * permission. Copying to it, or deleting what was copied there, is asked.
  */
-const copy: Rule = (args) => {
-  const withValue = new Set(['-c', '-D', '-F', '-i', '-J', '-l', '-o', '-P', '-S', '-X', '-e', '-f', '-B', '-T'])
-  const words: string[] = []
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? ''
-    if (withValue.has(arg)) i++
-    else if (!arg.startsWith('-')) words.push(arg)
+const copy =
+  (onlyCopies: RegExp): Rule =>
+  (args, at) => {
+    const withValue = new Set(['-c', '-D', '-F', '-i', '-J', '-l', '-o', '-P', '-S', '-X', '-e', '-f', '-B', '-T'])
+    const words: string[] = []
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i] ?? ''
+      if (withValue.has(arg)) i++
+      else if (!arg.startsWith('-')) words.push(arg)
+    }
+    const isRemote = (word: string) => /^rsync:\/\//.test(word) || /^([\w.-]+@)?[\w.-]{2,}:/.test(word)
+    const target = words.at(-1)
+    if (target === undefined || !words.some(isRemote)) return null
+    if (isRemote(target) || args.some((arg) => arg.startsWith('--remove-source-files'))) {
+      // It writes over what is there. What may be a new file with data can go there in a way that does not (`wayWords`).
+      const path = /^[^/:]+:([^:]+)$/.exec(target)?.[1] ?? ''
+      const isCopy = words.length === 2 && isForData(path.endsWith('/') ? `${path}copy.gz` : path)
+      const file = isCopy ? oneFileOf(args, at, onlyCopies) : null
+      const hint = { ...(isCopy ? { way: 'plain' as const } : {}), ...(file === null ? {} : { sends: file }) }
+      return { ...deploy(COPY_THERE), ...hint }
+    }
+    return null
   }
-  const isRemote = (word: string) => /^rsync:\/\//.test(word) || /^([\w.-]+@)?[\w.-]{2,}:/.test(word)
-  const target = words.at(-1)
-  if (target === undefined || !words.some(isRemote)) return null
-  if (isRemote(target) || args.some((arg) => arg.startsWith('--remove-source-files'))) {
-    // It writes over what is there. What may be a new file with data can go there in a way that does not (`wayWords`).
-    const path = /^[^/:]+:([^:]+)$/.exec(target)?.[1] ?? ''
-    const isCopy = words.length === 2 && isForData(path.endsWith('/') ? `${path}copy.gz` : path)
-    return { ...deploy('Copy files to another computer?'), ...(isCopy ? { way: 'plain' as const } : {}) }
-  }
-  return null
-}
 const sql = data('Delete database data?')
 const site = deploy('Deploy?')
 const FLY = unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy')
@@ -13163,8 +13247,8 @@ const RULES: Record<string, Rule> = {
       !readsRootCertificates(args))
       ? secret('Read a password from the keychain?')
       : null,
-  scp: copy,
-  rsync: copy,
+  scp: copy(SCP_COPIES),
+  rsync: copy(RSYNC_COPIES),
   prisma: databaseTool(
     'prisma',
     /^migrate reset\b|--accept-data-loss\b|--force-reset\b/,

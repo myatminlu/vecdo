@@ -1162,6 +1162,20 @@ const FOR_COPIES = /^(backups?|dumps?|exports?|archives?|snapshots?)$/i
 const PACKED = /\.(dump|bak|backup|tar|tgz|tbz2?|txz|gz|bz2|xz|zst|zip|7z|png|jpe?g|webp|mp4)$/i
 const PLAIN = /\.(sql|csv|tsv|parquet|sqlite3?|rdb|txt|log|json|jsonl|md5|sha256|sha512)$/i
 
+/** Dumps, tables, archives and pictures. A .json, a .txt or a .log is none here: it may be settings, or have a key in it. */
+const DATA = /^(dump|sql|csv|tsv|parquet|sqlite3?|rdb|tar|tgz|tbz2?|txz|zip|7z|png|jpe?g|webp|mp4)$/i
+
+/**
+ * Whether a file of this computer has only data, by what it is called. One that is packed, or kept under another ending,
+ * counts by its name before that, so that site.yml.bak is none.
+ */
+export function isDataFile(name: string): boolean {
+  if (name.length > 255) return false
+  const itself = name.replace(/(?:\.(?:gz|bz2|xz|zst|bak|backup))+$/i, '')
+  const [, ending] = /\.(7z|[a-z]\w*)$/i.exec(itself) ?? []
+  return ending === undefined ? itself !== name : DATA.test(ending)
+}
+
 /** Whether a new file at a path of another computer is only data: in a place for copies, where nothing uses it. */
 export function isForData(path: string): boolean {
   const [, home, rest = ''] = /^(~|\$HOME|\$\{HOME\})?(\/[\w.+@:,=/-]+)$/.exec(path) ?? []
