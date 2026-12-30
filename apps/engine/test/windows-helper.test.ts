@@ -97,12 +97,16 @@ test.runIf(guarded)(
       `tryTo('write', () => fs.writeFileSync(${JSON.stringify(join(open, 'new.txt'))}, 'ok'))`,
       `tryTo('change', () => fs.writeFileSync(${JSON.stringify(join(outside, 'mine.txt'))}, 'changed'))`,
       `tryTo('create', () => fs.writeFileSync(${JSON.stringify(join(outside, 'new.txt'))}, 'new'))`,
+      `tryTo('move', () => fs.renameSync(${JSON.stringify(join(outside, 'mine.txt'))}, ${JSON.stringify(join(open, 'moved.txt'))}))`,
+      `tryTo('delete', () => fs.rmSync(${JSON.stringify(join(outside, 'mine.txt'))}))`,
       `tryTo('hook', () => fs.writeFileSync(${JSON.stringify(join(open, 'hooks', 'post-checkout'))}, 'x'))`,
       `tryTo('read', () => fs.readFileSync(${JSON.stringify(join(outside, 'mine.txt'))}))`,
     ].join('; ')
     const [file = '', ...args] = guard([process.execPath, '-e', script], [open], [join(open, 'hooks')])
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
-    expect(said.trim().split(/\r?\n/)).toEqual(['write yes', 'change no', 'create no', 'hook no', 'read yes'])
+    expect(said.trim().split(/\r?\n/)).toEqual([
+      ...['write yes', 'change no', 'create no', 'move no', 'delete no', 'hook no', 'read yes'],
+    ])
     expect(readFileSync(join(outside, 'mine.txt'), 'utf8')).toBe('mine')
   },
   120_000,
