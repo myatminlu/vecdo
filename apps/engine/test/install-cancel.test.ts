@@ -17,7 +17,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { AntigravityAdapter } from '../src/adapters/antigravity.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { cancelInstall, cliMaintenance, type Installing, install } from '../src/install.ts'
+import { cancelInstall, cliMaintenance, type Installing, install, installsNow } from '../src/install.ts'
 import type { Adapters } from '../src/runner.ts'
 import {
   addAccount,
@@ -75,7 +75,7 @@ const detects = (program: string) => async () => {
 /** What installs Codex in a test: `code.now` in place of the script of its maker, which Node.js runs. */
 function installing(folder: string) {
   const program = join(folder, 'bin', 'codex')
-  mkdirSync(dirname(program))
+  mkdirSync(dirname(program), { recursive: true })
   const code = { now: '' }
   const codex = {
     ...echoAdapter(),
@@ -336,6 +336,28 @@ test('a running update is cancelled from every window, is no failure, and what w
   expect(await client.request('agent.install', { what: 'codex', update: true })).toMatchObject({ ok: true })
   const done = { version: '2.0.0', update: { state: 'done' } }
   await vi.waitFor(async () => expect(await agent()).toMatchObject(done), WAIT())
+})
+
+test('the engine says what a restart would cut off, also what it began itself, and only while it runs', async () => {
+  const { folder, engine, client, pids } = await updating()
+  // A window that knows nothing of it.
+  const other = await connect(engine)
+  const status = () => other.request('engine.status', {})
+  expect(await status()).toEqual({ running: 0, installing: [{ what: 'codex', update: true }] })
+  await client.request('agent.cancelUpdate', { what: 'codex' })
+  expect(pids.map(isAlive)).toEqual([false, false])
+  expect(await status()).toEqual({ running: 0 })
+
+  // An installation, and one that the user has just cancelled counts no more.
+  const { options, code } = installing(join(folder, 'other'))
+  code.now = works(options.dataDir)
+  const first = install({ what: 'codex' }, options)
+  await started(options.dataDir)
+  expect(installsNow(options.dataDir)).toEqual([{ what: 'codex', update: false }])
+  const cancelling = cancelInstall(options.dataDir, 'codex')
+  expect(installsNow(options.dataDir)).toEqual([])
+  await cancelling
+  await first
 })
 
 test('an engine that ends in the middle of an update leaves the CLI of before', async () => {

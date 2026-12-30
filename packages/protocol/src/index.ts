@@ -3639,6 +3639,10 @@ export const Agent = z.object({
 })
 export type Agent = z.infer<typeof Agent>
 
+/** A CLI, or git, that the engine installs or updates now. */
+export const InstallNow = z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']), update: z.boolean() })
+export type InstallNow = z.infer<typeof InstallNow>
+
 /** A git repository with chats of the CLIs. Its worktrees belong to it. */
 export const FoundProject = z.object({
   name: z.string(),
@@ -4574,9 +4578,13 @@ export const methods = {
   'engine.watch': { params: z.object({}), result: z.object({}) },
   /**
    * How many turns run now, also those that wait for a decision. Every version answers it the same way, so that a client
-   * of another version can ask whether restarting the engine would stop work.
+   * of another version can ask whether restarting the engine would stop work. `installing`: what else a restart would cut
+   * off, whoever began it, which older engines do not say. Not there while there is nothing.
    */
-  'engine.status': { params: z.object({}), result: z.object({ running: z.int().min(0) }) },
+  'engine.status': {
+    params: z.object({}),
+    result: z.object({ running: z.int().min(0), installing: z.array(InstallNow).optional() }),
+  },
   /**
    * Ends the engine and everything it runs, after the answer, like the signal SIGTERM does on macOS and Linux. Windows
    * has no such signal: there ending a process from outside gives it no time to stop its agents.

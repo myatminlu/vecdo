@@ -36,6 +36,7 @@ interface Running extends SignIn {
 const signIns = new WindowList<Running>()
 
 export const useSignIns = (client: EngineClient | null): readonly SignIn[] => useWindowList(signIns, client)
+export const signInsNow = (client: EngineClient): readonly SignIn[] => signIns.of(client)
 
 /**
  * Runs the sign-in of an account until it ends, or until the user cancels it: then this answers `null` at once, whatever

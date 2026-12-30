@@ -23,7 +23,6 @@ import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, Tile } from '../parts/
 import { Risk, Ways } from '../permission/FullPermission.tsx'
 import { knowsFullPermission } from '../permission/plan.ts'
 import { UpdateCard } from '../shell/UpdateCard.tsx'
-import { useCuts } from '../shell/use-cuts.ts'
 import styles from './FirstLaunch.module.css'
 import {
   type AgentChoice,
@@ -77,7 +76,6 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [late, setLate] = useState(false)
   /** What signs in now, each row by itself. */
   const signIns = useSignIns(client)
-  const cuts = useCuts(client)
   const signInOf = ({ id }: AgentChoice) => signIns.find((one) => one.id === id)
   /**
    * What is installed now, or "start", and since when. Two installs run at once, like those of Claude Code and Codex, and
@@ -272,7 +270,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         Vecdo installs those that are missing.
       </p>
       <div className={styles.update}>
-        <UpdateCard goOnAfterRestart cuts={cuts} />
+        <UpdateCard goOnAfterRestart client={client} />
       </div>
 
       {noGit && (

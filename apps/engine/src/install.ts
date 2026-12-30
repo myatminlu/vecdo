@@ -2,7 +2,15 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
-import { AGENT_NAMES, FAMILY_NAMES, type Family, type Params, RequestError, type Result } from '@vecdo/protocol'
+import {
+  AGENT_NAMES,
+  FAMILY_NAMES,
+  type Family,
+  type InstallNow,
+  type Params,
+  RequestError,
+  type Result,
+} from '@vecdo/protocol'
 import type { AgentAdapter } from './adapter.ts'
 import { cleanEnv } from './agent-process.ts'
 import { type CliBefore, keepBefore } from './cli-before.ts'
@@ -179,6 +187,18 @@ export async function cancelInstall(dataDir: string, what: CliFamily): Promise<v
 export function cliMaintenance(dataDir: string, family: CliFamily): 'install' | 'update' | undefined {
   const work = running.get(slot(dataDir, family))
   return work && (work.update ? 'update' : 'install')
+}
+
+/**
+ * What is installed or updated now, which the end of the engine would cut off. Not what the user has just cancelled, nor
+ * a newer git in place of Vecdo's own, which the next start gets by itself.
+ */
+export function installsNow(dataDir: string): InstallNow[] {
+  return (['git', ...CLI_FAMILIES] as const).flatMap((what) => {
+    const one = running.get(slot(dataDir, what))
+    if (!one || one.cancel.signal.aborted || (what === 'git' && one.update)) return []
+    return [{ what, update: one.update }]
+  })
 }
 
 export function ensureCliReady(dataDir: string, family: Family): void {

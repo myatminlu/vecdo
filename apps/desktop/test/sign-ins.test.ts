@@ -336,7 +336,23 @@ test('the setup and an update say what goes on and what would be cut off', () =>
   expect(startNote({ ...at, signingIn: true })).toContain('The sign-in goes on')
   expect(startNote({ ...at, installing: true })).toContain('goes on meanwhile')
   expect(startNote(at)).toContain('sign in later under Accounts')
-  expect(cutsOff({ signIns: 0, installs: [] })).toBeNull()
-  expect(cutsOff({ signIns: 2, installs: [] })).toContain('2 sign-ins still wait')
-  expect(cutsOff({ signIns: 0, installs: ['Codex'] })).toContain('Codex is still being installed.')
+  expect(cutsOff({ signIns: 0, installing: [] })).toBeNull()
+  expect(cutsOff({ signIns: 2, installing: [] })?.text).toContain('2 sign-ins still wait')
+  const codex = { what: 'codex', update: false } as const
+  expect(cutsOff({ signIns: 0, installing: [codex] })).toEqual({
+    text: 'Codex is still being installed. Restarting now stops that, and you install again when Vecdo is back.',
+    later: 'When it is done',
+  })
+  // The same question for an update, which leaves the version of before when it is cut off.
+  const claude = { what: 'claude', update: true } as const
+  expect(cutsOff({ signIns: 0, installing: [claude] })).toEqual({
+    text: 'Claude Code is still being updated. Restarting now stops that: the version that you have stays, and you can update again when Vecdo is back.',
+    later: 'When it is done',
+  })
+  const all = cutsOff({ signIns: 0, installing: [codex, claude, { what: 'antigravity', update: true }] })
+  expect(all?.text).toContain('Codex is still being installed.')
+  expect(all?.text).toContain('Claude Code and Antigravity are still being updated.')
+  expect(all?.later).toBe('When they are done')
+  // Nobody knows when a sign-in in the browser ends, so no restart waits for one.
+  expect(cutsOff({ signIns: 1, installing: [claude] })?.later).toBeNull()
 })

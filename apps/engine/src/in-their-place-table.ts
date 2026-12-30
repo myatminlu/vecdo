@@ -85,7 +85,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'confirmation.list': looks('List what a terminal asks the app'),
   'confirmation.answer': person('Answer what a terminal asks', 'the app'),
   'engine.watch': inside('Hear about every change'),
-  'engine.status': looks('Say how many turns run'),
+  'engine.status': looks('Say how many turns run, and what is installed or updated now'),
   'engine.quit': person('Quit Vecdo', 'the menu of Vecdo'),
   'diagnostics.task': looks('Say which task the diagnostics would have'),
   'diagnostics.collect': reads('Collect diagnostics'),

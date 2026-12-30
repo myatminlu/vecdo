@@ -10,6 +10,7 @@ import {
   covers,
   type Decision,
   excerpt,
+  type InstallNow,
   isProven,
   type Level,
   MESSAGE_ATTACHMENT_BYTES,
@@ -128,6 +129,8 @@ interface Parts {
   findGit(): Result<'git.find'>
   /** Takes back an update of a CLI that waits for its agents, and ends an installation or an update that runs. */
   cancelUpdate(params: Params<'agent.cancelUpdate'>): Promise<Result<'agent.cancelUpdate'>>
+  /** What it installs or updates now. */
+  installsNow(): InstallNow[]
   /** The CLIs on this computer, with what an update of each waits for. */
   agents(params: Params<'agent.list'>): Promise<Result<'agent.list'>>
   /** Ends the engine, after the answer has gone out. */
@@ -332,7 +335,10 @@ class Connection implements Viewer, Speaker {
         this.#watching = true
         return {}
       },
-      'engine.status': () => ({ running: store.runningTurns() }),
+      'engine.status': () => {
+        const installing = engine.installsNow()
+        return { running: store.runningTurns(), ...(installing.length > 0 && { installing }) }
+      },
       'engine.quit': () => {
         setImmediate(() => engine.quit())
         return {}

@@ -62,7 +62,16 @@ import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { InTheirPlace } from './in-their-place.ts'
-import { type CliFamily, cancelInstall, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
+import {
+  type CliFamily,
+  cancelInstall,
+  ensureCliReady,
+  findGit,
+  type Installing,
+  install,
+  installsNow,
+  needGit,
+} from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
@@ -1138,6 +1147,7 @@ export async function startEngine(
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir) },
+    installsNow: () => installsNow(dataDir),
     service: options.service ?? noService,
     voice,
     github,

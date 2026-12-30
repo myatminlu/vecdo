@@ -5,6 +5,8 @@
 // running version when the feed has one and else the whole app as a zip, checks its digest and that Apple's signature is
 // of the same developer, and installs it when the app restarts.
 
+import type { InstallNow } from '@vecdo/protocol'
+
 /** Where the releases of Vecdo are. */
 export const RELEASES = 'https://github.com/myatminlu/vecdo/releases'
 
@@ -131,13 +133,16 @@ export interface UpdateStatus {
   updatedFrom: string | null
   /** The version that a restart should have installed, when this one still runs, until the user closes the note. */
   notInstalled: string | null
-  /** How many tasks a restart waits for, after "When they are done". `null`: it waits for none. */
+  /** How many tasks a restart waits for, after "When they are done". `null`: no restart waits. */
   waitingFor: number | null
+  /** What else that restart waits for: what the engine installs or updates. */
+  installing?: InstallNow[]
 }
 
 /**
  * When the app restarts into the new version, or moves itself to Applications. `ask`: only when the engine runs no task,
- * else it says how many it runs. `now`: also then, and the tasks go on after the restart. `idle`: when they are done.
+ * else it says how many it runs. `now`: also then, and the tasks go on after the restart. `idle`: when they are done, and
+ * nothing is installed or updated.
  */
 export type RestartWhen = 'ask' | 'now' | 'idle'
 
