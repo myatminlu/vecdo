@@ -187,7 +187,7 @@ test('a time in which nothing ran is told, and why Vecdo Bot itself does nothing
   expect((await awayOf(world))?.off.map(({ why }) => why)).toEqual(['slept', 'off'])
 
   await usedUp(world)
-  expect((await awayOf(world))?.bot).toMatchObject({ what: 'Vecdo Bot has no login to work on' })
+  expect((await awayOf(world))?.bot).toMatchObject({ what: 'Vecdo Bot has no account to work on' })
   await usedUp(world, 20)
   expect((await awayOf(world))?.bot).toBeNull()
   // The button that stops it: then the tasks ask as always, and no summary comes.

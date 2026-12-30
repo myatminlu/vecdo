@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import { bridge } from '../engine.ts'
+import type { Added } from './adding.ts'
 import {
   type Chip,
   CLIP_TYPE,
@@ -71,13 +72,6 @@ export interface EditorHandle {
   copy: (element: HTMLElement) => void
   /** What is selected now. */
   selection: () => Range | null
-}
-
-/** Files and folders that come into the box, by pasting or dropping them, at a range of it. */
-export interface Added {
-  files: File[]
-  /** Folders dropped from Finder, by their whole paths. */
-  folders: string[]
 }
 
 /**

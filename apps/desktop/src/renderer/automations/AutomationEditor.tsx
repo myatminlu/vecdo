@@ -158,7 +158,7 @@ export function AutomationEditor({
       const { name: service } = serviceOf(form.trigger.event)
       return setProblem(`Add ${service} in Settings › MCP and skills first, then choose it here.`)
     }
-    if (!choice) return setProblem('Choose an available login and model. Automations cannot use an API key.')
+    if (!choice) return setProblem('Choose an available account and model. Automations cannot use an API key.')
     setSaving(true)
     setProblem(null)
     try {

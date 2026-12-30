@@ -172,7 +172,7 @@ test('a new task begins in the project and with the login of the screen', async 
 
   expect((await use('new_task', { words: 'x', name: 'x', project: 'nowhere' })).told).toContain(project.name)
   const nobody = await talk({ ...here, start: null })
-  expect((await nobody.use('new_task', { words: 'x', name: 'x' })).told).toContain('No login is chosen')
+  expect((await nobody.use('new_task', { words: 'x', name: 'x' })).told).toContain('No account is chosen')
 })
 
 test('a question is answered only with a click, and a permission never', async () => {

@@ -1104,7 +1104,11 @@ export function TaskView({
                     />
                   </>
                 )}
-                {problem && <p className={styles.problem}>{problem}</p>}
+                {problem && (
+                  <p className={styles.problem} role="alert">
+                    {problem}
+                  </p>
+                )}
                 {choosingTo && (
                   <Menu
                     anchor={toAnchor}

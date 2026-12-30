@@ -456,13 +456,15 @@ test('the user ticks API keys for the tasks of Vecdo Bot like logins, but none t
   expect(holder.textContent).toContain('API keys its tasks may use0 of 2 ticked')
   expect(holder.textContent).toContain('Claude API · $12.40 of $20 left this month')
   expect(holder.textContent).toContain('Claude API · No monthly budget. Set one in Settings › Accounts first')
-  expect(holder.textContent).toContain('A login always comes first.')
+  expect(holder.textContent).toContain('A ticked account always comes first.')
   const box = (one: Account) => holder.querySelector<HTMLInputElement>(`[id="bot-key-${one.id}"]`) as HTMLInputElement
   expect([box(key).disabled, box(none).disabled]).toEqual([false, true])
   // A key is not in the list of the logins, on which the bot works itself.
   expect(holder.querySelector(`[id="bot-${key.id}"]`)).toBeNull()
   const byItself = () =>
-    holder.querySelector('[role="switch"][aria-label="Use a key by itself when no login is left"]') as HTMLButtonElement
+    holder.querySelector(
+      '[role="switch"][aria-label="Use a key by itself when no account is left"]',
+    ) as HTMLButtonElement
   expect(byItself().disabled).toBe(true)
   await click(box(key))
   expect(sent()).toEqual([{ vecdoBot: { keys: [key.id] } }])

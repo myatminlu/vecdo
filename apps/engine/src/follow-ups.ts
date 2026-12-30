@@ -100,7 +100,7 @@ export class FollowUps {
       family === own?.family && (kind === 'login' || (id === own.id && budget !== null))
     if (!this.#store.listAccounts().some(works)) {
       throw invalid(
-        'Follow-ups work with a login, or with the API key of this chat when it has a budget for a month. This agent has neither here.',
+        'Follow-ups work with an account that you sign in to, or with the API key of this chat when it has a budget for a month. This agent has neither here.',
       )
     }
     return at

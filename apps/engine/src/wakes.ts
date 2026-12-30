@@ -443,7 +443,7 @@ export class Wakes {
     }
     const last = lead.lastTurn && this.#store.goesOnAs(lead.lastTurn)
     if (!last) {
-      this.#drop(waiting, 'Its chat never worked, so no login is known for it.')
+      this.#drop(waiting, 'Its chat never worked, so no account is known for it.')
       return false
     }
     // Only a chat that rests after a turn that finished: one that works is told when it ends, and one that the user
@@ -463,7 +463,7 @@ export class Wakes {
     const account = this.#store.getAccount(last.accountId)
     const isUnlimited = account.kind === 'key' && account.budget === null
     if (isUnlimited || account.removedAt !== null) {
-      const why = isUnlimited ? 'works with an API key that has no budget for a month' : 'has no login any more'
+      const why = isUnlimited ? 'works with an API key that has no budget for a month' : 'has no account any more'
       this.#drop(rows, `Its chat ${why}.`)
       return true
     }

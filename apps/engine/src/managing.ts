@@ -48,8 +48,8 @@ export function notWoken(store: Store, { chat, workspace }: Main, account?: Acco
   if (store.getSettings().wakeLeads !== true) return 'the user turned off that Vecdo tells a chat about its tasks'
   if (workspace.archivedAt !== null) return 'it is archived'
   const last = account ?? (chat.lastTurn ? store.getAccount(store.goesOnAs(chat.lastTurn).accountId) : null)
-  if (!last) return 'it never worked, so no login is known for it'
-  return last.removedAt === null ? notPaidFor(last) : 'it has no login any more'
+  if (!last) return 'it never worked, so no account is known for it'
+  return last.removedAt === null ? notPaidFor(last) : 'it has no account any more'
 }
 
 /** Who manages the tasks of a main chat now. Where that chat cannot be woken, Vecdo Bot does, or nobody would. */

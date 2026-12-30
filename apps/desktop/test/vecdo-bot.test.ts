@@ -186,19 +186,19 @@ test('that it or a task of it is done is no news, unless the user asked it thems
 
 test('on its own settings page the problem says what to tick there, not on which page', () => {
   const { main } = world()
-  const problem = 'No Claude login is ticked in Settings › Vecdo Bot.'
+  const problem = 'No Claude account is ticked in Settings › Vecdo Bot.'
   const login = (id: string, more: Partial<Account> = {}) =>
     ({ id, label: id, family: 'claude', kind: 'login', ...more }) as Account
   const all = [login('work'), login('codex', { family: 'codex' }), login('key', { kind: 'key' })]
   const at = { ...main, problem }
   expect(problemHere(at, all, [])).toBe(
-    'It works itself only on a login of Claude, and none is ticked. Tick one below.',
+    'It works itself only on an account of Claude, and none is ticked. Tick one below.',
   )
   expect(problemHere(at, all, ['codex'])).toContain('Tick one below.')
-  expect(problemHere(at, all.slice(1), [])).toContain('Add one in Settings › Accounts, then tick it below.')
+  expect(problemHere(at, all.slice(1), [])).toContain('Connect one in Settings › Accounts, then tick it below.')
   // Just ticked, and the bot has not said yet that it can work: still nothing that sends the user to this page.
-  expect(problemHere(at, all, ['work'])).toBe('No Claude login is ticked.')
-  const full = 'It has no login to work on now: work is paused.'
+  expect(problemHere(at, all, ['work'])).toBe('No Claude account is ticked.')
+  const full = 'It has no account to work on now: work is paused.'
   expect(problemHere({ ...main, problem: full }, all, ['work'])).toBe(full)
   expect(problemHere({ ...at, on: false }, all, [])).toBeNull()
   expect(problemHere(main, all, ['work'])).toBeNull()

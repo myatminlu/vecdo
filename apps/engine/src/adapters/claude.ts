@@ -1227,7 +1227,7 @@ async function* follow(
       // Nobody is asked about the money any more, so a CLI that does not say what it costs may not spend any.
       if (isNoCost(line)) {
         process.kill()
-        const message = `Claude Code does not say what it costs, so Vecdo cannot keep the budget of "${input.account.label}". Update Vecdo, or go on with a login.`
+        const message = `Claude Code does not say what it costs, so Vecdo cannot keep the budget of "${input.account.label}". Update Vecdo, or go on with an account that you sign in to.`
         yield { type: 'turn.failed', reason: 'other', message }
         return
       }

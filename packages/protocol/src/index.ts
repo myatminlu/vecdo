@@ -94,10 +94,13 @@ export type Quote = z.infer<typeof Quote>
 export const ATTACHMENT_BYTES = 10 * 1024 * 1024
 /** All the files of one message together. */
 export const MESSAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
-/** At most this many files go with one message, ten until the owner asked for more on 2026-12-23. */
+/** At most this many files come with one message, ten until the owner asked for more on 2026-12-23. */
 export const MESSAGE_FILES = 20
-/** At most this many folders go with one message. */
-export const MESSAGE_FOLDERS = 10
+/**
+ * At most this many folders, and files that are too large or too many to come with it, go with one message by their
+ * places, as the owner asked on 2026-12-28 instead of an error.
+ */
+export const MESSAGE_PLACES = 100
 
 /** A file that comes with a message, like a screenshot, with its content. It travels once, with `turn.start`. */
 export const AttachmentUpload = z.object({
@@ -116,11 +119,13 @@ export type Attachment = z.infer<typeof Attachment>
 
 /**
  * A folder that the user added to a message, which the agent reads where it is, as the owner chose on 2026-12-08.
- * Nothing of it is copied.
+ * Nothing of it is copied. Or a file (`file`) that is too large, or one too many, to come with the message.
  */
 export const SharedFolder = z.object({
   path: z.string(),
   name: z.string(),
+  /** It is one file, of `bytes`. */
+  file: z.literal(true).optional(),
   /** How many files it holds and how big they are together, without git and installed packages. */
   files: z.int().min(0),
   bytes: z.int().min(0),
@@ -166,9 +171,9 @@ export type Reference = z.infer<typeof Reference>
 /**
  * A file, a folder or a secret of a message that its words name in their place, which clients draw as a chip, as the
  * owner chose on 2026-12-10: `text.slice(at, at + length)` are its words for the agent, the name of a file, the whole
- * path of a folder or "🔑 name". Exactly one of `attachment`, a file of the message by its id, `folder`, one of its
- * folders by its path, `secret`, a secret of the task by its name, and `ref`, what the user chose from a list, which only
- * a message to Vecdo Bot has: its words are "@name" or "/name".
+ * path of a folder or of a file that stays where it is, or "🔑 name". Exactly one of `attachment`, a file of the message
+ * by its id, `folder`, one of its folders, or such a file, by its path, `secret`, a secret of the task by its name, and
+ * `ref`, what the user chose from a list, which only a message to Vecdo Bot has: its words are "@name" or "/name".
  */
 export const TextChip = z.object({
   at: z.int().min(0),
@@ -825,7 +830,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     quote: Quote.optional().catch(undefined),
     /** The files that came with the message. */
     attachments: z.array(Attachment).optional(),
-    /** The folders that came with the message, which the agent reads where they are. */
+    /** The folders that came with the message, and the files by their places, which the agent reads where they are. */
     folders: z.array(SharedFolder).optional(),
     /** Where its words name its files and folders, which clients draw as chips. */
     chips: z.array(TextChip).optional(),
@@ -5166,15 +5171,18 @@ export const methods = {
       replyTo: ReplyTo.optional(),
       /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
       attachments: z.array(AttachmentUpload).max(MESSAGE_FILES).optional(),
-      /** Folders on this computer that the agent reads where they are, by their whole paths. */
-      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS).optional(),
+      /**
+       * Folders on this computer that the agent reads where they are, by their whole paths, and files that are too large
+       * or too many to come with the message. It gets no more rights by that: only where they are.
+       */
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES).optional(),
       /**
        * Where the words name these files and folders, a folder by the path it is given with here. One that is not of
        * this message, outside the words, or over another, is left out.
        */
       chips: z
         .array(TextChip)
-        .max(MESSAGE_FILES + MESSAGE_FOLDERS)
+        .max(MESSAGE_FILES + MESSAGE_PLACES)
         .optional(),
       /**
        * The earlier message that this one is, sent once more, by its id, like with /retry of the terminal. Only then an
@@ -5187,7 +5195,7 @@ export const methods = {
     }),
     result: Turn,
   },
-  /** What is in a folder that the user adds to a message, before it is sent. */
+  /** What is in a folder that the user adds to a message, or how large a file is that goes by its place, before Send. */
   'folder.describe': { params: z.object({ path: z.string().min(1).max(4096) }), result: SharedFolder },
   /** The content of a file that came with a message, like for a picture in the chat. */
   'attachment.read': {
@@ -5658,9 +5666,9 @@ export const methods = {
     params: z.object({
       id: Id,
       text: z.string().min(1).max(100_000),
-      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_FOLDERS),
+      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_PLACES),
       attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
-      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS),
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES),
       projectId: Id.nullable(),
     }),
     result: Idea,

@@ -106,7 +106,7 @@ export function AccountsPage({
           )}
           {sharedLogins(data.accounts).length > 1 && (
             <Button look="secondary" onClick={() => setKeeping(true)}>
-              Separate logins
+              Separate accounts
             </Button>
           )}
           <Button onClick={() => onAdding(true)}>Add account</Button>
@@ -504,11 +504,11 @@ function AccountLine({
       {!changed && !signIn && isShared(account) && (
         <div className={styles.shared}>
           <p className={styles.sharedText}>
-            This account shares your {AGENT_NAMES[account.family]} login with the terminal. Only separate it if you want
-            to use a different login there. Separating it opens a new sign-in.
+            This account shares your {AGENT_NAMES[account.family]} sign-in with the terminal. Only separate it if you
+            want to use a different account there. Separating it opens a new sign-in.
           </p>
           <Button look="secondary" onClick={() => void begin('account.separate')}>
-            Separate login
+            Separate account
           </Button>
         </div>
       )}
@@ -524,7 +524,7 @@ function AccountLine({
             {account.home === null && account.family !== 'antigravity' && (
               <Button
                 look="secondary"
-                title="You sign in as this account once more, in the browser, in a folder of its own. Your terminal keeps its own login."
+                title="You sign in as this account once more, in the browser, in a folder of its own. Your terminal keeps its own sign-in."
                 onClick={() => void begin('account.separate')}
               >
                 Keep {account.email}

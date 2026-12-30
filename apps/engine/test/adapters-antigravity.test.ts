@@ -634,7 +634,7 @@ test('antigravity: models and limits come from the CLI, and there is one login',
   ])
   expect(percentLeft(info?.limits ?? [], 'gemini-4-neon-high')).toBe(25)
   expect(percentLeft(info?.limits ?? [], 'claude-opus-5-5-low')).toBe(0)
-  await expect(account('antigravity', 'two')).rejects.toThrow('Antigravity has one login for this computer')
+  await expect(account('antigravity', 'two')).rejects.toThrow('Antigravity has one account for this computer')
 })
 
 test('antigravity: only its own folder is open, and no API key reaches it', async () => {

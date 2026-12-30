@@ -119,7 +119,9 @@ test('only what Vecdo Bot could have allowed, and said nothing about, was decide
     ...[true, true, false, false],
   ])
   // It has no login, which Vecdo says and not the bot.
-  expect(isUndecided({ bot: said({ left: 'Vecdo Bot has no login to work on now.' }), authority: of('A') })).toBe(true)
+  expect(isUndecided({ bot: said({ left: 'Vecdo Bot has no account to work on now.' }), authority: of('A') })).toBe(
+    true,
+  )
   // It said no, or yes before a check or a backup did not let that through.
   expect(isUndecided({ bot: said({ why: 'Not now.' }), authority: of('A') })).toBe(false)
   expect(isUndecided({ bot: null, authority: null })).toBe(false)

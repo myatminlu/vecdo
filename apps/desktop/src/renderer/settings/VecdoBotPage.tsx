@@ -1,4 +1,4 @@
-import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, looksAround, type Settings } from '@vecdo/protocol'
+import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, looksAround, type Params, type Settings } from '@vecdo/protocol'
 import { useContext, useRef, useState } from 'react'
 import { keyState } from '../accounts/plan.ts'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
@@ -6,6 +6,7 @@ import { useHanded } from '../bot/Everything.tsx'
 import { Everything } from '../bot/everything.ts'
 import { botLogins, haltedWords, loginDetail, mayDo, problemHere, typedNumber } from '../bot/plan.ts'
 import { WorksOn } from '../bot/WorksOn.tsx'
+import { Connecting } from '../composer/ConnectAccount.tsx'
 import { Button, CheckBox, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { BotEverything } from './BotEverything.tsx'
@@ -20,7 +21,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /**
  * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on and answers for the user, what it may do, the
- * logins that it and its tasks may use, the API keys that its tasks may use as far as their budget, its brakes, the one
+ * accounts that it and its tasks may use, the API keys that its tasks may use as far as their budget, its brakes, the one
  * button that stops all of it, and the notes that it keeps for itself. Only the user changes what is here, or the bot with
  * full permission when their own words of that turn ask for it (in-their-place.ts in the engine), but never the keys.
  */
@@ -47,11 +48,13 @@ export function VecdoBotPage({
   const own = settings.vecdoBot ?? BOT_DEFAULTS
   const [problem, setProblem] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
+  const connecting = useContext(Connecting)
   /** Only what changes: the engine keeps the rest as it is. */
-  const change = async (changes: Partial<Omit<BotSettings, 'on'>>) => {
+  const set = async (changes: Params<'settings.set'>) => {
     setProblem(null)
-    await client.request('settings.set', { vecdoBot: changes }).catch((error: unknown) => setProblem(messageOf(error)))
+    await client.request('settings.set', changes).catch((error: unknown) => setProblem(messageOf(error)))
   }
+  const change = (changes: Partial<Omit<BotSettings, 'on'>>) => set({ vecdoBot: changes })
   /** The ids of its chat, made here, so that the same click sent again makes no second one. */
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
@@ -85,7 +88,10 @@ export function VecdoBotPage({
     setProblem(null)
     client.request('bot.lend', { accountId, until: null }).catch((error: unknown) => setProblem(messageOf(error)))
   }
-  const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }))
+  const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }), {
+    onOrder: (order, chosen) => void set(chosen ? { menuModels: order } : { modelOrder: order }),
+    ...(connecting ? { onAddAccount: () => connecting.openAccounts(true) } : {}),
+  })
   const logins = botLogins(data.accounts, ticks)
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
   // An engine from before the owner let its tasks use them has no keys on its board. In the settings there are none either
@@ -166,7 +172,7 @@ export function VecdoBotPage({
             wrap
             detail={
               choiceNotes(bot, data.chats, data.allAccounts).join(' ') ||
-              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude login that you tick, never an API key. Change it any time, here, on its board or in its message box. It counts from its next turn. Left to Vecdo, it is the login with the most left.'
+              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude account that you tick, never an API key. Change it any time, here, on its board or in its message box. It counts from its next turn. Left to Vecdo, it is the account with the most left.'
             }
             control={<WorksOn own={own} picker={picker} />}
           />
@@ -199,10 +205,10 @@ export function VecdoBotPage({
 
         {bot.learned && <BotLearned learned={bot.learned} />}
 
-        <SettingsHeading title="Logins it and its tasks may use" note={`${ticked} of ${logins.length} ticked`} />
-        <SettingsList label="Logins it may use">
+        <SettingsHeading title="Accounts it and its tasks may use" note={`${ticked} of ${logins.length} ticked`} />
+        <SettingsList label="Accounts it may use">
           {logins.length === 0 && (
-            <p className={styles.empty}>No login yet. Add one of Claude in Settings › Accounts first.</p>
+            <p className={styles.empty}>No account yet. Connect one of Claude in Settings › Accounts first.</p>
           )}
           {logins.map((account) => {
             const on = ticks.includes(account.id)
@@ -264,17 +270,17 @@ export function VecdoBotPage({
                 )
               })}
               <SettingsRow
-                name="Use a key by itself when no login is left"
+                name="Use a key by itself when no account is left"
                 wrap
                 detail={
                   own.keysAtLimit
-                    ? 'While no ticked login may start anything, its tasks start and go on with a ticked key. It costs money, as far as the budget of the key.'
-                    : 'Off: its tasks wait until a ticked login has something left. On: they start and go on with a ticked key then, which costs money, as far as its budget.'
+                    ? 'While no ticked account may start anything, its tasks start and go on with a ticked key. It costs money, as far as the budget of the key.'
+                    : 'Off: its tasks wait until a ticked account has something left. On: they start and go on with a ticked key then, which costs money, as far as its budget.'
                 }
                 control={
                   <Toggle
                     on={own.keysAtLimit ?? false}
-                    label="Use a key by itself when no login is left"
+                    label="Use a key by itself when no account is left"
                     disabled={tickedKeys === 0 && !own.keysAtLimit}
                     onChange={(keysAtLimit) => void change({ keysAtLimit })}
                   />
@@ -282,8 +288,8 @@ export function VecdoBotPage({
               />
             </SettingsList>
             <p className={page.note}>
-              A login always comes first. A task gets a key only when you write so to the bot, or by the switch above.
-              The bot itself never works on one, and only you tick a key or change its budget.
+              A ticked account always comes first. A task gets a key only when you write so to the bot, or by the switch
+              above. The bot itself never works on one, and only you tick a key or change its budget.
             </p>
           </>
         )}
@@ -310,9 +316,9 @@ export function VecdoBotPage({
             }
           />
           <SettingsRow
-            name="Keep for you of every login"
+            name="Keep for you of every account"
             wrap
-            detail="The bot and its tasks start nothing new on a login below this."
+            detail="The bot and its tasks start nothing new on an account below this."
             control={
               <NumberField
                 label="Percent kept for you"

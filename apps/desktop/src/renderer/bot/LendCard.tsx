@@ -17,7 +17,7 @@ export function LendCard({ accountId, text }: { accountId: string; text: string 
   const [declined, setDeclined] = useState(false)
   if (!here) return <p className={styles.line}>{text}</p>
   const login = here.find(accountId)
-  if (!login) return <p className={styles.line}>The login of this card is no longer ticked for Vecdo Bot.</p>
+  if (!login) return <p className={styles.line}>The account of this card is no longer ticked for Vecdo Bot.</p>
   const { left, lentUntil } = login
   // Two logins may have one name, so the card says which of them it is, as the list of "@" does.
   const label = loginName(login)
@@ -50,9 +50,9 @@ export function LendCard({ accountId, text }: { accountId: string; text: string 
   }
   const title = `Let Vecdo Bot use what is kept for you on ${label}?`
   const rows = [
-    ['Left now', `${left === null ? 'Not known' : `${Math.floor(left)}%`} · you keep ${here.keep}% of every login`],
+    ['Left now', `${left === null ? 'Not known' : `${Math.floor(left)}%`} · you keep ${here.keep}% of every account`],
     ['Until', `${untilWord(until)}, when its limit resets. Then ${here.keep}% is kept again.`],
-    ['Only', 'This login. The others stay as they are, and never an API key.'],
+    ['Only', 'This account. The others stay as they are, and never an API key.'],
   ]
   return (
     <section className={styles.card} aria-label={title}>
@@ -66,7 +66,7 @@ export function LendCard({ accountId, text }: { accountId: string; text: string 
           </div>
         ))}
       </dl>
-      <p className={styles.text}>If you need this login yourself before then, nothing may be left.</p>
+      <p className={styles.text}>If you need this account yourself before then, nothing may be left.</p>
       {problem && <p className={styles.problem}>{problem}</p>}
       <div className={styles.foot} data-copy="skip">
         <Button look="ghost" disabled={busy} onClick={() => setDeclined(true)}>

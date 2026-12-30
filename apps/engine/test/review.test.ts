@@ -389,7 +389,7 @@ test('reviews are on at first, and only a login can review', async () => {
     key: { secret: 'sk-ant-api03-good', budget: 5 },
   })
   await expect(client.request('settings.set', { reviewer: { accountId: key.id, model: 'x' } })).rejects.toThrow(
-    '"Key" is an API key. Choose a login.',
+    '"Key" is an API key. Choose an account that you sign in to.',
   )
   const reviewer = { accountId: reviewerId, model: 'r1' }
   expect((await client.request('settings.set', { reviewer })).reviewer).toEqual(reviewer)

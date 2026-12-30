@@ -154,7 +154,7 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
   // No login is left: it cannot work at all, and says why where the user looks, and the user hears it at once.
   await left('YEC', 100)
   await expect(tell('Hello')).rejects.toThrow(
-    'It has no login to work on now: Saya is paused; YEC has nothing left now',
+    'It has no account to work on now: Saya is paused; YEC has nothing left now',
   )
   expect((await get()).problem).toMatch(/Saya is paused/)
   // What is kept is kept for the user: when they write to the bot themselves, it answers with it, but starts nothing.
@@ -490,7 +490,7 @@ test('its account is paused while it works: another ticked login goes on, and wi
   await client().request('account.pause', { id: idOf(other), pause: { from: Date.now() - 1, until: null, stop: true } })
   await settled()
   const before = wakesOf().length
-  expect((await get()).problem).toContain('It has no login to work on now')
+  expect((await get()).problem).toContain('It has no account to work on now')
   // What happens now waits for a login: the user works in a task that it leads, on an account that they paused.
   const mine = await task('Mine')
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })

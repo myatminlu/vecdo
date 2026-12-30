@@ -251,9 +251,9 @@ test('a server like Figma says how many logins are signed in, as their CLIs say,
     login('c', 'unknown'),
     login('d', 'unsupported'),
   ]
-  expect(directStatus(some)).toEqual({ text: '1 of 3 logins', tone: 'waiting' })
+  expect(directStatus(some)).toEqual({ text: '1 of 3 accounts', tone: 'waiting' })
   expect(directStatus(some.map((each) => ({ ...each, state: 'signedIn' as const })))).toEqual({
-    text: '4 of 4 logins',
+    text: '4 of 4 accounts',
     tone: 'done',
   })
   expect(directStatus([login('a', 'unknown'), login('b', 'unknown')])).toEqual({ text: 'Not checked yet', tone: 'off' })

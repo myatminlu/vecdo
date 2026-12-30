@@ -32,9 +32,10 @@ import {
   leftLabel,
   type ModelChoice,
   menuOf,
-  modelChoices,
+  modelsFor,
   modelsOfAccount,
   pickModel,
+  reordered,
   shortcutOf,
 } from './choice.ts'
 import { rememberEffort, rememberedEffort } from './efforts.ts'
@@ -60,14 +61,33 @@ const HOVER_MS = 120
 /** The menu of accounts, wide enough for what is left of each and when it resets. */
 const ACCOUNTS_WIDTH = 340
 
-/** What a choice is for that is no choice of a chat, like that of Vecdo Bot itself. It is not remembered for chats. */
+/** Why something of the menu cannot be chosen there: a few words for its row, and the sentence behind them. */
+export interface Why {
+  short: string
+  long: string
+}
+
+/**
+ * What a choice is for that is no choice of a chat, like that of Vecdo Bot itself. It is not remembered for chats. The
+ * menu is the same as that of a chat, as the owner asked on 2026-12-28, and what it cannot use is greyed there, with why.
+ */
 export interface OwnChoice {
   /** Quiet words before the account on the button, like "Bot itself". */
   label: string
   /** What the choice is for and what it is not, in the menu. */
   note: string
+  /** The accounts that it can use, each with the models and efforts that it can work with there. */
+  offered: Account[]
+  /** Why not one that is not `offered`. `null` where the row of the account says it itself, like "Not signed in". */
+  notAccount: (account: Account) => Why | null
+  /** Why not a model that no account of `offered` runs. */
+  notModel: (model: ModelChoice) => Why
+  /** The one agent whose accounts it can use, and why not those of the others, for a box that connects the first one. */
+  only: { family: Family; why: string }
   /** Leaves the choice to Vecdo, and whether it is left to it now. */
   automatic: { chosen: boolean; detail: string; onPick: () => void }
+  /** Opens where the user ticks the accounts that it may use. */
+  onTick?: (() => void) | undefined
 }
 
 /**
@@ -105,8 +125,7 @@ export function ModelMenu({
     effort: useRef<HTMLButtonElement>(null),
   }
   const placement = usePlacement(anchor, menu)
-  const settingsOfModels = useContext(EditModels)
-  const editModels = own ? null : settingsOfModels
+  const editModels = useContext(EditModels)
   const remembered = (key: string) => (own ? undefined : rememberedEffort(key))
   const [words, setWords] = useState('')
   const [highlighted, setHighlighted] = useState(-1)
@@ -130,16 +149,27 @@ export function ModelMenu({
   }
   useEffect(() => () => clearTimeout(hover.current), [])
 
-  const models = modelChoices(accounts, settings.modelOrder)
+  const models = modelsFor(accounts, settings.modelOrder, own?.offered)
   const current = models.find((m) => choice && m.family === choice.account.family && m.model.id === choice.model)
   const { main } = menuOf(models, settings.menuModels, current)
-  const ofAccount = choice ? modelsOfAccount(choice.account, models) : models
+  // All models of the account, also those that are barred here.
+  const works = choice && (accounts.find(({ id }) => id === choice.account.id) ?? choice.account)
+  const ofAccount = works ? modelsOfAccount(works, models) : models
   const chosenMenu = settings.menuModels.length > 0
   const sortable = useSortable({
     axis: 'y',
     keys: main.map(({ key }) => key),
+    // Those of an account that is signed out for now are not among them, and keep their places.
     onMove: (order) =>
-      onOrder?.(chosenMenu ? order.filter((key) => settings.menuModels.includes(key)) : order, chosenMenu),
+      onOrder?.(
+        chosenMenu
+          ? reordered(
+              settings.menuModels,
+              order.filter((key) => settings.menuModels.includes(key)),
+            )
+          : reordered(settings.modelOrder, order),
+        chosenMenu,
+      ),
   })
   const wanted = words.trim().toLowerCase()
   const foundModels = wanted ? models.filter((m) => findsModel(m, wanted, FAMILY_NAMES[m.family])) : models
@@ -158,21 +188,26 @@ export function ModelMenu({
   }, [anchor, onClose])
 
   const chooseModel = (model: ModelChoice) => {
-    const next = pickModel(choice, accounts, model, remembered(model.key))
+    if (model.barred) return // its row says why
+    const next = pickModel(choice, own?.offered ?? accounts, model, remembered(model.key))
     if (!next) return setSide('account') // only keys can run it: the user picks one
     onChoose(next)
     onClose()
   }
 
   // Any account, also of another agent: its model is the one it was last used with.
+  const choiceWith = ({ id }: Account) => {
+    const account = (own?.offered ?? accounts).find((one) => one.id === id)
+    return account ? choiceForAccount(account, models, current, choice, settings, remembered) : null
+  }
   const chooseAccount = (account: Account) => {
-    const next = choiceForAccount(account, models, current, choice, settings, remembered)
+    const next = choiceWith(account)
     if (!next) return
     onChoose(next)
     onClose()
   }
-  const canChooseAccount = (account: Account) =>
-    choiceForAccount(account, models, current, choice, settings, remembered) !== null
+  const canChooseAccount = (account: Account) => choiceWith(account) !== null
+  const notAccount = (account: Account) => (own && !canChooseAccount(account) ? own.notAccount(account) : null)
 
   const pickEffort = (effort: Effort) => {
     if (!current || !choice) return
@@ -212,7 +247,8 @@ export function ModelMenu({
 
   const modelRow = (model: ModelChoice, index: number, handle: boolean) => {
     const selected = model === current
-    const effort = selected ? choice?.effort : effortFor(model.model, remembered(model.key))
+    const why = model.barred && own ? own.notModel(model) : null
+    const effort = why ? null : selected ? choice?.effort : effortFor(model.model, remembered(model.key))
     const shortcut = main.includes(model) ? shortcutOf(main.indexOf(model), onMac) : null
     const dragged = handle && sortable.isDragged(model.key)
     return (
@@ -221,7 +257,10 @@ export function ModelMenu({
         {...(handle ? sortable.item(model.key) : {})}
         type="button"
         role="menuitem"
-        className={`${handle ? styles.model : styles.found} ${index === highlighted && !sortable.dragging ? styles.highlighted : ''} ${dragged ? styles.dragged : ''}`}
+        // Not `disabled`: it can be dragged all the same, because the order is that of the chats.
+        aria-disabled={why ? true : undefined}
+        title={why?.long}
+        className={`${handle ? styles.model : styles.found} ${index === highlighted && !sortable.dragging ? styles.highlighted : ''} ${dragged ? styles.dragged : ''} ${why ? styles.barred : ''}`}
         onMouseEnter={() => {
           if (sortable.dragging) return
           setHighlighted(index)
@@ -242,7 +281,13 @@ export function ModelMenu({
         <span className={styles.name}>{model.model.name}</span>
         {effort && <span className={styles.quiet}>{EFFORT_NAMES[effort]}</span>}
         <span className={styles.space} />
-        {selected ? <Icon src={iconCheck} /> : shortcut && <span className={styles.shortcut}>{shortcut}</span>}
+        {why ? (
+          <span className={styles.why}>{why.short}</span>
+        ) : selected ? (
+          <Icon src={iconCheck} />
+        ) : (
+          shortcut && <span className={styles.shortcut}>{shortcut}</span>
+        )}
       </button>
     )
   }
@@ -276,12 +321,14 @@ export function ModelMenu({
               {foundAccounts.length > 0 && <p className={`${styles.heading} ${styles.later}`}>Accounts</p>}
               {foundAccounts.map((account) => {
                 const left = leftLabel(account, lastModelOf(account, settings))
+                const why = notAccount(account)
                 return (
                   <button
                     key={account.id}
                     type="button"
                     role="menuitem"
-                    className={styles.account}
+                    className={`${styles.account} ${why ? styles.barred : ''}`}
+                    title={why?.long}
                     disabled={!canChooseAccount(account)}
                     onClick={() => chooseAccount(account)}
                   >
@@ -292,7 +339,11 @@ export function ModelMenu({
                       <span className={styles.quiet}>{lastModelOf(account, settings)}</span>
                     )}
                     <span className={styles.space} />
-                    <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
+                    {why ? (
+                      <span className={styles.why}>{why.short}</span>
+                    ) : (
+                      <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
+                    )}
                     <span className={styles.noCheck} />
                   </button>
                 )
@@ -402,6 +453,7 @@ export function ModelMenu({
           <ModelList
             models={ofAccount}
             current={current ?? null}
+            whyNot={(model) => (model.barred && own ? own.notModel(model) : null)}
             focus={sideFocus}
             onPick={chooseModel}
             onBack={closeSide}
@@ -416,12 +468,20 @@ export function ModelMenu({
               model={current?.model.id ?? null}
               selected={choice?.account.id ?? null}
               canChoose={canChooseAccount}
+              whyNot={notAccount}
               onPick={chooseAccount}
               onAdd={
                 onAddAccount &&
                 (() => {
                   onClose()
                   onAddAccount()
+                })
+              }
+              onTick={
+                own?.onTick &&
+                (() => {
+                  onClose()
+                  own.onTick?.()
                 })
               }
             />
@@ -507,12 +567,15 @@ function EffortRow({ effort, chosen, onPick }: { effort: Effort; chosen: boolean
 function ModelList({
   models,
   current,
+  whyNot,
   focus,
   onPick,
   onBack,
 }: {
   models: ModelChoice[]
   current: ModelChoice | null
+  /** Why a model cannot be chosen here. `null`: it can. */
+  whyNot: (model: ModelChoice) => Why | null
   /** Whether the search takes the keys at once, when it was opened with a click or a key. */
   focus: boolean
   onPick: (model: ModelChoice) => void
@@ -568,24 +631,29 @@ function ModelList({
         />
       </label>
       <div ref={list} className={styles.sideRows}>
-        {found.map((model, index) => (
-          <div key={model.key}>
-            {index === firstOlder && (
-              <p className={`${styles.heading} ${index > 0 ? styles.later : ''}`}>Older models</p>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              data-index={index}
-              className={`${styles.choice} ${index === highlighted ? styles.highlighted : ''}`}
-              onMouseEnter={() => setHighlighted(index)}
-              onClick={() => onPick(model)}
-            >
-              <span className={styles.name}>{model.model.name}</span>
-              {model === current && <Icon src={iconCheck} />}
-            </button>
-          </div>
-        ))}
+        {found.map((model, index) => {
+          const why = whyNot(model)
+          return (
+            <div key={model.key}>
+              {index === firstOlder && (
+                <p className={`${styles.heading} ${index > 0 ? styles.later : ''}`}>Older models</p>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                data-index={index}
+                aria-disabled={why ? true : undefined}
+                title={why?.long}
+                className={`${styles.choice} ${index === highlighted ? styles.highlighted : ''} ${why ? styles.barred : ''}`}
+                onMouseEnter={() => setHighlighted(index)}
+                onClick={() => onPick(model)}
+              >
+                <span className={styles.name}>{model.model.name}</span>
+                {why ? <span className={styles.why}>{why.short}</span> : model === current && <Icon src={iconCheck} />}
+              </button>
+            </div>
+          )
+        })}
         {found.length === 0 && <p className={styles.note}>No model is called like that</p>}
       </div>
     </>
@@ -601,26 +669,34 @@ function AccountList({
   model,
   selected,
   canChoose,
+  whyNot,
   onPick,
   onAdd,
+  onTick,
 }: {
   accounts: Account[]
   /** The model in use, for what is left of each account. */
   model: string | null
   selected: string | null
   canChoose: (account: Account) => boolean
+  /** Why one cannot be chosen here, in the place of what is left of it, which helps nobody then. */
+  whyNot: (account: Account) => Why | null
   onPick: (account: Account) => void
   onAdd: (() => void) | undefined
+  /** Opens where the user ticks the accounts of Vecdo Bot, in its menu. */
+  onTick: (() => void) | undefined
 }) {
   const row = (account: Account) => {
     const left = leftLabel(account, model)
     const resets = resetOf(account, model)
+    const why = whyNot(account)
     return (
       <button
         key={account.id}
         type="button"
         role="menuitem"
-        className={styles.account}
+        className={`${styles.account} ${why ? styles.barred : ''}`}
+        title={why?.long}
         disabled={!canChoose(account)}
         onClick={() => onPick(account)}
       >
@@ -628,8 +704,12 @@ function AccountList({
         <span className={styles.name}>{account.label}</span>
         {isPaused(account) && <PauseMark />}
         <span className={styles.space} />
-        <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
-        {resets !== null && (
+        {why ? (
+          <span className={styles.why}>{why.short}</span>
+        ) : (
+          <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
+        )}
+        {!why && resets !== null && (
           <span className={styles.resets} title={resets === '—' ? undefined : `Resets ${resets}`}>
             {resets}
           </span>
@@ -655,15 +735,20 @@ function AccountList({
           {group.map(row)}
         </div>
       ))}
+      {(onAdd || onTick) && (
+        <div className={styles.divider}>
+          <div className={styles.line} />
+        </div>
+      )}
       {onAdd && (
-        <>
-          <div className={styles.divider}>
-            <div className={styles.line} />
-          </div>
-          <button type="button" className={styles.choice} onClick={onAdd}>
-            <span className={styles.name}>Add account</span>
-          </button>
-        </>
+        <button type="button" className={styles.choice} onClick={onAdd}>
+          <span className={styles.name}>Add account</span>
+        </button>
+      )}
+      {onTick && (
+        <button type="button" className={styles.choice} onClick={onTick}>
+          <span className={styles.name}>Tick accounts for the bot</span>
+        </button>
       )}
     </>
   )

@@ -15,6 +15,7 @@ import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer, type Picker } from '../composer/Composer.tsx'
+import { Connecting } from '../composer/ConnectAccount.tsx'
 import { outgoing } from '../composer/chips.ts'
 import { useDraft, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
@@ -143,7 +144,18 @@ export function BotPage(props: PageProps) {
       (error: unknown) => setChoiceProblem(messageOf(error)),
     )
   }
-  const picker = settings ? botPicker({ bot, accounts: data.accounts, settings }, choose) : null
+  const connecting = useContext(Connecting)
+  const picker =
+    settings &&
+    botPicker({ bot, accounts: data.accounts, settings }, choose, {
+      // One order for every menu of models, whichever of them it was changed in.
+      onOrder: (order, chosen) =>
+        void client
+          .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
+          .catch((error: unknown) => setChoiceProblem(messageOf(error))),
+      ...(connecting ? { onAddAccount: () => connecting.openAccounts(true) } : {}),
+      onTick: onSettings,
+    })
   const notes = choiceNotes(bot, data.chats, data.allAccounts)
   const { projects, workspaces, chats } = data
   const handed = useMemo(() => {
@@ -231,7 +243,7 @@ export function BotPage(props: PageProps) {
           <ul className={styles.emptyList}>
             <li>It changes no code itself, and answers for you only what can be undone.</li>
             <li>Money, passwords, releases and the main branch stay yours.</li>
-            <li>It and its tasks use only the logins you tick, and a task an API key only when you tick that too.</li>
+            <li>It and its tasks use only the accounts you tick, and a task an API key only when you tick that too.</li>
             <li>One button stops it and everything it started.</li>
           </ul>
           <Button look="ember" onClick={onSettings}>
@@ -460,7 +472,7 @@ function BotChat({
   }
 
   /**
-   * Words of the user to the bot. The engine takes the login and the model from its settings, where the choice of the
+   * Words of the user to the bot. The engine takes the account and the model from its settings, where the choice of the
    * composer is kept, so what is named here only says which ones the window showed. `typed`: from the box, and not put
    * together for them, so that what they ask for with it counts as their yes (`EngineClient.write`).
    */
@@ -473,7 +485,7 @@ function BotChat({
   ) => {
     const { accountId, model } = bot.next ??
       bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
-    if (!accountId || !model) throw new Error(bot.problem ?? 'Vecdo Bot has no login to work on now.')
+    if (!accountId || !model) throw new Error(bot.problem ?? 'Vecdo Bot has no account to work on now.')
     const params = {
       ...{ id, chatId, accountId, model, effort: null, text: message.words, about },
       attachments: uploadsOf(message.files),
@@ -538,7 +550,8 @@ function BotChat({
 
   const mentions = useBotMentions(client, data, text)
   // The button says with what it answers the next message, which is not the default while that cannot be used.
-  const next = picker ? botChoice(bot, picker.accounts) : null
+  const offered = picker?.own?.offered ?? []
+  const next = botChoice(bot, offered)
   const notes = choiceNotes(bot, data.chats, data.allAccounts)
   const nextModel = next?.account.info?.models.find(({ id }) => id === next.model)
   const opens = useRef((_: Reference) => {})
@@ -754,11 +767,11 @@ function BotChat({
               chips={chips}
               mentions={mentions}
               reply={reply ? { quote: reply, agent: 'Vecdo Bot', onRemove: () => setReply(null) } : undefined}
-              {...(picker && picker.accounts.length > 0 ? { picker } : { instead: <span /> })}
+              {...(picker ? { picker } : { instead: <span /> })}
               limits={
                 next && picker
                   ? {
-                      ...{ model: next.model, context: null, accounts: picker.accounts, settings: picker.settings },
+                      ...{ model: next.model, context: null, accounts: offered, settings: picker.settings },
                       onSendWith: (account) => {
                         choose({ accountId: account.id, model: next.model, effort: next.effort })
                         void send()
@@ -790,7 +803,11 @@ function BotChat({
             <Button onClick={onSettings}>Settings › Vecdo Bot</Button>
           </div>
         )}
-        {(problem ?? choiceProblem) && <p className={styles.problem}>{problem ?? choiceProblem}</p>}
+        {(problem ?? choiceProblem) && (
+          <p className={styles.problem} role="alert">
+            {problem ?? choiceProblem}
+          </p>
+        )}
       </div>
     </div>
   )

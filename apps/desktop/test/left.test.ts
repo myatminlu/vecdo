@@ -286,7 +286,7 @@ test('a sign-in counts only when the login of the task is signed in now, else it
     'Figma: The sign-in was cancelled',
   )
   expect(signInProblem(server({ logins: [login('signedIn')] }), crypto.randomUUID())).toMatch(
-    /^The login of this task did not sign in to Figma\. /,
+    /^The account of this task did not sign in to Figma\. /,
   )
   expect(signInProblem(server({ status: 'connected' }), account)).toBeNull()
   expect(signInProblem(server({ status: 'login' }), account)).toMatch(/^Vecdo is not signed in to Figma\. /)

@@ -172,7 +172,7 @@ test('a key is ticked in an app of the user alone, only with a budget, and is go
   const { client, engine, key, idOf, data, restart, world } = await withKey({ ticked: false })
   const ticks = (keys: string[]) => client().request('settings.set', { vecdoBot: { keys } })
   const ticked = async () => (await client().request('settings.get', {})).vecdoBot?.keys
-  await expect(ticks([idOf('Saya')])).rejects.toThrow('"Saya" is a login, which has a list of its own')
+  await expect(ticks([idOf('Saya')])).rejects.toThrow('"Saya" is no API key, so it is in the list of the accounts')
   const reader = await connect(engine(), null)
   await expect(reader.request('settings.set', { vecdoBot: { keys: [key] } })).rejects.toThrow()
   const other = await world.key('Other key', 5)

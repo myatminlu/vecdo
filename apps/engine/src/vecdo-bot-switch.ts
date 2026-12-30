@@ -396,7 +396,7 @@ export class BotSwitches {
       return `With this, ${tasks(works)} ${works === 1 ? 'works' : 'work'} on ${loginName(account)}: ${has}${until}.${together}`
     })
     if (lines.length === 0) return null
-    return `${lines.join(' ')} The first step on another login uses more, because it reads the conversation from the beginning.`
+    return `${lines.join(' ')} The first step on another account uses more, because it reads the conversation from the beginning.`
   }
 
   #modelName({ accountId, model }: WorksWith): string {

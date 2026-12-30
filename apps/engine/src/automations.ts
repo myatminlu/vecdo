@@ -261,7 +261,7 @@ export class Automations {
     if (account.kind === 'key') {
       throw new RequestError(
         'invalid',
-        `"${account.label}" is an API key, which costs money with every run. Automations run with logins.`,
+        `"${account.label}" is an API key, which costs money with every run. Automations run with accounts that you sign in to.`,
       )
     }
     const known = account.info?.models.find((model) => model.id === params.model)

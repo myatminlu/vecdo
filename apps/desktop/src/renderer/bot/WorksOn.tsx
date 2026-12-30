@@ -30,7 +30,7 @@ export function WorksOn({
         type="button"
         className={`${styles.button} ${wide ? styles.wide : ''}`}
         aria-label={`Works on: ${who} · ${how}`}
-        title={picker.accounts.length > 0 ? picker.own?.note : 'Tick a Claude login in Settings › Vecdo Bot first'}
+        title={picker.accounts.length > 0 ? picker.own?.note : 'Connect a Claude account first'}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={picker.accounts.length === 0}

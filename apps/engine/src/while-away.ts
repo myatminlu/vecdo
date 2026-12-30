@@ -351,7 +351,7 @@ export function endedAs({ status, failure }: Turn, events: TurnEvent[], at: numb
   if (status === 'paused') {
     const pause = events.findLast((event) => event.type === 'turn.paused')
     if (pause?.why) return { tone: 'stands', what: 'Paused by Vecdo, until you let it go on', detail: pause.why, at }
-    const by = pause?.by === 'account' ? 'Paused with its login' : 'Paused by you, until you resume it'
+    const by = pause?.by === 'account' ? 'Paused with its account' : 'Paused by you, until you resume it'
     return { tone: 'stands', what: by, at }
   }
   if (status !== 'failed') return null
@@ -539,7 +539,7 @@ function botStands(store: Store, known: KnownNow, time: AwayTime): BotAway['bot'
   const at = then?.endedAt ?? from
   const problem = to === null ? known.problem : time.problem
   if (problem) {
-    const what = `Vecdo Bot ${to === null ? 'has' : 'had'} no login to work on`
+    const what = `Vecdo Bot ${to === null ? 'has' : 'had'} no account to work on`
     return { what, detail: inLine(problem, 300), at }
   }
   // It works again.

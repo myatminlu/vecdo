@@ -328,6 +328,27 @@ test('files and folders reach the bot as content and go on to a task, but only w
   expect(given?.text).toContain(path)
 })
 
+test('a file that came by its place reaches the bot as that, and goes on to a task by its path', async () => {
+  const world = await setup()
+  const { project, inputs, has } = world
+  const path = join(temporaryFolder(), 'huge.mov')
+  writeFileSync(path, 'x'.repeat(3_000))
+  const { text } = await send(world, { text: 'Cut this', folders: [path] })
+  expect(text).toContain(
+    `- The file ${path} (3.0 KB), which is only given by its place: you cannot open it. A task can.`,
+  )
+
+  await send(
+    world,
+    { text: 'Give it on' },
+    tool('new_task', { project: project.id, name: 'With its place', task: 'Read it', files: [path] }),
+  )
+  await has('With its place', 'finished')
+  const given = inputs.find((one) => !one.onlyHub && one.text.includes('Read it'))
+  expect(given?.attachments).toEqual([])
+  expect(given?.text).toContain(`to come with the message:\n- ${path} (3.0 KB)\n`)
+})
+
 test('as many files go on to a task as a message takes, and more are refused, never left out without a word', async () => {
   const world = await setup()
   const { project, inputs, has, client } = world

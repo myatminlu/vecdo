@@ -1463,11 +1463,13 @@ export class Store {
     for (const agent of [reviewer, decider?.thinker, decider?.second, vecdoBot?.worksOn, ...chosen]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)
-      if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)
+      if (account.kind === 'key')
+        throw new RequestError('invalid', `"${account.label}" is an API key. Choose an account that you sign in to.`)
     }
     for (const id of vecdoBot?.keys ?? []) {
       const { kind, label, budget } = this.usableAccount(id)
-      if (kind !== 'key') throw new RequestError('invalid', `"${label}" is a login, which has a list of its own.`)
+      if (kind !== 'key')
+        throw new RequestError('invalid', `"${label}" is no API key, so it is in the list of the accounts.`)
       if (budget === null)
         throw new RequestError('invalid', `"${label}" has no budget for a month. Set one in Settings › Accounts first.`)
     }
@@ -1599,7 +1601,7 @@ export class Store {
 
   addAccount({ id, family, label, home, budget, keyHint }: NewAccount): Account {
     const twin = this.listAccounts().find((a) => a.id !== id && a.family === family && a.home === home)
-    if (twin) throw new RequestError('invalid', `This login was already added as "${twin.label}"`)
+    if (twin) throw new RequestError('invalid', `This account was already added as "${twin.label}"`)
     const kind = budget === undefined ? 'login' : 'key'
     this.#db
       .insert(accounts)
