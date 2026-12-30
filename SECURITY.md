@@ -25,15 +25,15 @@ Only the newest [release](https://github.com/myatminlu/vecdo/releases/latest). A
 ## What counts as a security problem
 
 - A program in the sandbox does what the [page about it](docs/sandbox.md#what-it-blocks) says that it blocks.
-- An agent can read a password, a key or a sign-in in a file where a well-known tool usually keeps it. The list of closed files is never complete, and a report makes it longer.
+- A well-known tool keeps a password, a key or a sign-in in a file that the page does not name. The page says that an agent can read such a file, so it is no surprise that it can. Please report it privately all the same: that is how the list of closed files gets longer.
 - What an agent wrote in the sandbox runs outside it later, without you starting it.
-- Something other than you gives a permission, turns on Full access or full permission, or answers as you.
+- Something other than you gives a permission that only you can give, turns on Full access or full permission, or answers as you.
 - Another computer or another user of this one can talk to the engine of Vecdo.
 - Vecdo installs an update that is not from its releases.
 
 ## What does not
 
-- What the page lists under [What it does not block](docs/sandbox.md#what-it-does-not-block), like the open network on a Mac. An idea how to close it is welcome as an issue.
+- What else the page lists under [What it does not block](docs/sandbox.md#what-it-does-not-block), like the open network on a Mac. An idea how to close it is welcome as an issue.
 - What an agent does in a project with Full access, or with a command that you allowed to run outside the sandbox.
 - A bug in Claude Code, Codex or Antigravity themselves. Please report that to Anthropic, OpenAI or Google.
 

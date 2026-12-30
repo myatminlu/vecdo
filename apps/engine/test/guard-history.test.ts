@@ -638,7 +638,7 @@ test.runIf(guarded)(
       // Nor the settings and hooks of git, by which it would run something outside the guard later.
       `tryTo('settings', () => fs.appendFileSync(${at('config')}, '[core]'))`,
       `tryTo('hook', () => fs.writeFileSync(${at(join('hooks', 'pre-commit'))}, 'x'))`,
-      "const git =(...args) => execFileSync('git', args, { stdio: 'pipe' })",
+      "const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })",
       "tryTo('commit', () => { fs.writeFileSync('work.txt', 'work'); git('add', 'work.txt'); git('commit', '-q', '-m', 'work') })",
       "tryTo('branch', () => { git('branch', 'side'); git('branch', '-D', 'side') })",
       "tryTo('tag', () => { git('tag', 't1'); git('tag', '-d', 't1') })",
