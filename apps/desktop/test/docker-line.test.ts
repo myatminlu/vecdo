@@ -140,15 +140,14 @@ const running = {
   ...{ id: 't1', colour: '#7fa7f8', waiting: false },
   worked: { ms: 0, since: 0 },
 } as unknown as NonNullable<Parameters<typeof Conversation>[0]['turn']>
-const chat = (blocks: Block[], turn: typeof running | null = null) =>
-  show(
-    createElement(Conversation, {
-      ...{ blocks, turn, folder: null, skills: [] },
-      nameOf: (id: string) => ({ name: id, account: null }),
-      onContinue: () => {},
-      onOpenSkill: () => {},
-    }),
-  )
+const chatOf = (blocks: Block[], turn: typeof running | null, chatId = 'c') =>
+  createElement(Conversation, {
+    ...{ blocks, turn, chatId, folder: null, skills: [] },
+    nameOf: (id: string) => ({ name: id, account: null }),
+    onContinue: () => {},
+    onOpenSkill: () => {},
+  })
+const chat = (blocks: Block[], turn: typeof running | null = null) => show(chatOf(blocks, turn))
 const marksIn = (place: ParentNode) =>
   [...place.querySelectorAll('[role="img"][aria-label]')].map((mark) => mark.getAttribute('aria-label'))
 
@@ -166,6 +165,27 @@ test('the line has an icon that a screen reader says, a few words, and all of th
   // What the line says itself does not stand under it once more.
   expect(line?.nextElementSibling?.textContent).toBe(`Vecdo opens Docker Desktop, ${WHY}.`)
   expect(line?.title).toBe('')
+})
+
+test('what is opened in one chat is not open in the next one, and still is when the user comes back', async () => {
+  const run: TurnEvent[] = [
+    { type: 'check.started', name: 'test', command: 'pnpm test' },
+    { type: 'check.finished', name: 'test', ok: true, seconds: 1, output: '' },
+  ]
+  // Both have the same lines, so nothing but the chat tells them apart.
+  const blocks = blocksOf(started(), ...run, opens, opened)
+  const place = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(place)
+  unmounts.push(() => act(() => root.unmount()))
+  const openIn = async (chatId: string) => {
+    await act(async () => root.render(chatOf(blocks, null, chatId)))
+    return [...place.querySelectorAll('[aria-expanded]')].map((line) => line.getAttribute('aria-expanded'))
+  }
+  expect(await openIn('c')).toEqual(['false', 'false'])
+  for (const line of place.querySelectorAll<HTMLElement>('[aria-expanded]')) await act(async () => line.click())
+  expect(await openIn('c')).toEqual(['true', 'true'])
+  expect(await openIn('d')).toEqual(['false', 'false'])
+  expect(await openIn('c')).toEqual(['true', 'true'])
 })
 
 test('a line that says all there is to say is no button that opens nothing', async () => {

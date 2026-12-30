@@ -160,6 +160,8 @@ import { VecdoLine, WakeLine } from './WakeLine.tsx'
 const NO_DECISIONS: Decision[] = []
 /** The same while nothing was answered in a chat, or its decisions have not come yet. */
 const NONE_ANSWERED: ReadonlyMap<string, Decision> = new Map()
+/** The same while the user opened no line of a chat. */
+const NOTHING_OPENED: ReadonlySet<string> = new Set()
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -297,11 +299,13 @@ export function Conversation({
   /** The chat is about to show a message further up, so that it follows its end no longer. */
   onJump?: () => void
 }) {
-  const [opened, setOpened] = useState<Set<string>>(new Set())
+  // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
+  const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
+  const opened = openedIn[chatId] ?? NOTHING_OPENED
   const toggle = (key: string) => {
     const next = new Set(opened)
     if (!next.delete(key)) next.add(key)
-    setOpened(next)
+    setOpenedIn({ ...openedIn, [chatId]: next })
   }
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
@@ -852,7 +856,15 @@ export function Conversation({
                 )
               }
               if (note.kind === 'notice') return <Note key={block.key}>{note.text}</Note>
-              if (note.kind === 'docker') return <DockerLine key={block.key} note={note} />
+              if (note.kind === 'docker')
+                return (
+                  <DockerLine
+                    key={block.key}
+                    note={note}
+                    open={opened.has(block.key)}
+                    onToggle={() => toggle(block.key)}
+                  />
+                )
               if (note.kind === 'undone') {
                 return (
                   <Note key={block.key}>

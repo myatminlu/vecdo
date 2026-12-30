@@ -1,5 +1,4 @@
 import type { ServiceState } from '@vecdo/protocol'
-import { useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconDone from '../assets/icon-done-12.svg'
@@ -30,8 +29,15 @@ function Mark({ state }: { state: ServiceState }) {
  * its state and a few words, as the owner wants it since 2026-12-30. All that Vecdo said of it shows while the mouse is
  * on the line, and what these words do not say under it once it is opened, also with the keyboard.
  */
-export function DockerLine({ note: { state, line, text, over } }: { note: DockerNote }) {
-  const [open, setOpen] = useState(false)
+export function DockerLine({
+  note: { state, line, text, over },
+  open,
+  onToggle,
+}: {
+  note: DockerNote
+  open: boolean
+  onToggle: () => void
+}) {
   const said = text.split('\n')
   const more = said.filter((one) => one !== `${line}.`).join('\n')
   const mark = <span className={styles.icon}>{over ? <StillV /> : <Mark state={state} />}</span>
@@ -51,7 +57,7 @@ export function DockerLine({ note: { state, line, text, over } }: { note: Docker
         className={styles.head}
         aria-expanded={open}
         title={open ? undefined : text}
-        onClick={() => setOpen(!open)}
+        onClick={onToggle}
       >
         {mark}
         <span className={open ? styles.words : styles.few}>{line}</span>
