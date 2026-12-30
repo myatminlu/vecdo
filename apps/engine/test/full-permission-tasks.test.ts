@@ -386,9 +386,9 @@ function asBefore(data: string): void {
       "DELETE FROM setting WHERE key IN ('fullPermission', 'answerAfter')",
     ])
       db.prepare(sql).run()
-    const names = ['full-permission', 'passed-words', 'full-access-everywhere']
+    const names = ['full-permission', 'passed-words', 'full-access-everywhere', 'words-to']
     const which = names.map((name) => `name LIKE '%_${name}'`).join(' OR ')
-    expect(db.prepare(`DELETE FROM __drizzle_migrations WHERE ${which}`).run().changes).toBe(3)
+    expect(db.prepare(`DELETE FROM __drizzle_migrations WHERE ${which}`).run().changes).toBe(names.length)
   })
 }
 
