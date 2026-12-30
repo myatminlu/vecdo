@@ -153,7 +153,7 @@ test('the command of a program is what the loops and the variables of the line g
     'for c in status; do c=push; git $c origin main; done': 'main',
     'for c in deploy; do pnpm $c; done': 'deploy',
     'for c in deploy scope; do pnpm web:$c; done': 'deploy',
-    'pnpm deploy:$c': 'hidden',
+    'pnpm deploy:$c': 'deploy',
     'for c in publish; do npm -s $c; done': 'publish',
     // Nobody can tell all that these may be.
     'for c in status "$X"; do git $c origin main; done': 'hidden',
