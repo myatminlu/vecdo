@@ -3,7 +3,7 @@ import { delimiter, join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { listingIn } from '../src/lists-here.ts'
 import { findPrograms, program } from '../src/platform.ts'
-import { free, logOf, outside, outsideAgain } from './full-permission-setup.ts'
+import { free, logOf, outsideAgain } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 import { leftRows, setup, together, type World, wordsOf } from './vecdo-bot-setup.ts'
 
@@ -170,11 +170,18 @@ test('the Docker of another computer is not asked with the sign-in of the user t
   expect(listingIn('docker ps -a')).toBeNull()
 })
 
-/** What became of `docker ps -a` for a task: what its agent read, and what the log says. */
+/**
+ * What became of `docker ps -a` for a task: what its agent read, and what the log says. Where the guard has a Docker, like
+ * on a Mac, its agent is told to ask that one first, so it asks twice.
+ */
 async function listed(world: World) {
-  const shop = await world.task('Shop', together(outside('docker ps -a'), 'The rest.'))
+  const shop = await world.task('Shop', together(...outsideAgain('docker ps -a'), 'The rest.'))
   await world.has('Shop', 'finished')
   return { said: await wordsOf(world, shop.id), log: await logOf(world, shop.id) }
+}
+const ofIt = (log: readonly unknown[]) => {
+  expect(log.length).toBeGreaterThan(0)
+  expect(log).toMatchObject(log.map(() => ROW))
 }
 const ROW = { category: 'guard', title: 'List what Docker has on this computer', detail: 'docker ps -a', by: 'here' }
 
@@ -186,7 +193,7 @@ test.skipIf(process.platform === 'win32')(
     const { said, log } = await listed(world)
     expect(said).toContain('docker was told: ps -a')
     expect(said).toMatch(/The rest\.$/)
-    expect(log).toMatchObject([ROW])
+    ofIt(log)
     expect(await leftRows(world)).toEqual([])
   },
 )
@@ -195,7 +202,7 @@ test.skipIf(process.platform === 'win32')('without it nobody is asked either, be
   withDocker()
   const { said, log } = await listed(await setup({ on: false }))
   expect(said).toContain('docker was told: ps -a')
-  expect(log).toMatchObject([ROW])
+  ofIt(log)
 })
 
 test.skipIf(process.platform === 'win32')(
@@ -222,7 +229,7 @@ test.skipIf(process.platform === 'win32')(
       writeFileSync(join(folder, 'docker'), '#!/bin/sh\necho "the wrong one"\n')
       chmodSync(join(folder, 'docker'), 0o755)
     }
-    const shop = await world.task('Shop', together(outside('docker ps -a'), 'The rest.'))
+    const shop = await world.task('Shop', together(...outsideAgain('docker ps -a'), 'The rest.'))
     await world.has('Shop', 'finished')
     const said = await wordsOf(world, shop.id)
     expect(said).toContain('docker was told: ps -a')
