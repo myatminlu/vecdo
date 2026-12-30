@@ -9,6 +9,7 @@ import { hidesOnlyValues, withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { plainYes } from './plain-yes.ts'
 import { readsOnly } from './policy.ts'
+import { taskGoesBy } from './references.ts'
 import { ownRepository, remotesOf, repositoryNamed } from './remotes.ts'
 import { namePattern, namesPlace, type Place, placesAt, placesOf, setsPlace, speaksOf } from './step-names.ts'
 import type { ShownStep, Store } from './store.ts'
@@ -757,6 +758,7 @@ export class TheirWords {
     const set = this.setBefore(chatId, step)
     return [
       `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
+      taskGoesBy(this.#store, chatId),
       ...this.#work(turn),
       ...(step.folder ? [`It runs in the folder ${named(step.folder)}.`] : []),
       ...(withoutSecrets(this.#store.hides(chatId, step.line)) === step.line ? [] : [WITH_VALUE]),

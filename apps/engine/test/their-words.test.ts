@@ -98,6 +98,9 @@ function setup({
   hides = (text: string) => text,
   /** The other projects, by their names. */
   projects = [] as string[],
+  /** When the task began, and with which login and model it works. */
+  begun = NOW - 3 * HOUR,
+  lastTurn = null as { accountId: string; model: string } | null,
 } = {}) {
   const now = { full }
   const steps = shown.map((one, n) => ({
@@ -116,7 +119,8 @@ function setup({
     getSettings: () => ({ fullPermission: now.full }),
     handedEverything: () => (order ? { at: (order as { everythingAt: number }).everythingAt } : null),
     ledByBot: () => led,
-    getChat: (id: string) => ({ id, workspaceId: `of ${id}`, lastTurn: null }),
+    getChat: (id: string) => ({ id, workspaceId: `of ${id}`, createdAt: begun, lastTurn }),
+    getAccount: (id: string) => ({ id, label: 'YEC', family: 'claude' }),
     getWorkspace: (id: string) => {
       const [chat, name] = [id.slice('of '.length), id === `of ${CHAT}` ? 'Checkout' : 'Prices']
       const leadChatId = leads[chat] === undefined ? MAIN : leads[chat]
@@ -315,6 +319,20 @@ test('the check sees exactly the step and of whom it comes, and only a yes with 
   words[CHAT]?.push(word('Now deploy it.', NOW))
   await no.ask()
   expect(no.asked).toHaveBeenCalledTimes(3)
+})
+
+test('who reads "all that I started today" hears whose the task is, since when it is there and with which login', async () => {
+  const said = [word('Deploy all that I started today.')]
+  const by = (more: object) => setup({ lastTurn: { accountId: 'login', model: 'sonnet' }, ...more })
+  for (const [{ ask, told }, is] of [
+    [by({ words: { [CHAT]: said }, begun: NOW - 30 * HOUR }), `led by the owner, begun ${clock(NOW - 30 * HOUR)}`],
+    [by({ words: { [BOT]: said }, led: true, begun: NOW - HOUR }), `led by Vecdo Bot, begun ${clock(NOW - HOUR)}`],
+  ] as const) {
+    await ask()
+    expect(told()?.facts).toContain(
+      `This task is ${is}, with YEC (Claude), sonnet. Words of the owner that mean only some of their tasks, like "all that I started today", go by that.`,
+    )
+  }
 })
 
 const READ = 'Its agent read text from outside after you wrote that (the web), which'

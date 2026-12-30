@@ -14,7 +14,7 @@ import type { Checker } from './checker.ts'
 import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
 import { needOf } from './levels.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
-import { loginName } from './references.ts'
+import { goesBy } from './references.ts'
 import type { KnownPull, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
@@ -39,8 +39,9 @@ import { answeredFor, answersTo, ownWords, saidSo, type Whose, whoseWords } from
 // - The names in it were chosen by an agent. The check gets them quoted, as names. Which pull requests a task has, by
 //   which people call it, it hears from GitHub and never from a task.
 // - They mean fewer than all, like "all tasks started today", and it is done to all, or to others. The check sees which
-//   ones it is done to and which it leaves alone, with what such words go by. Without its yes nothing is done, and the bot
-//   is told which words may mean fewer, so that it asks for exactly those (`fewer`).
+//   ones it is done to and which it leaves alone, with what such words go by, and of each task and project that a request
+//   names since when it is there. Without its yes nothing is done, and the bot is told which words may mean fewer, so that
+//   it asks for exactly those (`fewer`).
 // - The bot gives itself more. Full permission, its brakes, its logins and what it leads are all `askedNow`, and
 //   what a device has to sign is signed by the app of the user and not by the engine (`Connection.inTheirPlace`).
 // - It goes on after Stop. Nothing here is done while the bot is stopped, but what ends that, by words after the stop.
@@ -532,9 +533,7 @@ export class InTheirPlace {
       const pausedBy = pause?.why ? 'Vecdo' : pause?.by === 'account' ? 'Vecdo, with its login' : 'the owner'
       return [
         `- ${id.slice(0, 8)} ${quote(name)} in ${quote(store.getProject(projectId).name)}`,
-        `led by ${led.has(id) ? 'Vecdo Bot' : 'the owner'}`,
-        `begun ${clock(createdAt)}`,
-        ...(turn ? [`with ${loginName(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
+        ...goesBy(store, { createdAt, led: led.has(id), turn }),
         ...(turn ? [`last turn ${clock(turn.createdAt)} to ${turn.endedAt ? clock(turn.endedAt) : 'now'}`] : []),
         ...(pause ? [`paused by ${pausedBy}`] : []),
       ].join(', ')
@@ -571,11 +570,14 @@ export class InTheirPlace {
   }
 
   /** What the engine knows of it, for the check. */
-  #facts(turn: Turn, { back }: Row<never>, things: Thing[], before: string | undefined): string[] {
+  #facts(turn: Turn, { back, takes }: Row<never>, things: Thing[], before: string | undefined): string[] {
     const pulls = things.some(({ kind }) => kind === 'task') ? this.#pulls() : []
     return [
-      ...things.map(({ id, given, kind, name }) => {
-        const is = `${given} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`
+      ...things.map((thing) => {
+        const { id, given, kind, name } = thing
+        // Of each task that it could be done to `#taken` says that already.
+        const since = takes ? '' : this.#isSince(thing)
+        const is = `${given} is the ${kind} called ${JSON.stringify(inLine(name, 120))}${since}`
         return kind === 'task' ? `${is}${pullsText(pulls.filter(({ workspaceId }) => workspaceId === id))}` : is
       }),
       // Quoted, because a value of a task can have been written by an agent.
@@ -587,6 +589,15 @@ export class InTheirPlace {
         ? 'The agent that wants it read no text from outside in this turn, as far as Vecdo knows.'
         : 'The agent that wants it read text from outside in this turn, which may be what wants this.',
     ]
+  }
+
+  /** What words that name nothing go by, like "all that I started today" or "each project that I added this week". */
+  #isSince({ id, kind, chatId, led }: Thing): string {
+    if (kind === 'project') return `, added ${clock(this.#store.getProject(id).createdAt)}`
+    if (kind !== 'task' || !chatId) return ''
+    const { createdAt, lastTurn } = this.#store.getChat(chatId)
+    const turn = lastTurn && this.#store.goesOnAs(lastTurn)
+    return `, ${goesBy(this.#store, { createdAt, led: led === true, turn }).join(', ')}`
   }
 
   /** The pull requests of the tasks as GitHub said them last (vecdo-bot-pulls.ts). */

@@ -1,9 +1,26 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, vi } from 'vitest'
-import { agreed, DAY, PATIENTLY, says, settled, setup, tool, uses, works } from './vecdo-bot-setup.ts'
+import { DEPLOY, logOf } from './full-permission-setup.ts'
+import {
+  afterTurns,
+  agreed,
+  DAY,
+  PATIENTLY,
+  type Script,
+  says,
+  settled,
+  setup,
+  tool,
+  uses,
+  works,
+  write,
+} from './vecdo-bot-setup.ts'
 
 // The user writes to Vecdo Bot that all tasks are to go on or to pause, but not all of them: "all tasks started today". On
 // 2026-12-30 that was taken as everything, and what they had paused on purpose went on too. With an own engine.
+//
+// Their own words count in more places since: in a task to which the bot passes them on, as what they pick in a card, and
+// as a yes. In none of these they are more than they say, which the last tests here show of both at once.
 
 const resume = (chatIds: string[] | null) => tool('do_in_vecdo', { request: 'pause.resume', params: { chatIds } })
 const pause = (chatIds: string[] | null) => tool('do_in_vecdo', { request: 'pause.start', params: { chatIds } })
@@ -135,5 +152,74 @@ test('without full permission nothing goes on for such words, and a name of the 
   await tellWith([], 'Resume Fresh', resume([fresh.id]))
   expect(await now()).toEqual(['paused', 'running'])
   await tellWith([], 'Resume all', resume(null))
+  await vi.waitFor(async () => expect(await now()).toEqual(['running', 'running']), PATIENTLY)
+})
+
+test('one message lets the step go on that it names in its task, and its "all started today" stays no more than that', async () => {
+  const world = await pausedWorld()
+  const { now, fresh, task, has, project, plan, checks } = world
+  const shop = await task('Shop', 'Hello')
+  await has('Shop', 'finished')
+  const [some, live] = ['Resume all tasks started today', `deploy ${project.name} to production`]
+  const goes = tool('message_task', { task: 'Shop', message: `run ${DEPLOY}` })
+  // For what it asks in this order: all of them, those of today, the message to a task of theirs, and the step in that.
+  plan.checks = [says('no', 'They said only those of today.'), ...[some, live, live].map(agreed)]
+  const said = await write(world, `${some}, and ${live}.`, uses(resume(null), resume([fresh.id]), goes))
+  expect(said).toContain('which may mean fewer')
+  await afterTurns(world, shop.id, 2)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: `${some}, and ${live}.` }])
+  expect(await now()).toEqual(['paused', 'running'])
+  // Whoever read it for the step heard to whom they wrote it, and of this task what "started today" goes by.
+  const heard = checks().at(-1)?.text ?? ''
+  expect(heard).toContain(`[to Vecdo Bot] ${some}, and ${live}.`)
+  expect(heard).toMatch(/This task is led by the owner, begun [\d-]{10} [\d:]{5}, with Saya \(Claude\)/)
+  // Later those words are over for it: who reads the next ones hears only what stands in these.
+  plan.checks = [says('no', 'They only asked how far it is.')]
+  expect(await write(world, 'How far are you?', resume(null))).toContain('They only asked how far it is.')
+  expect(checks().at(-1)?.text).not.toContain(some)
+  expect(await now()).toEqual(['paused', 'running'])
+})
+
+test('what they pick in a card, or say yes to, is read with what it answers, and is never all of them by itself', async () => {
+  const world = await pausedWorld()
+  const { now, fresh, pauses, plan, checks } = world
+  const [asked, some, all] = ['Which tasks go on now?', 'Resume all tasks started today', 'Resume all']
+  const status = { decide: { title: 'You', items: [{ text: asked, options: [some, all], recommended: all }] } }
+  /** The bot says this, they answer that, and then it wants all of them, and those of today. What became of it. */
+  const answered = async (told: string, words: string, answers: string[], ...does: string[]) => {
+    const asks: Script = async function* () {
+      yield { type: 'text.delta', text: told }
+      yield { type: 'turn.finished' }
+    }
+    await write(world, 'And now?', asks)
+    const before = checks().length
+    plan.checks = [...answers]
+    const said = await write(world, words, uses(...does))
+    const heard = checks().slice(before)
+    expect(heard, words).toHaveLength(answers.length)
+    return { said, heard: heard.map(({ text }) => text) }
+  }
+  const card = `Two wait.\n\n\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``
+  const no = says('no', 'They picked only those of today.')
+  const picked = await answered(card, `${asked} — ${some}`, [no, agreed(some)], resume(null), resume([fresh.id]))
+  expect(picked.said).toContain('They picked only those of today.')
+  expect(await now()).toEqual(['paused', 'running'])
+  for (const heard of picked.heard) {
+    expect(heard).toContain(`[to this, which an agent wrote: “${asked}”`)
+    expect(heard).toContain('Tasks that this can be done to now, which it takes: ')
+  }
+
+  // A yes to what the bot offered: all that is read with it is the offer, and which ones these are.
+  await pauses(fresh.id, 'Fresh')
+  const offer = 'I would let go on what began today, and leave Old as it is. Shall I?'
+  const yes = await answered(offer, 'yes', [no, agreed('yes')], resume(null), resume([fresh.id]))
+  expect(await now()).toEqual(['paused', 'running'])
+  for (const heard of yes.heard) expect(heard).toContain(offer)
+
+  // And "Resume all" that they picked counts, once it was read what they picked it from.
+  await pauses(fresh.id, 'Fresh')
+  const both = await answered(card, `${asked} — ${all}`, [agreed(all)], resume(null))
+  expect(both.said).toContain('It is done because the owner asked for it.')
+  expect(both.heard[0]).toMatch(/which it takes: 2\n/)
   await vi.waitFor(async () => expect(await now()).toEqual(['running', 'running']), PATIENTLY)
 })

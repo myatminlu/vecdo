@@ -6,6 +6,7 @@ import { run } from './decider.ts'
 import { cliMaintenance } from './install.ts'
 import { withoutSecrets } from './masking.ts'
 import { outsideTold } from './outside-mark.ts'
+import { taskGoesBy } from './references.ts'
 import type { Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
@@ -350,6 +351,7 @@ export class Checker {
       kinds: [decision, ...decision.also].map(({ category, title }) => `${category}: ${title}`),
       project: this.#store.getProject(projectId).name,
       branch,
+      task: taskGoesBy(this.#store, decision.chatId),
       access,
       // Where Vecdo keeps nothing, its words only say why.
       backup: decision.backup?.kept ? decision.backup.text : null,

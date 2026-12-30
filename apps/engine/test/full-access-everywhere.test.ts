@@ -8,7 +8,7 @@ import { terminalSigner } from '../src/device-key.ts'
 import { type Engine, startEngine } from '../src/engine.ts'
 import { DEPLOY, logOf } from './full-permission-setup.ts'
 import { connect, memorySecrets, newChat, temporaryFolder, temporaryRepository, writeDatabase } from './helpers.ts'
-import { agreed, says, setup, tool, type World, windowOf, write } from './vecdo-bot-setup.ts'
+import { agreed, says, setup, tool, uses, type World, windowOf, write } from './vecdo-bot-setup.ts'
 
 // Full access for every project with one switch or one sentence, as the owner asked on 2026-12-29, also for those that
 // they add later, and what they left out of it.
@@ -224,18 +224,30 @@ test('one sentence to Vecdo Bot gives it, and the chat says how it was and what 
 
 test('nobody else gives it: neither the bot by itself nor words that do not ask for it', async () => {
   const world = await setup({ settings: { fullPermission: true } })
-  const { client, plan } = world
+  const { client, plan, checks, project } = world
   await windowOf(client())
   plan.checks = [says('no', 'They spoke of one project.')]
   expect(await write(world, 'Give the shop what it needs.', asks({ all: true }))).toContain(
     'They spoke of one project.',
   )
+  // Those of today are not every project, and none that comes later. One of them gets it by the same words.
+  const some = 'Give all projects that I added today Full access.'
+  const one = { request: 'project.access', params: { id: project.id, access: 'full' } }
+  plan.checks = [says('no', 'They said only those of today.'), agreed(some)]
+  const said = await write(world, some, uses(asks({ all: true }), tool('do_in_vecdo', one)))
+  expect(said).toContain('They said only those of today.')
+  const [every, single] = checks().slice(-2)
+  expect(every?.text).toContain('and so does each project that you add later')
+  expect(single?.text).toMatch(/is the project called "[^"]+", added [\d-]{10} [\d:]{5}/)
+  expect(Object.values(await accesses(client()))).toContain('full')
+  await client().request('project.access', { id: project.id, access: 'guarded' })
   // Words that no app of theirs signed.
   expect(await world.tell('Give every project Full access.', asks({ all: true }))).toContain(
     'This is done only when the owner asks for it in the message of this turn',
   )
   expect((await client().request('settings.get', {})).fullAccess?.all).toBe(false)
-  expect(noticesOf(world)).toEqual([])
+  // All that was given is what those words asked for, and the chat says how far that goes.
+  expect(noticesOf(world)).toEqual([expect.stringContaining('One that you add later does not.')])
   // The bot finds it, by the words that the app has for it.
   const found = await world.tell('What can you do?', tool('what_vecdo_can', { find: 'full access every' }))
   expect(found).toContain('settings.set: Change settings (fullAccess: Full access for every project at once')
