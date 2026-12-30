@@ -14,7 +14,7 @@ import {
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
-import { type BotPages, COMPUTER, closeTabs, listWidth, TASKS, tabOfPage } from '../src/renderer/bot/panel.ts'
+import { type BotPages, COMPUTER, closeTabs, TASKS, tabOfPage } from '../src/renderer/bot/panel.ts'
 import { NO_PAGES, openPage, showPage } from '../src/renderer/panel/pages.ts'
 import type { Voice } from '../src/renderer/voice/context.ts'
 import * as made from './voice-setup.ts'

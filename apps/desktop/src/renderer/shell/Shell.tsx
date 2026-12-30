@@ -637,7 +637,7 @@ export function Shell({ client }: { client: EngineClient }) {
   // The same objects until one of them says something else: the tasks beside the chat of the bot are drawn only for that.
   const left = useSame(listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at)))
   const aside = useSame(listedAside(bot) ?? undefined)
-  const goals = useSame(bot?.board.goals)
+  const goals = useSame(bot?.board?.goals)
   /** Takes what the last answer of a chat asked until a time out of what needs the user, by the engine, for every device. */
   const putAway = useStable((chatId: string, at: number) => {
     void client.request('bot.dropLeft', { chatId, at }).catch((error: unknown) => setProblem(messageOf(error)))

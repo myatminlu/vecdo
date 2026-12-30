@@ -1,13 +1,12 @@
 // @vitest-environment jsdom
-import type { BotAside, BotGoal, BotLeft, Chat, Project, PullIs, TaskPull, TaskState } from '@vecdo/protocol'
+import type { BotAside, BotGoal, BotLeft } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { DEFAULT_BOARD } from '../src/renderer/board/plan.ts'
 import { setBoardView } from '../src/renderer/board/view.ts'
-import type { BotSide } from '../src/renderer/bot/plan.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
-import { NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { DAY, dataOf, goal, HOUR, leftOf, NOW, over, pull, task, waits, works } from './board-tasks.ts'
 import { asking, stands } from './states.ts'
 
 // The Board on the screen, as the owner chose on 2026-12-30: every task once by whose turn it is, a press on one opens its
@@ -49,47 +48,6 @@ async function draw(what: ReactNode): Promise<HTMLElement> {
   return holder
 }
 
-const NOW = Date.now()
-const HOUR = 60 * 60_000
-const DAY = 24 * HOUR
-
-const project = (id: string, name: string): Project => ({
-  ...{ id, name, path: `/${id}`, git: true, branch: 'main', createdAt: 0, usedAt: 1, hiddenAt: null },
-  ...{ repositories: [], access: 'guarded', computer: false },
-})
-const PROJECTS = [project('shop', 'ဆိုင်'), project('app', 'mobile-app'), project('web', 'website')]
-
-interface About extends Partial<Chat> {
-  in?: string
-}
-function task(title: string, state: TaskState | undefined, { in: projectId = 'shop', ...fields }: About = {}): Task {
-  return {
-    workspace: {
-      ...{ id: `w-${title}`, projectId, name: title, branch: 'b', path: '/t', base: null, copy: false },
-      ...{ repositories: [], leadChatId: null, automationId: null, createdAt: 0, archivedAt: null },
-    },
-    chat: {
-      ...{ id: `c-${title}`, workspaceId: `w-${title}`, title, createdAt: 0, lastTurn: null, lastSeq: 8, readSeq: 8 },
-      ...{ status: 'finished', waitingFor: null, updatedAt: state?.at ?? 0, context: null, continues: null },
-      ...(state ? { state } : {}),
-      ...fields,
-    },
-  }
-}
-/** One whose agent waits for an answer. */
-const waits = (title: string, asks: string, more: About = {}) =>
-  task(title, stands('needs', { waitsFor: 'answer', what: 'Waits for your answer', detail: asks, at: NOW - HOUR }), {
-    ...{ status: 'waiting', updatedAt: NOW - HOUR },
-    ...{ waitingFor: { decisionId: `d-${title}`, title: asks, category: 'question' } },
-    ...more,
-  })
-const works = (title: string, more: About = {}) =>
-  task(title, stands('works', { at: NOW }), { status: 'running', ...more })
-const over = (title: string, at = NOW, more: About = {}) => task(title, stands('done', { at }), more)
-const pull = (number: number, is: PullIs): TaskPull => ({
-  ...{ number, is, at: NOW - HOUR, title: `Pull ${number}`, url: `https://github.com/acme/shop/pull/${number}` },
-})
-
 /** The page with these tasks, as the window gives them to it, and what a test does on it. */
 async function board(
   tasks: Task[],
@@ -97,11 +55,7 @@ async function board(
 ) {
   const [open, openStep, putAway] = [vi.fn(), vi.fn(), vi.fn()]
   const [fresh, picked, log] = [vi.fn(), vi.fn(), vi.fn()]
-  const bot: BotSide = {
-    ...{ look: 'quiet', asks: 0, aside: 0, words: '', unread: false, everything: null, hides: null },
-    led: led.map((title) => `w-${title}`),
-  }
-  const data = { ...NO_DATA, projects: PROJECTS, chats: tasks.map(({ chat }) => chat), bot }
+  const data = dataOf(tasks, led)
   const holder = await draw(
     createElement(
       'div',
@@ -189,7 +143,7 @@ test('the number beside "Board" in the sidebar is the one of its first column', 
   const nothing = () => {}
   const sidebar = await draw(
     createElement(app.Sidebar, {
-      data: { ...NO_DATA, projects: PROJECTS, chats: tasks.map(({ chat }) => chat), bot: null },
+      data: { ...dataOf(tasks), bot: null },
       ...{ tasks, route: { kind: 'board' }, macOS: true, onRoute: nothing, onAddProject: nothing, onSearch: nothing },
       ...{ onKeepIdea: nothing, onHide: nothing, onShowProject: nothing },
       ...{ taskActions: () => [], projectActions: () => [] },
@@ -307,20 +261,10 @@ test('in a narrow window one other column stands beside "Needs you", the one tha
 })
 
 test('several projects and several goals can be chosen, and what needs the user elsewhere is still told', async () => {
-  const tasks = [
-    waits('Shop asks', 'Which?'),
-    waits('App asks', 'Which one?', { in: 'app' }),
-    works('Shop works'),
-    works('App works', { in: 'app' }),
-    works('Web works', { in: 'web' }),
-  ]
-  const goal = (title: string, ...names: string[]) =>
-    ({
-      ...{ title, asOf: 0 },
-      steps: names.map((name) => ({ text: name, done: false, task: { workspaceId: `w-${name}` } })),
-    }) as unknown as BotGoal
+  const [shop, app, web] = [works('Shop works'), works('App works', { in: 'app' }), works('Web works', { in: 'web' })]
+  const tasks = [waits('Shop asks', 'Which?'), waits('App asks', 'Which one?', { in: 'app' }), shop, app, web]
   const { shows, button, press, all, key, holder, card } = await board(tasks, {
-    goals: [goal('Checkout', 'Shop works', 'App works'), goal('Site', 'Web works')],
+    goals: [goal('Checkout', shop, app), goal('Site', web)],
   })
   await press(button('Filter by project: all'))
   await press(button('website'))
@@ -442,11 +386,9 @@ test('a step that was set aside stands with its command, and a task that Vecdo B
 })
 
 test('what a task asked before it went on stands there too, opens its chat and can be taken off', async () => {
-  const left = {
-    ...{ workspaceId: 'w-Login', chatId: 'c-Login', name: 'Login', project: 'shop', at: NOW - HOUR, told: true },
-    asks: [{ text: 'Release it today?', options: [], recommended: null }],
-  } as BotLeft
-  const { shows, all, open, openStep, press, putAway, button } = await board([works('Login')], { left: [left] })
+  const login = works('Login')
+  const left = leftOf(login, [{ text: 'Release it today?', options: [], recommended: null }])
+  const { shows, all, open, openStep, press, putAway, button } = await board([login], { left: [left] })
   expect(shows()).toMatchObject({
     needs: ['Needs you0', 'Questions, their tasks go on: Login'],
     works: ['Working1', 'Login'],

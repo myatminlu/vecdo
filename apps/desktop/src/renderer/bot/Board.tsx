@@ -44,7 +44,7 @@ export function Board({
   picker: Picker | null
   /** What there is to know about that choice now (`choiceNotes`). */
   notes: string[]
-  /** How this computer is, which all tasks share (ComputerPart.tsx). */
+  /** How this computer is, which all tasks share (ComputerPart.tsx): first, so that it is in the same place always. */
   computer?: ReactNode
   onOpenTask: (workspaceId: string) => void
   /** The user says who manages the tasks of a main chat. */
@@ -66,6 +66,8 @@ export function Board({
       </SideHead>
       {open && (
         <div className={styles.parts}>
+          {computer}
+
           {bot.on && (everything || handed.length > 0) && (
             <Part title="Handed over">
               <EverythingOnBoard />
@@ -149,8 +151,6 @@ export function Board({
             <Brake name="Tasks started" {...tasks} />
             <Brake name="Wake-ups" {...wakes} />
           </Part>
-
-          {computer}
         </div>
       )}
     </section>

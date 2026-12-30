@@ -3,7 +3,7 @@ import {
   type Backup,
   type BotAnswer,
   type BotAside,
-  type BotTask,
+  type BotLeft,
   type Chat,
   type Decision,
   PERMISSION,
@@ -40,6 +40,7 @@ import {
   stoppedWords,
   taskWord,
   typedNumber,
+  waitingLeft,
   whileBotLooks,
   withoutBot,
 } from '../src/renderer/bot/plan.ts'
@@ -366,6 +367,17 @@ test('the row counts the questions and agents of its tasks, and tells of what it
   expect(asideMeanwhile(listed, data.chats, [step(started.chat)])).toBe(4)
   expect(asideMeanwhile(null, [own.chat, started.chat, waits], [step(waits), step(started.chat)])).toBe(1)
   expect(asideMeanwhile(null, data.chats)).toBe(0)
+
+  // With full permission what tasks asked is only told, and the row says nothing of it. Else it says how many there are.
+  const asks = { workspaceId: 'w', name: 'Checkout', project: 'Shop', asks: [], at: AT }
+  const left: BotLeft[] = [
+    { ...asks, chatId: 'a', told: true },
+    { ...asks, chatId: 'b' },
+  ]
+  expect(waitingLeft(left).map(({ chatId }) => chatId)).toEqual(['b'])
+  const none = { ...data, chats: [own.chat] }
+  expect(sideOf(none, false, waitingLeft(left.slice(0, 1)).length)?.words).toBe('Nothing to do now')
+  expect(sideOf(none, false, waitingLeft(left).length)).toMatchObject({ aside: 1, words: '1 set aside for you' })
 
   // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.
   expect(sideOf(data, false)?.hides).toBe(computer.id)

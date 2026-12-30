@@ -20,6 +20,7 @@ import {
 import { act, type ComponentProps, createElement, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import { HandOvers } from '../src/renderer/bot/hand-overs.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
@@ -61,6 +62,7 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
+  setSideView(DEFAULT_SIDE)
   localStorage.clear()
 })
 
@@ -451,45 +453,30 @@ test('while it is stopped or off, its page says so and what goes on, and an off 
   expect(stuck.querySelector('input[type="file"]')?.getAttribute('accept')).toBeNull()
 })
 
-test('the board opens its lines to the tasks, says a brake that holds, and can show the same goal twice', async () => {
-  const { bot, started, mine, saya } = world()
-  const opened: string[] = []
-  const board: VecdoBot['board'] = {
-    ...BOARD,
-    working: [botTask(started, true), botTask(mine, false)],
-    logins: [{ accountId: saya.id, label: 'Saya', family: 'claude', left: 12, closed: 'kept for the owner' }],
-    goals: [
-      { title: 'SIM', steps: [{ text: 'Sign-in', done: true, task: botTask(started, true) }] },
-      { title: 'SIM', steps: [] },
-    ],
-  }
-  const holder = await draw(
+test('all that is about the bot itself is one line, which says a brake that holds, and opens with a press', async () => {
+  const { bot, saya } = world()
+  const logins = [
+    { accountId: saya.id, label: 'Saya', family: 'claude' as const, left: 12, closed: 'kept for the owner' },
+  ]
+  const board = (brakes: Partial<VecdoBot['board']['brakes']>) =>
     createElement(app.Board, {
-      ...{ bot: { ...bot, board }, own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {} },
-      ...{ handed: [], onOpenProject: () => {} },
-      onOpenTask: (id: string) => opened.push(id),
-      onManage: () => {},
-    }),
-  )
-  expect(holder.textContent).toContain('TASKS · 3 in 1 project')
-  expect(button('Failed', holder).disabled).toBe(true)
-  await click(button('Working', holder))
-  const rows = [...holder.querySelectorAll<HTMLButtonElement>('button[title^="ဆိုင် · "]')]
-  expect(rows.map((row) => [row.textContent, row.querySelector('[role="img"]') !== null])).toEqual([
-    ['Checkout', true],
-    ['ကိုယ်ပိုင် အလုပ်', false],
-  ])
-  if (rows[1]) await click(rows[1])
-  expect(opened).toEqual([mine.workspace.id])
-  // What is left of a login is kept for the user, in words to them.
+      ...{ bot: { ...bot, board: { ...BOARD, logins, brakes: { ...BOARD.brakes, ...brakes } } }, own: BOT_DEFAULTS },
+      ...{ handed: [], picker: null, notes: [], onOpenTask: () => {}, onOpenProject: () => {}, onManage: () => {} },
+    })
+  const holder = await draw(board({}))
+  expect(holder.textContent).toBe('Vecdo Bot40 / 40 tasks today')
+  expect(holder.querySelector('[title="This brake holds it now"]')?.textContent).toBe('40 / 40 tasks today')
+  await click(button('Vecdo Bot', holder))
+  // What is left of an account is kept for the user, in words to them.
   expect(holder.querySelector('[title*="kept for you"]')?.textContent).toContain('12% left')
-  expect(holder.querySelector('[title="This brake holds it now"]')?.textContent).toBe('Tasks started40 / 40')
-  expect(holder.textContent).toContain('Tasks started40 / 40Wake-ups31TODO')
-  const goals = [...holder.querySelectorAll<HTMLButtonElement>('button[title="SIM"]')]
-  expect(goals.map((goal) => goal.textContent)).toEqual(['SIM1/1', 'SIM'])
+  expect(holder.textContent).toContain('Agents at once2 / 6Tasks started40 / 40Wake-ups31')
+  // Without one that holds there is nothing beside its name.
+  await click(button('Vecdo Bot', holder))
+  expect((await draw(board({ tasks: { used: 40, of: null } }))).textContent).toBe('Vecdo Bot')
 })
 
-test('the board shows a main chat with its numbered tasks, and the user says who manages them', async () => {
+test('beside its chat stands a main chat with its numbered tasks, and the user says who manages them', async () => {
+  setSideView({ open: ['bot'], groups: {} })
   const { bot, started, split } = world()
   const opened: string[] = []
   const managed: unknown[] = []
@@ -502,7 +489,6 @@ test('the board shows a main chat with its numbered tasks, and the user says who
           ...bot,
           board: {
             ...BOARD,
-            failed: [failed],
             families: [
               {
                 ...{ main: botTask(started, true), of: 2, done: 1, manages: 'main' as const, chosen: false },
@@ -515,15 +501,15 @@ test('the board shows a main chat with its numbered tasks, and the user says who
             ],
           },
         },
-        ...{ handed: [], own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {}, onOpenProject: () => {} },
+        ...{ handed: [], own: BOT_DEFAULTS, picker: null, notes: [], onOpenProject: () => {} },
         onOpenTask: (id: string) => opened.push(id),
         onManage: (...said: unknown[]) => managed.push(said),
       }),
     )
   const holder = await draws()
-  const part = holder.querySelector('[aria-label="MAIN CHATS · 1"]') as HTMLElement
+  const part = holder.querySelector('[aria-label="Main chats · 1"]') as HTMLElement
   expect(part.textContent).toBe(
-    'MAIN CHATS · 1Checkout1 / 2 done1ဆောင်ရွက်ပြီး အလုပ်Done2Checkout testsFailedManaged byMain chatVecdo Bot',
+    'Main chats · 1Checkout1 / 2 done1ဆောင်ရွက်ပြီး အလုပ်Done2Checkout testsFailedManaged byMain chatVecdo Bot',
   )
   // What needs someone first is the colour of the whole, although the main chat itself works.
   expect(part.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('failed')
@@ -535,23 +521,19 @@ test('the board shows a main chat with its numbered tasks, and the user says who
   await click(button('Checkout', part))
   expect(opened).toEqual([split.workspace.id, started.workspace.id])
   await click(part.querySelector('button[aria-expanded]') as HTMLButtonElement)
-  expect(part.textContent).toBe('MAIN CHATS · 1Checkout1 / 2 done')
-  // In the lines of the board it has its number too.
-  await click(button('Failed', holder))
-  const line = holder.querySelector('button[title*="Task 2 of Checkout"]')
-  expect(line?.textContent).toBe('2Checkout tests')
+  expect(part.textContent).toBe('Main chats · 1Checkout1 / 2 done')
 
   // One whose work is done is closed at first, and what the user chose is not the bot's to change.
   const done = { ...botTask(started, true), status: 'finished' as const }
   const closed = await draws({ main: done, tasks: [{ ...other, number: 1 }], of: 1, done: 1, chosen: true })
-  const rest = closed.querySelector('[aria-label="MAIN CHATS · 1"]') as HTMLElement
-  expect(rest.textContent).toBe('MAIN CHATS · 1Checkout1 / 1 done')
+  const rest = closed.querySelector('[aria-label="Main chats · 1"]') as HTMLElement
+  expect(rest.textContent).toBe('Main chats · 1Checkout1 / 1 done')
   await click(rest.querySelector('button[aria-expanded]') as HTMLButtonElement)
   expect(button('Main chat', rest).title).not.toContain('may change this')
 
   // One that the user took back alone is its main chat's, also while the bot manages the others.
   const kept = await draws({ tasks: [{ ...failed, led: false, number: 1 }], of: 1, done: 0, manages: 'bot' })
-  const own = kept.querySelector('[aria-label="MAIN CHATS · 1"] button[title*="You took it back"]')
+  const own = kept.querySelector('[aria-label="Main chats · 1"] button[title*="You took it back"]')
   expect(own?.textContent).toBe('1Checkout testsFailed · yours')
 })
 
@@ -632,7 +614,8 @@ test('who manages the tasks of a main chat is what the engine says on the board,
   expect(managesTasksOf(null, chosen(null))).toBe(false)
 })
 
-test('the board says what is handed over and until when, and takes each back', async () => {
+test('beside its chat stands what is handed over and until when, and each is taken back there', async () => {
+  setSideView({ open: ['bot'], groups: {} })
   const { bot, shop, mine } = world()
   const [asked, opened]: [unknown[], string[]] = [[], []]
   const board = (more: Partial<VecdoBot> = {}) =>
@@ -646,7 +629,7 @@ test('the board says what is handed over and until when, and takes each back', a
         },
       },
       createElement(app.Board, {
-        ...{ bot: { ...bot, ...more }, own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {} },
+        ...{ bot: { ...bot, ...more }, own: BOT_DEFAULTS, picker: null, notes: [] },
         handed: [
           { kind: 'project', id: shop.id, name: 'ဆိုင်', until: null },
           { kind: 'task', id: mine.workspace.id, name: 'ကိုယ်ပိုင် အလုပ်', until: AT },
@@ -655,7 +638,7 @@ test('the board says what is handed over and until when, and takes each back', a
         onManage: () => {},
       }),
     )
-  const part = (await draw(board())).querySelector<HTMLElement>('section[aria-label="HANDED OVER"]')
+  const part = (await draw(board())).querySelector<HTMLElement>('section[aria-label="Handed over"]')
   expect(part?.textContent).toContain('All of ဆိုင်until you take it back')
   expect(part?.textContent).toMatch(/ကိုယ်ပိုင် အလုပ်until (Dec 19, )?2:02 pm/)
   await click(button('Take back ဆိုင်', part as HTMLElement))
@@ -668,7 +651,7 @@ test('the board says what is handed over and until when, and takes each back', a
   await click(button('2:02 pm', part as HTMLElement))
   expect(opened).toEqual([shop.id, mine.workspace.id])
   // While the bot is off they are all the user's own, so nothing stands there as handed over.
-  expect((await draw(board({ on: false }))).querySelector('section[aria-label="HANDED OVER"]')).toBeNull()
+  expect((await draw(board({ on: false }))).querySelector('section[aria-label="Handed over"]')).toBeNull()
 })
 
 type Actions = ReturnType<typeof app.useBotActions>

@@ -307,6 +307,19 @@ test('folded, the goals are one line that says which to look at, and what the us
   expect(app.keptSide(JSON.parse(localStorage.getItem('vecdo.side-list') ?? '')).open).toEqual(['goals'])
 })
 
+test('two goals of the same words are two lines, also of an engine that gives a goal no id', () => {
+  const named = [goal([step('A', 'works')], {}, 'SIM'), goal([step('B', 'open')], {}, 'SIM')]
+  const older = named.map(({ now: _, ...rest }): BotGoal => rest)
+  for (const goals of [named, older]) {
+    const { holder } = draw(createElement(app.GoalCards, { ...onGoals, goals }))
+    const lines = () => [...holder.querySelectorAll('section button[aria-expanded]')].slice(1) as HTMLElement[]
+    expect(lines()).toHaveLength(2)
+    click(lines()[1] as HTMLElement)
+    expect(lines().map((one) => one.getAttribute('aria-expanded'))).toEqual(['false', 'true'])
+    expect([...holder.querySelectorAll('li')].map((one) => one.textContent?.charAt(0))).toEqual(['B'])
+  }
+})
+
 test('what a window kept of the goals that is no list of them opens nothing', () => {
   for (const kept of [{ all: true }, 'all', null, 7, [7, null]]) expect(app.keptGoals(kept)).toEqual([])
   expect(app.keptGoals(['a', 7, 'b'])).toEqual(['a', 'b'])

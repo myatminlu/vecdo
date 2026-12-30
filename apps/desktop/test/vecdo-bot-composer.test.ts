@@ -12,6 +12,7 @@ import {
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import { botAccounts, botPicker, choiceNotes, choiceWords } from '../src/renderer/bot/choice.ts'
 import { botRows, chipOfRef, firstProject, goneIn } from '../src/renderer/bot/mentions.ts'
 import { type Chip, forChat, outgoing, partsOf, textOf } from '../src/renderer/composer/chips.ts'
@@ -224,51 +225,55 @@ test.each([
   ['on', {}],
   ['off', { on: false }],
   ['stopped', { stopped: { at: 0, by: 'user', tasks: 0, kept: 0, events: 0 } }],
-])('its board shows the default and changes the one setting while the bot is %s', async (_, more) => {
-  const all = world()
-  const asked: unknown[] = []
-  const client = {
-    ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {} },
-    request: async (method: string, params: unknown) => {
-      if (method === 'settings.set') asked.push(params)
-      return null
-    },
-  } as unknown as EngineClient
-  const holder = document.createElement('div')
-  document.body.append(holder)
-  const root = createRoot(holder)
-  unmounts.push(() => act(() => root.unmount()))
-  const nothing = () => {}
-  const bot = { ...all.bot, ...more, instead: 'YEC Employee is paused.' } as VecdoBot
-  await act(async () =>
-    root.render(
-      createElement(BotPage, {
-        ...{ state: new EngineState(client), data: { ...all.data, bot }, bot, board: true, room: true, busy: false },
-        ...{
-          onRoom: nothing,
-          onResume: nothing,
-          onOpenTask: nothing,
-          onManage: nothing,
-          onOpenSkill: nothing,
-          onOpenProject: nothing,
-        },
-        onSettings: nothing,
-      }),
-    ),
-  )
-  const board = holder.querySelector('aside')
-  expect(board?.textContent).toContain('Saya now · Opus 5.6 · High')
-  expect(board?.textContent).toContain('YEC Employee is paused.')
-  const click = (find: (text: string) => boolean) =>
-    act(async () => {
-      const all = [...document.querySelectorAll<HTMLButtonElement>('button')]
-      all.find((one) => find(one.getAttribute('aria-label') ?? one.textContent ?? ''))?.click()
-    })
-  await click((text) => text.startsWith('Works on'))
-  await click((text) => text.startsWith('Effort'))
-  await click((text) => text.startsWith('Low'))
-  expect(asked).toEqual([{ vecdoBot: { worksOn: { accountId: all.saya.id, model: 'opus', effort: 'low' } } }])
-})
+])(
+  'beside its chat stands the default, where the user changes the one setting, while the bot is %s',
+  async (_, more) => {
+    setSideView({ open: ['bot'], groups: {} })
+    const all = world()
+    const asked: unknown[] = []
+    const client = {
+      ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {} },
+      request: async (method: string, params: unknown) => {
+        if (method === 'settings.set') asked.push(params)
+        return null
+      },
+    } as unknown as EngineClient
+    const holder = document.createElement('div')
+    document.body.append(holder)
+    const root = createRoot(holder)
+    unmounts.push(() => act(() => root.unmount()))
+    const nothing = () => {}
+    const bot = { ...all.bot, ...more, instead: 'YEC Employee is paused.' } as VecdoBot
+    await act(async () =>
+      root.render(
+        createElement(BotPage, {
+          ...{ state: new EngineState(client), data: { ...all.data, bot }, bot, board: true, room: true, busy: false },
+          ...{
+            onRoom: nothing,
+            onResume: nothing,
+            onOpenTask: nothing,
+            onManage: nothing,
+            onOpenSkill: nothing,
+            onOpenProject: nothing,
+          },
+          onSettings: nothing,
+        }),
+      ),
+    )
+    const beside = holder.querySelector('aside')
+    expect(beside?.textContent).toContain('Saya now · Opus 5.6 · High')
+    expect(beside?.textContent).toContain('YEC Employee is paused.')
+    const click = (find: (text: string) => boolean) =>
+      act(async () => {
+        const all = [...document.querySelectorAll<HTMLButtonElement>('button')]
+        all.find((one) => find(one.getAttribute('aria-label') ?? one.textContent ?? ''))?.click()
+      })
+    await click((text) => text.startsWith('Works on'))
+    await click((text) => text.startsWith('Effort'))
+    await click((text) => text.startsWith('Low'))
+    expect(asked).toEqual([{ vecdoBot: { worksOn: { accountId: all.saya.id, model: 'opus', effort: 'low' } } }])
+  },
+)
 
 test('each account and model that the bot itself cannot use says why, in a few words and in a sentence', () => {
   const all = world()
@@ -314,6 +319,7 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
+  setSideView(DEFAULT_SIDE)
   localStorage.clear()
 })
 

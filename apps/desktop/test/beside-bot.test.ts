@@ -1,0 +1,196 @@
+// @vitest-environment jsdom
+import type { Decision } from '@vecdo/protocol'
+import { act } from 'react'
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
+import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
+import { listWidth } from '../src/renderer/bot/panel.ts'
+import type { Task } from '../src/renderer/shell/plan.ts'
+import { account, botTask, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
+import { asking, stands } from './states.ts'
+
+// What stands beside the chat of Vecdo Bot, in the whole window: all tasks (side-list.test.ts), and in the chat one line that
+// says how many need the user. As the owner asked on 2026-12-30, only what they and the bot say to each other is in the
+// chat, and still nothing that only they can do may get lost by that.
+
+/** How often the list was drawn, by what it calls once while it is drawn. */
+const drawn = vi.hoisted(() => ({ list: 0 }))
+vi.mock('../src/renderer/board/plan.ts', async (original) => {
+  const plan = await original<typeof import('../src/renderer/board/plan.ts')>()
+  const boardOf: typeof plan.boardOf = (...all) => {
+    drawn.list += 1
+    return plan.boardOf(...all)
+  }
+  return { ...plan, boardOf }
+})
+
+/** How wide the page of the bot is. Nothing is laid out here. */
+let wide = 1100
+beforeAll(async () => {
+  fillPage()
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => wide })
+  await import('../src/renderer/shell/Shell.tsx')
+}, 60_000)
+beforeEach(() => {
+  wide = 1100
+})
+afterEach(() => {
+  setSideView(DEFAULT_SIDE)
+  localStorage.clear()
+})
+
+const NOW = Date.now()
+const ends = (id: string, title: string, asks: string) => taskOf(id, title, { state: asking(asks, NOW) })
+/** One whose agent waits, with its question. */
+const waits = (id: string, title: string) =>
+  taskOf(id, title, {
+    ...{ status: 'waiting', state: stands('needs', { waitsFor: 'answer', what: 'Waits for your answer', at: NOW }) },
+    waitingFor: { decisionId: `d-${id}`, title: 'Which?', category: 'question' },
+  })
+const works = (id: string, title: string) =>
+  taskOf(id, title, { status: 'running', state: stands('works', { at: NOW }) })
+const questionOf = (chatId: string): Decision => ({
+  ...{ id: `d-${chatId}`, chatId, turnId: 't', accountId: account.id, category: 'question', title: 'Which green?' },
+  ...{ detail: null, about: null, multiple: false, status: 'waiting', answer: null, createdAt: NOW },
+  ...{ answeredAt: null, byVecdo: false, byDecider: false, deciding: false, trash: null, also: [], consequence: null },
+  options: [
+    { label: 'Light', description: null },
+    { label: 'Dark', description: null },
+  ],
+})
+
+/** The window on the chat of Vecdo Bot beside these tasks. */
+async function withBot(tasks: Task[], { waiting = [] as Decision[] } = {}) {
+  const engine = engineOf({
+    tasks: [botTask(), ...tasks],
+    answers: { 'decision.list': ({ status }) => (status === 'answered' ? [] : waiting) },
+  })
+  const window = await openWindow(engine)
+  onTestFinished(window.close)
+  await window.open('Vecdo Bot')
+  const { holder } = window
+  const beside = () => holder.querySelector<HTMLElement>('aside[aria-label="Tasks and Vecdo Bot"]')
+  const line = () => [...holder.querySelectorAll('button')].find(({ title }) => title === 'Show them beside the chat')
+  const inSidebar = () =>
+    [...holder.querySelectorAll('nav button')].find(({ textContent }) => textContent?.startsWith('Board'))?.textContent
+  const esc = async () => {
+    act(
+      () => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+    )
+    await settle()
+  }
+  const toggle = async (name: string) => {
+    await window.press(name)
+    await settle()
+  }
+  const focused = () => document.activeElement
+  return { ...window, engine, beside, line, inSidebar, esc, toggle, focused }
+}
+
+test('how many need the user stands above the message box, beside it and in the sidebar, as the same number', async () => {
+  const { beside, line, inSidebar, engine } = await withBot([
+    works('a', 'Login'),
+    ends('b', 'Footer', 'Merge #12?'),
+    waits('c', 'Colours'),
+  ])
+  expect(inSidebar()).toBe('Board2')
+  expect(beside()?.querySelector('[data-part="needs"] h3')?.textContent).toBe('Needs you2')
+  // With the first of them by its name: the one whose agent waits.
+  expect(line()?.textContent).toBe('2 tasks need youColoursSee')
+  // It is said when it changes, and gone with the last one.
+  const said = () => line()?.closest('[role="status"]')?.textContent
+  expect(said()).toBe('2 tasks need youColoursSee')
+  engine.chat('c', { status: 'running', state: stands('works', { at: NOW }), waitingFor: null })
+  await settle()
+  expect(said()).toBe('1 task needs youFooterSee')
+  engine.chat('b', { state: stands('done', { at: NOW }) })
+  await settle()
+  expect(line()).toBeUndefined()
+  expect(inSidebar()).toBe('Board')
+})
+
+test('the line stays when the list is closed, and a press shows the first of them there, with the keys on it', async () => {
+  const { beside, line, toggle, focused } = await withBot([ends('b', 'Footer', 'Merge #12?'), works('a', 'Login')])
+  await toggle('Close Tasks')
+  expect(beside()).toBeNull()
+  // The keys go on in the message box, and not nowhere.
+  expect(focused()?.getAttribute('contenteditable')).toBe('true')
+  await act(async () => line()?.click())
+  await settle()
+  expect(beside()?.querySelector('[data-part="needs"]')?.contains(focused())).toBe(true)
+  expect(focused()?.textContent).toContain('Footer')
+
+  // Also when they folded "Needs you", which opens for that.
+  await act(async () => setSideView({ open: [], groups: {} }))
+  expect(beside()?.querySelector('[data-card]')).toBeNull()
+  await act(async () => line()?.click())
+  await settle()
+  expect(focused()?.textContent).toContain('Footer')
+})
+
+test('in a narrow window the list lies over the chat only when they want it, and Escape gives the chat back', async () => {
+  wide = 688
+  const { beside, line, esc, focused, toggle } = await withBot([ends('b', 'Footer', 'Merge #12?')])
+  expect(beside()).toBeNull()
+  expect(line()?.textContent).toBe('1 task needs youFooterSee')
+  await toggle('Tasks')
+  expect(beside()).not.toBeNull()
+  await esc()
+  expect(beside()).toBeNull()
+  expect(focused()?.getAttribute('contenteditable')).toBe('true')
+  await toggle('Tasks')
+  await toggle('Back to the chat')
+  expect(beside()).toBeNull()
+  expect(focused()?.getAttribute('contenteditable')).toBe('true')
+})
+
+test('beside the chat Escape does nothing to the list, because it hides nothing', async () => {
+  const { beside, esc } = await withBot([ends('b', 'Footer', 'Merge #12?')])
+  await esc()
+  expect(beside()).not.toBeNull()
+})
+
+test('an open question of its tasks in the chat says what to do next already, and a folded one does not', async () => {
+  const asks = waits('c', 'Colours')
+  const led = { ...asks, workspace: { ...asks.workspace, leadChatId: 'bot' } }
+  const { holder, line, press } = await withBot([led], { waiting: [questionOf('c')] })
+  expect(holder.querySelector('section[aria-label="Which green?"]')).not.toBeNull()
+  expect(line()).toBeUndefined()
+  await press('Fold while you read')
+  await settle()
+  expect(line()?.textContent).toBe('1 task needs youColoursSee')
+})
+
+test('a press on a task opens its chat, and the Board with all of them is one press away', async () => {
+  const { holder, beside, toggle, open, composer } = await withBot([ends('b', 'Footer', 'Merge #12?')])
+  await toggle('Open the Board')
+  expect(holder.querySelector('[data-column="needs"]')?.textContent).toContain('Footer')
+  expect([beside(), composer()]).toEqual([null, null])
+  await open('Vecdo Bot')
+  await act(async () => beside()?.querySelector<HTMLElement>('[data-card]')?.click())
+  await settle()
+  expect(beside()).toBeNull()
+  expect(composer()).not.toBeNull()
+  expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Footer')
+})
+
+test('the list is drawn for what it shows, and not for each word that an agent writes', async () => {
+  const { engine, beside, types } = await withBot([works('a', 'Login'), ends('b', 'Footer', 'Merge #12?')])
+  engine.chat('a', { lastSeq: 20, readSeq: 2 })
+  await settle()
+  drawn.list = 0
+  for (let n = 1; n <= 5; n++) {
+    engine.comes('bot', 't', { type: 'text.delta', text: `word ${n} ` })
+    engine.chat('a', { lastSeq: 20 + n, context: { usedTokens: n * 1_000, windowTokens: 200_000, at: NOW + n } })
+  }
+  types('စာရိုက်')
+  await settle()
+  expect(drawn.list).toBe(0)
+  engine.chat('a', { title: 'Sign-in' })
+  await settle()
+  expect(drawn.list).toBe(1)
+  expect(beside()?.textContent).toContain('Sign-in')
+})
+
+test('beside the chat it is a third of the page, enough for a title, and never more than the chat', () => {
+  expect([760, 900, 1100, 1400, 2000].map(listWidth)).toEqual([264, 306, 374, 380, 380])
+})
