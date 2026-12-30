@@ -3654,7 +3654,7 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
     return is('needs', 'Waits for your answer', { waitsFor: 'answer', detail: waitingFor?.title ?? null })
   if (status === 'running' && rests) {
     const { todo, since } = rests
-    if (!todo) return is('watches', 'Waits for a command in the background', { waitsFor: 'command', at: since })
+    if (!todo) return is('watches', 'A command still runs', { waitsFor: 'command', at: since })
     const { count, text: detail, at } = todo
     return is('needs', 'Waits for something that only you can do', { waitsFor: 'you', detail, asks: { count, at }, at })
   }
@@ -3672,14 +3672,20 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
 /** What a task is called that asks something at the end of its answer. */
 export const asksWords = (count: number): string => (count === 1 ? 'Asks you something' : `Asks you ${count} things`)
 
+/** What says in one line why a task stands as it does. */
+export type StateLine = Pick<TaskState, 'what' | 'until' | 'asOf' | 'waitsFor'>
+
 /**
- * Why a task stands as it does, in one line for a list, the same in every client, like "Checks run on #12" or "At its
- * limit · goes on at 3:01 pm". `null`: the name of its state says all.
+ * Why a task stands as it does, in one line for a list, the same in every client, like "Checks run on #12" or "Goes on at
+ * 3:01 pm · Waits until its limit resets": what matters most is first, because a list may have no room for the rest.
+ * `null`: the name of its state says all.
  */
-export function stateLine({ what, until, asOf }: Pick<TaskState, 'what' | 'until' | 'asOf'>, now = Date.now()) {
-  const goesOn = until !== undefined && until > now ? `goes on ${atTime(until, now)}` : ''
+export function stateLine({ what, until, asOf, waitsFor }: StateLine, now = Date.now()): string | null {
+  const when = until !== undefined && until > now ? atTime(until, now).replace(/^on /, '') : null
   const said = asOf === undefined ? '' : `as GitHub said ${atTime(asOf, now)}`
-  return [what, goesOn, said].filter(Boolean).join(' · ') || null
+  // Until it looks again there is nothing more to say of it.
+  if (when && waitsFor === 'time') return `Looks again ${when}`
+  return [when && `Goes on ${when}`, what, said].filter(Boolean).join(' · ') || null
 }
 
 /**

@@ -99,7 +99,7 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
   const step = ended(2, 'Step', { is: 'needs', waitsFor: 'step', what: 'A step waits for your yes' })
   const left = ended(3, 'Left', { is: 'needs', waitsFor: 'answer', what: 'Asks you something' })
   const checks = ended(4, 'Checks', { is: 'watches', waitsFor: 'checks', what: 'Checks run on #12' })
-  const red = ended(5, 'Red', { is: 'problem', what: 'The checks of its pull request #13 failed' })
+  const red = ended(5, 'Red', { is: 'problem', what: 'Checks failed on #13' })
   const failed = task(6, { status: 'failed', name: 'Failed' })
   const known = {
     ...{ waiting: [asks, step, left], watching: [checks], failed: [red, failed], finished: [ended(7, 'Done', {})] },
@@ -110,7 +110,7 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
   expect(text).toContain(
     [
       ...['Waiting for the owner (1):', named(asks), 'Stopped by a problem (2):'],
-      ...[`${named(red)}: the checks of its pull request #13 failed`, `${named(failed)}: failed`],
+      ...[`${named(red)}: checks failed on #13`, `${named(failed)}: failed`],
       ...[
         'Wait for something that nobody has to do (1):',
         `${named(checks)}: waits for the checks of its pull request`,
@@ -123,7 +123,7 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
   const todo = (one: BotTask) => todoText(`# Shop\n- [x] It (${one.chatId.slice(0, 8)})`, [one]).split('ENGINE: ')[1]
   expect([asks, checks, red, failed].map(todo)).toEqual([
     ...['waits for the owner', 'waits for the checks of its pull request'],
-    ...['the checks of its pull request #13 failed', 'failed'],
+    ...['checks failed on #13', 'failed'],
   ])
 })
 

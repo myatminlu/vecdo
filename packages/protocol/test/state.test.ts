@@ -81,8 +81,14 @@ test('the line of a state says what it waits for, until when, and how old the wo
   const at = (hour: number, minute = 0) => new Date(2026, 11, 30, hour, minute).getTime()
   expect(stateLine({ what: null }, now)).toBeNull()
   expect(stateLine({ what: 'Checks run on #12' }, now)).toBe('Checks run on #12')
-  expect(stateLine({ what: 'At its limit', until: at(15, 1) }, now)).toBe('At its limit · goes on at 3:01 pm')
+  expect(stateLine({ what: 'At its limit', until: at(15, 1) }, now)).toBe('Goes on at 3:01 pm · At its limit')
   expect(stateLine({ what: 'At its limit', until: at(10) }, now)).toBe('At its limit')
+  // With its day and never "on" twice, and nothing besides where it only looks again.
+  const friday = at(9) + 2 * 24 * 60 * 60_000
+  expect(stateLine({ what: 'At its limit', until: friday }, now)).toBe('Goes on Friday at 9:00 am · At its limit')
+  expect(stateLine({ what: 'Looks again later', waitsFor: 'time', until: friday }, now)).toBe(
+    'Looks again Friday at 9:00 am',
+  )
   expect(stateLine({ what: '#12 is a draft', asOf: at(9, 5) }, now)).toBe('#12 is a draft · as GitHub said at 9:05 am')
   expect(new Set(Object.values(STATE_NAMES)).size).toBe(8)
 })

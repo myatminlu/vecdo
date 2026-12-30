@@ -72,7 +72,7 @@ test('while everything is handed over, what Vecdo Bot left to the user still nee
     dueAt: 0,
   } as never)
   expect(stands(main.chatId)).toMatchObject({
-    ...{ is: 'watches', waitsFor: 'bot', what: 'Vecdo Bot looks at what it asks first', detail: 'Which runner?' },
+    ...{ is: 'watches', waitsFor: 'bot', what: 'Vecdo Bot looks at it first', detail: 'Which runner?' },
   })
   // It looked, and answered nothing. And where it never looks, half an hour is enough.
   store.changeWakes(['left'], { status: 'sent', turnId: 'gone', endedAt: clock.now })
@@ -115,15 +115,15 @@ test('an open pull request is never done, and each state of it says what it wait
     ...{ is: 'watches', waitsFor: 'checks', what: 'Checks run on #12', detail: null, at: clock.now },
   })
   pull(workspaceId, 12, 'green')
-  expect(stands(chatId)).toMatchObject({ is: 'watches', waitsFor: 'pull', what: '#12 is green and not merged yet' })
+  expect(stands(chatId)).toMatchObject({ is: 'watches', waitsFor: 'pull', what: '#12 is green, not merged yet' })
   pull(workspaceId, 12, 'green', { draft: true })
   expect(line(world, chatId)).toBe('watches: #12 is a draft')
   pull(workspaceId, 12, 'none')
-  expect(line(world, chatId)).toBe('watches: #12 is open and has no checks')
+  expect(line(world, chatId)).toBe('watches: #12 is open, without checks')
   pull(workspaceId, 12, 'red')
-  expect(line(world, chatId)).toBe('problem: The checks of its pull request #12 failed')
+  expect(line(world, chatId)).toBe('problem: Checks failed on #12')
   pull(workspaceId, 12, 'green', { conflicts: true })
-  expect(line(world, chatId)).toBe('problem: Its pull request #12 has conflicts')
+  expect(line(world, chatId)).toBe('problem: #12 has conflicts')
   clock.now += MINUTE
   pull(workspaceId, 12, 'merged')
   expect(stands(chatId)).toEqual({ is: 'done', what: '#12 was merged', detail: null, at: clock.now })
@@ -214,7 +214,7 @@ test('at a limit it waits until that resets, and needs the user once the time is
   const until = clock.now + HOUR
   store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until })
   expect(stands(limited.chatId)).toMatchObject({ is: 'watches', waitsFor: 'limit', until })
-  expect(line(world, limited.chatId)).toBe('watches: Waits until its limit resets · goes on at 9:01 am')
+  expect(line(world, limited.chatId)).toBe('watches: Goes on at 9:01 am · Waits until its limit resets')
   clock.now = until + 5 * MINUTE
   expect(stands(limited.chatId).is).toBe('watches')
   clock.now = until + 11 * MINUTE
@@ -262,7 +262,7 @@ test('nothing that stands still looks like working for long, nor like watching',
   const still = clock.now
   const stops = { stands: (turnId: string) => (turnId === id ? still : null) }
   clock.now += HOUR
-  expect(stands(chatId, stops)).toMatchObject({ is: 'works', what: 'Nothing has moved in it for a while' })
+  expect(stands(chatId, stops)).toMatchObject({ is: 'works', what: 'Nothing moved in it for a while' })
   clock.now += 2 * HOUR
   // While this computer slept nothing could move: only from when it woke up it counts.
   const { is } = stands(chatId, stops)
@@ -277,7 +277,7 @@ test('a command in the background is watched, until it asks something or says no
   const quiet = task('Quiet')
   turn(quiet.chatId, { type: 'text.delta', text: 'I wait for the CI.' }, RESTS)
   expect(stands(quiet.chatId)).toMatchObject({
-    ...{ is: 'watches', waitsFor: 'command', what: 'Waits for a command in the background', at: clock.now },
+    ...{ is: 'watches', waitsFor: 'command', what: 'A command still runs', at: clock.now },
   })
   const asking = task('Asking')
   turn(asking.chatId, says([{ text: 'Press Allow in macOS', waits: true }]), RESTS)
@@ -290,7 +290,7 @@ test('a command in the background is watched, until it asks something or says no
     made.tick()
   }
   expect(made.of(chat(quiet.chatId))).toMatchObject({
-    ...{ is: 'problem', what: 'Its command in the background says nothing any more', at: still },
+    ...{ is: 'problem', what: 'Its command says nothing any more', at: still },
   })
 })
 
@@ -303,15 +303,15 @@ test('what an agent looks at again later is watched, and is a problem when it co
   const plan = { id, chatId, title: 'Look at the deploy', prompt: 'Look', dueAt, onlyReads: true, turnId: randomUUID() }
   store.addFollowUp({ ...plan, status: 'waiting', reason: null, createdAt: clock.now })
   expect(stands(chatId)).toMatchObject({
-    ...{ is: 'watches', waitsFor: 'time', what: 'Looks at something again later', detail: 'Look at the deploy' },
+    ...{ is: 'watches', waitsFor: 'time', what: 'Looks again later', detail: 'Look at the deploy' },
     until: dueAt,
   })
-  expect(line(world, chatId)).toBe('watches: Looks at something again later · goes on at 9:01 am')
+  expect(line(world, chatId)).toBe('watches: Looks again at 9:01 am')
   clock.now = dueAt + 11 * MINUTE
-  expect(stands(chatId)).toMatchObject({ is: 'problem', what: 'Should have looked at something again by now' })
+  expect(stands(chatId)).toMatchObject({ is: 'problem', what: 'Should have looked again by now' })
   store.changeFollowUp(id, { status: 'failed', reason: 'Its account is gone' })
   expect(stands(chatId)).toMatchObject({
-    ...{ is: 'problem', what: 'Did not look at something again, as its agent had planned' },
+    ...{ is: 'problem', what: 'Did not look again, as planned' },
     detail: 'Look at the deploy: Its account is gone',
   })
   store.changeFollowUp(id, { status: 'cancelled', reason: null })
@@ -366,7 +366,7 @@ test('what a task asks its main chat reads first and passes on, and it stays pas
   const heard = turn(main.chatId)
   store.changeWakes(['end'], { status: 'sent', turnId: heard.id, endedAt: clock.now })
   expect(stands(part.chatId)).toMatchObject({
-    ...{ is: 'watches', waitsFor: 'main', what: 'Its main chat looks at what it asks first' },
+    ...{ is: 'watches', waitsFor: 'main', what: 'Its main chat looks at it first' },
   })
   store.append(heard, FINISHED)
   expect(stands(part.chatId)).toMatchObject({ is: 'done', notes: 1 })

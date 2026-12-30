@@ -160,7 +160,10 @@ test('to a task that asks, the bot says what it answers, and never what only the
   await afterTurns(world, shop.id, 2)
   const rest = ['Shop', 'May it cost $10? (Yes · No)', 'Allow the dialog of macOS']
   await vi.waitFor(async () => expect(await leftOf(world)).toEqual([rest]), PATIENTLY)
-  expect((await get()).board.waiting).toEqual([])
+  // It needs the user, so it stands among those that do as well, and not among those that are done.
+  const { waiting, finished } = (await get()).board
+  expect(waiting).toMatchObject([{ name: 'Shop', state: { is: 'needs', waitsFor: 'answer', asks: { count: 2 } } }])
+  expect(finished).toEqual([])
   // Asked again by the task it stands there once.
   plan.tasks.set('Again', ends(PAY))
   await tell('Go', message('Shop', 'Again'))
