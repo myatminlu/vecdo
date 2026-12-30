@@ -207,7 +207,7 @@ test('keeping an account in a folder of its own can be cancelled, and then it as
 })
 
 test.each([
-  ['Accounts', 'Separate login', page],
+  ['Accounts', 'Separate account', page],
   ['Settings', 'Keep it as it is', settingsPage],
 ])('%s: Try again of a separate login stays one, also after the user was on another page', async (_, name, screen) => {
   // The login of the terminal: a plain sign-in would take its place there.
@@ -243,7 +243,7 @@ test('keeping accounts knows a separate login that began on another page, and ta
   const { client, asked } = engine(accounts)
   const both = createElement('div', null, page(client, accounts), createElement(Dialog, { client, accounts }))
   await show(both)
-  await press('Separate login')
+  await press('Separate account')
   // The row of the page and that of the dialog show the same one.
   expect(buttons().filter((name) => name === 'Try again')).toHaveLength(2)
   await press('Try again', 1)

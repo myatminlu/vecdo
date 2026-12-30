@@ -231,10 +231,10 @@ export function AddAccount({
           ) : (
             <>
               {kind === 'antigravity'
-                ? `${agent} has one login for this computer, the one of its own app. Vecdo never sees your password.`
+                ? `${agent} has one account for this computer, the one of its own app. Vecdo never sees your password.`
                 : isAdditional
                   ? `${agent} will open your browser to sign in to a separate account.`
-                  : `Vecdo uses your current ${agent} login for the first account. If you need to sign in, the CLI opens your browser. Additional accounts stay separate.`}{' '}
+                  : `Vecdo uses your current ${agent} sign-in for the first account. If you need to sign in, the CLI opens your browser. Additional accounts stay separate.`}{' '}
               {NEEDS[familyOf(kind)]}.
             </>
           )}
@@ -327,8 +327,8 @@ function SignInsOffer({
       <div className={styles.offer}>
         <span className={styles.offerName}>{server.name}</span>
         <p className={styles.how}>
-          {name} lets each login sign in by itself, so {account.label} has not signed in to it yet. Sign in now, so that
-          its tasks can use {name} without asking you later. Your browser opens {name}: choose Allow access.
+          {name} lets each account sign in by itself, so {account.label} has not signed in to it yet. Sign in now, so
+          that its tasks can use {name} without asking you later. Your browser opens {name}: choose Allow access.
         </p>
         {signing && (
           <p className={styles.waiting}>

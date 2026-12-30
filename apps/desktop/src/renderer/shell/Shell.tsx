@@ -57,6 +57,7 @@ import {
 import { PreparedCards, preparedCards } from '../bot/prepared.ts'
 import { Switching } from '../bot/switching.ts'
 import { uploadsOf } from '../composer/attachments.ts'
+import { Connecting } from '../composer/ConnectAccount.tsx'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
@@ -64,7 +65,7 @@ import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
-import { bridge } from '../engine.ts'
+import { bridge, pathOfFile } from '../engine.ts'
 import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
@@ -813,7 +814,7 @@ export function Shell({ client }: { client: EngineClient }) {
     try {
       const target = dataRef.current.projects.find(({ id }) => id === pending.projectId)
       if (!target) throw new Error('This folder is gone.')
-      const { chat } = await createTask(client, target, pending.outgoing.words, {
+      const { chat } = await createTask(client, target, pending.title, {
         ...placeParams(pending.place),
         repositories: [...pending.repositories],
         ids: { workspaceId: pending.workspaceId, chatId: pending.chatId },
@@ -1116,6 +1117,7 @@ export function Shell({ client }: { client: EngineClient }) {
     const reads = {
       describe: (path: string) => client.request('folder.describe', { path }),
       readSent: (id: string) => client.request('attachment.read', { id }),
+      pathOf: pathOfFile,
     }
     const keep = async (dropped: Dropped) => {
       const { text, problem: wrong } = await textOfDropped(dropped, reads)
@@ -1124,7 +1126,7 @@ export function Shell({ client }: { client: EngineClient }) {
       setNote(idea ? IDEA_KEPT : null)
       if (wrong) setProblem(wrong)
     }
-    void keep(droppedOf(transfer, bridge?.pathOf ?? null)).catch((error: unknown) => setProblem(messageOf(error)))
+    void keep(droppedOf(transfer, pathOfFile)).catch((error: unknown) => setProblem(messageOf(error)))
   }
   const preferences = {
     list: data.preferences,
@@ -1256,6 +1258,12 @@ export function Shell({ client }: { client: EngineClient }) {
   const onAddAccount = useStable(() => go({ kind: 'accounts', adding: true }))
   const onOpenAccounts = useStable(() => go({ kind: 'accounts', adding: false }))
   const onCommand = useStable(command)
+  // Every message box connects an account itself while there is none. The same object while the accounts are the same.
+  const { accounts } = lists.start
+  const connecting = useMemo(
+    () => ({ client, accounts, openAccounts: (adding: boolean) => (adding ? onAddAccount() : onOpenAccounts()) }),
+    [client, accounts, onAddAccount, onOpenAccounts],
+  )
 
   const screen = (
     <EditModels value={editModels}>
@@ -1678,7 +1686,9 @@ export function Shell({ client }: { client: EngineClient }) {
                     <Switching value={switching}>
                       <AppAsked value={appAsked}>
                         <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                          <VoiceContext value={voice}>{screen}</VoiceContext>
+                          <VoiceContext value={voice}>
+                            <Connecting value={connecting}>{screen}</Connecting>
+                          </VoiceContext>
                         </BotMood>
                       </AppAsked>
                     </Switching>

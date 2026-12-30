@@ -413,6 +413,7 @@ export async function setup({
     const released = new Promise<void>((resolve) => (release = resolve))
     const told = tell('Busy', async function* (_, stopped) {
       await Promise.race([released, stopped])
+      yield { type: 'text.delta', text: 'That was it.' }
       yield { type: 'turn.finished' }
     })
     await vi.waitFor(() => expect(plan.owner).toEqual([]), PATIENTLY)

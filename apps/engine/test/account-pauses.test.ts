@@ -736,6 +736,7 @@ const CASES: [string, Partial<Settings>, (world: World) => Promise<string | null
       const changes: Script = async function* (input) {
         const { writeFileSync } = await import('node:fs')
         writeFileSync(join(input.cwd, 'new.txt'), 'New\n')
+        yield { type: 'text.delta', text: 'Changed.' }
         yield { type: 'turn.finished' }
       }
       await mine.start('Change it', changes)

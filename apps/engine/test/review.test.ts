@@ -366,7 +366,7 @@ test('reviews are on at first, and only a login can review', async () => {
     key: { secret: 'sk-ant-api03-good', budget: 5 },
   })
   await expect(client.request('settings.set', { reviewer: { accountId: key.id, model: 'x' } })).rejects.toThrow(
-    '"Key" is an API key. Choose a login.',
+    '"Key" is an API key. Choose an account that you sign in to.',
   )
   const reviewer = { accountId: reviewerId, model: 'r1' }
   expect((await client.request('settings.set', { reviewer })).reviewer).toEqual(reviewer)
@@ -593,7 +593,10 @@ test('a fix that is stopped is not reviewed, and nothing is left running', async
           yield { type: 'session.started', nativeSessionId: randomUUID() }
           if (input.readOnly) yield { type: 'text.delta', text: CHANGES }
           else if (isFix(input)) await new Promise<void>((resolve) => (release = resolve))
-          else writeFileSync(join(input.cwd, 'code.txt'), 'version 1')
+          else {
+            writeFileSync(join(input.cwd, 'code.txt'), 'version 1')
+            yield { type: 'text.delta', text: 'Written.' }
+          }
           yield { type: 'turn.finished' }
         })(),
       }

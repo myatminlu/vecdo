@@ -189,6 +189,16 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   for (const more of [{ until: BEGAN + HOUR }, { until: null, waitsFor: 'agents' as const }])
     store.append(place.turn, { type: 'turn.waits', accountId: place.turn.accountId, ...more })
   did('Stays', BEGAN + 24 * MINUTE, failed('limit', 'The budget of this key is used up'))
+  const week = did('Week', BEGAN + 24 * MINUTE + 1, failed('limit', 'You have hit your limit'))
+  const kept = { accountId: week.turn.accountId, until: BEGAN + 40 * HOUR, waitsFor: 'kept' as const }
+  store.append(week.turn, { type: 'turn.waits', ...kept })
+  const out = did('Signed out', BEGAN + 24 * MINUTE + 2, failed('limit', 'You have hit your limit'))
+  store.append(out.turn, { type: 'turn.waits', ...kept, until: null, waitsFor: 'signIn' })
+  // It waited, until the user turned that off.
+  const no = did('No more', BEGAN + 24 * MINUTE + 3, failed('limit', 'You have hit your limit'))
+  store.append(no.turn, { type: 'turn.waits', accountId: no.turn.accountId, until: BEGAN + 10 * HOUR })
+  const why = 'Going on after a limit is turned off in Settings, so this chat waits for you.'
+  store.append(no.turn, { type: 'notice', text: why, needsYou: true, stays: true })
   const flood = did('Flood', BEGAN + 25 * MINUTE)
   store.pauseTurn(flood.turn, 'user', false, 'It wanted too much that is yours.')
   const login = did('Login', BEGAN + 26 * MINUTE)
@@ -231,8 +241,11 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Stopped by a task: Stopped by the agent of another task',
     'stands Stopped: Stopped by Vecdo Bot',
     'stands Mine: Paused by you, until you resume it',
-    'stands Login: Paused with its login',
+    'stands Login: Paused with its account',
     'stands Flood: Paused by Vecdo, until you let it go on',
+    'stands No more: Stopped at a limit, and does not go on by itself',
+    'stands Signed out: Stopped at a limit, and its login is signed out now',
+    'stands Week: Waits, because its login has only left what you keep for yourself',
     'stands Stays: Stopped at a limit, and does not go on by itself',
     // Its limit has reset, and that is not what it waits for any more.
     'stands Place: Waits for a place among the agents of Vecdo Bot',
@@ -240,7 +253,7 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Limit: Waits until its limit resets',
   ])
   const found = report(at)
-  expect(found).toMatchObject({ finished: 0, working: 1, troubles: { failed: 2, stands: 12, look: 0, yours: 0 } })
+  expect(found).toMatchObject({ finished: 0, working: 1, troubles: { failed: 2, stands: 15, look: 0, yours: 0 } })
   const of = (name: string) => found.trouble.find((one) => one.name === name)
   // In one line, as content, and without what looks like a key.
   expect(of('Broke')?.detail).toContain('<b>No</b> Authorization: Bearer')
@@ -248,6 +261,7 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   expect([of('Stopped')?.detail, of('Stopped by a task')?.detail]).toEqual(['It goes in circles', null])
   expect([of('Asks')?.detail, of('Watches')?.detail]).toEqual(['Which colour?', 'Sign in to the bank'])
   expect([of('Limit')?.until, of('Late')?.until]).toEqual([BEGAN + 10 * HOUR, null])
+  expect([of('Week')?.until, of('Signed out')?.until]).toEqual([BEGAN + 40 * HOUR, null])
 
   // It waits for its turn to go on by itself: nothing is wrong with it for now.
   store.setLined(broke.chatId, { since: at, before: 0, waitsFor: 'computer' })
@@ -279,9 +293,9 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   store.setPause({ all: null, pausing: {} })
 
   // Each way in which the bot itself does nothing.
-  known.problem = 'It has no login to work on now: Saya has 0% left.'
+  known.problem = 'It has no account to work on now: Saya has 0% left.'
   expect(report(at + 5 * MINUTE).bot).toMatchObject({
-    what: 'Vecdo Bot has no login to work on',
+    what: 'Vecdo Bot has no account to work on',
     detail: known.problem,
   })
   store.changeBot({ halted: { at, why: 'it allowed 15 things within 10 minutes.' } })
@@ -572,14 +586,14 @@ test('only what was handed over with everything counts, also after it is over', 
   turn(bot.chatId, BEGAN + 13 * HOUR, FINISHED)
   expect(report(BEGAN + 14 * HOUR).bot).toBeNull()
   // That it has no login now is nothing of the night. That it had none then is still told once it has one.
-  known.problem = 'It has no login to work on now: Saya has 0% left.'
+  known.problem = 'It has no account to work on now: Saya has 0% left.'
   expect(report(BEGAN + 14 * HOUR).bot).toBeNull()
   const { time } = store.getAway()
   store.changeAway({ time: time && { ...time, problem: known.problem } })
   known.problem = null
   expect(report(BEGAN + 14 * HOUR).bot).toEqual({
-    ...{ what: 'Vecdo Bot had no login to work on', at: BEGAN + 6 * HOUR + MINUTE },
-    detail: 'It has no login to work on now: Saya has 0% left.',
+    ...{ what: 'Vecdo Bot had no account to work on', at: BEGAN + 6 * HOUR + MINUTE },
+    detail: 'It has no account to work on now: Saya has 0% left.',
   })
   store.changeAway({ time: null })
   expect(look(BEGAN + 12 * HOUR)).toBeNull()
