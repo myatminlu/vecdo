@@ -25,6 +25,7 @@ export function CliProgramAction({
   if (action) {
     return (
       <BeginOrCancel
+        key={agent?.family} // the settings show one agent after the other in this place
         runs={!!busy || waits}
         begin={action === 'install' ? 'Install' : 'Update'}
         title={waits ? 'Do not update now' : undefined}

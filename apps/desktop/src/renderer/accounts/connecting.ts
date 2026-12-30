@@ -66,7 +66,9 @@ export function connectAccount(
   again?: Account,
 ): string {
   const [before] = connects.of(client)
-  if (before && before.step !== 'done' && before.family === family && before.again === (again?.id ?? null)) {
+  // Also with the account that it made, like after a try of that one in Accounts: a new connect would take it away.
+  const isSame = (one: Running) => one.again === (again?.id ?? null) || (again !== undefined && one.made === again.id)
+  if (before && before.step !== 'done' && before.family === family && isSame(before)) {
     void run(client, before, accounts)
     return before.id
   }

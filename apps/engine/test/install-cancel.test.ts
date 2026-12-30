@@ -282,6 +282,21 @@ test.skipIf(process.platform === 'win32')(
     await update(link('2', join(versions, 'current')))
     expect(readlinkSync(program)).toBe(join(versions, '1', 'codex'))
     expect(readFileSync(join(versions, '2', 'codex'), 'utf8')).toBe('half')
+
+    // Where nobody can put it back, like when its folder is gone, that is no error of the system for the user.
+    const folderGoes = `fs.rmSync(${JSON.stringify(dirname(program))}, { recursive: true })`
+    code.now = `const fs = require('node:fs'); ${folderGoes}; console.error('It broke off'); process.exitCode = 1`
+    expect(await install({ what: 'codex', update: true }, options)).toEqual({ ok: false, output: 'It broke off' })
+    mkdirSync(dirname(program))
+    symlinkSync('../versions/1/codex', program)
+    code.now = works(folder, folderGoes)
+    const updating = install({ what: 'codex', update: true }, options)
+    await started(folder)
+    await cancelInstall(folder, 'codex')
+    expect(await updating).toEqual({
+      ok: false,
+      output: 'The update was cancelled, but Codex is gone. Install it again.',
+    })
   },
 )
 
@@ -445,6 +460,26 @@ test.skipIf(process.platform === 'win32')(
     script.now = installer(`printf 'half' > "${place}"; echo 'Write Error' >&2; exit 1`)
     expect(await run()).toMatchObject({ ok: false, output: 'Write Error' })
     expect(existsSync(place)).toBe(false)
+
+    // What an installer says is whole stays, also when this computer does not start it, like where a virus scanner holds
+    // it until the user allows it. Who installs it once more gets a new one.
+    script.now = installer(`printf 'blocked' > "${place}"`)
+    const blocked = { ok: false, output: 'This computer does not start it.' }
+    expect(await install({ what: 'antigravity' }, { ...options, afterChange: async () => blocked })).toEqual(blocked)
+    expect(readFileSync(place, 'utf8')).toBe('blocked')
+    script.now = installer(copiesWhole)
+    await run()
+    expect(readFileSync(place, 'utf8')).toBe(whole)
+
+    // A script is never of that installer: somebody wrote it, so it stays, whatever becomes of the installer.
+    const own = '#!/bin/sh\nexit 3\n'
+    writeFileSync(place, own)
+    for (const next of [installer(copiesWhole), 'exit 1']) {
+      script.now = next
+      await run()
+      expect(readFileSync(place, 'utf8')).toBe(own)
+    }
+    rmSync(place)
 
     // One that starts is never taken away, also when another one that does not start comes first.
     const first1 = join(home, 'first')

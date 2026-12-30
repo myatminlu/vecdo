@@ -163,6 +163,10 @@ const SETTINGS = {
   },
 }
 
+/** Whether a file is a script, by how it begins, however big it is. */
+const isScript = (file: string): boolean =>
+  readItself(file, { limit: Number.MAX_SAFE_INTEGER, most: 2 })?.toString() === '#!'
+
 /**
  * Antigravity through `agy acp`, the way Google offers for other apps. Its login is in the keychain of the computer, so
  * there is only one. Everything else is in a folder of ours.
@@ -385,11 +389,11 @@ export class AntigravityAdapter implements AgentAdapter {
   /**
    * The installer of Google copies agy straight to its place, and does nothing once a file is there, as read in both of
    * its scripts on 2026-12-30: the half of one, as a cancel, a restart, a full disk or a power cut leaves it, would count
-   * as installed for ever.
+   * as installed for ever. A script there is none of it: agy is a program, so somebody wrote that one themselves.
    */
   async removeHalf(): Promise<void> {
     const place = this.#place()
-    if (!place || !lstatSync(place, { throwIfNoEntry: false })?.isFile()) return
+    if (!place || !lstatSync(place, { throwIfNoEntry: false })?.isFile() || isScript(place)) return
     const starts = await detectCli('agy', place).then(
       (found) => found !== null,
       () => false,

@@ -487,7 +487,10 @@ function AccountLine({
           <SignInFailed
             failed={failed}
             family={account.family}
-            onAgain={() => begin(failed.method)}
+            onAgain={() => {
+              begin(failed.method)
+              moreButton.current?.focus()
+            }}
             onClose={() => {
               forgetFailed(account.id)
               moreButton.current?.focus()

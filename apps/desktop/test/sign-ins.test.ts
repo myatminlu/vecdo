@@ -369,6 +369,8 @@ test.each([
     expect(asked('account.login')).toEqual([{ id: claude.id }, { id: claude.id }])
     expect(alerts()).toEqual([])
     expect(document.body.textContent).toContain('Waiting for your browser')
+    // The button that was pressed is gone, and the keys stay in the row.
+    expect(document.activeElement?.tagName).toBe('BUTTON')
     await act(async () => answers[1]?.({ ...claude, info: signedIn as Account['info'] }))
     await back()
     expect(alerts()).toEqual([])

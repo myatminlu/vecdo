@@ -11,15 +11,22 @@ import { browser, startNotes } from './notes-server.ts'
 
 const left = timeLeft()
 
-/** An engine with the server that wants a sign-in, whose pages do nothing in the browser until a test goes on in one. */
-async function setup({ before }: { before?: (path: string) => unknown } = {}) {
+/**
+ * An engine with the server that wants a sign-in, whose pages do nothing in the browser until a test goes on in one.
+ * `opening`: until then what opens the browser runs.
+ */
+async function setup({ before, opening }: { before?: (path: string) => unknown; opening?: Promise<void> } = {}) {
   const secrets = memorySecrets()
   const pages: string[] = []
+  const openBrowser = async (url: string) => {
+    pages.push(url)
+    await opening
+  }
   const echo = echoAdapter()
   const engine = await startEngine(
     join(temporaryFolder(), 'data'),
     { echo, claude: echo, codex: echo, antigravity: echo },
-    { secrets, openBrowser: async (url) => void pages.push(url) },
+    { secrets, openBrowser },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -141,6 +148,20 @@ test('a server that does not answer keeps nobody waiting, and opens no page afte
   answers.resolve()
   await aWhile()
   expect(pages).toEqual([])
+})
+
+test('nobody waits for what opened the browser, which may run for as long as that does, as on Linux', async () => {
+  const { client, id, opened, cancel } = await setup({ opening: new Promise(() => {}) })
+  const first = client.request('mcp.login', { id })
+  await opened()
+  await cancel()
+  expect(await first).toMatchObject({ status: 'login' })
+  // Nor the one that takes its place, or the end of the engine.
+  const second = client.request('mcp.login', { id })
+  await opened(2)
+  client.request('mcp.login', { id }).catch(() => {})
+  await opened(3)
+  expect(await second).toMatchObject({ status: 'login', signingIn: true })
 })
 
 test('a server that is removed ends its sign-in, and nothing of it stays', async () => {

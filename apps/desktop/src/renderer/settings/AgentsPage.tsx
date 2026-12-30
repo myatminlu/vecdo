@@ -252,6 +252,7 @@ function AccountRow({
       onAgain={() => {
         begin(failed.method)
         if (!open) onToggle() // the open row says how far it is
+        head.current?.focus()
       }}
       onClose={() => {
         forgetFailed(account.id)

@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -1132,9 +1133,12 @@ class Login implements OAuthClientProvider {
   }
 
   async redirectToAuthorization(url: URL): Promise<void> {
-    if (!this.#state) throw new LoginNeeded()
-    this.#signal?.throwIfAborted()
-    await this.#options.openBrowser(url.href)
+    const signal = this.#signal
+    if (!this.#state || !signal) throw new LoginNeeded()
+    signal.throwIfAborted()
+    // What opens the browser can run for as long as that does, like `xdg-open` of Linux where none was open yet.
+    await Promise.race([this.#options.openBrowser(url.href), once(signal, 'abort')])
+    signal.throwIfAborted()
   }
 
   saveCodeVerifier(verifier: string): void {

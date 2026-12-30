@@ -302,7 +302,9 @@ async function installCli(
     const result = ran.ok ? await refreshed(ran) : ran
     if (result.ok) return result
 
-    await adapter.removeHalf?.().catch(() => {}) // held by something: the next installer tries again
+    // One that is whole, as its installer says, stays also when this computer does not start it: a virus scanner may hold
+    // it, and the user allow it there.
+    if (!ran.ok) await adapter.removeHalf?.().catch(() => {}) // held by something: the next installer tries again
     let now = await look()
     let isBack = false
     if (!works(now) && (await kept?.putBack())) {

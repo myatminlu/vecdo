@@ -583,6 +583,11 @@ test('why the sign-in of a box failed stands in Accounts too, and a new try ther
   await conversation(one, 'Ship it')
   expect(document.querySelector('[role="alert"]')).toBeNull()
   expect(line()).toContain('Waiting for your browser')
+  // Tried again in the box now, it is still the same account, which does not go for another one.
+  const [account] = one.kept()
+  await press('Try again')
+  expect(one.asked('account.remove')).toEqual([])
+  expect(one.kept()).toEqual([account])
   await act(async () => one.signIn('claude').back())
   expect(one.kept()).toHaveLength(1)
   expect(one.kept()[0]?.info?.signedIn).toBe(true)

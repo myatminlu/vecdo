@@ -50,8 +50,12 @@ function linkBack(path: string, target: string, file: string): boolean {
       return false // what it led through is gone
     }
   }
-  linkOwn(path, leads() ? target : file, { root: dirname(path) })
-  return true
+  try {
+    linkOwn(path, leads() ? target : file, { root: dirname(path) })
+    return true
+  } catch {
+    return false // its folder is gone, or nobody may write there
+  }
 }
 
 /**

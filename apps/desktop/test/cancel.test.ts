@@ -147,6 +147,26 @@ test.each(SCREENS)(
   },
 )
 
+test('Settings: "Cancelling…" stands at the agent whose Cancel was pressed, and not at the next one', async () => {
+  const cancelled: unknown[] = []
+  const client = {
+    request: async (method: string, params: unknown) => {
+      if (method === 'agent.list')
+        return (['claude', 'codex'] as const).map((family): Agent => ({ ...HERE, family, maintenance: 'update' }))
+      if (method !== 'agent.cancelUpdate') return []
+      cancelled.push(params)
+      return new Promise(() => {})
+    },
+  } as unknown as EngineClient
+  await show(settingsPage(client))
+  await press('Cancel')
+  expect(buttons()).toContain('Cancelling…')
+  await press('Codex')
+  expect(buttons()).not.toContain('Cancelling…')
+  await press('Cancel')
+  expect(cancelled).toEqual([{ what: 'claude' }, { what: 'codex' }])
+})
+
 test('a Cancel that comes when the installer is done says what is so: it is installed', async () => {
   const { client, end } = engine(MISSING)
   await show(accountsPage(client))
