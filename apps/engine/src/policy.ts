@@ -12690,14 +12690,18 @@ function givenHere(args: readonly string[], at: Place): GivenHere {
 
 /**
  * The values of a variable where the line uses it: without the one that it had before, as `valuesFor` counts it, where the
- * line begins with what sets it, like H=shop-1 in `H=shop-1; ssh $H uptime`.
+ * line begins with what sets it, like H=shop-1 in `H=shop-1; ssh $H uptime`. `null` for one that the line does not set:
+ * the shell of the user may give it something else than the engine has, and what is in it may be a key.
  */
 function valuesNow(name: string, at: Place): readonly string[] | null {
   const values = valuesFor(name, at)
-  if (values === null || !setsAtOnce(name, at.line ?? '')) return values
+  if (values === null) return null
   const set = values.filter((value) => value !== (process.env[name] ?? ''))
-  return set.length > 0 ? set : values
+  if (setsAtOnce(name, at.line ?? '')) return set.length > 0 ? set : values
+  return set.length > 0 || OF_EVERY_SYSTEM.test(name) ? values : null
 }
+/** Variables that every shell has, with nothing secret in them. */
+const OF_EVERY_SYSTEM = /^(HOME|PWD|USER|LOGNAME|SHELL|LANG|TMPDIR)$/
 
 /** Whether a line begins with name=…, after nothing but others of these, each with a value that stands there itself. */
 function setsAtOnce(name: string, line: string): boolean {

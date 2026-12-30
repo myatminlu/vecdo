@@ -334,6 +334,23 @@ const ip: Shows = (args) => {
   )
 }
 
+/**
+ * Programs that ask another computer, which gets each word of theirs. So these stand in the line itself: a variable of
+ * the server may be a password, and what find puts in the place of {} is a name there.
+ */
+const ASKS_ANOTHER = split('curl wget dig host nslookup ping traceroute getent openssl')
+const asksAnother = (program: string, args: readonly string[]) =>
+  ASKS_ANOTHER.has(program) && (program !== 'openssl' || args[0] === 's_client')
+/** Whether a text has a variable of the server in it, but for what every system says of itself. */
+export const isOfServer = (text: string): boolean =>
+  /\$(?!\{?(?:HOME|USER|LOGNAME|HOSTNAME|PWD|OLDPWD)\b)\{?\w/.test(text)
+/** Whether a program tells another computer more than what stands in its words. */
+export const tellsMore = (program: string, args: readonly string[]): boolean =>
+  asksAnother(program, args) && args.some((arg) => arg.includes('{}') || isOfServer(arg))
+/** Whether a program sends what comes in to another computer. */
+export const sendsInput = (program: string, args: readonly string[]): boolean =>
+  asksAnother(program, args) && takesInput(program, args)
+
 const CURL_ALONE =
   /^(-[sSfkLIigv46#]+|--(silent|show-error|fail|insecure|location|head|include|get|verbose|compressed|http1\.1|http2|ipv4|ipv6|no-progress-meter|fail-with-body))$/
 const CURL_VALUED =
@@ -343,6 +360,28 @@ const CURL_FILES = /^--(output|dump-header)$/
 /** The addresses of pages, also without http://, where curl guesses from these first names that it is no page. */
 const CURL_PAGE =
   /^(?:https?:\/\/\S+|(?!(?:ftp|dict|ldap|imap|smtp|pop3)\.)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?(?:\/\S*)?)$/i
+/** Where a cloud tells each of its servers their own keys, also by the number of that address in another form. */
+const TELLS_KEYS =
+  /^(?:https?:\/\/)?(?:[^/?#]*@)?(?:169\.254\.|100\.100\.100\.200|\[(?!::1\])|0[x\d]|\d+(?:[:/?#]|$)|metadata\b|instance-data\b)/i
+/** Words with which an address says itself that asking for it does something, or shows a password or a key. */
+const SAYS_MORE = split(
+  `abort approve cancel charge clean cleanup clear delete deploy destroy disable drain drop enable erase exec execute
+  flush install kill logout migrate nuke overwrite pause pay publish purge quit reboot redeploy refund reload remove
+  reset restart restore resume revoke rollback rotate send shutdown signout stop suspend terminate trigger truncate
+  uninstall wipe apikey apikeys credential credentials env passwd password passwords secret secrets token tokens`,
+)
+/** Whether the address of a page only shows it, by what stands behind its server. */
+function showsPage(address: string): boolean {
+  if (!CURL_PAGE.test(address) || TELLS_KEYS.test(address)) return false
+  const behind = address.replace(/^(?:https?:\/\/)?[^/?#]*/i, '')
+  // A letter that is written as its number hides a word.
+  if (/%[4-7][\da-f]/i.test(behind)) return false
+  const words = behind
+    .replace(/([a-z])(?=[A-Z])/g, '$1 ')
+    .toLowerCase()
+    .split(/[^a-z]+/)
+  return !words.some((word) => SAYS_MORE.has(word) || /^(?:quit|abort){2,}$/.test(word))
+}
 /** curl of a page, whose answer it shows or throws away: nothing that it sends, saves or reads its options from. */
 const curl: Shows = (args) => {
   let pages = 0
@@ -351,7 +390,7 @@ const curl: Shows = (args) => {
     const arg = args[n] ?? ''
     if (CURL_ALONE.test(arg)) continue
     if (!isOption(arg)) {
-      if (!CURL_PAGE.test(arg)) return false
+      if (!showsPage(arg)) return false
       pages++
       continue
     }
@@ -440,8 +479,9 @@ const SHOWS: Record<string, Shows> = {
   // What asks another computer sends it its words, so each of them is known.
   getent: (args) =>
     known(args) && /^(ahosts\w*|ethers|group|hosts|networks|passwd|protocols|rpc|services)$/.test(args[0] ?? ''),
-  dig: known,
-  host: known,
+  // Never -f, which asks for each line of a file, nor -k and -y with a key.
+  dig: only(/^-[46hruv]+$|^-[bcpqtx]\S*$/),
+  host: only(/^-[46CTUVadilrsvw]+$|^-[NRWcmpt]\S*$/),
   nslookup: (args) => known(args) && others(args).length > 0,
   ping: (args) => args.some((arg) => /^-c\d*$/.test(arg)) && only(/^-(c|i|W|w|s|t|I)\d*$|^-[46nqO]+$/)(args),
   traceroute: only(/^-[46nIT]+$|^-[mqwp]\d*$/),
@@ -450,9 +490,11 @@ const SHOWS: Record<string, Shows> = {
     known(args) &&
     args.some((arg) => /^(-q?O-|--spider|--output-document=-)$/.test(arg)) &&
     args.every((arg) =>
-      /^(-q?O-|-q|-S|--spider|--quiet|--output-document=-|--server-response|--no-verbose|--no-check-certificate|--timeout=\d+|https?:\/\/\S+)$/.test(
-        arg,
-      ),
+      isOption(arg)
+        ? /^(-q?O-|-q|-S|--spider|--quiet|--output-document=-|--server-response|--no-verbose|--no-check-certificate|--timeout=\d+)$/.test(
+            arg,
+          )
+        : /^https?:/.test(arg) && showsPage(arg),
     ),
   jq: (args) =>
     known(args) && !args.some((arg) => /^-[a-zA-Z]*[fL]|^--(from-file|library-path)|\$ENV|\benv\b/.test(arg)),
@@ -478,6 +520,8 @@ const SHOWS: Record<string, Shows> = {
   parted: (args) => args.join(' ') === '-l',
   tar: (args) =>
     /^-?[vzjJfa]*t[vzjJfa]*$/.test(args[0] ?? '') &&
+    // host:file is one of another computer, to which it signs in.
+    !args.some((arg) => /^[^/]+:/.test(arg)) &&
     only(/^-[tvzjJfa]+$|^--(gzip|zstd|xz|bzip2|wildcards|numeric-owner)$/)(args),
   ...{ gzip: packs, gunzip: packs, xz: packs, unxz: packs, bzip2: packs, bunzip2: packs, zstd: packs, unzstd: packs },
   zstdcat: only(/^-[qvT0-9]+$/),

@@ -18,13 +18,16 @@ import {
 import { CUT, sumAt } from './shell-sums.ts'
 import {
   isHarmlessName,
+  isOfServer,
   knowsWords,
   kubectlWords,
+  sendsInput,
   showsAlways,
   showsSome,
   showsWith,
   split,
   takesInput,
+  tellsMore,
   UNKNOWN,
 } from './shows-only.ts'
 import { clientEffect, clientEscapes, isUnseen } from './sql.ts'
@@ -492,7 +495,8 @@ export function inputsHere(call: Call, valuesOf: ValuesHere, piped: string | nul
     const isWord = word !== stdin && call.marked?.has(word) === true
     const marked = expands ? inHeredoc(stdin) : isWord ? markedOf(call, word) : asText(word)
     const texts = marked === null ? null : textsOf(marked, valuesOf, false)
-    return texts?.map((text) => ({ text: `${text}\n` })) ?? ['unknown']
+    // One with something in it that nobody can read first, like $(cat .env), is no text of the line.
+    return texts?.map((text) => (text.includes(UNKNOWN) ? 'unknown' : { text: `${text}\n` })) ?? ['unknown']
   }
   if (inputs.length > 0) return inputs.every((file) => file === '/dev/null') ? ['nothing'] : ['unknown']
   if (!call.piped) return ['nothing']
@@ -798,10 +802,15 @@ function ofProgram(line: Line, words: readonly string[], call: Call, input: Come
     const ways = given(line, args, call)
     if (program === 'find') ofFind(line, ways, args, shown)
     else if (/^(mkdir|chmod)$/.test(program)) line.makes.push({ words: [...words], by: shown })
-    else if (!showsSome(program) || !ways?.every((way) => showsWith(program, way)))
+    else if (!showsSome(program) || !ways?.every((way) => showsThere(program, way)))
       ofOther(line, words, { ways, input, shown })
+    else if (sendsInput(program, args) && input !== 'nothing' && (typeof input !== 'object' || isOfServer(input.text)))
+      found.other ??= shown
   }
 }
+
+/** Whether a program there only shows something, and tells no other computer what is on that one. */
+const showsThere = (program: string, args: readonly string[]) => showsWith(program, args) && !tellsMore(program, args)
 
 /** A program that is not known to only read with these words. */
 function ofOther(
@@ -1016,7 +1025,7 @@ function ofFind(line: Line, ways: readonly string[][] | null, args: readonly str
         const end = words.findIndex((each, at) => at > n && /^[;+]$/.test(each))
         const [path = '', ...rest] = words.slice(n + 1, end < 0 ? undefined : end)
         const program = isScript(path) ? '' : programOf(path)
-        if (showsWith(program, rest)) continue
+        if (showsThere(program, rest)) continue
         if (deletesThere(program, rest)) found.deletes ??= shown
         else if (program === '' || SHELLS.has(program) || runsUnread(program, rest)) found.unread ??= shown
         else found.over ??= shown
