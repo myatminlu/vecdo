@@ -71,6 +71,7 @@ import {
 import { kubectlWords, UNKNOWN } from './shows-only.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, type Fill, isUnseen } from './sql.ts'
 import { knowsHost } from './ssh-hosts.ts'
+import { temporaryOf } from './temporaries.ts'
 import {
   keptForLater,
   REGISTERED,
@@ -781,14 +782,20 @@ function lineConcerns(
   })
 }
 
-/** Takes out what stands there already, as a call was judged for more than one place. */
+/**
+ * Takes out what stands there already, as a call was judged for more than one place: also where only one of them says
+ * how the same is done in another way, which then counts for it.
+ */
 function keepOnce(found: Concern[]): void {
-  const known = new Set<string>()
-  const each = found.filter(({ notAlone: _, ...concern }) => {
+  const known = new Map<string, Concern>()
+  for (const one of found) {
+    const { notAlone: _, way, ...concern } = one
     const said = JSON.stringify(concern)
-    return !known.has(said) && known.add(said)
-  })
-  found.splice(0, found.length, ...each)
+    const before = known.get(said)
+    if (!before) known.set(said, one)
+    else if (way && !before.way) known.set(said, { ...before, way })
+  }
+  found.splice(0, found.length, ...known.values())
 }
 
 /** What Vecdo cannot read as one that is asked every time, whatever `Concern.unread` would let pass, and why (`Still`). */
@@ -10749,7 +10756,14 @@ function findGitConfigFiles(folder: string): ReturnType<typeof settingsFrom>['fo
   return settingsFrom(start, readSmall).found
 }
 
-const git: Rule = (all, start) => {
+/** What git does that is asked, and where it may be in a throwaway repository, how Vecdo can tell that. */
+const git: Rule = (all, at) => {
+  const found = ofGit(all, at)
+  if (found === null || Array.isArray(found) || !THROWN.has(found.title) || !mayBeThrown(all, at)) return found
+  return { ...found, way: 'plain' }
+}
+
+const ofGit: Rule = (all, start) => {
   // An alias by what it stands for, like git p origin main with alias.p = push --force.
   const aliased = gitAliased(all, start)
   let args = aliased
@@ -10779,6 +10793,9 @@ const git: Rule = (all, start) => {
     start.fed === undefined &&
     !at.unsure
   const kept = (concern: Concern, goes: Goes | null): Concern => (same && goes ? { ...concern, goes } : concern)
+  // A repository that is thrown away: what git does to its branches, its history and its files takes away no more than a
+  // command that deletes it.
+  if (OWN_HISTORY.has(command) && aliased === all && start.fed === undefined && isThrowaway(all, start)) return null
   if (CHANGES_CHECKOUT.has(command) && isOfUser(at) && (configured || !forwardToServer(command, rest, at))) {
     return history('Change your own checkout of the project?')
   }
@@ -11196,6 +11213,117 @@ function forwardToServer(command: string, args: string[], at: Place): boolean {
   }
   if (command !== 'merge' || refs.length === 0 || current === null) return false
   return refs.every((ref) => remotes.some((remote) => ref === `${remote}/${current}`))
+}
+
+/** What git does to the branches, the history and the files of a repository, and to nothing else. */
+const OWN_HISTORY = new Set(['switch', 'checkout', 'branch', 'update-ref', 'reflog', 'gc', 'stash'])
+/** What is asked of it that no longer is in a throwaway repository. */
+export const THROWN: ReadonlySet<string> = new Set([
+  ...['Work directly on the main branch?', 'Delete or move a branch?', 'Rewrite the git history?'],
+  ...['Delete the git history that is needed to undo?', 'Delete stashed changes?'],
+])
+/** The settings that a command may give git which say nothing of where its repository or its files are. */
+const NO_PLACE =
+  /^(user\.(name|email)|init\.defaultbranch|(commit|tag)\.gpgsign|advice\.\w+|core\.(quotepath|autocrlf))$/i
+/** The variables of git that may say where its repository, its files or its settings are: all but a few. */
+const PLACES_OF_GIT = /\bGIT_(?!(?:AUTHOR|COMMITTER)_|(?:SEQUENCE_)?EDITOR|PAGER|TERMINAL_PROMPT|ASKPASS|SSH)/
+
+/**
+ * Whether git works in a throwaway repository: one that lies in a temporary folder with its branches and its history,
+ * so that a command may delete all of it without a question. Never one of the task or its project, also where these are
+ * in a temporary folder, nor a worktree of another one, whose branches are elsewhere. Every folder that the line may
+ * mean has to be one that is there now, as git works in the folder of before where a cd fails, and nothing before it in
+ * the line may put another one in its place. `all`: the words of git with its options.
+ */
+function isThrowaway(all: readonly string[], at: Place): boolean {
+  const context = judgedNow()
+  if (
+    !context ||
+    at.dialect !== 'sh' ||
+    Object.keys({ ...process.env, ...at.env }).some((name) => PLACES_OF_GIT.test(name))
+  )
+    return false
+  let folders = foldersAfterCd(at, context.lineList[0] ?? '')
+  for (let n = 0; all[n]?.startsWith('-'); n++) {
+    const option = all[n] ?? ''
+    if (option === '-C') folders = foldersNamed(all[++n] ?? '', folders, at)
+    else if (option === '-c') {
+      if (!NO_PLACE.test((all[++n] ?? '').split('=')[0] ?? '')) return false
+    } else if (option !== '-P' && option !== '--no-pager') return false
+  }
+  if (!folders?.every((folder) => isThrown(folder, at))) return false
+  const own = context.running.at(-1)
+  return (
+    !context.lineList.some((line) => PLACES_OF_GIT.test(line)) &&
+    !context.calls.some(({ call }) => call !== own && (!own || !runsAfter(call, own)) && replacesFolders(call))
+  )
+}
+
+/** Whether git may work in a temporary folder there, as far as the words of the line say it. */
+function mayBeThrown(all: readonly string[], at: Place): boolean {
+  const [first, folder = ''] = all
+  if (first === '-C' ? /[$`]/.test(folder) : at.unsure) return true
+  const place = first === '-C' ? placeOf(folder, at) : at.folder
+  return isTemporary(place) && !isOfTask(gitFolders(real(place))?.common ?? place, at)
+}
+
+/** Whether a git folder, or a folder without one, is that of a repository of the task, or in a folder of it. */
+function isOfTask(path: string, at: Place): boolean {
+  const common = real(path)
+  return at.workspace.some((task) => isInside(common, task) || real(gitFolders(task)?.common ?? task) === common)
+}
+
+/** The folders that a path in a command may name from others, `null` when Vecdo cannot tell all of them. */
+function foldersNamed(path: string, from: readonly string[] | null, at: Place): string[] | null {
+  const paths = /[$`]/.test(path) ? deletedBy(path, at) : [path]
+  if (!paths?.every((one) => plainPath(one, at) && !/^[~-]/.test(one))) return null
+  if (paths.every((one) => isAbsolute(one))) return paths
+  return from && paths.flatMap((one) => from.map((folder) => resolve(folder, one)))
+}
+
+/**
+ * The folders where a call of the line of the agent, `own`, runs: also after cd "$X", of which `Place` says only that it
+ * is one that Vecdo does not know, where that is the one thing in the line that goes anywhere. Else `null`.
+ */
+function foldersAfterCd(at: Place, own: string): string[] | null {
+  if (at.line !== own) return null
+  if (!at.unsure) return [at.folder]
+  const moves = callsIn(own).flatMap((call) => moveOf(call, 'sh') ?? [])
+  const names = moves.length === 1 && moves[0]?.name === 'cd' && !moves[0].maybe ? namesIn(moves[0].rest, 'sh') : []
+  return names.length === 1 ? foldersNamed(names[0] ?? '', [at.folder], { ...at, unsure: false }) : null
+}
+
+/** See `isThrowaway`, for one folder: by where the system finds what git reads and changes there. */
+function isThrown(folder: string, at: Place): boolean {
+  const found = isFolder(folder) ? gitFolders(real(folder)) : null
+  const common = found && real(found.common)
+  if (!common || !isTemporary(common)) return false
+  return (
+    ['HEAD', 'config', 'packed-refs', 'logs', 'refs', join('refs', 'heads')].every((name) =>
+      isWithin(common, real(join(common, name))),
+    ) &&
+    !/^\s*worktree\s*=/im.test(read('config', common) ?? '') &&
+    !isOfTask(common, at) &&
+    !at.workspace.some((task) => isInside(task, dirname(common)))
+  )
+}
+
+/** Whether a command may take a folder or a git folder away, or put another one there, like a worktree of the project. */
+function replacesFolders(call: Call): boolean {
+  const { path, args } = ownWords(call).ran
+  const name = programOf(path)
+  const has = (pattern: RegExp) => args.some((arg) => pattern.test(arg))
+  if (/^(g?mv|g?ln|rsync|ditto|g?tar|bsdtar|unzip|g?rmdir|trash)$/.test(name)) return true
+  if (/^g?(rm|cp)$/.test(name) && has(/^(-\w*[rRa]|--(recursive|archive)$)/)) return true
+  if (name === 'git')
+    return (
+      has(/^(submodule|--(separate-)?git-dir\b.*)$|core\.worktree/i) ||
+      (has(/^worktree$/) && has(/^(add|move|repair)$/))
+    )
+  // A file .git leads to a repository elsewhere.
+  return [...(call.outputs ?? []), ...(KEEPS_FILES.has(name) ? [] : args)].some((word) =>
+    /(^|\/)\.git(\/|$)/.test(word),
+  )
 }
 
 /** The git folder of the checkout or worktree that a folder is in, the folder with its settings, and its top folder. */
@@ -12878,7 +13006,7 @@ function valuesDeleted(name: string, lines: readonly string[], at: Place, depth:
     }
   }
   // Nothing guards the folders outside the task where no variable is as the data guard gives it.
-  if (name === 'TMPDIR') values.push(process.env.TMPDIR ?? (at.computer === false ? tmpdir() : ''))
+  if (name === 'TMPDIR') values.push(temporaryOf(at.workspace) ?? (at.computer === false ? tmpdir() : ''))
   else if (!sets) return null
   else if (!setFirst(at.line ?? '', at).has(name) && !onlyInItsLoops(name, at.line ?? ''))
     values.push(process.env[name] ?? '')

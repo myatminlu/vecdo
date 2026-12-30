@@ -108,14 +108,10 @@ const heldElse =
     held ? RUNS : judge(concern, held)
 
 /** What Vecdo keeps first, when the command says itself exactly what goes. */
-const keptFirst: Judge = ({ goes }) =>
+const keptFirst: Judge = ({ goes, way = 'alone' }) =>
   goes
     ? KEPT
-    : critical(
-        'unkept',
-        'Vecdo cannot tell from the command alone exactly what goes, so it keeps nothing first.',
-        'alone',
-      )
+    : critical('unkept', 'Vecdo cannot tell from the command alone exactly what goes, so it keeps nothing first.', way)
 
 /** A forced push of the branch of the task, never one over a branch that others work on. */
 const forcedPush: Judge = (concern, held) =>
@@ -323,6 +319,11 @@ const byItsName: Judge = ({ rule = '' }) => {
 }
 
 const cannotKeep = theirs('unkept')
+/** Of the history of a repository, but of one that is thrown away, where the command can say that it is one. */
+const ofRepository =
+  (kind: Critical, why?: string): Judge =>
+  ({ way }) =>
+    critical(kind, why, way)
 const COMMANDS: Record<string, Judge> = {
   [UNREADABLE]: unreadOne,
   [CHANGED_GIT]: unreadOne,
@@ -370,12 +371,12 @@ const COMMANDS: Record<string, Judge> = {
   'Delete stashed changes?': keptFirst,
   'Push and overwrite what is on the server?': forcedPush,
   'Delete or overwrite branches on the server?': cannotKeep,
-  'Rewrite the git history?': cannotKeep,
-  'Delete the git history that is needed to undo?': cannotKeep,
+  'Rewrite the git history?': ofRepository('unkept'),
+  'Delete the git history that is needed to undo?': ofRepository('unkept'),
   'Change or delete the git history of the project?': cannotKeep,
   'Change your own checkout of the project?': theirs('main', 'It changes your own checkout, where you may be working.'),
   'Change the main branch?': theirs('main', 'It changes the main branch.'),
-  'Work directly on the main branch?': theirs('main', 'It would work on the main branch itself.'),
+  'Work directly on the main branch?': ofRepository('main', 'It would work on the main branch itself.'),
   'Change where git sends the work?': theirs('main', 'Later pushes would go to another place.'),
   'Push its own branch?': runs,
   [PUSH_ELSEWHERE]: ({ apart }) =>

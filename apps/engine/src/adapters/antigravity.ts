@@ -20,7 +20,7 @@ import {
   type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
-  guardFor,
+  inGuard,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -306,7 +306,7 @@ export class AntigravityAdapter implements AgentAdapter {
       // The one login of Antigravity for the whole computer, which every agent of it may read, where agy keeps no login of
       // the account's own (on Windows): there the login of the user's own agy is no login of the agent.
       const logins = appData ? [] : this.loginFiles()
-      server = connect(guardFor(this.#options.guard, input)(command, writable, [], logins), input.cwd, {
+      server = connect(inGuard(this.#options.guard, input, command, writable, [], logins), input.cwd, {
         ...envOf(input),
         ...fileStore(appData),
       })

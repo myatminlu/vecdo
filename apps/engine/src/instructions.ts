@@ -20,6 +20,7 @@ import type {
 } from '@vecdo/protocol'
 import { answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
+import { THROWN } from './policy.ts'
 import { bytesInWords } from './trash.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
@@ -1518,14 +1519,19 @@ const WRITES_OVER = /\? It may write over data there\.$|^Copy files to another c
 const AS_NEW_FILE =
   "Nothing of this has run: it may write over a file on the other computer, and nothing brings back what was in it. Where it is a new file with data, like a backup, let the shell there keep each file that is there already, with its path written out, in a folder for copies, and with nothing else in the line: ssh shop-1 'set -C && cat > /srv/backups/2026-12-30.sql.gz' < shop.sql.gz. What has to change a file that is there is the user's: leave it out, go on with the rest, and say so in your final answer."
 
+/** The same of what git does in a repository that may be one in a temporary folder (`THROWN` in policy.ts). */
+const IN_THROWAWAY =
+  "Nothing of this has run: it changes the main branch, a branch or the history of a repository, and Vecdo cannot tell that it is one that you made in your temporary folder to try something, whose branches lie there too. Where it is, that needs nobody: make the repository in one command, and name it in the next one by its whole path, like git -C /tmp/demo/repo branch -D try. In the repository of the project it is the user's: leave it out, go on with the rest, and say so in your final answer."
+
 /**
  * How an agent is told to do something in another way first, so that nobody has to be asked. `full`: with full
  * permission. `title`: what the question is.
  */
-export const wayWords = (way: Way, full = false, title = ''): string =>
-  way === 'plain' && WRITES_OVER.test(title)
-    ? AS_NEW_FILE
-    : `Nothing of this has run: ${NOT_THIS_WAY[way][full ? 'full' : 'else']}. ${THIS_WAY[way]}`
+export const wayWords = (way: Way, full = false, title = ''): string => {
+  if (way === 'plain' && WRITES_OVER.test(title)) return AS_NEW_FILE
+  if (way === 'plain' && THROWN.has(title)) return IN_THROWAWAY
+  return `Nothing of this has run: ${NOT_THIS_WAY[way][full ? 'full' : 'else']}. ${THIS_WAY[way]}`
+}
 
 /**
  * What an agent reads as the answer to its question when it is not the user's, so that it does not tell them that they
