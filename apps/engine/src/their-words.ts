@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import type { Passed, TextChip, Turn } from '@vecdo/protocol'
-import { answerSubject, wordsSubject, writerOf } from '@vecdo/protocol'
+import { answerSubject, CONTINUE, wordsSubject, writerOf } from '@vecdo/protocol'
 import type { Checker } from './checker.ts'
 import { type Critical, DONE_BY } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
@@ -166,8 +166,11 @@ interface Said extends Whose {
   wrote: string
   /** Whether it replies to a message in another task than the one that hears it. */
   isToAnother: boolean
-  /** They wrote it to Vecdo Bot after what that passed on to a task of theirs, and it did not pass this on. */
-  isBeside?: boolean
+  /**
+   * Why it asks for nothing here, and may only take back what does (`ASKS_NOT`): they wrote it to Vecdo Bot after what that
+   * passed on to a task of theirs, and it did not pass this on, or no app of theirs signed it, like a long one.
+   */
+  onlyBack?: keyof typeof ASKS_NOT
   /** Whether they wrote it in the chat of the task, or to Vecdo Bot, which passed it on to that. */
   isHere: boolean
   /** What an agent had said before their newest words, which may only be "yes" to that. */
@@ -225,7 +228,7 @@ export class TheirWords {
   readonly #checker: Pick<Checker, 'asked'>
   readonly #now: () => number
   /** What the check did not say yes to, until they write something, by the step and their newest words. */
-  readonly #refused = new Map<string, { at: number; why: string; chatId: string; line: string }>()
+  readonly #refused = new Map<string, { at: number; why: string; chatId: string; line: string; of: string }>()
   /** What it let go on a moment ago, which the log may not have yet. */
   #goes: { at: number; turnId: string; chatId: string; line: string }[] = []
   /** The messages of theirs in which the words of agents are told apart, by their ids. */
@@ -244,7 +247,7 @@ export class TheirWords {
     if (!mayGo(step) || !this.#counts(chatId)) return false
     const counts = this.#from(chatId, step)
     // The same that may ask for it once the check looks, or a merge would go on that nobody asked GitHub about.
-    const written = this.#said(chatId, step).filter(({ byVoice, isBeside }) => !byVoice && !isBeside)
+    const written = this.#said(chatId, step).filter(({ byVoice, onlyBack }) => !byVoice && !onlyBack)
     const newest = written.at(-1)
     if (newest) newest.answers = this.#answered(newest).text
     return written.some((one) => whyItCounts(one, counts) === null)
@@ -321,9 +324,9 @@ export class TheirWords {
 
   async #look(turn: Turn, step: TheirStep, said: Said[]): Promise<TheyAsked | { why: string } | null> {
     const { chatId } = turn
-    // What the bot did not pass on asks for nothing here, but may take back what it did.
+    // What the bot did not pass on, or no app of theirs signed, asks for nothing here, but may take back what does.
     const read = said.filter(({ byVoice }) => !byVoice)
-    const written = read.filter(({ isBeside }) => !isBeside)
+    const written = read.filter(({ onlyBack }) => !onlyBack)
     const newest = written.at(-1)
     if (!newest) return null
     const answered = this.#answered(newest)
@@ -343,7 +346,10 @@ export class TheirWords {
       if (isFirst && this.#sinceSeen(chatId, step, newest.saw).length === 0) return { ...saidSo(newest), at: newest.at }
     }
     const { outside } = counts
-    const key = JSON.stringify([chatId, step.line, step.folder ?? null, said.at(-1)?.id, outside?.last ?? 0])
+    // Looked at anew once they write, once the bot passes on what they wrote before, and once what it goes by is otherwise,
+    // like the checks of a merge that they tied to these.
+    const newestOf = [newest.id, said.at(-1)?.id, outside?.last ?? 0]
+    const key = JSON.stringify([chatId, step.line, step.folder ?? null, ...newestOf, step.facts ?? []])
     const before = this.#refused.get(key)
     if (before && this.#now() - before.at < NO_MS) return { why: before.why }
     // Nobody lets go on what nobody sees.
@@ -354,18 +360,22 @@ export class TheirWords {
     const check = await this.#checker.asked(
       turn,
       {
-        words: read.map(({ id, at, shown, own, chatId: of, isToAnother: another, isBeside }) => ({
-          id,
-          at,
-          text: `${isBeside ? NOT_PASSED_ON : this.#to(of, chatId)}${another ? TO_ANOTHER : ''}${shown}`,
-          own,
-        })),
+        words: read.map((one) => {
+          const { id, at, shown, own, chatId: of, isToAnother: another, onlyBack } = one
+          return {
+            id,
+            mayAsk: whyNot(one) === null,
+            at,
+            text: `${onlyBack ? ASKS_NOT[onlyBack].mark : this.#to(of, chatId)}${another ? TO_ANOTHER : ''}${shown}`,
+            own,
+          }
+        }),
         heard: said.flatMap(({ byVoice, at, own }) => (byVoice ? [{ at, text: own }] : [])),
         answered: answered.text,
         what: `A step of a task: ${step.titles.map((title) => title.replace(/\?$/, '')).join(', ')}`,
         exact,
         facts: [
-          ...this.#facts(turn, step, { counts, written, done, newest: newest.at }),
+          ...this.#facts(turn, step, { counts, written, done, newest: newest.at, of: newest.id }),
           ...(read.length > written.length ? [MAY_TAKE_BACK] : []),
           ...(came === null ? [] : [came]),
           ...answered.facts,
@@ -382,7 +392,8 @@ export class TheirWords {
       : `Vecdo did not find in your words that you want exactly this${check.why ? `: ${inLine(check.why, 300)}` : '.'}`
     if (this.#refused.size > 200) this.#refused.clear()
     // Not what only could not be looked at, like without a login: that may be another answer in a moment.
-    if (check.says === 'no' || asks) this.#refused.set(key, { at: this.#now(), why, chatId, line: step.line })
+    if (check.says === 'no' || asks)
+      this.#refused.set(key, { at: this.#now(), why, chatId, line: step.line, of: newest.id })
     return { why }
   }
 
@@ -601,8 +612,11 @@ export class TheirWords {
     const first = Math.min(...passed.keys())
     const isBeside = (id: string, seq: number) => id === bot && !isLed && !passed.has(seq)
     const isHeard = (id: string, seq: number) => !isBeside(id, seq) || seq > first
+    // All since the first that it passed on is there, or a "wait" could be too far back to be read.
+    const since = bot === null || passed.size === 0 ? undefined : this.#store.ownerWordAt(bot, first)?.at
     const wordsIn = (id: string) => {
-      const newest = this.#store.ownerWords(id, WORDS, order?.at)
+      const from = id === bot && since !== undefined ? Math.min(since, order?.at ?? since) : order?.at
+      const newest = this.#store.ownerWords(id, WORDS, from)
       const known = new Set(newest.map(({ seq }) => seq))
       const older = id === bot ? [...passed.keys()].filter((seq) => !known.has(seq)) : []
       return [...older.flatMap((seq) => this.#store.ownerWordAt(id, seq) ?? []), ...newest]
@@ -611,16 +625,22 @@ export class TheirWords {
       .flatMap((id): Said[] => [
         ...wordsIn(id)
           .filter((one) => isNow(one) && isHeard(id, one.seq))
-          .filter((one) => one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text)))
-          .map((one) => ({ one, whose: this.#whose(id, one) }))
-          .map(({ one, whose }) => ({
+          .map((one) => ({ one, isSigned: one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text)) }))
+          // That it goes on says nothing of what: the app writes it at a press of a button.
+          .filter(({ one, isSigned }) => isSigned || one.text !== CONTINUE)
+          .map(({ one, isSigned }) => ({ one, isSigned, whose: isSigned ? this.#whose(id, one) : bare(one.text) }))
+          .map(({ one, isSigned, whose }) => ({
             ...one,
             ...whose,
             wrote: without(one.text, whose.about),
             chatId: id,
             isToAnother: isToAnother(this.#store, { chatId: id, seq: one.seq }, chatId),
             isHere: id === chatId || (id === bot && passed.get(one.seq) === true),
-            ...(isBeside(id, one.seq) ? { isBeside: true } : this.#afterShown({ ...one, chatId: id }, shown)),
+            ...(isBeside(id, one.seq)
+              ? { onlyBack: 'notPassedOn' as const }
+              : isSigned
+                ? this.#afterShown({ ...one, chatId: id }, shown)
+                : { onlyBack: 'notSigned' as const }),
           })),
         ...this.#answersIn(id)
           .filter(isNow)
@@ -763,7 +783,13 @@ export class TheirWords {
   #facts(
     turn: Turn,
     step: TheirStep,
-    { counts, written, done, newest }: { counts: Counts; written: Said[]; done: Passed[]; newest: number },
+    {
+      counts,
+      written,
+      done,
+      newest,
+      of,
+    }: { counts: Counts; written: Said[]; done: Passed[]; newest: number; of: string },
   ): string[] {
     const { chatId } = turn
     const { name, branch, projectId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
@@ -778,7 +804,7 @@ export class TheirWords {
     const no = Math.max(...this.#hears(chatId).map(counts.no))
     const heard = this.#hears(chatId)
     const goes = this.#goesNow(since).filter((one) => this.#hears(one.chatId).some((id) => heard.includes(id)))
-    const refused = [...this.#refused.values()].filter((one) => one.chatId === chatId && one.at >= newest)
+    const refused = [...this.#refused.values()].filter((one) => one.chatId === chatId && one.of === of)
     const set = this.setBefore(chatId, step)
     return [
       `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
@@ -999,10 +1025,24 @@ const ENDED = {
   unknown: 'of which Vecdo does not know how it ended',
 } as const
 
-/** Before what they wrote to the bot after what that passed on to a task, in what the check reads. */
-const NOT_PASSED_ON = '[to Vecdo Bot, which did not pass this on] '
+/** What asks for nothing here and may only take back: how the check reads it, and what they hear of it. */
+const ASKS_NOT = {
+  notPassedOn: {
+    mark: '[to Vecdo Bot, which did not pass this on] ',
+    why: 'You wrote that to Vecdo Bot, which did not pass it on to this task, so it asks for nothing here.',
+  },
+  notSigned: {
+    mark: '[without the signature of their app] ',
+    why: 'Your app did not sign that, like each message that is longer than 4,000 letters, so it asks for nothing.',
+  },
+}
 const MAY_TAKE_BACK =
-  'What Vecdo Bot did not pass on they wrote to it after what it did pass on. It asks for nothing here. But where it says no, stop or wait, and may be meant for this too, what they wrote before it asks for nothing any more.'
+  'What Vecdo Bot did not pass on, or has no signature of their app, like a long message, asks for nothing here. But where it says no, stop or wait, and may be meant for this too, what they wrote before it asks for nothing any more.'
+/** A message that asks for nothing anyway, so nobody has to tell apart whose words are in it. */
+const bare = (text: string): Whose => ({
+  ...{ shown: text, own: text, typed: text, byHand: text },
+  ...{ about: [], seen: [], to: [] },
+})
 
 /**
  * Why words of theirs cannot ask for a step, for them. `null`: they may. It says only what is so: how they get it done
@@ -1011,8 +1051,7 @@ const MAY_TAKE_BACK =
  */
 function whyItCounts(one: Said, counts: Counts): string | null {
   const { no, outside, only, names, namesOnly, orders, speaks, places, exactly, runs, about } = counts
-  if (one.isBeside)
-    return 'You wrote that to Vecdo Bot, which did not pass it on to this task, so it asks for nothing here.'
+  if (one.onlyBack) return ASKS_NOT[one.onlyBack].why
   // Whether a no came after it was looked at with the order itself, in every chat of the task.
   if (one.id === orders.covers) return null
   if (one.at <= no(one.chatId))

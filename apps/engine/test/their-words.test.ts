@@ -133,8 +133,14 @@ function setup({
     shownSteps: () => steps,
     readTurn: (id: string) => turns[id] ?? [],
     getProject: () => ({ name: 'Shop', path: '/home/me/Shop' }),
-    ownerWords: (id: string) => words[id] ?? [],
-    isGranted: ({ what }: { what: string }) => signed && /^(?:words|answer) /.test(what),
+    ownerWords: (id: string, most: number, since: number | null = null) => {
+      const all = words[id] ?? []
+      const newer = since === null ? 0 : all.filter(({ at }) => at >= since).length
+      return all.slice(-(most + newer))
+    },
+    // As an app of theirs signs what they write: nothing that is longer than this.
+    isGranted: ({ what, value = '' }: { what: string; value?: string }) =>
+      signed && value.length <= 4_000 && /^(?:words|answer) /.test(what),
     outsideOf: () => outside,
     listChats: (workspaceId: string) => [{ id: workspaceId.slice('of '.length) }],
     stoppedByUser: (id: string) => stops[id] ?? 0,
@@ -502,6 +508,53 @@ test('what they wrote to the bot since, which it did not pass on, asks for nothi
   const said = ask(word('ခဏရပ်', NOW - 2, { seq: 9, byVoice: true }))
   await said.answer
   expect(said.asked).toHaveBeenCalledTimes(1)
+})
+
+test('what may ask for a step and what may only take it back are told apart, however much they wrote', async () => {
+  const merge = word('merge လုပ်ပါ', NOW - 40, { seq: 7 })
+  const other = word('PR #12 ကို merge လုပ်ပါ', NOW - 30, { seq: 9 })
+  const chatter = Array.from({ length: 14 }, (_, n) => word(`How is it? ${n}`, NOW - 20 + n, { seq: 10 + n }))
+  const line = 'gh pr merge 12 --merge'
+  const title = 'Merge the pull request?'
+  const main = (named: TheirStep['named']) => step('main', { line, title, titles: [title], named })
+  const world = (says: 'yes' | 'no' = 'yes') =>
+    setup({ words: { [BOT]: [merge, other, ...chatter] }, passes: [7], says, names: (given) => given[0]?.id ?? null })
+  const own = world()
+  expect(await own.ask(main(null))).toMatchObject({ words: 'merge လုပ်ပါ' })
+  // All since the first of them is there, also what would else be too far back.
+  const told = own.told()?.words as (Word & { mayAsk: boolean })[]
+  expect(told).toHaveLength(16)
+  expect(told.filter(({ mayAsk }) => mayAsk).map(({ text }) => text)).toEqual(['[to Vecdo Bot] merge လုပ်ပါ'])
+  // A long one has no signature of their app and asks for nothing, but what stands in it is read.
+  const long = setup({
+    words: { [CHAT]: [word('Deploy it.', NOW - 9), word(`${'fine '.repeat(1_000)}ခဏရပ်`, NOW - 5)] },
+    names: (given) => given[0]?.id ?? null,
+  })
+  expect(await long.ask()).toMatchObject({ words: 'Deploy it.' })
+  expect(long.told()?.words.at(-1)).toMatchObject({ mayAsk: false, text: expect.stringMatching(/^\[without .*ခဏရပ်$/) })
+  expect(long.told()?.facts.join('\n')).toContain('what they wrote before it asks for nothing any more')
+  // That of another task stays that of the other task, although they named it to the bot.
+  const theirs = world()
+  expect(await theirs.ask(main({ repo: null, number: 12 } as never))).toHaveProperty('why')
+  expect(theirs.asked).not.toHaveBeenCalled()
+})
+
+test('a no is looked at anew once the bot passes on what they wrote, and once what it goes by is otherwise', async () => {
+  const passes = [7]
+  const words = { [BOT]: [word('Look at the shop.', NOW - 9, { seq: 7 }), word('Deploy it now.', NOW - 5, { seq: 9 })] }
+  // The pretended check names the newest, which did not reach this task yet.
+  const later = setup({ words, passes })
+  const run = step('deploy', { line: 'vercel deploy --prod --yes' })
+  for (let n = 0; n < 2; n++) expect(await later.ask(run)).toHaveProperty('why')
+  const before = later.asked.mock.calls.length
+  passes.push(9)
+  expect(await later.ask(run)).toMatchObject({ words: 'Deploy it now.' })
+  expect(later.asked).toHaveBeenCalledTimes(before + 1)
+  expect(later.told()?.facts.join('\n')).not.toContain('Since their newest words that agent asked for')
+  const no = setup({ words: { [CHAT]: [word('Deploy it when the checks pass.')] }, says: 'no' })
+  const stands = (fact: string) => no.ask(step('deploy', { facts: [fact] }))
+  for (const fact of ['A check still runs.', 'A check still runs.', 'All checks passed.']) await stands(fact)
+  expect(no.asked).toHaveBeenCalledTimes(2)
 })
 
 test('a step that Vecdo itself showed them needs only a yes, for exactly that one', async () => {

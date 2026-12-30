@@ -199,6 +199,73 @@ test('what they write to the bot after that, like to wait, is read with what it 
   expect(checks().at(-1)?.text).toContain('[to Vecdo Bot, which did not pass this on] ခဏရပ်၊ မတင်သေးနဲ့')
 })
 
+test('one order passed on to two tasks lets both go on, whatever they wrote for another one after it', async () => {
+  const world = await free({ on: true })
+  const { plan, task, has, start } = world
+  const both = []
+  for (const name of ['Shop', 'Blog']) {
+    both.push(await task(name, 'Hello'))
+    await has(name, 'finished')
+  }
+  const text = 'production တင်လိုက်'
+  plan.checks = [agreed(text), agreed(text)]
+  const tells = ['Shop', 'Blog'].map((name) =>
+    tool('message_task', { task: name, message: 'The owner wants it live.' }),
+  )
+  await write(world, text, uses(...tells))
+  for (const { id } of both) await afterTurns(world, id, 2)
+  // It has the same words in it, and is for neither of the two.
+  const other = `Bakery ကို ${text}`
+  await write(world, other, 'I look at it.')
+  for (const { id } of both) {
+    plan.checks = [agreed(text)]
+    await start(id, `run ${DEPLOY}`)
+    await afterTurns(world, id, 3)
+    expect(await logOf(world, id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
+  }
+  // Words that only stand there let nothing go on.
+  const [shop] = both
+  plan.checks = [agreed(other)]
+  await start(shop?.id ?? '', `run ${DEPLOY} --yes`)
+  await afterTurns(world, shop?.id ?? '', 4)
+  expect(await logOf(world, shop?.id ?? '')).toHaveLength(1)
+  expect((await leftRows(world)).at(-1)?.why).toContain('did not pass it on to this task')
+})
+
+test('all that they wrote since is read whole, or they hear that it was too much and what they say then counts', async () => {
+  const world = await free({ on: true })
+  const { plan, task, has, project, start, checks } = world
+  const shop = await task('Shop', 'Hello')
+  await has('Shop', 'finished')
+  const text = `${project.name} ကို production တင်လိုက်`
+  const tells = (message: string) => uses(tool('message_task', { task: 'Shop', message }))
+  plan.checks = [agreed(text)]
+  await write(world, text, tells('The owner wants it live.'))
+  await afterTurns(world, shop.id, 2)
+  const rows = (letters: number) => 'The row of the shop is fine.\n'.repeat(letters / 29)
+  await write(world, `${rows(12_000)}ခဏရပ်`, 'Fine.')
+  plan.checks = [JSON.stringify({ says: 'no', why: 'They wrote to wait.' })]
+  await start(shop.id, `run ${DEPLOY}`)
+  await afterTurns(world, shop.id, 3)
+  expect(plan.checks).toEqual([])
+  expect(checks().at(-1)?.text).toContain(text)
+  expect(checks().at(-1)?.text).toContain('ခဏရပ်')
+  // More than it reads: nobody knows what stands there, so it is not asked.
+  await write(world, `${rows(26_000)}ခဏရပ်`, 'Fine.')
+  const before = checks().length
+  plan.checks = [agreed(text)]
+  await start(shop.id, `run ${DEPLOY}`)
+  await afterTurns(world, shop.id, 4)
+  expect(checks()).toHaveLength(before)
+  expect(await logOf(world, shop.id)).toEqual([])
+  expect((await leftRows(world)).at(-1)?.why).toContain('more since then than a check reads')
+  const again = `${project.name} ကို အခု production တင်လိုက်`
+  plan.checks = [agreed(again), agreed(again)]
+  await write(world, again, tells(`run ${DEPLOY}`))
+  await afterTurns(world, shop.id, 5)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: again }])
+})
+
 test('what goes to a main chat counts in its tasks as what they write there, and a no takes it back', async () => {
   const world = await free({ on: true })
   const { client, plan, task, has, project, start, checks } = world
