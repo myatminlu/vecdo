@@ -1,4 +1,4 @@
-import { ago } from '@vecdo/protocol'
+import { ago, type TaskPull } from '@vecdo/protocol'
 import iconClose from '../assets/icon-close-12.svg'
 import iconMore from '../assets/icon-more.svg'
 import { BotMark } from '../bot/BotMark.tsx'
@@ -8,7 +8,7 @@ import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf } from '../parts/task-marks.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { cardBeside } from './keys.ts'
-import { type BoardCard, cardWords, sinceWords } from './plan.ts'
+import { type BoardCard, cardWords, choicesOf, sinceWords } from './plan.ts'
 import styles from './TaskCard.module.css'
 import type { CardFacts } from './useCards.tsx'
 
@@ -35,7 +35,7 @@ export function TaskCard({
   /** It stands where nothing else says how it is, like among the older ones. */
   marked: boolean
 }) {
-  const { task, line, more, at } = card
+  const { task, line, more, asks, at } = card
   const { chat } = task
   const unread = isUnreadChat(chat)
   const pulls = chat.pulls ?? []
@@ -63,16 +63,10 @@ export function TaskCard({
           </span>
         </span>
         <span className={styles.title}>{chat.title}</span>
+        {asks && <Asks asks={asks} />}
         {(pulls.length > 0 || line) && (
           <span className={styles.says}>
-            {pulls.length > 0 && (
-              <span className={styles.pulls}>
-                {pulls.slice(0, PULLS).map((pull) => (
-                  <PullTag key={pull.url} pull={pull} />
-                ))}
-                {pulls.length > PULLS && <span className={styles.more}>+{pulls.length - PULLS}</span>}
-              </span>
-            )}
+            <Pulls pulls={pulls} />
             {line && (
               <span className={styles.line} title={line}>
                 {line}
@@ -94,6 +88,26 @@ export function TaskCard({
     </div>
   )
 }
+
+/** The marks of its pull requests, the one that it waits for first. */
+export const Pulls = ({ pulls }: { pulls: readonly TaskPull[] }) =>
+  pulls.length > 0 && (
+    <span className={styles.pulls}>
+      {pulls.slice(0, PULLS).map((pull) => (
+        <PullTag key={pull.url} pull={pull} />
+      ))}
+      {pulls.length > PULLS && <span className={styles.more}>+{pulls.length - PULLS}</span>}
+    </span>
+  )
+
+/** All that a task asked before it went on, each with its choices. Only words: it is answered in a chat. */
+export const Asks = ({ asks }: { asks: NonNullable<BoardCard['asks']> }) =>
+  asks.map((ask) => (
+    <span key={ask.text} className={styles.ask}>
+      {ask.text}
+      {ask.options.length > 0 && <span className={styles.choices}>{choicesOf(ask)}</span>}
+    </span>
+  ))
 
 /** What can be done with a card besides opening it, in the place of its time while the pointer or the keys are on it. */
 export function CardButtons({

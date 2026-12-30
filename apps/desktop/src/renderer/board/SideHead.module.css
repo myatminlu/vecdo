@@ -1,0 +1,56 @@
+/* The name of a part beside the chat of Vecdo Bot (SideHead.tsx): a mark, the name, how much is in it, and a quiet arrow. */
+.heading {
+  margin: 0;
+}
+
+.fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.fold:hover {
+  background: var(--bg-control);
+}
+
+.fold:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+}
+
+.name {
+  composes: uiStrong main from "../type.module.css";
+  flex: none;
+}
+
+.arrow {
+  composes: quiet from "../type.module.css";
+  flex: none;
+  display: grid;
+  margin-left: auto;
+  transform: rotate(-90deg);
+  transition: transform var(--motion-fast) ease;
+}
+
+[aria-expanded="true"] > .arrow {
+  visibility: hidden;
+  transform: none;
+}
+
+:is(:hover, :focus-visible)[aria-expanded="true"] > .arrow {
+  visibility: visible;
+}

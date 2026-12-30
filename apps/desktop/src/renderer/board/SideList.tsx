@@ -1,0 +1,217 @@
+import type { BotAside, BotLeft } from '@vecdo/protocol'
+import { memo, type ReactNode, useRef } from 'react'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { boxOf } from '../shell/lead.ts'
+import { useEveryMinute } from '../state/same.ts'
+import type { BoardData } from './BoardPage.tsx'
+import { CardList } from './CardList.tsx'
+import { ColumnMark } from './ColumnMark.tsx'
+import { Older } from './Folded.tsx'
+import { onCardKeys } from './keys.ts'
+import { BESIDES, type BoardCard, type BoardColumn, type BoardGroup, boardOf, NOTHING_IN } from './plan.ts'
+import { Arrow, SideHead } from './SideHead.tsx'
+import styles from './SideList.module.css'
+import { type RowLook, SideRow } from './SideRow.tsx'
+import { openGroup, useSideView } from './side-view.ts'
+import { TakeOut } from './TakeOut.tsx'
+import { type CardActions, useCards } from './useCards.tsx'
+
+/** So many of a group show at first: of what needs the user, whose rows are higher, and of the rest. */
+const MOST_NEEDS = 4
+const MOST = 6
+
+type DrawRow = (card: BoardCard, look?: RowLook) => ReactNode
+
+/**
+ * The Board as a list beside the chat of Vecdo Bot, as the owner chose on 2026-12-30: the same tasks in the same groups with
+ * the same numbers, so that nothing of it has to stand in the chat, where it hid what they and the bot say to each other.
+ * What needs them is open and first, what goes on now is under it, and the rest is a line with its number. The filters of
+ * the Board do not count here: this shows all.
+ *
+ * It is drawn again only for what it shows, and not for each word that the bot writes beside it.
+ */
+export const SideList = memo(function SideList({
+  data,
+  tasks,
+  aside,
+  left,
+  onPutAway,
+  ...actions
+}: Pick<BoardData, 'data' | 'tasks'> &
+  CardActions & {
+    /** The steps that wait for the user's yes, and what Vecdo Bot left to them of what tasks asked. */
+    aside?: readonly BotAside[] | undefined
+    left?: readonly BotLeft[] | undefined
+  }) {
+  // For words like "2h".
+  useEveryMinute()
+  const { open } = useSideView()
+  const cards = useCards(data, { ...actions, onPutAway })
+  const { columns, all } = boardOf({ tasks, box: boxOf(data, tasks), aside, left })
+  const draw: DrawRow = (card, look) => <SideRow card={card} {...look} {...cards.factsOf(card)} />
+  if (all === 0)
+    return (
+      <div className={styles.nothing}>
+        <p className={styles.nothingTitle}>No tasks yet</p>
+        <p className={styles.nothingWords}>Tell Vecdo Bot what you want, and its tasks stand here.</p>
+      </div>
+    )
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the keys go from one task to another, and each of them is a button
+    <div className={styles.list} data-column="all" onKeyDown={onCardKeys}>
+      {columns.map((column) => (
+        <Part key={column.is} column={column} open={open.includes(column.is)} draw={draw} onPutAway={onPutAway} />
+      ))}
+      {cards.menu}
+    </div>
+  )
+})
+
+function Part({
+  column: { is, name, count, groups, older },
+  open,
+  draw,
+  onPutAway,
+}: {
+  column: BoardColumn
+  open: boolean
+  draw: DrawRow
+  onPutAway: CardActions['onPutAway']
+}) {
+  const needs = is === 'needs'
+  const problems = groups.find((group) => group.is === 'problem')?.cards.length ?? 0
+  return (
+    <section data-part={is} aria-label={name}>
+      <SideHead part={is} mark={<ColumnMark is={is} />} name={name}>
+        <span className={styles.count} data-needs={needs && count > 0 ? '' : undefined}>
+          {count}
+        </span>
+        {/* Its number does not count them, so they would be out of sight. */}
+        {!open && problems > 0 && (
+          <span className={styles.problems} title={`${problems} stopped by a problem`}>
+            <TaskMark is="problem" colour="var(--status-danger)" />
+            {problems}
+          </span>
+        )}
+      </SideHead>
+      {open && (
+        <div className={styles.inside}>
+          {groups.length + older.length === 0 && <p className={styles.none}>{NOTHING_IN[is]}</p>}
+          {needs ? (
+            <Needs groups={groups} draw={draw} onPutAway={onPutAway} />
+          ) : (
+            groups.map((group) => <Group key={group.is} group={group} draw={draw} />)
+          )}
+          <Older count={older.length}>
+            <CardList cards={older} most={MOST} drawCard={(card) => draw(card, { full: needs, marked: true })} />
+          </Older>
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * What needs the user: the first group, for which somebody waits, stands open in a frame, and each of the others is a line
+ * that opens in its place, so that the most important is never far down.
+ */
+function Needs({
+  groups,
+  draw,
+  onPutAway,
+}: {
+  groups: readonly BoardGroup[]
+  draw: DrawRow
+  onPutAway: CardActions['onPutAway']
+}) {
+  const { groups: pressed } = useSideView()
+  const first = groups.find(({ is }) => !BESIDES.includes(is))
+  return groups.map((group) => (
+    <NeedsGroup
+      key={group.is}
+      {...{ group, draw, onPutAway }}
+      first={group === first}
+      pressed={pressed[group.is] ?? null}
+    />
+  ))
+}
+
+function NeedsGroup({
+  group: { is, name, tip, cards },
+  first,
+  pressed,
+  draw,
+  onPutAway,
+}: {
+  group: BoardGroup
+  /** It is the first one for which somebody waits. */
+  first: boolean
+  /** Whether the user opened or folded it, and `null` where they did neither. */
+  pressed: boolean | null
+  draw: DrawRow
+  onPutAway: CardActions['onPutAway']
+}) {
+  // What stood open by itself stays so when another one comes before it: nothing folds while it is read.
+  const stood = useRef(first)
+  if (first) stood.current = true
+  const open = pressed ?? stood.current
+  // One alone is its own line, without a second press. All that is asked while its task goes on stands only on its row,
+  // so there it is a row always.
+  const alone = cards.length === 1 && is !== 'asked'
+  if (alone && !open)
+    return (
+      <div className={styles.alone} data-is={is}>
+        <CardList cards={cards} drawCard={(card) => draw(card, { of: name, marked: is === 'problem' })} />
+      </div>
+    )
+  const head = (
+    <>
+      {is === 'problem' && <TaskMark is="problem" colour="var(--status-danger)" says="" />}
+      <span className={styles.groupName}>{name}</span>
+      {cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
+    </>
+  )
+  return (
+    <section className={open ? styles.frame : styles.folded} data-is={is} aria-label={name ?? undefined}>
+      <div className={styles.frameHead}>
+        <h4 className={styles.groupHeading}>
+          {alone ? (
+            <span className={styles.fold} title={tip}>
+              {head}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className={styles.fold}
+              aria-expanded={open}
+              title={tip}
+              onClick={() => openGroup(is, !open)}
+            >
+              {head}
+              {!open && <span className={styles.newest}>{cards[0]?.task.chat.title}</span>}
+              <Arrow />
+            </button>
+          )}
+        </h4>
+        {open && <TakeOut cards={cards} className={styles.takeOut} onPutAway={onPutAway} />}
+      </div>
+      {open && <CardList cards={cards} most={MOST_NEEDS} drawCard={(card) => draw(card, { full: true })} />}
+    </section>
+  )
+}
+
+/** The tasks that work, wait or are done for the same reason, which is said once above them. */
+function Group({ group: { is, name, says, cards }, draw }: { group: BoardGroup; draw: DrawRow }) {
+  return (
+    <section data-is={is} aria-label={name ?? undefined}>
+      {(name || says) && (
+        <h4 className={styles.groupLine}>
+          {name && <span className={styles.groupName}>{name}</span>}
+          {name && cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
+          {says && <span className={styles.says}>{says}</span>}
+        </h4>
+      )}
+      <CardList cards={cards} most={MOST} drawCard={(card) => draw(card)} />
+    </section>
+  )
+}

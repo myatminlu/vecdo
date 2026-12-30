@@ -1,10 +1,9 @@
-import { type ReactNode, useRef, useState } from 'react'
-import iconDisclosure from '../assets/icon-disclosure.svg'
-import { StillV } from '../parts/PixelV.tsx'
-import { Icon } from '../parts/parts.tsx'
+import { type ReactNode, useRef } from 'react'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import type { MarkIs } from '../parts/task-marks.ts'
+import { CardList } from './CardList.tsx'
+import { ColumnMark } from './ColumnMark.tsx'
 import styles from './Columns.module.css'
+import { Folded, Older } from './Folded.tsx'
 import { onCardKeys } from './keys.ts'
 import {
   type Board,
@@ -14,23 +13,14 @@ import {
   type BoardView,
   COLUMNS,
   type ColumnIs,
+  MARK_OF,
+  NOTHING_IN,
 } from './plan.ts'
 import { TakeOut } from './TakeOut.tsx'
 import type { CardActions } from './useCards.tsx'
 
-/** The mark of each column, the one that its tasks have in every other list. */
-const MARKS: Record<ColumnIs, MarkIs> = { needs: 'needs', works: 'works', watches: 'watches', done: 'done' }
-
-/** Said where a column has nothing, so that an empty one does not look broken. */
-const EMPTY: Record<ColumnIs, string> = {
-  needs: 'Nothing needs you now.',
-  works: 'No agent works now.',
-  watches: 'Nothing waits by itself.',
-  done: 'Nothing is done yet.',
-}
-
-/** The same while the filters leave tasks out, which may stand there. */
-const EMPTY_HERE: Record<ColumnIs, string> = {
+/** Said where a column has nothing while the filters leave tasks out, which may stand there. */
+const NOTHING_HERE: Record<ColumnIs, string> = {
   needs: 'Nothing that the filters show needs you.',
   works: 'No agent works on what the filters show.',
   watches: 'Nothing that the filters show waits.',
@@ -45,7 +35,7 @@ function outsideWords(beyond: readonly BoardCard[]): string {
   return `${tasks} more outside the filters${besides > 0 ? `, and ${besides} set aside` : ''}`
 }
 
-/** So many cards of a group show at first, so that one long group does not push the others away. */
+/** So many cards of a group show at first. */
 const FIRST = 6
 
 /** `marked`: it stands where nothing else says how its task is, so the card shows that itself. */
@@ -84,7 +74,7 @@ export function Columns({
       column={column}
       needs={needs}
       beyond={column.is === 'needs' ? beyond : []}
-      empty={(out + beyond.length > 0 ? EMPTY_HERE : EMPTY)[column.is]}
+      empty={(out + beyond.length > 0 ? NOTHING_HERE : NOTHING_IN)[column.is]}
       folded={view.folded.includes(column.is)}
       beside={view.beside === column.is}
       onFold={() => fold(column.is)}
@@ -140,12 +130,16 @@ function Column({
 }) {
   const problems = groups.find((group) => group.is === 'problem')?.cards.length ?? 0
   const problemsAt = useRef<HTMLElement>(null)
+  const ungrouped = (cards: readonly BoardCard[]) => (
+    <div className={styles.group}>
+      <CardList cards={cards} drawCard={(card) => drawCard(card, true)} />
+    </div>
+  )
   // With a filter it says how many there are in all, because the sidebar has that number.
   const counted = is === 'needs' && needs > count ? `${count} of ${needs}` : String(count)
   const head = (
     <>
-      {/* Only the marks of those that work move. */}
-      {is === 'works' ? <StillV size={12} /> : <TaskMark is={MARKS[is]} colour="var(--status-done)" says="" />}
+      <ColumnMark is={is} />
       <span className={styles.name}>{name}</span>
       <span className={styles.count} data-needs={is === 'needs' && needs > 0 ? '' : undefined}>
         {counted}
@@ -202,26 +196,19 @@ function Column({
             drawCard={drawCard}
           />
         ))}
-        <Folded
-          cards={beyond}
-          needs
-          words={outsideWords(beyond)}
-          title="These need you too, in tasks that the filters leave out"
-          drawCard={drawCard}
-        />
-        <Folded
-          cards={older}
-          words={`${older.length} older than a week`}
-          title="Nothing has happened in these for more than a week"
-          drawCard={drawCard}
-        />
+        {beyond.length > 0 && (
+          <Folded needs words={outsideWords(beyond)} title="These need you too, in tasks that the filters leave out">
+            {ungrouped(beyond)}
+          </Folded>
+        )}
+        <Older count={older.length}>{ungrouped(older)}</Older>
       </div>
     </section>
   )
 }
 
 function Group({
-  group: { is, name, mark, says, cards },
+  group: { is, name, mark, tip, says, cards },
   column,
   ref,
   onPutAway,
@@ -233,93 +220,33 @@ function Group({
   onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
 }) {
-  const [open, setOpen] = useState(false)
-  const button = useRef<HTMLButtonElement>(null)
-  // What needs the user is never cut, and never is one card alone put behind a press.
-  const cut = column !== 'needs' && cards.length > FIRST + 1
-  const shown = cut && !open ? cards.slice(0, FIRST) : cards
   return (
     <section ref={ref} className={styles.group} data-is={is} aria-label={name ?? undefined}>
       {(name || says) && (
         <h3 className={styles.groupHead}>
           {/* The mark of the column is not said again. */}
-          {name && mark !== MARKS[column] && (
+          {name && mark !== MARK_OF[column] && (
             <span className={styles.groupMark}>
               <TaskMark is={mark} colour="var(--status-running)" says="" />
             </span>
           )}
-          {name && <span className={styles.groupName}>{name}</span>}
+          {name && (
+            <span className={styles.groupName} title={tip}>
+              {name}
+            </span>
+          )}
           {name && cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
           {says && <span className={styles.says}>{says}</span>}
           <TakeOut cards={cards} className={styles.takeOut} onPutAway={onPutAway} />
         </h3>
       )}
-      <ul className={styles.cards}>
-        {shown.map((card) => (
-          // Only Pixel V says who works, by its colour.
-          <li key={card.id}>{drawCard(card, is === 'works')}</li>
-        ))}
-      </ul>
-      {cut && (
-        <button
-          ref={button}
-          type="button"
-          className={styles.rest}
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(!open)
-            // Its place is far above when the list is short again.
-            if (open) requestAnimationFrame(() => button.current?.scrollIntoView({ block: 'nearest' }))
-          }}
-        >
-          {open ? 'Show fewer' : `Show ${cards.length - FIRST} more`}
-        </button>
-      )}
+      <CardList
+        cards={cards}
+        // What needs the user is never cut.
+        {...(column === 'needs' ? {} : { most: FIRST })}
+        // Only Pixel V says who works, by its colour.
+        drawCard={(card) => drawCard(card, is === 'works')}
+      />
     </section>
-  )
-}
-
-/** Cards behind one line at the end of a column, which opens in its place. Nothing where there are none. */
-function Folded({
-  cards,
-  needs = false,
-  words,
-  title,
-  drawCard,
-}: {
-  cards: readonly BoardCard[]
-  /** They need the user, so their line has that colour. */
-  needs?: boolean
-  words: string
-  title: string
-  drawCard: DrawCard
-}) {
-  const [open, setOpen] = useState(false)
-  if (cards.length === 0) return null
-  return (
-    <div className={styles.folded}>
-      <button
-        type="button"
-        className={styles.foldedLine}
-        data-needs={needs ? '' : undefined}
-        aria-expanded={open}
-        title={title}
-        onClick={() => setOpen(!open)}
-      >
-        <span className={styles.arrow}>
-          <Icon src={iconDisclosure} size={12} colour="currentColor" />
-        </span>
-        {words}
-      </button>
-      {open && (
-        <div className={styles.group}>
-          <ul className={styles.cards}>
-            {cards.map((card) => (
-              <li key={card.id}>{drawCard(card, true)}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
   )
 }

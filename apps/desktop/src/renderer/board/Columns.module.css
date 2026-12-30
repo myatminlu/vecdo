@@ -137,6 +137,7 @@
 
 /* A group is one frame around what has the same reason, so that the reason is said once. */
 .group {
+  --between: var(--line-soft);
   flex: none;
   min-width: 0;
   padding: 3px;
@@ -201,66 +202,8 @@
   color: var(--text-main);
 }
 
-.cards {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* A line between two cards, which goes while the pointer or the keyboard is on one of them. */
-.cards > li + li {
-  border-top: 1px solid var(--line-soft);
-}
-
-.rest,
-.foldedLine {
-  composes: meta quiet from "../type.module.css";
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border-radius: 7px;
-  text-align: left;
-}
-
-.rest {
-  width: 100%;
-}
-
-.rest:hover,
-.foldedLine:hover {
-  color: var(--text-main);
-}
-
-.folded {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-}
-
-.foldedLine[data-needs] {
-  color: var(--status-waiting);
-}
-
-.arrow {
-  flex: none;
-  display: grid;
-  transform: rotate(-90deg);
-  transition: transform var(--motion-fast) ease;
-}
-
-[aria-expanded="true"] > .arrow {
-  transform: none;
-}
-
 .fold:focus-visible,
 .tab:focus-visible,
-.rest:focus-visible,
-.foldedLine:focus-visible,
 .problems:focus-visible,
 .takeOut:focus-visible {
   outline: 2px solid var(--line-focus);

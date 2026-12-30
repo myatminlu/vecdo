@@ -13,7 +13,7 @@ import {
 } from '@vecdo/protocol'
 import { asideName } from '../bot/aside.ts'
 import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
-import { inOneLine, type MarkIs, markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
+import { type MarkIs, markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
 import { type BoxEntry, leadOf } from '../shell/lead.ts'
 import type { Task } from '../shell/plan.ts'
 import { pullWords } from '../state/pulls.ts'
@@ -28,10 +28,23 @@ export type ColumnIs = 'needs' | 'works' | 'watches' | 'done'
 
 export const COLUMNS: readonly ColumnIs[] = ['needs', 'works', 'watches', 'done']
 
+/** The mark of each column, the one that its tasks have in every other list. */
+export const MARK_OF: Record<ColumnIs, MarkIs> = { needs: 'needs', works: 'works', watches: 'watches', done: 'done' }
+
+/** Said where a column has nothing, so that an empty one does not look broken. */
+export const NOTHING_IN: Record<ColumnIs, string> = {
+  needs: 'Nothing needs you now.',
+  works: 'No agent works now.',
+  watches: 'Nothing waits by itself.',
+  done: 'Nothing is done yet.',
+}
+
 interface Kind {
   column: ColumnIs
   /** What all of its cards have in common. `null`: the name of the column says it. */
   name: string | null
+  /** What the user can do about its cards, for the pointer that rests on the name, where a press does not show it. */
+  tip?: string
   /** The mark that each of them has in front of it in every other list. */
   mark: MarkIs
   /** Nothing goes on in these by itself, so that an old one is folded away. What goes on never is, however old. */
@@ -44,8 +57,14 @@ export const KINDS = {
   you: { column: 'needs', name: 'Only you can do it', mark: 'asks', rests: true },
   answer: { column: 'needs', name: 'Questions', mark: 'asks', rests: true },
   step: { column: 'needs', name: 'Steps for your yes', mark: 'asks', rests: true },
-  asked: { column: 'needs', name: 'Questions, their tasks go on', mark: 'asks', rests: true },
-  aside: { column: 'needs', name: 'Set aside, their tasks go on', mark: 'asks', rests: true },
+  asked: {
+    ...{ column: 'needs', name: 'Questions, their tasks go on', mark: 'asks', rests: true },
+    tip: 'Their tasks went on with the rest. Answer in the chat of the task, or tell Vecdo Bot.',
+  },
+  aside: {
+    ...{ column: 'needs', name: 'Set aside, their tasks go on', mark: 'asks', rests: true },
+    tip: 'Their tasks went on without these. Open one to let its task do exactly that, once, or to drop it.',
+  },
   problem: { column: 'needs', name: STATE_NAMES.problem, mark: 'problem', rests: true },
 
   works: { column: 'works', name: null, mark: 'works' },
@@ -83,6 +102,8 @@ export interface BoardCard {
   line: string | null
   /** How many more things it asks. */
   more: number
+  /** All that it asked before it went on, instead of `line`: in its chat that stands far above by now. */
+  asks?: BotLeft['asks']
   /** Since when it stands so. */
   at: number
   /** When it goes on by itself, where that is known: the next one is first. */
@@ -93,7 +114,7 @@ export interface BoardCard {
   aside?: 'step' | 'question'
 }
 
-export interface BoardGroup extends Pick<Kind, 'name' | 'mark'> {
+export interface BoardGroup extends Pick<Kind, 'name' | 'mark' | 'tip'> {
   is: KindIs
   /** What the cards would all say, like when each of them goes on. */
   says: string | null
@@ -217,11 +238,9 @@ export function boardOf(
   // Of a task that has ended both are what it needs, and stand with those.
   for (const { workspaceId, chatId, asks, at } of left) {
     const task = there.get(workspaceId)
-    const [first] = asks
-    if (!task || !first || needs.has(workspaceId)) continue
-    const line = inOneLine(first.text)
+    if (!task || asks.length === 0 || needs.has(workspaceId)) continue
     putNeed('asked', {
-      ...{ id: chatId, task, line, more: asks.length - 1, at, asked: { chatId, at } },
+      ...{ id: chatId, task, line: null, more: 0, asks, at, asked: { chatId, at } },
       aside: 'question',
     })
   }
@@ -253,7 +272,7 @@ export function boardOf(
 }
 
 /** Under "Needs you", and not in its number: what can wait while its task goes on, and what a problem stopped. */
-const BESIDES: readonly KindIs[] = ['asked', 'aside', 'problem']
+export const BESIDES: readonly KindIs[] = ['asked', 'aside', 'problem']
 
 function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now: number): BoardColumn {
   const own = (Object.keys(KINDS) as KindIs[]).filter((is) => KINDS[is].column === column && kinds.has(is))
@@ -269,7 +288,8 @@ function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now
     if (cards.length === 0) return []
     const says = column === 'needs' ? null : sharedLine(cards)
     const shown = says === null ? cards : cards.map((card) => ({ ...card, line: null }))
-    return [{ ...{ is, name: kind.name, mark: kind.mark, says }, cards: shown.toSorted(byTurn) }]
+    const tip = kind.tip ? { tip: kind.tip } : {}
+    return [{ ...{ is, name: kind.name, mark: kind.mark, says }, ...tip, cards: shown.toSorted(byTurn) }]
   })
   const besides = BESIDES.reduce((sum, is) => sum + (KINDS[is].column === column ? (kinds.get(is)?.length ?? 0) : 0), 0)
   return {
@@ -284,6 +304,10 @@ function sharedLine(cards: readonly BoardCard[]): string | null {
   return cards.length > 1 && first?.line && cards.every(({ line }) => line === first.line) ? first.line : null
 }
 
+/** The choices of a question, as they stand under it. */
+export const choicesOf = ({ options, recommended }: BotLeft['asks'][number]): string =>
+  options.map((one) => (one === recommended ? `${one} (recommended)` : one)).join(' · ')
+
 /** Since when a card stands so, for the pointer that rests on how long ago that is: like "Since Dec 28 at 9:12 am". */
 export const sinceWords = (at: number, now = Date.now()): string =>
   `Since ${atTime(at, now).replace(/^(?:at|on) /, '')}`
@@ -293,7 +317,7 @@ export const sinceWords = (at: number, now = Date.now()): string =>
  * say to the eye. `project`: the name of that.
  */
 export function cardWords(
-  { task: { chat }, line, more, at }: BoardCard,
+  { task: { chat }, line, more, asks = [], at }: BoardCard,
   { project, led, unread }: { project: string; led: boolean; unread: boolean },
   now = Date.now(),
 ): string {
@@ -309,6 +333,7 @@ export function cardWords(
   const parts = [
     ...[chat.title, project, says],
     besides && more > 0 ? `${besides} +${more}` : besides,
+    ...asks.map((ask) => [ask.text, choicesOf(ask)].filter(Boolean).join(' ')),
     ...pulls.map((pull) => pullWords({ number: pull.number, now: pull }, now)),
     ...[sinceWords(at, now), led ? 'Led by Vecdo Bot' : '', unread ? 'Unread' : ''],
   ]

@@ -6,6 +6,7 @@ import {
   boardOf,
   type ColumnIs,
   cardWords,
+  choicesOf,
   DEFAULT_BOARD,
   goalsOf,
   KINDS,
@@ -377,14 +378,23 @@ describe('what Vecdo Bot left to the user of what tasks asked', () => {
   const goes = (id: string, about: About = {}) =>
     task(id, stands('works', { at: NOW }), { status: 'running', ...about })
 
-  test('stands with what needs them while its task goes on, and can be taken off', () => {
-    const made = board([goes('goes')], { left: [left('goes', 'Release\n  0.2 now?', 'Which day?')] })
+  test('stands with what needs them while its task goes on, with all of it, and can be taken off', () => {
+    const asks = [
+      { text: 'Release 0.2 now?', options: ['Now', 'On Monday'], recommended: 'On Monday' },
+      { text: 'Which day?', options: [], recommended: null },
+    ]
+    const made = board([goes('goes')], { left: [{ ...left('goes'), asks }] })
     expect(groupsOf(made, 'needs')).toEqual({ asked: ['c-goes'] })
     const [card] = columnOf(made, 'needs').groups[0]?.cards ?? []
+    // In the chat of its task it stands far above by now, so none of it is cut or only counted here.
     expect(card).toMatchObject({
-      ...{ line: 'Release 0.2 now?', more: 1, at: NOW - 2 * HOUR, aside: 'question' },
+      ...{ line: null, more: 0, asks, at: NOW - 2 * HOUR, aside: 'question' },
       asked: { chatId: 'c-goes', at: NOW - 2 * HOUR },
     })
+    expect(asks.map(choicesOf)).toEqual(['Now · On Monday (recommended)', ''])
+    expect(cardWords(card as BoardCard, { project: 'shop', led: true, unread: false }, NOW)).toContain(
+      'Release 0.2 now? Now · On Monday (recommended). Which day? Since',
+    )
     // Its task works on, so it is not what needs them now, and the task itself stands where it is.
     expect(columnOf(made, 'needs').count).toBe(0)
     expect(groupsOf(made, 'works')).toEqual({ works: ['goes'] })

@@ -57,7 +57,7 @@ export function hasNothingOpen(chat: Stood): boolean {
 }
 
 /** A question as one line of a list: without its address, and without the marks of Markdown. */
-export const inOneLine = (text: string) =>
+const inOneLine = (text: string) =>
   withoutUrl(text, urlIn(text)).replace(/[*`]+/g, '').replace(/\s+/g, ' ').trim() || text
 
 /**

@@ -106,6 +106,19 @@
   white-space: nowrap;
 }
 
+/* All of a question that stands nowhere else any more, with its choices below it. */
+.ask {
+  composes: meta soft from "../type.module.css";
+  display: block;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.choices {
+  composes: quiet from "../type.module.css";
+  display: block;
+}
+
 /* In the place of the time, while the pointer or the keyboard is on the card. */
 .actions {
   position: absolute;
