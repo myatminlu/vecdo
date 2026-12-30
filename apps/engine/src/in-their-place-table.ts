@@ -279,7 +279,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'context.readMemoryDay': reads('Read a day of the memory of a project'),
   'agent.list': looks('List the CLIs of the agents'),
   'agent.install': askedNow('Install or update a CLI'),
-  'agent.cancelUpdate': asked('Take back an update of a CLI that waits'),
+  'agent.cancelUpdate': asked('Cancel the installation or the update of a CLI'),
   'git.find': looks('Say which git there is'),
   'import.scan': looks('Look for chats of the CLIs'),
   'import.chats': reads('List the chats of the CLIs in a project'),

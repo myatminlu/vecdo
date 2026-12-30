@@ -62,7 +62,7 @@ import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { InTheirPlace } from './in-their-place.ts'
-import { type CliFamily, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
+import { type CliFamily, cancelInstall, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
@@ -928,8 +928,11 @@ export async function startEngine(
   }
   // The moment its last turn ends is the one an update waits for: it begins then, before the next turn does.
   runner.whenTurnEnds(beginWaiting)
-  const cancelUpdate = ({ what }: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'> => {
+  const cancelUpdate = async ({ what }: Params<'agent.cancelUpdate'>): Promise<Result<'agent.cancelUpdate'>> => {
     waitingUpdates.delete(what)
+    const work = installing.get(what)
+    await cancelInstall(dataDir, what)
+    await work?.catch(() => {}) // all of it, so that the next one begins anew and never joins the one that was cancelled
     return {}
   }
   /** `waited`: the turns that an update that waited counted, which it goes on with; without it, those of now. */
@@ -968,7 +971,7 @@ export async function startEngine(
       endedUpdates.delete(what)
     }
     const ended = (result: Result<'agent.install'>) => {
-      if (update && what !== 'git' && !stopInstalls.signal.aborted) {
+      if (update && what !== 'git' && !stopInstalls.signal.aborted && !result.cancelled) {
         const said = result.ok ? null : (result.output.split('\n').filter(Boolean).at(-1) ?? null)
         endedUpdates.set(what, { ok: result.ok, said, at: Date.now() })
       }
@@ -1196,8 +1199,9 @@ export async function startEngine(
       // One that waits already is the user's, or of the day before.
       if (waitingUpdates.has(family as CliFamily)) continue
       try {
-        const result = await manageCli({ what: family as CliFamily, update: true }, true)
-        if (!result.ok && !stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
+        const { ok, cancelled } = await manageCli({ what: family as CliFamily, update: true }, true)
+        if (!ok && !cancelled && !stopInstalls.signal.aborted)
+          console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
       } catch {
         if (!stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
       }

@@ -3830,6 +3830,11 @@ export const McpServer = z.object({
    */
   logins: z.array(McpLogin),
   /**
+   * The sign-in of the engine to it is open in the browser now, and `mcp.stopLogin` ends it. For a server with the
+   * status `direct`, its `logins` say it. Older engines do not say it.
+   */
+  signingIn: z.boolean().optional(),
+  /**
    * It brings a browser of its own, which is chrome-devtools-mcp with its Chrome. Agents get its tools only while no app
    * of Vecdo is open, as the owner decided on 2026-12-11: while one is, the browser of the task is the browser for
    * checks. Older engines do not say it.
@@ -5383,9 +5388,15 @@ export const methods = {
       ...{ ok: z.boolean(), output: z.string(), help: z.string().optional() },
       /** The update was not done yet: it waits until nothing runs this CLI (`Agent.update`), and then runs by itself. */
       waiting: z.boolean().optional(),
+      /** The user cancelled it (`agent.cancelUpdate`): nothing failed, and the CLI is as it was before. */
+      cancelled: z.boolean().optional(),
     }),
   },
-  /** Takes back an update of a CLI that waits. One that runs already goes on. */
+  /**
+   * Takes back an update of a CLI that waits, and ends an installation or an update of it that runs, with all that its
+   * installer started. It answers once that has ended and the CLI is as it was before, so that the next one can begin at
+   * once. What was done already in that moment stays, and `agent.install` says so.
+   */
   'agent.cancelUpdate': {
     params: z.object({ what: z.enum(['claude', 'codex', 'antigravity']) }),
     result: z.object({}),
@@ -5519,12 +5530,13 @@ export const methods = {
   /**
    * Opens the sign-in page of the server in the browser and answers when the user is done. For a server that the CLIs
    * connect to themselves, like Figma: the sign-in of the login `accountId`, or else of each login that is not signed in
-   * yet, one after the other. `logins` of the server says which one signs in now.
+   * yet, one after the other. `logins` of the server says which one signs in now. One that `mcp.stopLogin` ends, or a
+   * newer one to the same server, is no error: the answer has the server as it is then.
    */
   'mcp.login': { params: z.object({ id: Id, accountId: Id.optional() }), result: McpServer },
   /**
-   * Stops waiting for the sign-in that is open in the browser, for a server that the CLIs connect to themselves. With
-   * `all`, the logins after it do not sign in either; without it, the next one signs in.
+   * Stops waiting for the sign-in that is open in the browser, whose page counts no more then. For a server that the CLIs
+   * connect to themselves with `all`, the logins after it do not sign in either; without it, the next one signs in.
    */
   'mcp.stopLogin': { params: z.object({ id: Id, all: z.boolean() }), result: z.object({}) },
   /**
