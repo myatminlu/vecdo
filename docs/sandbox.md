@@ -21,7 +21,7 @@ A test stands behind each line under "What it blocks". The link opens its file, 
 
 ## What it blocks
 
-A program in the sandbox can write in **its open folders**: the folder of its task, the git folder of the project as far as the lines below allow it, the notes of the task, the folder where its own CLI keeps its data, and other repositories that you let the task change. Folders with caches and temporary files are open too. The sandbox counts for every program that a command starts, not only for the first.
+A program in the sandbox can write in **its open folders**: the folder of its task, the git folder of the project as far as the lines below allow it, the notes of the task, the folder where its own CLI keeps its data, and other repositories that you let the task change. Folders with caches and temporary files are open too. The sandbox counts for every program that a command starts, not only for the first. On a Mac, [your own words](#when-it-does-not-hold-a-command) can open more for one command.
 
 ### On a Mac
 
@@ -81,10 +81,13 @@ This table cannot name everything. Take what is not under "What it blocks" as po
 
 ## When it does not hold a command
 
-- **Full access.** A project that you give Full access works as in your own terminal, without the sandbox. Only where Vecdo Bot leads the task on a Mac, a smaller one stays. It keeps [Vecdo's own files](../apps/engine/test/minimum-guard.test.ts) closed and leaves nearly all else open.
+- **Full access.** A project that you give Full access works as in your own terminal, without the sandbox. One switch gives it to every project, also to each that you add later, but not to those that you leave out. Only where Vecdo Bot leads the task on a Mac, a smaller one stays. It keeps [Vecdo's own files](../apps/engine/test/minimum-guard.test.ts) closed and leaves nearly all else open.
 - **What you allow.** An agent can ask to run one command outside the sandbox. When you say yes, nothing holds that command.
 - **What Vecdo Bot allows on a Mac.** In a task that it leads in a project without Full access, Vecdo Bot can say yes to that in your place while full permission is off. A check by a second agent has to agree first. The command then runs in the [smaller sandbox](../apps/engine/test/minimum-guard.test.ts), where it can change nearly all of your files, and Vecdo does not copy them all first.
 - **Full permission on a Mac.** Without asking you, Vecdo runs some commands outside the sandbox, in the smaller one: those that only take away what Vecdo has copied first, like a deleted file of the project.
+- **What you wrote yourself, with full permission on a Mac.** Your own message can let a command go further. Either it is your yes to exactly the command that Vecdo showed you, or a check by a second agent has to agree that it asks for exactly that. Only what you wrote in the app counts, to the task or to Vecdo Bot, which can only point the task to your message. What a page, a file or an agent says never counts.
+  - A copy to a place that you named, like a font into `~/Library/Fonts`: the sandbox opens the files that this copy writes, and no others. Vecdo copies first what is written over. A place from where something would be started or followed later [stays closed](../apps/engine/test/copies.test.ts).
+  - A command that stands in your message word for word: it runs once in the [smaller sandbox](../apps/engine/test/minimum-guard.test.ts), where it can change nearly all of your files, and Vecdo does not copy them all first.
 - **Tools that are not commands.** The browser in the app can have your sign-ins, and an MCP server that you add by its address runs somewhere else. The sandbox holds neither. A page of the web or a file can talk an agent into using them, and other rules decide what it may do there.
 
 ## Codex and Claude Code have sandboxes too
