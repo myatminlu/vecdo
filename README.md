@@ -42,6 +42,8 @@ A Mac needs macOS 13 or newer. What Windows needs is under [Limits](#limits). Ve
 
 Found a security problem? [Report it privately](SECURITY.md).
 
+More: [where your code and your data go](docs/privacy.md), and [questions and answers](docs/faq.md).
+
 ## Getting started
 
 You need git and a login for Claude Code, Codex or Antigravity. On a Mac, `xcode-select --install` brings git. On Windows, Vecdo gets it when it is missing.
