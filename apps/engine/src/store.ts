@@ -1280,6 +1280,8 @@ export class Store {
         if (canonical(each) === canonical(begins) || this.isGranted({ what, value: canonical(each) })) {
           return [[part, each]]
         }
+        // That Vecdo opens Docker is on at first. Off grants nothing here either, also when the app that said it is gone.
+        if (key === 'docker' && each === false) return [[part, each]]
         // The logins of Vecdo Bot that the user ticked: the engine takes one out itself when its account is removed, so
         // fewer of them than a device granted still count, and never one more.
         if (key === 'vecdoBot' && part === 'logins' && Array.isArray(each)) {
