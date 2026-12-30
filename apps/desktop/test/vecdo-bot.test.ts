@@ -5,7 +5,6 @@ import {
   type BotAside,
   type BotTask,
   type Chat,
-  type ChatEvent,
   type Decision,
   PERMISSION,
   type Project,
@@ -25,7 +24,6 @@ import {
   botSaid,
   checkWords,
   daySummary,
-  fromWholeTurn,
   haltedWords,
   headWords,
   lasted,
@@ -505,16 +503,6 @@ test('the card after a sleep says how long nothing ran, what reset and what happ
   const card = awayLines({ tasks: [], away })
   expect(card.title).toBe('While the computer slept · 1:12 am – 7:40 am')
   expect(card.lines).toEqual(['Nothing ran for 6 h 28 min. 2 tasks went on since.', '1 limit reset in that time: Saya'])
-})
-
-test('a chat that is not read from its beginning begins with a whole turn', () => {
-  const event = (seq: number, type: string) => ({ seq, event: { type } }) as unknown as ChatEvent
-  const all = [event(1, 'user.message'), event(2, 'turn.started')]
-  expect(fromWholeTurn(all)).toBe(all)
-  const later = [event(40, 'assistant.text'), event(41, 'turn.ended'), event(42, 'turn.started'), event(43, 'x')]
-  expect(fromWholeTurn(later).map(({ seq }) => seq)).toEqual([42, 43])
-  expect(fromWholeTurn([event(40, 'assistant.text')])).toEqual([])
-  expect(fromWholeTurn([])).toEqual([])
 })
 
 test('its log has a name for every kind, also for one of a newer engine, and its settings take whole numbers', () => {

@@ -26,6 +26,7 @@ import type {
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import { bridge } from '../engine.ts'
 import { Browsed } from '../panel/browsed.ts'
+import { Feed, linesOfEach, MESSAGES, type More, NOT_READ, REST_AFTER_MS, type Read, type Shows } from './feed.ts'
 import { KnownPulls } from './pulls.ts'
 
 /** What the screens show of the engine. Its changes keep it up to date, so nothing is asked twice. */
@@ -216,42 +217,6 @@ const CHECK_EVERY_MS = 10 * 60_000
 const CHECKED_MS = 60_000
 /** Coming back to the window asks again after this long. */
 const BACK_MS = 2 * 60_000
-/** Events that come close together are drawn together, so that a long chat is not copied for each of them. */
-const DRAW_EVERY_MS = 16
-/**
- * A chat that nothing shows any more is followed this much longer, so that going to another tab and back, or the moment
- * between reading a chat early and showing it, does not stop and start it.
- */
-export const REST_AFTER_MS = 3_000
-
-/** The events of one chat that this window follows, or followed. */
-interface Feed {
-  events: ChatEvent[]
-  waiting: ChatEvent[]
-  listeners: Set<() => void>
-  timer: ReturnType<typeof setTimeout> | undefined
-  problem: string | null
-  ready: Promise<void>
-  /**
-   * Whether the engine sends its events now. A chat that nothing shows rests: its events so far are kept, the engine
-   * sends no more, and showing it again goes on after the last one. Before, every chat that was opened once kept
-   * streaming every letter of its agent into the window until the app closed.
-   */
-  live: boolean
-  rest: ReturnType<typeof setTimeout> | undefined
-  /** The chat is read after this event, which is 0 for all of it. */
-  start: number
-  /**
-   * While it is read anew from `start`: the events before stay until all of it has come, so that the chat does not jump.
-   * `begun`: whether its first event has come. What was on its way from the reading before is not taken.
-   */
-  anew: { begun: boolean } | null
-  /** Takes the events that came, and tells those who show the chat. */
-  draw: () => void
-}
-
-const NO_EVENTS: ChatEvent[] = []
-
 /** The data of one connection to the engine, for `useEngineData`. */
 export class EngineState {
   readonly client: EngineClient
@@ -261,8 +226,6 @@ export class EngineState {
   #timer: ReturnType<typeof setInterval> | undefined
   #started: Promise<void> | null = null
   readonly #feeds = new Map<string, Feed>()
-  /** Where the reading of a chat begins that is not read from its first event, see `readFrom`. */
-  readonly #starts = new Map<string, number>()
   /** The terminal of each task in this window, so that a task gets its shell back after another task was shown. */
   readonly #terminals = new Map<string, string>()
   readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
@@ -326,7 +289,7 @@ export class EngineState {
     this.#timer = undefined
     globalThis.removeEventListener?.('online', this.#online)
     globalThis.removeEventListener?.('focus', this.#back)
-    for (const feed of this.#feeds.values()) clearTimeout(feed.rest)
+    for (const feed of this.#feeds.values()) feed.stop()
   }
 
   readonly #online = () => this.#checkOld(CHECKED_MS)
@@ -444,130 +407,36 @@ export class EngineState {
     this.#change((data) => ({ ...data, skills }))
   }
 
-  /** The events of a chat so far, oldest first. The first call starts to follow the chat, old events and new. */
-  events = (chatId: string): ChatEvent[] => this.#feeds.get(chatId)?.events ?? NO_EVENTS
+  /** What is read of a chat so far: its newest part, and what came since. `subscribeEvents` reads it and follows it. */
+  read = (chatId: string, shows: Shows = 'all'): Read => this.#feeds.get(chatId)?.read(shows) ?? NOT_READ
 
-  /** Why the events of a chat could not be read, `null` while nothing went wrong. */
-  eventsProblem = (chatId: string): string | null => this.#feeds.get(chatId)?.problem ?? null
+  /** The events of that, oldest first. */
+  events = (chatId: string): ChatEvent[] => this.read(chatId).events
+
+  /** Follows `chatId` early, and resolves once what is there of it is in `read(chatId)`. */
+  preload = (chatId: string): Promise<void> => this.#feed(chatId).open('all')
 
   /**
-   * Reads a chat only after `seq`, for one that goes on for months, like that of Vecdo Bot: nothing when that much of
-   * it is read already, else all after it anew. Call it before the chat is shown, and again for more of its beginning.
+   * Calls `listener` when more of a chat is read, which is followed until that is stopped, and a moment longer.
+   * `messages`: with how many it opens.
    */
-  readFrom = (chatId: string, seq: number): void => {
-    const feed = this.#feeds.get(chatId)
-    if (!feed) {
-      this.#starts.set(chatId, seq)
-      return
-    }
-    // Read from there or before, and without a gap to it, like after the chat went on for days while nothing showed it.
-    if (feed.start <= seq && seq <= Math.max(feed.start, feed.events.at(-1)?.seq ?? 0)) return
-    clearTimeout(feed.timer)
-    feed.timer = undefined
-    feed.waiting = []
-    feed.start = seq
-    feed.anew = { begun: false }
-    this.#followChat(chatId, feed)
-  }
+  subscribeEvents = (chatId: string, listener: () => void, shows: Shows = 'all', messages = MESSAGES): (() => void) =>
+    this.#feed(chatId).subscribe(shows, listener, messages)
 
-  /** Starts watching `chatId` early and resolves once its existing events are flushed into `events(chatId)`. */
-  preload = (chatId: string): Promise<void> => this.#feed(chatId).ready
+  /** Reads what is before the part of a chat that is shown: some more messages, and with `seq` all from that event on. */
+  earlier = (chatId: string, shows: Shows = 'all', more: More = {}): Promise<void> =>
+    this.#feed(chatId).earlier(shows, more)
 
-  subscribeEvents = (chatId: string, listener: () => void): (() => void) => {
-    const feed = this.#feed(chatId)
-    feed.listeners.add(listener)
-    clearTimeout(feed.rest)
-    feed.rest = undefined
-    return () => {
-      feed.listeners.delete(listener)
-      this.#restLater(chatId, feed)
-    }
-  }
+  /** Lets go of what is far up in a chat that shows its end, once that is much. It comes again when the user scrolls up. */
+  cut = (chatId: string, shows: Shows = 'all'): void => this.#feeds.get(chatId)?.cut(shows)
 
-  /** The feed of a chat, followed: a new one from its first event, one that rested from where it stopped. */
   #feed(chatId: string): Feed {
     const known = this.#feeds.get(chatId)
-    if (known) {
-      if (!known.live) this.#followChat(chatId, known)
-      return known
-    }
-    const feed: Feed = {
-      events: NO_EVENTS,
-      waiting: [],
-      listeners: new Set(),
-      timer: undefined,
-      problem: null,
-      ready: Promise.resolve(),
-      live: false,
-      rest: undefined,
-      start: this.#starts.get(chatId) ?? 0,
-      anew: null,
-      draw: () => {
-        feed.timer = undefined
-        const before = feed.anew ? NO_EVENTS : feed.events
-        feed.anew = null
-        let newest = before.at(-1)?.seq ?? feed.start
-        // An event is never shown twice, also not one that was on its way when the chat was followed again.
-        const fresh = feed.waiting.filter((event) => {
-          if (event.seq <= newest) return false
-          newest = event.seq
-          return true
-        })
-        feed.waiting = []
-        if (fresh.length === 0) return
-        feed.events = [...before, ...fresh]
-        for (const listener of feed.listeners) listener()
-      },
-    }
+    if (known) return known
+    const lastSeq = () => this.#data.chats.find(({ id }) => id === chatId)?.lastSeq ?? 0
+    const feed = new Feed(this.client, chatId, lastSeq, this.#restAfterMs)
     this.#feeds.set(chatId, feed)
-    this.#followChat(chatId, feed)
     return feed
-  }
-
-  /** Asks the engine for the events of a chat after the last one that came, and for the new ones. */
-  #followChat(chatId: string, feed: Feed): void {
-    feed.live = true
-    if (feed.problem !== null) {
-      // Tried again: what went wrong before is not said any more.
-      feed.problem = null
-      for (const listener of feed.listeners) listener()
-    }
-    const known = feed.anew ? feed.start : (feed.events.at(-1)?.seq ?? feed.start)
-    const after = Math.max(known, feed.waiting.at(-1)?.seq ?? feed.start)
-    feed.ready = this.client
-      .watch(chatId, after, (event) => {
-        if (feed.anew) {
-          if (!feed.anew.begun && event.seq !== feed.start + 1) return
-          feed.anew.begun = true
-          feed.waiting.push(event)
-          return
-        }
-        feed.waiting.push(event)
-        feed.timer ??= setTimeout(feed.draw, DRAW_EVERY_MS)
-      })
-      .then(() => {
-        clearTimeout(feed.timer)
-        feed.draw()
-      })
-      .catch((error: unknown) => {
-        feed.problem = error instanceof Error ? error.message : String(error)
-        for (const listener of feed.listeners) listener()
-      })
-      // A chat that was only read early, and then never shown, rests too.
-      .finally(() => this.#restLater(chatId, feed))
-  }
-
-  /** Lets a chat that nothing shows rest after a moment: the engine stops sending its events, and those so far stay. */
-  #restLater(chatId: string, feed: Feed): void {
-    if (feed.listeners.size > 0 || !feed.live) return
-    clearTimeout(feed.rest)
-    feed.rest = setTimeout(() => {
-      feed.rest = undefined
-      if (feed.listeners.size > 0 || !feed.live) return
-      feed.live = false
-      // What is on its way is not needed: following again asks for all after the last event that was taken.
-      this.client.unwatch(chatId).catch(() => {})
-    }, this.#restAfterMs)
   }
 
   /** The id of the terminal of a task in this window. A task gets a new one after its shell has ended or was closed. */
@@ -644,41 +513,37 @@ export function useBrowsed(state: EngineState, tab: string): boolean {
   return useSyncExternalStore(state.browsed.subscribe, () => state.browsed.tabs().has(tab))
 }
 
-/** The events of a chat, drawn again when new ones come. */
+/** What is read of a chat, drawn again when more of it comes. Nothing without a chat. */
+export function useChat(state: EngineState, chatId: string | null): Read {
+  const subscribe = useCallback(
+    (listener: () => void) => (chatId === null ? () => {} : state.subscribeEvents(chatId, listener)),
+    [state, chatId],
+  )
+  return useSyncExternalStore(subscribe, () => (chatId === null ? NOT_READ : state.read(chatId)))
+}
+
 /**
- * The events of several chats, like those of the tasks of a main chat, by chat. They are followed like the events of the
- * chat that is shown, and the map stays the same object until one of the chats gets an event.
+ * What a main chat shows of its tasks, by chat. They are followed like the chat itself, and the map stays the same object
+ * until something comes in one of them.
  */
-export function useChatsEvents(state: EngineState, chatIds: string[]): ReadonlyMap<string, ChatEvent[]> {
+export function useLines(state: EngineState, chatIds: string[]): ReadonlyMap<string, Read> {
   const key = chatIds.join(',')
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ids are in the key
   const subscribe = useCallback(
     (listener: () => void) => {
-      const stops = chatIds.map((id) => state.subscribeEvents(id, listener))
+      const stops = chatIds.map((id) => state.subscribeEvents(id, listener, 'lines', linesOfEach(chatIds.length)))
       return () => {
         for (const stop of stops) stop()
       }
     },
     [state, key],
   )
-  const last = useRef<{ key: string; lists: ChatEvent[][]; map: ReadonlyMap<string, ChatEvent[]> }>({
-    ...{ key: '', lists: [] },
-    map: new Map(),
-  })
+  const last = useRef<{ key: string; map: ReadonlyMap<string, Read> }>({ key: '', map: new Map() })
   const snapshot = () => {
-    const lists = chatIds.map((id) => state.events(id))
-    const before = last.current
-    if (before.key === key && lists.every((list, n) => list === before.lists[n])) return before.map
-    const map = new Map(chatIds.map((id, n) => [id, lists[n] ?? []]))
-    last.current = { key, lists, map }
-    return map
+    const { key: before, map } = last.current
+    if (before === key && chatIds.every((id) => map.get(id) === state.read(id, 'lines'))) return map
+    last.current = { key, map: new Map(chatIds.map((id) => [id, state.read(id, 'lines')])) }
+    return last.current.map
   }
   return useSyncExternalStore(subscribe, snapshot)
-}
-
-export function useChatEvents(state: EngineState, chatId: string): { events: ChatEvent[]; problem: string | null } {
-  const subscribe = useCallback((listener: () => void) => state.subscribeEvents(chatId, listener), [state, chatId])
-  const events = useSyncExternalStore(subscribe, () => state.events(chatId))
-  const problem = useSyncExternalStore(subscribe, () => state.eventsProblem(chatId))
-  return { events, problem }
 }

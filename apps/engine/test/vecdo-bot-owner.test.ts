@@ -24,18 +24,17 @@ const begun = (text: string, more: object = {}): TurnEvent => ({ type: 'turn.sta
 const joined = (text: string, more: object = {}): TurnEvent => ({ type: 'message.added', id: 'later', text, ...more })
 const says = (text: string): TurnEvent => ({ type: 'text.delta', text })
 
+interface About {
+  carries?: string | null
+  terminal?: string[]
+  names?: string[]
+  said?: string[]
+}
 /** What the gate says of a turn with these events, each a minute after the one before it, from 1 on. */
-function asks(
-  events: TurnEvent[],
-  wanted: Wanted,
-  {
-    carries = null,
-    terminal = [],
-    names = [],
-    said = [],
-  }: { carries?: string | null; terminal?: string[]; names?: string[]; said?: string[] } = {},
-): Asked {
-  const gate = new OwnerGate({
+const asks = (events: TurnEvent[], wanted: Wanted, about: About = {}): Asked =>
+  gateOf(events, about).asked(TURN, wanted)
+function gateOf(events: TurnEvent[], { carries = null, terminal = [], names = [], said = [] }: About): OwnerGate {
+  return new OwnerGate({
     store: {
       eventsOf: () =>
         events.map((event, index) => ({ chatId: 'bot', turnId: 'turn', seq: index, at: index + 1, event })),
@@ -47,7 +46,6 @@ function asks(
     carries: () => carries,
     fromTerminal: (id) => terminal.includes(id),
   })
-  return gate.asked(TURN, wanted)
 }
 const ALL = { says: RESUME, also: EVERYTHING }
 const STOP_ALL = { says: PAUSE, also: EVERYTHING, stops: true }
@@ -186,8 +184,8 @@ test('for everything, a sentence that names something or leaves something out is
   ]
   for (const event of less)
     expect(asks([event], everything, { names }).how, event.type === 'turn.started' ? event.text : '').toBe('card')
-  // The names that stand in another sentence say nothing about it, nor does that of the bot itself.
-  expect(asks([begun('Shop looks good. Resume all.')], everything, { names }).how).toBe('now')
+  // Another sentence may say of what it is all, whatever it names. That they write to the bot says nothing.
+  expect(asks([begun('Shop looks good. Resume all.')], everything, { names }).how).toBe('card')
   expect(asks([begun('Vecdo Bot, resume all')], everything, { names: ['Vecdo Bot', 'Vecdo'] }).how).toBe('now')
   expect(asks([begun('Resume all of Vecdo')], everything, { names: ['Vecdo Bot', 'Vecdo'] }).how).toBe('card')
   // An icon that they pasted moves no chip: it hides neither their words nor what they left out.
@@ -198,6 +196,368 @@ test('for everything, a sentence that names something or leaves something out is
   expect(asks([begun('ရပ်ထားတာတွေ အားလုံး ဆက်လုပ်ခိုင်းလိုက်ပါ')], everything, { names }).how).toBe('now')
   // And for a tool that does not take everything, a name in it is what it is about.
   expect(asks([begun('Resume all of Shop')], { says: RESUME }, { names }).how).toBe('now')
+})
+
+/** Really all of them, as `pause.resume` and `pause.start` want it (in-their-place.ts). */
+const RESUME_ALL = { ...ALL, everything: true }
+const PAUSE_ALL = { ...STOP_ALL, everything: true }
+/** What the gate says of one message, and which of its sentences may mean fewer than all. */
+const saysOfAll = (events: TurnEvent[], wanted: Wanted, about: About = {}) => ({
+  how: asks(events, wanted, about).how,
+  fewer: gateOf(events, about).mayMeanFewer(TURN, wanted),
+})
+const PLAIN = { how: 'now', fewer: [] }
+const linesOf = (text: string) => text.trim().split(/\n\s*/)
+
+test('who plainly asks for all of them gets all, in the words that people use for it', () => {
+  const resumes = linesOf(`
+    RESUME ALL!
+    resume all task
+    Resume all the tasks, please.
+    Resume all of the tasks now
+    Now resume all tasks
+    Resume every task in all projects
+    Resume all the tasks of every project
+    Resume all tasks that are paused
+    Resume all paused ones
+    Resume everything that's paused, please
+    Could you please resume all paused tasks?
+    I'm back. Resume all.
+    Good morning! Resume everything.
+    Great, resume all
+    Okay so resume all. Thanks!
+    Please just go on with everything 🙏🏽
+    I want you to resume all tasks
+    Let's resume all
+    Let all tasks go on
+    Start everything again
+    Restart all agents
+    Keep going with everything
+    Hey Vecdo Bot, resume all tasks right now
+    Resume  all   tasks
+    Go ahead and resume all. Thanks a lot!
+    Hi there, resume all tasks
+    Can you resume all tasks for me?
+    Resume all, I'm back
+    Resume all that are paused, now
+    You can now resume all the paused tasks
+    အားလုံး resume လိုက်တော့
+    အကုန်လုံး ပြန်စလိုက်တော့နော်
+    အားလုံးပြန်စပါ
+    taskအားလုံးပြန်စပါ
+    task တွေ အကုန်လုံး ပြန်စပေးပါဦး
+    ရပ်ထားတဲ့ task တွေ အားလုံး ပြန်စပါ
+    ရပ်ထားတာတွေ အားလုံး ဆက်လုပ်ခိုင်းလိုက်ပါ
+    ရပ်ထားတဲ့ဟာတွေ အကုန် ပြန်စ
+    paused task တွေ အားလုံး ပြန်စပါ
+    ကျေးဇူးပြုပြီး ရပ်ထားတာတွေ အားလုံး အခု ပြန်စပေးပါ
+    ချက်ချင်း task တွေ အားလုံး ပြန်စပါ
+    အားလုံး အလုပ် ဆက်လုပ်ကြ
+    အားလုံး တစ်ခါတည်း ပြန် run ထားလိုက်ပါ
+    အခု အားလုံး ပြန်စပေးပါ ခင်ဗျာ
+    အိုကေ၊ အားလုံး ပြန်စလိုက်တော့ဗျာ
+    ကဲ အားလုံး ပြန်စပါတော့
+    ငါပြန်ရောက်ပြီ၊ အားလုံး ပြန်စလိုက်တော့
+    ပြန်လာပြီ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    ကျေးဇူးပြုပြီး အလုပ်တွေ အားလုံး ပြန်စပေးလို့ရမလား
+    all task တွေ ပြန်စပေးပါ
+    ကျွန်တော် ပြန်ရောက်ပါပြီ။ အားလုံး ပြန်စပေးပါ။ ကျေးဇူးပဲ။
+    vecdo bot ရေ project တွေ အားလုံး ပြန် run လိုက်စမ်းပါ`)
+  const names = ['Vecdo', 'Vecdo Bot', 'Shop', 'App']
+  for (const text of resumes) expect(saysOfAll([begun(text)], RESUME_ALL, { names }), text).toEqual(PLAIN)
+  const pauses = linesOf(`
+    Pause all
+    Stop everything now!
+    Stop! Stop everything!
+    Wait, stop everything!
+    hold on, pause all
+    Put everything on hold
+    Pause all the agents for now, thanks
+    Pause the whole app
+    Pause everything for a while
+    Go ahead and pause everything
+    Can you pause everything?
+    Pause everything, good night
+    Stop all work immediately
+    အားလုံး ရပ်
+    အကုန်ရပ်!!
+    အားလုံး ခဏရပ်ထားလိုက်ပါ
+    task အားလုံးကို ခဏလောက် ရပ်ထားပေးပါ
+    task တွေ အားလုံးကို ရပ်ထားပေးပါ
+    အလုပ်တွေ အကုန် ရပ်ခိုင်းထားပါ
+    လောလောဆယ် အားလုံး ရပ်တန့်ထားပါ
+    app တစ်ခုလုံး ရပ်ထားလိုက်`)
+  for (const text of pauses) expect(saysOfAll([begun(text)], PAUSE_ALL), text).toEqual(PLAIN)
+})
+
+test('a sentence that may mean fewer of them never means all, wherever that stands and in whatever language', () => {
+  const resumes = linesOf(`
+    Resume all tasks started today
+    Resume all the tasks that I started today, please
+    Resume all failed tasks
+    Resume all but the login
+    Resume all except Shop
+    Resume all others
+    Resume all tasks on YEC
+    Resume all Codex tasks
+    Resume all tasks of App
+    Resume all of the project
+    Resume all of the task
+    Resume all the
+    Resume the chat with all agents
+    Resume all work tasks
+    Resume my tasks, all of them
+    Start them again, all
+    Resume all 3
+    Resume all 🔴
+    Resume all 🙅
+    Resume all in order, the login first
+    Resume almost all
+    Resume one of all tasks
+    Resume all: today's tasks
+    Go ahead with all
+    Restart the whole app
+    All ok, resume
+    All work now, go on
+    Thanks for everything, resume
+    Thanks, everyone, keep going
+    Resume all tasks just paused
+    Resume all tasks paused just now
+    Resume all tasks paused all at once
+    Resume all tasks that were paused in all projects right now
+    Resume all tasks you can resume now
+    Resume all tasks now you can resume
+    Resume all tasks I want you to resume
+    Resume all tasks can go on
+    Resume all tasks with all agents
+    Now paused tasks all resume
+    Yes, resume all
+    Reprends tout, resume all
+    ဒီနေ့စထားတဲ့ task အားလုံး ပြန်စပါ
+    ဒီနေ့စထားတဲ့taskအားလုံးပြန်စပါ
+    ဒီနေ့ စထားတာတွေ အကုန် resume လုပ်ပေးပါ
+    fail ဖြစ်တာတွေ အားလုံး ပြန်စပါ
+    YEC နဲ့ run နေတဲ့ task အားလုံး ပြန်စပါ
+    Shop ထဲက အားလုံး ပြန်စပါ
+    Shop ကလွဲလို့ အားလုံး ပြန်စပါ
+    ကျန်တာ အားလုံး ပြန်စပါ
+    သုံးခုလုံး အကုန် ပြန်စပါ
+    task လေးခု အားလုံး ပြန်စပါ
+    အဲဒါတွေ အားလုံး ပြန်စပါ
+    project တစ်ခုလုံး ပြန်စပါ၊ အားလုံး
+    အရေးကြီးတာတွေ အားလုံး ပြန်စပါ
+    OK တွေ အားလုံး ပြန်စပါ
+    OK task တွေ အားလုံး ပြန်စပါ
+    ကိုကို task တွေ အားလုံး ပြန်စပါ
+    အားလုံး အိုကေ၊ ပြန်စပါ
+    အားလုံးကို ကျေးဇူးတင်ပါတယ် ဆက်လုပ်ကြပါ
+    အားလုံး ပြန်စပါ ထားလိုက်ပါတော့
+    အားလုံး ပြန်စလို့ ရပြီ ထားလိုက်တော့
+    အားလုံး ထား၊ ပြန်စပါ
+    အခု ရပ်လိုက်တဲ့ task တွေ အားလုံး ပြန်စပါ
+    ခု ရပ်လိုက်တာတွေ အားလုံး ပြန်စပါ
+    OK, အခု ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    ရပ်ခဲ့တာတွေ အားလုံး ပြန်စပါ
+    ငါ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    ပြန်ရောက်ပြီးသား task တွေ အားလုံး ပြန်စပါ
+    ပြန်ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    ရှင် ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    ရှင့် task တွေ အားလုံး ပြန်စပါ
+    မင်္ဂလာပါ ရှင့် task တွေ အားလုံး ပြန်စပါ
+    အခု task တွေ အားလုံး ပြန်စပါ
+    လောလောဆယ် task တွေ အားလုံး ပြန်စပါ
+    အမြန်ဆုံး task တွေ အားလုံး ပြန်စပါ
+    agent တွေ အားလုံး ရပ်ထားတာတွေ အကုန် ပြန်စပါ
+    task အားလုံး ပြန်စစ်ပါ
+    အားလုံး ပြန်စမ်းပါ`)
+  const pauses = linesOf(`
+    Pause all tasks started today
+    Pause all running tasks
+    Stop all of Shop
+    Stop all builds
+    Pause everything on Codex
+    Pause everything else
+    Stop all tasks on hold
+    Stop pause for all tasks
+    Wait for all tasks
+    Wait, let all work
+    Please wait all tasks
+    app တစ်ခုလုံး ရပ်ထားလိုက်
+    အားလုံးကို wait လုပ်ပေးပါ
+    ဒီနေ့စထားတဲ့ task အားလုံး ရပ်ထားပါ`)
+  const names = ['Vecdo', 'Vecdo Bot', 'Shop', 'App']
+  for (const [texts, wanted] of [
+    [resumes, RESUME_ALL],
+    [pauses, PAUSE_ALL],
+  ] as const)
+    for (const text of texts) {
+      const { how, fewer } = saysOfAll([begun(text)], wanted, { names })
+      expect({ how, told: fewer.length }, text).toEqual({ how: 'card', told: 1 })
+    }
+  // The sentence is told whole, and only that one.
+  const told = (text: string) => saysOfAll([begun(text)], RESUME_ALL, { names }).fewer
+  expect(told('Resume all tasks started today')).toEqual(['resume all tasks started today'])
+  expect(told('Only the ones started today. Resume all.')).toEqual(['only the ones started today.'])
+  expect(told('Resume all. Just those of today.')).toEqual(['just those of today.'])
+  expect(told('Resume all\n- but not the old ones')).toEqual(['- but not the old ones'])
+  expect(told('အားလုံး ပြန်စပါ။ ဒီနေ့ဟာတွေပဲ။')).toEqual(['ဒီနေ့ဟာတွေပဲ။'.normalize('NFC')])
+})
+
+test('what may only say how things are, thanks somebody, asks or takes it back is read before it is done to all', () => {
+  const held = (texts: string[], wanted: Wanted) => {
+    for (const text of texts)
+      expect(saysOfAll([begun(text)], wanted), text).toEqual({ how: 'card', fewer: [expect.any(String)] })
+  }
+  held(
+    [
+      'All agents keep going!',
+      'All tasks run again, thanks!',
+      'Resume all လုပ်လို့ရပြီ ကျေးဇူးပဲ',
+      'အားလုံး ပြန်စလို့ရပါပြီ ကျေးဇူးပဲ',
+      'အားလုံး ပြန်စပေးလား',
+      'ကျေးဇူးပါ အားလုံး ဆက်လုပ်ကြပါ',
+      'Resume all\nsorry',
+      'အားလုံး ပြန်စပါ\nရပြီ',
+      // What belongs to "paused" may stand in a line of its own.
+      'Resume all tasks paused\nnow',
+      'အခု။ ရပ်ထားတဲ့ task တွေ အားလုံး ပြန်စပါ',
+    ],
+    RESUME_ALL,
+  )
+  held(
+    [
+      'All tasks stop again',
+      'task တွေ အားလုံး stop again',
+      'All agents may stop again',
+      'အားလုံး ရပ်ပေးလား',
+      'pause task တွေ အားလုံး ပေးပါ',
+      'Pause everything.\nOk I am back, go ahead',
+    ],
+    PAUSE_ALL,
+  )
+})
+
+test('a word that says how soon says which ones beside "paused", and beside the rest still how soon', () => {
+  const says = (text: string) => saysOfAll([begun(text)], RESUME_ALL)
+  const soon =
+    'now|right now|for now|for a while|for a moment|right away|straight away|at once|at the same time|immediately|quickly|asap|again|everywhere'
+  for (const word of soon.split('|')) {
+    for (const text of [`Resume all tasks paused ${word}`, `Resume everything that was paused (${word})`])
+      expect(says(text), text).toEqual({ how: 'card', fewer: [text.toLowerCase()] })
+    for (const text of [`Resume all paused tasks ${word}`, `Resume all tasks paused, ${word}`])
+      expect(says(text), text).toEqual(PLAIN)
+  }
+  const soonInBurmese = 'အခု|ခု|ယခု|ချက်ချင်း|အမြန်|အမြန်ဆုံး|မြန်မြန်|ခေတ္တ|တစ်ခါတည်း|တခါတည်း|တစ်ပြိုင်နက်|တပြိုင်နက်'
+  for (const word of soonInBurmese.split('|')) {
+    for (const paused of [`${word} ရပ်ထားတာတွေ`, `${word}ပဲ ရပ်လိုက်တဲ့ task တွေ`, `${word} paused task တွေ`])
+      expect(says(`${paused} အားလုံး ပြန်စပါ`), paused).toEqual({ how: 'card', fewer: [expect.any(String)] })
+    for (const text of [`${word} အားလုံး ပြန်စပါ`, `ရပ်ထားတာတွေ အားလုံး ${word} ပြန်စပါ`])
+      expect(says(text), text).toEqual(PLAIN)
+  }
+})
+
+test('the name of the bot may say whose tasks they mean, but not where they only write to it', () => {
+  // As with them: what they call the project of Vecdo stands in the name of the bot too.
+  const says = (text: string) => saysOfAll([begun(text)], RESUME_ALL, { names: ['Vecdo', 'Vecdo Bot'] })
+  for (const text of linesOf(`
+    Vecdo Bot, resume all
+    Vecdo Bot: resume all
+    Vecdo Bot resume all the paused tasks
+    @Vecdo Bot please resume all
+    Hi! Vecdo Bot, resume all
+    Good morning Vecdo Bot, resume all
+    Thank you so much Vecdo Bot. Resume all.
+    OK Vecdo Bot, resume all
+    Resume all, Vecdo Bot
+    Resume all tasks now Vecdo Bot!
+    Thanks bot, resume all
+    Resume all tasks, bot
+    Vecdo Bot၊ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    Vecdo Bot ရေ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    Vecdo Bot ကျေးဇူးပြုပြီး အားလုံး ပြန်စပေးပါ
+    ဟေ့ Vecdo Bot အားလုံး ပြန်စပါ
+    မင်္ဂလာပါ Vecdo Bot ရေ အားလုံး ပြန်စပါ
+    bot ရေ ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    မင်္ဂလာပါ Vecdo Bot။ အားလုံး ပြန်စပါ
+    အားလုံး ပြန်စပါ Vecdo Bot`))
+    expect(says(text), text).toEqual(PLAIN)
+  expect(says('Vecdo Bot\nResume all')).toEqual(PLAIN)
+  for (const text of linesOf(`
+    Resume all tasks Vecdo Bot paused
+    Resume all tasks of Vecdo Bot
+    Resume all Vecdo Bot tasks
+    Resume all (Vecdo Bot)
+    Resume all: Vecdo Bot
+    Resume all tasks - Vecdo Bot
+    Resume all @Vecdo Bot
+    Vecdo Bot tasks: resume all
+    Vecdo Bot all tasks can go on
+    Vecdo Bot ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    Vecdo Bot ရပ်ထားတဲ့ task တွေ အားလုံး ပြန်စပါ
+    Vecdo Bot paused task တွေ အားလုံး ပြန်စပါ
+    ကျေးဇူးပြုပြီး Vecdo Bot task တွေ အားလုံး ပြန်စပေးပါ
+    Hi, Vecdo Bot ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    မင်္ဂလာပါ Vecdo Bot ရပ်ထားတဲ့ task တွေ အားလုံး ပြန်စပါ
+    Vecdo Bot အလုပ်တွေ အားလုံး ပြန်စပါ
+    Vecdo Bot အားလုံး ပြန်စပါ
+    Resume all bot tasks
+    Hey bot ရပ်ထားတာတွေ အားလုံး ပြန်စပါ
+    Hey bot paused task တွေ အားလုံး ပြန်စပါ
+    Hi bot task တွေ အားလုံး ပြန်စပါ`))
+    expect(says(text), text).toEqual({ how: 'card', fewer: [expect.stringMatching(/bot/i)] })
+})
+
+test('all that they wrote in the turn may say of what it is all, also what is not their own words', () => {
+  const card = (events: TurnEvent[], about: About = {}) => {
+    const { how, fewer } = saysOfAll(events, RESUME_ALL, about)
+    expect(how, JSON.stringify(events)).toBe('card')
+    return fewer
+  }
+  // Another message, before it or after it, but not one of before they paused it all.
+  expect(card([begun('Look at those of today'), joined('Resume all')])).toEqual(['look at those of today'])
+  expect(card([begun('Resume all'), joined('those of today')])).toEqual(['those of today'])
+  expect(card([begun('အားလုံး ပြန်စပါ'), joined('ထားလိုက်ပါတော့')])).toEqual(['ထားလိုက်ပါတော့'])
+  const since = [begun('Look at those of today'), joined('Pause all'), joined('Resume all')]
+  expect(saysOfAll(since, { ...RESUME_ALL, after: 2 })).toEqual(PLAIN)
+  // A message that they reply to, a quote, code, what they picked or added, and what the bot had written.
+  const quote = { quote: { seq: 1, who: 'agent', text: 'Three of Shop failed.' } }
+  expect(card([begun('Resume all', quote)])).toEqual(['Resume all'])
+  expect(card([begun('Resume all\n> of Shop')])).toEqual(['Resume all\n> of Shop'])
+  expect(card([begun('Resume all `Shop`')])).toEqual(['resume all'])
+  expect(card([begun('Resume all @Shop', { chips: [{ at: 11, length: 5 }] })])).toEqual(['resume all'])
+  expect(card([begun('Resume all', { folders: [{ path: '/work/shop' }] })])).toEqual(['Resume all'])
+  const offer = 'I could let the three tasks of Shop that failed today go on.'
+  expect(card([begun(`${offer} Resume all.`)], { said: [offer] })).toHaveLength(1)
+  // The name of a task or a project, also when it is made of words that mean all, or is a short one.
+  for (const [text, name] of [
+    ['Resume all tasks now', 'all tasks'],
+    ['Resume all work', 'Work'],
+    ['Pause the whole app and resume all', 'App'],
+    ['Go on with every agent', 'Agent'],
+    ['Resume all now', 'Now'],
+  ] as const)
+    expect(card([begun(text)], { names: [name] }).length, text).toBeGreaterThan(0)
+  // Nobody else says anything, and who asks for nothing of the kind means no fewer ones either.
+  expect(saysOfAll([begun('Resume all'), joined('those of today', { byTask: true })], RESUME_ALL).how).toBe('now')
+  for (const text of ['What is paused?', 'How are those of today?']) expect(card([begun(text)]), text).toEqual([])
+})
+
+test('no message holds the engine up, however long it is and whatever stands in it again and again', () => {
+  for (const piece of [
+    'so ',
+    'now ',
+    'all ',
+    'paused ',
+    'resume all ',
+    'Vecdo Bot ',
+    'အခုပဲ',
+    'ပေးပါ',
+    'အားလုံးပြန်စပါ',
+    '.',
+    ' ',
+  ])
+    for (const wanted of [RESUME_ALL, PAUSE_ALL])
+      expect(saysOfAll([begun(`Resume all ${piece.repeat(8_000)}x`)], wanted).how, piece).toBe('card')
 })
 
 test('the letters of Burmese count in whatever way they were written', () => {

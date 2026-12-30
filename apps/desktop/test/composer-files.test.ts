@@ -10,7 +10,7 @@ import { chipsIn, keepFolder, nameOf, outgoing, partsOf, textOf } from '../src/r
 import { readDraft, saveDraft, useDraft } from '../src/renderer/composer/drafts.ts'
 import { LONG_PASTE_CHARS } from '../src/renderer/composer/paste.ts'
 import { type PendingTask, StartingTaskView } from '../src/renderer/task/StartingTaskView.tsx'
-import { edit } from './editing.ts'
+import { edit, pasteInto, slowFile } from './editing.ts'
 
 // Files that are too large, or one too many, in the box of a message and in the message that was sent, as the owner asked
 // on 2026-12-28: the usual chips and cards, no error, and what they say of a file that stays where it is.
@@ -111,19 +111,6 @@ async function composer(describe: Describe) {
 
 const boxIn = (holder: HTMLElement) => holder.querySelector('[data-composer]') as HTMLElement
 
-function pasteInto(box: HTMLElement, files: File[], words = '') {
-  box.focus()
-  const event = new Event('paste', { bubbles: true, cancelable: true })
-  const items = files.map((file) => ({
-    kind: 'file',
-    getAsFile: () => file,
-    webkitGetAsEntry: () => ({ isDirectory: false }),
-  }))
-  const data = { getData: (type: string) => (type === 'text/plain' ? words : ''), items }
-  Object.defineProperty(event, 'clipboardData', { value: data })
-  box.dispatchEvent(event)
-}
-
 test('a file too large for a message is a chip like any other, which says that it is read where it is', async () => {
   const huge = new File(['x'], 'match.mov')
   Object.defineProperty(huge, 'size', { value: 1.25 * GB })
@@ -182,17 +169,6 @@ test('files that come within a moment count together, so that the message never 
   expect(now.problem).toBeNull()
 })
 
-/** A file that is read when the test says so. */
-function slow(name: string) {
-  const file = new File(['x'], name)
-  let read = () => {}
-  const bytes = new Promise<ArrayBuffer>((resolve) => {
-    read = () => resolve(new ArrayBuffer(1))
-  })
-  Object.defineProperty(file, 'arrayBuffer', { value: () => bytes })
-  return { file, read: () => act(async () => read()) }
-}
-
 test('what the user writes while a file is read stays, also where the file was to go', async () => {
   const { now, box, press, paste } = await composer(async () => film)
   const shown = () => partsOf(now.text).map((part) => (typeof part === 'string' ? part : `[${nameOf(part)}]`))
@@ -202,7 +178,7 @@ test('what the user writes while a file is read stays, also where the file was t
     getSelection()?.setBaseAndExtent(node, from, node, from + word.length)
   }
   await paste([], 'one two three')
-  const files = ['a', 'b', 'c'].map(slow)
+  const files = ['a', 'b', 'c'].map(slowFile)
   const add = (at: number) => act(async () => press([files[at]?.file as File]))
 
   // Over a word that is still selected they write another one.
@@ -229,7 +205,7 @@ test('a file goes into the message that it was added to, also when the box shows
   const holder = await draw(createElement(Chats, { screen }))
   const has = (chat: string) => [readDraft(chat).startsWith('Look at '), chipsIn(readDraft(chat)).map(nameOf)]
 
-  const first = slow('a.heic')
+  const first = slowFile('a.heic')
   await act(async () => pasteInto(boxIn(holder), [first.file]))
   await act(async () => screen.show('chat:b'))
   await first.read()
@@ -238,7 +214,7 @@ test('a file goes into the message that it was added to, also when the box shows
   expect(boxIn(holder).textContent).toContain('a.heic')
 
   // The user has gone to another page.
-  const second = slow('b.heic')
+  const second = slowFile('b.heic')
   await act(async () => pasteInto(boxIn(holder), [second.file]))
   await act(async () => screen.show(null))
   await second.read()
