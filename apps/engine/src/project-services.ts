@@ -215,6 +215,7 @@ const OTHER =
   'The Docker of this computer does not answer. It is none that Vecdo opens: these are only Docker Desktop, OrbStack and Rancher Desktop, and never a Docker of another computer.'
 const OFF = 'You turned off in Settings that Vecdo opens Docker and starts the containers of a project'
 const NOBODY = 'Nothing needs Docker any more.'
+const STOPPED = 'The task was stopped while it waited for Docker.'
 /** How Docker is when it is not ready, for what a check needs. */
 const AWAY = {
   closed: 'is closed',
@@ -244,6 +245,25 @@ const YOU_OPEN = 'open it yourself, or write "open Docker"'
 /** What the chat shows as long as an app opens, the same for all who wait for it, and for one that Vecdo did not open. */
 const opens = (app: string): ServiceNote => ({ state: 'runs', line: `Vecdo opens ${app}` })
 const comes = (app: string): ServiceNote => ({ state: 'runs', line: `Vecdo waits for ${app}` })
+
+/**
+ * What comes of some work, or `stopped` at once when the signal is first, because a Docker that is busy can take minutes
+ * to answer. What it is at then goes on to its end, so each of its steps looks itself whether anybody still needs it.
+ */
+async function orStopped<T>(work: () => Promise<T>, signal: AbortSignal | undefined, stopped: T): Promise<T> {
+  if (!signal) return work()
+  if (signal.aborted) return stopped
+  let stop = () => {}
+  const aborted = new Promise<T>((done) => {
+    stop = () => done(stopped)
+  })
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    return await Promise.race([work(), aborted])
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
 
 type Kept = Pick<Store, 'getSettings' | 'getDockerKept' | 'keepDocker' | 'findTurn' | 'pass' | 'workingTasks'>
 
@@ -334,11 +354,14 @@ export class ProjectServices {
    * answers there now and a service of the project has it, by its containers or by the files in the user's own folder. So
    * neither a test that only talks about a refused connection nor a server of the code that did not start is ever taken
    * for a missing service. One that does not say what it could not reach only gets a try with all of them (`#maybe`).
-   * `null`: what failed is the code, as far as Vecdo can tell.
+   * `null`: what failed is the code, as far as Vecdo can tell, or the task was stopped meanwhile.
    */
-  async lacking(failed: Failed): Promise<Lack | null> {
-    const { any, vague, ports } = failed.unreached
-    if (!any) return null
+  async lacking(failed: Failed, signal?: AbortSignal): Promise<Lack | null> {
+    return failed.unreached.any ? orStopped(() => this.#lacking(failed), signal, null) : null
+  }
+
+  async #lacking(failed: Failed): Promise<Lack | null> {
+    const { vague, ports } = failed.unreached
     // Before Docker is asked, which can take long when it has only just started.
     const began = this.#now() - failed.seconds * 1000
     const { is } = await this.#hands.look()
@@ -436,25 +459,29 @@ export class ProjectServices {
 
   /**
    * Opens Docker where it is closed, and starts the stopped services of the project. It waits no longer than the times
-   * say, ends when `signal` does, and never throws: what could not be done is in its words.
+   * say, ends at once when `signal` does, and never throws: what could not be done is in its words.
    */
   async bringUp(need: Need): Promise<Brought> {
-    this.#needing++
-    try {
-      const brought = await this.#brought(need).catch((error) => {
+    const work = async () => {
+      // Also after a stop, until the last step has ended: nothing is closed under it.
+      this.#needing++
+      try {
+        return await this.#brought(need)
+      } catch (error) {
         console.error('Docker was not brought up', error)
         return cannot(couldNot(error))
-      })
-      const { ok, text, short } = brought
-      // The chat has a line that says that Vecdo is at it, so it hears how that ended too.
-      if (!ok && need.tellsMissing && !isOver(need) && isUnderWay(this.#heard.get(need))) {
-        this.#tell(need, text, { state: 'lacks', line: short })
+      } finally {
+        this.#needing--
+        this.#idleSince = null
       }
-      return brought
-    } finally {
-      this.#needing--
-      this.#idleSince = null
     }
+    const brought = await orStopped(work, need.signal, cannot(STOPPED))
+    const { ok, text, short } = brought
+    // The chat has a line that says that Vecdo is at it, so it hears how that ended too.
+    if (!ok && need.tellsMissing && !isOver(need) && isUnderWay(this.#heard.get(need))) {
+      this.#tell(need, text, { state: 'lacks', line: short })
+    }
+    return brought
   }
 
   async #brought(need: Need): Promise<Brought> {
@@ -487,6 +514,7 @@ export class ProjectServices {
   /** Waits until Docker is ready, and opens it when it is closed and nothing speaks against it. `null`: it is ready. */
   async #ready(need: Need): Promise<string | null> {
     const now = await this.#hands.look()
+    if (isOver(need)) return STOPPED
     if (now.is === 'ready') {
       this.#uses(need)
       return null
@@ -526,17 +554,9 @@ export class ProjectServices {
 
   /** Waits for the opening that runs, but not longer than the turn that needs it. */
   async #join(need: Need, app: string): Promise<string | null> {
-    const { signal } = need
-    const stopped = 'The task was stopped while it waited for Docker.'
-    if (signal.aborted) return stopped
-    let stop = () => {}
-    const aborted = new Promise<string>((done) => {
-      stop = () => done(stopped)
-      signal.addEventListener('abort', stop, { once: true })
-    })
     this.#waiting.add(need)
     try {
-      const why = await Promise.race([this.#opening ?? Promise.resolve(null), aborted])
+      const why = await orStopped(async () => this.#opening, need.signal, STOPPED)
       if (why === null) {
         this.#waited.set(need, { app, byVecdo: this.#kept.opened !== null })
         this.#uses(need)
@@ -544,7 +564,6 @@ export class ProjectServices {
       return why
     } finally {
       this.#waiting.delete(need)
-      signal.removeEventListener('abort', stop)
     }
   }
 
@@ -749,12 +768,12 @@ export class ProjectServices {
 
   async #start(need: Need): Promise<Brought> {
     // Which ones start is chosen and done by one after the other. Each then waits for its own.
-    const mine = this.#starting.then(() => this.#startStopped(need))
+    const mine = this.#starting.then(() => (isOver(need) ? null : this.#startStopped(need)))
     this.#starting = mine.catch(() => {})
     const done = await mine
     if (!done) {
       this.#isThere(need, [])
-      return { ...cannot('Docker did not say which containers there are.'), up: [] }
+      return { ...cannot(isOver(need) ? STOPPED : 'Docker did not say which containers there are.'), up: [] }
     }
     const { choice, started, found } = done
     const asked = choice.running.filter((one) => need.ports?.some((port) => one.ports.includes(port)) ?? true)

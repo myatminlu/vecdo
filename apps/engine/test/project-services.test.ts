@@ -86,6 +86,27 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
   return { docker, store, task, make, services, log, notices, files, folders, inDocker, isClosedAfter }
 }
 
+/** Something that a busy Docker does not finish before `go`. `begun`: somebody waits for it. */
+function held() {
+  let go = () => {}
+  let begin = () => {}
+  const until = new Promise<void>((done) => {
+    go = done
+  })
+  const begun = new Promise<void>((done) => {
+    begin = done
+  })
+  const hangs = () => {
+    begin()
+    return until
+  }
+  return { go: () => go(), begun, hangs }
+}
+/** What somebody got within a second, which is far less than anything of Docker may take. */
+const atOnce = <T>(work: Promise<T>) =>
+  Promise.race([work, new Promise<string>((done) => setTimeout(done, 1_000, 'it still waits').unref())])
+const STOPPED = 'The task was stopped while it waited for Docker.'
+
 test('it opens Docker, waits until it is ready, starts the containers of the project, and says so once in the log', async () => {
   const { docker, services, task, log, notices } = setup()
   const { need, told, shown, projectId, workspaceId, chatId, turn } = task('shop')
@@ -489,7 +510,7 @@ test('a task that is stopped waits no longer, and nothing opens when nobody else
   docker.after(2 * MINUTE, () => {
     docker.short = 'free'
   })
-  expect((await services.bringUp(need())).text).toBe('The task was stopped while it waited for Docker.')
+  expect((await services.bringUp(need())).text).toBe(STOPPED)
   let looked = 0
   docker.room = async () => {
     looked++
@@ -522,7 +543,7 @@ test('what nobody needs any more by then is neither opened nor started, though n
   })
   const { ok, text } = await services.bringUp(need({ over }))
   expect(ok).toBe(false)
-  expect(text).toContain('shop-postgres was not started, because the task was stopped')
+  expect(text).toBe(STOPPED)
   expect(docker.done).toEqual(['open'])
 })
 
@@ -538,6 +559,65 @@ test('a stop of one task leaves the other one what it waits for, and the log nam
   expect([one.ok, two.ok]).toEqual([false, true])
   expect(docker.done).toEqual(['open', 'start blog-db'])
   expect(log()).toEqual([expect.objectContaining({ workspaceId: second.workspaceId })])
+})
+
+test('a stop ends the wait at once where Docker itself hangs, and nothing is done for that task any more', async () => {
+  for (const what of ['look', 'containers', 'start'] as const) {
+    const { docker, services, task, store, log, isClosedAfter } = setup()
+    store.changeSettings({ docker: { closes: true } } as never)
+    // Vecdo has opened it for a task before.
+    const first = task('shop')
+    await services.bringUp(first.need({ onlyDocker: true }))
+    first.ends()
+    const { need, stop, told, ends } = task('shop')
+    const { go, begun, hangs } = held()
+    const does = docker[what].bind(docker) as (id: string) => Promise<never>
+    docker[what] = (async (id: string) => {
+      await hangs()
+      return does(id)
+    }) as never
+    const brought = services.bringUp(need({ tellsMissing: true }))
+    await begun
+    const heard = [...told]
+    stop.abort()
+    ends()
+    expect(await atOnce(brought), what).toEqual({ ok: false, up: null, text: STOPPED, short: STOPPED.slice(0, -1) })
+    // What Docker is at goes on to its end, so nothing is closed under that.
+    if (what === 'start') expect(await isClosedAfter(15)).toBe(false)
+    go()
+    for (let n = 0; n < 20; n++) await docker.wait(1)
+    expect(docker.done, what).toEqual(what === 'start' ? ['open', 'start shop-postgres'] : ['open'])
+    expect(told, what).toEqual(heard)
+    expect(log(), what).toHaveLength(what === 'start' ? 2 : 1)
+    // From then on it is closed again as ever.
+    expect(await isClosedAfter(15), what).toBe(true)
+  }
+})
+
+test('a stop does not wait for the containers of another task, whose start takes long', async () => {
+  const { docker, services, task, log } = setup()
+  docker.opens()
+  await docker.wait(MINUTE)
+  const [first, second] = [task('shop'), task('blog')]
+  const { go, begun, hangs } = held()
+  const start = docker.start.bind(docker)
+  docker.start = async (id) => {
+    await hangs()
+    await start(id)
+  }
+  const one = services.bringUp(first.need())
+  await begun
+  const two = services.bringUp(second.need())
+  await docker.wait(1)
+  second.stop.abort()
+  expect(await atOnce(two)).toMatchObject({ ok: false, text: STOPPED })
+  go()
+  expect((await one).ok).toBe(true)
+  for (let n = 0; n < 20; n++) await docker.wait(1)
+  // The other one gets all of its own, and the task that was stopped nothing.
+  expect(docker.done).toEqual(['start shop-postgres', 'start shop-mail'])
+  expect(second.told).toEqual([])
+  expect(log()).toEqual([expect.objectContaining({ workspaceId: first.workspaceId })])
 })
 
 test('after a restart of Vecdo it goes on waiting for the app that it had opened, and opens it no second time', async () => {
@@ -1003,11 +1083,46 @@ test('whoever needs it while it closes waits for that and gets it opened again',
   const closing = services.lookAfter()
   while (!docker.done.includes('close')) await docker.wait(1)
   const again = services.bringUp(need())
+  // A stop ends that wait at once, and nothing opens for it later.
+  const stopped = task('blog')
+  const never = services.bringUp(stopped.need())
   await docker.wait(1)
+  stopped.stop.abort()
+  expect(await atOnce(never)).toMatchObject({ ok: false, text: STOPPED })
   closed()
   await closing
   expect((await again).ok).toBe(true)
+  for (let n = 0; n < 20; n++) await docker.wait(1)
   expect(docker.done.filter((one) => one === 'open')).toHaveLength(2)
+  expect(docker.done).not.toContain('start blog-db')
+  expect(stopped.told).toEqual([])
+})
+
+test('nothing opens for a task that was stopped while Vecdo closed Docker', async () => {
+  const { docker, services, task, store, isClosedAfter } = setup()
+  store.changeSettings({ docker: { closes: true } } as never)
+  const { need, ends } = task('shop')
+  await services.bringUp(need())
+  ends()
+  expect(await isClosedAfter(10)).toBe(false)
+  await docker.wait(MINUTE)
+  const { go, begun, hangs } = held()
+  const close = docker.close.bind(docker)
+  docker.close = async () => {
+    await hangs()
+    await close()
+  }
+  const closing = services.lookAfter()
+  await begun
+  const { need: other, stop } = task('blog')
+  const never = services.bringUp(other())
+  await docker.wait(1)
+  stop.abort()
+  expect(await atOnce(never)).toMatchObject({ ok: false, text: STOPPED })
+  go()
+  await closing
+  for (let n = 0; n < 20; n++) await docker.wait(1)
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-mail', 'close'])
 })
 
 /** What a check printed, for `lacking`. */
@@ -1035,6 +1150,24 @@ test('a check that could not reach a service of the project lacks that service, 
     text: 'shop-postgres on port 55432, where nobody answers',
     ports: [55432],
   })
+})
+
+test('a stop also ends the look for what a check lacks at once, with a Docker that hangs', async () => {
+  const { docker, services, task, files } = setup()
+  const shop = task('shop')
+  files.set(shop.projectId, { ports: [55432], compose: true })
+  const { go, begun, hangs } = held()
+  const look = docker.look.bind(docker)
+  docker.look = async () => {
+    await hangs()
+    return look()
+  }
+  const lack = services.lacking(failed(shop, REFUSED), shop.stop.signal)
+  await begun
+  shop.stop.abort()
+  expect(await atOnce(lack)).toBeNull()
+  expect(await atOnce(services.lacking(failed(shop, REFUSED), shop.stop.signal))).toBeNull()
+  go()
 })
 
 test('what a check lacks says how Docker is, and calls none closed that is not', async () => {

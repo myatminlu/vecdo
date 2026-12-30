@@ -3420,7 +3420,7 @@ export class Runner {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const { projectId } = this.#store.getWorkspace(workspaceId)
     const failed = { project: projectId, task: workspaceId, unreached, output, seconds, closed }
-    const lack = await this.#services.lacking(failed).catch((error) => {
+    const lack = await this.#services.lacking(failed, running.check?.signal).catch((error) => {
       console.error('Vecdo could not look for what a check needs', error)
       return null
     })

@@ -423,6 +423,24 @@ test('a stop ends the waiting for Docker at once, and nothing starts later', asy
   expect(runs()).toBe(1)
 })
 
+test('a stop ends the turn at once also while Docker itself hangs, and no agent is told to be the reason', async () => {
+  // When Vecdo looks what the check lacks, and when it is about to open Docker.
+  for (const hangsAt of [1, 2]) {
+    const { client, docker, told, events, say, runs } = await setup({ write: () => 'right' })
+    const look = docker.look.bind(docker)
+    let looks = 0
+    docker.look = () => (++looks < hangsAt ? look() : new Promise(() => {}))
+    const turn = await say()
+    await vi.waitFor(() => expect(looks).toBe(hangsAt), { timeout: 20_000 })
+    await client.request('turn.stop', { id: turn.id })
+    await ended(events)
+    expect(endIn(events)).toEqual({ type: 'turn.stopped', by: 'user' })
+    expect(noticesIn(events)).toEqual([])
+    expect(docker.done).toEqual([])
+    expect([runs(), told.length]).toEqual([1, 1])
+  }
+})
+
 test('a service that goes away again during the fixes is not brought up a second time in the turn', async () => {
   const { docker, told, events, say, up } = await setup({
     write(turn) {
