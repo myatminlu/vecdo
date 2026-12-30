@@ -3,6 +3,7 @@ import {
   findStatus,
   type LeftToYou,
   SAY_STEPS,
+  type SaidSo,
   type StatusPoint,
   type StatusSection,
   type TextChip,
@@ -32,6 +33,18 @@ export interface Whose {
   about: string[]
   /** What the app had shown them of each of these, with what was said of what they picked. */
   seen: string[]
+  /** The same without what they picked: only what an agent had asked or said, to which they answer. */
+  to: string[]
+}
+
+/**
+ * The words that asked for something, for whoever reads later why it was done: theirs, and apart from these what of an
+ * agent they answer, because in one quote all of it would look as if the user had written it.
+ */
+export function saidSo({ text, own, to }: Pick<Whose, 'own' | 'to'> & { text: string }): SaidSo & { words: string } {
+  const wordsTo = to.map(quoted).filter(Boolean).join(' · ')
+  // An answer without words, like a file alone, stands as it was sent.
+  return wordsTo && own.trim() ? { words: own.trim(), wordsTo } : { words: text.trim() }
 }
 
 export type OwnersEvent = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
@@ -483,6 +496,7 @@ export function whoseWords(
   }
   const about: string[] = []
   const seen: string[] = []
+  const to: string[] = []
   /** What stands before an answer, by the sign that holds it: which one it is of `about`, and what could be picked. */
   const answers = new Map<string, { n: number; choices: ReadonlyMap<string, Choice> }>()
   const toThis = (what: string, picked = ''): Held => ({
@@ -495,6 +509,7 @@ export function whoseWords(
     const sign = hold(toThis(what))
     answers.set(sign, { n: about.push(point) - 1, choices: known?.choices ?? new Map() })
     seen.push(what)
+    to.push(what)
     return sign
   }
 
@@ -545,7 +560,7 @@ export function whoseWords(
   const filled = (which: keyof Held) => kept.replace(SIGNS, (sign) => held.get(sign)?.[which] ?? ' ').trim()
   return {
     ...{ shown: filled('shown'), own: filled('own'), typed: filled('typed'), byHand: filled('byHand') },
-    ...{ about, seen },
+    ...{ about, seen, to },
   }
 }
 

@@ -154,9 +154,12 @@ test('while it is on it says who has it, a project can be left out of it, and tu
   const { client, asked } = engine()
   const open = project('Atlas', { access: 'full' })
   await page(client, settingsOf({ all: true }), [SHOP, open, { ...BANK, keptGuarded: true }, COMPUTER])
-  expect(rowOf('Full access in every project').textContent).toContain(
-    'Every project has it, also each that you add later, but Bank, where agents work in the data guard.',
-  )
+  // Which are left out stands right below, once.
+  const says = rowOf('Full access in every project').textContent
+  expect(says).toContain('Every project has it, also each that you add later, but those that you leave out below.')
+  expect(says).not.toContain('Bank')
+  // What it means names what they may keep for themselves in the same breath, because that stands below it.
+  expect(says).toContain('They merge, deploy and publish by themselves, but where you keep that for yourself.')
   expect(rowOf('But not in').textContent).toContain('Bank. Agents work in the data guard there.')
   await pressIn('But not in')
   const names = rowsOfMenu().map(({ textContent }) => textContent ?? '')
@@ -176,9 +179,11 @@ test('what stays theirs is chosen for each by itself, with the names of the web 
   const { client, asked } = engine(['shop'])
   await page(client, settingsOf({ deploy: 'web' }), [SHOP, BANK])
   expect(rowOf('Merging stays yours').textContent).toContain('Agents do it by themselves where they have Full access.')
+  // The button beside it says that it is in web frontends.
   expect(rowOf('Deploying stays yours').textContent).toContain(
-    'In web frontends: Shop. An agent does it there only when',
+    'Shop: agents do it there only when you ask for exactly that in your own words, each time.',
   )
+  expect(rowOf('Deploying stays yours').querySelector('button')?.textContent).toBe('In web frontends')
   // A merge that goes live by itself would go around it.
   expect(rowOf('Deploying stays yours').textContent).toContain('keep merging for yourself too')
   await pressIn('Merging stays yours')
@@ -193,7 +198,7 @@ test('what stays theirs is chosen for each by itself, with the names of the web 
 test('where the engine cannot do it, it says why, and an engine from before it shows none of it', async () => {
   const refuses = engine([], ['settings.set', 'project.frontends'])
   await page(refuses.client, settingsOf({ merge: 'web' }), [SHOP])
-  expect(rowOf('Merging stays yours').textContent).toContain('as Vecdo finds them in the files of each project')
+  expect(rowOf('Merging stays yours').textContent).toContain('Vecdo finds them in the files of each project')
   await pressIn('Merging stays yours')
   await pick('In every project')
   expect(said()).toContain('No settings.set')

@@ -18,6 +18,7 @@ import {
   type PassedBy,
   PERMISSION,
   RequestError,
+  type SaidSo,
   type Subject,
   type TrashItem,
   type TriedInGuard,
@@ -718,7 +719,7 @@ export class Decisions {
     const { worst, open, detail, fate } = line
     const stays = keptIn(line)
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
-    const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null, words?: string) => {
+    const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null, words?: SaidSo) => {
       // Done now, however it was allowed, it waits for the user no more.
       this.#store.settleRun(turn.chatId, detail, at)
       await this.#local?.before(turn.chatId, reached, taken)
@@ -854,7 +855,7 @@ export class Decisions {
       if (made && 'backup' in made) this.#kept(turn, made.backup, false)
       // What was to be kept first and could not be is another thing than what they were understood to ask for.
       if (!made || 'backup' in made || 'nothing' in made)
-        return letRun(false, goes, made && 'backup' in made ? made.backup : null, asked.words)
+        return letRun(false, goes, made && 'backup' in made ? made.backup : null, asked)
       this.#words?.goesNot(turn, detail)
     } else if (asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
     if (goes) this.#taken.set(id, { goes, taking })
@@ -1051,7 +1052,7 @@ export class Decisions {
   #passed(
     turn: Turn,
     line: Line,
-    about: { asked: boolean; folder: string | null; backup: Backup | null; words?: string | undefined },
+    about: { asked: boolean; folder: string | null; backup: Backup | null; words?: SaidSo | undefined },
   ): string[] {
     const { passes, open, detail, full, own, unreadRuns } = line
     const { asked, folder, backup, words } = about
@@ -1067,7 +1068,7 @@ export class Decisions {
     }
     const write = ({ concern, by, unread }: Pass, what: string, said: TurnEvent[]) => {
       const { category, title } = concern
-      const row = { category, title, detail: hidden(what), by, folder, backupId: backup?.id ?? null, words }
+      const row = { category, title, detail: hidden(what), by, folder, backupId: backup?.id ?? null, ...inLog(words) }
       const [first = null, ...more] = full ? ['passed' as const] : said
       this.#store.pass(turn, { ...row, ...(unread ? { unread } : {}) }, first)
       for (const event of more) if (event !== 'passed') this.#store.append(turn, event)
@@ -1154,11 +1155,13 @@ export class Decisions {
     const { access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const held = access !== 'full' && !unguarded
     const asked = judged.filter(({ told }) => !told)
-    // The same command counts once: a rule of the user about `fly deploy` is about all that it does.
+    // The same command counts once: a rule of the user about `fly deploy` is about all that it does. Its words stand in
+    // the one with their quotes and in the other without them.
     const theirs = asked.filter((concern) => theirsOf(fateOf(concern, held)))
+    const words = (rule: string) => `${rule.replace(/['"\\]/g, '')} `
     const isAsked = ({ title, category, rule = '' }: Concern) =>
       asked.some((one) => one.title === title) ||
-      theirs.some((one) => one.category === category && one.rule && `${rule} `.startsWith(`${one.rule} `))
+      theirs.some((one) => one.category === category && one.rule && words(rule).startsWith(words(one.rule)))
     const more = moreIn(command, { folders, folder, held, starts }, shell).filter((concern) => !isAsked(concern))
     if (isFull) return more
     const [line, dialect] = [withoutShell(command), dialectOf(command, shell)]
@@ -1430,7 +1433,7 @@ export class Decisions {
     command: string,
     workspace: readonly string[],
     line: Line,
-    { taken, reached, words }: { taken: Taken[]; reached: Reached[]; words?: string },
+    { taken, reached, words }: { taken: Taken[]; reached: Reached[]; words?: SaidSo },
   ): Promise<{ told: string[]; folder: string; used: string[] } | IsTheirs> {
     const goes = line.open[0]?.goes
     const backups = this.#backups
@@ -1521,7 +1524,7 @@ export class Decisions {
     if (!asked) return { why: read ? why : '', by, ...(read ? { instead: true } : {}) }
     if ('why' in asked) return { why: read ? `${why} ${asked.why}` : asked.why, by, ...(read ? { instead: true } : {}) }
     if (takes) {
-      const ran = await this.#runsOutside(turn, command, workspace, line, { taken, reached, words: asked.words })
+      const ran = await this.#runsOutside(turn, command, workspace, line, { taken, reached, words: asked })
       if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: ran.used }
       words.goesNot(turn, detail)
       return { why: ran.why, by: 'terminal' }
@@ -1554,7 +1557,7 @@ export class Decisions {
     const databases = await this.#keepDatabases(turn, detail, taken, goes)
     this.#mustRun(turn)
     const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'words', unread: undefined }
-    const row = { asked: false, folder: null, backup: kept?.backup ?? databases.first, words: asked.words }
+    const row = { asked: false, folder: null, backup: kept?.backup ?? databases.first, words: asked }
     this.#passed(turn, { ...line, open: [], passes: [outside] }, row)
     const opens = read ? [...read.over, ...read.made] : undefined
     const used = this.#goesOutside(turn, command)
@@ -1599,12 +1602,12 @@ export class Decisions {
         facts: [`They go to the ${TRASH}, from where they can be put back.`],
         ...{ kinds: ['outside'], outside: { goes: [], takes: paths, runs: null } },
       }))
-    const words = asked && 'words' in asked ? asked.words : undefined
+    const words = asked && 'words' in asked ? asked : undefined
     if (full && (!theirs || words !== undefined)) {
       // Measuring takes a while, and what the user stopped meanwhile moves nothing.
       this.#mustRun(turn)
       const by = words === undefined ? 'fullPermission' : 'words'
-      this.#store.pass(turn, { category: 'data', title, detail, by, words }, 'passed')
+      this.#store.pass(turn, { category: 'data', title, detail, by, ...inLog(words) }, 'passed')
       const now = Date.now()
       this.#store.settleRun(turn.chatId, detail, null)
       return { chosen: paths, used: this.#store.usedSince({ chatId: turn.chatId, detail, folder: null }, now, 'data') }
@@ -1732,7 +1735,7 @@ export class Decisions {
     const warns = rights ? [withoutNamed(rights)] : []
     const asked =
       merge ?? (step && (await this.#words?.ask(turn, rights ? { ...step, facts: [...facts, rights], warns } : step)))
-    const words = asked && 'words' in asked ? asked.words : undefined
+    const words = asked && 'words' in asked ? asked : undefined
     if (theirs && words === undefined) theirs = withWarns(theirs, warns)
     if (theirs && step) theirs = { ...theirs, by: merge || how.cut ? 'agent' : doneByOf(theirs, step, []) }
     if (words !== undefined) this.#mustRun(turn)
@@ -1743,7 +1746,7 @@ export class Decisions {
       // A tool says what it is by its name; its arguments, like {} or a long JSON, say nothing to the user.
       const text = given && noticeOf(given, this.#hidden(turn, title, IN_SHELL))
       const said = full ? 'passed' : text ? { type: 'notice' as const, text } : null
-      this.#store.pass(turn, { category, title, detail: all, by, words }, said)
+      this.#store.pass(turn, { category, title, detail: all, by, ...inLog(words) }, said)
       this.#store.settleTool(turn.chatId, title, detail)
       const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: null }, since, category)
       return { allowed: true, by, ...(used.length > 0 ? { used } : {}) }
@@ -2418,6 +2421,9 @@ const allowedWith = (told: string[], used: string[]): Permission => ({
   ...(told.length > 0 ? { told } : {}),
   ...(used.length > 0 ? { used } : {}),
 })
+
+/** The words of the user that asked for something, as the log keeps them. */
+const inLog = (said: SaidSo | undefined) => ({ words: said?.words, wordsTo: said?.wordsTo })
 
 /** The words of an agent about its command, as one short line. `null` when it said nothing. */
 export function aboutOf(words: string | null | undefined): string | null {

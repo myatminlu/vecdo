@@ -157,11 +157,27 @@ export const PASSED_WHY: Record<PassedBy, string> = {
   green: 'Vecdo merged it itself, as all of it was green',
 }
 
-/** The same for one step, with the words of the user that asked for it, on one line and not longer than a sentence or two. */
-export function passedWhy({ by, words }: { by: PassedBy; words?: string | undefined }): string {
-  if (by !== 'words' || !words) return PASSED_WHY[by]
-  const said = nameWithHiddenShown(words.replace(/\s+/g, ' ').trim())
-  return `${PASSED_WHY.words}: “${said.length > 160 ? `${said.slice(0, 160).trimEnd()}…` : said}”`
+/**
+ * What the user had written that asked for a step. `wordsTo`: what of an agent that answers, like its question, which is
+ * always told apart, because nobody shall read as words of the user what they did not write.
+ */
+export interface SaidSo {
+  words?: string | undefined
+  wordsTo?: string | undefined
+}
+
+/** The same for one step, with the words of the user that asked for it. */
+export const passedWhy = ({ by, ...said }: { by: PassedBy } & SaidSo): string =>
+  by === 'words' && said.words ? `${PASSED_WHY.words}: ${saidInQuotes(said)}` : PASSED_WHY[by]
+
+/** What the user wrote in quotes, with what it answers, each on one line and not longer than a sentence or two. */
+export function saidInQuotes({ words = '', wordsTo }: SaidSo): string {
+  return `“${inOneLine(words)}”${wordsTo ? `, to “${inOneLine(wordsTo)}”` : ''}`
+}
+
+function inOneLine(text: string): string {
+  const said = nameWithHiddenShown(text.replace(/\s+/g, ' ').trim())
+  return said.length > 160 ? `${said.slice(0, 160).trimEnd()}…` : said
 }
 
 /** What the user reads at the end of a turn, where all of it is listed or named. */

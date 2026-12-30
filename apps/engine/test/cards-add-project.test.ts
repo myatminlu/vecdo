@@ -279,7 +279,9 @@ test('where every project has Full access the card says that the new one has it 
   // More of it stayed theirs on the card than when they press.
   await give({ merge: 'web' })
   const kept = await card()
-  expect(permissions(kept)).toMatch(/^Full access, as you gave it to every project\. No data guard holds agents there/)
+  expect(permissions(kept)).toMatch(
+    /^Full access, as you gave it to every project\. With it no data guard holds agents/,
+  )
   expect(permissions(kept)).toContain('Still yours, unless you ask for it in your own words each time: merging')
   await give({ merge: 'nowhere' })
   expect(await press(kept)).toMatchObject(otherwise)

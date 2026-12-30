@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { saidInQuotes } from './permission.ts'
 
 // What was left out with full permission, as Vecdo itself shows it to the user: once, with the command as it is, the real
 // reason, and the one way that gets it done, as the owner asked on 2026-12-29 after they had written the same thing three
@@ -39,6 +40,9 @@ export const DidStep = LeftStep.omit({ why: true, by: true, folder: true }).exte
   ended: z.enum(['well', 'failed']).nullable(),
   /** It went on because the user had asked for it, or said yes to it. */
   byWords: z.boolean(),
+  /** What they had written that asked for it, as the log keeps it, so that they see what was taken for that (`SaidSo`). */
+  words: z.string().optional(),
+  wordsTo: z.string().optional(),
   backupId: z.uuid().optional(),
   /** Its row in the log of what went on without a question (`Passed`). */
   log: z.uuid().optional(),
@@ -85,14 +89,29 @@ const ENDED = {
 export const didTitle = ({ ended, byWords }: DidStep): string =>
   `${ended === 'well' ? 'Done' : ended === 'failed' ? 'Tried' : 'It ran'}${byWords ? ', because you asked for it' : ''}`
 
+/** The same with what is not as they asked for it, for the mark of a step in the app. */
+export const didSays = (step: DidStep): string =>
+  step.ended === 'well' ? didTitle(step) : `${didTitle(step)}. ${ENDED[step.ended ?? 'unknown']}`
+
+/**
+ * What the user had written that a step went on by, in quotes, so that they see what was taken for it. `null` where that
+ * is only the yes to what Vecdo had shown them, which stands there already.
+ */
+export function askedWith({ byWords, words, wordsTo }: Pick<DidStep, 'byWords' | 'words' | 'wordsTo'>): string | null {
+  const isYes = !wordsTo && Object.values<string>(SAY_STEPS).includes(words ?? '')
+  return byWords && words && !isYes ? saidInQuotes({ words, wordsTo }) : null
+}
+
 /** All of them in words, as `leftOutText`. */
 export const didText = (steps: readonly DidStep[]): string => steps.map(wentOn).join('\n\n')
 
 function wentOn(step: DidStep): string {
   const { task, project, title, detail, ended, backupId } = step
+  const said = askedWith(step)
   return [
     `${didTitle(step)}, in “${task}” of ${project}:`,
     `  ${indented(detail ?? title, '  ')}`,
+    ...(said === null ? [] : [`You had written: ${said}`]),
     `${ENDED[ended ?? 'unknown']}${backupId ? ' Vecdo kept first what it wrote over or took away, and Undo puts that back.' : ''}`,
   ].join('\n')
 }

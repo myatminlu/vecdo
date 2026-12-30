@@ -5,6 +5,7 @@ import {
   didText,
   type LeftStep,
   leftOutText,
+  type SaidSo,
   type Turn,
 } from '@vecdo/protocol'
 import { endOfPassed } from './log-lines.ts'
@@ -127,6 +128,7 @@ export class LeftSteps {
         return {
           ...{ id, chatId, ...this.#whose(chatId), title: inLine(title, 200), detail },
           ...{ ended: ended === 'unknown' ? null : ended, byWords: true, log: id },
+          ...saidSoOf(row),
           ...(backupId ? { backupId } : {}),
         }
       })
@@ -193,6 +195,7 @@ export class LeftSteps {
       ...{ id, chatId: ofChat, ...this.#whose(ofChat), title: inLine(title, 200), detail },
       ...{ ended: aside.ended ?? null, byWords: ran !== undefined },
       ...(ran ? { log: ran.id } : {}),
+      ...(ran ? saidSoOf(ran) : {}),
       ...(ran?.backupId ? { backupId: ran.backupId } : {}),
     }
     this.#store.append(lastTurn, { type: 'notice', text: didText([did]), did: [did] })
@@ -201,6 +204,11 @@ export class LeftSteps {
 
 /** What a question about a step says that it is, to stand in a sentence, like “Deploy” of “Deploy?”. */
 const bare = (title: string) => title.replace(/^Run this\? |[?.]$/g, '')
+/** What they had written that asked for it, as the log has it. */
+const saidSoOf = ({ words, wordsTo }: SaidSo): SaidSo => ({
+  ...(words ? { words } : {}),
+  ...(wordsTo ? { wordsTo } : {}),
+})
 /** The log keeps only the beginning of a long command. */
 const beginOf = (detail: string | null) => (detail ?? '').slice(0, 1_000)
 

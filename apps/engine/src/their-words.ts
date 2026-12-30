@@ -27,6 +27,7 @@ import {
   pickedOf,
   picksIn,
   quoted,
+  saidSo,
   TO_ANOTHER,
   typedBy,
   type Whose,
@@ -148,11 +149,8 @@ export interface TheirStep {
   outside?: { goes: readonly string[]; takes: readonly string[]; runs: string | null } | 'exactly' | undefined
 }
 
-/** The words that ask for it. */
-export interface TheyAsked {
-  words: string
-  at: number
-}
+/** The words that ask for it, and when they wrote them. */
+export type TheyAsked = ReturnType<typeof saidSo> & { at: number }
 
 interface Said extends Whose {
   id: string
@@ -332,8 +330,7 @@ export class TheirWords {
       const why = this.#wasDone(chatId, step, newest, { counts, done })
       if (why !== null) return { why }
       const isFirst = !done.some((one) => one.at >= newest.at && this.#isSameIn(one, chatId, step))
-      if (isFirst && this.#sinceSeen(chatId, step, newest.saw).length === 0)
-        return { words: newest.text.trim(), at: newest.at }
+      if (isFirst && this.#sinceSeen(chatId, step, newest.saw).length === 0) return { ...saidSo(newest), at: newest.at }
     }
     const { outside } = counts
     const key = JSON.stringify([chatId, step.line, step.folder ?? null, said.at(-1)?.id, outside?.last ?? 0])
@@ -368,7 +365,7 @@ export class TheirWords {
     )
     const asks = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
     const missing = asks ? (whyNot(asks) ?? this.#wasDone(chatId, step, asks, { counts, done })) : null
-    if (asks && missing === null) return { words: asks.text.trim(), at: asks.at }
+    if (asks && missing === null) return { ...saidSo(asks), at: asks.at }
     const why = asks
       ? (missing ?? '')
       : `Vecdo did not find in your words that you want exactly this${check.why ? `: ${inLine(check.why, 300)}` : '.'}`
@@ -421,12 +418,18 @@ export class TheirWords {
     const hidden = (text: string) => withoutSecrets(this.#store.hides(chatId, text))
     const unsaid = warns.filter((one) => !saw.why.includes(hidden(one)) && !saw.why.includes(one))
     const own = this.#store.hides(chatId, line)
+    // What stood beside it in the same message they had before them as well, and it ran because they asked for it.
+    const isIn = (one: Shown | ShownStep) => one.chatId === saw.chatId && one.seq === saw.seq
+    const beside = this.#store.shownSteps({ chatId }, saw.at).filter(isIn)
+    const byThem = this.#store.passedByWords(saw.at).filter((one) => one.chatId === chatId)
+    const isBeside = (title: string) =>
+      beside.some(({ detail }) => detail === title) && byThem.some(({ detail }) => isKept(detail, title))
     const did =
       mergeOf(line) !== null
         ? []
         : this.#store
             .didSince(chatId, saw.leftAt)
-            .filter(({ kind, title }) => kind === 'edit' || (title !== own && !readsOnly(title)))
+            .filter(({ kind, title }) => kind === 'edit' || !(title === own || isBeside(title) || readsOnly(title)))
     return [
       ...(saw.isWhole
         ? []
@@ -705,7 +708,7 @@ export class TheirWords {
         const whose = {
           ...{ own, typed: byHand, byHand, wrote: note, about: [] },
           shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
-          seen: [asked, ...labels, ...picks.map(({ means }) => means)],
+          ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
         }
         return [{ id, at, text: `${title} — ${answer}`, ...whose, byVoice: false, chatId, isToAnother: false }]
       })

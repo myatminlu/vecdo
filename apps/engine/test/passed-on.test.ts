@@ -11,9 +11,18 @@ import { afterTurns, agreed, DAY, leftRows, tool, unasked, uses, type World, wri
 // bot only says which message of theirs it means: it gives no words, and none of its own ever counts as theirs.
 
 const NOW = 100 * DAY
+/** An answer of an agent that asks this, as the app shows it in a card. */
+const statusOf = (point: string) =>
+  `Ready.\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { items: [point] } })}\n\`\`\``
 
-/** A chat of the bot with these messages, the oldest first. `unsigned`: no app of theirs signed them. */
-function chatWith(texts: (string | { text: string; at?: number; byVoice?: boolean; unsigned?: boolean })[]) {
+/**
+ * A chat of the bot with these messages, the oldest first. `unsigned`: no app of theirs signed them. `asked`: what a card
+ * of an agent had asked before all of them.
+ */
+function chatWith(
+  texts: (string | { text: string; at?: number; byVoice?: boolean; unsigned?: boolean })[],
+  asked?: string,
+) {
   const words = texts.map((one, n) => {
     const { text, at = NOW - (texts.length - n), byVoice = false } = typeof one === 'string' ? { text: one } : one
     return { id: `m${n}`, seq: n * 10, at, text, chips: undefined, byVoice }
@@ -25,6 +34,7 @@ function chatWith(texts: (string | { text: string; at?: number; byVoice?: boolea
   const store = {
     ownerWords: () => words,
     ownerWordAt: (_: string, seq: number) => words.find((one) => one.seq === seq) ?? null,
+    wroteBefore: () => (asked ? [{ seq: -1, by: 'agent', text: statusOf(asked) }] : []),
     isGranted: (subject: unknown) => signed.has(JSON.stringify(subject)),
   } as unknown as Store
   return { store, find: (quote: string) => messageWith(store, 'bot', quote, NOW)?.passes ?? null }
@@ -77,6 +87,21 @@ test('the agent of the task reads the words of the database, and never what stan
   expect(text.indexOf('Deploy the shop')).toBeLessThan(text.indexOf('word word'))
   expect(passedText(store, [])).toBe('')
   expect(passedText(store, [{ ...first, seq: 999 }])).toBe('')
+})
+
+test('the question of a card that they answered stands beside their words, and never as one of theirs', () => {
+  const [asked, long] = ['Merge #34 and deploy it to production?', 'word '.repeat(200)]
+  const { store, find } = chatWith([`${asked} — yes, but only merge it`, `${asked} — ${long}`, `Now: ${asked}`], asked)
+  const answer = find('yes, but only merge it')
+  expect(answer).toMatchObject({ seq: 0, text: 'yes, but only merge it', to: asked })
+  expect(find('word word word')).toMatchObject({ text: expect.stringMatching(/^word .*…$/), to: asked })
+  if (!answer) throw new Error('It is not found')
+  const text = passedText(store, [answer])
+  expect(text).toContain(`[to this, which an agent wrote: “${asked}”] yes, but only merge it`)
+  expect(text).toContain('all words of the user, but for what it says there that an agent wrote.')
+  // Where they answer nothing, all of it is what they wrote.
+  const plain = chatWith([asked]).find(asked)
+  expect(plain).toEqual({ chatId: 'bot', seq: 0, at: NOW - 1, text: asked })
 })
 
 /** What went along with the messages of the bot in a task, by the words that the user wrote. */

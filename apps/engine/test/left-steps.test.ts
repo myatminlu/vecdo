@@ -397,6 +397,35 @@ test('where the bot leads the task the reason says as much, also of what they ke
   expect(kept?.steps).toMatchObject([{ detail: `${DEPLOY} --yes`, by: 'words' }])
   expect(kept?.text).toContain('for yourself, in every project.')
   expect(kept?.text).toContain(set)
+  // One command is one thing, also where a word of it stands in quotes: nobody should look for what else it does.
+  await goes(shop.id, 'And with a note', 'run fly deploy --env "NOTE=new cards"')
+  const noted = (await shown(3)).at(-1)
+  expect(noted?.steps).toMatchObject([{ title: 'Deploy?', by: 'words' }])
+  expect(noted?.text).not.toContain('does more')
+})
+
+test('of two steps in one message each goes on at once by the yes to it, whatever its agent wanted besides', async () => {
+  const world = await led()
+  const { goes, shown, did, placeOf, plan, clock, checks } = world
+  const shop = await world.task('Shop', 'Hello')
+  await world.has('Shop', 'finished')
+  await goes(shop.id, 'Go on', `run ${DEPLOY}`, `run ${RELEASE}`)
+  const [told] = await shown()
+  expect(told?.steps.map(({ detail }) => detail)).toEqual([DEPLOY, RELEASE])
+  const before = checks().length
+  // What the button "Yes to this one" sends: a reply to its command alone.
+  for (const [n, line] of [DEPLOY, RELEASE].entries()) {
+    plan.tasks.set('This step of yours was left out', uses(`run ${line}`))
+    clock.ahead += MINUTE
+    const replyTo = { seq: placeOf(told?.steps), words: line }
+    const step = told?.steps[n]?.id.slice(0, 8)
+    await write(world, { text: 'yes to this step', replyTo }, uses(tool('do_left_step', { step })))
+    expect((await did(n + 1)).at(-1)).toMatchObject({ detail: line, byWords: true, words: 'yes to this step' })
+    // What comes while this agent works it only hears of.
+    await afterTurns(world, shop.id, n + 3)
+  }
+  // Its agent only wanted the second one after the first, and the first ran because they said so: nothing is new to them.
+  expect(checks()).toHaveLength(before)
 })
 
 test('what a script in the line runs is told with it, and once that is something else a yes alone is not enough', async () => {

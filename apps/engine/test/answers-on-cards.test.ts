@@ -80,6 +80,8 @@ test('what they pick or write in a card of the Decider lets exactly that go on, 
   // The check reads what they saw, and what was said of what they picked there, as words that are not theirs.
   expect(heard()).toContain('[to this, which an agent wrote: “PR #12”')
   expect(heard()).toContain('and they picked what it offered, of which it says “Vecdo က merge လုပ်ပါ”] merge လုပ်ပါ')
+  // Nor does the log, which they read afterwards, say that they had written what the card asked.
+  expect(await logOf(world, own.id)).toMatchObject([{ by: 'words', words: 'merge လုပ်ပါ', wordsTo: 'PR #12' }])
 
   // It is asked in words of the Decider, with the number there alone, and they write it themselves.
   const second = await asks([], [leaves('PR #12 ကို main ထဲ ထည့်ဖို့', { point: null })])

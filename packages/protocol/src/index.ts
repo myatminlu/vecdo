@@ -802,9 +802,12 @@ const Renamed = z.object({ chatId: Id, from: z.string(), to: z.string() })
  * A message of the user in the chat of Vecdo Bot that it passes on to a task with one of its own, by where it stands. What
  * they wrote there counts in that task as if they had written it there: the engine reads it at its place itself, so the
  * bot can only point to it, and nothing that the bot writes becomes a word of theirs. `at` and `text`, its beginning
- * without secrets, are only to show it.
+ * without secrets, are only to show it. `to`: what of an agent it answers, like the question of a card, which is not theirs.
  */
-export const PassedOn = z.object({ chatId: Id, seq: z.int(), at: z.int(), text: z.string() })
+export const PassedOn = z.object({
+  ...{ chatId: Id, seq: z.int(), at: z.int(), text: z.string() },
+  to: z.string().optional(),
+})
 export type PassedOn = z.infer<typeof PassedOn>
 
 /** Agent events plus the ones only the engine writes. */
@@ -938,8 +941,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     by: PassedBy,
     unread: z.literal(true).optional(),
     backupId: Id.nullable().optional(),
-    /** The words of the user that asked for it, of `words`. */
+    /** The words of the user that asked for it, of `words`, and what of an agent these answer (`SaidSo`). */
     words: z.string().optional(),
+    wordsTo: z.string().optional(),
   }),
   /**
    * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, or whole projects, so the engine shows a
@@ -1607,8 +1611,9 @@ export const Passed = z.object({
   unread: z.literal(true).optional(),
   /** What Vecdo kept first of what it took away, which `backup.undo` puts back. */
   backupId: Id.nullable(),
-  /** The words of the user that asked for it, of `words`. */
+  /** The words of the user that asked for it, of `words`, and what of an agent these answer (`SaidSo`). */
   words: z.string().optional(),
+  wordsTo: z.string().optional(),
   /** How it ended, of what ran outside the guard, which the engine saw itself. */
   ended: z.enum(['well', 'failed']).optional(),
 })

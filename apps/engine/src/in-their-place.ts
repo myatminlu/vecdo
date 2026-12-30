@@ -19,7 +19,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
-import { answeredFor, answersTo, ownWords, type Whose, whoseWords } from './whose-words.ts'
+import { answeredFor, answersTo, ownWords, saidSo, type Whose, whoseWords } from './whose-words.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -47,7 +47,7 @@ import { answeredFor, answersTo, ownWords, type Whose, whoseWords } from './whos
 //   the message of this turn.
 
 /** Because of what it is done: by the judgment of the bot, or because of a message of the user, written at `at`. */
-export type Because = { by: 'itself' } | { by: 'words'; messageId: string; words: string; at: number }
+export type Because = { by: 'itself' } | ({ by: 'words'; messageId: string; at: number } & ReturnType<typeof saidSo>)
 
 /**
  * What becomes of something that the bot wants to do in the place of the user.
@@ -459,7 +459,7 @@ export class InTheirPlace {
     { before, more }: { before: string | undefined; more: string | undefined },
   ): string {
     const given = plain(params, does)
-    const why = because.by === 'words' ? `You asked for it: “${inLine(because.words, 200)}”.` : 'By itself.'
+    const why = because.by === 'words' ? `You asked for it: ${inQuotes(because)}.` : 'By itself.'
     const { back } = rowOf(does)
     return [
       `${this.#what(does, params)}${given ? ` (${given})` : ''}.`,
@@ -546,7 +546,10 @@ interface Written extends Whose {
   byVoice: boolean
 }
 
-const becauseOf = ({ id, text, at }: Written): Because => ({ by: 'words', messageId: id, words: text.trim(), at })
+const becauseOf = (one: Written): Because => ({ by: 'words', messageId: one.id, at: one.at, ...saidSo(one) })
+/** The words of the user in quotes, and apart from them what of an agent these answer. */
+const inQuotes = ({ words, wordsTo }: ReturnType<typeof saidSo>) =>
+  [words, ...(wordsTo ? [wordsTo] : [])].map((one) => `“${inLine(one, 200)}”`).join(', to ')
 
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 

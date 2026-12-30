@@ -78,6 +78,17 @@ function drawn(
   return {
     ...{ holder, opened, draw, pressNow, names: () => buttons().map(({ textContent }) => textContent) },
     text: () => holder.textContent ?? '',
+    /** What the icons say to the pointer and to a screen reader, which hear the same. */
+    marks: () =>
+      [...holder.querySelectorAll('[role="img"]')].map((mark) => {
+        expect(mark.getAttribute('title')).toBe(mark.getAttribute('aria-label'))
+        expect(mark.textContent).toBe('')
+        return mark.getAttribute('title')
+      }),
+    /** What a screen reader hears when it comes. */
+    heard: () => holder.querySelector('[role="status"]')?.textContent,
+    /** What a button does, for the pointer that rests on it. */
+    does: (name: string) => buttons().find(({ textContent }) => textContent === name)?.title,
     /** After the user had the time to read it. */
     press: (name: string) => {
       later += MEANT_MS + 1
@@ -95,12 +106,18 @@ test('one step shows its whole command and why, and the button replies to exactl
     if (fails) throw new Error('The connection to the engine was lost.')
   }
   const blocks = transcript(events({ type: 'text.delta', text: 'Hello' }, left([step('a', { detail: long })])))
-  const { text, names, press, pressNow, opened } = drawn(blocks, { onYes })
+  const { text, names, marks, heard, does, press, pressNow, opened } = drawn(blocks, { onYes })
   expect(text()).toContain(long)
   expect(text()).toContain('Run outside the data guard')
   expect(text()).toContain('Why: Its agent read a page.')
-  expect(text()).toContain('Exactly this, once. Or write “yes to this step” here.')
+  // What they allow stands there in words, and how it stands an icon says.
+  expect(text()).toContain('Exactly this, once.')
+  expect(text()).not.toContain('Not done')
+  expect([marks(), heard()]).toEqual([['Not done'], ''])
   expect(names()).toContain('Yes, do it')
+  expect(does('Yes, do it')).toBe(
+    'Writes “yes to this step” here for you, as a reply to this. Or write “yes to this step” yourself.',
+  )
   // A press that was meant for what stood there before reaches nothing.
   await pressNow('Yes, do it')
   expect(sent).toEqual([])
@@ -111,7 +128,7 @@ test('one step shows its whole command and why, and the button replies to exactl
   fails = false
   await press('Try again')
   expect(sent[1]).toEqual(sent[0])
-  expect(text()).toContain('You said yes. Its task hears it now.')
+  expect([marks(), heard()]).toEqual([['You said yes. Its task hears it now.'], 'You said yes. Its task hears it now.'])
   expect(names()).not.toContain('Yes, do it')
   await press('Moon Font · Font 0.4')
   expect(opened).toEqual(['w-font'])
@@ -122,11 +139,16 @@ test('of several each has its own yes, and one that no yes gets done has none', 
   const secret = step('c', { by: 'secret', title: 'Show a password?', detail: 'gh auth token', why: 'It shows a key.' })
   const other = step('b', { folder: 'app', chatId: 'site', task: 'Site' })
   const blocks = transcript(events(left([step('a'), other, secret])))
-  const { text, names, press } = drawn(blocks, { onYes: async (yes) => void sent.push(yes) })
+  const { holder, text, names, marks, press } = drawn(blocks, { onYes: async (yes) => void sent.push(yes) })
   expect(text()).toContain('3 steps are not done')
   expect(text()).toContain('It runs in the folder app.')
   expect(text()).toContain('No agent gets to see a password')
-  expect(text()).toContain('Exactly these, each once. Or write “yes to these steps” here.')
+  expect(text()).toContain('Exactly these, each once.')
+  // Two buttons say the same, so a screen reader hears of each which step it is for.
+  const about = [...holder.querySelectorAll('button[aria-describedby]')].map(
+    (button) => holder.querySelector(`[id="${button.getAttribute('aria-describedby')}"]`)?.textContent,
+  )
+  expect(about).toEqual(['1. Run outside the data guard', '2. Run outside the data guard'])
   expect(names().filter((name) => name?.startsWith('Yes'))).toEqual([
     'Yes to this one',
     'Yes to this one',
@@ -134,6 +156,7 @@ test('of several each has its own yes, and one that no yes gets done has none', 
   ])
   await press('Yes to this one')
   expect(sent).toEqual([{ words: 'yes to this step', to: { seq: 1, words: 'cp a.ttf ~/Library/Fonts/' } }])
+  expect(marks()).toEqual(['Not done', 'You said yes. Its task hears it now.'])
   // The last one is named too, so that the yes is about nothing of which they said it before.
   await press('Yes to step 2')
   expect(sent[1]).toEqual({ words: 'yes to this step', to: { seq: 1, words: 'cp b.ttf ~/Library/Fonts/' } })
@@ -165,20 +188,22 @@ test('all of a card is one press, and what did not go is tried again as it was, 
 test('what they can write is told only on the newest card, because the engine takes it for the steps of that one', () => {
   const secret = step('c', { by: 'secret', title: 'Show a password?', detail: 'gh auth token', why: 'It shows a key.' })
   const [first, second, third] = transcript(events(left([step('a')]), left([step('b'), step('d')]), left([secret])))
+  const writes = (yes: string) => `Writes “${yes}” here for you, as a reply to this.`
   const beside = (block?: Block) => {
-    const { text, names } = drawn(block ? [block] : [], { onYes: async () => {} })
-    // The button says itself which steps it is for, so it stays.
-    return {
-      words: /Exactly .*? once\.(?: Or write “.*?” here\.)?/.exec(text())?.[0],
-      yes: names().includes('Yes, do it'),
-    }
+    const { names, does } = drawn(block ? [block] : [], { onYes: async () => {} })
+    return names().flatMap((name) => (name && does(name)?.startsWith('Writes') ? [[name, does(name)]] : []))
   }
-  expect(beside(first)).toEqual({ words: 'Exactly this, once.', yes: true })
-  expect(beside(second)).toMatchObject({ words: 'Exactly these, each once. Or write “yes to these steps” here.' })
-  expect(beside(third)).toEqual({ words: undefined, yes: false })
+  // The button of an older one says itself which steps it is for, so it stays.
+  expect(beside(first)).toEqual([['Yes, do it', writes('yes to this step')]])
+  expect(beside(second)).toEqual([
+    ['Yes to all 2', `${writes('yes to these steps')} Or write “yes to these steps” yourself.`],
+  ])
+  expect(beside(third)).toEqual([])
   // Of two, one was done since: these words are to both, and nothing is done twice.
   const [one] = transcript(events(left([step('a'), step('b')]), { type: 'notice', text: 'Done', did: [did('b')] }))
-  expect(beside(one).words).toBe('Exactly this, once. Or write “yes to these steps” here.')
+  expect(beside(one)).toEqual([
+    ['Yes to step 1', `${writes('yes to this step')} Or write “yes to these steps” yourself.`],
+  ])
 })
 
 test('what went on since stands on the card and in a line, and what is shown again is asked only there', () => {
@@ -190,10 +215,36 @@ test('what went on since stands on the card and in a line, and what is shown aga
   expect(first).toMatchObject({ type: 'steps', again: ['a'], did: { b: { id: 'b' } } })
   expect(second).toMatchObject({ type: 'steps', again: [], did: { a2: { id: 'a2' } } })
   expect(third).toMatchObject({ type: 'did', steps: [{ id: 'a2' }, { id: 'b' }] })
-  const { text, names } = drawn(blocks, { onYes: async () => {} })
+  const { names, marks } = drawn(blocks, { onYes: async () => {} })
   expect(names().filter((name) => name?.startsWith('Yes'))).toEqual([])
-  expect(text()).toContain('Shown again below')
-  expect(text()).toContain('Because you asked for it: Run outside the data guard')
+  const asked = 'Done, because you asked for it'
+  expect(marks()).toEqual(['Shown again below', 'Done', 'Done', asked, asked])
+})
+
+test('what was done names the words of the user that it was done by, and of an agent only as what they answered', () => {
+  const line = (more: Partial<DidStep>) => {
+    const { holder, text, marks } = drawn(transcript(events({ type: 'notice', text: 'Done', did: [did('a', more)] })))
+    const ran = holder.querySelector('span[title^="cp"]')
+    return { said: /You: .*$/.exec(text())?.[0], marks: marks(), ran: [ran?.textContent, ran?.getAttribute('title')] }
+  }
+  const words = 'ဖောင့်ကို တင်လိုက်ပါ'
+  expect(line({ words }).said).toBe(`You: “${words}”`)
+  // An agent asked it, and the user only answered: what the agent wrote never stands in the quote of the user.
+  expect(line({ words: 'yes', wordsTo: 'Copy it?' }).said).toBe('You: “yes”, to “Copy it?”')
+  // The yes to what Vecdo had shown them stands there already.
+  expect(line({ words: 'yes to this step' }).said).toBeUndefined()
+  // What went on by something else than their words claims none of them.
+  expect(line({ byWords: false, words })).toMatchObject({ said: undefined, marks: ['Done'] })
+  // How it ended the mark says, with what that means.
+  expect(line({ ended: 'failed' }).marks).toEqual([
+    'Tried, because you asked for it. It failed, so maybe it was not done, or only in part. Its task says more.',
+  ])
+  expect(line({ ended: null }).marks).toEqual([
+    'It ran, because you asked for it. Vecdo cannot tell from its line how it ended. Its task says more.',
+  ])
+  // Of more lines the first stands there, says that there are more, and has all of them under the pointer.
+  const two = 'cp a.ttf one/\ncp a.ttf two/'
+  expect(line({ detail: two }).ran).toEqual(['cp a.ttf one/ …', two])
 })
 
 test('how a step stands comes from what the engine saw, also before the chat says it', () => {
@@ -213,13 +264,16 @@ test('how a step stands comes from what the engine saw, also before the chat say
 
 test('without a way to send there is no button, and a step that is not open any more asks nothing', () => {
   const blocks = transcript(events(left([step('a')])))
-  expect(drawn(blocks).names()).not.toContain('Yes, do it')
-  const { names, text } = drawn(blocks, {
+  const closed = drawn(blocks)
+  expect(closed.names()).not.toContain('Yes, do it')
+  // What stands beside the button says what a press allows, so without one it says nothing.
+  expect(closed.text()).not.toContain('Exactly')
+  const { names, marks } = drawn(blocks, {
     onYes: async () => {},
     asides: { a: { state: 'used', at: 2, times: 1, ended: 'well' } },
   })
   expect(names()).not.toContain('Yes, do it')
-  expect(text()).toContain('Done')
+  expect(marks()).toEqual(['Done'])
 })
 
 test('a reply quotes it as a message of Vecdo, and its quote is found again', () => {
@@ -237,12 +291,19 @@ test('under a message of Vecdo Bot stand the own words of the user that it passe
   const shown: unknown[] = []
   const start = { type: 'turn.started' as const, accountId: 'a', model: 'sonnet', text: 'Go on with the merge.' }
   const blocks = transcript(events({ ...start, byBot: true, passes }))
-  const { holder, text, pressNow } = drawn(blocks, { onPassed: (one) => void shown.push(one) })
-  expect(text()).toContain('What you wrote to Vecdo Bot counts here as if you had written it here.')
+  const { holder, marks, pressNow } = drawn(blocks, { onPassed: (one) => void shown.push(one) })
   const quote = [...holder.querySelectorAll('button')].find(({ textContent }) => textContent?.includes('Merge #12'))
-  expect(quote?.textContent).toMatch(/^You · .*Merge #12 of Shop and put it live$/)
+  expect(quote?.textContent).toMatch(/^You, to Vecdo Bot · .*Merge #12 of Shop and put it live$/)
+  const counts =
+    'Vecdo Bot passed this on. For seven days it counts here as if you had written it here, unless you say no or press Stop.'
+  expect(marks()).toEqual([counts])
   await pressNow(quote?.textContent ?? '')
   expect(shown).toEqual(passes)
+  // Of an answer in a card only the answer is theirs, and the question stands there as what it answers.
+  const answer = [{ chatId: BOT, seq: 9, at: 1_000, text: 'yes', to: 'Merge #12 and put it live?' }]
+  const answered = drawn(transcript(events({ ...start, byBot: true, passes: answer })))
+  expect(answered.text()).toContain('“yes”, to “Merge #12 and put it live?”')
   // A message without them says nothing of it.
-  expect(drawn(transcript(events({ ...start, byBot: true }))).text()).not.toContain('as if you had written')
+  const none = drawn(transcript(events({ ...start, byBot: true })))
+  expect([none.marks(), none.text().includes('to Vecdo Bot')]).toEqual([[], false])
 })

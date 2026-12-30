@@ -120,7 +120,7 @@ test('a terminal takes it back alone, but gives it only after a yes in the app t
   })
   expect(asked?.title).toBe('give every project Full access, also those that you add later')
   expect(asked?.detail).toContain(`${project.name} gets it too`)
-  expect(asked?.detail).toContain('No data guard holds agents there')
+  expect(asked?.detail).toContain('With it no data guard holds agents')
   expect(await accesses(app)).toEqual({ [project.name]: 'guarded' })
   const proof = await app.signFor('settings.set', asked?.params)
   await app.request('confirmation.answer', { id: asked?.id ?? '', yes: true, proof })
@@ -200,7 +200,7 @@ test('one sentence to Vecdo Bot gives it, and the chat says how it was and what 
     /^Full access is as you asked for it now\. Before: No project has it: agents work in the data guard\. Now: Every project has it/,
   )
   for (const part of [
-    'No data guard holds agents there',
+    'With it no data guard holds agents',
     'Still yours, unless you ask for it in your own words each time: merging into the main branch in web frontends (Shop).',
     'To take it back, say so here',
   ])

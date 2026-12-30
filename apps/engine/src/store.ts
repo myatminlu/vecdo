@@ -87,6 +87,7 @@ import {
   type Rests,
   type Result,
   readStatus,
+  type SaidSo,
   Settings,
   type SharedFolder,
   type StatusKind,
@@ -3518,7 +3519,8 @@ export class Store {
   pass(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     what: Pick<Passed, 'category' | 'title' | 'detail' | 'by' | 'unread'> &
-      Partial<Pick<Passed, 'folder' | 'backupId' | 'words'>>,
+      Partial<Pick<Passed, 'folder' | 'backupId'>> &
+      SaidSo,
     said: 'passed' | TurnEvent | null,
   ): void {
     const task = this.#taskOf(turn.chatId)
@@ -3526,10 +3528,10 @@ export class Store {
     const { category, by, unread, backupId = null } = what
     // Without the values that the task keeps as secrets and what else looks like one, before it is cut: half of one
     // would no longer be found.
-    const { title, detail, folder, words } = eachText(
+    const { title, detail, folder, words, wordsTo } = eachText(
       this.quoted(turn.chatId, {
         ...{ title: what.title, detail: what.detail, folder: what.folder ?? null },
-        words: what.words === undefined ? null : withoutSecrets(what.words),
+        ...{ words: withoutSecrets(what.words ?? '') || null, wordsTo: withoutSecrets(what.wordsTo ?? '') || null },
       }),
       withoutSecrets,
     )
@@ -3537,7 +3539,7 @@ export class Store {
       ...{ id: randomUUID(), at: Date.now(), projectId: task.projectId, workspaceId: task.id, chatId: turn.chatId },
       ...{ turnId: turn.id, accountId: this.findTurn(turn.id)?.accountId ?? turn.accountId, category, title, folder },
       ...{ detail: detail && shortened(detail, PASSED_DETAIL), by, unread: unread === true, backupId },
-      words: words && shortened(words, PASSED_WORDS),
+      ...{ words: words && shortened(words, PASSED_WORDS), wordsTo: wordsTo && shortened(wordsTo, PASSED_WORDS) },
     }
     const itself = {
       ...{
@@ -3551,6 +3553,7 @@ export class Store {
       ...(unread ? { unread } : {}),
       ...(backupId ? { backupId } : {}),
       ...(row.words ? { words: row.words } : {}),
+      ...(row.wordsTo ? { wordsTo: row.wordsTo } : {}),
     }
     if (said) this.append(turn, said === 'passed' ? itself : said, row)
     else this.#db.insert(passed).values(row).run()
@@ -4422,23 +4425,35 @@ export class Store {
 
   /**
    * What the agents of a chat did since a time, by the names of their steps, the newest first: the commands that they ran
-   * and the files that they changed, and nothing that only reads.
+   * and the files that they changed, and nothing that only reads. Not what they only wanted, like a second step that was
+   * left out right after the first one: where one did not run, its end says so, which the engine writes (`instead`).
    */
   didSince(chatId: string, since: number): { kind: 'command' | 'edit'; title: string }[] {
-    return this.#db
-      .select({ event: events.event })
-      .from(events)
-      .where(
-        and(eq(events.chatId, chatId), gte(events.at, since), sql`${events.event} like ${'{"type":"tool.started"%'}`),
-      )
-      .orderBy(desc(events.seq))
-      .limit(DID_STEPS)
-      .all()
-      .flatMap(({ event }) =>
-        event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'edit')
-          ? [{ kind: event.kind, title: event.title }]
-          : [],
-      )
+    const rowsOf = (type: TurnEvent['type'], ...more: SQL[]) =>
+      this.#db
+        .select({ seq: events.seq, event: events.event })
+        .from(events)
+        .where(and(eq(events.chatId, chatId), sql`${events.event} like ${`{"type":"${type}"%`}`, ...more))
+        .orderBy(desc(events.seq))
+    const begun = rowsOf('tool.started', gte(events.at, since)).limit(DID_STEPS).all()
+    const oldest = begun.at(-1)?.seq
+    if (oldest === undefined) return []
+    const isNotRun = sql`json_extract(${events.event}, '$.instead') is not null`
+    const notRun = new Set(
+      rowsOf('tool.finished', gt(events.seq, oldest), isNotRun)
+        .all()
+        .map(({ seq, event: end }) => {
+          // Another run of a CLI may name its steps the same, so it is the last one of that name before.
+          const isOfIt = ({ type, ...event }: TurnEvent) =>
+            type === 'tool.started' && 'id' in event && 'id' in end && event.id === end.id
+          return begun.find((one) => one.seq < seq && isOfIt(one.event))?.seq
+        }),
+    )
+    return begun.flatMap(({ seq, event }) =>
+      event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'edit') && !notRun.has(seq)
+        ? [{ kind: event.kind, title: event.title }]
+        : [],
+    )
   }
 
   /** What a chat says already that went on because the user had asked for it (`did` of a notice), since a time. */
@@ -5813,10 +5828,11 @@ export class Store {
   }
 }
 
-const passedOf = ({ unread, words, ended, ...row }: typeof passed.$inferSelect): Passed => ({
+const passedOf = ({ unread, words, wordsTo, ended, ...row }: typeof passed.$inferSelect): Passed => ({
   ...row,
   ...(unread ? { unread } : {}),
   ...(words ? { words } : {}),
+  ...(wordsTo ? { wordsTo } : {}),
   ...(ended ? { ended } : {}),
 })
 

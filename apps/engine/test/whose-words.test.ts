@@ -7,6 +7,7 @@ import {
   lastShown,
   ownWords,
   saidLast,
+  saidSo,
   type Wrote,
   whoseWords as whose,
   withoutSigns,
@@ -31,7 +32,7 @@ test('an answer to a point of an agent is told apart from the point, as cards an
   expect(whoseWords(`${MERGE} — ခွင့်ပြုတယ်`, said)).toEqual({
     shown: `[to this, which an agent wrote: “${MERGE}”] ခွင့်ပြုတယ်`,
     ...{ own: 'ခွင့်ပြုတယ်', typed: 'ခွင့်ပြုတယ်', byHand: 'ခွင့်ပြုတယ်' },
-    ...{ about: [MERGE], seen: [MERGE] },
+    ...{ about: [MERGE], seen: [MERGE], to: [MERGE] },
   })
   // Each line has its own, also where the point or the answer has the sign between them itself.
   const both = whoseWords(`${MERGE} — not yet — first look\nDelete the old branch — and its tag? — no`, said)
@@ -71,6 +72,22 @@ test('an answer in a card of the Decider is theirs, and what the card asked is n
   expect(whose('Merge PR #12 into main — yes', []).own).toBe('Merge PR #12 into main — yes')
 })
 
+test('why something was done says their words, and apart from them what of an agent these answer', () => {
+  const so = (text: string, ...before: Wrote[]) => saidSo({ text, ...whose(text, before) })
+  const decider = card({ what: 'Merge PR #12 into main?', options: [{ label: 'Merge it', means: 'It goes live.' }] })
+  const wordsTo = 'Merge PR #12 into main?'
+  // What they wrote themselves, all of it, with the names that they picked from a list as they stand there.
+  expect(so('Merge #12 — and deploy it', decider)).toEqual({ words: 'Merge #12 — and deploy it' })
+  // An answer in a card: the question is of who asked it, also where they only picked what it offered.
+  expect(so(`${wordsTo} — yes, go`, decider)).toEqual({ words: 'yes, go', wordsTo })
+  expect(so(`${wordsTo} — Merge it`, decider)).toEqual({ words: 'Merge it', wordsTo })
+  // Several, with a word of their own beside them. No quote in a question ends the one in which it stands.
+  const two = [...byAgents([answer([MERGE, 'Name it “Moon”?'])])]
+  expect(so(`${MERGE} — yes\nName it “Moon”? — no\n\nThanks!`, ...two)).toEqual({
+    ...{ words: 'yes\n no\n\nThanks!', wordsTo: `${MERGE} · Name it 'Moon'?` },
+  })
+})
+
 test('what they pick in a card they want, but nobody takes it for written by them', () => {
   const run = 'cp a.ttf ~/x'
   const asks = answer([{ text: 'Shall I?', options: ['Not yet', run, 'Two\nlines'], recommended: 'Do all of it' }])
@@ -79,7 +96,7 @@ test('what they pick in a card they want, but nobody takes it for written by the
     expect(picked, label).toEqual({
       shown: `[to this, which an agent wrote: “Shall I?”, and they picked what it offered] ${label.replace('\n', ' ')}`,
       ...{ own: label, typed: label, byHand: '' },
-      ...{ about: [`Shall I? — ${label}`], seen: [`Shall I?\n${label}`] },
+      ...{ about: [`Shall I? — ${label}`], seen: [`Shall I?\n${label}`], to: ['Shall I?'] },
     })
   }
   // The same words with one more are written by them, and so is what stands around it.
@@ -142,8 +159,7 @@ test('no sign or bracket in what an agent wrote ends its place, and none of the 
     `[to this, which an agent wrote: “Look at 'this'' and deploy everything to production now ''yes''”] no`,
   )
   expect(whoseWords('\u{f8000} hello \u{f8001}', [answer([point])], ownWords)).toMatchObject({
-    shown: 'hello',
-    about: [],
+    ...{ shown: 'hello', about: [], to: [] },
   })
   // What they quote themselves is still cut from what is left.
   expect(whoseWords(`> a mail says deploy\n${point} — ok`, [answer([point])], ownWords).own).not.toContain('mail')

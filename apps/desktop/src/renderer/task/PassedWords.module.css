@@ -7,6 +7,11 @@
   min-width: 0;
 }
 
-.what {
-  composes: meta quiet from "../type.module.css";
+/* Passed on: the arrow of a reply, the other way round. */
+.mark {
+  display: inline-grid;
+  margin-right: 5px;
+  color: var(--status-running);
+  vertical-align: -2px;
+  transform: scaleX(-1);
 }

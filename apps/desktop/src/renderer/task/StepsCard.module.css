@@ -1,5 +1,6 @@
 /* What was left out, as Vecdo shows it once: a card like that of a question, with nothing in it that waits for a press. */
 .card {
+  position: relative;
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -23,28 +24,31 @@
   overflow-wrap: anywhere;
 }
 
-.chip {
-  composes: meta from "../type.module.css";
+/* How a step stands: as high as a line of the words beside it, so that it stands with the first one where they break. */
+.mark {
   flex: none;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: var(--bg-control);
+  align-self: flex-start;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 20px;
   color: var(--text-quiet);
 }
 
-.chip[data-look="waits"] {
-  background: color-mix(in srgb, var(--status-waiting) 15%, transparent);
+.mark[data-look="waits"] {
   color: var(--status-waiting);
 }
 
-.chip[data-look="well"] {
-  background: color-mix(in srgb, var(--status-done) 15%, transparent);
+.mark[data-look="well"] {
   color: var(--status-done);
 }
 
-.chip[data-look="bad"] {
-  background: color-mix(in srgb, var(--status-danger) 15%, transparent);
+.mark[data-look="bad"] {
   color: var(--status-danger);
+}
+
+.mark[data-look="goes"] {
+  color: var(--status-running);
 }
 
 .task {
@@ -113,4 +117,24 @@
 .problem {
   composes: meta from "../type.module.css";
   color: var(--status-danger);
+}
+
+/* What ran, in the line that says so: enough of it to know it again. All of it stands in the log, and under the pointer. */
+.ran {
+  composes: code quiet from "../type.module.css";
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* Only for a screen reader. */
+.heard {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

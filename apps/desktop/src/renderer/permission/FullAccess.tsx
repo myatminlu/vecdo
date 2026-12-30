@@ -139,7 +139,7 @@ function Everywhere({
         <SettingsRow
           name="Full access in every project"
           wrap
-          detail={`${whoHasFullAccess(projects, fullAccess.all)}${isAnywhere ? ` ${FULL_ACCESS_MEANS}` : ''}`}
+          detail={`${whoHasFullAccess(projects, fullAccess.all, true)}${isAnywhere ? ` ${FULL_ACCESS_MEANS}` : ''}`}
           control={
             <Toggle
               on={fullAccess.all}
@@ -154,7 +154,7 @@ function Everywhere({
             wrap
             detail={
               out.length === 0
-                ? 'You left out no project. Agents of one that you leave out work in the data guard.'
+                ? 'Agents of a project that you leave out work in the data guard.'
                 : `${out.map(({ name }) => name).join(', ')}. Agents work in the data guard there.`
             }
             control={

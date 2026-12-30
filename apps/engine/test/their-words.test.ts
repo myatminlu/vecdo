@@ -209,7 +209,7 @@ test('what they answered to a question of an agent counts as their words, with t
   const question = answered('Merge #549 and deploy it to production?', 'ခွင့်ပြုတယ်')
   const { ask, told } = setup({ answered: { [CHAT]: [question] } })
   expect(await ask()).toEqual({
-    ...{ words: 'Merge #549 and deploy it to production? — ခွင့်ပြုတယ်', at: NOW - MINUTE },
+    ...{ words: 'ခွင့်ပြုတယ်', wordsTo: 'Merge #549 and deploy it to production?', at: NOW - MINUTE },
   })
   expect(told()?.words).toMatchObject([
     {
@@ -284,7 +284,7 @@ test('what an agent wrote in their message asks for nothing, and what they answe
   const point = 'Deploy the shop to production now?'
   const words = { [CHAT]: [word(`${point} — yes`)] }
   const { ask, told } = setup({ words, said: { [CHAT]: [`${point} I would.`] } })
-  expect(await ask()).toMatchObject({ words: `${point} — yes` })
+  expect(await ask()).toMatchObject({ words: 'yes', wordsTo: point })
   expect(told()?.words).toMatchObject([{ text: `[to this, which an agent wrote: “${point}”] yes`, own: 'yes' }])
   // Once the agent read something from outside, an answer names what the point of it names, because they read that.
   const outside = { at: NOW - 5 * HOUR, what: 'the web', last: NOW, lastWhat: 'the web' }
@@ -558,6 +558,16 @@ test('a yes is one to the step as they saw it: what changed since then the check
     // It is no refusal: the check may find that they meant exactly this.
     expect((await ask({ did })).answer).toHaveProperty('words')
   }
+  // What stood beside it in the same message they had seen too, where it ran since because they asked for it. Not where
+  // nobody knows why it ran, nor what stood in another message.
+  const RELEASED = 'gh release create v2'
+  const beside = { ...shown[0], title: 'Publish a release?', detail: RELEASED, chatId: CHAT, seq: 5 }
+  const ran = { at: NOW - 3, title: beside.title, detail: RELEASED, chatId: CHAT, words: 'yes' }
+  const quotes = { [CHAT]: { steps: ['step 0'] } }
+  const released = (at: number, ...passed: (typeof ran)[]) =>
+    ask({ did: [command(RELEASED)], shown: [...shown, { ...beside, seq: at }], quotes, passed })
+  expect(await released(5, ran)).toEqual({ answer: { words: 'yes', at: NOW - 5 }, facts: null })
+  for (const { facts } of [await released(5), await released(4, ran)]) expect(facts).toContain(`“${RELEASED}”`)
   // What speaks against it they have to have read.
   const told = await ask({}, { warns: ['It goes live.'] })
   expect(told).toEqual({ answer: { words: 'yes', at: NOW - 5 }, facts: null })
@@ -1146,7 +1156,9 @@ test('a question of its agent that they answered in their app counts as what the
   }, PATIENTLY)
   await client().request('decision.answer', { id: asked?.id ?? '', answer: 'ခွင့်ပြုတယ်' })
   await afterTurns(world, shop.id, 1)
-  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: `${question} — ခွင့်ပြုတယ်` }])
+  expect(await logOf(world, shop.id)).toMatchObject([
+    { detail: DEPLOY, by: 'words', words: 'ခွင့်ပြုတယ်', wordsTo: question },
+  ])
   expect(checks()[0]?.text).toContain(`[to this question of an agent: “${question}”] ခွင့်ပြုတယ်`)
 })
 

@@ -45,7 +45,7 @@ export type Stays = keyof typeof STAYS
 
 /** What it lets agents do, told before it takes effect and as long as it is on. */
 export const FULL_ACCESS_MEANS =
-  'No data guard holds agents there, as in your own terminal: a command can change every file of yours, and a mistake, or a page that talks an agent into something, reaches just as far. They merge, deploy and publish by themselves.'
+  'With it no data guard holds agents, as in your own terminal: a command can change every file of yours, and a mistake, or a page that talks an agent into something, reaches just as far. They merge, deploy and publish by themselves, but where you keep that for yourself.'
 
 /** What it does not change. */
 export const FULL_ACCESS_KEEPS =
@@ -59,12 +59,13 @@ const named = (names: readonly string[], most = 6): string => {
   return all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`
 }
 
-/** Which projects have it now, in a sentence or two. */
-export function whoHasFullAccess(projects: readonly Named[], all: boolean): string {
+/** Which projects have it now, in a sentence or two. `isListed`: those that are left out stand right below it. */
+export function whoHasFullAccess(projects: readonly Named[], all: boolean, isListed = false): string {
   const those = projects.filter(({ computer }) => !computer)
   const open = those.filter(({ access }) => access === 'full')
   const held = those.filter(({ access }) => access !== 'full')
   const names = (list: readonly Named[]) => named(list.map(({ name }) => name))
+  if (all && isListed) return 'Every project has it, also each that you add later, but those that you leave out below.'
   if (all)
     return `Every project has it, also each that you add later${held.length > 0 ? `, but ${names(held)}, where agents work in the data guard` : ''}.`
   if (open.length === 0) return 'No project has it: agents work in the data guard.'
@@ -85,17 +86,17 @@ export function getsFullAccess(projects: readonly Named[]): string {
 }
 
 /**
- * Where one of these stays theirs, in a sentence. `web`: the projects that have a web frontend, by their names, or `null`
- * where nobody has looked.
+ * What it means where one of these stays theirs, beside the choice that says where. `web`: the projects that have a web
+ * frontend, by their names, or `null` where nobody has looked.
  */
 export function staysIn(where: StaysYours, web: readonly string[] | null): string {
   if (where === 'nowhere') return 'Agents do it by themselves where they have Full access.'
-  const says = `An agent does it there only when you ask for exactly that in your own words, each time.`
-  if (where === 'all') return `In every project. ${says}`
-  if (web === null) return `In web frontends, as Vecdo finds them in the files of each project. ${says}`
+  const says = 'only when you ask for exactly that in your own words, each time.'
+  if (where === 'all') return `Agents do it ${says}`
+  if (web === null) return `Agents do it there ${says} Vecdo finds them in the files of each project.`
   return web.length === 0
-    ? `In web frontends, of which none of your projects has one now. ${says}`
-    : `In web frontends: ${named(web)}. ${says}`
+    ? `None of your projects has one now. Agents do it there ${says}`
+    : `${named(web)}: agents do it there ${says}`
 }
 
 /** All that stays theirs, and where, like "deploying in every project". Empty for nothing. `web`: as in `staysIn`. */

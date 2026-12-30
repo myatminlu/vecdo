@@ -38,17 +38,23 @@ export function stepNow(
   return aside?.state === 'dropped' ? 'dropped' : 'open'
 }
 
-/** The same in a few words, and whether it is good, bad or neither. */
-export const NOW: Record<StepNow, { words: string; look: 'waits' | 'well' | 'bad' | 'quiet' }> = {
+/**
+ * The same for its mark, as the owner asked on 2026-12-30: an icon in a colour, which takes no room, and these words for
+ * whoever rests on it and for a screen reader. Each mark has a shape of its own, for those who do not see the colours.
+ */
+export const NOW: Record<StepNow | 'back', { words: string; look: 'waits' | 'well' | 'bad' | 'goes' | 'quiet' }> = {
   open: { words: 'Not done', look: 'waits' },
-  goes: { words: 'Goes on now', look: 'quiet' },
+  goes: { words: 'Goes on now', look: 'goes' },
   done: { words: 'Done', look: 'well' },
   failed: { words: 'It failed', look: 'bad' },
-  ran: { words: 'It ran', look: 'quiet' },
+  ran: { words: 'It ran, and Vecdo cannot tell how it ended', look: 'quiet' },
   again: { words: 'Shown again below', look: 'quiet' },
   closed: { words: 'Not needed any more', look: 'quiet' },
   dropped: { words: 'You said no', look: 'quiet' },
+  back: { words: 'Put back', look: 'quiet' },
 }
+/** What the mark says once they said yes here, until the engine has more to say. */
+export const SAID_YES = 'You said yes. Its task hears it now.'
 
 /** Whether two are the same step of the same task, as the engine tells them (left-steps.ts there). */
 export const isSameStep = (one: LeftStep, other: LeftStep): boolean =>
@@ -96,14 +102,18 @@ export function notDone(open: number, steps: number): string {
   return `${open} of ${steps} steps ${open === 1 ? 'is' : 'are'} not done`
 }
 
-/**
- * What stands beside the button: that it is this alone, once, and what they can write in its place, which always counts.
- * On an older card there is nothing to write, only the button, which replies to exactly this one.
- */
-export function besideYes({ asks, isOlder }: Pick<StepsShown, 'asks' | 'isOlder'>, open: number): string {
-  const exactly = open === 1 ? 'Exactly this, once.' : 'Exactly these, each once.'
-  return isOlder ? exactly : `${exactly} Or write “${sayYes(asks.length)}” here.`
-}
+/** What stands beside the button, because it is what they allow: this alone, once. */
+export const exactly = (open: number): string => (open === 1 ? 'Exactly this, once.' : 'Exactly these, each once.')
 
-/** The first line of a command, for a line that says what was done. */
-export const firstLine = (detail: string | null): string => (detail ?? '').trim().split('\n')[0] ?? ''
+/**
+ * What a press does, for whoever rests on the button: it writes in their name. On the newest card they can write it
+ * themselves too, for all that it asks. On an older one these words would be for the newest, so only the button is told.
+ */
+export const yesWrites = (words: string, { asks, isOlder }: Pick<StepsShown, 'asks' | 'isOlder'>): string =>
+  `Writes “${words}” here for you, as a reply to this.${isOlder ? '' : ` Or write “${sayYes(asks.length)}” yourself.`}`
+
+/** The first line of a command, for a line that says what was done. “…” says that there is more of it. */
+export function firstLine(detail: string | null): string {
+  const [first = '', ...more] = (detail ?? '').trim().split('\n')
+  return more.length === 0 ? first : `${first} …`
+}

@@ -487,8 +487,9 @@ export const passed = sqliteTable(
     unread: integer({ mode: 'boolean' }).notNull().default(false),
     /** What Vecdo kept first, for Undo. */
     backupId: text('backup_id'),
-    /** The words of the user that asked for it. */
+    /** The words of the user that asked for it, and what of an agent these answer. */
     words: text(),
+    wordsTo: text('words_to'),
     /** How it ended, of what ran outside the guard: the engine ran it itself, and the chat does not say it. */
     ended: text({ enum: ['well', 'failed'] }),
   },
