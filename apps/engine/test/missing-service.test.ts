@@ -74,6 +74,36 @@ test.each([
   ['Kafka', 'Connection to node -1 (localhost/127.0.0.1:9092) could not be established.', 9092],
   ['a browser', 'page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:8025/api', 8025],
   ['a script that waits for it', 'timeout occurred after 15 seconds waiting for localhost:5432', 5432],
+  ['wait-on', 'Error: Timed out waiting for: tcp:5432', 5432],
+  ['wait-on by the computer', 'Error: Timed out waiting for: tcp:127.0.0.1:5432', 5432],
+  ['a connection that takes too long', 'Error: connect ETIMEDOUT 127.0.0.1:5432', 5432],
+  [
+    'MariaDB of Java',
+    'SQLNonTransientConnectionException: Socket fail to connect to host:address=(host=localhost)(port=3307)(type=primary). Connection refused',
+    3307,
+  ],
+  [
+    'Swift',
+    'NIOConnectionError(host: "localhost", port: 5432, connectionErrors: connection refused (errno: 61))',
+    5432,
+  ],
+  [
+    'Bun',
+    'error: Unable to connect. Is the computer able to access the url?\n  path: "http://localhost:6333/collections",\n errno: 0,\n  code: "ConnectionRefused"',
+    6333,
+  ],
+  // The socket of a database that runs without Docker, which has the port in its name.
+  [
+    'libpq on a socket',
+    'psql: error: connection to server on socket "/tmp/.s.PGSQL.5432" failed: No such file or directory\n\tIs the server running locally and accepting connections on that socket?',
+    5432,
+  ],
+  [
+    'an older libpq on a socket',
+    'could not connect to server: No such file or directory\n\tIs the server running locally and accepting\n\tconnections on Unix domain socket "/var/run/postgresql/.s.PGSQL.5433"?',
+    5433,
+  ],
+  ['pg_isready', '/tmp:5432 - no response', 5432],
   ['with colours', '\u001b[31mError: connect ECONNREFUSED \u001b[1m127.0.0.1:55432\u001b[22m\u001b[39m', 55432],
 ])('it finds the port of this computer that %s could not reach', (_who, text, port) => {
   expect(saidBy(text)).toEqual({ ...nothing, ports: [port] })
@@ -112,6 +142,31 @@ test.each([
   ['MongoDB', 'MongoServerSelectionError: Server selection timed out after 30000 ms'],
   ['docker exec', 'Error response from daemon: Container c44a5ecc1355 is not running'],
   ['docker compose exec', 'service "postgres" is not running'],
+  // As Gradle shows an error at first: the classes of all that it was caused by, and no message.
+  [
+    'Gradle',
+    '    java.lang.IllegalStateException at DefaultCacheAwareContextLoaderDelegate.java:180\n        Caused by: org.postgresql.util.PSQLException at ConnectionFactoryImpl.java:352\n            Caused by: java.net.ConnectException at Net.java:-2',
+  ],
+  ['sqlx of Rust', 'Error: pool timed out while waiting for an open connection'],
+  ['sqlx of Rust in a test', 'called `Result::unwrap()` on an `Err` value: PoolTimedOut'],
+  ['httpx of Python', 'httpx.ConnectError: All connection attempts failed'],
+  ['Node, of a request', 'TypeError: fetch failed'],
+  ['Supabase', "{ message: 'TypeError: fetch failed', details: '', hint: '', code: '' }"],
+  [
+    'ioredis',
+    'MaxRetriesPerRequestError: Reached the max retries per request limit (which is 20). Refer to "maxRetriesPerRequest" option for details.',
+  ],
+  ['Sequelize', 'SequelizeConnectionRefusedError: '],
+  ['a browser without its address', 'net::ERR_CONNECTION_REFUSED'],
+  ['Bun, of a database', 'PostgresError: Connection closed\n code: "ERR_POSTGRES_CONNECTION_CLOSED"'],
+  [
+    'SQL Server of .NET',
+    'SqlException (0x80131904): A network-related or instance-specific error occurred while establishing a connection to SQL Server. The server was not found or was not accessible.',
+  ],
+  ['MySQL of .NET', 'MySqlException (0x80004005): Unable to connect to any of the specified MySQL hosts.'],
+  ['RabbitMQ of .NET', 'BrokerUnreachableException: None of the specified endpoints were reachable'],
+  ['MySQL without its port', "Mysql2::Error::ConnectionError: Can't connect to MySQL server on '127.0.0.1' (61)"],
+  ['MariaDB without its port', "OperationalError: (2002, \"Can't connect to server on 'localhost' (36)\")"],
   // Vecdo cannot tell these words from those above, and only looks because of them.
   ['the name of a test', 'the test "it says ECONNREFUSED" failed'],
 ])('it finds that something is missing where %s does not say what', (_who, text) => {
@@ -127,7 +182,21 @@ test('it finds that a database had only begun to start', () => {
   expect(starting('FATAL:  the database system is starting up')).toEqual([true, true])
   expect(starting('FATAL:  the database system is not yet accepting connections')).toEqual([true, true])
   expect(starting('ReplyError: LOADING Redis is loading the dataset in memory')).toEqual([true, true])
+  expect(starting('/tmp:5432 - rejecting connections')).toEqual([true, true])
   expect(starting('Caused by: java.net.ConnectException: Connection refused')).toEqual([true, false])
+})
+
+test.each([
+  'Error: Process from config.webServer was not able to start. Exit code: 1',
+  'Error: Timed out waiting 60000ms from config.webServer.',
+  'Cypress could not verify that this server is running:',
+  'Cypress failed to verify that your server is running.',
+])('a server of a check itself that did not start may need what is missing, and says nothing of that: %s', (text) => {
+  const unreached = new Unreached()
+  unreached.add(text)
+  // Alone it is a failure of the code. Beside a check without its database nobody can tell (`isUnsure`).
+  expect(saidBy(text)).toEqual(nothing)
+  expect(unreached.any).toBe(true)
 })
 
 test('one that names a port of this computer anywhere says where', () => {
@@ -146,6 +215,10 @@ test.each([
   "ERROR: Couldn't connect to Docker daemon at http+docker://localhost - is it running?",
   "docker.errors.DockerException: Error while fetching server API version: ('Connection aborted.', FileNotFoundError(2, 'No such file or directory'))",
   'Docker is either not running or misconfigured. Please ensure that Docker is running and that the endpoint is properly configured.',
+  'panic: rootless Docker not found',
+  // Scripts of a project that look for it themselves.
+  'Docker is not running.',
+  'Docker daemon is not running. Please start Docker and try again.',
   'Error: connect ENOENT /var/run/docker.sock',
   'Error: connect ECONNREFUSED /Users/me/.docker/run/docker.sock',
   // Docker Desktop while it starts or is paused.
@@ -185,6 +258,9 @@ test.each([
   'AggregateError: All promises were rejected',
   '✓ it throws an AggregateError',
   'Error: Test timed out in 5000ms.',
+  "Can't connect to MySQL server on 'db.example.com' (61)",
+  'Error: Timed out waiting for: tcp:10.0.0.4:5432',
+  '✓ it says that the fetch failed',
   'DOCKER_HOST=unix:///var/run/docker.sock',
 ])('nothing of this computer is missing in: %s', (text) => {
   expect(saidBy(text)).toEqual(nothing)

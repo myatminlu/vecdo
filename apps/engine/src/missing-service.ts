@@ -10,25 +10,33 @@ import { parse } from 'yaml'
 const HERE = String.raw`(?<!\w)(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?(?:::1|(?:0:){7}1|::ffff:127(?:\.\d{1,3}){3})\]?)`
 /**
  * An address here with its port, however a program writes the two: localhost:5432, `localhost`:`5432`, "localhost" port
- * 5432, "localhost" (127.0.0.1), port 5432, ('127.0.0.1', 5432) or host='localhost', port=5432.
+ * 5432, "localhost" (127.0.0.1), port 5432, ('127.0.0.1', 5432), host='localhost', port=5432 or
+ * (host=localhost)(port=5432), and tcp:5432 of wait-on.
  */
 const ADDRESS = new RegExp(
-  `${HERE}${String.raw`(?:/<unresolved>)?['"\`|]?(?: \([\w.:]+\))?(?::['"\`]?|,? (?:port[ =])?)(\d{1,5})\b`}`,
+  `(?:${HERE}${String.raw`(?:/<unresolved>)?['"\`|]?(?: \([\w.:]+\))?(?::['"\`]?|,? (?:port[ =:] ?)?|\)\(port=)|\btcp:(?!\d+\.))(\d{1,5})\b`}`,
   'gi',
 )
 /** What a line says when nobody answered at the address in it. */
 const NOBODY =
-  /refused\b|connect call failed|unabletoconnect|no response|not be established|time(?:d )?out|(?:can't|cannot|couldn't|could not|failed to|unable to) (?:reach|connect)/i
-/** The same in more than one line: the fields of an error of Node, and libpq before its version 14. */
+  /refused\b|connect call failed|unabletoconnect|no response|not be established|time(?:d ?)?out|(?:can't|cannot|couldn't|could not|failed to|unable to) (?:reach|connect)/i
+/** The same in more than one line, or without the name of this computer. */
 const IN_LINES = [
+  // The fields of an error of Node, libpq before its version 14, and Bun.
   String.raw`ECONNREFUSED['"],?[^}]{0,120}?address['"]?:\s*['"]${HERE}['"],?\s*['"]?port['"]?:\s*(\d{1,5})\b`,
   String.raw`connection refused[^]{0,40}?server running on host ['"]${HERE}['"][^]{0,80}?on port (\d{1,5})\b`,
+  String.raw`able to access the url\?\s+path: ['"]\w+://${HERE}:(\d{1,5})\b`,
+  // The socket of a Postgres that runs without Docker, as libpq says it, before its version 14 too, and pg_isready.
+  String.raw`server on socket ['"][^'"\n]{0,200}\.s\.PGSQL\.(\d{1,5})['"] failed: (?:no such file|connection refused)`,
+  String.raw`accepting\s+connections on unix domain socket ['"][^'"\n]{0,200}\.s\.PGSQL\.(\d{1,5})\b`,
+  String.raw`(?:/tmp|/run/postgresql):(\d{1,5}) - no response`,
 ].map((pattern) => new RegExp(pattern, 'gi'))
 /** A connection that was refused, in a line without an address, here or elsewhere: "Connection refused (os error 61)". */
-const REFUSED = /ECONNREFUSED|connection refused|actively refused/i
+const REFUSED = /ECONNREFUSED|connection[ _]?refused|actively refused/i
 const ELSEWHERE = /(?:\d{1,3}(?:\.\d{1,3}){3}|\])['"`|]?:\d|\bport[ =]\d|\.sock\b/i
 /** A database that answers, and has only begun to start. */
-const STARTING = /the database system is (?:starting up|not yet accepting)|LOADING Redis is loading/i
+const STARTING =
+  /the database system is (?:starting up|not yet accepting)|LOADING Redis is loading|\d - rejecting connections/i
 /** What else a check says that lacks something, and not what. */
 const VAGUE = new RegExp(
   [
@@ -38,10 +46,20 @@ const VAGUE = new RegExp(
     String.raw`\bhook timed out in \d|\btimeout of \d+ ?ms for a hook\b|\b(?:buffering|server selection) timed out\b`,
     // docker exec and docker compose exec.
     String.raw`\b(?:container|service) \S{1,80} is not running\b`,
+    // Java in the short form of Gradle, which leaves out the message, then ioredis, sqlx, httpx, `fetch` of Node and Bun.
+    String.raw`\bjava\.net\.ConnectException\b|\bmax retries per request limit\b|\bpool ?timed ?out\b`,
+    String.raw`\ball connection attempts failed\b|(?:^|[:'"])\s*fetch failed(?=\s*$|['"])|\bERR_(?:POSTGRES|MYSQL|REDIS)_CONNECTION_`,
+    // SQL Server, MySQL and RabbitMQ of .NET.
+    String.raw`\bestablishing a connection to SQL Server\b|\bconnect to any of the specified\b|\bspecified endpoints were reachable\b`,
+    // Clients of MySQL say which computer, and not always at which port.
+    String.raw`(?:can't|cannot|could not|failed to|unable to) (?:reach|connect to) [^\n]{0,60}?${HERE}`,
     STARTING.source,
   ].join('|'),
   'i',
 )
+
+/** A server that a check starts itself and that did not start, as Playwright and Cypress say it: never why. */
+const OWN_SERVER = /\bfrom config\.webServer\b|\bcypress (?:could not|failed to) verify that (?:this|your) server\b/i
 
 /** What docker, its libraries and the filter of Vecdo say when there is no Docker to talk to, or none that is ready. */
 const DOCKER = new RegExp(
@@ -51,8 +69,10 @@ const DOCKER = new RegExp(
     'failed to connect to the docker api',
     'docker (?:does not run on this computer|did not answer: it takes requests|is either not running or misconfigured)',
     'docker desktop is (?:unable to start|manually paused)',
+    // Scripts that look for it themselves.
+    "docker (?:(?:daemon|desktop|engine) )?(?:is not|isn't) running",
     String.raw`error during connect: [^\n]{0,80}docker`,
-    'could not find a (?:working container runtime|valid docker environment)',
+    'could not find a (?:working container runtime|valid docker environment)|rootless docker not found',
     'error while fetching server api version',
     // Its pipe on Windows, which says in the language of the user why it is not there.
     String.raw`pipe(?:[\\/]|%2F)docker(?:DesktopLinuxEngine|_engine)\b`,
@@ -68,7 +88,7 @@ const TO_DOCKER = /connect to the docker|server api version|pipe[\\/]docker/i
 
 /** One of these words is in every line that says any of this, so that the many others cost little. */
 const HINT =
-  /refused|connect|reach|docker|container runtime|aggregateerror|time(?:d )?out|no response|be established|not running|the database system|loading redis/i
+  /refused|connect|reach|docker|container runtime|aggregateerror|time(?:d ?)?out|no response|be established|not running|the database system|loading redis|max retries|fetch failed|webserver|cypress/i
 
 /** As much of what came before is looked at again with what comes next, so that nothing is lost between two pieces. */
 const OVERLAP = 600
@@ -85,6 +105,7 @@ export class Unreached {
   /** Something answered that was not ready yet. */
   starting = false
   #vague = false
+  #ownServer = false
   #before = ''
 
   add(piece: Buffer | string): void {
@@ -95,6 +116,7 @@ export class Unreached {
       if (NOBODY.test(line)) this.#name(line.matchAll(ADDRESS))
       this.#vague ||= (REFUSED.test(line) && !ELSEWHERE.test(line)) || VAGUE.test(line)
       this.starting ||= STARTING.test(line)
+      this.#ownServer ||= OWN_SERVER.test(line)
       const [socket, closed] = [SOCKET.test(line), NOT_ALLOWED.test(line)]
       if (closed) this.closed ||= socket || TO_DOCKER.test(line)
       else this.docker ||= DOCKER.test(line) || (socket && NO_SOCKET.test(line))
@@ -114,9 +136,9 @@ export class Unreached {
     return this.#vague && this.ports.size === 0
   }
 
-  /** Whether it says that anything was missing. */
+  /** Whether it says that anything was missing, also its own server, which may need what else is. */
   get any(): boolean {
-    return this.docker || this.closed || this.#vague || this.ports.size > 0
+    return this.docker || this.closed || this.#vague || this.#ownServer || this.ports.size > 0
   }
 }
 

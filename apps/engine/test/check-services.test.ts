@@ -86,9 +86,9 @@ async function setup({
   cache?: boolean | 'after'
   /**
    * Whether `e2e` goes to a server of the code instead, which does not start without the database: it only says that it
-   * does not reach that one.
+   * does not reach that one, or what stands here.
    */
-  server?: boolean
+  server?: boolean | string
   /** Whether the tests ask Docker itself first, before they look for the database. That needs Full access here. */
   asksDocker?: boolean
   /** Whether its task may change another repository too, which has a check of its own. */
@@ -168,7 +168,9 @@ async function setup({
     needs.unshift([dockerUp, 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'])
   }
   if (cache === 'after') needs.push([cacheUp, refused(CACHE)])
-  const second: [up: string, says: string][] = server ? [[up, refused(3000)]] : [[cacheUp, refused(CACHE)]]
+  const second: [up: string, says: string][] = server
+    ? [[up, server === true ? refused(3000) : server]]
+    : [[cacheUp, refused(CACHE)]]
   const e2e = server || cache === true ? [testsOf(join(folder, 'e2e'), second, 'e2e')] : []
   await client.request('checks.set', { projectId: project.id, checks: [LINT, testsOf(folder, needs), ...e2e] })
   const events = await collect(client, chat.id)
@@ -446,7 +448,9 @@ test('of two checks the one whose service is there runs again, also when that of
 })
 
 test('a check that failed beside it because its own server did not start without the database runs again too', async () => {
-  const { docker, told, events, say } = await setup({ server: true, write: () => 'right' })
+  // Playwright shows nothing of what its server writes, as a log on its output is.
+  const server = 'Error: Process from config.webServer was not able to start. Exit code: 1'
+  const { docker, told, events, say } = await setup({ server, write: () => 'right' })
   await say()
   await ended(events)
   expect(docker.done).toEqual(['open', 'start shop-postgres'])
