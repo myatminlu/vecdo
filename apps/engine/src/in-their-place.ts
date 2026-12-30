@@ -594,10 +594,10 @@ export class InTheirPlace {
   /** What words that name nothing go by, like "all that I started today" or "each project that I added this week". */
   #isSince({ id, kind, chatId, led }: Thing): string {
     if (kind === 'project') return `, added ${clock(this.#store.getProject(id).createdAt)}`
-    if (kind !== 'task' || !chatId) return ''
-    const { createdAt, lastTurn } = this.#store.getChat(chatId)
-    const turn = lastTurn && this.#store.goesOnAs(lastTurn)
-    return `, ${goesBy(this.#store, { createdAt, led: led === true, turn }).join(', ')}`
+    const chat = kind === 'task' && chatId ? this.#store.findChat(chatId) : undefined
+    if (!chat) return ''
+    const turn = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
+    return `, ${goesBy(this.#store, { ...chat, led: led === true, turn }).join(', ')}`
   }
 
   /** The pull requests of the tasks as GitHub said them last (vecdo-bot-pulls.ts). */

@@ -24,8 +24,7 @@ const ENDS = /^turn\.(finished|stopped|failed)$/
 /** A task with a finished font, and a folder of theirs. */
 async function finished(options: Parameters<typeof unasked>[0] = {}) {
   const world = await unasked({ ...options, settings: { fullPermission: true } })
-  const font = await world.task('Font', 'Hello')
-  await world.has('Font', 'finished')
+  const font = await world.task('Font')
   const home = temporaryFolder()
   const fonts = join(home, 'Fonts')
   mkdirSync(fonts)
@@ -155,12 +154,11 @@ notOnWindowsYet(
 
 notOnWindowsYet('words in one task ask for nothing in another, and never for what no guard holds', async () => {
   const world = await finished()
-  const { plan, task, has, fonts, says, read, log, whyLeft } = world
+  const { plan, task, fonts, says, read, log, whyLeft } = world
   const line = `cp Vector.ttf ${fonts}/`
   const text = `${fonts} ထဲကို ကူးထည့်ပေး`
   plan.checks = [agreed(text), agreed(text), agreed(text)]
-  const other = await task('Other', 'Hello')
-  await has('Other', 'finished')
+  const other = await task('Other')
   writeFileSync(join(await folderOf(world, other.workspaceId), 'Vector.ttf'), 'of the other one')
   await says(text, ...[line, line].map((one) => outside(one, { no_guard: true })))
   expect(await log()).toEqual([])

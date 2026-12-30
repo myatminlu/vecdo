@@ -356,13 +356,14 @@ test('their answers go as words of the user, whoever wrote what they answer', as
     )
   expect(starts.toSorted()).toEqual([
     "task/LimitCard.tsx: return state.client.request('turn.start', { ...turn, text: CONTINUE })",
-    "task/TaskView.tsx: await (typed ? client.write(params) : client.request('turn.start', params))",
+    "task/TaskView.tsx: await client.request('turn.start', { id, ...toItself(wordsOnly(words)) })",
   ])
   const task = readFileSync(join(at, 'task/TaskView.tsx'), 'utf8').split('\n')
-  const untyped = task.filter((line) => /\bsay\((?!.*, true\))/.test(line)).map((line) => line.trim())
-  expect(untyped).toEqual([
-    expect.stringContaining('say(wordsOnly(CONTINUE))'),
-    'onAskAgent={(words) => say(wordsOnly(words))}',
+  const lines = task.map((line) => line.trim()).filter((line) => !/^(\/|\*)/.test(line))
+  expect(lines.filter((line) => /(?<![\w.])say\b/.test(line))).toEqual([
+    'const say = async (words: string) => {',
+    expect.stringMatching(/^say\(CONTINUE\)\.catch\(/),
+    'onAskAgent={say}',
   ])
 })
 

@@ -66,8 +66,8 @@ function setup({
     { id: THEIRS.workspace, name: 'Voice of the app', projectId: SHOP, archivedAt: null },
   ]
   const projects = [
-    { id: SHOP, name: 'Shop', fullPermission: shop },
-    { id: HOME, name: 'Home', fullPermission: null },
+    { id: SHOP, name: 'Shop', fullPermission: shop, createdAt: NOW },
+    { id: HOME, name: 'Home', fullPermission: null, createdAt: NOW },
   ]
   const store = {
     findTurn: (one: string) => (one === TURN ? { id: TURN, chatId: BOT_CHAT, status: 'running' } : undefined),
@@ -474,10 +474,19 @@ test('the check sees until when as their clock shows it, and what no time means'
   expect(facts(1)).toContain('Only this.')
 })
 
-test('the check can tell which task gets what, by the id that stands in the request', async () => {
+const DAY = String.raw`\d{4}-\d\d-\d\d \d\d:\d\d`
+
+test('the check can tell which task gets what, by the id in the request and by what "all of today" goes by', async () => {
   const { place, turn, checked } = setup({ events: [wrote('Call the voice task Talk')] })
   await place.do(turn, 'chat.renameMany', { chats: [{ id: THEIRS.chat, title: 'Talk' }] })
-  expect(checked.mock.calls[0]?.[1].facts[0]).toBe(`${THEIRS.chat} is the task called "Voice of the app"`)
+  const first = (n: number) => checked.mock.calls[n]?.[1].facts[0]
+  expect(first(0)).toMatch(
+    new RegExp(
+      `^${THEIRS.chat} is the task called "Voice of the app", led by the owner, begun ${DAY}, with Work \\(Claude\\), opus$`,
+    ),
+  )
+  await place.do(turn, ASKED_NOW.method, ASKED_NOW.params)
+  expect(first(1)).toMatch(new RegExp(`^${SHOP} is the project called "Shop", added ${DAY}$`))
 })
 
 test('the check hears from GitHub which pull requests a task has, and never what an agent called them', async () => {
@@ -492,10 +501,9 @@ test('the check hears from GitHub which pull requests a task has, and never what
   const { place, turn, checked } = setup({ events: [wrote('Call the task of #12 Talk')], pulls })
   await place.do(turn, 'chat.renameMany', { chats: [{ id: THEIRS.chat, title: 'Talk' }] })
   const facts = checked.mock.calls[0]?.[1].facts ?? []
-  const day = String.raw`\d{4}-\d\d-\d\d \d\d:\d\d`
   expect(facts[0]).toMatch(
     new RegExp(
-      `^${THEIRS.chat} is the task called "Voice of the app"\\. Its own pull requests, as GitHub said them last: #14, open on ${day}; #12 in me/shop, merged on ${day}; #9 in me/shop, closed without a merge on ${day}$`,
+      `^${THEIRS.chat} is the task called "Voice of the app", .*\\. Its own pull requests, as GitHub said them last: #14, open on ${DAY}; #12 in me/shop, merged on ${DAY}; #9 in me/shop, closed without a merge on ${DAY}$`,
     ),
   )
   // Neither that of another task, nor a title.

@@ -68,7 +68,10 @@ interface Says extends SaysWhere {
 /** All that they may keep for themselves. */
 export const EVERY = Object.keys(STAYS) as Stays[]
 /** Whether they keep anything for themselves at all. */
-export const keepsAny = (store: Store): boolean => EVERY.some((kind) => store.fullAccess()[kind] !== 'nowhere')
+export function keepsAny(store: Store): boolean {
+  const set = store.fullAccess()
+  return EVERY.some((kind) => set[kind] !== 'nowhere')
+}
 const frontends = new WebFrontends()
 
 /**

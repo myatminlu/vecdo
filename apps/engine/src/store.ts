@@ -806,29 +806,44 @@ export class Store {
     return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice, fullAccess })
   }
 
-  /**
-   * Full access for every project, and what stays the user's own, as `getSettings` has it. By itself, because each look at
-   * a project asks it.
-   */
+  /** Full access for every project, and what stays the user's own, as `getSettings` has it. */
   fullAccess(): FullAccess {
-    const row = this.#db.select({ value: settings.value }).from(settings).where(eq(settings.key, 'fullAccess')).get()
-    return this.#provenFullAccess(row?.value)
+    return this.#provenFullAccess(this.#storedFullAccess())
+  }
+
+  #storedFullAccess(): unknown {
+    return this.#db.select({ value: settings.value }).from(settings).where(eq(settings.key, 'fullAccess')).get()?.value
   }
 
   /**
-   * On counts only as a device of the user granted it. What stays theirs takes something away from agents, so it counts as
-   * it is stored, and never less than what a device said last: to take that back grants something.
+   * Whether every project has Full access, which counts only as a device of the user granted it. By itself, because each
+   * look at a project asks it, and nothing there goes by what stays theirs.
+   */
+  #isFullForAll(stored = this.#storedFullAccess()): boolean {
+    const isOn = fullAccessIn(stored).all
+    return isOn && settingSubjects('fullAccess', { all: true }).every((subject) => this.isGranted(subject))
+  }
+
+  /**
+   * What stays theirs takes something away from agents, so it counts as it is stored, and never less than what a device of
+   * the user said last: to take that back grants something.
    */
   #provenFullAccess(stored: unknown): FullAccess {
     const now = fullAccessIn(stored)
+    const whatOf = (part: Stays) => `setting fullAccess.${part}`
+    const said = this.#db
+      .select({ what: granted.what, value: granted.value })
+      .from(granted)
+      .where(inArray(granted.what, [whatOf('merge'), whatOf('deploy'), whatOf('publish')]))
+      .all()
     const signed = (part: Stays): StaysYours => {
-      const what = `setting fullAccess.${part}`
-      const said = this.findGranted(what)?.value
-      const last = StaysYours.options.find((each) => canonical(each) === said)
+      const what = whatOf(part)
+      const value = said.find((one) => one.what === what)?.value
+      const last = StaysYours.options.find((each) => canonical(each) === value)
       return last && this.isGranted({ what, value: canonical(last) }) ? last : 'nowhere'
     }
     const stays = (part: Stays) => moreOf(now[part], signed(part))
-    const all = now.all && settingSubjects('fullAccess', { all: true }).every((subject) => this.isGranted(subject))
+    const all = this.#isFullForAll(stored)
     return { all, merge: stays('merge'), deploy: stays('deploy'), publish: stays('publish') }
   }
 
@@ -2124,7 +2139,7 @@ export class Store {
    * every project, but for one that comes back and that they had left out of it (`addProject`).
    */
   accessFrom(path: string): { access: ProjectAccess; isLeftOut: boolean } {
-    if (!this.fullAccess().all) return { access: 'guarded', isLeftOut: false }
+    if (!this.#isFullForAll()) return { access: 'guarded', isLeftOut: false }
     const before = this.#db
       .select({ keptGuarded: projects.keptGuarded })
       .from(projects)
@@ -2138,7 +2153,7 @@ export class Store {
   }
 
   listProjects(): Project[] {
-    const { all } = this.fullAccess()
+    const all = this.#isFullForAll()
     return this.#projects()
       .orderBy(asc(projects.createdAt))
       .all()
@@ -2150,7 +2165,7 @@ export class Store {
    * those that they left out: else the project is in the guard. The same for one that is handed to Vecdo Bot, until its
    * time is over, and for full permission.
    */
-  #provenProject(project: Project, now = Date.now(), all = this.fullAccess().all): Project {
+  #provenProject(project: Project, now = Date.now(), all = this.#isFullForAll()): Project {
     const isOpen =
       (all && !project.computer && !project.keptGuarded) ||
       (project.access === 'full' && this.isGranted(accessSubject(project.id)))

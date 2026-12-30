@@ -45,12 +45,11 @@ notOnWindowsYet(
   'case 1: a font that they told its task twice to copy into their own folders is copied there',
   async () => {
     const world = await handedOver()
-    const { plan, task, has, passesOn } = world
-    const font = await task('Font', 'Hello')
-    await has('Font', 'finished')
+    const { plan, task, passesOn } = world
+    const font = await task('Font')
     // The bot told it something after it had read the other task, long before the owner wrote there.
     await write(world, 'How far are they?', passesOn('Font', 'The other one is done.'))
-    await afterTurns(world, font.id, 2)
+    await afterTurns(world, font.id, 1)
     const fonts = join(temporaryFolder(), 'Library', 'Fonts')
     mkdirSync(fonts, { recursive: true })
     writeFileSync(join(fonts, 'Vector-0.4.ttf'), 'as it was')
@@ -73,14 +72,13 @@ notOnWindowsYet(
 
 test('case 2: what they wrote to Vecdo Bot counts in the task to which it passes that on', async () => {
   const world = await handedOver()
-  const { plan, task, has, passesOn, project } = world
-  const shop = await task('Shop', 'Hello')
-  await has('Shop', 'finished')
+  const { plan, task, passesOn, project } = world
+  const shop = await task('Shop')
   const text = `${project.name} ကို production တင်လိုက်`
   plan.checks = [agreed(text)]
   // (a): the message with which the bot passes their words on marks the task after they wrote them.
   await write(world, text, passesOn('Shop', `run ${DEPLOY}`))
-  await afterTurns(world, shop.id, 2)
+  await afterTurns(world, shop.id, 1)
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
 })
 
@@ -117,18 +115,17 @@ test('case 3: a drill that they said yes to on a card copies the backup to the s
 
 test('case 4: what a service does by itself is turned off once they said so', async () => {
   const world = await handedOver()
-  const { plan, task, has, passesOn, client } = world
+  const { plan, task, passesOn, client } = world
   const program = fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url))
   const command = [process.execPath, program, 'stdio']
   await client().request('mcp.add', { id: randomUUID(), name: 'notes', command, env: { NOTES_SERVICE: '1' } })
-  const shop = await task('Shop', 'Hello')
-  await has('Shop', 'finished')
+  const shop = await task('Shop')
   const text = 'bakery-api ရဲ့ Autodeploy ကို ပိတ်လိုက်'
   plan.checks = [agreed(text)]
   const off = tool('notes__update_web_service', { service: 'bakery-api', autoDeploy: 'no' })
   // (a): it names the service, and only a project, a pull request or a version counted.
   await write(world, text, passesOn('Shop', off))
-  await afterTurns(world, shop.id, 2)
+  await afterTurns(world, shop.id, 1)
   expect((await logOf(world, shop.id)).filter(({ by }) => by === 'words')).toMatchObject([{ words: text }])
 })
 
