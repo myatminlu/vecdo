@@ -127,6 +127,22 @@ test('a line of nothing but signs that say where it goes', () => {
     expect(where(found(inside)).folders.length, inside.slice(0, 40)).toBeLessThan(5)
 })
 
+/** How many places somebody finds in a script, and in what it runs there. */
+const placesIn = (script: string) =>
+  placesOf(script, OWN, ranIn('bash ship.sh', inScript(['fly deploy'], script)).all).length
+
+test('a script of nothing but words that find its own folder, or that give these words to something of its own', () => {
+  const deep = `cd "${'$(dirname "'.repeat(3_000)}$PWD${'")'.repeat(3_000)}"`
+  const signs = ['cd "$PWD/../a"\n', 'cd "$(dirname "$0")"\n', 'pwd(){', 'function pwd {', 'alias pwd=x ']
+  for (const script of [deep, ...signs.map((sign) => sign.repeat(3_000))])
+    expect(placesIn(script), script.slice(0, 20)).toBeLessThan(5)
+})
+
+test('a script of nothing but what eval reads once more, or what gives variables a value', () => {
+  for (const sign of ['eval ', 'eval command ', 'eval "cd a"\n', 'export $x ', 'env -i A=b '])
+    expect(placesIn(sign.repeat(3_000)), sign).toBeLessThan(5)
+})
+
 test('words and lines of nothing but paths as Windows has them, or of moves to another folder', () => {
   const file = `${OWN.folder}/a.gz`
   const signs = ['cd ', 'cd a ', 'pushd a;', 'popd;', '\\', 'a\\', '..\\', 'cwd=', '/c/', '"', '`cd ', 'C:\\a ']

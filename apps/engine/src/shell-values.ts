@@ -39,7 +39,7 @@ const DEEP = 8
 /** How a script finds its own file, and the folder where it runs. */
 const ITSELF: [RegExp, string][] = [
   [/\$\{(?:0|BASH_SOURCE(?:\[0\])?)(?:%\/\*|:[aA]:h)\}/g, OWN],
-  [/\$(?:(?:0|BASH_SOURCE)(?!\w)|\{(?:0|BASH_SOURCE(?:\[0\])?)\})/g, `${OWN}/script`],
+  [/\$(?:(?:0|BASH_SOURCE)(?!\w)|\{(?:0|BASH_SOURCE(?:\[0\])?(?::?-\$0)?)\})/g, `${OWN}/‹script›`],
   [/\$(?:PWD(?!\w)|\{PWD\})/g, '.'],
   // In PowerShell, and in a file of cmd.
   [/\$(?:PSScriptRoot(?!\w)|\{PSScriptRoot\})/gi, OWN],
@@ -268,6 +268,25 @@ class Values {
     this.#asked--
     this.#found.set(number, found)
     return found
+  }
+}
+
+/**
+ * Where a word leads that does no more than find a place: `from` the folder of its script (`OWN`), from where its repository
+ * begins (`TOP`) or from where it runs, a dot, and `to` each name and each .. behind that. `null`: it says anything else, like
+ * $(cat "$PWD/where"), or nobody can tell it, like $PWD/$NAME.
+ */
+export function leadsFrom(word: string): { from: string; to: string[] } | null {
+  if (!/[$`%]/.test(word)) return null
+  const values = new Values([])
+  try {
+    const call = values.read(`: "${word.replaceAll('\\', '/').replace(/%cd%/gi, '.')}"`, 'sh')?.at(-1)
+    const [way = [], ...others] = call ? values.waysOf(call) : []
+    const [from = '', ...to] = way[1]?.split('/') ?? []
+    const isFound = way.length === 2 && others.length === 0 && [OWN, TOP, '.'].includes(from)
+    return isFound && !to.some(isOpen) ? { from, to: to.filter((part) => part !== '' && part !== '.') } : null
+  } catch {
+    return null
   }
 }
 

@@ -9,7 +9,17 @@ import { isInside, isWindows, withDrive } from './platform.ts'
 import { type Concern, runs, textsOf } from './policy.ts'
 import { repositoryNamed } from './remotes.ts'
 import { piecesOf } from './said-folders.ts'
-import { ASSIGNMENT, callsIn, type Dialect, HOME_WORD, programOf, type ShellText } from './shell.ts'
+import {
+  ASSIGNMENT,
+  type Call,
+  callsIn,
+  type Dialect,
+  HOME_WORD,
+  ownWords,
+  programOf,
+  type ShellText,
+} from './shell.ts'
+import { leadsFrom, OWN } from './shell-values.ts'
 
 // What a step says of where it goes, and whether words name that. An agent that text from outside fooled wants what the
 // user asked for, but somewhere else: with their server, their team or their folder in the place of the one that was meant.
@@ -70,15 +80,25 @@ const ONLINE = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'te
 /** Programs that give another one words which stand nowhere in the line. */
 const FEEDS = /^(?:xargs|parallel)$/
 /** Of a script what puts its commands into another folder, or reads somewhere else what they go by. */
-const MOVES = /^(?:cd|chdir|pushd|popd|source|\.)$/
-/** How a script finds its own folder, which says nothing of where it goes. */
-const OWN_PLACE = /\b(?:dirname|BASH_SOURCE|rev-parse)\b|\$0\b|\$\{?(?:PWD|PSScriptRoot|MyInvocation)\b|%~dp0|%cd%/i
-/** What the shell puts into a word. */
-const PUT_IN = /\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\$\{[^}]*\}|\$\w+|%~?\w+%?/g
-/** Whether a word is that folder, or only goes up from there. What it goes on to somebody has to see. */
-const isOwnPlace = (word: string): boolean => OWN_PLACE.test(word) && !/[^./\\"'\s]/.test(word.replace(PUT_IN, ''))
+const MOVES = /^(?:cd|chdir|pushd|popd|source|\.|eval)$/
+/** Variables that say to all commands after them from where they go, or by which way, also to `leadsFrom`. */
+const FROM_WHERE =
+  /^(?:PWD|OLDPWD|CDPATH|HOME|GIT_(?:DIR|WORK_TREE|SSH(?:_COMMAND)?)|RSYNC_RSH|BASH_SOURCE|PSScriptRoot)$/
+/** What gives a variable a value that does not stand there, or one after the other. */
+const GIVES = /^(?:for|select|read|mapfile|readarray|printf|unset)$/
+/** Programs that only find where something lies, for the word in which their $( … ) stands. */
+const FINDS = /^(?:dirname|basename|realpath|readlink)$/
+/** With what a script finds its own folder, and where it gives one of these names to something of its own. */
+const FINDERS = 'cd|pwd|dirname|basename|realpath|readlink|git'
+const OWN_FINDER = new RegExp(
+  `(?<![\\w./-])(?:function\\s+(?:${FINDERS})(?![\\w.-])|(?:${FINDERS})\\s*\\(\\s*\\))[^}]{0,200}\\}?`,
+  'g',
+)
+const ALIAS_OF_FINDER = new RegExp(`^(?:${FINDERS})=`)
 /** Programs whose words are files, also one like fonts.new/a.ttf. */
 const LOCAL = new Set('cp mv rm ln ls cd cat mkdir rmdir touch tar zip unzip ditto install chmod chown'.split(' '))
+/** What gives variables a value for all that comes after it, whatever options it has. */
+const DECLARES = /^(?:export|local|readonly|declare|typeset)$/
 /** What stands before the program of a call, with the variables that it sets for it. */
 const BEFORE = new Set(['env', 'export', 'declare', 'typeset', 'readonly', 'command', 'exec', 'nohup', 'time', 'sudo'])
 /** Where everybody has repositories, or images of containers, so that the host alone names nothing. */
@@ -200,6 +220,9 @@ function fieldsOf(value: unknown, key: string | null, depth = 0): Value[] {
   return Object.entries(value).flatMap(([name, one]) => fieldsOf(one, name, depth + 1))
 }
 
+/** What the shell puts into a word, also cmd, and no letter of an address, like %cd%99. */
+const PUT_IN = /[$`]|%~|%cd%(?![\da-f]{2})|%[a-z_]{4,}%/i
+
 /** Paths of Windows: from their drive or from another computer, and those that begin at the top of a drive or go up. */
 const WHOLE = /(?<!\w)(?:[a-z]:\\|\\\\(?=[\w.-]+\\))[^"'|;&<>\n]*/gi
 const LEADS_OUT =
@@ -219,8 +242,11 @@ function slashed(text: string): string {
 const inWords = (said: string): string => slashed(isWindows ? said.replace(/\\(?!["'`])/g, '/') : said)
 const DRIVE = /^[a-z]:(?=\/|$)/i
 
-/** The values in a line. `null`: Vecdo cannot read it. */
-function valuesIn(line: string): Value[] | null {
+/** What eval runs is a line of its own, which may have an eval in it again: so many of these somebody still oversees. */
+const MOST_EVALS = 3
+
+/** The values in a line. `null`: Vecdo cannot read it. `depth`: in how many eval it stands. */
+function valuesIn(line: string, depth = 0): Value[] | null {
   // Of a tool its name stands before what it is given, in a line of its own.
   const [, given] = /^(?:[^\n]*\n)?\s*([{[][\s\S]*)$/.exec(line) ?? []
   if (given !== undefined) {
@@ -232,14 +258,18 @@ function valuesIn(line: string): Value[] | null {
   }
   try {
     return callsIn(slashed(line)).flatMap(({ words }) => {
-      const values: Value[] = []
+      // What it starts in the end, like fly in timeout 60 env -i FLY_APP=shop fly deploy, and all that is set for it.
+      const { path, args: given, env } = runs(words)
+      const values: Value[] = [...Object.entries(env), ...declaredIn(path, given)].map(([key, value]) => ({
+        key,
+        value,
+      }))
       const start = words.findIndex((word) => {
-        const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
-        if (key !== undefined) values.push({ key, value })
+        if (ASSIGNMENT.test(word)) return false
         const program = programOf(word)
-        const isBefore = key === undefined && BEFORE.has(program)
+        const isBefore = BEFORE.has(program)
         if (isBefore && word.includes('/')) values.push({ key: null, value: word, program, isProgram: true })
-        return key === undefined && !isBefore
+        return !isBefore
       })
       if (start < 0) return values
       const rest = words.slice(start)
@@ -248,10 +278,12 @@ function valuesIn(line: string): Value[] | null {
       const program = programOf(first)
       if (first.includes('/')) values.push({ key: null, value: first, program, isProgram: true })
       if (words.some((word) => FEEDS.test(word))) values.push({ key: null, value: FED, program, isUnread: true })
-      // And of what only starts it, like timeout 60 fly deploy, the program itself.
-      const { path, args: given } = runs(words)
       const itself = path === '' || path === first ? [] : argumentsIn(given, programOf(path))
-      return [...values, ...argumentsIn(args, program), ...itself]
+      const found = [...values, ...argumentsIn(args, program), ...itself]
+      if (path !== 'eval') return found
+      const text = given.join(' ')
+      const inEval = depth < MOST_EVALS ? valuesIn(text, depth + 1) : null
+      return [...found, ...(inEval ?? [{ key: null, value: text, program, isUnread: true as const }])]
     })
   } catch {
     return null
@@ -259,6 +291,15 @@ function valuesIn(line: string): Value[] | null {
 }
 
 const FED = 'what xargs adds to it'
+
+/** The variables to which a command like export gives a value. */
+const declaredIn = (program: string, args: readonly string[]): [string, string][] =>
+  DECLARES.test(program)
+    ? args.flatMap((word): [string, string][] => {
+        const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
+        return key === undefined ? [] : [[key, value]]
+      })
+    : []
 
 /** What a program is given, each value with its option. */
 function argumentsIn(args: readonly string[], program: string): Value[] {
@@ -382,39 +423,61 @@ interface Setting {
   goes: boolean
 }
 
-function settingsIn({ text, dialect }: ShellText): Setting[] {
+function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
+  // Only sh tells large letters in the name of a variable from small ones.
+  const from = dialect === 'sh' ? FROM_WHERE : new RegExp(FROM_WHERE, 'i')
+  // Without export only what the shell itself puts into the command gets there, or a name that is there already.
+  const says = (key: string, isExported = false) =>
+    from.test(key) || ((isExported || SERVICE.test(key.toLowerCase().replaceAll('_', ''))) && saysWhere(key, ''))
+  // What it calls like that itself finds what it wants, so then nobody can tell its own folder from another one.
+  const named = [...text.matchAll(OWN_FINDER)].map(([said]): Setting => ({ text: said, goes: true }))
   try {
-    return callsIn(text, dialect).flatMap((call): Setting[] => {
-      const words = dialect === 'sh' ? call.words : asInSh(call.words, dialect)
-      const start = words.findIndex((word) => !ASSIGNMENT.test(word) && !BEFORE.has(programOf(word)))
-      if (start < 0) {
-        const isExported = words.some((word) => BEFORE.has(word))
+    const settings = callsIn(text, dialect).flatMap((call): Setting[] => {
+      // A file that it writes with > says nothing of where a command goes.
+      const words = dialect === 'sh' ? ownWords(call) : asInSh(call, dialect)
+      const { path: program, args } = runs(words)
+      const all: Setting = { text: wordsShown(words), goes: true }
+      const isDeclared = DECLARES.test(program)
+      if (program === '' || isDeclared) {
+        // Which ones it gives a value, only somebody knows who reads that too, like in export $(cat prod.env).
+        if (isDeclared && args.some((word) => /^[^=]*[$`]/.test(word))) return [all]
+        const isExported = words.some((word) => BEFORE.has(word) || /^-\w*x/.test(word))
         return words.flatMap((word) => {
-          const [, key = ''] = ASSIGNMENT.exec(word) ?? []
-          // Without export only what the shell itself puts into the command gets there, or a name that is there already.
-          const isGiven = isExported || SERVICE.test(key.toLowerCase().replaceAll('_', ''))
-          return key === '' ? [] : [{ text: word, key, goes: isGiven && saysWhere(key, '') }]
+          const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
+          const said = value === '' ? word : `${word.slice(0, -value.length)}${wordsShown([value])}`
+          return key === undefined ? [] : [{ text: said, key, goes: says(key, isExported) }]
         })
       }
-      const isMove = MOVES.test(words[start] ?? '') && !words.some(isOwnPlace)
-      return isMove || setsPlace(words.join(' ')) ? [{ text: wordsShown(words), goes: isMove }] : []
+      if (program === 'eval' && depth < MOST_EVALS && !args.some((word) => /[$`]/.test(word)))
+        return settingsIn({ text: args.join(' '), dialect }, depth + 1)
+      const to = args.filter((word) => !word.startsWith('-'))
+      // Its own folder says nothing of where a script goes, but what is up from there does.
+      const stays =
+        named.length === 0 && to.length > 0 && to.every((word) => word === '.' || leadsFrom(word)?.to.length === 0)
+      const isGiven = GIVES.test(program) && to.some((word) => says(word))
+      const isRenamed = program === 'alias' && to.some((word) => ALIAS_OF_FINDER.test(word))
+      if (MOVES.test(program) ? !stays : isGiven || isRenamed) return [all]
+      return setsPlace(words.join(' ')) ? [{ ...all, goes: false }] : []
     })
+    return [...named, ...settings]
   } catch {
     return []
   }
 }
 
 /** What a command of PowerShell or cmd sets for those after it, as sh says the same. */
-function asInSh(words: readonly string[], dialect: Dialect): string[] {
-  const named = words.map((word) => word.replaceAll('\\', '/'))
-  const [, set, value = ''] = /^(?:Set-Item )?\$?env:(\w+)(?: =)? (.*)$/is.exec(named.join(' ')) ?? []
-  if (set !== undefined) return ['export', `${set}=${value}`]
+function asInSh(call: Call, dialect: Dialect): string[] {
+  const all = call.words.map((word) => word.replaceAll('\\', '/'))
+  const named = all.slice(0, ownWords(call).length)
+  const [, name, value = ''] =
+    /^(?:(?:Set-Item )?\$?env:|Set-Variable (?=PWD ))(\w+)(?: =)? (.*)$/is.exec(named.join(' ')) ?? []
+  if (name !== undefined) return ['export', `${name}=${value}`]
   if (dialect === 'cmd' && /^@*set$/i.test(named[0] ?? '')) return ['export', named.slice(1).join(' ')]
   const goes = goesTo(named, dialect)
   if (goes !== undefined) return ['cd', goes]
   // What a script of theirs sets stays after it, as after source.
   const script = named.find((word) => !/^@*call$/i.test(word)) ?? ''
-  return /\.(?:ps1|cmd|bat)$/i.test(script) ? ['source', script] : named
+  return /\.(?:ps1|cmd|bat)$/i.test(script) ? ['source', script] : all
 }
 
 /** A text as somebody reads it, whatever quotes stand around it. */
@@ -512,7 +575,7 @@ function placesIn({ key, value, program, isProgram, isUnread, after = '' }: Valu
   const cut = { text: value.length > 120 ? `${value.slice(0, 120)}…` : value }
   if (isUnread) return [{ ...cut, ways: [] }]
   if (isProgram) return isInstalled(value) || !/^(?:[/~$]|[a-z]:\/)|\.\./i.test(value) ? [] : pathOf(value, own)
-  if (/[$`]|%[a-z_]{4,}%/i.test(value.replace(HOME_WORD, '')) && program !== null)
+  if (PUT_IN.test(value.replace(HOME_WORD, '')) && program !== null)
     return [{ text: /\$\(|`/.test(value) ? 'what another command prints' : value, ways: [] }]
   const name = nameOf(key ?? '', program, after)
   // The account of a password or a key nobody can tell from it. A tool has none in what it is given.
@@ -655,6 +718,19 @@ const UNREAD: Place = { text: 'a line that Vecdo cannot read', ways: [] }
 const TOO_MANY: Place = { text: `more than ${MOST_PLACES} places in one line`, ways: [] }
 
 /**
+ * Whether a value in a script says no other place: it finds its own folder, the one where it runs or where its repository
+ * begins, or what lies there, or it only goes up from its own folder, which may still be in the task. A folder never says
+ * whose something is, nor what is unread.
+ */
+function isFound({ key, value, program, isUnread, after }: Value): boolean {
+  const found = isUnread || WHOSE.has(nameOf(key ?? '', program, after)) ? null : leadsFrom(value)
+  // What dirname gets is told with the word that has its $( … ).
+  if (found === null || FINDS.test(program ?? '')) return found !== null
+  const { from, to } = found
+  return to.every((part) => /^(?!\.\.$)[\w.@+ -]+$/.test(part)) || (from === OWN && to.every((part) => part === '..'))
+}
+
+/**
  * All places, accounts and people that a line names and that are not the task's own, each once, also in what it runs from a
  * script (`ranIn`). What a variable is there nobody can write out, so of that only the check is told.
  */
@@ -667,7 +743,7 @@ export function placesOf(line: string, own: Own, ran: readonly string[] = []): P
   const places = new Map(
     [
       ...inside
-        .filter(({ value }) => !OWN_PLACE.test(value))
+        .filter((value) => !isFound(value))
         .flatMap((value) => placesIn(value, own))
         .map((place) => (place.ways.length === 0 ? { ...place, isMild: true as const } : place)),
       ...values.flatMap((value) => placesIn(value, own)),
