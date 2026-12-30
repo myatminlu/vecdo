@@ -275,4 +275,10 @@ test('the files of a project say which ports its services have, and nothing of a
   writeFileSync(join(other, 'node_modules', 'other', 'compose.yml'), compose('7001'))
   writeFileSync(join(other, '.env'), 'REDIS_URL=redis://localhost')
   expect(await serviceFiles(other)).toEqual({ ports: [6379], compose: false, code: [] })
+  // One of which only the image tells that it is of the project, by the name of its folder.
+  const shop = join(temporaryFolder(), 'shop')
+  mkdirSync(shop)
+  const image = (name: string, port: number) => `  ${name}:\n    image: acme/${name}:2\n    ports: ['${port}:80']\n`
+  writeFileSync(join(shop, 'compose.yaml'), `services:\n${image('shop-web', 3000)}${image('auth', 8081)}`)
+  expect(await serviceFiles(shop)).toEqual({ ports: [8081], compose: true, code: ['shop-web'] })
 })

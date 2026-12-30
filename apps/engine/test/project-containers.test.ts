@@ -30,7 +30,7 @@ const made = (name: string, more: Partial<ServiceContainer> = {}): ServiceContai
   ...{ id: name, name, status: 'exited', health: null, exitCode: 0, startedAt: 0, finishedAt: 1 },
   ...{ ports: [], task: null },
   ...{ project: null, folder: '/dev/shop/infra', compose: { project: 'shop', service: name }, once: false, needs: [] },
-  ...{ rights: null, sees: [], built: false, known: false },
+  ...{ rights: null, sees: [], image: 'x', built: false, known: false },
   ...more,
 })
 const running = { status: 'running' }
@@ -125,15 +125,27 @@ test('one that runs the code of the project itself is not started, so that no ch
     made('search-web', { ports: [3002], built: true, ...search }),
     // It has the whole computer in it, which is another reason.
     made('watcher', { ports: [9100], sees: ['/'] }),
+    // From a registry, by the name of the folder of the project, and one that runs a part of its code.
+    made('storefront', { ports: [3003], image: 'ghcr.io/acme/shop-storefront:2' }),
+    made('backend', { ports: [4001], image: 'python:3.14-slim', sees: ['/dev/shop/backend'] }),
+    // Of others: by the name of a task or of another project nothing is of this one, nor by what runs in it.
+    made('cart', { ports: [4002], image: 'acme/cart' }),
+    made('blog', { ports: [4004], image: 'acme/blog' }),
+    made('mock', { ports: [4003], image: 'node:24' }),
+    made('own-database', { ports: [55433], image: 'acme/shop-postgres', known: true }),
   ]
   const of = (ports: number[] | null, containers = all) => {
     const { start, left, code } = choose(containers, FOLDERS, { ...SHOP, ports, code: ['api', 'postgres'] })
     return [start, left, code].map((some) => some.map(({ name }) => name))
   }
-  expect(of(null)).toEqual([['postgres', 'mail', 'cache'], ['watcher'], ['web', 'api', 'docs', 'proxy', 'admin']])
+  const services = ['postgres', 'mail', 'cache', 'cart', 'blog', 'mock', 'own-database']
+  const its = ['web', 'api', 'docs', 'proxy', 'admin', 'storefront', 'backend']
+  expect(of(null)).toEqual([services, ['watcher'], its])
   // A check hears nothing of them, and a port of theirs is none of a service that is missing.
-  expect(of([55432])).toEqual([['postgres', 'mail', 'cache'], ['watcher'], []])
-  for (const port of [3000, 3001, 4000, 5000, 8080]) expect(of([port]), String(port)).toEqual([[], [], []])
+  expect(of([55432])).toEqual([services, ['watcher'], []])
+  for (const port of [3000, 3001, 3003, 4000, 4001, 5000, 8080]) {
+    expect(of([port]), String(port)).toEqual([[], [], []])
+  }
   // Where the user's own folder has nothing else, the services count that another task brought.
   const others = [made('web', { ports: [3000], built: true }), made('search-db', { ports: [5432], ...search })]
   expect(of(null, others)).toEqual([['search-db'], [], ['web']])
@@ -285,6 +297,8 @@ test('it reads what Docker says, and asks for no settings of what runs inside', 
       'com.docker.compose.oneoff': 'False',
       'com.docker.compose.depends_on': 'disk:service_healthy:false,migrate:service_completed_successfully:false',
     },
+    [],
+    'acme/postgres:18',
   ])
   const plain = JSON.stringify(['b'.repeat(64), '/x', null, null, null])
   expect(serviceContainersIn([line, '', 'no json', plain, '["short","/y",null,null,null]'].join('\n'))).toEqual([
@@ -293,13 +307,13 @@ test('it reads what Docker says, and asks for no settings of what runs inside', 
       ...{ startedAt: Date.parse('2026-12-29T09:12:00.123Z'), finishedAt: Date.parse('2026-12-29T16:40:00.5Z') },
       ...{ ports: [55432], task: 'cart', project: 'shop' },
       ...{ folder: '/dev/shop/infra', compose: { project: 'shop', service: 'postgres' }, once: false, needs: ['disk'] },
-      ...{ rights: null, sees: [], built: false, known: true },
+      ...{ rights: null, sees: [], image: 'acme/postgres:18', built: false, known: true },
     },
     {
       ...{ id: 'b'.repeat(64), name: 'x', status: '', health: null, exitCode: 0, startedAt: 0, finishedAt: 0 },
       ports: [],
       ...{ task: null, project: null, folder: null, compose: null, once: false, needs: [], rights: null, sees: [] },
-      ...{ built: false, known: false },
+      ...{ image: '', built: false, known: false },
     },
   ])
 })

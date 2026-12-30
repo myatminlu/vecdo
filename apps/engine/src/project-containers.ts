@@ -1,9 +1,9 @@
 import { homedir } from 'node:os'
-import { relative, resolve, sep } from 'node:path'
+import { basename, relative, resolve, sep } from 'node:path'
 import { hostRefusal, PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
 import { realAsFar } from './guard.ts'
 import { COMPOSE_FOLDER, folderOf } from './local-look.ts'
-import { isKnownInside } from './missing-service.ts'
+import { isCalledLike, isKnownInside, onlyRuns } from './missing-service.ts'
 import { isInside } from './platform.ts'
 import { holdsSecrets } from './secret-paths.ts'
 
@@ -38,7 +38,8 @@ export interface ServiceContainer {
   rights: string | null
   /** The folders and files of this computer that it sees. */
   sees: string[]
-  /** Compose built its image for it, by the name of that: what runs in it is of the project. */
+  /** The name of its image, and whether compose built that for it, by this name: what runs in it is of the project. */
+  image: string
   built: boolean
   /** Something known listens in it, like a database, whoever made its image. */
   known: boolean
@@ -153,6 +154,7 @@ export function serviceContainersIn(out: string): ServiceContainer[] {
         sees: (mounts ?? [])
           .filter(({ Type = '' }) => !['volume', 'tmpfs', 'image'].includes(Type))
           .map(({ Source = '' }) => calledHere(Source)),
+        image: image ?? '',
         // As compose calls what it builds where the file gives it no name, today and before.
         built: [`${project}-${service}`, `${project}_${service}`].includes(image?.replace(/:latest$/, '') ?? ''),
         known: isKnownInside([...Object.keys(host?.PortBindings ?? {}), ...Object.keys(exposed ?? {})]),
@@ -245,16 +247,20 @@ export function choose(
   const own = all.filter((one) => placeOf(one).length > 0 && !one.once)
   const neededBy = (one: ServiceContainer, service: string) =>
     own.find((other) => other.compose?.service === service && groupOf(other) === groupOf(one))
-  /** Its compose file stands in a folder that is in it as a whole. */
-  const hasAll = ({ folder, sees }: ServiceContainer) =>
-    folder !== null &&
-    sees.some((seen) => {
-      const all = resolve(seen)
-      return isInside(all, resolve(folder)) && folders.some((of) => of.project === project && isInside(of.path, all))
-    })
-  const code = new Set(
-    own.filter((one) => !one.known && (one.built || byFiles.includes(one.compose?.service ?? '') || hasAll(one))),
-  )
+  const its = folders.filter((of) => of.project === project)
+  const called = its.filter((of) => of.task === null).map(({ path }) => basename(path))
+  /** What it has in it of the folders of the project, and whether that is the whole folder of its compose file. */
+  const partsIn = ({ sees }: ServiceContainer) =>
+    sees.map((seen) => resolve(seen)).filter((part) => its.some((of) => isInside(of.path, part)))
+  const hasAll = (one: ServiceContainer) =>
+    one.folder !== null && partsIn(one).some((part) => isInside(part, resolve(one.folder ?? '')))
+  const isCode = (one: ServiceContainer) =>
+    one.built ||
+    byFiles.includes(one.compose?.service ?? '') ||
+    isCalledLike(one.image, called) ||
+    hasAll(one) ||
+    (onlyRuns(one.image) && partsIn(one).length > 0)
+  const code = new Set(own.filter((one) => !one.known && isCode(one)))
   // Those that are added on the way are looked at too.
   for (const one of code) {
     for (const other of own) {

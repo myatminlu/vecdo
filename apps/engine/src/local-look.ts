@@ -273,7 +273,7 @@ export async function serviceFiles(root: string): Promise<ServiceFiles> {
       return port ? [port] : []
     }),
   )
-  const services = compose.flatMap((file) => composeServicesIn(readSmall(join(root, file)) ?? ''))
+  const services = compose.flatMap((file) => composeServicesIn(readSmall(join(root, file)) ?? '', [basename(root)]))
   // By the name: another file of the same project can take the image that the first one builds.
   const code = new Set(services.filter((one) => one.code).map(({ name }) => name))
   const ofCompose = services.filter(({ name }) => !code.has(name)).flatMap(({ ports }) => ports)

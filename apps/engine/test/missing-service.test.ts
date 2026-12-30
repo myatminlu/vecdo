@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { composeServicesIn, Unreached } from '../src/missing-service.ts'
+import { composeServicesIn, isCalledLike, Unreached } from '../src/missing-service.ts'
 
 // What a check says that it could not reach. Whether that is really missing, the engine finds out itself
 // (project-services.test.ts): these words alone never excuse a failure.
@@ -274,11 +274,52 @@ services:
     image: valkey/valkey
     ports: ["56379:6379"]
     depends_on: [web]
+  # What the project built and keeps in a registry, a database among it, and what others did.
+  storefront:
+    image: "\${REGISTRY:-ghcr.io/acme}/shop-storefront:\${TAG}"
+    ports: ["3001:3000"]
+  admin:
+    image: "\${ADMIN_IMAGE:-shop-admin:2}"
+  own-database:
+    image: ghcr.io/acme/shop-postgres
+    ports: ["55433:5432"]
+  auth:
+    image: quay.io/keycloak/keycloak:26.0
+    ports: ["8081:8080"]
+  # Only what runs a part of its code, which it gets from here, and the same without any.
+  backend:
+    image: python:3.14-slim
+    volumes: ["./backend:/app"]
+  functions:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    volumes: [{ type: bind, source: ./functions, target: /app }]
+  mock:
+    image: node:24
+    volumes: ["cache:/root/.npm"]
 `
-  const all = composeServicesIn(text)
-  const code = ['web', 'worker', 'dev', 'whole', 'here', 'proxy', 'before-the-proxy']
+  const all = composeServicesIn(text, ['shop'])
+  const ofIt = ['storefront', 'admin', 'backend', 'functions']
+  const code = ['web', 'worker', 'dev', 'whole', 'here', 'proxy', 'before-the-proxy', ...ofIt]
   expect(all.filter((one) => one.code).map(({ name }) => name)).toEqual(code)
   expect(all.find(({ name }) => name === 'worker')?.ports).toEqual([4000])
+})
+
+test('an image is of the project when it is called like one of its folders', () => {
+  const [own, other] = [
+    ['shop', 'shop:2', 'acme/shop', 'ghcr.io/acme/shop-web:2', 'localhost:5000/Shop_api@sha256:0a1b', 'acme/my-shop'],
+    ['postgres', 'shopify/mock', 'acme/shopify-mock', 'shop/web', 'acme/work-shops', '', 'sha256:0a1b'],
+  ]
+  for (const image of own) expect(isCalledLike(image, ['docs', 'shop']), image).toBe(true)
+  for (const image of other) expect(isCalledLike(image, ['docs', 'shop']), image).toBe(false)
+  // However the two write their words.
+  for (const image of ['acme/bakery-shop-web', 'acme/bakeryshop']) {
+    expect(isCalledLike(image, ['BakeryShop']), image).toBe(true)
+    expect(isCalledLike(image, ['bakery_shop']), image).toBe(true)
+  }
+  // One of a service that has the word in its own name, and a folder without a letter that an image can have.
+  expect(isCalledLike('getmeili/meilisearch:v1', ['search'])).toBe(false)
+  expect(isCalledLike('axllent/mailpit', ['mail'])).toBe(false)
+  for (const image of ['acme/web', '']) expect(isCalledLike(image, ['ဆိုင်', '']), image).toBe(false)
 })
 
 test.each([
@@ -289,6 +330,7 @@ test.each([
   'services:\n  a:\n    ports: [{}, null]\n',
   // One that was made to keep whoever reads it busy.
   `services:\n  a:\n    volumes: ["${'.'.repeat(80)}x"]\n    expose: ["${'1'.repeat(200_000)}x"]\n`,
+  `services:\n  a:\n    image: "${'/:@-'.repeat(50_000)}\\n"\n`,
 ])('a compose file that says no ports has none, and is read at once: %#', (text) => {
   expect(portsIn(text)).toEqual([])
 })

@@ -147,24 +147,51 @@ const KNOWN = [1025, 1433, 1521, 3306, 4222, 5432, 5672, 6379, 7687, 8123, 9042,
 export const isKnownInside = (ports: readonly unknown[]): boolean =>
   ports.some((port) => KNOWN.includes(Number(/(\d+)(?:\/\w+)?$/.exec(String(port).slice(-20))?.[1])))
 
+/** The last part of the name of an image, like shop-web of ghcr.io/acme/shop-web:2. */
+const lastOf = (image: string): string => image.slice(image.lastIndexOf('/') + 1).split(/[:@]/, 1)[0] ?? ''
+/** A name by its words, like " bakery shop " for "Bakery_shop". */
+const wordsOf = (name: string): string => ` ${(name.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(' ')} `
+
+/**
+ * Whether an image is called like one of these folders, as what a project builds and keeps in a registry is, like
+ * ghcr.io/acme/shop-web:2 of the folder `shop`. What runs in it is the code of the project, of another day.
+ */
+export function isCalledLike(image: string, folders: readonly string[]): boolean {
+  const joined = (words: string) => words.replaceAll(' ', '')
+  const called = wordsOf(lastOf(image))
+  return folders.map(wordsOf).some((name) => {
+    const whole = joined(name)
+    // The two often write their words in other ways: the folder BakeryShop, and the image bakery-shop-web.
+    return whole !== '' && (called.includes(name) || (whole.length >= 5 && joined(called).startsWith(whole)))
+  })
+}
+
+/** Images that answer nobody by themselves: what runs in them is code that they get, like that of the project. */
+const ONLY_RUNS =
+  /^(?:node|bun|deno|python|ruby|php|golang|rust|openjdk|eclipse-temurin|amazoncorretto|maven|gradle|elixir|swift|sdk|aspnet)$/i
+export const onlyRuns = (image: string): boolean => ONLY_RUNS.test(lastOf(image))
+
 /** A service in a compose file. */
 export interface ComposeService {
   name: string
   /** The ports of this computer that lead to it. */
   ports: number[]
   /**
-   * It runs the code of the project itself, or needs one that does, like a proxy before it: its image is built here, or
-   * a whole folder is in it from where the file is. What is known by its port is none, like a database with more in it.
+   * It runs the code of the project itself, or needs one that does, like a proxy before it: its image is built here or
+   * called like the project, or a folder of this computer is in it, a whole one or in what only runs code. What is known
+   * by its port is none, like a database with more in it.
    */
   code: boolean
 }
 
 /** A whole folder in `volumes`: the one of the file or one above it, like ".:/app" or "../..". */
 const WHOLE = /^(?:\$\{?PWD\}?\/?|(?:\.{1,2}(?:\/|(?=:|$)))+)(?=:|$)/
+/** A folder or a file of this computer there, and no volume by its name. */
+const FROM_HERE = /^[./~$]/
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
 
-/** The services in a compose file. Only read: nothing in it runs. */
-export function composeServicesIn(text: string): ComposeService[] {
+/** The services in a compose file. Only read: nothing in it runs. `folders`: how the folders of its project are called. */
+export function composeServicesIn(text: string, folders: readonly string[] = []): ComposeService[] {
   let file: unknown
   try {
     file = parse(text, { maxAliasCount: 50, merge: true })
@@ -174,17 +201,22 @@ export function composeServicesIn(text: string): ComposeService[] {
   const services = (file as { services?: unknown } | null)?.services
   if (!services || typeof services !== 'object') return []
   const all = Object.entries(services).map(([name, service]) => {
-    const { build, depends_on, expose, ports, volumes } = (service ?? {}) as Record<string, unknown>
+    const { build, depends_on, expose, image, ports, volumes } = (service ?? {}) as Record<string, unknown>
     const inside = listOf(ports).map((entry) => (entry as { target?: unknown } | null)?.target ?? entry)
-    const from = listOf(volumes).map((entry) => (entry as { source?: unknown } | null)?.source ?? entry)
+    const from = listOf(volumes).map((entry) => String((entry as { source?: unknown } | null)?.source ?? entry))
+    const called = withDefaults(String(image ?? ''))
     return {
       ...{ name, ports: [...new Set(listOf(ports).flatMap(publishedIn))] },
       known: isKnownInside([...inside, ...listOf(expose)]),
-      built: build != null || from.some((entry) => WHOLE.test(String(entry))),
+      own:
+        build != null ||
+        from.some((entry) => WHOLE.test(entry)) ||
+        isCalledLike(called, folders) ||
+        (onlyRuns(called) && from.some((entry) => FROM_HERE.test(entry))),
       needs: Array.isArray(depends_on) ? depends_on : Object.keys(depends_on ?? {}),
     }
   })
-  const code = new Set(all.filter(({ built, known }) => built && !known))
+  const code = new Set(all.filter(({ own, known }) => own && !known))
   // Those that are added on the way are looked at too.
   for (const { name } of code) for (const one of all) if (!one.known && one.needs.includes(name)) code.add(one)
   return all.map((one) => ({ name: one.name, ports: one.ports, code: code.has(one) }))
