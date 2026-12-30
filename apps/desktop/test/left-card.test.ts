@@ -54,6 +54,12 @@ function button(container: HTMLElement, words: string): HTMLElement {
   if (!found) throw new Error(`no button "${words}" in:\n${textOf(container)}`)
   return found
 }
+/** What the mark of what goes on says to who points at it and who hears the screen. */
+const mark = (container: HTMLElement) =>
+  container
+    .all()
+    .find((element) => element.getAttribute('role') === 'img' && element.hasAttribute('title'))
+    ?.getAttribute('aria-label')
 const click = (element: HTMLElement) => React.act(() => void dispatch(element, new FakeEvent('click')))
 function dot(container: HTMLElement, n: number) {
   const found = container.all().filter((element) => element.hasAttribute('data-dot'))[n]
@@ -146,11 +152,14 @@ test('under StrictMode, as `pnpm app` runs it, a sign-in that worked answers its
   const id = `strict:${crypto.randomUUID()}`
   const view = signingCard(id, strict)
   click(button(view.container, 'Sign in to Figma'))
-  expect(view.text()).toContain('Signing in to Figma…')
+  // One button for both, and that it goes on is a mark, which takes no room.
+  expect(view.text()).toContain('[Cancel]')
+  expect(view.text()).not.toMatch(/sign(ing)? in to Figma/i)
+  expect(mark(view.container)).toBe('Signing in to Figma…')
   view.signing.resolve()
   await settle()
   expect(store.keptOf(id)?.answers).toEqual(['Signed in to Figma', null])
-  expect(view.text()).not.toContain('Signing in to Figma…')
+  expect(mark(view.container)).toBeUndefined()
   expect(view.text()).toContain(PRICE)
   expect(view.sent).toEqual([])
 })
@@ -232,7 +241,7 @@ test('a sign-in answers its thing by its place while another thing shows, and no
   click(dot(view.container, 1))
   expect(view.text()).toContain(PRICE)
   click(dot(view.container, 0))
-  expect(view.text()).toContain('Signing in to Figma…')
+  expect(mark(view.container)).toBe('Signing in to Figma…')
   click(dot(view.container, 1))
   view.signing.resolve()
   await settle()

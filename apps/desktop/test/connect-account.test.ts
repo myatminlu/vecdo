@@ -576,7 +576,7 @@ test('why the sign-in of a box failed stands in Accounts too, and a new try ther
   await act(async () => one.signIn('claude').fail('No plan.'))
   unmounts.pop()?.()
   await accountsPage()
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('The sign-in did not work. No plan.')
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('No plan.')
   await press('Try again')
   expect(document.body.textContent).toContain('Waiting for your browser')
   unmounts.pop()?.()

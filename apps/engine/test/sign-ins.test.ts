@@ -156,14 +156,22 @@ test('what a CLI said is one short line of plain text, and the next step fits wh
   )
   const long = why(`Login failed: ${'not a word '.repeat(500)}`)
   expect(long.length).toBeLessThan(350)
-  expect(long).toMatch(/…\. Try again, and finish it in the browser\.$/)
-  expect(why('Error: getaddrinfo ENOTFOUND auth.openai.com')).toBe(
-    'The sign-in of Codex did not finish: Error: getaddrinfo ENOTFOUND auth.openai.com. Connect this computer to the internet, then try again.',
+  expect(long).toMatch(/… Try again, and finish it in the browser\.$/)
+  // An address has no end that may hold a code, and no sentence ends twice.
+  expect(why('Login failed: 403 from https://auth.openai.com/oauth/token?code=never-show-this')).toBe(
+    'The sign-in of Codex did not finish: Login failed: 403 from https://auth.openai.com/… Try again, and finish it in the browser.',
   )
-  expect(why('Error: ENOSPC: no space left on device, write')).toBe(
-    'The sign-in of Codex did not finish: Error: ENOSPC: no space left on device, write. Make room on the disk, then try again.',
+  // Two that Vecdo knows are said in plain words, without those of the program.
+  const offline = 'Codex could not reach its server. Check the internet connection, then try again.'
+  expect(why('Error: getaddrinfo ENOTFOUND auth.openai.com')).toBe(offline)
+  expect(why('dial tcp: lookup auth.openai.com: no such host')).toBe(offline)
+  const full = 'The disk is full, so the sign-in of Codex did not finish. Make room, then try again.'
+  expect(why('Error: ENOSPC: no space left on device, write')).toBe(full)
+  expect(why('There is not enough space on the disk. (os error 112)')).toBe(full)
+  // A server that has nothing to do with it, like one for statistics that the user blocks, is not why.
+  expect(why('Error: getaddrinfo ENOTFOUND statistics.example\nLogin failed: this account has no plan')).toBe(
+    'The sign-in of Codex did not finish: Login failed: this account has no plan. Try again, and finish it in the browser.',
   )
-  expect(why('There is not enough space on the disk. (os error 112)')).toContain('Make room on the disk')
   // A program on Node.js that broke off ends with where in its code that was, and with its version.
   const brokeOff = [
     ...['/usr/lib/codex.js:7', "throw new Error('No browser was found')", '^', ''],

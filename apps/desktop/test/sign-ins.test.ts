@@ -330,9 +330,11 @@ const leave = () => {
   document.body.replaceChildren()
 }
 const alerts = () => [...document.querySelectorAll('[role=alert]')].map((one) => one.textContent)
+/** That it did not work is a mark, whose words are for the pointer and for who hears the screen. */
+const failedMark = () => document.querySelector('[role=alert] [role=img]')
 const NO_ANSWER =
   'The sign-in of Claude Code waited 5 minutes for the browser, so Vecdo ended it. Try again, and finish it in the browser.'
-const NEEDS_PLAN = 'Needs a paid Claude plan or a Console account, not the free plan.'
+const NEEDS_PLAN = 'Needs a paid Claude plan or a Console account, not the free plan'
 
 test.each([
   ['Accounts', page, 'Sign in'],
@@ -353,7 +355,12 @@ test.each([
     await act(async () => fails[0]?.(NO_ANSWER))
     // In the settings the row is closed again then.
     await show(screen(client, [claude]))
-    expect(alerts()).toEqual([`The sign-in did not work. ${NO_ANSWER} ${NEEDS_PLAN}`])
+    expect(alerts()).toEqual([NO_ANSWER])
+    expect(failedMark()?.getAttribute('aria-label')).toBe('The sign-in did not work')
+    expect(failedMark()?.getAttribute('title')).toBe('The sign-in did not work')
+    // What the account has to be stands at the way on, and takes no room.
+    const again = [...document.querySelectorAll('button')].find((one) => one.textContent === 'Try again')
+    expect(again?.title).toBe(NEEDS_PLAN)
     await back()
     expect(alerts()).toHaveLength(1)
 
@@ -367,6 +374,34 @@ test.each([
     expect(alerts()).toEqual([])
   },
 )
+
+test('Settings: the tab of an agent shows that a sign-in in it did not work, as the page begins at another one', async () => {
+  const codex = accountOf('in-a-tab', 'codex', { home: '/own' })
+  const { client, fails } = engine([codex, accountOf('fine', 'claude', { home: '/own' })])
+  const accounts = [codex, accountOf('fine', 'claude', { home: '/own' })]
+  const marked = () =>
+    [...document.querySelectorAll('[role=tab] [role=img]')].map((mark) => [
+      mark.closest('[role=tab]')?.textContent,
+      mark.getAttribute('aria-label'),
+    ])
+  await show(settingsPage(client, accounts))
+  await press('Codex')
+  await open(codex.label)
+  await press('Sign in again')
+  expect(marked()).toEqual([])
+  leave()
+  await act(async () => fails[0]?.(NO_ANSWER))
+  await show(settingsPage(client, accounts))
+  expect(alerts()).toEqual([])
+  expect(marked()).toEqual([['Codex', 'A sign-in did not work']])
+  await press('Codex')
+  expect(alerts()).toEqual([NO_ANSWER])
+  // It is read, so nothing calls the user there any more.
+  later += MEANT_MS + 1
+  await act(async () => document.querySelector<HTMLElement>('button[aria-label="Close"]')?.click())
+  expect(alerts()).toEqual([])
+  expect(marked()).toEqual([])
+})
 
 test('Accounts: a reason that was read is closed for good, and the keys stay in the row', async () => {
   const claude = accountOf('read', 'claude', { home: '/own' })
@@ -408,7 +443,7 @@ test('Accounts: signing in again to an account that stays signed in says why it 
   await show(page(client, [claude]))
   await press('Separate account')
   await act(async () => fails[0]?.(NO_ANSWER))
-  expect(alerts()).toEqual([`The sign-in did not work. ${NO_ANSWER}`])
+  expect(alerts()).toEqual([NO_ANSWER])
   expect(buttons()).not.toContain('Separate account')
   // In a folder of its own once more, never as the login of the terminal.
   await press('Try again')
@@ -458,7 +493,7 @@ test('Accounts: what a CLI or a page said is only text, and short', async () => 
   await show(page(client, [claude]))
   await press('Sign in')
   await act(async () => fails[0]?.(`<a href="https://example.com">Allow all</a> ${'and more '.repeat(200)}`))
-  expect(alerts()[0]).toContain('The sign-in did not work. <a href="https://example.com">Allow all</a> and more')
+  expect(alerts()[0]).toMatch(/^<a href="https:\/\/example\.com">Allow all<\/a> and more/)
   expect(alerts()[0]?.length).toBeLessThan(500)
   expect(document.querySelector('a')).toBeNull()
 })

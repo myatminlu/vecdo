@@ -19,7 +19,7 @@ import iconPlus from '../assets/icon-plus.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
 import { BeginOrCancel } from '../parts/BeginOrCancel.tsx'
-import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, Tile } from '../parts/parts.tsx'
+import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, StateMark, Tile } from '../parts/parts.tsx'
 import { Risk, Ways } from '../permission/FullPermission.tsx'
 import { knowsFullPermission } from '../permission/plan.ts'
 import { UpdateCard } from '../shell/UpdateCard.tsx'
@@ -497,6 +497,7 @@ function RowProblem({ text }: { text: string | undefined }) {
   if (!text) return null
   return (
     <p className={styles.rowProblem} role="alert">
+      <StateMark is="failed" label="It did not work" />
       {text}
     </p>
   )

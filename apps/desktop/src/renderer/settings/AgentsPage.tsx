@@ -33,7 +33,7 @@ import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Dot, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
+import { Button, Dot, Icon, logoColour, StateMark, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AgentsPage.module.css'
 import page from './page.module.css'
@@ -86,6 +86,9 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
   const accounts = accountsOf(data.accounts, tab)
   const programs = useCliPrograms(client, settings?.cliPaths)
   const { agents } = programs
+  // The page begins at one agent, and why a sign-in did not work stands at its account, which can be in another tab.
+  const failed = useFailedSignIns(data.accounts)
+  const hasFailed = (each: AgentTab) => accountsOf(data.accounts, each).some(({ id }) => failed.some(isOf(id)))
 
   const run = (work: Promise<unknown>) => {
     setProblem(null)
@@ -118,6 +121,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
                 colour={each === 'keys' ? undefined : logoColour(each)}
               />
               <span className={styles.tabName}>{tabName(each)}</span>
+              {hasFailed(each) && <StateMark is="failed" label="A sign-in did not work" />}
             </button>
           ))}
         </div>

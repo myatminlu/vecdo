@@ -2,7 +2,7 @@ import type { EngineClient } from '@vecdo/client'
 import type { Family } from '@vecdo/protocol'
 import { type FormEvent, useEffect, useState } from 'react'
 import iconClose from '../assets/icon-close-12.svg'
-import { Button, Icon } from '../parts/parts.tsx'
+import { Button, Icon, StateMark } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import styles from './SigningIn.module.css'
 import { codeHelp, type EnterCode, type FailedSignIn, NEEDS, type SignIn, WAITING_HELP } from './sign-ins.ts'
@@ -251,8 +251,8 @@ function CodeOf({
 }
 
 /**
- * In the place of `SigningIn` once it did not work: why, with what the account has to be, and the way on. It stays until
- * the user has read it, wherever in this window they were when it happened.
+ * In the place of `SigningIn` once it did not work: why, and the way on. It stays until the user has read it, wherever in
+ * this window they were when it happened.
  */
 export function SignInFailed({
   failed,
@@ -270,11 +270,11 @@ export function SignInFailed({
   return (
     <div className={styles.signingIn}>
       <p className={styles.text} role="alert">
-        <strong className={styles.strong}>The sign-in did not work.</strong> {failed.why}
-        {!failed.wasIn && NEEDS[family] && ` ${NEEDS[family]}.`}
+        <StateMark is="failed" label="The sign-in did not work" />
+        {failed.why}
       </p>
       <span ref={meant} className={styles.buttons}>
-        <Button look="secondary" onClick={onAgain}>
+        <Button look="secondary" title={failed.wasIn ? undefined : NEEDS[family]} onClick={onAgain}>
           Try again
         </Button>
         <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>

@@ -17,6 +17,11 @@
   background: transparent;
 }
 
+/* How a sign-in in it ended, after its name. */
+.tab > :last-child {
+  margin-right: 0;
+}
+
 .tabSelected {
   composes: tab;
   border-bottom-color: var(--action-fill);

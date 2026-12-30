@@ -5,7 +5,7 @@ import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
 import { BeginOrCancel } from '../parts/BeginOrCancel.tsx'
-import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
+import { Button, CheckBox, Dot, Icon, StateMark, Toggle } from '../parts/parts.tsx'
 import { PermissionHere } from '../permission/FullPermission.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { theKeychain } from '../where.ts'
@@ -286,7 +286,7 @@ function ServerRow({
       </button>
       {open && (
         <div className={styles.details}>
-          {server.error && <p className={styles.error}>{server.error}</p>}
+          {server.error && !signingIn && <p className={styles.error}>{server.error}</p>}
           {server.status === 'direct' && (
             <DirectLogins state={state} server={server} accounts={accounts} onProblem={onProblem}>
               {removeButton}
@@ -393,11 +393,8 @@ function ServerRow({
                   }
                 />
               )}
-              {signingIn && (
-                <span className={styles.waiting} role="status">
-                  Waiting for the browser…
-                </span>
-              )}
+              {/* It is there before it says something, so that who hears the screen hears what comes into it. */}
+              <span role="status">{signingIn && <StateMark is="asks" label="Waiting for the browser…" />}</span>
               <span className={styles.space} />
               {removeButton}
             </div>

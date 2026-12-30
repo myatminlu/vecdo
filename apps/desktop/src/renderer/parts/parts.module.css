@@ -119,6 +119,30 @@
   border-radius: 50%;
 }
 
+/* How something is, in front of its words, on their first line. */
+.state {
+  flex: none;
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+/* It goes on by itself: its arrows turn, but not for who asked for less motion. */
+.stateWorks {
+  composes: state;
+  animation: state-turn 900ms linear infinite;
+}
+
+@keyframes state-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:root[data-motion="less"] .stateWorks {
+  animation: none;
+}
+
 /* An icon of one colour: its shape, filled with the colour it is given. */
 .shape {
   mask: no-repeat center / contain;

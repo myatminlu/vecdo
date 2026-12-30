@@ -15,8 +15,8 @@ const waiting = (turns: number, other = false): Agent => ({
 
 test('an update that waits says what it waits for, and that no restart is needed', () => {
   expect(updateNote(waiting(3), undefined, undefined)).toEqual({
+    is: 'waits',
     text: 'Version 2.1.346. Updates when its 3 agents have finished their turn. New turns then start on the new version. No restart is needed.',
-    failed: false,
   })
   expect(updateNote(waiting(1), undefined, undefined)?.text).toContain('when its agent has finished its turn')
   expect(updateNote(waiting(0, true), undefined, undefined)?.text).toContain(
@@ -31,8 +31,8 @@ test('an update that waits says what it waits for, and that no restart is needed
 test('while it runs, new turns wait for it, and afterwards they use the new version', () => {
   const running = updateNote({ ...claude, maintenance: 'update' }, undefined, undefined)
   expect(running).toEqual({
+    is: 'works',
     text: 'Version 2.1.346. Updating… New turns wait for it and start on the new version. No restart is needed.',
-    failed: false,
   })
   // Also from the moment the button was pressed, before the engine says so.
   expect(updateNote(claude, 'update', undefined)).toEqual(running)
@@ -41,17 +41,19 @@ test('while it runs, new turns wait for it, and afterwards they use the new vers
     version: '2.1.350',
     update: { ...waiting(0).update, state: 'done', at: 1_000 } as never,
   }
-  expect(updateNote(done, undefined, undefined, 2_000)?.text).toBe(
-    'Version 2.1.350. Up to date. New turns use this version, and what still runs keeps its own until it ends. No restart is needed.',
-  )
+  expect(updateNote(done, undefined, undefined, 2_000)).toEqual({
+    is: 'done',
+    text: 'Version 2.1.350. Up to date. New turns use this version, and what still runs keeps its own until it ends. No restart is needed.',
+  })
   // Not for ever: later the row says where the program is again.
   expect(updateNote(done, undefined, undefined, 1_000 + 11 * 60_000)).toBeNull()
   expect(updateNote(claude, undefined, undefined)).toBeNull()
 })
 
-test('an install that runs says how long it can take, and what a button was told before is over', () => {
+test('an install that runs is one word, with how long it can take behind its mark, and what a button was told is over', () => {
   const missing: Agent = { family: 'claude', path: null, version: null, defaultLogin: null, installable: true }
-  const running = { text: 'Installing… It can take a few minutes, and nothing waits for it.', failed: false }
+  const more = 'It can take a few minutes, and nothing waits for it.'
+  const running = { is: 'works', text: 'Installing…', more }
   expect(updateNote(missing, 'install', 'Install failed. No space left on device')).toEqual(running)
   expect(updateNote({ ...missing, maintenance: 'install' }, undefined, undefined)).toEqual(running)
 })
@@ -62,12 +64,12 @@ test('only a real failure says failed, with what the installer said last', () =>
     update: { state: 'failed', turns: 0, other: false, said: 'No space left on device', at: 0 },
   }
   expect(updateNote(failed, undefined, undefined)).toEqual({
+    is: 'failed',
     text: 'Update failed. No space left on device',
-    failed: true,
   })
   expect(updateNote(claude, undefined, 'Update failed. The server answered 503')).toEqual({
+    is: 'failed',
     text: 'Update failed. The server answered 503',
-    failed: true,
   })
 })
 

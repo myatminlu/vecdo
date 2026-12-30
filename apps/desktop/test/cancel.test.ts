@@ -42,6 +42,12 @@ async function show(element: ReactElement) {
 const text = () => document.body.textContent ?? ''
 const buttons = () => [...document.querySelectorAll('button')].map((button) => button.textContent)
 const alerts = () => [...document.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent)
+/** The marks that say how something is, by the words that they have for the pointer and for who hears the screen. */
+const marks = () =>
+  [...document.querySelectorAll('[role="img"][title]')].map((mark) => {
+    expect(mark.getAttribute('aria-label')).toBe(mark.getAttribute('title'))
+    return mark.getAttribute('title')
+  })
 /** The press of a button. `after`: so long after the one before, which counts as one of its own from `MEANT_MS` on. */
 const press = async (name: string, after = MEANT_MS + 1) => {
   const button = [...document.querySelectorAll('button')].find((one) => one.textContent === name)
@@ -109,7 +115,8 @@ test.each(SCREENS)(
     await show(screen(client))
     await press('Install')
     expect(asked('agent.install')).toEqual([{ what: 'claude' }])
-    expect(text()).toContain('Installing… It can take a few minutes')
+    expect(text()).toContain('Installing…')
+    expect(marks()).toEqual(['Installing… It can take a few minutes, and nothing waits for it.'])
     await press('Cancel')
     expect(asked('agent.cancelUpdate')).toEqual([{ what: 'claude' }])
     // Until the engine has ended it, another press does nothing.
@@ -171,7 +178,7 @@ test('an install that failed still says why, and Install is there again', async 
 
 const notion = (more: Partial<McpServer> = {}): McpServer => ({
   ...{ id: 'mcp', name: 'notion', command: null, url: 'https://mcp.notion.com/mcp', headers: [], env: [] },
-  ...{ trusted: false, folders: [], status: 'login', error: null, tools: [], logins: [], createdAt: 0 },
+  ...{ trusted: false, folders: [], status: 'login', error: 'Sign in first', tools: [], logins: [], createdAt: 0 },
   ...more,
 })
 
@@ -205,7 +212,9 @@ test('MCP: a sign-in that waits for the browser is cancelled in its row, also by
   await press('Sign in')
   expect(asked('mcp.login')).toEqual([{ id: 'mcp' }])
   await render(page(notion({ signingIn: true })))
-  expect(text()).toContain('Waiting for the browser…')
+  expect(marks()).toEqual(['Waiting for the browser…'])
+  // That it needs a sign-in is no news while that runs.
+  expect(text()).not.toContain('Sign in first')
 
   // Left, and back: the row says it before it is opened, and it can still be cancelled.
   leave()
@@ -217,6 +226,8 @@ test('MCP: a sign-in that waits for the browser is cancelled in its row, also by
   await act(async () => answer(notion()))
   await render(page(notion()))
   expect(text()).toContain('Sign in needed')
+  expect(text()).toContain('Sign in first')
+  expect(marks()).toEqual([])
   await press('Sign in')
   expect(asked('mcp.login')).toHaveLength(2)
 })

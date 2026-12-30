@@ -385,23 +385,25 @@ export const waitedInVain = (name: string, ms: number, byCode = false): string =
     : `The sign-in of ${name} waited ${minutes(ms)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`
 
 /**
- * With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets.
+ * With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets. What
+ * Vecdo knows, a full disk and no internet, it says in its own words, because those of a program tell a new user nothing.
  * `opened`: whether its page was opened, because without one there is nothing to finish in the browser. `byCode`: whether
  * the user pasted a code, which counts only once.
  */
 export function didNotFinish(name: string, said: string, opened = true, byCode = false): string {
+  if (NO_ROOM.test(said))
+    return `The disk is full, so the sign-in of ${name} did not finish. Make room, then try again.`
   const words = lastWords(said).replace(/\.$/, '')
+  // Only the last: a server that was not reached before that, like one for statistics that the user blocks, is not why.
+  if (NOT_REACHED.test(words))
+    return `${name} could not reach its server. Check the internet connection, then try again.`
   const inBrowser = !opened
     ? ''
     : byCode
       ? ', and paste the new code that the browser shows'
       : ', and finish it in the browser'
-  const next = NO_ROOM.test(said)
-    ? 'Make room on the disk, then try again'
-    : NOT_REACHED.test(said)
-      ? 'Connect this computer to the internet, then try again'
-      : `Try again${inBrowser}`
-  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. ${next}.`
+  const end = /[!?…]$/.test(words) ? '' : '.'
+  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}${end} Try again${inBrowser}.`
 }
 
 /** How the CLIs say that the disk is full, and that this computer does not reach the servers of their makers. */

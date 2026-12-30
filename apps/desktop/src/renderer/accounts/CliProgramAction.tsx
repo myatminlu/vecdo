@@ -2,7 +2,7 @@ import type { Agent } from '@vecdo/protocol'
 import { bridge } from '../engine.ts'
 import { INSTALL_PAGES } from '../first-launch/plan.ts'
 import { BeginOrCancel } from '../parts/BeginOrCancel.tsx'
-import { Button } from '../parts/parts.tsx'
+import { Button, StateMark } from '../parts/parts.tsx'
 import styles from './CliProgramAction.module.css'
 import type { CliAction, updateNote } from './cli-programs.ts'
 
@@ -47,12 +47,12 @@ export function CliProgramAction({
  * What the row of a CLI says about its update (`updateNote`), the same in Accounts and in Settings. A failure is told to
  * who cannot see it, and looks like one; an update that only waits or runs is a quiet line.
  */
-export function CliUpdateNote({ note }: { note: NonNullable<ReturnType<typeof updateNote>> }) {
-  return note.failed ? (
-    <span className={styles.failed} role="alert">
-      {note.text}
+export function CliUpdateNote({ note: { is, text, more } }: { note: NonNullable<ReturnType<typeof updateNote>> }) {
+  const failed = is === 'failed'
+  return (
+    <span className={failed ? styles.failed : undefined} role={failed ? 'alert' : 'status'}>
+      <StateMark is={is} label={more && `${text} ${more}`} />
+      <span aria-hidden={more ? true : undefined}>{text}</span>
     </span>
-  ) : (
-    <span role="status">{note.text}</span>
   )
 }

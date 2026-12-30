@@ -7,7 +7,7 @@ import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { bridge } from '../engine.ts'
-import { Icon } from '../parts/parts.tsx'
+import { Icon, StateMark } from '../parts/parts.tsx'
 import styles from './LeftCard.module.css'
 import {
   type Answers,
@@ -433,7 +433,6 @@ function Things({
   const cancelSignIn = (place: number) => {
     signing.get(place)?.abort()
     setSigning((now) => new Map(now)) // which shows it
-    keepFocus()
   }
   const draft = (words: string) => {
     const drafts = [...(keptOf(id)?.drafts ?? [])]
@@ -679,14 +678,24 @@ function Actions({
         </button>
       )}
       {signIn && onSignIn && (
-        <button type="button" className={styles.action} disabled={signing !== null} onClick={() => onSignIn(signIn)}>
-          {signing?.aborted ? 'Cancelling…' : signing ? `Signing in to ${signIn}…` : `Sign in to ${signIn}`}
-        </button>
-      )}
-      {signing && !signing.aborted && (
-        <button type="button" className={styles.action} onClick={onCancel}>
-          Cancel
-        </button>
+        <>
+          <button
+            type="button"
+            className={styles.action}
+            // Not `disabled`, which would take the keys away from it.
+            aria-disabled={signing?.aborted ? true : undefined}
+            onClick={(event) => {
+              // The second click of a double click neither cancels what the first one began nor begins it again.
+              if (event.detail > 1) return
+              if (signing) onCancel()
+              else onSignIn(signIn)
+            }}
+          >
+            {!signing ? `Sign in to ${signIn}` : signing.aborted ? 'Cancelling…' : 'Cancel'}
+          </button>
+          {/* It is there before it says something, so that who hears the screen hears what comes into it. */}
+          <span role="status">{signing && <StateMark is="asks" label={`Signing in to ${signIn}…`} />}</span>
+        </>
       )}
       {problem && <span className={styles.actionProblem}>{problem}</span>}
     </div>

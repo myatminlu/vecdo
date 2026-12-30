@@ -193,6 +193,7 @@ test('every sign-in is by itself: one is cancelled, one fails and one works, wha
   await act(async () => signInsOf('codex')[0]?.fail('Codex could not sign in: the port is taken'))
   expect(row('codex').buttons).toEqual(['Sign in'])
   expect(row('codex').text).toContain('Codex could not sign in: the port is taken')
+  expect(document.querySelector('[role=alert] [role=img]')?.getAttribute('aria-label')).toBe('It did not work')
   expect(row('claude').text).not.toContain('port')
   expect(row('antigravity').buttons).toEqual(['Try again', 'Cancel'])
 
@@ -220,9 +221,7 @@ test('a sign-in that fails after the setup was left says why in Accounts', async
   const data = { accounts, chats: [], settings: undefined } as unknown as EngineData
   const page = { state: { client } as EngineState, data, adding: false, onAdding: () => {} }
   await act(async () => root.render(createElement(AccountsPage, page)))
-  expect(document.querySelector('[role=alert]')?.textContent).toContain(
-    'The sign-in did not work. This account has no plan for Claude Code.',
-  )
+  expect(document.querySelector('[role=alert]')?.textContent).toBe('This account has no plan for Claude Code.')
 })
 
 test('a sign-in that ends without anybody signed in, or with its engine, says so in the setup', async () => {
