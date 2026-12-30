@@ -41,6 +41,7 @@ import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { hooksInSettings, pathInSettings, settingsFrom } from './git-settings.ts'
 import { programFolders } from './guard.ts'
 import { leavesClients } from './in-container.ts'
+import { onlyReads } from './only-edits.ts'
 import { onlyLookedFor, onlyShown, readsOf, textsShown } from './only-shown.ts'
 import { askedOfSsh, isGitServer, isHost } from './over-ssh.ts'
 import {
@@ -2776,15 +2777,8 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     // With the doubt of the line around it, like a shell in a container whose settings Vecdo does not see.
     const takes = shellRuns(args)
     if (takes === 'nothing') return []
-    // Through xargs, what comes in may become the script itself, like xargs -I{} sh -c '{}' or xargs sh: only a line or
-    // a file of its own, which gets what comes in as its words, can be read first, like xargs -I{} sh -c 'ls "$1"' _ {}.
     const xargs = xargsOf(call, path)
-    if (xargs) {
-      const own = takes === 'input' ? '' : 'line' in takes ? takes.line : takes.file
-      const { stands } = xargs
-      const mayBe = stands !== null && args.slice(0, args.indexOf(own) + 1).some((word) => word.includes(stands))
-      if (!own.trim() || mayBe) return script(null, 'sh')
-    }
+    if (xargs && !isShellOfItsOwn(xargs, args)) return script(null, 'sh')
     if (takes === 'input') return incoming('sh')
     return 'line' in takes
       ? [takes.line, ...withLinesOf(takes.line, call, at)].flatMap((line) => script(line, 'sh'))
@@ -4116,6 +4110,19 @@ function xargsOf(
   }
 }
 
+/**
+ * Whether a shell behind xargs runs a line or a file of its own, which gets what comes in as its words, like
+ * xargs -I{} sh -c 'ls "$1"' _ {}. Else what comes in may become the script itself, like xargs -I{} sh -c '{}' or
+ * xargs sh, which nobody can read first.
+ */
+function isShellOfItsOwn({ stands }: { stands: string | null }, args: string[]): boolean {
+  const takes = shellRuns(args)
+  if (typeof takes === 'string') return false
+  const own = 'line' in takes ? takes.line : takes.file
+  const before = args.slice(0, args.indexOf(own) + 1)
+  return own.trim() !== '' && (stands === null || !before.some((word) => word.includes(stands)))
+}
+
 /** Whether what comes in through xargs may be the line that a wrapper runs, like xargs -I{} env -S '{}'. */
 function namesLine(call: Call, line: string): boolean {
   const at = call.words.findIndex((word) => programOf(word) === 'xargs')
@@ -5335,6 +5342,18 @@ function definesFunction(name: string, lines: readonly string[]): boolean {
     return new RegExp(`(?:^|[\\s;&|({])(?:function\\s+${escaped}(?![\\w.:-])|${escaped}\\s*\\(\\s*\\))`)
   })
   return lines.some((line) => once(`defines ${name}`, line, () => defined.test(line)))
+}
+
+/** Whether a program is a function of the line in which it stands, or of one around it that hands it on, with export -f. */
+function runsFunction(name: string, at: Place): boolean {
+  if (definesFunction(name, [at.line ?? ''])) return true
+  return [...(judgedNow()?.lines ?? [])].some(
+    (line) =>
+      definesFunction(name, [line]) &&
+      [...line.matchAll(/\b(?:export|declare|typeset)\s+-\w*f\w*\s([^;&|\n]*)/g)].some(([, names = '']) =>
+        names.split(/\s+/).includes(name),
+      ),
+  )
 }
 
 /** Programs whose command, like push of git push or rm of aws s3 rm, decides what is asked. */
@@ -9058,7 +9077,7 @@ function writeOf(
   if (KEEPS_FILES.has(program) || isLoop || (standing && writesNone(program, args))) return undefined
   // Nor one that only prints what it reads, like sed -n 1,9p x.sh before sh x.sh. But awk may write a file whose name it
   // makes, like print $2 > $1.
-  const prints = at.dialect === 'sh' && !standing ? onlyPrints(call, program, args, own) : false
+  const prints = at.dialect === 'sh' && !standing ? onlyPrints({ call, at }, program, args, own) : false
   if (prints !== false) return prints ? undefined : { text: null, append: false }
   // What a script or a program of npm run and pnpm vitest writes, their own lines tell.
   if (standing && /^(npm|pnpm|yarn)$/.test(program) && isLineOfItsOwn(program, args, at)) return undefined
@@ -9068,9 +9087,11 @@ function writeOf(
   // One that gets its names from its input, through xargs, or that find runs with them, like xargs sed -i or
   // find … -exec sed -i {} +, or parallel: they may be the script, as the re-review of ad28958 found (R6-4).
   // Not when the names come from find, through a pipe or its own -exec, whose folders and names cannot be the file, as
-  // the review of c8796fd found find src -name '*.ts' | xargs sed -i asked of package.json (S4).
+  // the review of c8796fd found find src -name '*.ts' | xargs sed -i asked of package.json (S4). Nor of a shell that runs
+  // a line of its own, like xargs sh -c 'grep x "$1"' _: that counts by itself.
   const before = own.slice(0, own.length - args.length - 1)
-  if (before.some((word) => programOf(word) === 'xargs')) {
+  const xargs = at.dialect === 'sh' && SHELLS.has(program) ? xargsOf(call, ran.path) : null
+  if (before.some((word) => programOf(word) === 'xargs') && !(xargs && isShellOfItsOwn(xargs, args))) {
     const producer = call.piped === true ? call.producer : undefined
     const fromFind =
       producer !== undefined &&
@@ -9116,6 +9137,8 @@ function writeOf(
   // Nor does Vecdo tell which files code writes that it takes from a folder or an archive, like copytree of python.
   if (standing && WRITES_MANY.test(runsCode(call, at)?.text ?? '')) return { text: null, append: false }
   if (!maybe && !within && ![...words, call.stdin].some((text) => named.test(text))) return undefined
+  // What a function of the line writes, like f "$1" of f() { cut -c1 "$1"; }, its own calls tell.
+  if (at.dialect === 'sh' && !standing && runsFunction(program, at)) return undefined
   const built =
     BUILDS.test(program) && !DOWNLOADS.test(program) && own.some((word) => /^(-o|--output|--outfile|-out)/.test(word))
   if (!standing || built) return { text: null, append: false, built }
@@ -9378,8 +9401,13 @@ const PRINTS_WITH: Record<string, RegExp> = {
  * one that its > names. `null`: awk that writes a file whose name it makes, which may be any. `false` where Vecdo cannot
  * tell, like of a word that may be an option: "$x" and what comes in through xargs.
  */
-function onlyPrints(call: Call, program: string, args: string[], own: readonly string[]): boolean | null {
+function onlyPrints({ call, at }: Placed, program: string, args: string[], own: readonly string[]): boolean | null {
   if (ONLY_PRINTS.has(program)) return true
+  // Code of python that stands in the line to its last letter and only reads, whatever words it gets besides.
+  if (/^python/.test(program)) {
+    const code = runsCode(call, at)
+    return code?.whole === true && !code.unknown && code.files.length === 0 && !code.module && onlyReads(code.text)
+  }
   if (own.slice(0, own.length - args.length - 1).some((word) => programOf(word) === 'xargs')) return false
   const isText = (word: string) => !/[$`]/.test(word) || call.literal?.get(word) === true
   if (AWK.test(program)) return awkPrints(args, isText)

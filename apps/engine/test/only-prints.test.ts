@@ -50,8 +50,13 @@ test('a program that only prints leaves the script that runs next as it was', ()
     `awk '{printf "%.1f %d\\n", ($1 + $2) / 1024 / 1024, a[$1] / 2} END {print n / NR}' list.txt`,
     `sed 's/[a-z/]*$//; s/[^]]/x/' list.txt | sed -n 's/[\\/]//p'`,
     'find scripts -name x.sh -newer list.txt',
+    // Code of python that only reads, whatever it gets.
+    `read x; python3 -I -c "import json,sys; print(sys.argv[1], len(json.load(sys.stdin)))" "$x"`,
   ])
     expect(titles(`${line}; ${RUN}`), line).toEqual([])
+  const python = (code: string) => titles(`read x; python3 - "$x" <<'EOF'\nimport sys\n${code}\nEOF\n${RUN}`)
+  expect(python('print(open(sys.argv[1]).read()[:80])')).toEqual([])
+  expect(python(`open(sys.argv[1], 'a').write('b')`)).toContain(UNREADABLE)
   // Also where both run at once, so that nobody can tell which one ends first.
   expect(titles(`${RUN} & for i in 1 2; do (sleep $i) & done; wait; ls | awk '{print $1,$2}'`)).toEqual([])
 })
@@ -118,7 +123,50 @@ test('what writes the script, or may, is no program that only prints', () => {
     `find scripts -name x.sh -exec sed -i '' s/a/b/ {} +`,
     'ffprobe -o scripts/x.sh a.mp4',
     'cut -c1 list.txt > scripts/x.sh; echo',
+    `read x; python3 -c "import sys; open(sys.argv[1], 'w').write('a')" "$x"`,
+    'read x; python3 -c "import sys; print(sys.argv[$x])" "$x"',
+    'read x; python3 - "$x" < list.txt',
+    'read x; python3 -m json.tool list.txt "$x"',
+    `read x; python3 -c "import os,sys; os.system(sys.argv[1])" "$x"`,
+    `python3 -c "print(1)" > scripts/x.sh`,
     'cut -c1 list.txt | tee scripts/x.sh',
   ])
+    expect(titles(`${line}; ${RUN}`), line).toContain(UNREADABLE)
+})
+
+// What a shell runs for each thing that comes in through xargs stands in its own line, which counts by itself.
+test('a shell behind xargs writes what its line says, and nothing else', () => {
+  const each = (line: string) => `printf '%s\\n' a b | xargs -P 4 -I{} bash -c '${line}' _ {}; ${RUN}`
+  for (const line of ['echo "$1"', 'curl -s "https://a.example/?q=$1" | head -3', 'grep -c "$1" list.txt > /dev/null'])
+    expect(titles(each(line)), line).toEqual([])
+  const shown = `f() { cut -c1 "$1"; }; export -f f; ls | xargs -n1 bash -c 'f "$0"'; ${RUN}`
+  expect(titles(shown)).toEqual([])
+  // Also a script that does so, twice in a line.
+  writeFileSync(
+    join(folder, 'scripts', 'x.sh'),
+    `q() { curl -s "https://a.example/?q=$1"; }\nexport -f q\nprintf '%s\\n' "$@" | xargs -P 6 -I{} bash -c 'q "$1"' _ {}\n`,
+  )
+  expect(titles(`${RUN} one two; ${RUN} three`)).toEqual([])
+  for (const line of [
+    'cp list.txt "$1"',
+    'echo hi > "$1"',
+    'curl -so "$1" https://a.example',
+    'sed -i "" s/a/b/ "$1"',
+    'cp list.txt scripts/x.sh',
+    'curl -s "$1"',
+    '{}',
+    'echo {}; rm {}',
+  ])
+    expect(titles(each(line)), line).toContain(UNREADABLE)
+  // Nor does the name of a function hide what it writes, or a program of the same name.
+  for (const line of [
+    'f() { cp list.txt "$1"; }; read x; f "$x"',
+    'f() { "$@"; }; f cp list.txt scripts/x.sh',
+    'read x; f "$x"',
+    `f() { :; }; ls | xargs -n1 bash -c 'f "$0"'`,
+  ])
+    expect(titles(`${line}; ${RUN}`), line).toContain(UNREADABLE)
+  expect(titles(`f() { head -1 "$1"; }; read x; f "$x"; ${RUN}`)).toEqual([])
+  for (const line of ['xargs sh < list.txt', 'xargs -n1 sh -c < list.txt', `xargs sh -c 'cp list.txt "$0"' < list.txt`])
     expect(titles(`${line}; ${RUN}`), line).toContain(UNREADABLE)
 })
