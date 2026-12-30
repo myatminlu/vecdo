@@ -800,16 +800,20 @@ export class ProjectServices {
     const found = new Map<string, Found>()
     const isNot = ({ id }: ServiceContainer, why: string) => found.set(id, { why, answering: [] })
     const started: ServiceContainer[] = []
-    const open = choice.start.length > 0 ? await this.#hands.openPort() : null
-    for (const one of choice.start) {
-      // Looked at again: one that starts before it can take a minute, in which an agent can change what it sees.
+    const isLeft = (one: ServiceContainer) => {
       const why = leftNow(one, this.#folders(), project)
+      if (why !== null) choice.left.push({ ...one, why })
+      return why !== null
+    }
+    const starts = choice.start.filter((one) => !isLeft(one))
+    const open = starts.length > 0 ? await this.#hands.openPort() : null
+    for (const one of starts) {
       if (isOver(need) || this.#ended) isNot(one, `${one.name} was not started, because the task was stopped`)
       else if (!this.opens) isNot(one, `${one.name} is stopped. ${OFF}`)
       else if (open !== null) isNot(one, openText(open))
-      else if (why !== null) choice.left.push({ ...one, why })
-      else {
-        this.#begins(need, choice.start)
+      // Looked at again: one that starts before it can take a minute, in which an agent can change what it sees.
+      else if (!isLeft(one)) {
+        this.#begins(need, starts)
         try {
           await this.#hands.start(one.id)
           started.push(one)

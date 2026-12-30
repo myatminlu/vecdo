@@ -338,6 +338,19 @@ test('the services that the worktrees of a project share are found, whichever of
   expect(still).toEqual({ start: [], running: ['old-db'], taken: [] })
 })
 
+test('those of a task whose folder is gone, like after it was archived, come after the others', () => {
+  const folder = temporaryFolder()
+  const folders: ProjectFolder[] = [...FOLDERS, { project: 'shop', task: 'here', path: folder }]
+  const of = (task: string, folder: string, finishedAt: number) =>
+    made(`${task}-db`, { ports: [5432], folder, finishedAt, compose: { project: task, service: 'db' } })
+  const [old, here] = [of('old', '/work/shop/old', 9), of('here', folder, 5)]
+  const starts = (...all: ServiceContainer[]) =>
+    choose(all, folders, { ...SHOP, task: 'cart', ports: [5432] }).start.map(({ name }) => name)
+  expect(starts(old, here)).toEqual(['here-db'])
+  // Its data can still be in a volume, so where there is no other one, it is that.
+  expect(starts(old)).toEqual(['old-db'])
+})
+
 test('each port is looked for by itself, because the checks that need them can be different ones', () => {
   const ofTask = (task: string, port: number, finishedAt: number) =>
     made(`${task}-${port}`, {

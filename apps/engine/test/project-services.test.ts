@@ -236,6 +236,32 @@ test('what a container sees is looked at again right before it starts, because a
   )
 })
 
+test('one that sees a folder that is gone is not started, because Docker would make that anew and empty', async () => {
+  const folder = temporaryFolder()
+  const data = join(folder, 'pgdata')
+  const database = container('shop-postgres', { ports: [55432], folder, sees: ['/etc/localtime', data] })
+  const { docker, services, task, log } = setup(new PretendDocker([database]))
+  const { need, told } = task('shop', folder)
+  const { ok, text, short } = await services.bringUp(need({ ports: [55432] }))
+  expect([ok, short]).toEqual([false, 'Only you start shop-postgres'])
+  expect(text).toBe(
+    `Only you start shop-postgres. Vecdo does not, because it is a container that sees ${data}, which is not there any more, so Docker would make it anew and empty.`,
+  )
+  expect(docker.done).toEqual(['open'])
+  // The others start without it, and only these are in the log.
+  docker.containersNow.push(container('shop-mail', { ports: [51025], folder }))
+  await services.bringUp(need())
+  expect(docker.done).toEqual(['open', 'start shop-mail'])
+  expect(log().map(({ title }) => title)).toEqual(['Open Docker Desktop?', 'Start shop-mail?'])
+  expect(told.slice(-2)).toEqual([
+    'Vecdo starts shop-mail of this project, because the check test needs the services of shop. It waits 2 minutes at most.',
+    'Vecdo started shop-mail.',
+  ])
+  mkdirSync(data)
+  expect((await services.bringUp(need({ ports: [55432] }))).ok).toBe(true)
+  expect(docker.done).toEqual(['open', 'start shop-mail', 'start shop-postgres'])
+})
+
 test('the code of the project itself is not started with its services, because a check would test that one', async () => {
   const web = container('shop-web', { ports: [3000], built: true })
   const api = container('shop-api', { ports: [4000] })

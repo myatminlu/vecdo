@@ -102,6 +102,9 @@ const PATH_LETTERS = 300
 /** The clock of this computer, which many containers get to show the same time. */
 const CLOCK = ['/etc/localtime', '/etc/timezone']
 
+/** Whether something is at a path of this computer itself, and not only the way to it. */
+const isThere = (path: string) => leadsTo(path)?.there === true
+
 /** The home folder as the disk has it. */
 const realHome = () => leadsTo(homedir())?.real ?? homedir()
 
@@ -186,9 +189,17 @@ function reachOf({ rights, sees }: ServiceContainer, own: ReturnType<typeof fold
   return null
 }
 
-/** The same for a container that `choose` said to start, as its folders are now: one can have become a link since. */
-export const leftNow = (one: ServiceContainer, given: readonly ProjectFolder[], project: string): string | null =>
-  reachOf(one, foldersOf(given, project))
+/**
+ * The same for a container that `choose` said to start, by what it sees right before that: a folder can have become a
+ * link since. Nor does Vecdo start one of which something is gone, like with the folder of its task: Docker makes that
+ * anew and empty, and right code fails at a database without its data.
+ */
+export function leftNow(one: ServiceContainer, given: readonly ProjectFolder[], project: string): string | null {
+  const why = reachOf(one, foldersOf(given, project))
+  const gone = one.sees.find((path) => !CLOCK.includes(path) && !isThere(path))
+  if (why !== null || gone === undefined) return why
+  return `a container that sees ${inLine(gone, PATH_LETTERS)}, which is not there any more, so Docker would make it anew and empty`
+}
 
 const HEALTH = ['starting', 'healthy', 'unhealthy'] as const
 
@@ -303,8 +314,8 @@ export interface Choice {
  * What to start for a project: its services, which are the containers that something on this computer reaches by a port,
  * with those that they need. Where some ports are wanted, only the groups of compose that have them, each port looked for
  * by itself, because the checks that need them can be different ones. Those of the task itself come first and those of the
- * user's own folder with them; the ones of another task only when there are no others, and then the group that ran last,
- * because the worktrees of a project often share one.
+ * user's own folder with them; the ones of another task only when there are no others, and then the group that ran last
+ * and still has its folder, because the worktrees of a project often share one.
  */
 export function choose(
   all: readonly ServiceContainer[],
@@ -348,7 +359,9 @@ export function choose(
   const nearest = (some: readonly ServiceContainer[]) => {
     const near = some.filter((one) => rank(one) < 2)
     if (near.length > 0) return near
-    return some.toSorted((a, b) => Number(runs(b)) - Number(runs(a)) || newest(a, b)).slice(0, 1)
+    // First one that runs, and last one whose folder is gone, like with its task: what it saw there is gone too.
+    const place = (one: ServiceContainer) => (runs(one) ? 0 : one.folder === null || isThere(one.folder) ? 1 : 2)
+    return some.toSorted((a, b) => place(a) - place(b) || newest(a, b)).slice(0, 1)
   }
   const having = (some: readonly ServiceContainer[], port: number) => some.filter((one) => one.ports.includes(port))
   const wanted = ports === null ? nearest(services) : ports.flatMap((port) => nearest(having(services, port)))
