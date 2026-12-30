@@ -534,28 +534,32 @@ test('it stands in for the next pull request of the task too, from a branch that
   }
 })
 
-/** A database in a Docker that is closed, and a command that cannot reach it before Vecdo has started its container. */
-function withDatabase() {
-  const docker = new PretendDocker([container('shop-postgres', { ports: [55_432] })])
-  const up = join(temporaryFolder(), 'up')
+/**
+ * A database in a Docker that is closed, and a command that cannot reach it before Vecdo has started its container. Then
+ * it looks for a cache, which another compose file describes.
+ */
+function withServices() {
+  const cache = { ports: [56_379], compose: { project: 'cache', service: 'redis' } }
+  const docker = new PretendDocker([container('shop-postgres', { ports: [55_432] }), container('shop-redis', cache)])
+  const folder = temporaryFolder()
   const start = docker.start.bind(docker)
   docker.start = async (id) => {
     await start(id)
-    writeFileSync(up, '')
+    for (const port of docker.of(id).ports) writeFileSync(join(folder, String(port)), '')
   }
-  const looks = `if (!require('fs').existsSync(${JSON.stringify(up).replaceAll('"', "'")}))`
-  const says = `{ console.error('connect ECONNREFUSED 127.0.0.1:55432'); process.exitCode = 1 }`
-  return { docker, command: `"${process.execPath}" -e "${looks} ${says}"` }
+  const isUp = `require('fs').existsSync(${JSON.stringify(folder).replaceAll('"', "'")} + '/' + port)`
+  const says = `{ console.error('connect ECONNREFUSED 127.0.0.1:' + port); process.exitCode = 1; break }`
+  return { docker, command: `"${process.execPath}" -e "for (const port of [55432, 56379]) if (!${isUp}) ${says}"` }
 }
 
 test('a merge gets the database that its checks need, and without it nothing is merged and nobody fixes code', async () => {
-  const { docker, command } = withDatabase()
+  const { docker, command } = withServices()
   const first = await setup({ docker, check: command })
   await first.say('Build the login API')
   expect((await first.thought()).merge).toMatchObject({ state: 'merged' })
-  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-redis'])
 
-  const none = withDatabase()
+  const none = withServices()
   none.docker.app = 'none'
   const second = await setup({ docker: none.docker, check: none.command })
   await second.say('Build the login API')
@@ -575,13 +579,13 @@ test('the CI on this computer gets Docker and the services that it needs too, an
     jobs: { 7: { steps: [], runner_name: null } },
     annotations: { 7: [{ annotation_level: 'failure', message: BILLING }] },
   }
-  const { docker, command } = withDatabase()
+  const { docker, command } = withServices()
   const first = await setup({ plan, docker, ci: [{ name: 'ci', command, container: false }] })
   await first.say('Build the login API')
   expect((await first.thought()).merge).toMatchObject({ state: 'merged' })
-  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-redis'])
 
-  const none = withDatabase()
+  const none = withServices()
   none.docker.app = 'none'
   const [one, two] = await Promise.all([
     setup({ plan, docker: none.docker, ci: [{ name: 'ci', command: none.command, container: false }] }),
@@ -590,7 +594,7 @@ test('the CI on this computer gets Docker and the services that it needs too, an
   await one.say('Build the login API')
   const lacks = await one.thought()
   expect(lacks.merge?.why).toMatch(
-    /, and its CI on this computer says nothing of the code, because the check ci \(CI here\) needs a service of the project on port 55432, where nobody answers, and Docker is closed\. Docker is not installed on this computer, and only you install it\.$/,
+    /, and its CI on this computer says nothing of the code, because the check ci \(CI here\) needs a service of the project on port 55432, where nobody answers, and Docker is not installed\. Docker is not installed on this computer, and only you install it\.$/,
   )
   await two.say('Build the login API')
   const closed = await two.thought()

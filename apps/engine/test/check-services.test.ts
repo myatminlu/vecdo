@@ -28,20 +28,23 @@ import { container, PretendDocker } from './pretend-docker.ts'
 const PORT = 55_432
 /** The port of the cache, which only the check `e2e` needs. */
 const CACHE = 56_379
+/** What a program says that finds nobody on a port of this computer. */
+const refused = (port: number) => `Error: connect ECONNREFUSED 127.0.0.1:${port}`
 /**
- * A program that stands for the tests of a project with a database: it cannot reach it while the file `up` is not there,
- * and with it finds the bug in `code.txt`. Each run leaves a letter in `runs`.
+ * A program that stands for the tests of a project. It looks for what it `needs` one after the other, each by a file that
+ * is there once that is, and says what it did not find. With all of it, it finds the bug in `code.txt`. Each run leaves a
+ * letter in `runs`.
  */
-const testsOf = (folder: string, port = PORT, name = 'test'): Check => {
+const testsOf = (folder: string, needs: [up: string, says: string][], name = 'test'): Check => {
   const file = join(folder, 'tests.cjs')
-  const [up, runs] = [join(folder, 'up'), join(folder, 'runs')].map((path) => JSON.stringify(path))
   writeFileSync(
     file,
     `const { appendFileSync, existsSync, readFileSync } = require('node:fs')
-appendFileSync(${runs}, '.')
+appendFileSync(${JSON.stringify(join(folder, 'runs'))}, '.')
 const code = existsSync('code.txt') ? readFileSync('code.txt', 'utf8') : ''
-if (!existsSync(${up})) {
-  console.error('Error: connect ECONNREFUSED 127.0.0.1:${port}\\n  2 tests, 2 failed')
+const lacks = ${JSON.stringify(needs)}.find(([up]) => !existsSync(up))
+if (lacks) {
+  console.error(lacks[1] + '\\n  2 tests, 2 failed')
   process.exitCode = 1
 } else if (code.includes('bug')) {
   console.error('expected 1 to be 2')
@@ -61,6 +64,7 @@ async function setup({
   own = true,
   named = true,
   cache = false,
+  asksDocker = false,
   reached = true,
   wait,
 }: {
@@ -69,8 +73,13 @@ async function setup({
   own?: boolean
   /** Whether a file of the project names its port: one of compose, for the code itself too, or its env file alone. */
   named?: boolean | 'code' | 'env'
-  /** Whether it has a cache too, and a second check that needs that one: `e2e`. */
-  cache?: boolean
+  /**
+   * Whether it has a cache too, and a second check that needs that one: `e2e`. `after`: it stands in a compose file of its
+   * own, and the tests look for it themselves once they have the database.
+   */
+  cache?: boolean | 'after'
+  /** Whether the tests ask Docker itself first, before they look for the database. That needs Full access here. */
+  asksDocker?: boolean
   /** Whether the tests reach a service that Vecdo starts, or look for it in a wrong way until the file `up` is there. */
   reached?: boolean
   /** How it waits, instead of the clock of the made up Docker. */
@@ -105,17 +114,23 @@ async function setup({
     )
   }
   const infra = join(repository, 'infra')
+  const apart = cache === 'after' ? { compose: { project: 'cache', service: 'redis' } } : {}
   const docker = new PretendDocker([
     container('shop-postgres', { ports: [PORT], folder: own ? infra : '/dev/other/infra' }),
-    ...(cache ? [container('shop-redis', { ports: [CACHE], folder: infra })] : []),
+    ...(cache ? [container('shop-redis', { ports: [CACHE], folder: infra, ...apart })] : []),
   ])
   /** The tests see the database as long as its container answers, and `e2e` the cache. */
-  const [up, cacheUp] = [join(folder, 'up'), join(folder, 'e2e', 'up')]
+  const [up, cacheUp, dockerUp] = [join(folder, 'up'), join(folder, 'e2e', 'up'), join(folder, 'docker')]
   mkdirSync(join(folder, 'e2e'))
   const start = docker.start.bind(docker)
   docker.start = async (id) => {
     await start(id)
     if (reached && docker.of(id).status === 'running') writeFileSync(id === 'shop-redis' ? cacheUp : up, '')
+  }
+  const open = docker.open.bind(docker)
+  docker.open = async () => {
+    await open()
+    writeFileSync(dockerUp, '')
   }
   const dataDir = join(temporaryFolder(), 'data')
   const engine = await startEngine(
@@ -131,8 +146,14 @@ async function setup({
   await client.request('settings.set', { review: false })
   const accountId = await addAccount(client, 'claude', 'Writer', temporaryFolder())
   const { chat, project, workspace } = await newChat(client, repository)
-  const checks = [LINT, testsOf(folder), ...(cache ? [testsOf(join(folder, 'e2e'), CACHE, 'e2e')] : [])]
-  await client.request('checks.set', { projectId: project.id, checks })
+  const needs: [up: string, says: string][] = [[up, refused(PORT)]]
+  if (asksDocker) {
+    await client.request('project.access', { id: project.id, access: 'full' })
+    needs.unshift([dockerUp, 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'])
+  }
+  if (cache === 'after') needs.push([cacheUp, refused(CACHE)])
+  const e2e = cache === true ? [testsOf(join(folder, 'e2e'), [[cacheUp, refused(CACHE)]], 'e2e')] : []
+  await client.request('checks.set', { projectId: project.id, checks: [LINT, testsOf(folder, needs), ...e2e] })
   const events = await collect(client, chat.id)
   const say = (text = 'Write the code') =>
     client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'm1', text })
@@ -360,7 +381,56 @@ test('two checks that need different services get both, with one opening of Dock
   expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-redis'])
   expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'e2e needs', 'test passed', 'e2e passed'])
   expect(told).toHaveLength(1)
-  expect(noticesIn(events)).toHaveLength(2)
+  const need = (check: string, port: number) =>
+    `the check ${check} needs a service of the project on port ${port}, where nobody answers, and Docker is closed`
+  const why = `${need('test', PORT)}; ${need('e2e', CACHE)}`
+  expect(noticesIn(events)).toEqual([
+    `Vecdo opens Docker Desktop, because ${why}.`,
+    `Vecdo started shop-postgres and shop-redis of this project, because ${why}.`,
+  ])
+})
+
+test('a check that finds only then what else it needs gets that too, and nobody changes the code for it', async () => {
+  const { docker, told, events, say, runs } = await setup({ cache: 'after', asksDocker: true, write: () => 'right' })
+  await say()
+  await ended(events)
+  // Docker itself first, then the database, and then the cache, which nobody started with it.
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-redis'])
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test needs', 'test needs', 'test passed'])
+  expect(runs()).toBe(4)
+  expect(told).toHaveLength(1)
+  expect(noticesIn(events)).toHaveLength(3)
+})
+
+test('a database that Docker starts by itself a moment after it is ready is no failure of the code', async () => {
+  const { docker, told, events, say, up } = await setup({ asksDocker: true, write: () => 'right' })
+  docker.byItself = ['shop-postgres']
+  // It answers just when Vecdo looks for it, after the check has said that it does not.
+  const answers = docker.answers.bind(docker)
+  docker.answers = async (port) => {
+    const is = await answers(port)
+    if (is) writeFileSync(up, '')
+    return is
+  }
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual(['open'])
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test needs', 'test passed'])
+  expect(told).toHaveLength(1)
+})
+
+test('what a check found out later and could not have is told with what stood in the way, also after another service came', async () => {
+  const { docker, told, events, say, runs } = await setup({ cache: 'after', write: () => 'right' })
+  docker.of('shop-redis').rights = 'a privileged container'
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test needs'])
+  expect(runs()).toBe(2)
+  expect(told).toHaveLength(1)
+  expect(noticesIn(events).at(-1)).toBe(
+    'The check test needs shop-redis on port 56379, where nobody answers. shop-redis was not started, because it is a privileged container. Only you start such a one. That is no failure of the code, so no agent changes it for this, and the work counts as not tested.',
+  )
 })
 
 test('a check whose service could not be had is no failure of the code when that comes a moment after it failed', async () => {

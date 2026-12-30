@@ -59,6 +59,7 @@ import {
   type FailedCheck,
   isLacking,
   isSupplied,
+  lacksOf,
   leaveThese,
   needWords,
   ofTheCode,
@@ -272,7 +273,7 @@ type Running = {
   left: { there: boolean } | null
   /** Ends the check that runs now, or the waiting for its turn. */
   check: AbortController | null
-  /** The checks for which Vecdo looked for a service of the project, once in a turn, and whether they ran again with it. */
+  /** What checks lacked and Vecdo looked for (`lacksOf`), once in a turn, and whether they ran again with it. */
   served?: Map<string, boolean>
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
@@ -3094,13 +3095,18 @@ export class Runner {
         return ended
       }
       let ended = await run()
-      const supplied = ended.lack ? await this.#supplied(turn, running, [ended]) : null
-      if (supplied && supplied.there.length > 0) ended = await run()
+      let missing = ''
+      while (ended.lack) {
+        const { there, why } = await this.#supplied(turn, running, [ended])
+        missing = why
+        if (there.length === 0) break
+        ended = await run()
+      }
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
       if (ended.lack) {
         step({ kind: 'local', state: 'failed', text: `${name} needs ${ended.lack.text}` })
         const says = `its CI on this computer says nothing of the code, because ${needWords([ended])}.`
-        return { ok: false, why: `${says} ${supplied?.why ?? ''}`.trim() }
+        return { ok: false, why: `${says} ${missing}`.trim() }
       }
       if (!ended.ok) {
         step({ kind: 'local', state: 'failed', text: `${name} fails on ${short}` })
@@ -3398,14 +3404,15 @@ export class Runner {
       return null
     })
     // It ran once more with the service already, so what it says now it says of the code.
-    return lack?.back && running.served?.get(check) ? null : lack
+    return lack?.back && lacksOf({ name: check, lack }).every((each) => running.served?.get(each)) ? null : lack
   }
 
   /**
    * Checks that failed because a service of the project is not there, like its database in a Docker that is closed: Vecdo
    * brings it up and runs only these once more, as the owner asked on 2026-12-29. The checks of other tasks need not wait
-   * meanwhile, because Docker may take minutes. What a check still lacks after that the chat says, and nobody is asked to
-   * change the code for it.
+   * meanwhile, because Docker may take minutes. One that finds only then what else it needs, like the database once Docker
+   * itself is there, gets that too. What a check still lacks after that the chat says, and nobody is asked to change the
+   * code for it.
    */
   async #withServices(
     turn: Turn,
@@ -3414,35 +3421,39 @@ export class Runner {
     setUp: Set<string>,
     first: FailedCheck[] | null,
   ): Promise<FailedCheck[] | null> {
-    const lacking = first?.filter(isLacking) ?? []
-    if (!first || lacking.length === 0 || running.stoppedBy) return first
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    const trees = await this.#workspaces.trees(workspaceId).catch(() => null)
-    const { there, why } = await this.#supplied(turn, running, lacking)
-    let failed: FailedCheck[] | null = first
-    if (there.length > 0) {
+    const missing = new Set<string>()
+    let failed = first
+    for (;;) {
+      const lacking = failed?.filter(isLacking) ?? []
+      if (!failed || lacking.length === 0 || running.stoppedBy) return failed
+      const trees = await this.#workspaces.trees(workspaceId).catch(() => null)
+      const { there, why } = await this.#supplied(turn, running, lacking)
+      if (why) missing.add(why)
+      if (there.length === 0) {
+        if (!running.stoppedBy) this.#notice(turn, couldNotTell(lacking, [...missing].join(' ')))
+        return failed
+      }
       const isThere = (folder: Checked, check: Check) => there.some(({ name }) => name === namedIn(folder, check).name)
       const again = folders.map((all) => ({ ...all, checks: all.checks.filter((check) => isThere(all, check)) }))
       const leave = await this.#turnToCheck(turn, running, again.flatMap(checksOf))
-      if (!leave) return first
+      if (!leave) return failed
       try {
         // Files that changed meanwhile, like by the user, are not those that the other checks have seen.
         const changed = (await this.#changed(workspaceId, folders, trees)).length > 0
+        const others = changed ? [] : failed.filter((one) => !there.includes(one))
         const second = await this.#check(turn, running, changed ? folders : again, setUp)
-        failed = second && [...(changed ? [] : first.filter((one) => !there.includes(one))), ...second]
+        failed = second && [...others, ...second]
       } finally {
         leave()
       }
     }
-    const left = failed?.filter(isLacking) ?? []
-    if (left.length > 0 && !running.stoppedBy) this.#notice(turn, couldNotTell(left, why))
-    return failed
   }
 
   /**
    * Of checks that lack a service those that find it now, because it is there again or Vecdo brings it up: each by its own
-   * service, and once in a turn, so that one that never finds it does not run twice at each fix. `why`: why the others do
-   * not.
+   * service, and each of these once in a turn, so that a check that never finds it does not run twice at each fix. `why`:
+   * why the others do not.
    */
   async #supplied(
     turn: Turn,
@@ -3452,14 +3463,16 @@ export class Runner {
     const served = running.served ?? new Map<string, boolean>()
     running.served = served
     // One whose service could not be had runs again too once that is there by itself.
-    const first = lacking.filter(({ name, lack }) => !served.has(name) || (lack?.back && !served.get(name)))
+    const first = lacking.filter((one) =>
+      lacksOf(one).some((each) => !served.has(each) || (one.lack?.back && !served.get(each))),
+    )
     const wanted = first.filter(({ lack }) => lack?.helps && !lack.back)
     const ports = [...new Set(wanted.flatMap(({ lack }) => lack?.ports ?? []))]
     const need = { ports: ports.length > 0 ? ports : null, onlyDocker: ports.length === 0, why: needWords(wanted) }
     const brought = wanted.length > 0 ? await this.#bringUp(turn, running, need) : { ok: true, up: [], text: '' }
     if (running.stoppedBy) return { there: [], why: '' }
     const there = first.filter((one) => isSupplied(one, brought.up))
-    for (const one of first) served.set(one.name, there.includes(one))
+    for (const one of first) for (const each of lacksOf(one)) served.set(each, there.includes(one))
     return { there, why: brought.ok ? '' : brought.text }
   }
 

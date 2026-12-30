@@ -201,7 +201,7 @@ export interface Choice {
   /** The services of the project that run already. */
   running: ServiceContainer[]
   /** What does not start, because another container has a port of it, which Vecdo leaves alone. */
-  taken: { name: string; port: number; by: string; ofProject: boolean }[]
+  taken: (ServiceContainer & { port: number; by: string; ofProject: boolean })[]
   /** What only the user starts, with why: it reaches more than its project (`reachOf`). */
   left: (ServiceContainer & { why: string })[]
   /**
@@ -290,7 +290,7 @@ export function choose(
     const port = one.ports.find((each) => holder.has(each))
     const by = port === undefined ? undefined : holder.get(port)
     if (port !== undefined && by) {
-      choice.taken.push({ name: one.name, port, by: by.name, ofProject: placeOf(by).length > 0 })
+      choice.taken.push({ ...one, port, by: by.name, ofProject: placeOf(by).length > 0 })
       return
     }
     const next = new Set([...above, one.id])

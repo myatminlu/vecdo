@@ -64,7 +64,8 @@ export const said = (
   new Promise((done, failed) => {
     const options = { encoding: 'utf8' as const, timeout: ms, maxBuffer: 32 * 1024 * 1024, windowsHide: true }
     execFile(file, args, { ...options, ...(env ? { env } : {}) }, (error, stdout) => {
-      // lsof ends with 1 when it could not see everything, and still says what it saw.
+      // lsof ends with 1 when it could not see everything, and docker when one of the containers that it was asked for is
+      // gone. Both still say what they saw.
       if (error && typeof error.code !== 'number') failed(error)
       else if (error && stdout === '') failed(error)
       else done(stdout)

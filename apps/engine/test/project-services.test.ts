@@ -572,7 +572,15 @@ test('a service with a second port that somebody else has is there, and none tha
   const minio = container('shop-minio', { ports: [9000, 9001] })
   const { docker, services, task } = setup(new PretendDocker([postgres(), minio, blog({ ports: [9001] })]))
   docker.byItself = ['blog-db']
-  const { ok, text } = await services.bringUp(task('shop').need({ ports: [9000] }))
+  docker.opens()
+  await docker.wait(MINUTE)
+  const shop = task('shop')
+  // No file names its port, and the check that looks for it does not fail by the code.
+  expect(await services.lacking(failed(shop, 'connect ECONNREFUSED 127.0.0.1:9000'))).toEqual({
+    text: 'shop-minio on port 9000, where nobody answers',
+    ...{ ports: [9000], helps: true, back: false },
+  })
+  const { ok, text } = await services.bringUp(shop.need({ ports: [9000] }))
   expect(ok).toBe(false)
   expect(text).toContain('shop-minio was not started, because the container blog-db')
   expect(text).not.toContain('no container')
@@ -800,6 +808,25 @@ test('a check that could not reach a service of the project lacks that service, 
     text: 'shop-postgres on port 55432, where nobody answers',
     ports: [55432],
   })
+})
+
+test('what a check lacks says how Docker is, and calls none closed that is not', async () => {
+  const { docker, services, task, files } = setup()
+  const shop = task('shop')
+  files.set(shop.projectId, { ports: [55432], compose: true })
+  const lacks = async (output: string) => (await services.lacking(failed(shop, output)))?.text
+  const [port, itself] = [REFUSED, 'Cannot connect to the Docker daemon']
+  expect(await lacks(port)).toMatch(/, where nobody answers, and Docker is closed$/)
+  expect(await lacks(itself)).toBe('Docker, which is closed')
+  docker.app = 'other'
+  expect(await lacks(port)).toMatch(/, where nobody answers, and Docker does not answer$/)
+  expect(await lacks(itself)).toBe('Docker, which does not answer')
+  docker.app = 'none'
+  expect(await lacks(port)).toMatch(/, where nobody answers, and Docker is not installed$/)
+  expect(await lacks(itself)).toBe('Docker, which is not installed')
+  docker.opens()
+  expect(await lacks(port)).toMatch(/, where nobody answers, and Docker is not ready yet$/)
+  expect(await lacks(itself)).toBe('Docker, which is not ready yet')
 })
 
 test('for a database that runs without Docker, by the files of the project, none is opened', async () => {

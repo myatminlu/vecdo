@@ -17,6 +17,9 @@ export const isLacking = (failed: FailedCheck): boolean => failed.lack !== null
  */
 export const isSupplied = ({ lack }: FailedCheck, up: readonly number[] | null): boolean =>
   lack !== null && (lack.back || (lack.helps && up !== null && lack.ports.every((port) => up.includes(port))))
+/** What a check lacks, each for itself, because Vecdo looks for it once in a turn: its ports, or else Docker alone. */
+export const lacksOf = ({ name, lack }: Pick<FailedCheck, 'name' | 'lack'>): string[] =>
+  lack === null ? [] : (lack.ports.length > 0 ? lack.ports : ['Docker']).map((one) => `${one} for ${name}`)
 /** The checks that failed by the code, as far as Vecdo can tell: the ones that an agent fixes. */
 export const ofTheCode = (failed: readonly FailedCheck[] | null): FailedCheck[] =>
   failed?.filter(({ lack }) => lack === null) ?? []
@@ -26,10 +29,13 @@ export const needWords = (lacking: readonly FailedCheck[]): string =>
   needsOf(lacking.map(({ name, lack }) => ({ name, needs: lack?.text ?? '' })))
 
 /** The same of what `check.finished` says of them (`needs`). `whose`: `its` for the checks of a task. */
-export function needsOf(checks: readonly { name: string; needs: string }[], whose: 'the' | 'its' = 'the'): string {
-  const [some, need] = checks.length === 1 ? ['check', 'needs'] : ['checks', 'need']
-  return `${whose} ${some} ${andList(checks.map(({ name }) => name))} ${need} ${andList([...new Set(checks.map(({ needs }) => needs))])}`
-}
+export const needsOf = (checks: readonly { name: string; needs: string }[], whose: 'the' | 'its' = 'the'): string =>
+  [...Map.groupBy(checks, ({ needs }) => needs)]
+    .map(([needs, those]) => {
+      const names = andList(those.map(({ name }) => name))
+      return those.length === 1 ? `${whose} check ${names} needs ${needs}` : `${whose} checks ${names} need ${needs}`
+    })
+    .join('; ')
 
 /** What the chat says of them. `why`: why Vecdo could not bring it up, in sentences. */
 export const couldNotTell = (lacking: readonly FailedCheck[], why: string): string =>

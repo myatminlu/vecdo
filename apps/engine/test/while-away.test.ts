@@ -157,6 +157,7 @@ test('a check that lacked a service of the project is told with what it needs, a
   const { did, handOver, pull, trouble } = setup()
   handOver()
   did('Lacks', BEGAN + HOUR, check('lint', true), lacks('test'), FINISHED)
+  did('Same', BEGAN + HOUR - 1, lacks('test'), lacks('e2e'), FINISHED)
   did('Two', BEGAN + HOUR + 1, lacks('test'), lacks('e2e', 'Docker, which is closed'), FINISHED)
   did('Came back', BEGAN + HOUR + 2, lacks('test'), check('test', true), FINISHED)
   const green = did('Green', BEGAN + HOUR + 3, lacks('test'), FINISHED)
@@ -167,8 +168,9 @@ test('a check that lacked a service of the project is told with what it needs, a
   const needs = 'needs shop-db on port 5432, where nobody answers'
   expect(trouble(BEGAN + 9 * HOUR)).toEqual([
     `look Older: Finished, but its check test ${needs}`,
-    'look Two: Finished, but its checks test and e2e need shop-db on port 5432, where nobody answers and Docker, which is closed',
+    `look Two: Finished, but its check test ${needs}; its check e2e needs Docker, which is closed`,
     `look Lacks: Finished, but its check test ${needs}`,
+    'look Same: Finished, but its checks test and e2e need shop-db on port 5432, where nobody answers',
   ])
 })
 

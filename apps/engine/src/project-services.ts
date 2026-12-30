@@ -169,6 +169,13 @@ const OTHER =
   'The Docker of this computer does not answer, and it is not one that Vecdo opens: it opens only Docker Desktop, OrbStack and Rancher Desktop, and never a Docker of another computer.'
 const OFF = 'You turned off in Settings that Vecdo opens Docker and starts the containers of a project'
 const NOBODY = 'Nothing needs Docker any more.'
+/** How Docker is when it is not ready, for what a check needs. */
+const AWAY = {
+  closed: 'is closed',
+  starting: 'is not ready yet',
+  none: 'is not installed',
+  other: 'does not answer',
+}
 const ONLY_THOSE = 'Vecdo starts only those, and makes none.'
 /** As the filter of Docker says it to a task (docker-rules.ts), which starts no container then either. */
 const openText = (port: number) =>
@@ -263,19 +270,19 @@ export class ProjectServices {
    */
   async lacking({ project, task, unreached, output, closed }: Failed): Promise<Lack | null> {
     if (!unreached.any) return null
-    const ready = (await this.#hands.look()).is === 'ready'
+    const { is } = await this.#hands.look()
+    const away = is === 'ready' ? null : AWAY[is]
     if (unreached.ports.size > 0) {
       const ports = [...unreached.ports]
-      const containers = ready ? ((await this.#containers()) ?? []) : []
+      const containers = away === null ? ((await this.#containers()) ?? []) : []
       const files = await this.#files(project)
       const own = choose(containers, this.#folders(), { project, task, ports, code: files.code })
-      const services = [...own.start, ...own.running, ...own.left]
+      const services = [...own.start, ...own.running, ...own.taken, ...own.left]
       const has = (port: number) => services.filter((one) => one.ports.includes(port))
       const missing: number[] = []
       const back: number[] = []
       for (const port of ports) {
-        const taken = own.taken.some((one) => one.port === port)
-        if (has(port).length === 0 && !taken && !files.ports.includes(port)) continue
+        if (has(port).length === 0 && !files.ports.includes(port)) continue
         if (!(await this.#hands.answers(port))) missing.push(port)
         // Only one of this project: another one of the same number is the database of somebody else.
         else if (has(port).some(runs)) back.push(port)
@@ -285,10 +292,9 @@ export class ProjectServices {
         const names = [...new Set(wanted.flatMap(has).map(({ name }) => name))]
         const what = `${names.length > 0 ? list(names) : 'a service of the project'} on port ${list(wanted)}`
         // A database that runs without Docker, like one that the user installed, no Docker brings back.
-        const inDocker =
-          files.compose || names.length + own.taken.length > 0 || (task !== null && this.#usesDocker(task))
-        const now =
-          missing.length === 0 ? '' : `, where nobody answers${inDocker && !ready ? ', and Docker is closed' : ''}`
+        const inDocker = files.compose || names.length > 0 || (task !== null && this.#usesDocker(task))
+        const why = inDocker && away !== null ? `, and Docker ${away}` : ''
+        const now = missing.length === 0 ? '' : `, where nobody answers${why}`
         return { text: `${what}${now}`, ports: wanted, helps: inDocker, back: missing.length === 0 }
       }
     }
@@ -299,8 +305,8 @@ export class ProjectServices {
       const text = 'Docker itself, which stays closed for the checks of this task'
       return end.docker || end.closed ? { text, ports: [], helps: false, back: false } : null
     }
-    if (ready || !(unreached.docker || unreached.closed)) return null
-    return { text: 'Docker, which is closed', ports: [], helps: true, back: false }
+    if (away === null || !(unreached.docker || unreached.closed)) return null
+    return { text: `Docker, which ${away}`, ports: [], helps: true, back: false }
   }
 
   /**
