@@ -100,7 +100,7 @@ export class SshKeys {
     if (!this.#closed && this.#server && !this.#loading && Date.now() - this.#lookedAt > LOOK_EVERY_MS) {
       this.#lookedAt = Date.now()
       const seen = this.#look()
-      if (seen !== this.#seen || (this.#held && this.#held.agent.exitCode !== null)) {
+      if (seen !== this.#seen) {
         this.#seen = seen
         void this.#load()
       }
@@ -132,7 +132,9 @@ export class SshKeys {
     const server = createServer((client) => {
       this.#clients.add(client)
       client.on('close', () => this.#clients.delete(client))
-      new Asked(client, () => [this.#user(), this.#held?.socket ?? null]).serve()
+      const own = this.#held
+      const agents = [new Upstream(this.#user()), new Upstream(own?.socket ?? null, () => this.#again(own))]
+      new Asked(client, agents).serve()
     })
     return new Promise((done, failed) => {
       server.once('error', failed)
@@ -142,6 +144,11 @@ export class SshKeys {
         done()
       })
     })
+  }
+
+  /** Somebody ended the agent: its keys have to be in one again, because commands that still run have their files closed. */
+  #again(gone: Held | null): void {
+    if (gone !== null && gone === this.#held && !this.#closed) void this.#load()
   }
 
   /** The names, times and sizes of all on which it depends what is held, never what is in the files of the keys. */
@@ -235,10 +242,12 @@ export class SshKeys {
       this.#end(next)
       throw error
     }
-    if (this.#closed || next.files.length === 0) {
+    if (next.files.length === 0) {
       this.#end(next)
-      this.#held = null
-    } else this.#held = next
+      if (before) before.files = []
+      return
+    }
+    this.#held = next
     this.#end(before)
   }
 
@@ -420,15 +429,14 @@ const LONGEST = 256 * 1024
  */
 class Asked {
   readonly #client: Socket
-  readonly #sockets: () => (string | null)[]
   /** The agent of the user first, whose keys ssh offered before there was another one, and then that of Vecdo. */
-  #agents: Upstream[] | null = null
+  readonly #agents: Upstream[]
   /** Which of them has a key, by its public half. */
   readonly #has = new Map<string, Upstream>()
 
-  constructor(client: Socket, sockets: () => (string | null)[]) {
+  constructor(client: Socket, agents: Upstream[]) {
     this.#client = client
-    this.#sockets = sockets
+    this.#agents = agents
   }
 
   serve(): void {
@@ -443,13 +451,8 @@ class Asked {
     this.#client.on('data', all)
     this.#client.on('error', () => this.#client.destroy())
     this.#client.on('close', () => {
-      for (const agent of this.#agents ?? []) agent.close()
+      for (const agent of this.#agents) agent.close()
     })
-  }
-
-  get #asks(): Upstream[] {
-    this.#agents ??= this.#sockets().flatMap((path) => (path === null ? [] : [new Upstream(path)]))
-    return this.#agents
   }
 
   async #answer(message: Buffer): Promise<Buffer> {
@@ -462,7 +465,7 @@ class Asked {
     }
     if (kind === EXTENSION && text(message, 5).toString('latin1') === BIND) {
       const said = []
-      for (const agent of this.#asks) said.push(await agent.ask(message))
+      for (const agent of this.#agents) said.push(await agent.ask(message))
       return said.find((answer) => answer !== null) ?? FAILURE
     }
     return FAILURE
@@ -471,7 +474,7 @@ class Asked {
   async #list(message: Buffer): Promise<Buffer> {
     const keys: Buffer[] = []
     this.#has.clear()
-    for (const agent of this.#asks) {
+    for (const agent of this.#agents) {
       const said = await agent.ask(message)
       if (said?.[4] !== KEYS) continue
       let at = 9
@@ -497,25 +500,31 @@ class Asked {
 
 /** The connection of one command to one agent, which opens at its first question. */
 class Upstream {
-  readonly #path: string
+  readonly #path: string | null
+  /** Told when nothing listens there any more. */
+  readonly #ended: () => void
   #socket: Socket | null = null
   #waits: ((answer: Buffer | null) => void)[] = []
   #gone = false
 
-  constructor(path: string) {
+  constructor(path: string | null, ended = () => {}) {
     this.#path = path
+    this.#ended = ended
   }
 
   /** Its answer, `null` when it is not there. A signature may wait for the user, like for a touch, so nothing ends it. */
   ask(message: Buffer): Promise<Buffer | null> {
-    if (this.#gone) return Promise.resolve(null)
+    if (this.#gone || this.#path === null) return Promise.resolve(null)
     if (!this.#socket) {
       this.#socket = connect(this.#path)
       this.#socket.on(
         'data',
         messages((answer) => (answer === null ? this.close() : this.#waits.shift()?.(answer))),
       )
-      this.#socket.on('error', () => this.close())
+      this.#socket.on('error', () => {
+        this.#ended()
+        this.close()
+      })
       this.#socket.on('close', () => this.close())
     }
     return new Promise((done) => {

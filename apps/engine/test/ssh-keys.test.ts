@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { dirname, join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -59,11 +59,18 @@ function run(command: string[], more: Record<string, string> = {}): Promise<{ co
 const ask = (socket: string, ...command: string[]) => run(command, { SSH_AUTH_SOCK: socket })
 const listed = async (socket: string) => (await ask(socket, 'ssh-add', '-L')).said.trim().split('\n')
 
-/** Whether the text can be signed with the key, by its public half. */
-async function signs(socket: string, half: string): Promise<boolean> {
-  const signed = await ask(socket, 'ssh-keygen', '-Y', 'sign', '-f', half, '-n', 'test')
+/**
+ * Whether the text can be signed with the key. By its public half, which is copied away from it, because ssh-keygen would
+ * else read the key beside it where the agent does not have it; or by the name of a key that is closed.
+ */
+async function signs(socket: string, file: string): Promise<boolean> {
+  const folder = temporaryFolder()
+  const alone = join(folder, 'alone.pub')
+  if (file.endsWith('.pub')) copyFileSync(file, alone)
+  const by = file.endsWith('.pub') ? alone : file
+  const signed = await ask(socket, 'ssh-keygen', '-Y', 'sign', '-f', by, '-n', 'test')
   if (signed.code !== 0) return false
-  const signature = join(temporaryFolder(), 'signature')
+  const signature = join(folder, 'signature')
   writeFileSync(signature, signed.said.slice(signed.said.indexOf('-----BEGIN')))
   return (await run(['ssh-keygen', '-Y', 'check-novalidate', '-n', 'test', '-s', signature])).code === 0
 }
@@ -85,7 +92,6 @@ unix(
     expect(await signs(socket, key('id_ed25519'))).toBe(true)
     // The controls: without the agent there is nothing to sign with, and it has only what it was given.
     expect(await signs('/none', key('id_ed25519.pub'))).toBe(false)
-    chmodSync(key('locked'), 0o000)
     expect(await signs(socket, key('locked.pub'))).toBe(false)
   },
 )
@@ -203,6 +209,22 @@ unix('a key that is made later is held at the next look, and one that is gone is
   expect(await signs(socket, key('two.pub'))).toBe(true)
   expect(await listed(socket)).toHaveLength(1)
 })
+
+unix(
+  'when the agent of Vecdo is not there any more, the next question brings it back, also for commands that run',
+  async () => {
+    const { folder, key } = home(['one'])
+    const keys = await held(folder)
+    const socket = keys.now()?.socket ?? ''
+    const own = () => readdirSync(dirname(socket)).filter((name) => name.startsWith('own-'))
+    const [first = ''] = own()
+    rmSync(join(dirname(socket), first)) // nothing can ask it any more, as when it was ended
+    expect(await signs(socket, key('one.pub'))).toBe(false)
+    await vi.waitFor(async () => expect(await signs(socket, key('one.pub'))).toBe(true), { timeout: 10_000 })
+    expect(own()).toHaveLength(1)
+    expect(own()).not.toContain(first)
+  },
+)
 
 unix('at its end the keys are gone with the agent, and what another engine left is cleaned up', async () => {
   const { folder } = home(['id_ed25519'])
