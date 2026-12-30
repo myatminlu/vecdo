@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
@@ -367,6 +367,55 @@ test('an agent hears how the same needs nobody, where it may', () => {
     'scp dist/app.js shop-1:/var/www/',
   ])
     expect(words(line), line).toBeNull()
+})
+
+test('their own words may ask for a copy of one file as it stands, and for nothing else that has a better way', () => {
+  writeFileSync(join(folder, 'a.gz'), 'data')
+  for (const name of ['folder.gz', 'dumps']) mkdirSync(join(folder, name))
+  const links = process.platform === 'win32' ? [] : ['link.gz']
+  for (const name of links) symlinkSync(join(folder, '.env'), join(folder, name))
+  const mayAsk = (line: string) => asked(line).some(({ sends }) => sends !== undefined)
+  const to = 'shop-1:/srv/backups/'
+  for (const line of [
+    `scp a.gz ${to}`,
+    `scp not-there-yet.gz ${to}b.gz`,
+    `scp ~/a.gz ${to}`,
+    `scp -Cp -P 2222 -i ~/.ssh/id_ed25519 ./a.gz ${to}`,
+    `rsync -vz --progress a.gz ${to}`,
+    `cd dumps && scp a.gz ${to}`,
+    `scp monkeys-by-passenger.sql ${to}`,
+  ])
+    expect(mayAsk(line), line).toBe(true)
+  for (const line of [
+    // Passwords and keys, and where there may be some that nobody sees.
+    ...['.env', '.env.local', '~/.ssh/id_rsa', '~/.aws/credentials'].map((file) => `scp ${file} ${to}`),
+    ...['server.pem', 'prod-key.json', 'apiKey.txt', 'db_passwords.csv', 'keys/prod.json', 'team.kdbx'].map(
+      (file) => `scp ${file} ${to}`,
+    ),
+    ...['folder.gz', '.', '..', 'dumps/', '*.gz', 'a?.gz', '{a,.env}', '"$FILE"', '$(ls)', ...links].map(
+      (file) => `scp ${file} ${to}`,
+    ),
+    ...[`scp -r a.gz ${to}`, `rsync -a a.gz ${to}`, `rsync --files-from=list a.gz ${to}`, `scp a.gz .env ${to}`],
+    // What these programs can do besides, or start.
+    ...['-S ./way', '-F ./settings', '-o ProxyCommand=./way', '-J evil.example', '-D ./way'].map(
+      (option) => `scp ${option} a.gz ${to}`,
+    ),
+    ...["-e './way'", '--rsh=./way', '--rsync-path=./way', '--delete', '--remove-source-files'].map(
+      (option) => `rsync ${option} a.gz ${to}`,
+    ),
+    `RSYNC_RSH=./way rsync a.gz ${to}`,
+    // What takes a word after it with scp takes none with rsync, which sends that word too.
+    ...['-P server.pem', '-P 22', '-i ~/.ssh/id_ed25519', '-l b.gz'].map((more) => `rsync ${more} a.gz ${to}`),
+    ...[`scp -P a.gz ${to}`, `scp -i a.gz ${to}`, `scp a.gz -C ${to}`, `scp ~bob/a.gz ${to}`, `scp ~ ${to}`],
+    `scp other:/srv/a.gz ${to}`,
+    // Whatever else is in the line.
+    ...[`scp a.gz ${to} && ls`, `ls; scp a.gz ${to}`, `scp a.gz ${to} | sh`, `scp a.gz ${to} & ls`],
+    ...[`scp a.gz ${to}$(ls)`, `for f in a b; do scp a.gz ${to}; done`, `sh -c 'scp a.gz ${to}'`],
+    // What may be done in a better way too, and stays as it was.
+    `${over('cat > /srv/backups/a.sql.gz')} < a.sql.gz`,
+    'ssh shop-1 "ls $(cat list.txt)"',
+  ])
+    expect(mayAsk(line), line).toBe(false)
 })
 
 /** What only looks like reading, and takes data away there or may do so: asked as that, also with Full access. */

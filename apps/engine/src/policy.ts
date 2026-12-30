@@ -148,6 +148,11 @@ export interface Concern {
   /** How the same can be done so that Vecdo can tell more of it, and it may need nobody (`wayWords`). */
   way?: Way
   /**
+   * The one file that it sends to another computer (`oneFileOf`), alone in its line. That way is only the better one then:
+   * nothing is hidden in it as it stands, so the own words of the user may ask for it too (`permit` in decisions.ts).
+   */
+  sends?: string
+  /**
    * What the answer brings about, in exact words, where those of its category would be wrong, like what deleting
    * stashed changes or a worktree loses.
    */
@@ -751,9 +756,10 @@ function lineConcerns(
   const doing = placed.filter(({ call }) => !CHANGES_FOLDER.has(nameOfProgram(runs(call.words).path, dialect)))
   const alone = depth === 0 && doing.length === 1 && !doing[0]?.also
   const exact = (concern: Concern): Concern => {
-    if (alone || concern.goes === undefined) return concern
-    const { goes: _, ...rest } = concern
-    return { ...rest, notAlone: true }
+    if (alone || (concern.goes === undefined && concern.sends === undefined)) return concern
+    // What they said of a copy lets nothing else of its line go.
+    const { goes, sends: _, ...rest } = concern
+    return goes === undefined ? rest : { ...rest, notAlone: true }
   }
   const outside = unsureOutside
   /** What PowerShell runs by a variable, which is asked only where the line says something that is asked, as in sh. */
@@ -12819,7 +12825,7 @@ const otherComputer: Rule = (args, at) => {
   const isAlone = sure && !more
   if (isAlone && done.every(({ reads, adds }) => reads || adds !== null) && done.some(({ adds }) => adds !== null))
     return {
-      ...deploy('Copy files to another computer?'),
+      ...deploy(COPY_THERE),
       ...(isKnown && !sendsKeys(at) ? { adds: true as const } : {}),
     }
   const names = [...hosts]
@@ -12853,29 +12859,59 @@ const shortly = (what: string) => {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line
 }
 
+/** What is asked about a copy to another computer. */
+export const COPY_THERE = 'Copy files to another computer?'
+
+/** The options with which scp only copies what it is given, each with a blank behind it. */
+const SCP_COPIES = /^(?:(?:-[46BCOpqv]+|-[Pl] \d+|-i \S+) )*$/
+/** Those of rsync, where -P, -l and -i take no word after them. */
+const RSYNC_COPIES = /^(?:(?:-[46hpqtvz]+|--(?:compress|human-readable|partial|progress|stats|times|verbose)) )*$/
+/** A file that may be a key or have a password in it by what it is called, also where `secretWords` knows no such file. */
+const SOUNDS_SECRET =
+  /(?:^|[^a-z])(?:pass(?:wd|words?|phrases?)?|pwd|secrets?|tokens?|cred(?:ential)?s?|keys?|private|cookies?|wallets?|vault|kubeconfig|htpasswd|id_(?:rsa|dsa|ecdsa|ed25519))(?:[^a-z]|$)|\.(?:pem|p8|p12|pfx|jks|keystore|ppk|kdbx?|asc|crt|cer)$/i
+
+/**
+ * The one file of this computer that scp or rsync sends, as the line names it: `null` where it may be a password or a
+ * key, where it is a folder, a link or a pattern, in which there may be one that nobody sees, or where the line has more
+ * in it than an option that only copies.
+ */
+function oneFileOf(args: readonly string[], at: Place, onlyCopies: RegExp): string | null {
+  const file = args.at(-2) ?? ''
+  const options = args.slice(0, -2).map((arg) => `${arg} `)
+  if (!onlyCopies.test(options.join('')) || Object.keys(at.env ?? {}).length > 0 || at.unsure) return null
+  if (!/^(?:~\/)?(?![-~])[^\s:*?[\]{}$`]+(?<![/.])$/.test(file) || sendsKeys(at)) return null
+  if (SOUNDS_SECRET.test(file.replace(/([a-z\d])([A-Z])/g, '$1_$2'))) return null
+  const there = lstatSync(resolve(at.folder, file.replace(/^~/, homedir())), { throwIfNoEntry: false })
+  return (there?.isFile() ?? true) ? file : null
+}
+
 /**
  * scp and rsync. Copying from another computer only reads there, as the owner decided on 2026-12-10, and needs no
  * permission. Copying to it, or deleting what was copied there, is asked.
  */
-const copy: Rule = (args) => {
-  const withValue = new Set(['-c', '-D', '-F', '-i', '-J', '-l', '-o', '-P', '-S', '-X', '-e', '-f', '-B', '-T'])
-  const words: string[] = []
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? ''
-    if (withValue.has(arg)) i++
-    else if (!arg.startsWith('-')) words.push(arg)
+const copy =
+  (onlyCopies: RegExp): Rule =>
+  (args, at) => {
+    const withValue = new Set(['-c', '-D', '-F', '-i', '-J', '-l', '-o', '-P', '-S', '-X', '-e', '-f', '-B', '-T'])
+    const words: string[] = []
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i] ?? ''
+      if (withValue.has(arg)) i++
+      else if (!arg.startsWith('-')) words.push(arg)
+    }
+    const isRemote = (word: string) => /^rsync:\/\//.test(word) || /^([\w.-]+@)?[\w.-]{2,}:/.test(word)
+    const target = words.at(-1)
+    if (target === undefined || !words.some(isRemote)) return null
+    if (isRemote(target) || args.some((arg) => arg.startsWith('--remove-source-files'))) {
+      // It writes over what is there. What may be a new file with data can go there in a way that does not (`wayWords`).
+      const path = /^[^/:]+:([^:]+)$/.exec(target)?.[1] ?? ''
+      const isCopy = words.length === 2 && isForData(path.endsWith('/') ? `${path}copy.gz` : path)
+      const file = isCopy ? oneFileOf(args, at, onlyCopies) : null
+      const hint = { ...(isCopy ? { way: 'plain' as const } : {}), ...(file === null ? {} : { sends: file }) }
+      return { ...deploy(COPY_THERE), ...hint }
+    }
+    return null
   }
-  const isRemote = (word: string) => /^rsync:\/\//.test(word) || /^([\w.-]+@)?[\w.-]{2,}:/.test(word)
-  const target = words.at(-1)
-  if (target === undefined || !words.some(isRemote)) return null
-  if (isRemote(target) || args.some((arg) => arg.startsWith('--remove-source-files'))) {
-    // It writes over what is there. What may be a new file with data can go there in a way that does not (`wayWords`).
-    const path = /^[^/:]+:([^:]+)$/.exec(target)?.[1] ?? ''
-    const isCopy = words.length === 2 && isForData(path.endsWith('/') ? `${path}copy.gz` : path)
-    return { ...deploy('Copy files to another computer?'), ...(isCopy ? { way: 'plain' as const } : {}) }
-  }
-  return null
-}
 const sql = data('Delete database data?')
 const site = deploy('Deploy?')
 const FLY = unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy')
@@ -13161,8 +13197,8 @@ const RULES: Record<string, Rule> = {
       !readsRootCertificates(args))
       ? secret('Read a password from the keychain?')
       : null,
-  scp: copy,
-  rsync: copy,
+  scp: copy(SCP_COPIES),
+  rsync: copy(RSYNC_COPIES),
   prisma: databaseTool(
     'prisma',
     /^migrate reset\b|--accept-data-loss\b|--force-reset\b/,
