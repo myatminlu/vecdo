@@ -27,6 +27,22 @@ const EMPTY: Record<ColumnIs, string> = {
   done: 'Nothing is done yet.',
 }
 
+/** The same while the filters leave tasks out, which may stand there. */
+const EMPTY_HERE: Record<ColumnIs, string> = {
+  needs: 'Nothing that the filters show needs you.',
+  works: 'No agent works on what the filters show.',
+  watches: 'Nothing that the filters show waits.',
+  done: 'Nothing that the filters show is done.',
+}
+
+/** What needs the user outside the filters. A step that was set aside is not in the number of the column, so it is said apart. */
+function outsideWords(beyond: readonly BoardCard[]): string {
+  const steps = beyond.filter(({ isStep }) => isStep).length
+  const tasks = beyond.length - steps
+  if (tasks === 0) return `${steps} set aside outside the filters`
+  return `${tasks} more outside the filters${steps > 0 ? `, and ${steps} set aside` : ''}`
+}
+
 /** So many cards of a group show at first, so that one long group does not push the others away. */
 const FIRST = 6
 
@@ -51,7 +67,7 @@ export function Columns({
   onView: (change: Partial<BoardView>) => void
   drawCard: DrawCard
 }) {
-  const { columns, needs, beyond } = board
+  const { columns, needs, beyond, out } = board
   const fold = (is: ColumnIs) => {
     const next = view.folded.includes(is) ? view.folded.filter((one) => one !== is) : [...view.folded, is]
     // One always stays open, so the last one that is folded opens the others.
@@ -64,6 +80,7 @@ export function Columns({
       column={column}
       needs={needs}
       beyond={column.is === 'needs' ? beyond : []}
+      empty={(out + beyond.length > 0 ? EMPTY_HERE : EMPTY)[column.is]}
       folded={view.folded.includes(column.is)}
       beside={view.beside === column.is}
       onFold={() => fold(column.is)}
@@ -107,6 +124,7 @@ function Column({
   column: { is, name, count, groups, older },
   needs,
   beyond,
+  empty,
   folded,
   beside,
   onFold,
@@ -115,6 +133,8 @@ function Column({
   column: BoardColumn
   needs: number
   beyond: readonly BoardCard[]
+  /** What it says where it has nothing. */
+  empty: string
   folded: boolean
   /** In a narrow window it is the one that stands beside "Needs you". */
   beside: boolean
@@ -174,11 +194,7 @@ function Column({
         )}
       </div>
       <div className={styles.list}>
-        {groups.length === 0 && older.length === 0 && (
-          <p className={styles.empty}>
-            {is === 'needs' && beyond.length > 0 ? 'Nothing that the filters show needs you.' : EMPTY[is]}
-          </p>
-        )}
+        {groups.length === 0 && older.length === 0 && <p className={styles.empty}>{empty}</p>}
         {groups.map((group) => (
           <Group
             key={group.is}
@@ -191,7 +207,7 @@ function Column({
         <Folded
           cards={beyond}
           needs
-          words={`${beyond.length} more outside the filters`}
+          words={outsideWords(beyond)}
           title="These need you too, in tasks that the filters leave out"
           drawCard={drawCard}
         />

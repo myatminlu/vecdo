@@ -388,13 +388,15 @@ test('how many a problem stopped is told at the head of "Needs you", and a press
   expect(focused()).toBe('Broke')
 })
 
+/** A step of the task "Login" that waits for the user's yes, while the task goes on. */
+const STEP = {
+  ...{ decisionId: 's-1', workspaceId: 'w-Login', chatId: 'c-Login', name: 'Login', project: 'shop' },
+  ...{ category: 'push', title: 'Push to main?', detail: 'git push origin main', about: null, consequence: null },
+  ...{ backup: null, why: null, times: 1, at: NOW },
+} as BotAside
+
 test('a step that was set aside stands with its command, and a task that Vecdo Bot leads has its mark', async () => {
-  const aside = {
-    ...{ decisionId: 's-1', workspaceId: 'w-Login', chatId: 'c-Login', name: 'Login', project: 'shop' },
-    ...{ category: 'push', title: 'Push to main?', detail: 'git push origin main', about: null, consequence: null },
-    ...{ backup: null, why: null, times: 1, at: NOW },
-  } as BotAside
-  const { shows, all, open, openStep, press } = await board([works('Login')], { aside: [aside], led: ['Login'] })
+  const { shows, all, open, openStep, press } = await board([works('Login')], { aside: [STEP], led: ['Login'] })
   expect(shows()).toMatchObject({
     // Its task goes on, so nobody waits for that yes.
     needs: ['Needs you0', 'Set aside, their tasks go on: Login'],
@@ -424,4 +426,21 @@ test('an empty column says that it is empty, so that it does not look broken', a
     'Nothing waits by itself.',
     'Nothing is done yet.',
   ])
+})
+
+test('with a filter an empty column speaks only of what the filter shows, and counts a step outside it apart', async () => {
+  const tasks = [works('Login'), waits('App asks', 'Which one?', { in: 'app' }), over('Icons', NOW, { in: 'web' })]
+  const { all, press, button } = await board(tasks, { aside: [STEP] })
+  const empty = () => all('[data-column] p').map((one) => one.textContent)
+  await press(button('Filter by project: all'))
+  await press(button('website'))
+  expect(empty()).toEqual([
+    'Nothing that the filters show needs you.',
+    'No agent works on what the filters show.',
+    'Nothing that the filters show waits.',
+  ])
+  expect(button('1 more outside the filters, and 1 set aside')).toBeDefined()
+  await press(button('mobile-app'))
+  expect(empty()).toHaveLength(2)
+  expect(button('1 set aside outside the filters')).toBeDefined()
 })
