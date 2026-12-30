@@ -18,7 +18,8 @@ export { isOwners, typedBy } from './whose-words.ts'
 // - It is done to something else than they meant, perhaps because an agent called a task so that their words fit it. What
 //   it is done to has to stand in the sentence that asks for it, by something that fits nothing else (`Wanted.to`).
 // - It is done to more than they meant, like to every task for "Resume all tasks started today". No list has every word that
-//   may mean less, so everything is meant only where the engine knows each word that they wrote (`OwnerGate.beside`).
+//   may mean less, so everything is meant only where the engine knows each word that they wrote, and where it stands
+//   (`OwnerGate.beside`).
 // - Words of before count for now. Only this turn counts, and only what they wrote after they did the opposite, so that
 //   their Stop always wins.
 // - Something else writes in their place. What an agent, an automation or Vecdo wrote is no word of theirs, and what came
@@ -143,7 +144,8 @@ export class OwnerGate {
       const [message] = after === null || at > after ? this.#messageOf(turn, one) : []
       if (!message || !isOwners(event)) return []
       const text = message.text.trim()
-      const sentences = sentencesOf(message.own.replace(OF_THE_BOT, 'Vecdo  Bot'), names, message.picked)
+      const own = plainly(message.own).replace(TO_THE_BOT, ' ').replaceAll('vecdo bot', 'vecdo  bot')
+      const sentences = sentencesOf(own, names, message.picked)
       const unknown = sentences.flatMap((sentence) => unknownIn(sentence, names, known))
       // What they reply to, quoted, copied, picked or added may say which ones they mean as well.
       const isAlone = message.own === text && !event.quote && !event.folders?.length
@@ -441,58 +443,105 @@ export const asksNothing = (sentence: string, stops = false): boolean => doubts(
 // What may stand beside "Resume all" and "Pause all" while it still means everything. It is the other way round than
 // above: a word that is missing here only has somebody read the message before anything is done, and one too many would
 // let tasks go on that they did not mean. So none of these says which ones, and "tasks" and the like count only together
-// with the "all": "all work tasks" and "the chat with all agents" are not everything.
+// with the "all": "all work tasks" and "the chat with all agents" are not everything. Where a word stands counts too: the
+// "now" of "all tasks now" says how soon, and that of "all tasks paused right now" perhaps which ones (`WHICH`).
 
 /** All words that may stand in a message which asks for everything, with what asks for it (`says`). */
-const knownOfAll = (says: RegExp, stops: boolean): RegExp =>
-  new RegExp([KINDLY, says, POLITE, GESTURE, stops ? ALL : ALL_PAUSED].map(({ source }) => source).join('|'), 'gu')
+function knownOfAll(says: RegExp, stops: boolean): RegExp {
+  // "You can resume all" and "All tasks can go on", but not "all tasks you can finish", nor "Resume all tasks can go on".
+  const you = String.raw`(?<=^|[,.!:] ?|\b(?:now|ok|okay|so|and|please|back|hey|hi|hello) )(?:you (?:can|may)|i(?:'d| would)? (?:like|need|want) (?:you )?to)`
+  const can = String.raw`(?:${you}|\b(?:can|may))(?= \S)(?<!(?:${says.source})[^,.:;!?]{0,60})`
+  const rest = [POLITE, GESTURE, stops ? ALL : ALL_PAUSED].map(({ source }) => source)
+  return new RegExp([KINDLY.source, says.source, can, ...rest].join('|'), 'gu')
+}
+
+const HELLO =
+  '(?:hey|hi|hello|dear|good (?:morning|afternoon|evening|night)|(?:thanks|thank you|thx)(?: a lot| (?:so|very) much)?|sorry)'
+const HELLO_IN_BURMESE = 'ဟေ့|မင်္ဂလာပါ|ကျေးဇူး(?:တင်ပါတယ်|ပဲ)'
+/** How soon, and in what way. */
+const SOON =
+  '(?:(?:right|for) )?now|(?:right|straight) away|at (?:once|the same time(?! as))|immediately|quickly|asap|again|as before|everywhere'
+const SOON_IN_BURMESE = '(?:အ|ယ)?ခု|ချက်ချင်း|အမြန်(?:ဆုံး)?|မြန်မြန်|ခဏ(?:လေး)?|ခေတ္တ|(?:တစ်|တ)(?:ခါတည်း|ပြိုင်နက်)'
+/** What stands around a verb in Burmese, or after a word like "now". */
+const PARTICLES = 'ကို|တွေ|များ|လည်း|ပဲ|ပေး|လိုက်|တော့|ဦး|အုံး|ကြ|ခိုင်း|လုပ်|ပြန်|လေ'
+/** "Sir" and "madam" after what they say, but "you" and "your" before the rest. */
+const SIR = 'ရှင့်|ရှင်|ခင်ဗျာ?'
 
 /** Greetings and thanks, how soon and how kindly. An "ok" only before the rest: "all ok, resume" says how they are. */
 const POLITE = wordsOf(
   [
-    String.raw`(?:hey|hi|hello|dear|good (?:morning|afternoon|evening|night)|(?:thanks|thank you|thx)(?: a lot| (?:so|very) much)?|sorry)(?! (?:all\b|every|for\b))`,
+    String.raw`${HELLO}(?! (?:all\b|every|for\b))`,
     String.raw`(?<=^|[,.!] ?|\bgo ahead )(?:(?:ok|okay|alright|all right)(?: so)?|so|and|(?:good|great|nice|perfect|fine|cool)(?=[,.!]|$))`,
     String.raw`please|pls|plz|kindly|i(?:'?m| am) back|just(?= (?:\w+ ){1,3}(?:all\b|every))`,
-    String.raw`(?:(?:you )?(?:can|may)|i(?:'d| would)? (?:like|need|want) (?:you )?to)(?= \S)`,
-    '(?:(?:right|for) )?now|(?:right|straight) away|at (?:once|the same time)|immediately|quickly|asap|again|as before|everywhere',
-    String.raw`hang on|(?<=\bhold )on|on(?= hold\b)|put(?= (?:all|every))|let(?:'s| us|(?= (?:all|every)))`,
+    String.raw`${SOON}|hang on|(?<=\bhold )on|on(?= hold\b)|put(?= (?:all|every))|let(?:'s| us|(?= (?:all|every)))`,
   ].join('|'),
   [
-    'ကို|တွေ|များ|လည်း|ပဲ|ပါ|ပေး|လိုက်|တော့|ဦး|အုံး|ကြ|ခိုင်း|လုပ်|ပြန်|(?<=စ)တင်|ရအောင်|လို့ရ(?:ပါ)?ပြီ|စမ်း(?=ပါ|ကွာ?|[!။]*$)',
-    // Only after a verb: "ထားလိုက်ပါတော့" by itself is "never mind".
-    '(?<!^|[,.!၊] ?|ပါ|လိုက်|တော့)ထား|အလုပ်(?=(?:ပြန်|ဆက်)?လုပ်)|(?:တစ်|တ)(?:ခါတည်း|ပြိုင်နက်)',
-    'နော်|(?:ခင်)?ဗျာ?|ရှင့်|ရှင်|လေ|ကွာ?|ဟေ့|ရေ|မင်္ဂလာပါ|ကျေးဇူး(?:ပြုပြီး|ပြု၍|တင်ပါတယ်|ပဲ)?',
-    '(?<=^|[,.!၊] ?)(?:အိုကေ|ဟုတ်ပြီ|ကောင်း(?:ပါ)?ပြီ|ရပြီ)|(?:အ|ယ)?ခု|ချက်ချင်း|အမြန်(?:ဆုံး)?|မြန်မြန်|ခဏ|ခေတ္တ',
+    `${PARTICLES}|${SIR}|ပါ|(?<=စ)တင်|ရအောင်|လို့ရ(?:ပါ)?ပြီ|စမ်း(?=ပါ|ကွာ?|[!။]*$)`,
+    // Only after a verb: "ထားလိုက်ပါတော့" by itself is "never mind", and "အားလုံးကို ထား" leaves them as they are.
+    '(?<!^|[,.!၊] ?|ပါ|လိုက်|တော့|လုံး|ကုန်|ကို|တွေ|များ)ထား|အလုပ်(?=(?:ပြန်|ဆက်)?လုပ်)',
+    `${HELLO_IN_BURMESE}|ကျေးဇူး(?:ပြုပြီး|ပြု၍)?|နော်|ဗျာ?|ကွာ?|ရေ`,
+    `(?<=^|[,.!၊] ?)(?:အိုကေ|ကဲ|ဟုတ်ပြီ|ကောင်း(?:ပါ)?ပြီ|ရပြီ)|${SOON_IN_BURMESE}`,
   ].join('|'),
 )
 /** A face or a hand. Another sign, like a red dot, may say which ones. */
 const GESTURE = /[😀-🙏👍👌]\p{Emoji_Modifier}?/u
 
+/** What they call the tasks in Burmese, where the word that means all of them comes after it. */
+const THINGS = String.raw`\b(?:(?:task|chat|agent)s?|projects|project(?= ?(?:တွေ|များ)))|အလုပ်|အရာ`
 /** "Everything" with what may stand around it, like "all the paused tasks in all projects". `is`: what they are anyway. */
 const everythingThat = (is: string, isInBurmese: string): RegExp => {
   const all = String.raw`all(?: the| of the(?! (?:\w+ )?(?:task|chat|agent)\b))?(?: ${is})?(?: (?:tasks?|chats?|agents?|projects|things|work)\b)?`
-  const things = String.raw`\b(?:(?:task|chat|agent)s?|projects|project(?= ?(?:တွေ|များ)))|အလုပ်|အရာ`
+  // "Go on with everything", but not "all tasks with all agents", nor "Wait for all tasks", which asks for no pause.
+  const beside = String.raw`(?<!\b(?:wait|hold on|hang on) )(?:across|for|from|in|of|on|(?<=\b(?:on|ahead|going|continue) )with) `
   return wordsOf(
-    `(?:(?:across|for|from|in|of|on|with) )?(?:everything|everyone|every (?:task|project|agent|one)|the whole app|${all})(?:(?: (?:that|which)(?:'s| is| are| was| were))? ${is})?`,
-    String.raw`${isInBurmese}(?:(?:${things}) ?(?:တွေ|များ)?(?:ကို)?)?(?:အားလုံး|အကုန်(?:လုံး)?)|\bapp ?(?:တစ်|တ)ခုလုံး`,
+    `(?:${beside})?(?:everything|everyone|every (?:task|project|agent|one)|the whole app|${all})(?:(?: (?:that|which)(?:'s| is| are| was| were))? ${is})?`,
+    String.raw`(?:(?:${isInBurmese}) ?(?:တွေ|များ)?(?:ကို)?)?(?:(?:${THINGS}) ?(?:တွေ|များ)?(?:ကို)?)?(?:အားလုံး|အကုန်(?:လုံး)?)|\bapp ?(?:တစ်|တ)ခုလုံး`,
   )
 }
-const ALL_PAUSED = everythingThat(
-  'paused',
-  '(?:ရပ်(?:ထား|နေ|ခဲ့|လိုက်)*(?:တာ|(?:တဲ့|သော|သည့်)(?:ဟာ|ကောင်)?) ?(?:တွေ|များ)?(?:ကို)?)?',
-)
+/** Only how they are now. "ရပ်လိုက်တာတွေ" and "ရပ်ခဲ့တာတွေ" are those that somebody paused at some time. */
+const ALL_PAUSED = everythingThat('paused', String.raw`\bpaused\b|ရပ်(?:ထား|နေ)(?:တာ|(?:တဲ့|သော|သည့်)(?:ဟာ|ကောင်)?)`)
 /** "All running tasks" is less than "Pause all", after which nothing else begins either, so here nothing stands for `is`. */
-const ALL = everythingThat('(?!)', '')
+const ALL = everythingThat('(?!)', '(?!)')
 
-/** "Vecdo Bot" where it says whose tasks they mean, and not whom they write to. */
-const OF_THE_BOT =
-  /(?<=[\p{L}\p{M}\p{N}] )(?<!\b(?:hey|hi|hello|ok|okay|please|thanks|dear) )vecdo bot|vecdo bot(?= (?:tasks?|chats?|agents?|work)\b| ?အလုပ်)/giu
+/** Known words that may say which ones after all, by where they stand. In Burmese that comes before what it is about. */
+const WHICH = new RegExp(
+  [
+    // "All tasks paused right now", also with "in all projects" in between.
+    String.raw`\bpaused(?: (?:across|for|from|in|of|on)(?: \w+){1,3})?[ (–—-]{1,3}(?:just(?: (?:${SOON}))?|${SOON})\b`,
+    String.raw`\bpaused[ (–—-]{0,3}(?:${SOON_IN_BURMESE})`,
+    // "အခု ရပ်လိုက်တာတွေ" are those paused just now, "ပြန်ရပ်ထားတာတွေ" those paused again, "ရှင် ရပ်ထားတာတွေ" those that you paused.
+    String.raw`(?:\b(?:${SOON})|(?:${SOON_IN_BURMESE})(?:${PARTICLES}|ပါ|ထား|အားလုံး|အကုန်(?:လုံး)?){0,3}|(?:${PARTICLES}|${SIR}){1,3}) ?(?:paused\b|ရပ်(?:ထား|နေ|သွား|ခဲ့|လိုက်)*(?:တာ|တဲ့|သော|သည့်))`,
+    // "အခု task တွေ" are also the tasks of now, and "ရှင့် task တွေ" are yours.
+    `(?:(?:အ|ယ)?ခု|အမြန်(?:ဆုံး)?|${SIR}) ?(?:${THINGS})(?= ?(?:တွေ|များ)?(?:ကို)?(?:အားလုံး|အကုန်))`,
+    // "All tasks on hold", but not "Put all tasks on hold".
+    String.raw`\bon hold\b(?<!\bput (?:all|every).{0,60})`,
+  ]
+    .join('|')
+    .normalize('NFC'),
+  'gu',
+)
+
+/**
+ * "Vecdo Bot" where they surely write to it: after a greeting, and at the beginning or the end of what they say. Elsewhere
+ * it may say whose tasks they mean, as "Vecdo Bot ရပ်ထားတာတွေ" are also those that it paused.
+ */
+const TO_THE_BOT = new RegExp(
+  [
+    String.raw`vecdo bot(?<=(?:\b${HELLO}|${HELLO_IN_BURMESE})\s*@?vecdo bot)`,
+    String.raw`vecdo bot(?<=(?:^|[,.!?၊။]|\b(?:ok|okay|alright|please|pls|plz|now|so)|ပါ|ကေ|ပြီး?|နော်)\s*@?vecdo bot)(?=[^\S\n]*(?:$|\n|[^\p{L}\p{M}\p{N}\s]|ရေ|ကျေးဇူးပြု|(?!(?:all|every\w*|the|paused|tasks?|chats?|agents?|projects?|things|work)\b)[a-z]))`,
+  ]
+    .join('|')
+    .normalize('NFC'),
+  'gu',
+)
 
 /** What the engine does not know of a sentence, from its first to its last letter, or all of it with a name in it. */
 function unknownIn({ said: words, isNamed }: Sentence, names: readonly string[], known: RegExp): string[] {
   const said = words.replace(/\s+/g, ' ')
-  // "Run them again" is about some that they spoke of.
-  const rest = said.replace(known, (one) => (/\b(?:it|them)\b/.test(one) ? one : ' '.repeat(one.length)))
+  const rest = said
+    .replace(WHICH, (one) => '□'.repeat(one.length))
+    // "Run them again" is about some that they spoke of.
+    .replace(known, (one) => (/\b(?:it|them)\b/.test(one) ? one : ' '.repeat(one.length)))
   const found = /[\p{L}\p{M}\p{N}\p{S}](?:.*[\p{L}\p{M}\p{N}\p{S}])?/u.exec(rest)
   if (found) return [said.slice(found.index, found.index + found[0].length)]
   // A project may be called "App", which is too short for `isNamed`.

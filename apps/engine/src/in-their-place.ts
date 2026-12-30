@@ -303,7 +303,7 @@ export class InTheirPlace {
       exact: safeJson(params, undefined, canonical),
       facts: [
         ...this.#facts(turn, row, this.#thingsIn(params), was),
-        ...(row.takes ? this.#taken(row, params) : this.#others(things)),
+        ...(row.takes ? [TO_ITSELF, ...this.#taken(row, params)] : this.#others(things)),
         ...timesIn(params),
         ...known,
         ...answered.facts,
@@ -618,6 +618,10 @@ const targetOf = (
 
 /** How many letters the check reads of what their words answer: its end, where an agent asks. */
 const ANSWER = 1_500
+
+/** What the check cannot know of "Vecdo Bot, resume all", where the comma is missing. */
+const TO_ITSELF =
+  'They wrote this to Vecdo Bot itself, so its name there may only be whom they speak to. It may also say whose tasks they mean.'
 
 /** How many names of other tasks the check gets, and how many steps that were done for the same words. */
 const OTHERS = 40

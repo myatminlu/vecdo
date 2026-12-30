@@ -614,6 +614,8 @@ test('of words that may mean fewer than all the check sees which tasks it takes,
   const told = no.checked.mock.calls[0]?.[1] as (Told & { what: string }) | undefined
   expect(told?.what).toMatch(/^Let paused tasks go on: all of them, in every project/)
   expect(told?.facts.join('\n')).toMatch(/which it takes: 2\n[\s\S]*which it leaves alone: 0$/m)
+  // "Vecdo Bot" at the beginning of their words is most often only whom they write to, which the check cannot know.
+  expect(told?.facts.join('\n')).toContain('They wrote this to Vecdo Bot itself')
   expect(may).toMatchObject({
     how: 'write',
     why: expect.stringContaining('also wrote “started today”, which may mean'),
