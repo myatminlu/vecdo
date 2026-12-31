@@ -3,13 +3,21 @@ package dev.vecdo.thisphone
 import android.app.LocaleManager
 import android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
 import android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+import android.graphics.Color.TRANSPARENT
 import android.net.Uri
 import android.os.Build
 import android.os.LocaleList
 import android.provider.OpenableColumns.DISPLAY_NAME
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.interfaces.ExtraWindowEventListener
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -22,10 +30,24 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * What only the system can do for Vecdo: the language of this app in the settings of the phone, the key that closes what
- * waits here, and the picture of the app that the list of apps keeps.
+ * waits here, the bars of the phone over the app, and the picture of it that the list of apps keeps.
  */
 class ThisPhoneModule : Module() {
   private var hides = false
+  /** Until the app has said it, the bars are as the phone wants them. */
+  private var dark: Boolean? = null
+
+  /** The windows that stand over the one of the app, like that of the lock. */
+  private val over = mutableSetOf<Window>()
+  private val opens = object : ExtraWindowEventListener {
+    override fun onExtraWindowCreate(window: Window) {
+      over += window
+      showBars(window)
+    }
+    override fun onExtraWindowDestroy(window: Window) {
+      over -= window
+    }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("ThisPhone")
@@ -60,6 +82,12 @@ class ThisPhoneModule : Module() {
       nameOf(file)
     }
 
+    // The clock and the buttons of the phone lie over the app, so they follow what it shows there and not the phone.
+    Function("setDark") { dark: Boolean ->
+      this@ThisPhoneModule.dark = dark
+      showBars()
+    }
+
     // The system takes its picture of the app for the list of apps by itself, so it is told beforehand not to.
     Function("hideInSwitcher") { hides: Boolean ->
       this@ThisPhoneModule.hides = hides
@@ -67,6 +95,14 @@ class ThisPhoneModule : Module() {
     }
     OnActivityEntersForeground {
       hide()
+      showBars()
+    }
+
+    OnCreate {
+      react()?.addExtraWindowEventListener(opens)
+    }
+    OnDestroy {
+      react()?.removeExtraWindowEventListener(opens)
     }
   }
 
@@ -86,7 +122,8 @@ class ThisPhoneModule : Module() {
     for (right in files.persistedUriPermissions) {
       val read = if (right.isReadPermission) FLAG_GRANT_READ_URI_PERMISSION else 0
       val write = if (right.isWritePermission) FLAG_GRANT_WRITE_URI_PERMISSION else 0
-      files.releasePersistableUriPermission(right.uri, read or write)
+      // One that is gone meanwhile must not end the app, which does this when it begins.
+      runCatching { files.releasePersistableUriPermission(right.uri, read or write) }
     }
   }
 
@@ -99,11 +136,36 @@ class ThisPhoneModule : Module() {
     }
   }
 
+  private fun react() = appContext.reactContext as? ReactContext
+
+  private fun showBars() {
+    val activity = appContext.currentActivity as? ComponentActivity ?: return
+    val dark = dark ?: return
+    activity.runOnUiThread {
+      activity.enableEdgeToEdge(
+        SystemBarStyle.auto(TRANSPARENT, TRANSPARENT) { dark },
+        SystemBarStyle.auto(BEHIND_BLACK, BEHIND_WHITE) { dark },
+      )
+      over.forEach(::showBars)
+    }
+  }
+  private fun showBars(window: Window) {
+    val light = !(dark ?: return)
+    WindowCompat.getInsetsController(window, window.decorView).run {
+      isAppearanceLightStatusBars = light
+      isAppearanceLightNavigationBars = light
+    }
+  }
+
   /** `null` before Android 13, where an app has no language of its own in the settings. */
   private fun languages(): LocaleManager? =
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) null
     else appContext.reactContext?.getSystemService(LocaleManager::class.java)
 }
+
+/** What is behind the buttons of the phone before Android 10, as later ones draw it by themselves. */
+private const val BEHIND_BLACK = 0xe6ffffff.toInt()
+private const val BEHIND_WHITE = 0x801b1b1b.toInt()
 
 private class NoKey : CodedException("This phone has no key")
 private class NoFile : CodedException("There is no such file")

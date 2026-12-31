@@ -13,3 +13,9 @@ android {
     versionName "1.0.0"
   }
 }
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+  // The one that the app has anyway, from `expo-image-picker`.
+  implementation 'androidx.activity:activity:1.11.0'
+}
