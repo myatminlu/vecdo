@@ -15,7 +15,7 @@ import { plainYes } from './plain-yes.ts'
 import { isInside } from './platform.ts'
 import { type Push, unsaidOf } from './pushes.ts'
 import { taskGoesBy } from './references.ts'
-import { ownRepository, remotesOf, repositoriesIn, repositoryNamed } from './remotes.ts'
+import { ownRepository, remotesOf, repositoriesOf, repositoryNamed } from './remotes.ts'
 import {
   namesFile,
   namesPlace,
@@ -28,6 +28,7 @@ import {
   speaksOf,
 } from './step-names.ts'
 import type { ShownStep, Store } from './store.ts'
+import type { NamedPull } from './their-merges.ts'
 import { lastNo } from './their-no.ts'
 import { areApart, factsOfPush, type KnownPush, knownPushes, whyNotPushed } from './their-pushes.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
@@ -164,7 +165,7 @@ export interface TheirStep {
   /** What else the engine knows, like why it did not merge itself, or that nothing takes it back. */
   facts?: readonly string[]
   /** Of a merge that is not of the task's own pull request: only words that name that one count (their-merges.ts). */
-  named?: { number: number; repo: string | null } | null
+  named?: NamedPull | null
   /** Of a merge, what came to it after they wrote something at these times, for the check. `null`: nothing did. */
   since?: ((times: readonly number[]) => Promise<string | null>) | null
   /** Their order to finish everything covers it, as standing-order.ts found. */
@@ -577,15 +578,16 @@ export class TheirWords {
       folders: [...folders, project.path],
       folder: resolve(workspace.path, step.folder ?? '.'),
       names: [project.name],
-      repositories: copies.map(({ repository }) => repository),
+      // Which one of those in the folder of the project it is, words have to say with the pull request itself (`only`).
+      repositories: [
+        ...copies.map(({ repository }) => repository),
+        ...(named?.isInFolder && named.repo !== null ? [repositoryNamed(named.repo)] : []),
+      ],
       remotes: folders.flatMap((path) => remotesOf(path)),
     }
     const places = beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs)
     const { all: pushes, isAll, isHeld } = step.pushes ?? { all: [], isAll: false, isHeld: false }
-    // The repositories in a folder without git of its own are of the project too, where no agent of it can have put one.
-    const isTheirs = isHeld && project.access !== 'full' && !project.computer
-    const isApart = !folders.some((path) => isInside(path, project.path) || isInside(project.path, path))
-    const inside = isTheirs && isApart ? repositoriesIn(project.path) : []
+    const inside = repositoriesOf(project, folders, isHeld)
     const wide = { ...own, repositories: [...own.repositories, ...inside.map(({ repository }) => repository)] }
     return {
       names,
@@ -883,7 +885,9 @@ export class TheirWords {
           ...{ own, typed: byHand, byHand, picks: labels, wrote: note, about: [] },
           shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
           ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
-          exchanges: [{ asked: [asked], typed: byHand, picks: labels }],
+          exchanges: [
+            { asked: [asked], typed: byHand, picks: labels, means: picks.map(({ means }) => means).join('') },
+          ],
         }
         const only = isSigned ? {} : { onlyBack: 'notSigned' as const }
         return [{ id, at, text: `${title} — ${answer}`, ...whose, ...only, byVoice: false, chatId, isToAnother: false }]
@@ -944,6 +948,14 @@ export class TheirWords {
     const set = this.setBefore(chatId, step)
     const byNumber = written.filter((one) => !one.isShown && counts.only?.isBare(one)).map(({ at }) => clock(at))
     const merges = step.named?.repo ? null : pullOf(step.line)
+    // A question with nothing in it but whether that one is merged makes nothing less than it is, and of a step that Vecdo
+    // had shown them they read all of it there.
+    const answers = written.flatMap(({ exchanges }) => exchanges.filter(({ asked }) => asked.length > 0))
+    const agreed = answers
+      .flatMap((one) => mergesAgreed({ ...one, after: undefined }) ?? [])
+      .filter(({ pulls }) => merges !== null && pulls.includes(merges))
+    const isTold =
+      answers.length === 0 || agreed.some(({ isAlone }) => isAlone) || written.some(({ isShown }) => isShown)
     return [
       `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
       taskGoesBy(this.#store, chatId),
@@ -979,6 +991,7 @@ export class TheirWords {
           ]
         : []),
       ...(merges === null ? [] : written.flatMap((one) => agreedFacts(one, merges))),
+      ...(mergeOf(step.line) === null || isTold ? [] : [notTold(agreed.length > 0)]),
       ...(unnamed.length > 0
         ? [
             `The owner's newest words do not name these parts of the step, which are not the task's own: ${unsaid.join(', ')}${more > 0 ? `, and ${more} more` : ''}. The answer is "yes" only when it is plain that they meant exactly these.`,
@@ -1407,6 +1420,18 @@ function standsAlone(text: string, number: string): boolean {
     (at) => !isPart(text[at], text[at + 1]),
   )
 }
+
+/**
+ * What a check is told of a merge where they agreed to something that an agent had put in words of its own: these may
+ * leave out what matters most, and what the engine knows of the merge they had not before them. `isAgreed`: the question
+ * itself was plain, and more stood beside it.
+ */
+const notTold = (isAgreed: boolean): string =>
+  `Where ${
+    isAgreed
+      ? 'what an agent wrote beside its question makes less of this merge than it is, like that it only changes a text'
+      : 'the owner only agreed to what an agent had asked, and that does not say that something goes live with this merge, or makes less of it than it is'
+  }, the owner was not told of that. The answer is then "yes" only when other words of theirs show that they know it, like an order to bring it to production.`
 
 /** What a check is told of a message that agreed to what an agent had asked, for the merge of a pull request. */
 function agreedFacts({ at, exchanges }: Said, pull: number): string[] {

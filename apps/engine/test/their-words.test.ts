@@ -1326,6 +1326,38 @@ test('a yes to something else than this merge lets it go nowhere, and nothing of
   expect([far.isAsked, far.why]).toEqual([false, expect.stringContaining('do not name pull request #12 of you/other')])
 })
 
+test('what an agent asked in words of its own may leave out that something goes live, and the check hears that', async () => {
+  const notTold = 'or makes less of it than it is, the owner was not told of that'
+  const beside = 'what an agent wrote beside its question makes less of this merge than it is'
+  const plain = 'PR #12 ကို main ထဲ merge လုပ်မလား?'
+  const factsAfter = async (more: Parameters<typeof setup>[0], named: TheirStep['named'] = null) =>
+    (await mergedAfter(more, named)).told?.facts.join('\n') ?? ''
+  for (const named of [null, OF_ANOTHER])
+    for (const [name, way] of Object.entries(WAYS)) {
+      // Nothing stands there but what the whole sentence of theirs has too.
+      expect(await factsAfter(way(plain, 'yes'), named), name).not.toContain('the owner was not told of that')
+      // Of a question that is plain by itself only what stands beside it can make less of it.
+      const more = await factsAfter(way(`${plain} စာလုံးပေါင်း ပြင်တာပါပဲ`, 'yes'), named)
+      expect([more.includes(beside), more.includes(notTold)], name).toEqual([true, false])
+      const worded = await factsAfter(way('PR #12 (စာလုံးပေါင်း ပြင်တာ) ကို main ထဲ merge လုပ်မလား?', 'yes'), named)
+      expect([worded.includes(beside), worded.includes(notTold)], name).toEqual([false, true])
+    }
+  // What a card says of the choice that they picked stands beside its question as well.
+  const picked = (more: object) => ({
+    answered: { [CHAT]: [answered(plain, 'yes', { options: [{ label: 'yes', ...more }] })] },
+  })
+  expect(await factsAfter(picked({}))).not.toContain('the owner was not told of that')
+  expect(await factsAfter(picked({ description: 'စာလုံးပေါင်း ပြင်တာပါပဲ' }))).toContain(beside)
+  // Of a pull request of another repository its question has the name of that too, which may be any words.
+  const elsewhere = { number: 12, repo: 'me/shop_backend' }
+  const asks = 'shop backend ရဲ့ PR #12 ကို main ထဲ merge လုပ်မလား?'
+  expect(await factsAfter(WAYS['a point of its answer']?.(asks, 'yes') ?? {}, elsewhere)).toContain(notTold)
+  // Who says it themselves only agreed to nothing.
+  const typed = { [CHAT]: [word('PR #12 ကို main ထဲ merge လုပ်ပါ', NOW - HOUR, { seq: 1 })] }
+  const facts = await factsAfter({ words: typed, said: { [CHAT]: [`${plain} စာလုံးပေါင်း ပြင်တာပါပဲ`] } })
+  expect(facts).not.toContain('the owner was not told of that')
+})
+
 test('what agents wrote after their question the check reads with it, and what they agreed to before stays known', async () => {
   const asks = 'PR #12 ကို merge လုပ်မလား?'
   const said = { [CHAT]: [asks, 'Shop is ready to go live.'] }

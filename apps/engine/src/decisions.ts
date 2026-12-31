@@ -852,10 +852,13 @@ export class Decisions {
       const looks = isIn && !unmerged?.startsWith(CHANGES_RIGHTS)
       const rights = looks ? await this.#widens?.ofLine(turn, detail, dialectOf(command, shell)) : null
       if (!isThere()) throw new TurnEnded()
-      // What it merges GitHub says, and not the line: exactly that is what their words have to ask for.
-      const merges = open.some(({ title }) => MERGES.has(title)) && this.#words.may(turn, step)
-      const how = { folder: at, dialect: dialectOf(command, shell), isLive: unmerged === null || stays !== null }
+      // What it merges GitHub says, and not the line: exactly that is what their words have to ask for. Whatever they
+      // wrote, what they are shown of it has to say all that speaks against it, so that one yes to that is enough.
+      const merges = open.some(({ title }) => MERGES.has(title))
+      const isLive = unmerged === null || stays !== null
+      const how = { folder: at, dialect: dialectOf(command, shell), isLive, isHeld: guarded }
       const merge = merges ? await this.#theirMerges?.look(turn, detail, how) : null
+      if (!isThere()) throw new TurnEnded()
       if (merge && 'told' in merge) return { allowed: false, message: merge.told, instead: 'way' }
       // What goes out from the main branch their order to finish everything may cover, without a word of what it is.
       const out = merge

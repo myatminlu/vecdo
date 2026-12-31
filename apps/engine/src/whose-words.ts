@@ -47,6 +47,8 @@ export interface Exchange {
   asked: string[]
   typed: string
   picks: string[]
+  /** What was said there of what they picked. */
+  means?: string | undefined
   /** What agents wrote there after it and before the answer, which that may be to instead. */
   after?: string | undefined
 }
@@ -648,7 +650,7 @@ export function whoseWords(
   // What they only picked is all of an answer, or a line of it, where a line that nobody knows stands below.
   const picks: string[] = []
   /** What they picked, by the sign that holds it. */
-  const picked = new Map<string, string>()
+  const picked = new Map<string, Offered>()
   rest = rest.replace(ANSWERS, (all, sign: string, answer: string) => {
     const { n = 0, choices } = answers.get(sign) ?? {}
     const lines = [answer.trim(), answer.trimStart().split('\n', 1).join().trimEnd()]
@@ -662,7 +664,7 @@ export function whoseWords(
     held.set(sign, toThis(what, pickedOf([choice])))
     const words = other(label)
     const pick = hold({ shown: quoted(words), own: words, typed: words, byHand: ' ' })
-    picked.set(pick, label)
+    picked.set(pick, choice)
     return `${sign}${answer.slice(0, at)}${pick}${answer.slice(at + label.length)}`
   })
   const runs = runsIn(rest, before)
@@ -685,8 +687,12 @@ export function whoseWords(
     if (n !== undefined) exchanges.push({ asked: [to[n] ?? ''], typed: '', picks: [] })
     const last = exchanges.at(-1)
     if (!last || n !== undefined) continue
-    if (picked.has(part)) last.picks.push(picked.get(part) ?? '')
-    else last.typed += held.get(part)?.own ?? part
+    const pick = picked.get(part)
+    if (!pick) last.typed += held.get(part)?.own ?? part
+    else {
+      last.picks.push(pick.label)
+      if (pick.means.trim()) last.means = [last.means ?? '', pick.means].join(' ').trim()
+    }
   }
   return {
     ...{ shown: filled('shown'), own: filled('own'), typed: filled('typed'), byHand: filled('byHand') },

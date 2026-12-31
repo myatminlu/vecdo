@@ -172,14 +172,20 @@ const allOf = (merged: readonly Merged[]): Merged => ({
   isMerge: merged.every(({ isMerge }) => isMerge),
 })
 
-/** To whose merge they surely agreed with an answer. `isAll`: and maybe to more. `null`: nobody can tell it here. */
-export function mergesAgreed({ asked, typed, picks, after }: Exchange): (Merged & { isAll: boolean }) | null {
+/** Whether nothing stands in such a question but that: what stands beside it may make less of it. */
+const isAlone = (text: string): boolean => mergedIn(withDigits(folded(text)).trim(), SAYING) !== null
+
+/** `isAll`: they maybe agreed to more. `isAlone`: nothing else stands in what they agreed to. */
+type Agreed = Merged & { isAll: boolean; isAlone: boolean }
+
+/** To whose merge they surely agreed with an answer. `null`: nobody can tell it here. */
+export function mergesAgreed({ asked, typed, picks, means, after }: Exchange): Agreed | null {
   if (after) return null
   const said = [...picks, typed].filter((one) => one.trim() !== '')
   // A choice may say by itself what it merges.
   const [pick = ''] = said.length === 1 ? picks : []
   const picked = mergesAsked(pick)
-  if (picked?.isMerge) return { ...picked, isAll: false }
+  if (picked?.isMerge) return { ...picked, isAll: false, isAlone: !means && [...asked, pick].every(isAlone) }
   const how = said.flatMap((one) => agrees(one) ?? [])
   const all = asked.flatMap((one) => mergesAsked(one) ?? [])
   if (how.length === 0 || how.length < said.length || all.length === 0 || all.length < asked.length) return null
@@ -187,7 +193,8 @@ export function mergesAgreed({ asked, typed, picks, after }: Exchange): (Merged 
   const isMerge = merged.isMerge || how.some((one) => one.isMerge)
   // Who answers with another branch than they were asked about wants something else.
   const isElsewhere = how.some(({ branches }) => branches.some((branch) => !merged.branches.includes(branch)))
-  return isMerge && !isElsewhere ? { ...merged, isMerge, isAll: how.some((one) => one.isAll) } : null
+  if (!isMerge || isElsewhere) return null
+  return { ...merged, isMerge, isAll: how.some((one) => one.isAll), isAlone: !means && asked.every(isAlone) }
 }
 
 /**

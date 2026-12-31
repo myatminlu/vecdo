@@ -1,7 +1,11 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
 import { TheirMerges } from '../src/their-merges.ts'
 import { TheirWords } from '../src/their-words.ts'
 import { clock } from '../src/vecdo-bot-board.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // What the engine finds out of a merge before the words of the user may let it go on (their-merges.ts): which one it is,
 // by GitHub and never by the line, and that it is still the same afterwards. How a whole engine goes by it is in
@@ -26,7 +30,8 @@ const pull = (changes: object = {}) => ({
 function setup({
   pr = pull() as ReturnType<typeof pull> | null,
   own = true,
-  origin = `git@github.com:${REPO}.git`,
+  origin = `git@github.com:${REPO}.git` as string | null,
+  project = { path: '/home/me/Shop', access: 'guarded', computer: false },
 } = {}) {
   const now = { pr }
   const github = {
@@ -47,13 +52,17 @@ function setup({
   }
   const found = own && pr ? { kind: 'found', pr, head: pr.headRefOid } : { kind: 'left', why: 'It is another one.' }
   const merges = new TheirMerges({
-    store: { getChat: () => ({ workspaceId: 'w' }), getWorkspace: () => ({ branch: 'vecdo/other' }) } as never,
+    store: {
+      getChat: () => ({ workspaceId: 'w' }),
+      getWorkspace: () => ({ branch: 'vecdo/other', path: '/work/shop', repositories: [], projectId: 'p' }),
+      getProject: () => project,
+    } as never,
     github: github as never,
     workspaces: { origin: async () => origin },
     merging: { find: async () => found as never },
   })
-  const look = (line = WHOLE, how: { folder?: string; isLive?: boolean } = {}) =>
-    merges.look(TURN, line, { folder: null, dialect: 'sh', isLive: false, ...how })
+  const look = (line = WHOLE, how: { folder?: string; isLive?: boolean; isHeld?: boolean } = {}) =>
+    merges.look(TURN, line, { folder: null, dialect: 'sh', isLive: false, isHeld: true, ...how })
   return { merges, github, now, look }
 }
 
@@ -202,6 +211,34 @@ test('one that is not of the task has to be named, also with its repository', as
   // The address counts more than the option for gh, so it does here.
   expect(github.pullRequestOf).toHaveBeenLastCalledWith('you/tools', '12')
   expect(await look(`${address} --repo ${REPO}`)).toMatchObject({ named: { number: 12, repo: 'you/tools' } })
+})
+
+test('one of a repository in the folder of the project is told as that, where no agent can have put it there', async () => {
+  const path = temporaryFolder()
+  const backend = join(path, 'backend')
+  mkdirSync(backend)
+  temporaryRepository(backend)
+  execFileSync('git', ['-C', backend, 'remote', 'add', 'origin', 'git@github.com:me/shop_backend.git'])
+  const guarded = { path, access: 'guarded', computer: false }
+  const said = async (repo: string, { isHeld = true, project = guarded } = {}) => {
+    const looked = await setup({ origin: null, own: false, project }).look(WHOLE.replace(REPO, repo), { isHeld })
+    if (!('facts' in looked)) throw new Error('not looked at')
+    return { named: looked.named, isTold: looked.facts[0]?.includes('is one of the repositories in the folder of the') }
+  }
+  const [repo, theirs] = ['me/shop_backend', 'you/shop_backend'] as const
+  expect(await said(repo)).toEqual({ named: { number: 12, repo, isInFolder: true }, isTold: true })
+  expect(await said(theirs)).toEqual({ named: { number: 12, repo: theirs }, isTold: false })
+  // An agent that nothing holds may have put it there, and then words have to name it as any other.
+  const others = { named: { number: 12, repo }, isTold: false }
+  expect(await said(repo, { isHeld: false })).toEqual(others)
+  expect(await said(repo, { project: { ...guarded, access: 'full' } })).toEqual(others)
+  expect(await said(repo, { project: { ...guarded, computer: true } })).toEqual(others)
+  // Two that are called the same: the name alone says of neither that it is the one.
+  const copy = join(path, 'copy')
+  mkdirSync(copy)
+  temporaryRepository(copy)
+  execFileSync('git', ['-C', copy, 'remote', 'add', 'origin', `https://github.com/${theirs}.git`])
+  for (const one of [repo, theirs]) expect(await said(one)).toEqual({ named: { number: 12, repo: one }, isTold: true })
 })
 
 test('what is merged or closed, or what GitHub does not say, is never merged by words', async () => {

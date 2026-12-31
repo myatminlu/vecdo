@@ -1,6 +1,8 @@
 import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { Project } from '@vecdo/protocol'
 import { repositoryOf } from './github.ts'
+import { isInside } from './platform.ts'
 
 // Which repositories on a server belong to a folder, from the settings of its git. They are only read, no git starts for
 // it, and what cannot be read has none.
@@ -87,6 +89,19 @@ export function repositoriesIn(path: string): { folder: string; repository: stri
     const repository = entry.isDirectory() && hasOwnGit(folder) ? ownRepository(folder) : null
     return repository === null ? [] : [{ folder, repository }]
   })
+}
+
+/**
+ * The same as repositories of the project itself, for what a task of it wants: only where no agent of the project can have
+ * put one there, because the data guard holds them all (`isHeld`: that of this task too) and its `folders` lie elsewhere.
+ */
+export function repositoriesOf(
+  { path, access, computer }: Pick<Project, 'path' | 'access' | 'computer'>,
+  folders: readonly string[],
+  isHeld: boolean,
+): ReturnType<typeof repositoriesIn> {
+  const isApart = !folders.some((folder) => isInside(folder, path) || isInside(path, folder))
+  return isHeld && access !== 'full' && !computer && isApart ? repositoriesIn(path) : []
 }
 
 /** Whether the git of a folder, with its settings, lies in it and nowhere else. */
