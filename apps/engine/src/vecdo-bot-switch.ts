@@ -21,7 +21,7 @@ import type { Move as Moved, Switched, Switching } from './switching.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { alike, loginNamed, modelNamed } from './vecdo-bot-named.ts'
-import { isOwners } from './vecdo-bot-owner.ts'
+import { isOwners, mayAsk } from './vecdo-bot-owner.ts'
 import { botRules, closedFor, type LoginRules } from './vecdo-bot-rules.ts'
 
 // The user writes to Vecdo Bot that tasks are to go on with another login, model or effort, and it is done at once, as
@@ -254,7 +254,7 @@ export class BotSwitches {
   #mustBeNew(turn: Turn): void {
     const after = this.#takenBackAt(turn)
     if (after === null) return
-    if (!this.#store.eventsOf(turn.id).some(({ at, event }) => isOwners(event) && at > after))
+    if (!this.#store.eventsOf(turn.id).some(({ at, event }) => mayAsk(event) && at > after))
       throw new BotRefused(
         'The owner took the last switch back after they wrote this. Only what they write now counts.',
       )

@@ -33,5 +33,5 @@ export const lastNo = (store: Knows, chatIds: readonly string[]): number =>
   Math.max(lastRefusal(store, chatIds), ...chatIds.map((chatId) => store.stoppedByUser(chatId)))
 
 /** Whether the user refused something in a chat and has written nothing there since. */
-export const hasRefused = (store: Pick<Store, 'listDecisions' | 'ownerWords'>, chatId: string): boolean =>
-  lastRefusal(store, [chatId]) > (store.ownerWords(chatId, 1).at(-1)?.at ?? 0)
+export const hasRefused = (store: Pick<Store, 'listDecisions' | 'lastWordAt'>, chatId: string): boolean =>
+  lastRefusal(store, [chatId]) > store.lastWordAt(chatId)

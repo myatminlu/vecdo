@@ -89,7 +89,7 @@ import {
   UNREADABLE,
 } from './policy.ts'
 import { arePublic, type Lookup, systemLookup } from './public-address.ts'
-import type { Teaches } from './schema.ts'
+import type { OnPhone, PhoneWords, Teaches } from './schema.ts'
 import { isOnlyUnread, scriptsIn } from './script-for-task.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import { MOST_SHOWN, TOO_LONG, unseenIn } from './seen-lines.ts'
@@ -643,6 +643,7 @@ export class Decisions {
       detail: `${name} is added in Vecdo, but the account ${login} of ${cli} has not signed in to it yet. Your browser opens ${name}: choose Allow access there. The agent goes on by itself when you are done.`,
       options: [yes, no].map((label) => ({ label, description: null })),
       multiple: false,
+      onPhone: { title: `An account has to sign in to ${name}`, rest: 'Your computer says which account.' },
     }
     const id = randomUUID()
     const answer = await orJudgedAgain(
@@ -674,7 +675,14 @@ export class Decisions {
       label: option,
       description: null,
     }))
-    const decision = { category: 'spend' as const, title, detail, options, multiple: false }
+    const onPhone = {
+      title:
+        allowed > 0
+          ? 'This task has spent what you allowed with an API key. May it spend more?'
+          : 'Use an API key for this task, which costs money?',
+      rest: 'Your computer says which key and how much.',
+    }
+    const decision = { category: 'spend' as const, title, detail, options, multiple: false, onPhone }
     return amountIn(await this.#wait(turn, decision, [{ category: 'spend' }], id, null, theirsOf(spendFate(label))))
   }
 
@@ -778,11 +786,14 @@ export class Decisions {
       const why = first.never ? `${sentence(first.never)}.` : first.notAlone || first.goes ? NOT_ALONE : NOT_EXACT
       backup = { kept: false, text: why }
     }
+    const words = { title: first.title, detail, about: aboutOf(about) }
+    // Its words name a folder that the engine found, so a phone is told them without it.
+    const place = first.onPhone ? { consequence: first.onPhone, rest: 'Your computer says where the folder is.' } : null
     const decision = {
-      ...{ category: first.category, title: first.title, detail },
-      about: aboutOf(about),
-      also: line.also,
+      ...{ category: first.category, ...words, also: line.also },
       consequence: [stays, first.consequence].filter(Boolean).join(' ') || null,
+      onPhone:
+        place || stays ? keptOnPhone({ consequence: first.consequence ?? null, ...words, ...place }, stays) : null,
     }
     // What could be kept, but was not, is the user's too. Why it was not stands beside it, in `backup`.
     const itsFate = fate && (theirsOf(fate) ?? critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE))
@@ -1282,18 +1293,19 @@ export class Decisions {
 
   /**
    * Asks before an agent uses a tool of an MCP server that may change or delete something, or that says it only reads
-   * when the server is not trusted. Then `trust` offers to believe the server from now on. `fate`: what becomes of it
-   * with full permission. `alsoFull`: asked also in a project with Full access, which answers everything else of this
-   * kind. `reach`: what the engine knows of what it changes, by which Vecdo Bot may allow it for the user; without it,
-   * only the user does. `exact` and `cut`: what its words do not say, see `Teaches`. `whole`: the tool and all that it was
-   * given, for the log of what was done.
+   * when the server is not trusted. Then `trust` offers to believe the server from now on. `onPhone`: what a phone of the
+   * user is told of it, which has to be said each time, so that nobody forgets it. `fate`: what becomes of it with full
+   * permission. `alsoFull`: asked also in a project with Full access, which answers everything else of this kind.
+   * `reach`: what the engine knows of what it changes, by which Vecdo Bot may allow it for the user; without it, only the
+   * user does. `exact` and `cut`: what its words do not say, see `Teaches`. `whole`: the tool and all that it was given,
+   * for the log of what was done.
    */
   allowTool(
     turn: Turn,
     title: string,
     detail: string,
     trust: { server: string; trust: () => void } | null,
-    { alsoFull = false, ...more }: Pick<Asking, 'exact' | 'cut'> & Reaching,
+    { onPhone, alsoFull = false, ...more }: { onPhone: OnPhone } & Pick<Asking, 'exact' | 'cut'> & Reaching,
   ): Promise<Permission> {
     const extra = trust && {
       label: trustLabel(trust.server),
@@ -1301,7 +1313,7 @@ export class Decisions {
         'Believe what it says about its tools: those it marks as only reading run without asking from now on.',
       chosen: trust.trust,
     }
-    return this.#allow(turn, { category: 'tool', title, detail, about: null }, { extra, alsoFull, ...more })
+    return this.#allow(turn, { category: 'tool', title, detail, about: null, onPhone }, { extra, alsoFull, ...more })
   }
 
   /**
@@ -1320,7 +1332,9 @@ export class Decisions {
     const covers = `everything agents do on ${site} in the browser`
     const id = randomUUID()
     const consequence = 'Its agent may then use this site until its answer ends, with your sign-ins there.'
-    const decision = { category: 'tool' as const, title, detail, about: null, consequence }
+    // Where a page sent the browser nobody wrote, and an address may name the user, like "?login_hint=".
+    const onPhone = { title, consequence, rest: 'Your computer says which page and for what.' }
+    const decision = { category: 'tool' as const, title, detail, about: null, consequence, onPhone }
     const allowed = await this.#allow(turn, decision, { covering: covers, reach, id, fate: OF_VECDO })
     const watched = allowed.allowed && allowed.by === 'fullPermission'
     return { ...allowed, byBot: this.#store.findDecision(id)?.byBot === true, watched }
@@ -1348,7 +1362,12 @@ export class Decisions {
     if (allowed && staysTheirs(this.#store, turn.chatId, kept, { text: `${title}\n${url}` }) === null) {
       return { allowed: true }
     }
-    const decision = { category: 'tool' as const, title, detail: url, about: null }
+    // A page where they are signed in may write a name, an address or a price on its button.
+    const onPhone = {
+      title: `An agent wants to press something on ${site}`,
+      rest: 'Your computer says what and where.',
+    }
+    const decision = { category: 'tool' as const, title, detail: url, about: null, onPhone }
     return this.#allow(turn, decision, { reach: SITE_ACTS, fate: theirs[0] ?? OF_VECDO, kinds })
   }
 
@@ -1730,11 +1749,11 @@ export class Decisions {
       theirs = { ...theirs, why: [theirs.why, asked && 'why' in asked && asked.why].filter(Boolean).join(' ') }
     if (theirs) theirs = { ...theirs, by: 'words' }
     const decision = { category: 'data' as const, title, detail, about: aboutOf(why), trash: largestFirst }
+    // A phone is told all of it, as of a command: the paths are those that the agent named.
+    const question = { ...decision, options, multiple: false, onPhone: 'same' as const }
     const id = randomUUID()
     const parts: Part[] = [{ category: 'data', why: theirs?.why }]
-    const answer = await orJudgedAgain(
-      this.#wait(turn, { ...decision, options, multiple: false }, parts, id, null, theirs),
-    )
+    const answer = await orJudgedAgain(this.#wait(turn, question, parts, id, null, theirs))
     if (answer === null) return this.moveToTrash(turn, items, why, home)
     const chosen = trashChosen(answer, items)
     if (chosen) return { chosen }
@@ -1816,7 +1835,11 @@ export class Decisions {
    */
   async #allow(
     turn: Turn,
-    decision: Pick<Decision, 'title' | 'detail' | 'about'> & { category: 'tool'; consequence?: string },
+    decision: Pick<Decision, 'title' | 'detail' | 'about'> & {
+      category: 'tool'
+      consequence?: string
+      onPhone: OnPhone
+    },
     how: Pick<Asking, 'extra' | 'covering' | 'id' | 'exact' | 'cut'> & Reaching,
   ): Promise<Permission & { by?: PassedBy }> {
     const { alsoFull = false, spends = false, reach, fate, kinds = [], whole, ...asking } = how
@@ -1868,7 +1891,11 @@ export class Decisions {
     const parts = [{ category, tool: reach, why: theirs?.why, stays: stays ?? undefined }]
     const rules = [{ category, title, rule: null }]
     const consequence = [stays, decision.consequence].filter(Boolean).join(' ')
-    const card = { ...decision, also: [], ...(consequence ? { consequence } : {}) }
+    const { onPhone } = decision
+    const card = {
+      ...{ ...decision, also: [], ...(consequence ? { consequence } : {}) },
+      onPhone: stays ? keptOnPhone(onPhone === 'same' ? { ...decision } : onPhone, stays) : onPhone,
+    }
     const permission = await orJudgedAgain(
       this.#ask(turn, card, rules, { ...asking, parts, theirs, stays: stays !== null }),
     )
@@ -1946,7 +1973,7 @@ export class Decisions {
   async #ask(
     turn: Turn,
     decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about' | 'also'> &
-      Partial<Pick<Decision, 'backup' | 'consequence'>>,
+      Partial<Pick<Decision, 'backup' | 'consequence'>> & { onPhone: OnPhone | null },
     asked: readonly { category: Decision['category']; title: string; rule: string | null; unread?: true }[],
     { parts, afterRefusal = '', extra = null, covering = null, folder = null, id = randomUUID(), ...more }: Asking,
   ): Promise<Permission> {
@@ -2095,7 +2122,9 @@ export class Decisions {
     turn: Turn,
     decision: Pick<Decision, 'category'> &
       Question &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting'>> & {
+        onPhone?: OnPhone | null
+      },
     /** All that it is about, by which the gate of Vecdo Bot tells what the bot may do about it. */
     parts: readonly Part[],
     id: string = randomUUID(),
@@ -2305,6 +2334,16 @@ const withoutNamed = (rights: string): string => rights.replace(NAMED, '').trim(
 
 /** Why something in a line stays with the user, `null` for nothing. */
 const keptIn = ({ stays }: Line): string | null => [...stays.values()][0] ?? null
+
+/**
+ * What a phone is told of a question about something that the user keeps for themselves: that they do, and not why
+ * (`stays`), which is what they set and may name a folder.
+ */
+const keptOnPhone = ({ title, detail, about, consequence, rest }: PhoneWords, stays: string | null): PhoneWords => ({
+  ...{ title, detail, about, consequence },
+  ...(stays ? { rest: [rest, KEPT_FOR_YOU].filter(Boolean).join(' ') } : rest ? { rest } : {}),
+})
+const KEPT_FOR_YOU = 'You keep this kind of step for yourself. Your computer says why.'
 
 /** How a line is judged: see `permit`, and `held` for whether the data guard holds it, `null` without full permission. */
 interface Judging {

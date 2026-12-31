@@ -1,0 +1,6 @@
+{
+  // What starts the page and the pretended computer, and the tests, which draw the phone and so know both.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2024", "DOM", "DOM.Iterable"], "types": ["node", "vite/client"], "jsx": "react-jsx" },
+  "include": ["scripts", "test"]
+}

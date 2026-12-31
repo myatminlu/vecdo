@@ -40,7 +40,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
-import { isOwners } from './vecdo-bot-owner.ts'
+import { mayAsk } from './vecdo-bot-owner.ts'
 import { ANSWER_TOOL, CARD_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 import { quoted } from './whose-words.ts'
 
@@ -299,8 +299,8 @@ export class BotApp {
     const there = this.#placeOf(place, which, task)
     const may = await this.#place.may(turn, 'app.open', { place: there })
     if (may.how !== 'now') throw new BotRefused(may.why)
-    // Nothing moves in front of somebody who wrote nothing, like when a task woke the bot.
-    const asked = this.#store.eventsOf(turn.id).some(({ event }) => isOwners(event))
+    // Nothing moves in front of somebody who wrote nothing, like when a task woke the bot, or who wrote on a phone.
+    const asked = this.#store.eventsOf(turn.id).some(({ event }) => mayAsk(event))
     this.#asksApp(turn, { do: 'open', place: there, asked })
     return `The owner has a button for it in this chat now${asked ? ', and when they look at the chat it opens by itself' : ''}. Say in a sentence what they find there.`
   }

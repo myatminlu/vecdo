@@ -455,19 +455,24 @@ test('a second app waits until an accepted app says it is the user own, and what
   await expect(second.request('project.access', { id: project.id, access: 'full' })).rejects.toMatchObject(REFUSED)
   await expect(second.request('turn.stop', { id })).rejects.toMatchObject(REFUSED)
 
-  // An accepted app adds a device that proved nothing to the engine yet, like a phone, which then is the user's.
-  const phone = appOf(dataDir, 'Phone')
-  const bare: DeviceSigner = { ...phone, prove: async (c) => ({ ...(await phone.prove(c)), introduction: null }) }
+  // An app that proved nothing to the engine comes in no other way: what an accepted app adds without that is a phone,
+  // which has a key of another kind and a door of its own (`phones.test.ts`).
+  const other = appOf(dataDir, 'Other app')
+  const bare: DeviceSigner = { ...other, prove: async (c) => ({ ...(await other.prove(c)), introduction: null }) }
+  const asPhone = { id: other.id, kind: 'phone' as const, name: 'Other app', publicKey: other.publicKey, tied: true }
+  await expect(app.request('device.add', asPhone)).rejects.toThrow('This is not the key of a phone')
+  for (const kind of ['app', 'terminal', undefined]) {
+    await expect(app.request('device.add', { ...asPhone, kind } as never)).rejects.toMatchObject({ code: 'invalid' })
+  }
   expect((await connect(engine, bare)).level).toBe('read')
-  await app.request('device.add', { id: phone.id, name: 'Phone', publicKey: phone.publicKey, tied: true })
-  const onPhone = await connect(engine, bare)
-  expect(onPhone.level).toBe('app')
-  expect(onPhone.device).toMatchObject({ state: 'accepted', addedBy: app.device?.id })
 
   // Only the first app takes over what waits: one that came later brings in nothing that was written in between.
-  const waits = (await onPhone.request('grant.unproven', {})).map(({ what, value }) => ({ what, value }))
+  const third = await connect(engine, appOf(dataDir, 'Third app'))
+  const came = third.device as NonNullable<typeof third.device>
+  await app.request('device.accept', { id: came.id, publicKey: came.publicKey })
+  const waits = (await third.request('grant.unproven', {})).map(({ what, value }) => ({ what, value }))
   expect(waits.map(({ what }) => what)).toEqual([accessSubject(project.id).what, 'setting review'])
-  expect(await onPhone.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 0 })
+  expect(await third.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 0 })
   expect((await app.request('project.list', {}))[0]?.access).toBe('guarded')
   expect(await app.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 2 })
   expect((await app.request('project.list', {}))[0]?.access).toBe('full')

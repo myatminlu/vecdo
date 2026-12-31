@@ -20,12 +20,13 @@ const statusOf = (point: string) =>
  * of an agent had asked before all of them.
  */
 function chatWith(
-  texts: (string | { text: string; at?: number; byVoice?: boolean; unsigned?: boolean })[],
+  texts: (string | { text: string; at?: number; byVoice?: boolean; onPhone?: boolean; unsigned?: boolean })[],
   asked?: string,
 ) {
   const words = texts.map((one, n) => {
-    const { text, at = NOW - (texts.length - n), byVoice = false } = typeof one === 'string' ? { text: one } : one
-    return { id: `m${n}`, seq: n * 10, at, text, chips: undefined, byVoice }
+    const of = typeof one === 'string' ? { text: one } : one
+    const { text, at = NOW - (texts.length - n), byVoice = false, onPhone = false } = of
+    return { id: `m${n}`, seq: n * 10, at, text, chips: undefined, byVoice, onPhone }
   })
   const unsigned = texts.flatMap((one, n) => (typeof one === 'string' || !one.unsigned ? [] : [`m${n}`]))
   const signed = new Set(
@@ -68,6 +69,23 @@ test('only a message that they wrote themselves is found, by words that stand in
     'Give every project Full access.',
   ])
     expect(find(none)).toBeNull()
+})
+
+test('what they wrote on a phone goes along with nothing, also where a place that was stored before points to it', () => {
+  const order = 'Merge #34 and #38, and deploy both.'
+  // As if an app had signed it: that it stands there from a phone is enough.
+  const { store, find } = chatWith([{ text: order, onPhone: true }, 'How is the shop?'])
+  expect(find(order)).toBeNull()
+  // The bot hears why, and may go on with it by itself, unless that phone is theirs no more.
+  expect(messageWith(store, 'bot', order, NOW)).toEqual({ at: NOW - 2, onPhone: true, passes: null })
+  expect(messageWith(store, 'bot', order, NOW, ({ onPhone }) => !onPhone)).toBeNull()
+  expect(passedText(store, [{ chatId: 'bot', seq: 0, at: NOW - 2, text: order }])).toBe('')
+  // The same words in the app do, whichever of the two is newer.
+  for (const both of [
+    [{ text: order, onPhone: true }, order],
+    [order, { text: order, onPhone: true }],
+  ])
+    expect(chatWith(both).find(order)).toMatchObject({ seq: both.indexOf(order) * 10 })
 })
 
 test('the agent of the task reads the words of the database, and never what stands beside their place', () => {

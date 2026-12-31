@@ -6,6 +6,7 @@ import {
   type EngineInfo,
   FAMILY_NAMES,
   Family,
+  isOutOfSight,
   type Params,
   RequestError,
   type Result,
@@ -93,6 +94,7 @@ import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { isOldGit, tidyOwnGits } from './own-git.ts'
 import { OwnMerges } from './own-merges.ts'
 import { Pauses } from './pauses.ts'
+import { openPhoneDoor, type PhoneDelays, Phones } from './phones.ts'
 import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
@@ -140,6 +142,8 @@ import { isMadeAgain, Workspaces } from './workspaces.ts'
 export interface Engine extends EngineInfo {
   /** Where it keeps everything, with the key of the terminal among its own files. */
   dataDir: string
+  /** Where the user's phones call. `null` when it opened no door for them. */
+  phoneUrl: string | null
   close(): Promise<void>
   /** What its end waits for now, for the log of one that does not end. `null` before it closes. */
   closingAt(): string | null
@@ -294,6 +298,11 @@ interface Options {
     /** The kinds of cards that it can prepare (cards/kinds.ts). */
     cards?: readonly AnyCardKind[]
   }
+  /**
+   * Opens a door for the user's phones on this computer (`phones.ts`): on which port, for which pages, and how long it
+   * waits for what. Only in tests and for the pretended phone of `pnpm phone:try`. The released engine has none yet.
+   */
+  phones?: { port?: number; origins?: readonly string[] } & Partial<PhoneDelays>
   /**
    * Another Google, and other times, for the voice in tests. Never from the environment: the key of the user goes there.
    */
@@ -1298,6 +1307,14 @@ export async function startEngine(
   states.onChange(() => vecdoBot.changed())
   states.begin()
   lateAsks.begin()
+  const isAway = (chatId: string): boolean => {
+    const chat = store.findChat(chatId)
+    const task = chat && store.findWorkspace(chat.workspaceId)
+    return chat && task?.hiddenAt ? isOutOfSight(task, { ...chat, state: states.of(chat) }) : false
+  }
+  // Last, so that a phone is told what everything else has heard already.
+  const phones = options.phones ? new Phones({ store, devices, bot: vecdoBot, isAway }, options.phones) : null
+  const phoneDoor = phones && (await openPhoneDoor(phones, options.phones))
 
   // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
   // failed download can be retried immediately from Accounts.
@@ -1388,6 +1405,7 @@ export async function startEngine(
   engine = {
     ...info,
     dataDir,
+    phoneUrl: phoneDoor?.url ?? null,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     closingAt: () => closingAt,
     async close() {
@@ -1404,6 +1422,8 @@ export async function startEngine(
       clearInterval(sweeping)
       stopInstalls.abort()
       rmSync(file, { force: true })
+      phones?.close()
+      await phoneDoor?.close()
       const shells = terminals.closeAll()
       voice.close()
       goingOn.rest()

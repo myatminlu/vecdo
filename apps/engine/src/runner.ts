@@ -194,7 +194,7 @@ import type { Skills } from './skills.ts'
 import type { Room } from './start-line.ts'
 import { staysTold } from './stays-yours.ts'
 import { endOf } from './steps.ts'
-import type { Store, TurnBy } from './store.ts'
+import type { OfPhone, Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
 import { skipsTrial, Tried } from './tried.ts'
@@ -214,9 +214,10 @@ import {
   toldAccess,
   untickedKey,
 } from './vecdo-bot-rules.ts'
-import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
+import { BOT_WRITES, OWNER_WRITES, OWNER_WRITES_ON_PHONE } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
+import { asOnPhone } from './whose-words.ts'
 import { isGuardFailure } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
@@ -987,6 +988,7 @@ export class Runner {
    * `letDo`: Vecdo tells the task that the user lets it do a step of their list (`let-do.ts`), with which one. They wrote
    * nothing, so nothing takes it for their words, and it may do no more than what was before it there.
    * `passes`: which messages of the user Vecdo Bot passes on with it (`passed-on.ts`), whose words count in this chat too.
+   * `phone`: the phone that the user wrote it on, whose name the chat says beside it (`phones.ts`).
    * `wentOn`: nobody answered what the task asked, so Vecdo lets it go on with what its agent recommended (`late-asks.ts`).
    */
   start(
@@ -1000,6 +1002,7 @@ export class Runner {
     passes: readonly PassedOn[] = [],
     /** The user themselves lets it work with the account, so also with an API key that they did not tick. */
     pressed = BY_HAND.has(by),
+    phone: OfPhone | null = null,
     wentOn: WentOn | null = null,
   ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
@@ -1044,8 +1047,8 @@ export class Runner {
         this.#authority?.spreads(quote.chatId, params.chatId, said, true)
       }
       leaves()
-      // They are there, and say how it goes on.
-      if (by === 'user') this.#store.asksNoMore(params.chatId)
+      // They are there, and say how it goes on. What they write on a phone lets nothing go on.
+      if (by === 'user' && phone === null) this.#store.asksNoMore(params.chatId)
     }
     // The places are looked at and the files kept before the message is stored.
     const lookAt = sharedWith(this.#dataDir)
@@ -1067,7 +1070,7 @@ export class Runner {
       // What was chosen from a list counts only in what the user themselves writes to Vecdo Bot (references.ts).
       bot && by === 'user',
     )
-    const message = { files, folders: shared, chips, by, note, quote, letDo, passes }
+    const message = { files, folders: shared, chips, by, note, quote, letDo, passes, phone }
     const added = lastTurn && working ? this.#add(lastTurn.id, params, message) : null
     if (added) {
       carries()
@@ -1133,14 +1136,14 @@ export class Runner {
     const told = bot ? '' : this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by, passes })
     const { before, late } = this.#before(params.chatId, { text: params.text, told, again: params.again })
     const words = bot
-      ? note + this.#toBot(params, files, shared, by, quote)
+      ? note + this.#toBot(params, files, shared, by, quote, phone)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         managedNote(this.#store, this.#store.getChat(params.chatId), account) +
         told
     const text = before(session) + words
 
-    const began = [files.map(meta), by, shared, news, chips, woke, quote, letDo, passes, wentOn] as const
-    const turn = this.#store.startTurn(params, ...began)
+    const also = [woke, quote, letDo, passes, phone, wentOn] as const
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, ...also)
     carries()
     if (login) this.#notice(turn, leavesKey(key, login))
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
@@ -1182,8 +1185,8 @@ export class Runner {
         const shown = this.#decisions.hideIn(turn, args)
         const { detail, cut } = toolDetail(shown, args)
         const whole = `${server}: ${tool}\n${JSON.stringify(shown, null, 2)}`
-        const reaching = { fate: toolFate(tool, { args }), whole, cut }
-        return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, reaching)
+        const asking = { onPhone: 'same' as const, fate: toolFate(tool, { args }), whole, cut }
+        return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, asking)
       },
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
@@ -1357,11 +1360,13 @@ export class Runner {
     folders: SharedFolder[],
     by: TurnBy,
     quote: Quote | null,
+    phone: OfPhone | null,
   ): string {
     const words = askedAbout({ text, about })
     if (by !== 'user') return words
     const added = filesText(files, folders, (id) => this.#attachments.read(id))
-    return added + (quote ? this.#repliedInBot(quote) : '') + OWNER_WRITES + words
+    const writes = phone === null ? OWNER_WRITES : OWNER_WRITES_ON_PHONE
+    return added + (quote ? this.#repliedInBot(quote) : '') + writes + words
   }
 
   #repliedInBot(quote: Quote): string {
@@ -1391,15 +1396,15 @@ export class Runner {
    * chat anew (wakes.ts). What the user lets the task do is said again only while they still let it.
    */
   #toAgentAgain(chatId: string, event: Stored): string | null {
-    const { text, about, quote = null, folders = [], letDo, passes = [] } = event
+    const { text, about, quote = null, folders = [], letDo, passes = [], fromPhone } = event
     const files = this.#filesOf(event)
     if (text === CONTINUE && !about && !quote && files.length === 0 && folders.length === 0) return null
     if (event.type === 'turn.started' && event.woke) return null
     if (letDo && this.#store.findDecision(letDo.decisionId)?.aside?.state !== 'allowed') return null
-    return (
+    const said =
       this.#noteAgain(chatId, event) +
       this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event), passes })
-    )
+    return fromPhone === undefined ? said : asOnPhone(said)
   }
 
   /** What stood before the words of a follow-up or of a run of an automation, as it is now, with what started that run. */
@@ -1452,6 +1457,7 @@ export class Runner {
       quote,
       letDo,
       passes,
+      phone,
     }: {
       files: Kept[]
       folders: SharedFolder[]
@@ -1461,17 +1467,18 @@ export class Runner {
       quote: Quote | null
       letDo: LetDo | null
       passes: readonly PassedOn[]
+      phone: OfPhone | null
     },
   ): Turn | null {
     const { id, text, about = null } = params
     const running = this.#running.get(turnId)
-    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo, passes }
+    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo, passes, phone }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const bot = this.#isBot(turn.chatId)
     const said = bot
-      ? note + this.#toBot(params, files, folders, by, quote)
+      ? note + this.#toBot(params, files, folders, by, quote, phone)
       : this.#toAgent(turn.chatId, { text, about, quote, files, folders, by, passes })
     // An agent that opens no files sees the pictures only when they come with the message.
     const attachments = bot ? files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size })) : []
@@ -2136,7 +2143,7 @@ export class Runner {
       // The same work, which the user began with that account although it was paused.
       const byHand = by === 'vecdo' && chosenWhilePaused(this.#store.getAccount(accountId), ended)
       const message = { id: randomUUID(), chatId, accountId, model, effort, text }
-      this.start(message, by, '', [], null, byHand, null, [], undefined, wentOn)
+      this.start(message, by, '', [], null, byHand, null, [], undefined, null, wentOn)
       return true
     } catch (error) {
       console.error(`Turn ${ended.id} could not go on`, error)

@@ -34,7 +34,7 @@ function lateWorld({ minutes = 15 as number | null, full = true } = {}) {
         const { asks, ...how } = wentOn
         went.push({ chatId, text, asks: asks.map(({ text, answer }) => `${text} ${answer}`), ...how })
         const params = { id: randomUUID(), chatId, accountId, model: 'opus', text }
-        store.startTurn(params as never, [], 'vecdo', [], [], [], null, null, null, [], wentOn)
+        store.startTurn(params as never, [], 'vecdo', [], [], [], null, null, null, [], null, wentOn)
         return true
       },
     })

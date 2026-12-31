@@ -193,12 +193,13 @@ test('what is put away in one is gone from the other, by the engine, so that it 
   expect(dropped()).toHaveLength(2)
   expect([box(), onBoard()]).toEqual(Array(2).fill({ count: '2', tasks: ['Colours', 'Letters'] }))
 
-  // And on the page that "Open" shows, which has the same list once more, with room for its words.
+  // And on the page that "Open" shows, which has the same tasks once more, with their cards.
   await press('Open')
-  const page = all('main section[aria-label="Needs you"] [class*="whatNeeds"]').map((one) => one.textContent)
-  expect(page).toEqual(['Colours', 'Letters'])
+  const page = () => all('main [data-needs]').map((one) => one.getAttribute('aria-label'))
+  expect(page()).toEqual(['Colours', 'Letters'])
   await press('Put away what Letters asks')
   expect(dropped()).toHaveLength(3)
+  expect(page()).toEqual(['Colours'])
   expect(box()).toEqual({ count: '1', tasks: ['Colours'] })
   await press('Board')
   expect(onBoard()).toEqual({ count: '1', tasks: ['Colours'] })

@@ -201,6 +201,7 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
+  type OnPhone,
   ownBranches,
   passed,
   pauseRequests,
@@ -218,7 +219,7 @@ import {
 import { hasRefused } from './their-no.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
 import { chosenBy, closedFor } from './vecdo-bot-rules.ts'
-import { isOwners, ownWords, typedBy, type Wrote } from './whose-words.ts'
+import { isOwners, mayAsk, ownWords, typedBy, type Wrote } from './whose-words.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -233,6 +234,9 @@ export type StoredProof = typeof proofs.$inferSelect
 /** What the user allowed again and again, as the engine counts it (learned.ts). */
 export type LearnedRow = typeof learned.$inferSelect
 
+/** The phone of the user that a message was written on. */
+export type OfPhone = Pick<Device, 'id' | 'name'>
+
 /** Something said or decided in a task, found by `searchHistory`. */
 export interface Found {
   chatId: string
@@ -244,6 +248,8 @@ export interface Found {
   text: string
   /** The turn in which it was said, not known of a decision. */
   turnId: string | null
+  /** They asked it on a phone (`mayAsk`). */
+  onPhone?: boolean
 }
 
 type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
@@ -308,6 +314,17 @@ export type Paused = { all: number | null; pausing: Record<string, { by: 'user' 
 
 /** With what a chat goes on, as the user chose it for later (`Store.choose`). `by`: who did it for them, and when. */
 export type Chosen = WorksWith & { by: 'user' | 'bot'; at: number }
+
+/** Something that the user wrote themselves in a chat, or said (`Store.ownerWords`). */
+export interface OwnerWords {
+  id: string
+  seq: number
+  at: number
+  text: string
+  chips?: TextChip[] | undefined
+  byVoice: boolean
+  onPhone: boolean
+}
 
 /**
  * How a chat came to an API key that the user did not put there themselves. `words`: they wrote it to Vecdo Bot. `itself`:
@@ -383,7 +400,7 @@ const wasLet = ({ aside }: Decision): boolean => aside?.state === 'used'
 export type NewDecision = Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
   Partial<
     Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot' | 'aside'>
-  > & { teaches?: Teaches | null }
+  > & { teaches?: Teaches | null; onPhone?: OnPhone | null }
 
 /** How a permission stands that Vecdo answered itself, with what allows nothing: nobody has decided it. */
 const unasked = (answer: string) => ({
@@ -505,6 +522,8 @@ export interface KnownStep {
   turnId: string | null
   /** The chat said that it is done, which it says once. */
   told: boolean
+  /** The phones because of whose words it is there, by their ids (whose-goals.ts). */
+  phones?: string[]
 }
 
 /** A goal of Vecdo Bot, which stays the same one when the bot names it anew or changes its steps (bot-goals.ts). */
@@ -525,6 +544,8 @@ export interface KnownGoal {
   reportedAt: number | null
   /** The user wrote in the turn in which the bot wrote it first, or they wrote it. Not known of older ones. */
   theirs?: boolean
+  /** The phones on which they did, by their ids: it is theirs only while each of these is (whose-goals.ts). */
+  phones?: string[]
   /** The bot took it off its list. `asked`: in a turn in which the user wrote. */
   gone: { at: number; asked: boolean } | null
 }
@@ -3703,6 +3724,8 @@ export class Store {
     quote: Quote | null = null,
     letDo: LetDo | null = null,
     passes: readonly PassedOn[] = [],
+    /** The phone of the user that it was written on. */
+    phone: OfPhone | null = null,
     wentOn: WentOn | null = null,
   ): Turn {
     const byDecider = by === 'decider'
@@ -3745,6 +3768,7 @@ export class Store {
         ...(by === 'bot' && passes.length > 0 ? { passes: [...passes] } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
+        ...(by === 'user' && phone !== null ? { fromPhone: phone.name, phoneId: phone.id } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
         ...(news.length > 0 ? { news } : {}),
@@ -3784,6 +3808,7 @@ export class Store {
       by = 'user',
       letDo = null,
       passes = [],
+      phone = null,
     }: {
       id: string
       text: string
@@ -3795,6 +3820,7 @@ export class Store {
       by?: TurnBy
       letDo?: LetDo | null
       passes?: readonly PassedOn[]
+      phone?: OfPhone | null
     },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
@@ -3813,6 +3839,7 @@ export class Store {
         ...(by === 'bot' && passes.length > 0 ? { passes: [...passes] } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
+        ...(by === 'user' && phone !== null ? { fromPhone: phone.name, phoneId: phone.id } : {}),
         ...(about ? { about } : {}),
         ...(quote ? { quote } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -3827,6 +3854,25 @@ export class Store {
     if (rests) this.#chatChanged(record.chatId)
     if (BY_THEM.has(by)) this.#inUse(this.getChat(record.chatId).workspaceId)
     return this.findTurn(turnId) ?? null
+  }
+
+  /** The number of the event before the newest `most` turns of a chat, 0 when it has no more than these. */
+  beforeTurns(chatId: string, most: number): number {
+    const turn = this.#db
+      .select({ id: turns.id })
+      .from(turns)
+      .where(eq(turns.chatId, chatId))
+      .orderBy(desc(turns.createdAt))
+      .limit(1)
+      .offset(most - 1)
+      .get()
+    if (!turn) return 0
+    const first = this.#db
+      .select({ seq: min(events.seq) })
+      .from(events)
+      .where(eq(events.turnId, turn.id))
+      .get()?.seq
+    return first ? first - 1 : 0
   }
 
   /** The turn that got the message with this id while it ran, for a request that is repeated. */
@@ -4242,7 +4288,7 @@ export class Store {
   }
 
   /** The migration has given every older decision an account, so the turn is only a net. */
-  #withAccount({ accountId, teaches, ...decision }: typeof decisions.$inferSelect): Decision {
+  #withAccount({ accountId, teaches, onPhone: _onPhone, ...decision }: typeof decisions.$inferSelect): Decision {
     return {
       ...decision,
       ...(teaches?.tried && { tried: teaches.tried }),
@@ -4269,6 +4315,12 @@ export class Store {
   teachesOf(id: string): Teaches | null {
     const row = this.#db.select({ teaches: decisions.teaches }).from(decisions).where(eq(decisions.id, id)).get()
     return row?.teaches ?? null
+  }
+
+  /** What a phone is told of a question, as whoever asked it said, `null` when they said nothing (phone-view.ts). */
+  onPhoneOf(id: string): OnPhone | null {
+    const row = this.#db.select({ onPhone: decisions.onPhone }).from(decisions).where(eq(decisions.id, id)).get()
+    return row?.onPhone ?? null
   }
 
   /**
@@ -4525,8 +4577,7 @@ export class Store {
 
   /** Whether what they dropped still counts: they wrote nothing there since. */
   #isDropped({ chatId, aside }: Decision): boolean {
-    const [last] = this.ownerWords(chatId, 1)
-    return aside?.state === 'dropped' && (last?.at ?? 0) <= aside.at
+    return aside?.state === 'dropped' && this.lastWordAt(chatId) <= aside.at
   }
 
   /**
@@ -4767,42 +4818,57 @@ export class Store {
   /**
    * What the user wrote themselves in a chat last, the oldest first: never what Vecdo, the Decider, Vecdo Bot, another
    * task, an automation or a follow-up wrote in their place. `since`: all from then on, and so many of those before it.
-   * `id`: of the message. `byVoice`: they said it, and Talk wrote it down.
+   * `id`: of the message. `byVoice`: they said it, and Talk wrote it down. `onPhone`: they wrote it on a phone. Neither
+   * asks for what only they decide (`mayAsk`).
+   *
+   * What is written on a phone, which may be in other hands, never comes in the place of the rest: where some of it is
+   * among the last, so many of the rest come, and beside them so many of these. Else a dozen words there would hide a
+   * "not yet" of the app from whoever reads the last dozen, like the independent check.
    */
-  ownerWords(
-    chatId: string,
-    most: number,
-    since: number | null = null,
-  ): { id: string; seq: number; at: number; text: string; chips?: TextChip[] | undefined; byVoice: boolean }[] {
-    const those = and(eq(events.chatId, chatId), since === null ? undefined : gte(events.at, since), this.#byUser())
-    const newer = since === null ? 0 : (this.#db.select({ all: count() }).from(events).where(those).get()?.all ?? 0)
-    const rows = this.#db
-      .select({ event: events.event, at: events.at, seq: events.seq, turnId: events.turnId })
-      .from(events)
-      .where(and(eq(events.chatId, chatId), this.#byUser()))
-      .orderBy(desc(events.seq))
-      .limit(most + newer)
-      .all()
-    return rows
-      .flatMap(({ event, at, seq, turnId }) => {
+  ownerWords(chatId: string, most: number, since: number | null = null): OwnerWords[] {
+    const last = (which?: SQL): OwnerWords[] => {
+      const those = and(eq(events.chatId, chatId), this.#byUser(), which)
+      const after = since === null ? undefined : and(those, gte(events.at, since))
+      const newer = after ? (this.#db.select({ all: count() }).from(events).where(after).get()?.all ?? 0) : 0
+      const rows = this.#db
+        .select({ event: events.event, at: events.at, seq: events.seq, turnId: events.turnId })
+        .from(events)
+        .where(those)
+        .orderBy(desc(events.seq))
+        .limit(most + newer)
+        .all()
+      return rows.flatMap(({ event, at, seq, turnId }) => {
         if ((event.type !== 'turn.started' || event.woke) && event.type !== 'message.added') return []
         const id = event.type === 'message.added' ? event.id : turnId
-        const { text, chips, byVoice } = event
-        return event.byCorrection ? [] : [{ id, seq, at, text, chips, byVoice: byVoice === true }]
+        const { text, chips, byVoice, fromPhone } = event
+        const heard = { byVoice: byVoice === true, onPhone: fromPhone !== undefined }
+        return event.byCorrection ? [] : [{ id, seq, at, text, chips, ...heard }]
       })
-      .toReversed()
+    }
+    const phone = sql`json_extract(${events.event}, '$.fromPhone')`
+    const all = last()
+    const words = all.some(({ onPhone }) => onPhone) ? [...last(isNull(phone)), ...last(isNotNull(phone))] : all
+    return words.toSorted((a, b) => a.seq - b.seq)
+  }
+
+  /**
+   * When the user last wrote or said something in a chat that may take back a "no" that was said there: never on a phone,
+   * where nothing that they write lets anything go on. 0: never.
+   */
+  lastWordAt(chatId: string): number {
+    return this.ownerWords(chatId, 1).findLast(({ onPhone }) => !onPhone)?.at ?? 0
   }
 
   /** One message of the user by its place in a chat, as `ownerWords` has it. `null`: what stands there is none of theirs. */
-  ownerWordAt(chatId: string, seq: number): ReturnType<Store['ownerWords']>[number] | null {
+  ownerWordAt(chatId: string, seq: number): OwnerWords | null {
     const row = this.eventAt(chatId, seq)
     if (!row || (row.event.type !== 'turn.started' && row.event.type !== 'message.added') || !isOwners(row.event))
       return null
     const { event, at, turnId } = row
-    const { text, chips, byVoice } = event
+    const { text, chips, byVoice, fromPhone } = event
     return {
       ...{ id: event.type === 'message.added' ? event.id : turnId, seq, at, text, chips },
-      byVoice: byVoice === true,
+      ...{ byVoice: byVoice === true, onPhone: fromPhone !== undefined },
     }
   }
 
@@ -5318,6 +5384,7 @@ export class Store {
               {
                 ...{ ...task(workspace, turn.chatId), turnId: turn.id, at: turn.createdAt },
                 ...{ what: 'asked' as const, text: turn.text },
+                onPhone: this.startOf(turn.id)?.fromPhone !== undefined,
               },
             ]
           : []),
@@ -6247,7 +6314,8 @@ export class Store {
     const isAgents = event.byTask || event.byBot || (event.type === 'turn.started' && event.byDecider)
     if (isAgents && !event.byVoice) known.all.push({ seq, by: 'agent', text: event.text })
     const id = event.type === 'message.added' ? event.id : turnId
-    if (isOwners(event) && !event.byVoice && this.isGranted(wordsSubject(id, event.text)))
+    if (isOwners(event) && !mayAsk(event)) known.all.push({ seq, by: 'phone', text: '' })
+    if (mayAsk(event) && !event.byVoice && this.isGranted(wordsSubject(id, event.text)))
       known.all.push({ seq, by: 'user', text: ownWords(typedBy(event)) })
   }
 
