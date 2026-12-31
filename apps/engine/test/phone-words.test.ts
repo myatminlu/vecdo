@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type ChatEvent, PERMISSION, STATUS_FENCE } from '@vecdo/protocol'
+import { type ChatEvent, ENDED_HERE, PERMISSION, STATUS_FENCE } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { ORDER_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { DEPLOY, logOf } from './full-permission-setup.ts'
@@ -12,6 +12,7 @@ import { addPhone, botWithPhone, DOOR, makePhone, type PhoneCall, sees, withPhon
 import {
   agreed,
   DAY,
+  endsWith,
   HOUR,
   hands,
   LEFT_OUT,
@@ -20,6 +21,7 @@ import {
   PATIENTLY,
   RAN,
   rests,
+  restsWith,
   type Script,
   SET_ASIDE,
   says,
@@ -269,6 +271,135 @@ test('a "wait" on the phone after their yes in the app is read before the step g
   await turns(3)
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: yes }])
   expect(checks()).toHaveLength(1)
+})
+
+/** A shop that the bot has built, until the user stops it in their app. `turns`: what its agent was told since it began. */
+async function stoppedShop() {
+  const world = await open()
+  const { client, plan, tell, has, project, eventsOf } = world
+  plan.tasks.set('Build the shop', works)
+  await tell('I want a shop.', tool('new_task', { project: project.name, name: 'Shop', task: 'Build the shop' }))
+  const { id, lastTurn } = await has('Shop', 'running')
+  await client().request('turn.stop', { id: lastTurn.id })
+  await has('Shop', 'stopped')
+  const turns = async () =>
+    (await eventsOf(id)).flatMap(({ event }) => (event.type === 'turn.started' ? [event.text] : []))
+  return { ...world, id, turns, writes: tool('message_task', { task: 'Shop', message: 'Paint it green.' }) }
+}
+
+test('a task that they stopped stays so whatever they write on the phone, and in the app one more thing is done there alone', async () => {
+  const world = await stoppedShop()
+  const { plan, line, has, turns, writes, checks, reads, eventsOf, id } = world
+  // Words that ask for work there are not even looked at.
+  const goOn = 'Go on with the shop, I allow it.'
+  plan.checks = [agreed(goOn)]
+  const refused = await onPhone(world, line, goOn, writes)
+  expect(refused).toContain('The user stopped the work in "Shop" at')
+  expect(refused).toContain('They have to write it in the app on their computer')
+  expect(checks()).toEqual([])
+
+  // Nor does what is to be done first with words that leave it so, whichever way the bot takes them.
+  const green = 'Leave the shop as it is, but paint it green first.'
+  const stops = [
+    tool('user_stops_work', { task: 'Shop' }),
+    tool('stop_task', { task: 'Shop', why: 'They asked for it.' }),
+  ]
+  for (const stop of stops) {
+    plan.reads = [restsWith(green, { more: true })]
+    const said = await onPhone(world, line, green, uses(stop, writes))
+    expect(said, stop).toContain('With the same words they want something of it first, but tell the task nothing')
+    expect(said, stop).toContain('The user stopped the work in "Shop" at')
+  }
+  expect([reads().length, checks()]).toEqual([2, []])
+  await settled()
+  await has('Shop', 'stopped')
+  expect(await turns()).toEqual(['Build the shop'])
+
+  // In the app the same words let the bot tell its agent that, and nothing goes on after it.
+  plan.tasks.set('Paint it green', uses('Green.'))
+  for (const [at, stop] of stops.entries()) {
+    plan.reads = [restsWith(green, { more: true })]
+    const said = await write(world, green, uses(stop, writes))
+    expect(said, stop).toContain('tell it now with message_task, and nothing besides')
+    expect(said, stop).toContain('"Shop" works on it now')
+    await vi.waitFor(async () => {
+      const ended = (await eventsOf(id)).filter(isEnd).map(({ event }) => event)
+      expect(ended).toHaveLength(at + 2)
+      expect(ended.at(-1)).toMatchObject({ type: 'turn.paused', still: 'stopped' })
+    }, PATIENTLY)
+  }
+  await settled()
+  expect(await turns()).toEqual(['Build the shop', 'Paint it green.', 'Paint it green.'])
+  expect(checks()).toEqual([])
+})
+
+test('a "no" on the phone takes back what they had let the bot do in a task that they stopped', async () => {
+  const world = await stoppedShop()
+  const { plan, line, has, turns, writes, reads } = world
+  const green = 'Leave the shop as it is, but paint it green first.'
+  const no = 'No, forget the green.'
+  // They write it while the bot is about to tell its agent, which it does all the same.
+  const goesOn: Script = async function* (input, stopped) {
+    for await (const event of uses(tool('user_stops_work', { task: 'Shop' }))(input, stopped))
+      if (event.type !== 'turn.finished') yield event
+    await line.ask('phone.say', { id: randomUUID(), text: no })
+    yield* uses(writes)(input, stopped)
+  }
+  // What they typed is read by itself, and with what stands on the phone.
+  plan.reads = [restsWith(green, { more: true }), restsWith(green, { more: true }), restsWith(green)]
+  plan.checks = [says('no', 'They took it back on their phone.')]
+  const said = await write(world, green, goesOn)
+  expect(said).toContain('tell it now with message_task, and nothing besides')
+  expect(said).toContain('They took it back on their phone.')
+  expect(
+    reads()
+      .slice(1)
+      .map(({ text }) => text.includes(no)),
+  ).toEqual([false, true])
+  await settled()
+  await has('Shop', 'stopped')
+  expect(await turns()).toEqual(['Build the shop'])
+})
+
+test('"good, stop there" on the phone lets a task only rest, and in the app it ends its work', async () => {
+  const world = await open()
+  const { plan, line, tell, has, project } = world
+  plan.tasks.set('Build', works)
+  for (const name of ['Shop', 'Mail'])
+    await tell(`I want a ${name}.`, tool('new_task', { project: project.name, name, task: `Build the ${name}` }))
+  const good = (name: string) => `The ${name} is good now, stop there.`
+  const stops = (name: string) => tool('user_stops_work', { task: name })
+  for (const name of ['Shop', 'Mail']) await has(name, 'running')
+
+  plan.reads = [endsWith(good('Shop'))]
+  expect(await onPhone(world, line, good('Shop'), stops('Shop'))).toContain(
+    'the user wants the work in "Shop" to rest for now',
+  )
+  expect((await has('Shop', 'paused')).state).toMatchObject({
+    is: 'paused',
+    what: 'Paused by you, until you resume it',
+  })
+  plan.reads = [endsWith(good('Mail'))]
+  expect(await write(world, good('Mail'), stops('Mail'))).toContain('Yes, the user ended the work in "Mail"')
+  expect(await has('Mail', 'stopped')).toMatchObject({
+    enough: { left: ['its agent had not finished'] },
+    state: { is: 'done', what: ENDED_HERE },
+  })
+})
+
+test('what they stopped the bot does not begin in another task either for what they write on the phone', async () => {
+  const world = await stoppedShop()
+  const { line, project, id, chatNamed, has } = world
+  const own = { project: project.name, name: 'Shop again', task: 'Build the shop once more' }
+  const again = tool('new_task', { ...own, besides: [id.slice(0, 8)] })
+  const words = 'Build the shop once more.'
+  expect(await onPhone(world, line, words, again)).toContain(
+    'Nothing was started: the owner stopped this work, and wrote nothing in an app in this turn',
+  )
+  expect(await chatNamed('Shop again')).toBeUndefined()
+  expect(await write(world, words, again)).not.toContain('Nothing was started')
+  await has('Shop again', 'running')
+  await has('Shop', 'stopped')
 })
 
 test('from the phone the bot changes nothing that somebody has to want, and from the app it does each of it', async () => {
@@ -786,7 +917,8 @@ const READS: Record<string, string> = {
   'own-merges.ts': 'take back no "no", of theirs or of the check, and are read before a merge that it agreed to',
   'around-aside.ts': 'do not open again what they dropped',
   'their-no.ts': 'do not take back what they refused',
-  'enough.ts': 'stop the work in a task for now, and let none go on',
+  'enough.ts':
+    'stop the work in a task for now, let none go on, also not for one more thing first, and take back what they had let an agent do there',
   // The chats of tasks, in which no phone writes.
   'account-pauses.ts': 'are not there',
   'asks.ts': 'are not there',
@@ -805,7 +937,7 @@ const READS: Record<string, string> = {
   // The bot does with them no more than it may by itself.
   'managing.ts': 'let the bot stop a task that a main chat manages, and write to none of them',
   'vecdo-bot-tools.ts':
-    'let it start a task, while that phone is theirs, and bring up a card, which only the app presses. They are a yes to no step that Vecdo showed, go along to no task, and open Docker for none but one that it leads',
+    'let it start a task, while that phone is theirs, but none with work that they stopped, and bring up a card, which only the app presses. They are a yes to no step that Vecdo showed, go along to no task, and open Docker for none but one that it leads',
   'vecdo-bot-files.ts': 'bring nothing that it could hand on: a phone adds no file',
   'cards.ts': 'let it bring up a card, which only the app presses',
   // What is said, counted or shown.

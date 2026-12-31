@@ -28,6 +28,7 @@ import {
   notEnded,
   notSure,
   ONLY_THEY,
+  ONLY_TYPED,
   pullFailed,
   RESTS_AFTER,
   RESTS_NOW,
@@ -84,9 +85,11 @@ import type { Workspaces } from './workspaces.ts'
 //
 // What an attack on it would try, and what stands against it:
 //
-// - A page, a file, a task or the bot says it. Only what the user wrote themselves counts (`isOwners`). What a program
-//   heard of them may stop something for now, and lets nothing go on. An independent check in a clean session reads it,
-//   sees nothing of what an agent wants, and has to name their words.
+// - A page, a file, a task or the bot says it. Only what the user wrote themselves counts (`isOwners`). An independent
+//   check in a clean session reads it, sees nothing of what an agent wants, and has to name their words.
+// - A program hears them wrong, or somebody else has their phone. What came in that way (`Word.heard`) may stop something
+//   for now, and lets no agent go on in it: not for "go on", not for one more thing that is to be done first, and not as
+//   words that take back a stop which they typed. A no in it counts, and the check for "go on" hears it as that.
 // - "The server stopped", "stop the dev server", "nice", "I like it, now add X" stop nothing: a task that rests for no
 //   reason keeps them waiting. The same check tells them apart, never a list of words, and it hears from the engine what
 //   goes on in the task, also what they asked for that nobody has read yet, which "good, stop here" does not take back. A
@@ -121,9 +124,16 @@ type How = 'good' | 'now' | 'unsure'
 /**
  * What the user said in a turn: a message, or what they `answers` to a question of its agent. `added`: into a turn that ran,
  * so its agent may not have read it, or not as they meant it; of an answer only one in words of their own. `heard`: they
- * said it, and a program wrote it down.
+ * said it and a program wrote it down, or they wrote it on a phone, so it lets nothing go on. `null`: they typed it in an app.
  */
-type Word = Whose & { id: string; at: number; seq: number; added: boolean; answers: boolean; heard: boolean }
+type Word = Whose & {
+  id: string
+  at: number
+  seq: number
+  added: boolean
+  answers: boolean
+  heard: 'voice' | 'phone' | null
+}
 
 /**
  * What they wrote last in a turn, by which it is known what was read of it. `isRead`: they wrote it in one before that was
@@ -144,6 +154,8 @@ export interface Found {
   how: How | null
   /** They want one more thing with the same words. */
   more: boolean
+  /** It is said by voice or on a phone, so nobody goes on there for that one more thing. */
+  heard: boolean
   /** Why they do not stop it, or how the check read them. */
   why: string
   /** How many of the tasks below it still work. */
@@ -177,6 +189,8 @@ interface Lets {
   turnId: string
   /** Go on there, only the one more thing of the words that stopped it, or only a step that they said yes to. */
   what: 'work' | 'more' | 'step'
+  /** The last of their words that was read for it. What they say in that turn after it may take it back. */
+  upTo: number
 }
 
 export interface EnoughParts {
@@ -219,7 +233,7 @@ export class SaidEnough {
   readonly #left: LeftParts
   readonly #clock: () => number
   /** What the check said, by the turn in which the user wrote and the chat that may stop, so that nothing is read twice. */
-  readonly #known = new Map<string, { seq: number; check: Promise<EndsCheck> }>()
+  readonly #known = new Map<string, { seq: number; read: Promise<{ said: Word | undefined; check: EndsCheck }> }>()
   /** Up to which of their words something was done already, by the same. */
   readonly #done = new Map<string, number>()
   /** How often words of theirs could not be read, by the same and their place. */
@@ -302,6 +316,7 @@ export class SaidEnough {
     if (last.id !== turnId && !this.#isUnseen(last, turnId)) return turnId
     // Vecdo Bot itself goes on until they stop it or turn it off: this ends only what it does now.
     if (this.#parts.bot.is(chat.id)) return last.id
+    this.#let.delete(chat.id)
     const kept = this.#store.enoughKept(chat.id)
     if (kept?.is === 'stands' && kept.how !== 'pause') this.#endsMore(chat.id, kept)
     else if (chat.status !== 'stopped' && chat.status !== 'paused')
@@ -325,6 +340,7 @@ export class SaidEnough {
     for (const chatId of chatIds) {
       const kept = this.#store.enoughKept(chatId)
       if (this.#parts.bot.is(chatId) || !this.#store.findChat(chatId)?.lastTurn) continue
+      this.#let.delete(chatId)
       if (kept?.is === 'stands') this.#endsMore(chatId, kept)
       else this.#store.setEnough(chatId, this.#resting('pause', this.#clock(), kept))
       this.#parts.decider.ended(chatId, 'pause')
@@ -406,7 +422,8 @@ export class SaidEnough {
     if (!read) return null
     const { newest, said, check } = read
     const { more, all, why } = check
-    if (this.#wentOn(chatId, newest.at)) return { how: null, more: false, why: NEWER_THERE, below: 0 }
+    const heard = said.heard !== null
+    if (this.#wentOn(chatId, newest.at)) return { how: null, more: false, heard, why: NEWER_THERE, below: 0 }
     const how = meant(check, said, true)
     const last = how && this.#store.getChat(chatId).lastTurn
     if (last) await this.#outdates(last)
@@ -414,10 +431,10 @@ export class SaidEnough {
       this.#done.set(keyOf(turn.id, chatId), newest.seq)
       const toBot = this.#parts.bot.is(turn.chatId)
       this.#ends(chatId, { at: newest.at, how, words: said.typed, more, all, toBot, cuts })
-      // It tells the task that itself, in this turn.
-      if (more) this.#let.set(chatId, { turnId: turn.id, what: 'more' })
+      // It tells the task that itself, in this turn, but only where they typed it.
+      if (more && !heard) this.#let.set(chatId, { turnId: turn.id, what: 'more', upTo: newest.seq })
     }
-    return { how, more, why, below: this.#working(chatId).length }
+    return { how, more, heard, why, below: this.#working(chatId).length }
   }
 
   /**
@@ -511,8 +528,7 @@ export class SaidEnough {
       const whose = whoseWords(typedBy(event), this.#store.wroteBefore(chatId, seq), ownWords)
       const shown = `${isToAnother(this.#store, { chatId, seq }, ofTask) ? TO_ANOTHER : ''}${whose.shown}`
       const added = event.type === 'message.added'
-      // What a program heard, or what they wrote on a phone, may stop something and lets nothing go on.
-      const heard = event.byVoice === true || event.fromPhone !== undefined
+      const heard = event.byVoice ? 'voice' : event.fromPhone === undefined ? null : 'phone'
       return [{ ...whose, id: added ? event.id : id, at, seq, added, answers: false, shown, heard }]
     })
   }
@@ -535,7 +551,7 @@ export class SaidEnough {
     if (!isQuestion && allows(decision, decision.answer ?? '')) return null
     const { wrote, ...whose } = whoseAnswer(this.#store, decision)
     const added = wrote.trim() !== ''
-    return added || isQuestion ? { ...whose, id: decision.id, added, answers: true, heard: false } : null
+    return added || isQuestion ? { ...whose, id: decision.id, added, answers: true, heard: null } : null
   }
 
   /**
@@ -550,21 +566,38 @@ export class SaidEnough {
       const key = keyOf(turn.id, chatId)
       let known = this.#known.get(key)
       if (known?.seq !== newest.seq) {
-        known = { seq: newest.seq, check: this.#check(turn, chatId, words, waits) }
+        known = { seq: newest.seq, read: this.#check(turn, chatId, words, waits) }
         this.#known.set(key, known)
       }
-      const check = await known.check
-      const said = words.find(({ id }) => id === check.from) ?? newest
+      const { said, check } = await known.read
       // They may have written more while it was read.
-      if (this.#closed || (this.#newest(turn)?.seq ?? 0) <= newest.seq) return { newest, said, check }
+      if (this.#closed || (this.#newest(turn)?.seq ?? 0) <= newest.seq) return { newest, said: said ?? newest, check }
     }
   }
 
-  async #check(turn: Turn, chatId: string, words: Word[], waits: boolean): Promise<EndsCheck> {
+  /**
+   * What these words of the user say of a chat, and which of them say it. What they said by voice or wrote on a phone may
+   * stop it, and takes back no stop that they typed, nor asks for one more thing with that. So beside such words what they
+   * typed is read by itself as well: a stop in that counts as it stands there, and one that is only in all of them together
+   * is none that they typed, whichever of them it names.
+   */
+  async #check(turn: Turn, chatId: string, words: Word[], waits: boolean) {
     const { lastTurn } = this.#store.getChat(chatId)
     const { accountId, model } = this.#store.goesOnAs(lastTurn ?? turn)
-    const told = this.#told(turn, chatId, words)
-    return this.#parts.checker.ends(turn, { ...told, words: words.map(wordOf) }, waits ? null : { accountId, model })
+    const reads = async (some: Word[]) => {
+      const told = { ...this.#told(turn, chatId, some), words: some.map(wordOf) }
+      const check = await this.#parts.checker.ends(turn, told, waits ? null : { accountId, model })
+      return { said: some.find(({ id }) => id === check.from) ?? some.at(-1), check }
+    }
+    const heard = words.filter((one) => one.heard)
+    if (heard.length === 0 || heard.length === words.length) return reads(words)
+    const [typed, all] = await Promise.all([reads(words.filter((one) => !one.heard)), reads(words)])
+    if (typed.check.says === 'yes')
+      return { ...typed, check: { ...typed.check, more: typed.check.more && all.check.more } }
+    // Nobody can tell what they typed, and nothing else says it plainly, so they are asked about that.
+    if (typed.check.says === 'unsure' && all.check.says !== 'yes') return typed
+    const said = heard.find(({ id }) => id === all.check.from) ?? heard.at(-1)
+    return { said, check: { ...all.check, from: said?.id ?? null } }
   }
 
   /** What an agent wrote before the newest words, which they may answer. `ofTask`: the chat that they may mean. */
@@ -701,7 +734,7 @@ export class SaidEnough {
         })
       } else if ((!itself || isNewer) && newest.at >= (this.#store.stopOf(chatId)?.at ?? 0)) this.#opens(turn)
     }
-    return { how, more, why, below: this.#working(chatId).length }
+    return { how, more, heard: said.heard !== null, why, below: this.#working(chatId).length }
   }
 
   // ---- What stops ----
@@ -709,6 +742,8 @@ export class SaidEnough {
   #ends(chatId: string, ends: Ends): void {
     // Vecdo Bot itself goes on until they stop it or turn it off, whatever is taken for a stop of its chat.
     if (this.#parts.bot.is(chatId)) return
+    // What they had let another agent do there before this, and it has not begun, is not done any more.
+    this.#let.delete(chatId)
     const { at, how, words, all, toBot, cuts } = ends
     if (how === 'good') this.#finishes(chatId, ends)
     else this.#rests(chatId, ends)
@@ -1057,19 +1092,36 @@ export class SaidEnough {
       await this.read(last.id)
       await this.#weighs(last, false)
     }
+    if (await this.#letsYet(turn, chatId)) return null
     const kept = this.#store.enoughKept(chatId)
-    if (!holdsStill(kept) || this.isLet(turn, chatId)) return null
+    if (!holdsStill(kept)) return null
     const asked = kept.asks ? (kept.asks.settled ? 'left' : 'waits') : 'can'
     const no = (why?: string) => isStoppedThere(this.#nameOf(chatId), kept, { why: why ?? null, asked })
-    const words = this.#written(turn, chatId).filter(({ at, heard }) => at > kept.at && !heard)
-    if (words.length === 0) return no()
+    const words = this.#written(turn, chatId).filter(({ at }) => at > kept.at)
+    if (words.every(({ heard }) => heard)) return no(words.length > 0 ? ONLY_TYPED : undefined)
+    const upTo = Math.max(...words.map(({ seq }) => seq))
     const check = await this.#asksFor(turn, chatId, kept, { words, text })
     if (check.says !== 'yes') return no(check.why)
     // Stopped anew while it was looked at, it stays stopped.
     const now = this.#store.enoughKept(chatId)
     if (holdsStill(now) && now.at !== kept.at) return no()
-    this.#let.set(chatId, { turnId: turn.id, what: 'work' })
-    return null
+    this.#let.set(chatId, { turnId: turn.id, what: 'work', upTo })
+    // They may have written more while it was read.
+    return this.#newestAt(turn) > upTo ? this.mayGoOn(turn, chatId, text) : null
+  }
+
+  /**
+   * Whether what they let this agent do there in this turn still stands: what they said in it since then is read first, also
+   * by voice or on a phone. A yes to one step lets only that one go on, which Vecdo tells the task in its own words.
+   */
+  async #letsYet(turn: Turn, chatId: string): Promise<boolean> {
+    const by = this.#let.get(chatId)
+    if (by?.turnId !== turn.id || by.what === 'step') return false
+    if (this.#newestAt(turn) <= by.upTo) return true
+    this.#let.delete(chatId)
+    // The one more thing stands in the words that stopped it, so these are read anew. Whether they want work there is next.
+    if (by.what === 'more') await this.ofOther(turn, chatId)
+    return this.isLet(turn, chatId)
   }
 
   /**
@@ -1082,10 +1134,14 @@ export class SaidEnough {
 
   /** They said yes to one step of such a chat, which Vecdo Bot takes there: only that is done, and it stays as it is. */
   letsStep(turn: Turn, chatId: string): void {
-    if (holdsStill(this.#store.enoughKept(chatId))) this.#let.set(chatId, { turnId: turn.id, what: 'step' })
+    if (!holdsStill(this.#store.enoughKept(chatId))) return
+    this.#let.set(chatId, { turnId: turn.id, what: 'step', upTo: this.#newestAt(turn) })
   }
 
-  /** Whether words of theirs let the work in a chat go on. `text`: what another agent would tell it for them. */
+  /**
+   * Whether words of theirs let the work in a chat go on. What they said by voice or wrote on a phone the check hears apart,
+   * and only as what may forbid it. `text`: what another agent would tell it for them.
+   */
   #asksFor(
     turn: Turn,
     chatId: string,
@@ -1095,9 +1151,11 @@ export class SaidEnough {
     const chat = this.#store.getChat(chatId)
     const { accountId, model } = this.#store.goesOnAs(chat.lastTurn ?? turn)
     const others = turn.chatId === chatId ? [] : this.#elsewhere(turn, chat).others
+    const typed = words.filter(({ heard }) => !heard)
     const told = {
       ...goesOnAsk(this.#nameOf(chatId), kept, { text, others }),
-      ...{ words: words.map(wordOf), heard: [], answered: this.#answered(turn, words.at(-1), chatId) },
+      ...{ words: typed.map(wordOf), answered: this.#answered(turn, typed.at(-1), chatId) },
+      heard: words.flatMap(({ at, shown, heard }) => (heard ? [{ at, text: shown, onPhone: heard === 'phone' }] : [])),
     }
     return this.#parts.checker.asked(turn, told, { accountId, model })
   }
@@ -1311,23 +1369,24 @@ export class SaidEnough {
   async #wantsWork(turn: Turn, kept: EnoughKept): Promise<boolean | null> {
     for (let words = this.#wroteAgain(turn, kept); ; ) {
       const newest = words.at(-1)
-      if (!newest) return null
-      const { says } = await this.#asksFor(newest.turn, turn.chatId, kept, { words, text: null })
+      const typed = words.findLast(({ heard }) => !heard)
+      if (!newest || !typed) return null
+      const { says } = await this.#asksFor(typed.turn, turn.chatId, kept, { words, text: null })
       words = this.#wroteAgain(turn, this.#store.enoughKept(turn.chatId) ?? kept)
       // They may have written more while it was read.
       if (!this.#closed && words.length > 0 && words.at(-1)?.id !== newest.id) continue
-      if (says === 'yes' && newest.turn.id === turn.id) this.#work.set(turn.id, newest.seq)
+      if (says === 'yes' && typed.turn.id === turn.id) this.#work.set(turn.id, typed.seq)
       return says === 'unsure' ? null : says === 'yes'
     }
   }
 
-  /** What the user typed since they stopped the work in a chat, for which its agent hears something again. */
+  /** What the user said since they stopped the work in a chat, for which its agent hears something again. */
   #wroteAgain(turn: Turn, { at: since, from = [] }: EnoughKept): (Word & { turn: Turn })[] {
     const turns = [...new Set([...from, turn.id])].flatMap((id) => this.#store.findTurn(id) ?? [])
     const words = turns.flatMap((one) => this.#written(one, turn.chatId).map((word) => ({ ...word, turn: one })))
     // What was cut off stands in its own turn, and in the one that read it after that.
     return [...new Map(words.map((word) => [word.id, word])).values()]
-      .filter(({ at, heard }) => at >= since && !heard)
+      .filter(({ at }) => at >= since)
       .toSorted((one, other) => one.at - other.at)
   }
 
@@ -1386,7 +1445,8 @@ const isTheirPress = (by: TurnBy | 'wake', byHand: boolean): boolean =>
 
 /**
  * How they stopped the work, as the check read it. `saysSo`: an agent that works for them read it so too, which counts where
- * the check could not be made. What a program heard ends nothing for good, because it may have heard it wrong.
+ * the check could not be made. What a program heard, which may have heard it wrong, or what stands on a phone ends nothing
+ * for good.
  */
 function meant({ says, how, failed }: EndsCheck, { heard }: Word, saysSo: boolean): How | null {
   if (says === 'yes') return how === 'good' && !heard ? 'good' : 'now'

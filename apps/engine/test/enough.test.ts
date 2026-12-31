@@ -28,6 +28,9 @@ const BEGIN: Record<Exclude<TurnBy, object>, boolean> = {
 const WRITERS = Object.keys(BEGIN) as Exclude<TurnBy, object>[]
 const OTHERS = WRITERS.filter((by) => !BEGIN[by])
 
+/** A phone of theirs, which writes to Vecdo Bot alone. */
+const PHONE = { id: 'a-phone', name: 'Pixel' }
+
 /** `until`: it takes that long. */
 type Says = Partial<EndsCheck> & { until?: Promise<void> }
 
@@ -38,9 +41,17 @@ function world() {
    * What the check says next: of whether they stopped it, and of whether they ask for work there. `meanwhile`: what happens
    * while it reads.
    */
-  const says = { ends: [] as Says[], asked: [] as (Partial<AskedCheck> & { meanwhile?: () => void })[] }
+  const says = {
+    ends: [] as Says[],
+    asked: [] as (Partial<AskedCheck> & { meanwhile?: () => void })[],
+    /** The same by the words that it gets, where a test says nothing of the next one. */
+    endsBy: null as ((words: string[]) => Says) | null,
+    askedBy: null as ((words: string[], heard: string[]) => Partial<AskedCheck>) | null,
+  }
   /** What it was given each time. */
   const read = { ends: [] as { task: string; words: string[]; told: string }[], asked: [] as string[][] }
+  /** What it was told each time beside what they typed, when it looked for whether they ask for work there. */
+  const besides: { text: string; onPhone: boolean }[][] = []
   /** What the engine was told to do. */
   const did: string[] = []
   const rounds = new Set<string>()
@@ -57,15 +68,27 @@ function world() {
       store,
       checker: {
         ends: async (_turn, { words, ...told }) => {
-          read.ends.push({ task: told.task, words: words.map(({ text }) => text), told: JSON.stringify(told) })
+          const texts = words.map(({ text }) => text)
+          read.ends.push({ task: told.task, words: texts, told: JSON.stringify(told) })
           // Without a word of the test nobody can read them.
-          const { until, ...found } = says.ends.shift() ?? { says: 'unsure', how: null, failed: true }
+          const nobody: Says = { says: 'unsure', how: null, failed: true }
+          // It names only words that it was given, so what it says of others waits until it gets those.
+          const from = says.ends[0]?.from ?? null
+          const isOfOthers = from !== null && words.every(({ id }) => id !== from)
+          const none: Says = { says: 'no', how: null }
+          const { until, ...found } = isOfOthers ? none : (says.ends.shift() ?? says.endsBy?.(texts) ?? nobody)
           await until
           return { says: 'yes', how: 'good', more: false, all: false, failed: false, why: '', from: null, ...found }
         },
-        asked: async (_turn, { words }) => {
-          read.asked.push(words.map(({ text }) => text))
-          const { meanwhile, ...found } = says.asked.shift() ?? {}
+        asked: async (_turn, { words, heard }) => {
+          const texts = words.map(({ text }) => text)
+          read.asked.push(texts)
+          besides.push(heard.map(({ text, onPhone }) => ({ text, onPhone })))
+          const by = says.askedBy?.(
+            texts,
+            heard.map(({ text }) => text),
+          )
+          const { meanwhile, ...found }: (typeof says.asked)[number] = says.asked.shift() ?? by ?? {}
           meanwhile?.()
           return { says: 'no', why: 'They ask for nothing there.', from: null, ...found }
         },
@@ -119,20 +142,28 @@ function world() {
     chatId: string,
     by: TurnBy = 'user',
     text = 'Do it',
-    { wake = false, byHand = by === 'user' || by === 'correction' || by === 'resume', again = '' } = {},
+    { wake = false, byHand = by === 'user' || by === 'correction' || by === 'resume', again = '', phone = false } = {},
   ): Turn | null => {
     if (enough.holds(chatId, wake ? 'wake' : by, byHand)) return null
     clock.now += MINUTE
     const step = by === 'letDo' ? { decisionId: randomUUID(), what: 'Push it', asks: false } : null
     const params = { id: randomUUID(), chatId, accountId, model: 'opus', text, ...(again ? { again } : {}) }
-    const turn = store.startTurn(params, [], by, [], [], [], null, null, step)
+    const turn = store.startTurn(params, [], by, [], [], [], null, null, step, [], phone ? PHONE : null)
     files.set(turn.id, files.get(store.getChat(chatId).workspaceId) ?? '')
     return turn
   }
-  const wrote = (chatId: string, text: string, by: TurnBy = 'user') => {
-    const turn = begins(chatId, by, text)
+  const wrote = (chatId: string, text: string, by: TurnBy = 'user', how: { phone?: boolean } = {}) => {
+    const turn = begins(chatId, by, text, how)
     if (!turn) throw new Error('It was not let in')
     return turn
+  }
+  /** The same into a turn that runs. */
+  const adds = ({ id }: Turn, text: string, by: TurnBy = 'user', { phone = false } = {}) => {
+    clock.now += MINUTE
+    store.addMessage(id, {
+      ...{ id: randomUUID(), text, about: null, attachments: [], by },
+      phone: phone ? PHONE : null,
+    })
   }
   /** Its agent has answered, and the turn ends as the runner ends it. `does`: it changed files. */
   const ends = async (turn: Turn, { does = false } = {}) => {
@@ -197,8 +228,8 @@ function world() {
     await settled()
   }
   return {
-    ...{ ...made, says, read, did, rounds, begins, wrote, ends, answers, after, mayBegin, followUp, worked },
-    ...{ lines, restart, settled, asked, enough: () => enough, botId: bot.chatId },
+    ...{ ...made, says, read, besides, did, rounds, begins, wrote, adds, ends, answers, after, mayBegin, followUp },
+    ...{ worked, lines, restart, settled, asked, enough: () => enough, botId: bot.chatId },
   }
 }
 type World = ReturnType<typeof world>
@@ -209,9 +240,14 @@ const ALL = [...OTHERS, 'follow-up', 'wake']
 const good: Says = { says: 'yes', how: 'good' }
 const now: Says = { says: 'yes', how: 'now' }
 /** The user writes to Vecdo Bot, and it says so of a task. */
-async function toTheBot({ says, wrote, enough, botId, ends }: World, chatId: string, what: Says, cuts = false) {
+async function toTheBot(
+  { says, wrote, enough, botId, ends }: World,
+  chatId: string,
+  what: Says,
+  { cuts = false, phone = false } = {},
+) {
   says.ends.push(what)
-  const turn = wrote(botId, 'Shop ကို ရပ်ထားလိုက်')
+  const turn = wrote(botId, 'Shop ကို ရပ်ထားလိုက်', 'user', { phone })
   const found = await enough().ofOther(turn, chatId, cuts)
   await ends(turn)
   return found
@@ -319,7 +355,8 @@ const STOPS: [string, (world: World, chatId: string) => Promise<unknown>][] = [
   ['words to Vecdo Bot that end it', (world, chatId) => toTheBot(world, chatId, good)],
   ['words to Vecdo Bot that let it rest', (world, chatId) => toTheBot(world, chatId, now)],
   ['words to Vecdo Bot of which nobody can tell', (world, chatId) => toTheBot(world, chatId, { says: 'unsure' })],
-  ['words for which Vecdo Bot stops its agent', (world, chatId) => toTheBot(world, chatId, now, true)],
+  ['words for which Vecdo Bot stops its agent', (world, chatId) => toTheBot(world, chatId, now, { cuts: true })],
+  ['words on their phone', (world, chatId) => toTheBot(world, chatId, good, { phone: true })],
   [
     'words in its main chat that mean all of it',
     async (world, chatId) => {
@@ -436,6 +473,32 @@ test.each(each(LETS))('one that they %s goes on as any task after %s', async (_,
   expect(made.store.getChat(chatId)).not.toHaveProperty('enough')
 })
 
+const GREEN_FIRST = 'Leave the shop as it is, but paint it green first'
+/** What the check says of words that leave it so: whether they want it green first, by the newest of them that speaks of that. */
+const asksForGreen = (words: string[]): Says => {
+  const last = words.findLast((one) => one.includes('green'))
+  return { ...now, more: last !== undefined && !last.includes('forget') }
+}
+/** What the check says of whether they ask for work there, where all that a phone or a program heard is a no. */
+const unlessHeard = (_: string[], heard: string[]): Partial<AskedCheck> => ({ says: heard.length > 0 ? 'no' : 'yes' })
+/** A main chat, from which this task was split off. */
+function mainOf({ store, task }: World, chatId: string): string {
+  const main = task('Main')
+  store.setLead(store.getChat(chatId).workspaceId, main.chatId)
+  return main.chatId
+}
+/** The agent that reads these words says that they leave it so. For the one more thing in them it may not write there. */
+async function wantsFirst(made: World, chatId: string, turn: Turn, cuts = false) {
+  const { says, enough, mayBegin, ends } = made
+  says.endsBy = asksForGreen
+  expect(await enough().ofOther(turn, chatId, cuts)).toMatchObject({ how: 'now' })
+  expect(enough().isLet(turn, chatId)).toBe(false)
+  expect(mayBegin(chatId)).toEqual([])
+  expect(await enough().mayGoOn(turn, chatId, 'Paint it green')).toContain('so nobody writes there')
+  expect(mayBegin(chatId)).toEqual([])
+  await ends(turn)
+}
+
 const LEAVES: [string, (world: World, chatId: string) => Promise<unknown>][] = [
   ['a question of theirs there', ({ answers }, chatId) => answers(chatId, 'ဘာတွေ ပြင်ခဲ့လဲ?')],
   [
@@ -505,6 +568,123 @@ const LEAVES: [string, (world: World, chatId: string) => Promise<unknown>][] = [
     },
   ],
   [
+    'words on their phone that ask for work there',
+    async ({ says, read, wrote, enough, botId, ends, mayBegin }, chatId) => {
+      const turn = wrote(botId, 'Go on with the shop', 'user', { phone: true })
+      says.asked.push({ says: 'yes' })
+      expect(await enough().mayGoOn(turn, chatId, 'Go on')).toContain('They have to write it in the app')
+      expect([read.asked, mayBegin(chatId)]).toEqual([[], []])
+      await ends(turn)
+    },
+  ],
+  [
+    'words on their phone that want one more thing of it first',
+    (made, chatId) => wantsFirst(made, chatId, made.wrote(made.botId, GREEN_FIRST, 'user', { phone: true })),
+  ],
+  [
+    'words on their phone that want one more thing first, for which Vecdo Bot stops its agent',
+    (made, chatId) => wantsFirst(made, chatId, made.wrote(made.botId, GREEN_FIRST, 'user', { phone: true }), true),
+  ],
+  [
+    'words to Talk in its main chat that want one more thing of it first',
+    (made, chatId) => wantsFirst(made, chatId, made.wrote(mainOf(made, chatId), GREEN_FIRST, 'voice')),
+  ],
+  [
+    'words in the app that leave it so, beside one more thing that they want on their phone',
+    (made, chatId) => {
+      const turn = made.wrote(made.botId, 'Leave the shop as it is')
+      made.adds(turn, 'But paint it green first', 'user', { phone: true })
+      return wantsFirst(made, chatId, turn)
+    },
+  ],
+  [
+    'words in the app that leave it so, beside one more thing that they tell Talk in its main chat',
+    (made, chatId) => {
+      const turn = made.wrote(mainOf(made, chatId), 'Leave the shop as it is')
+      made.adds(turn, 'But paint it green first', 'voice')
+      return wantsFirst(made, chatId, turn)
+    },
+  ],
+  [
+    'one more thing that they want in the app and take back on their phone',
+    async (made, chatId) => {
+      const { says, wrote, adds, enough, botId } = made
+      const turn = wrote(botId, GREEN_FIRST)
+      says.endsBy = asksForGreen
+      await enough().ofOther(turn, chatId)
+      expect(enough().isLet(turn, chatId)).toBe(true)
+      adds(turn, 'No, forget the green', 'user', { phone: true })
+      await wantsFirst(made, chatId, turn)
+    },
+  ],
+  [
+    'one more thing that they want in the app and take back before another agent has told its own',
+    async (made, chatId) => {
+      const { says, wrote, adds, enough, botId, ends, mayBegin } = made
+      says.endsBy = asksForGreen
+      for (const [from, by, phone] of [
+        [botId, 'user', true],
+        [botId, 'user', false],
+        [mainOf(made, chatId), 'voice', false],
+      ] as const) {
+        const turn = wrote(from, GREEN_FIRST)
+        await enough().ofOther(turn, chatId)
+        expect(mayBegin(chatId)).toEqual(['bot', 'task'])
+        adds(turn, 'No, forget the green', by, { phone })
+        // Nobody says anew that they stopped it: the agent only goes on with what it was told.
+        expect(await enough().mayGoOn(turn, chatId, 'Paint it green')).toContain('so nobody writes there')
+        expect(mayBegin(chatId)).toEqual([])
+        await ends(turn)
+      }
+    },
+  ],
+  [
+    'work that they ask for in the app and take back on their phone',
+    async ({ says, besides, wrote, adds, enough, botId, ends, mayBegin }, chatId) => {
+      const turn = wrote(botId, 'Go on with the shop')
+      adds(turn, 'No, leave it', 'user', { phone: true })
+      says.askedBy = unlessHeard
+      expect(await enough().mayGoOn(turn, chatId, 'Go on')).toContain('Leave it as it is and go on with the rest')
+      expect(besides).toEqual([[{ text: 'No, leave it', onPhone: true }]])
+      expect(mayBegin(chatId)).toEqual([])
+      await ends(turn)
+    },
+  ],
+  [
+    'such work that they take back on their phone while that is read',
+    async ({ says, wrote, adds, enough, botId, ends, mayBegin }, chatId) => {
+      const turn = wrote(botId, 'Go on with the shop')
+      says.asked.push({ says: 'yes', meanwhile: () => adds(turn, 'No, leave it', 'user', { phone: true }) })
+      says.askedBy = unlessHeard
+      expect(await enough().mayGoOn(turn, chatId, 'Go on')).toContain('so nobody writes there')
+      expect(mayBegin(chatId)).toEqual([])
+      await ends(turn)
+    },
+  ],
+  [
+    'such work that they take back on their phone before Vecdo Bot has told its agent',
+    async ({ says, wrote, adds, enough, botId, ends, mayBegin }, chatId) => {
+      const turn = wrote(botId, 'Go on with the shop')
+      says.askedBy = unlessHeard
+      expect(await enough().mayGoOn(turn, chatId, 'Go on')).toBeNull()
+      expect(mayBegin(chatId)).toEqual(['bot', 'task'])
+      adds(turn, 'No, leave it', 'user', { phone: true })
+      expect(await enough().mayGoOn(turn, chatId, 'Go on')).toContain('so nobody writes there')
+      expect(mayBegin(chatId)).toEqual([])
+      await ends(turn)
+    },
+  ],
+  [
+    'work that they ask for there and take back by voice, for which its agent did something',
+    async ({ says, besides, wrote, adds, ends }, chatId) => {
+      const turn = wrote(chatId, 'Now add a footer')
+      adds(turn, 'No, leave it', 'voice')
+      says.askedBy = unlessHeard
+      await ends(turn, { does: true })
+      expect(besides[0]).toEqual([{ text: 'No, leave it', onPhone: false }])
+    },
+  ],
+  [
     'their answer to what an agent asks that only answers them there',
     async ({ wrote, store, asked, ends }, chatId) => {
       const turn = wrote(chatId, 'What did you change?')
@@ -526,6 +706,15 @@ const LEAVES: [string, (world: World, chatId: string) => Promise<unknown>][] = [
     },
   ],
   [
+    'one step that they said yes to, where Vecdo Bot would tell its agent something else',
+    async ({ wrote, enough, botId, ends }, chatId) => {
+      const turn = wrote(botId, 'yes')
+      enough().letsStep(turn, chatId)
+      expect(await enough().mayGoOn(turn, chatId, 'Go on with all of it')).toContain('so nobody writes there')
+      await ends(turn)
+    },
+  ],
+  [
     'leaving it as it is',
     async ({ enough, store }, chatId) => {
       expect(enough().wants(chatId, 'Something broke.')).toBe('asked')
@@ -541,6 +730,89 @@ test.each(each(LEAVES))('one that they %s stays so after %s', async (_, __, stop
   expect(made.mayBegin(chatId)).toEqual([])
   await made.restart()
   expect(made.mayBegin(chatId)).toEqual([])
+})
+
+test.each(KINDS)(
+  'of one that they %s the one more thing that they type in the app is done, and nothing else',
+  async (_, stops) => {
+    const made = world()
+    const { worked, wrote, enough, botId, says, mayBegin, answers, ends } = made
+    const { chatId } = await worked()
+    await stops(made, chatId)
+    for (const from of [botId, mainOf(made, chatId)]) {
+      const turn = wrote(from, GREEN_FIRST)
+      says.endsBy = asksForGreen
+      expect(await enough().ofOther(turn, chatId)).toMatchObject({ how: 'now', more: true })
+      expect(await enough().mayGoOn(turn, chatId, 'Paint it green')).toBeNull()
+      await answers(chatId, 'Paint it green', { by: from === botId ? 'bot' : 'task', does: true })
+      expect(mayBegin(chatId)).toEqual([])
+      await ends(turn)
+    }
+  },
+)
+
+test('what they said besides, or wrote on their phone, keeps nobody from the one more thing that they type in the app', async () => {
+  const { worked, wrote, adds, enough, botId, says, answers, ends, mayBegin, task } = world()
+  const main = task('Main')
+  says.endsBy = asksForGreen
+  for (const [from, by, phone] of [
+    [botId, 'user', true],
+    [main.chatId, 'voice', false],
+  ] as const)
+    for (const isBefore of [true, false]) {
+      const { chatId } = await worked('Shop', main.chatId)
+      enough().press(chatId, true)
+      const turn = wrote(from, GREEN_FIRST)
+      if (isBefore) adds(turn, 'Thank you', by, { phone })
+      expect(await enough().ofOther(turn, chatId)).toMatchObject({ how: 'now', more: true })
+      if (!isBefore) adds(turn, 'Thank you', by, { phone })
+      expect(await enough().mayGoOn(turn, chatId, 'Paint it green')).toBeNull()
+      await answers(chatId, 'Paint it green', { by: from === botId ? 'bot' : 'task', does: true })
+      // Only that, as they typed it.
+      expect(mayBegin(chatId)).toEqual([])
+      await ends(turn)
+    }
+})
+
+test.each([
+  ['Stop', ({ enough }: World, turn: Turn) => enough().stopped(turn.id)],
+  ['Pause', ({ enough }: World, { chatId }: Turn) => enough().paused([chatId])],
+  ['the button that it is enough', ({ enough }: World, { chatId }: Turn) => enough().press(chatId, true)],
+])('%s takes back what they had just let Vecdo Bot do there', async (_, presses) => {
+  const made = world()
+  const { worked, wrote, enough, says, mayBegin, after, botId, ends } = made
+  const { chatId } = await worked()
+  const before = wrote(chatId, 'Build more')
+  enough().stopped(before.id)
+  await after(before, { type: 'turn.stopped', by: 'user' })
+  const turn = wrote(botId, GREEN_FIRST)
+  says.endsBy = asksForGreen
+  await enough().ofOther(turn, chatId)
+  expect(mayBegin(chatId)).toEqual(['bot', 'task'])
+  presses(made, before)
+  expect(mayBegin(chatId)).toEqual([])
+  expect(enough().isLet(turn, chatId)).toBe(false)
+  await ends(turn)
+})
+
+test('a stop that they type counts, whatever they say or write on their phone right after it, and only the app takes it back', async () => {
+  const { worked, wrote, adds, enough, says, botId, mayBegin, store, task } = world()
+  const main = task('Main')
+  const stops = (words: string[]): Says =>
+    words.some((one) => one.includes('go on')) ? { says: 'no', how: null } : now
+  for (const [from, by, phone, stays] of [
+    [botId, 'user', true, true],
+    [main.chatId, 'voice', false, true],
+    [botId, 'user', false, false],
+  ] as const) {
+    const { chatId } = await worked('Shop', main.chatId)
+    const turn = wrote(from, 'Stop the shop')
+    adds(turn, 'No, go on with it', by, { phone })
+    says.endsBy = stops
+    expect(await enough().ofOther(turn, chatId)).toMatchObject({ how: stays ? 'now' : null })
+    expect(mayBegin(chatId)).toEqual(stays ? [] : ALL)
+    store.append(turn, FINISHED)
+  }
 })
 
 // ---- Whose words count, and what they say ----
@@ -781,6 +1053,26 @@ test('which words stopped it, and whether a program heard them, is of those that
   }
   expect(await stops('voice', 'user')).toEqual({ how: 'pause', words: stop })
   expect(await stops('user', 'voice')).toEqual({ how: undefined, words: stop })
+})
+
+test('words on their phone never end the work for good, also not beside words in the app that alone say nothing of it', async () => {
+  const { worked, wrote, adds, enough, says, botId, ends, store } = world()
+  const isGood = 'It is good, stop there'
+  says.endsBy = (words) => (words.includes(isGood) ? good : { says: 'no', how: null })
+  const stops = async (...words: [string, boolean][]) => {
+    const { chatId } = await worked()
+    const [first, ...others] = words.map(([text, phone]) => ({ text, phone }))
+    const turn = wrote(botId, first?.text ?? '', 'user', { phone: first?.phone ?? false })
+    for (const { text, phone } of others) adds(turn, text, 'user', { phone })
+    await enough().ofOther(turn, chatId)
+    await ends(turn)
+    const { how, words: said } = store.enoughKept(chatId) ?? {}
+    return { how, said }
+  }
+  expect(await stops([isGood, true])).toEqual({ how: 'pause', said: isGood })
+  expect(await stops(['How is the shop?', false], [isGood, true])).toEqual({ how: 'pause', said: isGood })
+  // Theirs in the app does, also when they write something else on the phone after it.
+  expect(await stops([isGood, false], ['Thanks', true])).toEqual({ how: undefined, said: isGood })
 })
 
 test('a pause while something runs that they let it do there is one, and no answer that left it stopped', async () => {

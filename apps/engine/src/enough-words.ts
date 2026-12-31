@@ -167,10 +167,17 @@ export const ONLY_THEY =
 export const notEnded = (why: string): string =>
   `Vecdo does not find in what the user wrote that the work here is to stop${why ? `: ${inLine(why, 300)}` : '.'} Nothing changed. Go on with what they asked for, as always.`
 
-/** What Vecdo Bot or a main chat hears once Vecdo has read the words of the user about one of its tasks. */
+/** Why words of theirs let nothing go on. */
+export const ONLY_TYPED =
+  'What they say by voice, or write on a phone, stops something and lets nothing go on. They have to write it in the app on their computer.'
+
+/**
+ * What Vecdo Bot or a main chat hears once Vecdo has read the words of the user about one of its tasks. `heard`: they said
+ * it by voice or wrote it on a phone, so what they want first is not done for that.
+ */
 export function stoppedThere(
   name: string,
-  { how, more, below }: { how: 'good' | 'now' | 'unsure'; more: boolean; below: number },
+  { how, more, heard, below }: { how: 'good' | 'now' | 'unsure'; more: boolean; heard: boolean; below: number },
 ): string {
   const task = `"${inLine(name, 80)}"`
   const said = {
@@ -180,9 +187,11 @@ export function stoppedThere(
   }[how]
   return [
     said,
-    more
-      ? 'With the same words they want something of it first. When its agent does not do exactly that already, tell it now with message_task, and nothing besides.'
-      : 'Nobody writes there or starts anything there until they ask for work in it again.',
+    !more
+      ? 'Nobody writes there or starts anything there until they ask for work in it again.'
+      : heard
+        ? `With the same words they want something of it first, but tell the task nothing: an agent that works there now only ends what it does. ${ONLY_TYPED}`
+        : 'With the same words they want something of it first. When its agent does not do exactly that already, tell it now with message_task, and nothing besides.',
     ...(below > 0
       ? [
           `${count(below, 'task')} below it still ${below === 1 ? 'works and goes' : 'work and go'} on, because they did not plainly mean ${below === 1 ? 'that one' : 'those'}: say so.`,
@@ -248,9 +257,12 @@ export function isStoppedThere(
   ].join(' ')
 }
 
-/** Why Vecdo Bot starts no task by itself that looks like one which the user stopped. `lines`: which ones these are. */
+/**
+ * Why Vecdo Bot starts no task by itself that looks like one which the user stopped, nor for what they wrote on a phone.
+ * `lines`: which ones these are.
+ */
 export const sameAsStopped = (lines: readonly string[]): string =>
-  `Nothing was started: the owner stopped this work, and wrote nothing in this turn, so it does not go on in another task either.\n${lines.join('\n')}\nLeave it as it is and go on with the rest. When it really has to be done, call message_task for that task with why in has_to_go_on: then Vecdo asks them, once.`
+  `Nothing was started: the owner stopped this work, and wrote nothing in an app in this turn, so it does not go on in another task either.\n${lines.join('\n')}\nLeave it as it is and go on with the rest. When it really has to be done, call message_task for that task with why in has_to_go_on: then Vecdo asks them, once.`
 
 /** What it hears once the user is asked, or why they are not. */
 export const ASKED_THEM =

@@ -605,14 +605,15 @@ export class BotTools {
 
   /**
    * Throws once when another task of the project looks like the same work (same-work.ts), with which ones these are. Where
-   * the user stopped one of these and wrote nothing in this turn, that it is something else does not let it start.
+   * the user stopped one of these and wrote nothing in this turn, that it is something else does not let it start, nor does
+   * what stands on a phone, for which the bot does no more than by itself (`mayAsk`).
    */
   #looksNew(turn: Turn, work: Making, besides: string[], main: Main | null): void {
     const others = besides.map((which) => this.#task(which))
     const stopped = others.filter(
       ({ workspace, chat }) => workspace.archivedAt === null && this.#store.isStopped(chat.id),
     )
-    if (stopped.length > 0 && this.#store.userWroteIn(turn.id) === null)
+    if (stopped.length > 0 && !this.#store.readTurn(turn.id).some(mayAsk))
       throw new BotRefused(
         sameAsStopped(stopped.map(({ workspace, chat }) => `- ${shortId(chat.id)} "${inLine(workspace.name, 80)}"`)),
       )

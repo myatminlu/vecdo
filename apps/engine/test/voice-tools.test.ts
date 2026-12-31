@@ -3,22 +3,24 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PERMISSION, type TurnEvent, type VoiceHere } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { Store } from '../src/store.ts'
 import { TALK_TIMES } from '../src/voice-talk.ts'
 import { VOICE_TOOLS, VOICE_WRITES } from '../src/voice-words.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { addAccount, collect, ended, isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { asks, check, FINISHED, says } from './states-setup.ts'
+import { does, restsWith, tool, uses } from './vecdo-bot-setup.ts'
 import { giveKey, HERE, lineOf, open, setup, sound, until } from './voice-setup.ts'
 
 // Talk with a whole engine: what the model of Google asks for, what the user sees of it, and what becomes of their tasks.
 
 /** An engine with a project and a login, whose user talks with their tasks. */
-async function world() {
+async function world({ run }: Pick<NonNullable<Parameters<typeof setup>[0]>, 'run'> = {}) {
   const reads = vi.spyOn(Store.prototype, 'getSettings')
   // Nobody has to have the time to read here, and a busy computer may be late with a sound.
   const quick = { ...TALK_TIMES, readMs: 0, cameMs: 0, failedMs: 0, deafMs: 60_000 }
-  const { fake, client, dataDir } = await setup({ times: { talk: quick } })
+  const { fake, client, dataDir } = await setup({ times: { talk: quick }, ...(run ? { run } : {}) })
   const store = reads.mock.contexts.at(-1) as Store
   reads.mockRestore()
   await giveKey(client)
@@ -29,9 +31,10 @@ async function world() {
 
   const send = (chatId: string, text: string) =>
     client.request('turn.start', { id: randomUUID(), chatId, accountId, model: 'echo', text })
-  /** A task, which has worked on this when it says something. */
-  const task = async (name: string, text?: string) => {
-    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
+  /** A task, which has worked on this when it says something. `leadChatId`: the main chat from which it was split off. */
+  const task = async (name: string, text?: string, leadChatId: string | null = null) => {
+    const own = { id: randomUUID(), projectId: project.id, name, leadChatId }
+    const workspace = await client.request('workspace.create', own)
     const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
     const events = await collect(client, chat.id)
     if (text) {
@@ -127,6 +130,44 @@ test('what the user says to a task goes there, marked as said and not as written
   expect(started).toMatchObject({ text: 'Button ကို အပြာရောင် ပြောင်းပါ', byTask: true, byVoice: true })
   // The agent, which repeats what it gets, knows that a word may be wrong.
   expect(textOf(login.events)).toContain(VOICE_WRITES.trim())
+})
+
+test('what they tell a main chat by voice lets none of its tasks go on that they stopped, and typed there it does just that', async () => {
+  const green = 'Leave the shop as it is, but paint it green first'
+  const { client, task, talk, accountId } = await world({
+    run(input) {
+      const { promise, resolve: stop } = Promise.withResolvers<void>()
+      // The check reads that they leave it so and want this first, whether they say it or type it.
+      if (input.instructions === ENOUGH_INSTRUCTIONS)
+        return { events: does(restsWith(green, { more: true }))(input, promise), stop }
+      if (!input.text.endsWith(green)) return null
+      const message = tool('message_task', { task: 'Shop', message: 'Paint it green' })
+      return { events: uses(tool('user_stops_work', { task: 'Shop' }), message)(input, promise), stop }
+    },
+  })
+  // Nobody asks whether it may write there, and the main chat is not woken by how its task goes.
+  await client.request('settings.set', { fullPermission: true, wakeLeads: false })
+  const main = await task('Main')
+  const shop = await task('Shop', 'Build it', main.chat.id)
+  await client.request('chat.enough', { id: shop.chat.id, on: true })
+
+  const { use, click } = await talk()
+  await use('message_task', { task: 'Main', words: green })
+  expect(await click()).toMatchObject({ state: 'done' })
+  await ended(main.events)
+  expect(startedIn(main.events)).toMatchObject([{ text: green, byVoice: true }])
+  expect(textOf(main.events)).toContain(
+    'With the same words they want something of it first, but tell the task nothing',
+  )
+  expect(textOf(main.events)).toContain('The user ended the work in "Shop" at')
+  expect(textOf(main.events)).toContain('They have to write it in the app on their computer')
+  expect(startedIn(shop.events)).toHaveLength(1)
+
+  await client.write({ id: randomUUID(), chatId: main.chat.id, accountId, model: 'echo', text: green })
+  await ended(shop.events, 2)
+  expect(startedIn(shop.events)[1]).toMatchObject({ text: 'Paint it green', byTask: true })
+  await ended(main.events, 2)
+  expect(textOf(main.events)).toContain('tell it now with message_task, and nothing besides')
 })
 
 test('while a task works it gets the message in the middle, and a stop ends it', async () => {
