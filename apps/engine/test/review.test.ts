@@ -863,8 +863,8 @@ test('the work is done also when a key is at the cap of the task as the agent sh
   await ended(events, 1)
   // Asked once at the cap: what the user wrote meanwhile goes with their next message, not with a question again.
   expect(asked).toEqual([
-    'Use the key "Key" for this task, up to $5?',
-    expect.stringMatching(/^This task has spent the \$1 allowed with "Key"\. Spend up to \$5 more\?$/),
+    'Use the API key "Key" for this task, up to $5?',
+    expect.stringMatching(/^This task has spent the \$1 allowed with the API key "Key"\. Spend up to \$5 more\?$/),
   ])
   expect(worker.told.filter(isFix)).toHaveLength(2)
   expect(worker.told.some(isLeft)).toBe(false)
@@ -907,8 +907,8 @@ async function keySetup(plan: (input: TurnInput) => Plan, answers: string[], bud
   return { ...engine, worker, asked, go, spent, key }
 }
 
-const FIRST_ASKED = 'Use the key "Key" for this task, up to $5?'
-const AT_THE_CAP = /^This task has spent the \$1 allowed with "Key"\. Spend up to \$5 more\?$/
+const FIRST_ASKED = 'Use the API key "Key" for this task, up to $5?'
+const AT_THE_CAP = /^This task has spent the \$1 allowed with the API key "Key"\. Spend up to \$5 more\?$/
 /** What the turn's reviews came to, like the end line of the app and of `vecdo` shows it. */
 const outcome = (events: ChatEvent[]) => {
   const reviews = new TurnReviews()
@@ -1025,7 +1025,7 @@ test('a reviewer with a key stopped at the cap of the task goes on in its own se
   // Asked once at the cap, and what the cut run did is not paid for again.
   expect(asked).toEqual([
     FIRST_ASKED,
-    expect.stringMatching(/^This task has spent the \$5 allowed with "Key"\. Spend up to \$5 more\?$/),
+    expect.stringMatching(/^This task has spent the \$5 allowed with the API key "Key"\. Spend up to \$5 more\?$/),
   ])
   const reviewers = worker.told.filter(({ readOnly }) => readOnly)
   // Each run of the reviewer gets only what the task may spend.

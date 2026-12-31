@@ -137,7 +137,7 @@ test('all that a new automation will run stands on its card, and only the press 
     'Name: Dependencies',
     'It runs: Mondays and Fridays at 9:00 am: 2 runs a week',
     'Next run: Fri, Dec 11, 9:00 am, by the clock of this computer',
-    'Login: Saya (Claude), Sonnet 5.5, its usual effort',
+    'Account: Saya (Claude), Sonnet 5.5, its usual effort',
     'Left of it now: 63%',
     'It may: Report: it only reads, and tells what it found. What would change something is refused',
     `Instruction: ${CHECK}`,
@@ -393,7 +393,7 @@ test('no word of a card switches something on in the agent of every run', async 
     { ...waits, event: 'issueLabeled' as const, label: 'ultracode' },
     { ...waits, event: 'checkFailed' as const, branch: 'ultracode' },
   ])
-    await expect(make(given), JSON.stringify(given)).rejects.toThrow('use far more of its login')
+    await expect(make(given), JSON.stringify(given)).rejects.toThrow('use far more of its account')
   // One of the user that has it keeps it, where the bot writes no words.
   byHand({ prompt: 'Look for holes. ultracode' })
   expect((await prepare({ automation: 'Nightly', times: ['21:00'] })).change.sets).toEqual({
@@ -502,19 +502,19 @@ test('it works on a login that may be used, by default on that of a new automati
   await expect(make({ login: 'YEC', model: 'gpt' })).rejects.toThrow(
     '“YEC (Claude)” has no one model “gpt”. It has: Sonnet 5.5 (sonnet), Opus 5.6 (opus).',
   )
-  await expect(make({ login: 'Nobody' })).rejects.toThrow('There is no login “Nobody”')
+  await expect(make({ login: 'Nobody' })).rejects.toThrow('There is no account “Nobody”')
   await expect(make({ effort: 'max' })).rejects.toThrow('The effort is one of: low, high.')
   await expect(make({ model: 'opus', effort: 'ultracode' as never })).rejects.toThrow('Invalid option')
   const opus = await make({ login: 'YEC', model: 'Opus 5.6', effort: 'high' })
-  expect(read(opus.words)).toContain('Login: YEC (Claude), Opus 5.6, High effort')
+  expect(read(opus.words)).toContain('Account: YEC (Claude), Opus 5.6, High effort')
 
   // Ultracode starts many agents in every run: only one of the user that has it keeps it.
   store.noteUse(yec, 'opus', 'ultracode')
-  expect(read((await make()).words)).toContain('Login: YEC (Claude), Opus 5.6, its usual effort')
+  expect(read((await make()).words)).toContain('Account: YEC (Claude), Opus 5.6, its usual effort')
   byHand({ name: 'Deep', accountId: yec.id, model: 'opus', effort: 'ultracode' })
   const deep = await prepare({ automation: 'Deep', login: 'Saya' })
   expect(read(deep.words)).toContain(
-    'Login: YEC (Claude), Opus 5.6, Ultracode effort -> Saya (Claude), Opus 5.6, Ultracode effort',
+    'Account: YEC (Claude), Opus 5.6, Ultracode effort -> Saya (Claude), Opus 5.6, Ultracode effort',
   )
   expect((await prepare({ automation: 'Deep', model: 'sonnet' })).change.sets).toEqual({
     ...{ model: 'sonnet', effort: null },
@@ -525,13 +525,13 @@ test('it works on a login that may be used, by default on that of a new automati
   await expect(make({ login: 'Key' })).rejects.toThrow('is an API key, which costs money with every run')
   const out = login('Out')
   store.saveAccountInfo(out.id, info('Out', { signedIn: false }))
-  await expect(make({ login: 'Out' })).rejects.toThrow('Out (Claude) is not signed in. Choose another login.')
+  await expect(make({ login: 'Out' })).rejects.toThrow('Out (Claude) is not signed in. Choose another account.')
   store.saveAccountInfo(out.id, info('Out', { email: 'other@example.com' }))
   await expect(make({ login: 'Out' })).rejects.toThrow('is signed in as someone else now')
 
   // Paused after the card was prepared: the bot chose it, so the press does not either.
   store.pauseAccount(yec.id, { from: NOW, until: null }, NOW)
-  await expect(make({ login: 'YEC' })).rejects.toThrow('YEC (Claude) is paused. Choose another login.')
+  await expect(make({ login: 'YEC' })).rejects.toThrow('YEC (Claude) is paused. Choose another account.')
   await expect(press(opus)).rejects.toThrow('is paused')
   expect(store.listAutomations()).toEqual([])
 })
@@ -541,16 +541,16 @@ test('two logins or two models of one name are told apart, so that a change betw
   const models = [...MODELS, { ...MODELS[1], id: 'opus-1m' }] as AccountInfo['models']
   const twin = login('saya', { email: 'work@example.com', models })
   const { id } = byHand()
-  await expect(prepare({ automation: 'Nightly', login: 'Saya' })).rejects.toThrow('Several logins have this name')
+  await expect(prepare({ automation: 'Nightly', login: 'Saya' })).rejects.toThrow('Several accounts have this name')
   const other = await prepare({ automation: 'Nightly', login: twin.id })
   const [is, will] = ['Saya (Claude), saya@example.com', 'saya (Claude), work@example.com']
   expect(read(other.words)).toContain(
-    `Login: ${is}, Sonnet 5.5, its usual effort -> ${will}, Sonnet 5.5, its usual effort`,
+    `Account: ${is}, Sonnet 5.5, its usual effort -> ${will}, Sonnet 5.5, its usual effort`,
   )
   // The user changed that themselves meanwhile, which the names alone would not say.
   const stale = await prepare({ automation: 'Nightly', name: 'Evening' })
   await press(other)
-  await expect(press(stale)).rejects.toThrow('otherwise: Login')
+  await expect(press(stale)).rejects.toThrow('otherwise: Account')
   expect(store.getAutomation(id)).toMatchObject({ name: 'Nightly', accountId: twin.id })
 
   await expect(make({ login: twin.id, model: 'Opus 5.6' })).rejects.toThrow('has no one model “Opus 5.6”')
@@ -562,7 +562,7 @@ test('two logins or two models of one name are told apart, so that a change betw
     ['Work\u200b er\u202e', 'Work er'],
   ] as const)
     expect(read((await make({ login: login(label).id })).words)).toContain(
-      `Login: ${seen} (Claude), Sonnet 5.5, its usual effort`,
+      `Account: ${seen} (Claude), Sonnet 5.5, its usual effort`,
     )
   // With one email for both, as of two organizations, only the id says which it is. The bot reads no email.
   login('SAYA', { email: 'saya@example.com' })
@@ -586,7 +586,7 @@ test('a change shows what is now and what will be, and touches nothing else', as
     'Name: Nightly -> Evening',
     'It runs: Every weekday at 10:00 pm: 5 runs a week -> Every weekday at 6:30 pm: 5 runs a week',
     'Next run: Wed, Dec 9, 10:00 pm -> Wed, Dec 9, 6:30 pm, by the clock of this computer',
-    'Login: Saya (Claude), Sonnet 5.5, its usual effort -> YEC (Claude), Sonnet 5.5, Low effort',
+    'Account: Saya (Claude), Sonnet 5.5, its usual effort -> YEC (Claude), Sonnet 5.5, Low effort',
     'Left of it now: 63%',
     expect.stringMatching(/^It may: Report: .* -> Ask first: /),
     'Starts from: develop',
@@ -708,7 +708,7 @@ test('turning one on shows all that will run then, as making it does', async () 
   const { words, ...prepared } = await prepare({ automation: 'Nightly', on: true })
   expect(words).toMatchObject({ title: 'Turn on the automation “Nightly”?', button: 'Turn it on' })
   expect(words.rows.map(({ label }) => label)).toEqual([
-    ...['Project', 'On or off', 'It runs', 'Next run', 'Login', 'Left of it now', 'It may', 'Instruction'],
+    ...['Project', 'On or off', 'It runs', 'Next run', 'Account', 'Left of it now', 'It may', 'Instruction'],
   ])
   expect(words.notes).toEqual(['Its instruction has 2 letters that nobody sees, but its agent reads.'])
   expect(await press({ ...prepared, words })).toBe('It is on. Next run: Wed, Dec 9, 10:00 pm.')
@@ -728,9 +728,9 @@ test('whatever changed since the card was prepared, the press does nothing and s
     ['It runs', () => store.saveAutomation({ ...now(), trigger: { kind: 'folder', path: docs } })],
     // Its words are the same, but it is another folder.
     ['the rest', () => store.saveAutomation({ ...now(), trigger: { kind: 'folder', path: others } })],
-    ['Login', () => store.saveAutomation({ ...now(), accountId: yec.id })],
-    ['Login', () => store.saveAutomation({ ...now(), model: 'opus' })],
-    ['Login', () => store.saveAutomation({ ...now(), effort: 'high' })],
+    ['Account', () => store.saveAutomation({ ...now(), accountId: yec.id })],
+    ['Account', () => store.saveAutomation({ ...now(), model: 'opus' })],
+    ['Account', () => store.saveAutomation({ ...now(), effort: 'high' })],
     ['It may', () => store.saveAutomation({ ...now(), mode: 'report' })],
     ['Starts from', () => store.saveAutomation({ ...now(), from: 'develop' })],
     ['May change too', () => store.saveAutomation({ ...now(), repositories: ['/work/api'] })],

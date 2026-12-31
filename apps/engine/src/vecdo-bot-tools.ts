@@ -142,7 +142,7 @@ const EVERYTHING_MS = 24 * 60 * 60_000
 /** What the check has to know of a time that nobody said, because more than they said is no yes (in-their-place.ts). */
 const A_DAY =
   'Until when is a day from now, because the assistant gave no time. That is what the app does when they named no time, and it is wrong when they did.'
-const UNTIL_RESET = 'The app ends it when the limit of that login resets, and nobody chooses that time.'
+const UNTIL_RESET = 'The app ends it when the limit of that account resets, and nobody chooses that time.'
 
 export class BotTools {
   readonly #bot: VecdoBot
@@ -529,7 +529,7 @@ export class BotTools {
     } catch (error) {
       if (!(error instanceof NotInTheirPlace) || error.may.how !== 'card') throw error
       throw new BotRefused(
-        'Nothing was started. Full permission is off there, so only the owner starts a task with an API key: in a new task of the app, where they choose it. Without login the task starts on a login.',
+        'Nothing was started. Full permission is off there, so only the owner starts a task with an API key: in a new task of the app, where they choose it. Leave login out, and the task starts on an account that costs no money by use.',
       )
     }
   }
@@ -538,8 +538,8 @@ export class BotTools {
   #loginsNote(model: string): string {
     const open = openLogins(this.#store, (account) => taskModelOf(this.#store, account) ?? model)
     return open.length > 0
-      ? `These logins cost no money by use, and it could start on one of them now instead: ${open.map(loginName).join(', ')}.`
-      : 'It could start on no login now: none that they ticked has anything left for it.'
+      ? `These accounts cost no money by use, and it could start on one of them now instead: ${open.map(loginName).join(', ')}.`
+      : 'None of the accounts that they ticked could do it now instead: none has anything left for it.'
   }
 
   /**
@@ -916,7 +916,7 @@ export class BotTools {
       const ticked = this.#store.listAccounts().filter(({ id }) => rules.logins.includes(id))
       const names = ticked.map(loginName).join(', ') || 'none'
       throw new BotRefused(
-        `No login "${inLine(which, 60)}" is ticked for you in Settings › Vecdo Bot. Ticked: ${names}.`,
+        `No account "${inLine(which, 60)}" is ticked for you in Settings › Vecdo Bot. Ticked: ${names}.`,
       )
     }
     const offer = lendable(account, taskModelOf(this.#store, account), rules)
@@ -953,7 +953,7 @@ export class BotTools {
     const others = () => open.map(loginName).join(', ') || 'none now, so put it into the todo list'
     if (which) {
       const account = loginNamed(this.#store, which)
-      if (!account) throw new BotRefused(`There is no login "${which}". You may use: ${others()}.`)
+      if (!account) throw new BotRefused(`There is no account "${which}". You may use: ${others()}.`)
       const closed = closedFor(account, usable(account), rules)
       if (closed) throw new BotRefused(`${loginName(account)} ${closed}. You may use: ${others()}.`)
       const named = account.kind === 'key'
@@ -967,8 +967,8 @@ export class BotTools {
     if (fit.length === 0) {
       throw new BotRefused(
         wanted && open.length > 0
-          ? `None of the logins that you may use has the model "${wanted}": ${others()}.`
-          : 'No login that the owner ticked may start something new now. Put it into the todo list: you are woken again.',
+          ? `None of the accounts that you may use has the model "${wanted}": ${others()}.`
+          : 'No account that the owner ticked may start something new now. Put it into the todo list: you are woken again.',
       )
     }
     // Divided among those that work on it already, so that many tasks do not all go to one. Agents differ more than
@@ -983,7 +983,7 @@ export class BotTools {
     const [best] = fit.toSorted(
       (a, b) => Number(b.family === BOT_FAMILY) - Number(a.family === BOT_FAMILY) || share(b) - share(a),
     )
-    if (!best) throw new BotRefused('No login may start something new now.')
+    if (!best) throw new BotRefused('No account may start something new now.')
     return { account: best, model: this.#modelOf(best, wanted) }
   }
 
@@ -1273,7 +1273,7 @@ export class BotTools {
    */
   #theirsGoesOn(name: string, last: Turn | null): { account: Account; model: string; effort: Effort | null } {
     if (!last)
-      throw new BotRefused(`"${name}" has not begun, so the owner chooses its login there, or you start a new task.`)
+      throw new BotRefused(`"${name}" has not begun, so the owner chooses its account there, or you start a new task.`)
     const account = this.#store.getAccount(last.accountId)
     const closed = closedFor(account, last.model, { logins: [account.id], keys: [account.id], keep: 0 }, this.#now())
     if (closed) throw new BotRefused(`"${name}" cannot go on now: ${loginName(account)} ${closed}. Tell the owner.`)

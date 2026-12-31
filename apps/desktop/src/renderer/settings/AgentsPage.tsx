@@ -129,7 +129,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
         </div>
 
         <SettingsHeading
-          title={tab === 'keys' ? 'Keys' : 'Accounts'}
+          title={tab === 'keys' ? 'API keys' : 'Connected accounts'}
           note={headingNote(accounts, tab)}
           action={
             <Button look="secondary" onClick={() => setAdding(true)}>
@@ -146,7 +146,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             </p>
           </SettingsList>
         ) : (
-          <SettingsList label={tab === 'keys' ? 'Keys' : 'Accounts'}>
+          <SettingsList label={tab === 'keys' ? 'API keys' : 'Connected accounts'}>
             {accounts.map((account) => (
               <AccountRow
                 key={account.id}

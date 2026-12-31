@@ -271,7 +271,7 @@ test('a chat whose login is not an account yet says how to add it', async () => 
   expect(chat).toMatchObject({ sessionId: 'mine', accountId: null })
   const ids = { chatId: randomUUID(), workspaceId: randomUUID(), projectId: project.id }
   await expect(client.request('import.open', { ...ids, family: 'claude', sessionId: 'mine' })).rejects.toThrow(
-    'First add the login of Claude that has this chat: vecdo accounts add claude "Main" --default',
+    'First add the Claude account that has this chat: vecdo accounts add claude "Main" --default',
   )
   await expect(client.request('import.open', { ...ids, family: 'claude', sessionId: 'nothing' })).rejects.toThrow(
     'This chat is not there any more',

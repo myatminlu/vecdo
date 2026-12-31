@@ -583,7 +583,7 @@ test('agents hear what Update from main is, and that a question about main is ab
   expect(Math.min(...reads)).toBeGreaterThan(-1)
   expect(unknown.indexOf('`git remote show origin` asks the server itself')).toBeGreaterThan(Math.max(...reads))
   expect(unknown).toContain(
-    'use it only when those two do not tell, and when it asks for a login, leave it and ask the user which branch it is',
+    'use it only when those two do not tell, and when it asks for a sign-in, leave it and ask the user which branch it is',
   )
   expect(unknown).toContain('Without one, it is a branch of the repository itself, which `git branch` lists.')
   expect(unknown).toContain(

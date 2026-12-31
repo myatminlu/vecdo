@@ -613,8 +613,8 @@ test('antigravity on Windows: the diagnostics say where the login is, never what
   const home = join(folder, 'accounts', 'a')
   const account = { id: 'a', family: 'antigravity', home } as Account
   expect(adapter.diagnose(account)).toEqual([
-    `login: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${join(home, 'agy')}`,
-    `login file ${LOGIN_FILE} is not there`,
+    `sign-in: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${join(home, 'agy')}`,
+    `file of the sign-in ${LOGIN_FILE} is not there`,
   ])
   mkdirSync(join(home, 'agy', 'log'), { recursive: true })
   writeFileSync(join(home, 'agy', LOGIN_FILE), 'the-secret-login')
@@ -626,7 +626,7 @@ test('antigravity on Windows: the diagnostics say where the login is, never what
   writeFileSync(join(folder, 'secret'), 'not logged in: the-other-secret')
   symlinkSync(join(folder, 'secret'), join(home, 'agy', 'log', 'cli-20261211_213011.log'))
   const said = adapter.diagnose(account)
-  expect(said[1]).toMatch(new RegExp(`^login file ${LOGIN_FILE} is there, 16 bytes, changed `))
+  expect(said[1]).toMatch(new RegExp(`^file of the sign-in ${LOGIN_FILE} is there, 16 bytes, changed `))
   expect(said.slice(2)).toEqual([
     'agy logged: I1211 launcher.go:291] ACP app data directory: x',
     'agy logged: W1211 keyringAuth: failed to load stored token',
@@ -646,7 +646,7 @@ test('antigravity on Windows: the diagnostics say where the login is, never what
   expect(adapter.diagnose(account).join('\n')).not.toContain('elsewhere')
   // Elsewhere agy keeps it in the keychain.
   const mac = new AntigravityAdapter({ guard: (command: string[]) => command, rootDir: folder, platform: 'darwin' })
-  expect(mac.diagnose({ ...account, home: null })).toEqual(['login: kept by agy in the keychain of this computer'])
+  expect(mac.diagnose({ ...account, home: null })).toEqual(['sign-in: kept by agy in the keychain of this computer'])
 })
 
 test('antigravity: models and limits come from the CLI, and there is one login', async () => {

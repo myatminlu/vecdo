@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
@@ -56,6 +56,27 @@ export function temporaryFolder(): string {
 export function writeWhole(file: string, text: string): void {
   writeFileSync(`${file}.new`, text)
   renameOver(`${file}.new`, file)
+}
+
+/**
+ * Waits until a new file in `folder` gets a time of change after `than`, so that what a test writes there next is newer.
+ * That time comes from a clock of the system which may stand behind Date.now(): on Linux it moves only with the ticks of
+ * the kernel, which come late on a busy machine, and a file written 3 ms after a moment had a time that was not after it
+ * (run 52940050065). So the time of a file tells when it is so, and no number of milliseconds.
+ */
+export function untilFilesAreNewer(than: number, folder: string): void {
+  const ends = realNow() + 5_000
+  for (;;) {
+    // Looked at before the file is written, so that a machine that stood still for a while gets one more try.
+    const isLast = realNow() > ends
+    const file = join(folder, `.time-${randomUUID()}`)
+    writeFileSync(file, '')
+    const { ctimeMs } = statSync(file)
+    // Node tries again, where Windows still holds a new file for a moment, only with `recursive`.
+    rmSync(file, { recursive: true, force: true, maxRetries: 5 })
+    if (ctimeMs > than) return
+    if (isLast) throw new Error(`A new file in ${folder} still has the time ${ctimeMs}, which is not after ${than}`)
+  }
 }
 
 /** A git repository with one commit. `folder`: where, like outside the temporary folders, in which deleting is free. */

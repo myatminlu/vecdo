@@ -1468,7 +1468,7 @@ export class VecdoBot implements BotWakes {
     const turns = this.#store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId)
     const fails = turns.length - 1 - turns.findLastIndex(({ status }) => status !== 'failed')
     if (fails < FAILS_TOLD) return ''
-    return ` It failed ${fails} times in a row before this. When it fails again, find out why first, with read_task, and change what it is told, its login or its model. Tell the owner when only they can solve it.`
+    return ` It failed ${fails} times in a row before this. When it fails again, find out why first, with read_task, and change what it is told, its account or its model. Tell the owner when only they can solve it.`
   }
 
   /**

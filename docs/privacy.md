@@ -15,23 +15,23 @@ Four things to know first:
 
 With each message, an agent sends its company what you wrote, what was said before in the conversation, and what it read for the work: files, what commands printed, web pages, answers of tools. Vecdo adds its own instructions, your rules and notes about the project and the task, so these go there too. [An agent can read most of your files](sandbox.md#what-it-does-not-block), and what it reads, it sends.
 
-When you move a task to another agent, or let another one review it, that company gets it as well. So does the company of a login with which [Vecdo starts a model by itself](#when-vecdo-starts-a-model-by-itself).
+When you move a task to another agent, or let another one review it, that company gets it as well. So does the company of an account with which [Vecdo starts a model by itself](#when-vecdo-starts-a-model-by-itself).
 
-Agents also use your git login. With [full permission](../README.md#full-permission), which a new Vecdo begins with, they push the branch of their task to the server of your repository and open its pull request there without asking you.
+Agents also use your git sign-in. With [full permission](../README.md#full-permission), which a new Vecdo begins with, they push the branch of their task to the server of your repository and open its pull request there without asking you.
 
 Read on 30 December 2026:
 
 | Agent | Goes to | What the company says | Telemetry of the program itself |
 |---|---|---|---|
-| Claude Code | Anthropic | [Data usage](https://code.claude.com/docs/en/data-usage), [privacy policy](https://www.anthropic.com/legal/privacy) | On by default, says Anthropic: usage metrics, without code, prompts or file paths, and error reports with a Pro, Max or Ultra login. Some of it goes to services of others that Anthropic uses. Vecdo does not turn it off, see below. |
-| Codex | OpenAI | [How your data is used](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance), [privacy policy](https://openai.com/policies/privacy-policy/) | Vecdo starts it as `codex app-server`. There it is off by default, says the help of Codex 0.180.0, unless `[analytics]` in the `config.toml` of that login turns it on. |
+| Claude Code | Anthropic | [Data usage](https://code.claude.com/docs/en/data-usage), [privacy policy](https://www.anthropic.com/legal/privacy) | On by default, says Anthropic: usage metrics, without code, prompts or file paths, and error reports with a Pro, Max or Ultra account. Some of it goes to services of others that Anthropic uses. Vecdo does not turn it off, see below. |
+| Codex | OpenAI | [How your data is used](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance), [privacy policy](https://openai.com/policies/privacy-policy/) | Vecdo starts it as `codex app-server`. There it is off by default, says the help of Codex 0.180.0, unless `[analytics]` in the `config.toml` of that account turns it on. |
 | Antigravity | Google | [Terms](https://antigravity.google/terms), [privacy](https://antigravity.google/privacy) | Google says that it records how you use it, and has a switch for telemetry. Vecdo gives it a settings folder of its own, and it was not checked whether your switch counts there. |
 
 **Training.** With a personal plan, each of the three says that it may use your data to improve its models, and each has a setting for that in your account or its program. Vecdo cannot see or change that setting. Plans for companies and API keys have other rules. Look at the pages above.
 
 **The telemetry of Claude Code.** Anthropic names `DISABLE_TELEMETRY=1` for the metrics and `DISABLE_ERROR_REPORTING=1` for the error reports. Vecdo has no switch for them, and what you set for Claude Code elsewhere may not count in a task:
 
-- Vecdo starts Claude Code without your own `~/.claude/settings.json`, so that every login works the same. What you set there does not count.
+- Vecdo starts Claude Code without your own `~/.claude/settings.json`, so that every account works the same. What you set there does not count.
 - Vecdo drops variables whose names begin with `CLAUDE`, so `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not count.
 - The two variables above are passed on when the engine of Vecdo was itself started with them. On a Mac, an app that you open from the Dock takes only the `PATH` from your shell.
 
@@ -39,19 +39,19 @@ This was read in the code and not tried.
 
 ## When Vecdo starts a model by itself
 
-These runs use your logins and your limits, and they send what they need to the same companies. **The login of the run says which company gets it**, also when another agent works on the task: a review with a login of Codex sends the change of Claude Code to OpenAI.
+These runs use your accounts and your limits, and they send what they need to the same companies. **The account of the run says which company gets it**, also when another agent works on the task: a review with a Codex account sends the change of Claude Code to OpenAI.
 
-| What | What it gets | Whose login | At first | Turn it off |
+| What | What it gets | Which account | At first | Turn it off |
 |---|---|---|---|---|
 | The title of a new chat | The start of your message, the start of the answer when the first try did not work, and how you want to be talked to | That of the task, never an API key | On | There is no switch |
 | The review of a change | What you asked for, the change, and what it reads in the folder of the task. Before a merge by Vecdo, all that the pull request changes | That of the task, or the one that you choose | On | Settings › General › **Review what a task changed** |
 | Checks that fail | The end of what they printed goes back to the agent, up to three times | That of the task | On | `vecdo checks off` in the project |
 | Whether you stopped a task, or let it go on | What you wrote there, also as an answer, with the question or the end of what an agent wrote before that, the name of the task and how it stands. When you said it to Vecdo Bot or in another chat, also the names of your other tasks | As for the independent check, below | When you write while Vecdo checks or reviews the work or the task waits for a limit, when an agent says that you stopped it, after an answer behind which something would go on by itself, and in a task that you stopped | There is no switch |
 | Telling a chat about the tasks that it started | How these tasks ended, what they ask, with the command that waits for you, and the end of their last answers | That of the chat. Its API key only when you gave that a budget for the month, and only as far as that | On | Settings › General › **Tell a chat about the tasks it started** |
-| The independent check | What you wrote or said by voice, the end of what an agent wrote before that, and the exact step that an agent wants to take. For a script that Vecdo cannot read first, also the text of the files that it runs, what the task was given to do, and what ran there before. For a pull request that changes what agents may do, also the files that decide it, with what changes in them. **So code of yours can be in it** | A Claude login that you ticked for Vecdo Bot, so this goes to Anthropic, also from a task that Codex or Antigravity works on. Without one, that of the task, or the check does not run. Never an API key | Runs only with [full permission](../README.md#full-permission), Vecdo Bot or a merge by Vecdo | Turn these off |
+| The independent check | What you wrote or said by voice, the end of what an agent wrote before that, and the exact step that an agent wants to take. For a script that Vecdo cannot read first, also the text of the files that it runs, what the task was given to do, and what ran there before. For a pull request that changes what agents may do, also the files that decide it, with what changes in them. **So code of yours can be in it** | A Claude account that you ticked for Vecdo Bot, so this goes to Anthropic, also from a task that Codex or Antigravity works on. Without one, that of the task, or the check does not run. Never an API key | Runs only with [full permission](../README.md#full-permission), Vecdo Bot or a merge by Vecdo | Turn these off |
 | [The Decider](../README.md#the-decider) | The question or the answer of an agent, what you asked for, what the agent did before, and the code and notes that it reads for it | That of the task, or those that you choose. A second opinion comes from another company only when you choose that | Off | |
-| [Vecdo Bot](../README.md#vecdo-bot) | What Vecdo knows of your tasks in all projects, also of those that Codex or Antigravity works on: what was said and done in them, and how this computer is. It can also read their files and what changed in them, and it gets the text of a script that it may let run | A Claude login that you tick, never an API key, so this goes to Anthropic. The tasks that it leads work with the logins that you tick, and with the API keys that you tick beside them, as far as their budget | Off | |
-| [Automations](../README.md#automations) and [follow-ups](../README.md#follow-ups) | What stands in them | An automation: the login that it was made with, never an API key. A follow-up: that of its chat, or its API key as far as the budget that you gave it | None. An agent can plan a follow-up itself | The page Automations |
+| [Vecdo Bot](../README.md#vecdo-bot) | What Vecdo knows of your tasks in all projects, also of those that Codex or Antigravity works on: what was said and done in them, and how this computer is. It can also read their files and what changed in them, and it gets the text of a script that it may let run | A Claude account that you tick, never an API key, so this goes to Anthropic. The tasks that it leads work with the accounts that you tick, and with the API keys that you tick beside them, as far as their budget | Off | |
+| [Automations](../README.md#automations) and [follow-ups](../README.md#follow-ups) | What stands in them | An automation: the account that it was made with, never an API key. A follow-up: that of its chat, or its API key as far as the budget that you gave it | None. An agent can plan a follow-up itself | The page Automations |
 
 ## What Vecdo itself connects to
 
@@ -62,12 +62,12 @@ The last three, MCP servers, the browser and your voice, can carry what is in yo
 | A new version of Vecdo | The [releases on GitHub](https://github.com/myatminlu/vecdo/releases) | When the app starts, every four hours and when the computer wakes. It downloads by itself. On Windows, the updater also sends a random number that it makes once and keeps, `x-user-staging-id` | Settings › General › Updates › **Update by itself** |
 | Installing and updating the programs of the agents | `claude.ai`, `downloads.claude.ai`, `chatgpt.com`, `releases.openai.com`, `antigravity.google`, and where their own installers go from there | When you install one, and once a day | Settings › Accounts › **Automatic CLI updates** |
 | Git, on a Windows without it | Git for Windows on GitHub, or `winget` | Once, when it is needed | Install git yourself before |
-| What your logins have left, and their models | The company of each login, asked through its own program | When the app opens, every ten minutes while it is open, when you come back to it, and at a limit | Remove the login |
+| What your accounts have left, and their models | The company of each account, asked through its own program | When the app opens, every ten minutes while it is open, when you come back to it, and at a limit | Remove the account |
 | Whether the internet is there | `api.anthropic.com`, `chatgpt.com` or `antigravity.google`, or your proxy. The connection is opened and closed, and nothing is sent in it | Before a task goes on, like after a lost connection | Start the engine with `VECDO_NET_PROBE=off` |
-| Cloning a repository | The address that you give or choose, with your own git login | When you clone one in the app | Clone it yourself and add the folder |
-| Asking the server of a repository what is new, mostly with `git fetch` | That server, with your own git login | When you choose a project for a new conversation, start a task, open or sync the branches, bring main into a task or look for finished tasks. At most every two minutes while you look at the changes of a task. Before a merge by Vecdo, and before a command that rewrites or deletes a branch there. Now and then when **Clean up by itself** is on | There is no switch |
+| Cloning a repository | The address that you give or choose, with your own git sign-in | When you clone one in the app | Clone it yourself and add the folder |
+| Asking the server of a repository what is new, mostly with `git fetch` | That server, with your own git sign-in | When you choose a project for a new conversation, start a task, open or sync the branches, bring main into a task or look for finished tasks. At most every two minutes while you look at the changes of a task. Before a merge by Vecdo, and before a command that rewrites or deletes a branch there. Now and then when **Clean up by itself** is on | There is no switch |
 | Writing to that server | The same | Vecdo itself pushes only when you press **Undo** for a push that it kept. It also merges pull requests, with `gh`, see the next row. What agents push is [above](#what-the-agents-send) | Do not press it. When Vecdo merges is under [Full permission](../README.md#full-permission) and [The Decider](../README.md#the-decider) |
-| The GitHub CLI, `gh`, with its own login | GitHub | For how the pull requests of your tasks stand: every few minutes, and each time that an agent ends its answer, it asks for those of the branches of your tasks, also when Vecdo Bot is off. For the list of your repositories, before some commands that change branches on the server, and for the Decider, Vecdo Bot, automations that watch GitHub, and a merge that you asked for or let Vecdo do. All of it reads there, but the merge. `gh` has [telemetry of its own](https://docs.github.com/en/github-cli/github-cli/github-cli-telemetry), which Vecdo does not turn off | Do not sign in to `gh`. For its telemetry: `gh config set telemetry disabled` |
+| The GitHub CLI, `gh`, with your GitHub account | GitHub | For how the pull requests of your tasks stand: every few minutes, and each time that an agent ends its answer, it asks for those of the branches of your tasks, also when Vecdo Bot is off. For the list of your repositories, before some commands that change branches on the server, and for the Decider, Vecdo Bot, automations that watch GitHub, and a merge that you asked for or let Vecdo do. All of it reads there, but the merge. `gh` has [telemetry of its own](https://docs.github.com/en/github-cli/github-cli/github-cli-telemetry), which Vecdo does not turn off | Do not sign in to `gh`. For its telemetry: `gh config set telemetry disabled` |
 | Packages of your project | Where your package manager gets them, like npm | Before the checks, when they are missing | `vecdo checks off` in the project |
 | The image of a container | Where Docker gets it | Only when you set one with `vecdo ci set` | Do not set one |
 | Skills | GitHub, or the git server that you name | When you add or update one | Do not add one from there |
@@ -106,14 +106,14 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | Notes, your rules, what agents learned, pages that they showed | `context` | Those of a task until you delete it. Rules and memory of a project also stay after **Remove from Vecdo** |
 | Files that you add to messages | `attachments` | Until you delete the task |
 | Passwords and keys of a task | `secrets`, readable only by your account | Until you delete the task |
-| The conversations that the agents keep themselves | Claude Code: `history`. Antigravity: `antigravity`. Codex: `~/.codex`, or the folder of the login | **Vecdo does not delete these with a task** |
-| Logins that you added | `accounts` | **The folder stays when you remove the login** |
+| The conversations that the agents keep themselves | Claude Code: `history`. Antigravity: `antigravity`. Codex: `~/.codex`, or the folder of the account | **Vecdo does not delete these with a task** |
+| Accounts that you added | `accounts` | **The folder stays when you remove the account** |
 | The log of the engine | `engine.log` | It is not deleted by itself |
 | The window, drafts, and the cookies and sign-ins of the browser in the app | `~/Library/Application Support/Vecdo`, on Windows `%APPDATA%\Vecdo` | Cookies and sign-ins until **Clear browsing data** in the ··· menu of the browser |
 | The API keys of your accounts, and the sign-ins of MCP servers | The keychain of macOS under "Vecdo", or the Credential Manager of Windows under "Vecdo/" | Until you remove the key or the server |
 | Your key of Google AI Studio for the voice | A file in `device-keys`, sealed with what macOS or Windows keeps for the app. Where the system cannot seal it, it is not written down | Until you remove it in Settings › Voice and spelling |
 
-In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. The logins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
+In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. The sign-ins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
 
 **Save diagnostics** in Settings › General makes a file for somebody who helps you. Vecdo sends it nowhere. It has parts of the newest task and its log unless you leave the task out, and Vecdo hides the secrets that it finds. Look through it before you send it.
 
@@ -123,7 +123,7 @@ Taking the app away does not delete your data. The uninstaller on Windows says s
 
 First look whether a task has work that is in no other place: `~/vecdo/workspaces` has all that was not pushed or merged. Nothing brings it back.
 
-1. Remove your API keys and MCP servers in the settings, so that they leave the keychain. Turn off **Start when you log in** in Settings › General.
+1. Remove your API keys and MCP servers in the settings, so that they leave the keychain. Turn off **Start with your computer** in Settings › General.
 2. Quit Vecdo, and stop its engine with `vecdo quit` where you have that command. Restarting the computer does it too.
 3. Delete `~/vecdo` and the folder of the app from the table above. Then delete what still says "Vecdo" in the keychain.
 4. In your projects, `git worktree prune` takes away the entries of the folders that are gone.
