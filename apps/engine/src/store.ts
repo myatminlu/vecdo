@@ -4756,8 +4756,9 @@ export class Store {
   }
 
   /**
-   * The commands of the agents of a task that ran at some moment between two times, and ended well, as the engine saw each
-   * begin and end.
+   * The commands of the agents of a task that ran at some moment between two times, as the engine saw each begin and end,
+   * however they ended: what one of them did first may be done, although it failed at something after that. One whose end
+   * nobody saw, like of a run that was cut off, may have run until now.
    */
   ranBetween(workspaceId: string, from: number, until: number): string[] {
     const isOf = (type: TurnEvent['type']) => sql`${events.event} like ${`{"type":"${type}"%`}`
@@ -4777,15 +4778,17 @@ export class Store {
       .all()
     // Another run of a CLI may name its steps the same, so an end is that of the last one of its name before.
     const begun = new Map<string, string>()
-    return steps.flatMap(({ chatId, at, event }) => {
+    const ran = steps.flatMap(({ chatId, at, event }) => {
       if (event.type !== 'tool.started' && event.type !== 'tool.finished') return []
       const step = JSON.stringify([chatId, event.id])
       const line = begun.get(step)
       begun.delete(step)
-      if (event.type === 'tool.finished') return line !== undefined && event.ok && at >= from ? [line] : []
-      if (event.kind === 'command') begun.set(step, event.title)
-      return []
+      if (event.type === 'tool.started' && event.kind === 'command') begun.set(step, event.title)
+      // What was left out did not run, which its end says.
+      const isLeft = event.type === 'tool.finished' && event.instead !== undefined
+      return line !== undefined && !isLeft && at >= from ? [line] : []
     })
+    return [...ran, ...begun.values()]
   }
 
   /** What a chat says already that went on because the user had asked for it (`did` of a notice), since a time. */

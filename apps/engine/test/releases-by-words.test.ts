@@ -189,14 +189,17 @@ test('the check hears a no, what they took back and what they were not told, and
   const other = 'shop backend ရဲ့ PR #14 ကို main ထဲ merge လုပ်မလား'
   const less = 'shop backend ရဲ့ PR #13 ကို main ထဲ merge လုပ်မလား? စာလုံးပေါင်း ပြင်တာပါပဲ'
   await wants('CI စိမ်းပြီလား', [], [ASKS, other, less])
-  // A question that makes less of it does not say that it goes live.
+  // A question that makes less of it does not say that it goes live. That Vecdo showed it to them after that helps only
+  // what they write to that, and not what they write about something else.
+  const untold = 'that does not say that something goes live with it, or makes less of it than it is'
+  const later = 'or a yes to this step that they wrote after Vecdo had shown it to them'
   await wants(`${less} — လုပ်ပါ`, [lines[0]])
   expect(heard()).toContain('A merge into main goes live there')
-  expect(heard()).toContain('or makes less of it than it is, the owner was not told of that')
-  // They answer with a no, take a yes back, and answer two questions at once, one of them with a no. By now Vecdo itself
-  // had shown them that it goes live.
+  expect([heard().includes(untold), heard().includes(later)]).toEqual([true, false])
+  await wants('ခလုတ်ကို အပြာရောင် ပြောင်းပါ', [lines[0]])
+  expect([heard().includes(untold), heard().includes(later)]).toEqual([true, true])
+  // They answer with a no, take a yes back, and answer two questions at once, one of them with a no.
   await wants(`${ASKS} — မတင်ပါနဲ့`, [lines[0]])
-  expect(heard()).not.toContain('the owner was not told of that')
   expect(heard()).toContain(`${QUOTED}”] မတင်ပါနဲ့`)
   await wants(`${ASKS} — အခု တင်ပါ`, [])
   await wants('မတင်ပါနဲ့ဦး', [lines[0]])
@@ -211,5 +214,5 @@ test('the check hears a no, what they took back and what they were not told, and
   expect(heard()).toContain('Its newest commit came there at ')
   expect(heard()).toContain('Else they have not seen it')
   expect(await went()).toEqual([])
-  expect(checks()).toHaveLength(5)
+  expect(checks()).toHaveLength(6)
 })

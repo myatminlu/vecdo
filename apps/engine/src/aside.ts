@@ -39,13 +39,21 @@ export function refusedByBot(why: string | null): string {
   return `Vecdo Bot did not allow it${said && `: ${said}`}${/\p{P}$/u.test(said) ? '' : '.'}`
 }
 
-/** How tasks were told to do something in another way first, for which nobody has to be asked: once in a turn for each. */
+/**
+ * How tasks were told to do something in another way first, for which nobody has to be asked: once in a turn for each, and
+ * once more after the run of its agent ended, because nobody may have read what that was told last.
+ */
 export class WaysTold {
   readonly #told = new Map<string, Set<Way>>()
 
   /** Whether a task was told so already in this turn, which this only looks at. */
   has(turnId: string, way: Way): boolean {
     return this.#told.get(turnId)?.has(way) === true
+  }
+
+  /** The run of the agent of a turn ended, and maybe not the turn. */
+  forget(turnId: string): void {
+    this.#told.delete(turnId)
   }
 
   /** Whether a task was not told so yet in this turn. It is from now on. */

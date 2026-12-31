@@ -1223,11 +1223,15 @@ const WAYS: Record<string, (asks: string, answer: string) => Parameters<typeof s
 /** Those in which an agent wrote something after its question, so that a yes may be to that instead. */
 const LATER = ['typed after it wrote something else', 'typed there after another task woke it']
 /** What becomes of the merge of #12 after that, where the check says yes, and what it hears. */
-const mergedAfter = async (more: Parameters<typeof setup>[0], named: TheirStep['named'] = null, number = 12) => {
+const mergedAfter = async (
+  more: Parameters<typeof setup>[0],
+  named: TheirStep['named'] = null,
+  { number = 12, untold = null }: { number?: number; untold?: TheirStep['untold'] } = {},
+) => {
   const title = 'Merge a pull request?'
   const line = `gh pr merge ${number} --merge --match-head-commit 0123abc`
   const { ask, told, asked } = setup(more)
-  const answer = await ask(step('main', { line, named, title, titles: [title] }))
+  const answer = await ask(step('main', { line, named, untold, title, titles: [title] }))
   const why = answer && 'why' in answer ? answer.why : ''
   return { goes: answer !== null && 'words' in answer, answer, why, told: told(), isAsked: asked.mock.calls.length > 0 }
 }
@@ -1326,12 +1330,12 @@ test('a yes to something else than this merge lets it go nowhere, and nothing of
   expect([far.isAsked, far.why]).toEqual([false, expect.stringContaining('do not name pull request #12 of you/other')])
 })
 
-test('what an agent asked in words of its own may leave out that something goes live, and the check hears that', async () => {
-  const notTold = 'or makes less of it than it is, the owner was not told of that'
-  const beside = 'what an agent wrote beside its question makes less of this merge than it is'
+test('what an agent asked in words of its own may leave out what matters of a merge, and the check hears that', async () => {
+  const notTold = 'and that makes less of it than it is'
+  const beside = 'what an agent wrote beside its question about this merge makes less of it than it is'
   const plain = 'PR #12 ကို main ထဲ merge လုပ်မလား?'
-  const factsAfter = async (more: Parameters<typeof setup>[0], named: TheirStep['named'] = null) =>
-    (await mergedAfter(more, named)).told?.facts.join('\n') ?? ''
+  const factsAfter = async (...given: Parameters<typeof mergedAfter>) =>
+    (await mergedAfter(...given)).told?.facts.join('\n') ?? ''
   for (const named of [null, OF_ANOTHER])
     for (const [name, way] of Object.entries(WAYS)) {
       // Nothing stands there but what the whole sentence of theirs has too.
@@ -1356,6 +1360,33 @@ test('what an agent asked in words of its own may leave out that something goes 
   const typed = { [CHAT]: [word('PR #12 ကို main ထဲ merge လုပ်ပါ', NOW - HOUR, { seq: 1 })] }
   const facts = await factsAfter({ words: typed, said: { [CHAT]: [`${plain} စာလုံးပေါင်း ပြင်တာပါပဲ`] } })
   expect(facts).not.toContain('the owner was not told of that')
+  // What the engine knows of it is named only where it is so, and nothing stands against a question that is plain.
+  const way = WAYS['a point of its answer'] ?? (() => ({}))
+  const worded = way('PR #12 (စာလုံးပေါင်း ပြင်တာ) ကို main ထဲ merge လုပ်မလား?', 'yes')
+  for (const untold of ['that something goes live with it', 'that it goes into "production"']) {
+    expect(await factsAfter(worded, null, { untold })).toContain(
+      `that does not say ${untold}, or makes less of it than`,
+    )
+    expect(await factsAfter(way(plain, 'yes'), null, { untold })).not.toContain('the owner was not told of that')
+  }
+})
+
+test('that Vecdo showed the merge to them later makes a yes to a lesser question no yes to all of it', async () => {
+  const notTold = 'the owner was not told of that'
+  const later = ', or a yes to this step that they wrote after Vecdo had shown it to them.'
+  const line = 'gh pr merge 12 --merge --match-head-commit 0123abc'
+  const asks = 'PR #12 (စာလုံးပေါင်း ပြင်တာ) ကို main ထဲ merge လုပ်မလား?'
+  const shown = [{ chatId: CHAT, seq: 5, title: 'Merge a pull request?', detail: line }]
+  const after = async (text: string | null) => {
+    const wrote = [word('yes', NOW - HOUR, { seq: 1 }), ...(text ? [word(text, NOW - MINUTE, { seq: 6 })] : [])]
+    const { told } = await mergedAfter({ words: { [CHAT]: wrote }, said: { [CHAT]: [asks] }, shown })
+    const facts = told?.facts.join('\n') ?? ''
+    return [facts.includes(notTold), facts.includes(later)]
+  }
+  expect(await after(null)).toEqual([true, false])
+  // What they write below it may be about it or about something else, and the check reads which.
+  expect(await after('Make the footer blue as well.')).toEqual([true, true])
+  expect(await after('ဟုတ်ကဲ့၊ ဒါကို အခု လုပ်ပါ')).toEqual([true, true])
 })
 
 test('what agents wrote after their question the check reads with it, and what they agreed to before stays known', async () => {

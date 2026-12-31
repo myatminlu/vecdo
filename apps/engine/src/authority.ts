@@ -438,6 +438,11 @@ export class Authority {
     return times % ASKS_WHY === 0 ? times : 0
   }
 
+  /** The run of the agent of a turn ended, so the next one is told what this one may not have read. */
+  runEnded(turnId: string): void {
+    this.#ways.forget(turnId)
+  }
+
   /**
    * Why the bot does not look yet at a line that Vecdo cannot read first, while the user is not asked: once in a turn its
    * task is told to do it with plain commands, because most of these need nobody.

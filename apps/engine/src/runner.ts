@@ -4300,7 +4300,10 @@ export class Runner {
     running.safe = null
     running.settle = null
     // One that ended well has read each answer that it waited for.
-    if (end.type !== 'turn.finished') this.#decisions.runEnded(turn.id)
+    if (end.type !== 'turn.finished') {
+      this.#decisions.runEnded(turn.id)
+      this.#tried.runEnded(turn.id)
+    }
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
     // What the answer hands over shows with it, before the checks and the review, which may take long.

@@ -23,9 +23,9 @@ export type Merged = { kind: 'merged'; merge: DeciderMerge } | NotMerged
 export type NotMerged =
   /**
    * Not yet: the agent fixes what `work` says first, and the Decider decides again at the end of its turn. `commit`: what
-   * it was looked at on.
+   * it was looked at on. `number`: the pull request of the task that it is about, of which only its folder has more.
    */
-  | { kind: 'fix'; merge: DeciderMerge | null; why: string; work: string; commit?: string }
+  | { kind: 'fix'; merge: DeciderMerge | null; why: string; work: string; commit?: string; number?: number }
   /** The user decides, for `why`. `done`: this one is merged already, so there is nothing to decide, and `work` says so. */
   | { kind: 'left'; merge: DeciderMerge | null; why: string; work?: string; done?: Pick<Found, 'repo' | 'pr'> }
   /** No pull request into the main branch, like one into another branch or none yet: as if merging was not allowed. */
@@ -39,7 +39,7 @@ export interface Found {
   pr: PullRequest
   /** Whose sign-in of GitHub the engine has: the user's. */
   login: string
-  /** The branch of the task that it is of: the one that Vecdo made for it, or one that the engine saw it make. */
+  /** The branch of the task that it is of: the one that Vecdo made for it, or one that the engine saw it make or push. */
   branch: string
   /** The main branch of the repository. */
   base: string
@@ -233,7 +233,10 @@ export class Merging {
     if (pr.isDraft) return left(`Pull request #${pr.number} is a draft.`)
     // What is merged has to be what is checked: everything committed, and pushed as it is.
     const { head, clean } = await this.#workspaces.committed(workspaceId)
-    const fix = (why: string, work: string): NotMerged => ({ kind: 'fix', why, work, merge: null, commit: head })
+    const fix = (why: string, work: string): NotMerged => ({
+      ...{ kind: 'fix', why, work, merge: null },
+      ...{ commit: head, number: pr.number },
+    })
     if (!clean) return fix('Not everything is committed.', COMMIT_FIRST)
     if (pr.headRefOid !== head) {
       if (await this.#workspaces.contains(workspaceId, pr.headRefOid))

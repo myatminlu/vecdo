@@ -53,6 +53,11 @@ export class SetAside {
     return this.#store.setsAside(chatId) && !this.#store.ledByBot(chatId)
   }
 
+  /** The run of the agent of a turn ended, so the next one is told what this one may not have read. */
+  runEnded(turnId: string): void {
+    this.#ways.forget(turnId)
+  }
+
   /** Keeps it, without asking anybody, and gives the answer to it, which allows nothing. */
   put(turn: Turn, decision: NewDecision, { why, way }: IsTheirs): string {
     const answer = noOf(decision)

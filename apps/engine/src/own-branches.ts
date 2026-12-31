@@ -17,7 +17,8 @@ import type { Store } from './store.ts'
 // folder of the task stands, and no other folder of the repository ever did. Or the folder stayed on the branch before, and
 // the task only pushed the new one: a command of it ran when that was made on the server, whose words push exactly this
 // name from its folder to this repository, and GitHub says that it began with a commit that was made in this folder. That
-// proves it, because a line that ended well does not say that its push did, or that it pushed at all.
+// proves it, and how the line ended does not: one that ended well may hide that its push failed, or that it pushed at all,
+// and one that failed may have done so at something after its push.
 // What the engine cannot tell is not the task's own.
 // It allows nothing: which pull request is the task's own is one thing of all that has to hold for a merge
 // (merging.ts, own-merges.ts), and GitHub has to say there too that the branch is not older than that turn.

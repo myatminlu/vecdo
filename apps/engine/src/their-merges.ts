@@ -1,9 +1,10 @@
-import { isAbsolute } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import type { Turn } from '@vecdo/protocol'
 import type { CiCheck, GitHub, PullCheck, PullNow, PullRequest } from './github.ts'
 import { repositoryOf } from './github.ts'
 import { type Files, filesAt, goesLive } from './goes-live.ts'
 import { andList, askInFull, isMergedAlready, namesOldCommit, notMergedYet } from './instructions.ts'
+import { folded, PLAIN } from './letters.ts'
 import { type Merging, messageOf } from './merging.ts'
 import { lineOf, mergeIn, saysAll } from './own-merges.ts'
 import { repositoriesOf, repositoryNamed } from './remotes.ts'
@@ -33,7 +34,10 @@ import type { Workspaces } from './workspaces.ts'
 export interface NamedPull {
   number: number
   repo: string | null
-  /** The only one of this name in the folder of the project, which has no git of its own: then its name says which. */
+  /**
+   * It is in the folder of the project, which has no git of its own, and nothing else there has its name, also not as a
+   * part of a longer one: then its name says which.
+   */
   isInFolder?: boolean
 }
 
@@ -47,8 +51,13 @@ export type MergeLook =
       facts: string[]
       /** How words have to name it, where it is not the task's own. */
       named: NamedPull | null
-      /** What the user has to know before they say yes: that it is not the task's own, what goes live, what failed. */
+      /** What the user has to know before they say yes: whose it is, where it goes, what goes live, what failed. */
       warns: string[]
+      /**
+       * What matters most of it, and a question of an agent may have left out: that something goes live with it, or into
+       * which other branch than the main one it goes, of which nobody knows that. `null`: neither.
+       */
+      untold: string | null
       /** It cannot be merged as it stands, whatever they say. */
       stops: boolean
       /** What came to it after the owner wrote something at these times, for the check. `null`: nothing did. */
@@ -158,13 +167,13 @@ export class TheirMerges {
 
   /**
    * What a `line` merges, before the words of the user are looked at. `folder`: where it would run, from the folder of
-   * the task. `isLive`: whether it has to be found out what goes live with it, where nobody looked at that. `isHeld`: the
-   * data guard holds its agent.
+   * the task. `isHeld`: the data guard holds its agent. What goes live with it is found out each time: who looked at the
+   * merge before (own-merges.ts) may have stopped at something else, and the user would never hear of it.
    */
   async look(
     turn: Turn,
     line: string,
-    { folder, dialect, ...how }: { folder: string | null; dialect: Dialect; isLive: boolean; isHeld: boolean },
+    { folder, dialect, isHeld }: { folder: string | null; dialect: Dialect; isHeld: boolean },
   ): Promise<MergeLook> {
     const told = this.#told.of(turn.id)
     try {
@@ -173,7 +182,7 @@ export class TheirMerges {
       const isHere = folder === null || !isAbsolute(folder)
       if (!asked || asked.which === null || (!isHere && asked.repo === null))
         return first(told, askInFull(null), NOT_WHOLE)
-      return await this.#look(turn, { ...asked, which: asked.which }, { ...how, told })
+      return await this.#look(turn, { ...asked, which: asked.which }, { isHeld, told })
     } catch (error) {
       return { why: `Vecdo could not ask GitHub what it merges: ${messageOf(error)}`, isUnknown: true }
     }
@@ -187,7 +196,7 @@ export class TheirMerges {
   async #look(
     turn: Turn,
     asked: NonNullable<ReturnType<typeof mergeIn>> & { which: string },
-    { isLive, isHeld, told }: { isLive: boolean; isHeld: boolean; told: Set<string> },
+    { isHeld, told }: { isHeld: boolean; told: Set<string> },
   ): Promise<MergeLook> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const remote = await this.#workspaces.origin(workspaceId)
@@ -222,15 +231,14 @@ export class TheirMerges {
     if (now.headRefOid !== head) return first(told, namesOldCommit(now.headRefOid), CHANGED)
     const { name: main, tip } = now.main
     const [live, checks] = await Promise.all([
-      isLive ? this.#goesLive(repo, now) : null,
+      this.#goesLive(repo, now),
       pr.baseRefName === main ? github.ci(repo, tip).catch(() => null) : null,
     ])
-    const inFolder = ofProject ? [] : this.#inFolder(workspaceId, isHeld)
-    const isInFolder = inFolder.includes(repositoryNamed(repo))
-    const isOnly = isInFolder && inFolder.every((one) => one === repositoryNamed(repo) || nameOf(one) !== nameOf(repo))
+    const { isInFolder, isOnly } = ofProject ? { isInFolder: false, isOnly: false } : this.#inFolder(turn, repo, isHeld)
     const from = pr.isCrossRepository ? 'a fork' : `the branch ${JSON.stringify(inLine(pr.headRefName, 80))}`
     const others = `somebody else (${inLine(pr.author, 80)})`
-    const into = `${inLine(pr.baseRefName, 80)}${pr.baseRefName === defaultBranch ? ', the main branch' : ', which is not the main branch'}`
+    const base = inLine(pr.baseRefName, 80)
+    const into = `${base}${pr.baseRefName === defaultBranch ? ', the main branch' : ', which is not the main branch'}`
     const facts = [
       `GitHub says of it: it merges pull request #${pr.number} of ${repo}${repo === ofProject ? '' : `, which is ${isInFolder ? 'one of the repositories in the folder of the project' : 'not the repository of the project'},`} into ${into}, with all up to the commit ${head.slice(0, 12)}, which is its newest one, and nothing that is pushed later.`,
       own
@@ -260,11 +268,16 @@ export class TheirMerges {
       own
         ? null
         : `It is not the pull request of this task: ${pr.author === login ? 'your GitHub account' : others} opened it, from ${from}.`,
-      live?.why,
+      live
+        ? live.why
+        : `It goes into ${JSON.stringify(base)}, which is not the main branch, and Vecdo does not know what goes live with that.`,
       bad?.why,
     ].filter((one) => typeof one === 'string')
+    const isLive = live !== null && live.why !== null
+    const elsewhere = live ? null : `that it goes into ${JSON.stringify(base)}`
+    const untold = isLive ? 'that something goes live with it' : elsewhere
     const since = (times: readonly number[]) => this.#since(repo, pr, now, times)
-    return { facts, named, warns, stops: bad?.stops === true, still, since }
+    return { facts, named, warns, untold, stops: bad?.stops === true, still, since }
   }
 
   /** What came to a pull request after the owner wrote something at these times (`MergeLook`). */
@@ -312,17 +325,27 @@ export class TheirMerges {
     return `Since then came ${commits.slice(0, SHOWN).join('; ')}${more > 0 ? `; and ${more} more commits` : ''}. What a commit is called its agent wrote.`
   }
 
-  /** The repositories in the folder of the project, where that has no git of its own and they are surely the user's. */
-  #inFolder(workspaceId: string, isHeld: boolean): string[] {
-    const { path, repositories, projectId } = this.#store.getWorkspace(workspaceId)
+  /**
+   * Whether a repository is one of those in the folder of the project, where that has no git of its own and they are surely
+   * the user's. `isOnly`: its name alone says that it is this one. The shop in "shop backend" may be the project itself.
+   */
+  #inFolder({ chatId }: Turn, repo: string, isHeld: boolean): { isInFolder: boolean; isOnly: boolean } {
+    const { path, repositories, projectId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const project = this.#store.getProject(projectId)
     const folders = [path, ...repositories.map((one) => one.path)]
-    return repositoriesOf(this.#store.getProject(projectId), folders, isHeld).map(({ repository }) => repository)
+    const all = repositoriesOf(project, folders, isHeld).map(({ repository }) => repository)
+    const isInFolder = all.includes(repositoryNamed(repo))
+    const others = all.filter((one) => one !== repositoryNamed(repo)).map(nameOf)
+    const own = lettersIn(nameOf(repo))
+    const isIn = (name: string) => lettersIn(name).includes(own)
+    return { isInFolder, isOnly: isInFolder && ![...others, project.name, basename(project.path)].some(isIn) }
   }
 
   /** Whether a pull request of the repository of the project is that of the task, also while its folder has more. */
   async #isOwn(turn: Turn, pr: PullRequest): Promise<boolean> {
     const found = await this.#merging.find(turn, pr.number)
     if (found.kind === 'found') return found.pr.number === pr.number && found.head === pr.headRefOid
+    if (found.kind === 'fix' && found.number === pr.number) return true
     const { branch } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
     return !pr.isCrossRepository && pr.headRefName === branch && pr.author === (await this.#github.login())
   }
@@ -354,6 +377,9 @@ const nameOf = (repository: string): string => {
   const name = repositoryNamed(repository)
   return name.slice(name.lastIndexOf('/') + 1)
 }
+
+/** A name without the signs in it, which people leave out or write otherwise: shop_backend is the shop backend. */
+const lettersIn = (name: string): string => [...folded(name)].filter((letter) => PLAIN.has(letter)).join('')
 
 /** What its agent does first, once in a run, and then why no words let it go on. */
 const first = (told: Set<string>, work: string, why: string): MergeLook =>

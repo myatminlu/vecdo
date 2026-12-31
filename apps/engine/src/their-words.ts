@@ -166,6 +166,8 @@ export interface TheirStep {
   facts?: readonly string[]
   /** Of a merge that is not of the task's own pull request: only words that name that one count (their-merges.ts). */
   named?: NamedPull | null
+  /** Of a merge, what a question about it may have left out: that something goes live, or into which branch it goes. */
+  untold?: string | null
   /** Of a merge, what came to it after they wrote something at these times, for the check. `null`: nothing did. */
   since?: ((times: readonly number[]) => Promise<string | null>) | null
   /** Their order to finish everything covers it, as standing-order.ts found. */
@@ -948,14 +950,13 @@ export class TheirWords {
     const set = this.setBefore(chatId, step)
     const byNumber = written.filter((one) => !one.isShown && counts.only?.isBare(one)).map(({ at }) => clock(at))
     const merges = step.named?.repo ? null : pullOf(step.line)
-    // A question with nothing in it but whether that one is merged makes nothing less than it is, and of a step that Vecdo
-    // had shown them they read all of it there.
+    // A question with nothing in it but whether that one is merged makes nothing less than it is.
     const answers = written.flatMap(({ exchanges }) => exchanges.filter(({ asked }) => asked.length > 0))
     const agreed = answers
       .flatMap((one) => mergesAgreed({ ...one, after: undefined }) ?? [])
       .filter(({ pulls }) => merges !== null && pulls.includes(merges))
-    const isTold =
-      answers.length === 0 || agreed.some(({ isAlone }) => isAlone) || written.some(({ isShown }) => isShown)
+    const isTold = answers.length === 0 || agreed.some(({ isAlone }) => isAlone)
+    const isShown = written.some((one) => one.isShown)
     return [
       `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
       taskGoesBy(this.#store, chatId),
@@ -991,7 +992,9 @@ export class TheirWords {
           ]
         : []),
       ...(merges === null ? [] : written.flatMap((one) => agreedFacts(one, merges))),
-      ...(mergeOf(step.line) === null || isTold ? [] : [notTold(agreed.length > 0)]),
+      ...(mergeOf(step.line) === null || isTold
+        ? []
+        : [notTold({ isAgreed: agreed.length > 0, untold: step.untold ?? null, isShown })]),
       ...(unnamed.length > 0
         ? [
             `The owner's newest words do not name these parts of the step, which are not the task's own: ${unsaid.join(', ')}${more > 0 ? `, and ${more} more` : ''}. The answer is "yes" only when it is plain that they meant exactly these.`,
@@ -1423,15 +1426,29 @@ function standsAlone(text: string, number: string): boolean {
 
 /**
  * What a check is told of a merge where they agreed to something that an agent had put in words of its own: these may
- * leave out what matters most, and what the engine knows of the merge they had not before them. `isAgreed`: the question
- * itself was plain, and more stood beside it.
+ * leave out what matters most (`untold`), and what the engine knows of the merge they had not before them. `isAgreed`:
+ * the question itself was plain, and more stood beside it. `isShown`: Vecdo told them all of it later, and what they wrote
+ * after that may be about it, or about something else.
  */
-const notTold = (isAgreed: boolean): string =>
-  `Where ${
-    isAgreed
-      ? 'what an agent wrote beside its question makes less of this merge than it is, like that it only changes a text'
-      : 'the owner only agreed to what an agent had asked, and that does not say that something goes live with this merge, or makes less of it than it is'
-  }, the owner was not told of that. The answer is then "yes" only when other words of theirs are enough by themselves, like an order to merge it that they wrote themselves, or one to bring it to production.`
+const notTold = ({
+  isAgreed,
+  untold,
+  isShown,
+}: {
+  isAgreed: boolean
+  untold: string | null
+  isShown: boolean
+}): string => {
+  const less = 'makes less of it than it is, like that it only changes a text'
+  const where = isAgreed
+    ? `what an agent wrote beside its question about this merge ${less}`
+    : `the owner only agreed to what an agent had asked about this merge, and that ${untold === null ? '' : `does not say ${untold}, or `}${less}`
+  const live = 'one to bring it to production'
+  const last = isShown
+    ? `${live}, or a yes to this step that they wrote after Vecdo had shown it to them`
+    : `or ${live}`
+  return `Where ${where}, the owner was not told of that. The answer is then "yes" only when other words of theirs are enough by themselves, like an order to merge it that they wrote themselves, ${last}.`
+}
 
 /** What a check is told of a message that agreed to what an agent had asked, for the merge of a pull request. */
 function agreedFacts({ at, exchanges }: Said, pull: number): string[] {

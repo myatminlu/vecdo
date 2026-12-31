@@ -966,6 +966,21 @@ test('with full permission too only the engine merges then, and the log of what 
   expect(lines.filter(({ ok, instead }) => !ok && !instead)).toEqual([])
 })
 
+test('what is left out of a merge while nobody is asked says that it goes live, whatever else was in the way', async () => {
+  const files = { 'render.yaml': 'services: []\n' }
+  const world = await shop({ settings: { review: true, fullPermission: true }, files })
+  const { plan, does, github, head, merged, checks } = world
+  const same = { state: 'OPEN', isDraft: false, author: { login: 'me' }, isCrossRepository: false, baseRefName: 'main' }
+  const other = { number: 13, title: 'Cart', url: `https://${REPO}/pull/13`, headRefName: 'cart', headRefOid: head }
+  github({ more: [{ ...other, ...same, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }] })
+  plan.checks = []
+  expect(await does(`run gh pr merge 13 --repo ${REPO} --merge --match-head-commit ${head}`)).toContain(LEFT_OUT)
+  const [{ why = '' } = {}] = await leftRows(world)
+  expect(why).toContain('It is not the pull request of this task')
+  expect(why).toContain('A merge into main goes live there: it has render.yaml')
+  expect([merged(), checks()]).toEqual([[], []])
+})
+
 test('while the user leads it, their words merge exactly what GitHub shows, and nothing that comes after it', async () => {
   const world = await shop({ settings: { review: true, fullPermission: true } })
   const { client, own, plan, checks, whole, push, github, merged, idOf, has, eventsOf } = world
@@ -1057,7 +1072,7 @@ test.each(ENDS)(
   },
 )
 
-test('words that tie a merge to its checks count once GitHub says that these passed, and only for that merge', async () => {
+test('words that tie a merge to its checks are read with how GitHub says that these stand, and ask for no other merge', async () => {
   const { own, plan, checks, whole, github, writes, ...world } = await ledByThem()
   const asked = () => checks().at(-1)?.text ?? ''
   const RED = { checks: [ran('CANCELLED')], rollup: 'FAILURE' }
@@ -1180,7 +1195,9 @@ test('the next pull request of a task that stayed on its branch and only pushed 
   plan.checks.push(says('no'))
   expect(await does(`run ${NEXT} --repo ${REPO} --merge --match-head-commit ${two.head}`)).toContain(SET_ASIDE)
   plan.checks.push(says('yes'))
-  const three = await opens('sizes', () => [push('sizes')], stays)
+  // Its line failed at what it did after the push.
+  const fails = `${push('sizes')} && gh pr create --base main --head sizes --fill — fails: it could not be opened`
+  const three = await opens('sizes', () => [fails], stays)
   expect(await does(`run ${NEXT}`)).toContain('Vecdo has merged pull request #13 into main itself')
   expect(git(path, 'branch', '--show-current')).toBe(first)
   expect(merged().map((call) => [call[2], call.at(-1)])).toEqual([
@@ -1220,22 +1237,21 @@ test('a pull request that the task did not open itself is never its own, whateve
     })
     return does('Ask for each')
   }
+  const [other, address] = [{ with: '1'.repeat(40) }, `https://${REPO}/pull/13`]
   const said = await doesEach(
     () => 'run git push origin HEAD:refs/heads/cart',
     () => 'run git push origin HEAD:refs/heads/late — fails: rejected',
     // It pushed no branch of this name, or not in the moment in which that was made, or somebody else made it, or the
-    // pull request is older.
+    // pull request is older. Or its push failed, and what the branch was made with is not of the task.
     () => asks('--merge', 'theirs'),
     () => asks('--squash', 'cart', { made: -3_600 }),
     () => asks('--rebase', 'cart', { by: 'you' }),
     () => asks('-m', 'cart', { opened: -5 }),
-    () => asks('-r', 'late'),
+    () => asks('-r', 'late', other),
   )
   expect(said).not.toContain('merged into main already')
-  // Its push failed or went elsewhere, which its line hides or says, while the branch was made with what is not of the
-  // task. And one that GitHub does not know.
+  // The same where its line hides that, or its push went elsewhere. And one that GitHub does not know.
   world.clock.ahead += 11 * MINUTE
-  const [other, address] = [{ with: '1'.repeat(40) }, `https://${REPO}/pull/13`]
   await doesEach(
     () => 'run git push origin HEAD:refs/heads/hidden 2>&1 | tail -3',
     () => 'run git push https://127.0.0.1/me/other.git HEAD:refs/heads/away',

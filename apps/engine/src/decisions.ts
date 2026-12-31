@@ -223,7 +223,7 @@ export class Decisions {
   #decider: Decider | null = null
   #gate: Gate | null = null
   #letDo: Pick<LetDo, 'take' | 'hasLet'> | null = null
-  #setAside: Pick<SetAside, 'takes' | 'put' | 'leaveOut'> | null = null
+  #setAside: Pick<SetAside, 'takes' | 'put' | 'leaveOut' | 'runEnded'> | null = null
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'runEnded' | 'cancel'> | null = null
@@ -471,7 +471,7 @@ export class Decisions {
   }
 
   /** What only the user decides does not wait for them in a task that they lead with full permission (set-aside.ts). */
-  useSetAside(setAside: Pick<SetAside, 'takes' | 'put' | 'leaveOut'>): void {
+  useSetAside(setAside: Pick<SetAside, 'takes' | 'put' | 'leaveOut' | 'runEnded'>): void {
     this.#setAside = setAside
   }
 
@@ -528,6 +528,8 @@ export class Decisions {
     this.#merges?.runEnded(turnId)
     this.#theirMerges?.cancel(turnId)
     this.#order?.cancel(turnId)
+    this.#setAside?.runEnded(turnId)
+    this.#gate?.runEnded(turnId)
   }
 
   /**
@@ -855,8 +857,7 @@ export class Decisions {
       // What it merges GitHub says, and not the line: exactly that is what their words have to ask for. Whatever they
       // wrote, what they are shown of it has to say all that speaks against it, so that one yes to that is enough.
       const merges = open.some(({ title }) => MERGES.has(title))
-      const isLive = unmerged === null || stays !== null
-      const how = { folder: at, dialect: dialectOf(command, shell), isLive, isHeld: guarded }
+      const how = { folder: at, dialect: dialectOf(command, shell), isHeld: guarded }
       const merge = merges ? await this.#theirMerges?.look(turn, detail, how) : null
       if (!isThere()) throw new TurnEnded()
       if (merge && 'told' in merge) return { allowed: false, message: merge.told, instead: 'way' }
@@ -886,6 +887,7 @@ export class Decisions {
             order: covers?.order ?? null,
             facts: [...(step.facts ?? []), ...more],
             named: merge?.named ?? null,
+            untold: merge?.untold ?? null,
             since: merge?.since ?? null,
             warns,
             isThere,
@@ -917,8 +919,7 @@ export class Decisions {
     }
     if (asked && 'words' in asked) {
       const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null
-      this.#mustRun(turn)
-      if (!isThere()) throw new TurnEnded()
+      this.#mustRun(turn, isThere)
       if (made && 'backup' in made) this.#kept(turn, made.backup, false)
       // What was to be kept first and could not be is another thing than what they were understood to ask for.
       if (!made || 'backup' in made || 'nothing' in made)
@@ -1427,6 +1428,7 @@ export class Decisions {
     workspace: readonly string[],
     noGuard = false,
     tries: (asks: boolean) => string | TriedInGuard | null = () => null,
+    isThere = this.whileThere(turn),
   ): Promise<Outside | { refused: string }> {
     const stops = stopsTooMuch(command)
     if (stops) return { refused: stops }
@@ -1440,6 +1442,8 @@ export class Decisions {
     // The engine merges outside every guard itself, so nothing has to run there for it.
     const merged = await this.#mergeOf(turn, command, concerns, null, 'sh')
     if (merged && 'told' in merged) return { refused: merged.told }
+    // What is told or let go from here on nobody would hear or run, and the next run would get none of it (`runEnded`).
+    this.#mustRun(turn, isThere)
     const { aside: unmerged = null, dropped } = merged ?? {}
     const full = this.#store.fullPermissionIn(turn.chatId)
     const line = this.#judge(turn, command, full ? concerns : concerns.map(asBefore), {
@@ -1470,7 +1474,7 @@ export class Decisions {
       const isDecided = this.#store.isOutsideDecided(turn.chatId, command)
       const ran = isDecided
         ? critical('outside')
-        : await this.#runsOutside(turn, command, workspace, line, { taken, reached })
+        : await this.#runsOutside(turn, command, workspace, line, { taken, reached, isThere })
       if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: ran.used }
       theirs = ran
     }
@@ -1484,7 +1488,7 @@ export class Decisions {
       const isOther = async () =>
         namedFiles !== filesNamed(command, workspace[0] ?? '') ||
         !isSameRun(concerns, (await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)).concerns)
-      const about = { theirs, unmerged, taken, reached, isOther }
+      const about = { theirs, unmerged, taken, reached, isOther, isThere }
       const asked = unguarded || closed ? null : await this.#outsideByWords(turn, command, workspace, line, about)
       if (asked && 'told' in asked) return asked
       const itself = doneBy(theirs)
@@ -1574,7 +1578,7 @@ export class Decisions {
       // The turn ended while the question waited: what was kept for a command that never runs goes again.
       const proven = await this.#provenOf(id)
       if (proven) await backups?.drop(proven.id).catch(() => {})
-      if (error instanceof JudgedAgain) return this.outsideGuard(turn, command, why, workspace, noGuard, tries)
+      if (error instanceof JudgedAgain) return this.outsideGuard(turn, command, why, workspace, noGuard, tries, isThere)
       throw error
     } finally {
       this.#taken.delete(id)
@@ -1592,7 +1596,7 @@ export class Decisions {
     command: string,
     workspace: readonly string[],
     line: Line,
-    { taken, reached, words }: { taken: Taken[]; reached: Reached[]; words?: SaidSo },
+    { taken, reached, isThere, words }: { taken: Taken[]; reached: Reached[]; isThere: () => boolean; words?: SaidSo },
   ): Promise<{ told: string[]; folder: string; used: string[] } | IsTheirs> {
     const goes = line.open[0]?.goes
     const backups = this.#backups
@@ -1610,7 +1614,7 @@ export class Decisions {
     if (kept) this.#kept(turn, kept, false)
     await this.#local?.before(turn.chatId, reached, taken)
     const databases = await this.#keepDatabases(turn, line.detail, taken, goes)
-    this.#mustRun(turn)
+    this.#mustRun(turn, isThere)
     // One row for the whole line, of the question that it would have been: where it runs.
     const by = words === undefined ? 'fullPermission' : 'words'
     const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by, unread: undefined }
@@ -1646,12 +1650,14 @@ export class Decisions {
       taken,
       reached,
       isOther,
+      isThere,
     }: {
       theirs: IsTheirs
       unmerged: string | null
       taken: Taken[]
       reached: Reached[]
       isOther: () => Promise<boolean>
+      isThere: () => boolean
     },
   ): Promise<Outside | { why: string; instead?: true; by: DoneBy } | null> {
     const { detail, open, fate } = line
@@ -1683,14 +1689,15 @@ export class Decisions {
       title: OUTSIDE,
       facts: [...(step.facts ?? []), read ? copiesInWords(read) : takes ? KEPT_FIRST : ONLY_MINIMUM],
       outside: beyond,
+      isThere,
     })
     const by = mayGo({ kinds, outside: beyond }) ? 'words' : doneByOf(theirs, { ...step, kinds }, open)
     if (!asked) return { why: read ? why : '', by, ...(read ? { instead: true } : {}) }
     if ('why' in asked) return { why: read ? `${why} ${asked.why}` : asked.why, by, ...(read ? { instead: true } : {}) }
     if (takes) {
-      const ran = await this.#runsOutside(turn, command, workspace, line, { taken, reached, words: asked })
+      const ran = await this.#runsOutside(turn, command, workspace, line, { taken, reached, isThere, words: asked })
       if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: ran.used }
-      words.goesNot(turn, detail)
+      words.goesNot(turn, detail, isThere)
       return { why: ran.why, by: 'terminal' }
     }
     const taking = this.#taking(turn, null, detail)
@@ -1701,7 +1708,7 @@ export class Decisions {
         : undefined
     const made = goes ? await backups.keep(goes, taking) : null
     if (made && !('backup' in made) && !('nothing' in made)) {
-      words.goesNot(turn, detail)
+      words.goesNot(turn, detail, isThere)
       return {
         ...{ why: `Vecdo could not keep first what it writes over: ${sentence(made.why)}.`, instead: true },
         by: 'terminal',
@@ -1712,19 +1719,19 @@ export class Decisions {
     const now = read && look()
     if (read && !(now && 'files' in now && sameCopies(read, now))) {
       if (kept && !kept.again) await backups.drop(kept.backup.id)
-      words.goesNot(turn, detail)
+      words.goesNot(turn, detail, isThere)
       return { why: 'What is there changed while Vecdo looked at it, so nothing was copied.', instead: true, by }
     }
-    this.#mustRun(turn)
+    this.#mustRun(turn, isThere)
     await this.#local?.before(turn.chatId, reached, taken)
     const databases = await this.#keepDatabases(turn, detail, taken, goes)
     // As late as it can be, because a database takes long to keep.
     if (await isOther()) {
       if (kept && !kept.again) await backups.drop(kept.backup.id)
-      words.goesNot(turn, detail)
+      words.goesNot(turn, detail, isThere)
       return { why: CHANGED_SCRIPT, by }
     }
-    this.#mustRun(turn)
+    this.#mustRun(turn, isThere)
     if (kept) this.#kept(turn, kept.backup, false)
     const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'words', unread: undefined }
     const row = { asked: false, folder: null, backup: kept?.backup ?? databases.first, words: asked }
@@ -1734,9 +1741,12 @@ export class Decisions {
     return { ran: 'once', minimum: true, told: databases.tell(toldOf(line.passes)), used, opens }
   }
 
-  /** A turn that ended while something was made ready, like after Stop, does nothing any more. */
-  #mustRun(turn: Turn): void {
-    if (this.#store.findTurn(turn.id)?.status !== 'running') throw new TurnEnded()
+  /**
+   * A turn that ended while something was made ready, like after Stop, does nothing any more. `isThere`: nor is anything
+   * done for a run of its agent that is gone, because nobody would hear of it, and the next one asks for it again.
+   */
+  #mustRun(turn: Turn, isThere = () => true): void {
+    if (!isThere() || this.#store.findTurn(turn.id)?.status !== 'running') throw new TurnEnded()
   }
 
   /**
@@ -1749,6 +1759,7 @@ export class Decisions {
     items: TrashItem[],
     why: string,
     home?: string,
+    isThere = this.whileThere(turn),
   ): Promise<{ chosen: string[]; used?: string[] } | { refused: string }> {
     const total = totalOf(items)
     const count = items.length === 1 ? 'one item' : `${items.length} items`
@@ -1770,12 +1781,12 @@ export class Decisions {
       (await this.#words?.ask(turn, {
         ...{ line: detail, titles: [title], title },
         facts: [`They go to the ${TRASH}, from where they can be put back.`],
-        ...{ kinds: ['outside'], outside: { goes: [], takes: paths, runs: null } },
+        ...{ kinds: ['outside'], outside: { goes: [], takes: paths, runs: null }, isThere },
       }))
     const words = asked && 'words' in asked ? asked : undefined
     if (full && (!theirs || words !== undefined)) {
       // Measuring takes a while, and what the user stopped meanwhile moves nothing.
-      this.#mustRun(turn)
+      this.#mustRun(turn, isThere)
       const by = words === undefined ? 'fullPermission' : 'words'
       this.#store.pass(turn, { category: 'data', title, detail, by, ...inLog(words) }, 'passed')
       const now = Date.now()
@@ -1791,7 +1802,7 @@ export class Decisions {
     const answer = await orJudgedAgain(
       this.#wait(turn, { ...decision, options, multiple: false }, parts, id, null, theirs),
     )
-    if (answer === null) return this.moveToTrash(turn, items, why, home)
+    if (answer === null) return this.moveToTrash(turn, items, why, home, isThere)
     const chosen = trashChosen(answer, items)
     if (chosen) return { chosen }
     const after = 'Do not delete them in another way.'
@@ -1874,6 +1885,7 @@ export class Decisions {
     turn: Turn,
     decision: Pick<Decision, 'title' | 'detail' | 'about'> & { category: 'tool'; consequence?: string },
     how: Pick<Asking, 'extra' | 'covering' | 'id' | 'exact' | 'cut'> & Reaching,
+    isThere = this.whileThere(turn),
   ): Promise<Permission & { by?: PassedBy }> {
     const { alsoFull = false, spends = false, reach, fate, kinds = [], whole, ...asking } = how
     const { category, title, detail } = decision
@@ -1894,7 +1906,9 @@ export class Decisions {
     // As with a command: what they asked for in their own words is done.
     const facts = stays ? [`${stays} ${ONLY_THEIR_WORDS}`] : []
     const step: TheirStep | null =
-      theirs && !given ? { line, kinds: [...new Set([theirs.kind, ...kinds])], titles: [title], title, facts } : null
+      theirs && !given
+        ? { line, kinds: [...new Set([theirs.kind, ...kinds])], titles: [title], title, facts, isThere }
+        : null
     // And no agent gets more than it has by words that were written before anybody knew that this brings it in.
     const about = whole?.slice(whole.indexOf('\n') + 1) ?? detail ?? ''
     // Neither a tool nor a button says which commit it merges, so no words let it: gh does, in one line.
@@ -1908,7 +1922,7 @@ export class Decisions {
     const words = asked && 'words' in asked ? asked : undefined
     if (theirs && words === undefined) theirs = withWarns(theirs, warns)
     if (theirs && step) theirs = { ...theirs, by: merge || how.cut ? 'agent' : doneByOf(theirs, step, []) }
-    if (words !== undefined) this.#mustRun(turn)
+    if (words !== undefined) this.#mustRun(turn, isThere)
     else if (asked && 'why' in asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
     if (given || (full && (!theirs || words !== undefined))) {
       const by = given ? PASSED_BY[given.by] : words !== undefined ? 'words' : 'fullPermission'
@@ -1929,7 +1943,7 @@ export class Decisions {
       this.#ask(turn, card, rules, { ...asking, parts, theirs, stays: stays !== null }),
     )
     // Its id is that of the question that was taken back.
-    if (!permission) return this.#allow(turn, decision, { ...how, id: undefined })
+    if (!permission) return this.#allow(turn, decision, { ...how, id: undefined }, isThere)
     if (!permission.allowed) return permission
     const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: null }, since, category)
     return used.length > 0 ? { ...permission, used } : permission
@@ -2220,7 +2234,7 @@ const NOT_KEPT_HERE = 'Vecdo keeps nothing first on this system yet, so no Undo 
 const BEFORE_TURN = 'the agent worked on this message'
 
 /** What this needs of the gate of Vecdo Bot (authority.ts). */
-type Gate = Pick<Authority, 'judge' | 'begins' | 'touched' | 'teaches' | 'answered' | 'asked' | 'asksBack'>
+type Gate = Pick<Authority, 'judge' | 'begins' | 'touched' | 'teaches' | 'answered' | 'asked' | 'asksBack' | 'runEnded'>
 
 /** The question about a command that the data guard blocked. */
 const OUTSIDE = 'Run outside the data guard'

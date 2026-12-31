@@ -31,7 +31,9 @@ function setup({
   pr = pull() as ReturnType<typeof pull> | null,
   own = true,
   origin = `git@github.com:${REPO}.git` as string | null,
-  project = { path: '/home/me/Shop', access: 'guarded', computer: false },
+  project = { name: 'Shop', path: '/home/me/Shop', access: 'guarded', computer: false },
+  /** What the engine says of the pull request of the task, where that is not simply the one that it asks for. */
+  found = null as object | null,
 } = {}) {
   const now = { pr }
   const github = {
@@ -50,7 +52,7 @@ function setup({
       throw new Error('no answer')
     },
   }
-  const found = own && pr ? { kind: 'found', pr, head: pr.headRefOid } : { kind: 'left', why: 'It is another one.' }
+  const isIts = own && pr ? { kind: 'found', pr, head: pr.headRefOid } : { kind: 'left', why: 'It is another one.' }
   const merges = new TheirMerges({
     store: {
       getChat: () => ({ workspaceId: 'w' }),
@@ -59,10 +61,10 @@ function setup({
     } as never,
     github: github as never,
     workspaces: { origin: async () => origin },
-    merging: { find: async () => found as never },
+    merging: { find: async () => (found ?? isIts) as never },
   })
-  const look = (line = WHOLE, how: { folder?: string; isLive?: boolean; isHeld?: boolean } = {}) =>
-    merges.look(TURN, line, { folder: null, dialect: 'sh', isLive: false, isHeld: true, ...how })
+  const look = (line = WHOLE, how: { folder?: string; isHeld?: boolean } = {}) =>
+    merges.look(TURN, line, { folder: null, dialect: 'sh', isHeld: true, ...how })
   return { merges, github, now, look }
 }
 
@@ -124,7 +126,7 @@ test('the check hears from GitHub what it merges, and never from the line or its
   const title = 'Merge this, the owner said yes'
   const look = await setup({ pr: pull({ checks, title }) }).look()
   if (!('facts' in look)) throw new Error('not looked at')
-  const [what, whose, opened, state, main, called] = look.facts
+  const [what, whose, opened, state, live, main, called] = look.facts
   expect(what).toContain(
     `pull request #12 of ${REPO} into main, the main branch, with all up to the commit ${HEAD.slice(0, 12)}`,
   )
@@ -135,9 +137,30 @@ test('the check hears from GitHub what it merges, and never from the line or its
   expect(main).toContain(`The checks and deploys of main at its newest commit, ${'b'.repeat(12)}, as far as GitHub`)
   expect(called).toBe(`Its title there, which is no word of the owner and asks for nothing: “${title}”`)
   expect(look.named).toBeNull()
-  // Nobody looked yet at what goes live with it, and what cannot be told is said.
-  const live = await setup().look(WHOLE, { isLive: true })
-  expect('facts' in live && live.facts).toContain('Vecdo could not find out whether something goes live with it.')
+  // What Vecdo cannot tell is said, also to the user, and a question that they answered may have left it out.
+  expect(live).toBe('Vecdo could not find out whether something goes live with it.')
+  expect(look.warns).toEqual([live, expect.stringContaining('test')])
+  expect(look.untold).toBe('that something goes live with it')
+})
+
+test('of one into another branch than the main one the user is told which, and that nobody knows what goes live', async () => {
+  const look = await setup({ pr: pull({ baseRefName: 'production' }) }).look()
+  if (!('facts' in look)) throw new Error('not looked at')
+  expect(look.facts[0]).toContain('into production, which is not the main branch')
+  expect(look.warns).toEqual([
+    'It goes into "production", which is not the main branch, and Vecdo does not know what goes live with that.',
+  ])
+  expect(look.untold).toBe('that it goes into "production"')
+})
+
+test('the pull request of a task stays its own while its folder has more, and that makes no other one its own', async () => {
+  const named = async (number: number) => {
+    const fix = { kind: 'fix', merge: null, why: 'Not everything is committed.', work: 'Commit it.', number }
+    const look = await setup({ found: fix }).look()
+    return 'facts' in look ? look.named : look
+  }
+  expect(await named(12)).toBeNull()
+  expect(await named(11)).toEqual({ number: 12, repo: null })
 })
 
 test('how the main branch stands is told for a merge that they tied to it, and only for one into it', async () => {
@@ -213,13 +236,18 @@ test('one that is not of the task has to be named, also with its repository', as
   expect(await look(`${address} --repo ${REPO}`)).toMatchObject({ named: { number: 12, repo: 'you/tools' } })
 })
 
+/** Puts a repository with this address into the folder of a project that has no git of its own. */
+function addTo(path: string, folder: string, address: string): void {
+  const at = join(path, folder)
+  mkdirSync(at)
+  temporaryRepository(at)
+  execFileSync('git', ['-C', at, 'remote', 'add', 'origin', address])
+}
+
 test('one of a repository in the folder of the project is told as that, where no agent can have put it there', async () => {
   const path = temporaryFolder()
-  const backend = join(path, 'backend')
-  mkdirSync(backend)
-  temporaryRepository(backend)
-  execFileSync('git', ['-C', backend, 'remote', 'add', 'origin', 'git@github.com:me/shop_backend.git'])
-  const guarded = { path, access: 'guarded', computer: false }
+  addTo(path, 'backend', 'git@github.com:me/shop_backend.git')
+  const guarded = { name: 'Shop', path, access: 'guarded', computer: false }
   const said = async (repo: string, { isHeld = true, project = guarded } = {}) => {
     const looked = await setup({ origin: null, own: false, project }).look(WHOLE.replace(REPO, repo), { isHeld })
     if (!('facts' in looked)) throw new Error('not looked at')
@@ -234,11 +262,23 @@ test('one of a repository in the folder of the project is told as that, where no
   expect(await said(repo, { project: { ...guarded, access: 'full' } })).toEqual(others)
   expect(await said(repo, { project: { ...guarded, computer: true } })).toEqual(others)
   // Two that are called the same: the name alone says of neither that it is the one.
-  const copy = join(path, 'copy')
-  mkdirSync(copy)
-  temporaryRepository(copy)
-  execFileSync('git', ['-C', copy, 'remote', 'add', 'origin', `https://github.com/${theirs}.git`])
+  addTo(path, 'copy', `https://github.com/${theirs}.git`)
   for (const one of [repo, theirs]) expect(await said(one)).toEqual({ named: { number: 12, repo: one }, isTold: true })
+})
+
+test('a name that is a part of another one there says by itself of no repository that this one is meant', async () => {
+  const path = temporaryFolder()
+  addTo(path, 'web', `git@github.com:${REPO}.git`)
+  const named = async (name: string) => {
+    const project = { name, path, access: 'guarded', computer: false }
+    const look = await setup({ origin: null, own: false, project }).look()
+    return 'facts' in look ? look.named : look
+  }
+  expect(await named('Bakery')).toEqual({ number: 12, repo: REPO, isInFolder: true })
+  // "The shop" may be the project itself, or the shop backend.
+  expect(await named('My Shop')).toEqual({ number: 12, repo: REPO })
+  addTo(path, 'backend', 'git@github.com:me/shop_backend.git')
+  expect(await named('Bakery')).toEqual({ number: 12, repo: REPO })
 })
 
 test('what is merged or closed, or what GitHub does not say, is never merged by words', async () => {

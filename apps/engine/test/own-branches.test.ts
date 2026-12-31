@@ -242,7 +242,7 @@ test('a line that does not say how its push ended counts only where the branch w
   expect(await says(own)).toEqual([false])
 })
 
-test('what a task ran at a moment is each command of it that had begun by then, and ended well after it', () => {
+test('what a task ran at a moment is each command of it that had begun by then, however it ended, and none that was left out', () => {
   let now = new Date(2026, 11, 31, 12).getTime()
   vi.spyOn(Date, 'now').mockImplementation(() => now)
   onTestFinished(() => void vi.restoreAllMocks())
@@ -266,7 +266,8 @@ test('what a task ran at a moment is each command of it that had begun by then, 
   const [one, two, other] = [own.agent(), own.agent(), task('other').agent()]
   const begins = (turn: typeof one, id: string, title: string, kind: ToolKind = 'command') =>
     store.append(turn, { type: 'tool.started', id, kind, title })
-  const ends = (turn: typeof one, id: string, ok = true) => store.append(turn, { type: 'tool.finished', id, ok })
+  const ends = (turn: typeof one, id: string, ok = true, more: { instead?: 'left' } = {}) =>
+    store.append(turn, { type: 'tool.finished', id, ok, ...more })
   const SECOND = 1_000
   // Of each run of a CLI the steps may be called the same.
   begins(one, 'a', 'over before')
@@ -277,6 +278,7 @@ test('what a task ran at a moment is each command of it that had begun by then, 
   begins(one, 'b', 'failed')
   begins(one, 'c', 'shop.ts', 'edit')
   begins(one, 'd', 'never ends')
+  begins(one, 'e', 'left out')
   begins(two, 'a', 'beside it')
   begins(other, 'a', 'of another task')
   now += 30 * SECOND
@@ -285,11 +287,13 @@ test('what a task ran at a moment is each command of it that had begun by then, 
   begins(two, 'b', 'began after')
   for (const id of ['a', 'c']) ends(one, id)
   ends(one, 'b', false)
+  ends(one, 'e', false, { instead: 'left' })
   for (const id of ['a', 'b']) ends(two, id)
   ends(other, 'a')
   const ran = (from: number, until: number) => store.ranBetween(own.workspaceId, from, until).toSorted()
-  expect(ran(at, at)).toEqual(['beside it', 'git push'])
-  expect(ran(at - 60 * SECOND, at)).toEqual(['beside it', 'git push', 'over before'])
-  expect(ran(at, at + 60 * SECOND)).toEqual(['began after', 'beside it', 'git push'])
-  expect(ran(at + 60 * SECOND, at + 90 * SECOND)).toEqual([])
+  const all = ['beside it', 'failed', 'git push', 'never ends']
+  expect(ran(at, at)).toEqual(all)
+  expect(ran(at - 60 * SECOND, at)).toEqual([...all, 'over before'])
+  expect(ran(at, at + 60 * SECOND)).toEqual(['began after', ...all])
+  expect(ran(at + 60 * SECOND, at + 90 * SECOND)).toEqual(['never ends'])
 })
