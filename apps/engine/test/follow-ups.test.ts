@@ -179,7 +179,7 @@ test('it waits while its chat works, comes back from the archive, and can be cha
 })
 
 test('started now while its chat works, it is no problem: it is due, and starts once by itself when the chat is done', async () => {
-  const { client, clock, inputs, events, start, list, followUp } = await setup()
+  const { client, clock, events, start, list, followUp } = await setup()
   await followUp('Read the logs')
   const id = (await list())[0]?.id ?? ''
   await start('job 1500 the tests')
@@ -192,7 +192,7 @@ test('started now while its chat works, it is no problem: it is due, and starts 
   expect(events.findLast(({ event }) => event.type === 'turn.started')?.event).toMatchObject({ text: 'Read the logs' })
   await new Promise((resolve) => setTimeout(resolve, 200))
   expect((await list())[0]?.status).toBe('started')
-  expect(inputs).toHaveLength(3)
+  expect(events.filter(({ event }) => event.type === 'turn.started')).toHaveLength(3)
 
   // One that waits this way can still be cancelled, and then never starts.
   const other = await setup()

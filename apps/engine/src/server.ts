@@ -537,7 +537,7 @@ class Connection implements Viewer, Speaker {
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
-      'chat.enough': ({ id, on }) => states.withState(enough.press(id, on)),
+      'chat.enough': ({ id, on, asked }) => states.withState(enough.press(id, on, asked)),
       'pause.get': () => pauses.state(),
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
       'pause.start': (params) => pauses.start(params),

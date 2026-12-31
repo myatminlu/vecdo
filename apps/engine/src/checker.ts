@@ -78,10 +78,11 @@ interface Written {
 export type AskedCheck = BotCheck & { from: string | null }
 
 /**
- * What the check says of whether the user ended the work in a task (enough.ts). `more`: they want one more thing of it with
- * the same words. `all`: they mean the tasks below it too.
+ * What the check says of whether the user stopped the work in a task (enough.ts). `how`: of a yes, for good or for now.
+ * `more`: they want one more thing of it with the same words. `all`: they mean the tasks below it too. `failed`: the check
+ * could not be made or gave no answer, so its "unsure" is no doubt about their words.
  */
-export type EndsCheck = AskedCheck & { more: boolean; all: boolean }
+export type EndsCheck = AskedCheck & { how: 'good' | 'now' | null; more: boolean; all: boolean; failed: boolean }
 
 interface Job {
   family: Family
@@ -249,9 +250,9 @@ export class Checker {
   }
 
   /**
-   * Whether the user said of one task that it is enough, or that they want no more checks, review or fixes of it
-   * (enough.ts). It sees only their words, what they had read before them, and how the engine says that the task stands.
-   * As `asked`, a yes has to name their words. `own`: the login of the task, for when Vecdo Bot has none.
+   * Whether the user said of one task that the work in it is to stop, for good or for now (enough.ts). It sees only their
+   * words, what they had read before them, and how the engine says that the task stands. As `asked`, a yes has to name
+   * their words. `own`: the login of the task, for when Vecdo Bot has none.
    */
   async ends(
     turn: Turn,
@@ -259,22 +260,25 @@ export class Checker {
     own: { accountId: string; model: string } | null,
     stop: AbortSignal = new AbortController().signal,
   ): Promise<EndsCheck> {
-    const none = { from: null, more: false, all: false }
+    const none = { from: null, how: null, more: false, all: false }
     const worker = this.#worker(stop, own)
-    if ('says' in worker) return { ...worker, ...none }
+    if ('says' in worker) return { ...worker, ...none, failed: true }
     const quoted = told.words.map((one) => this.#store.quoted(turn.chatId, one))
-    // Only their newest message has to be there whole: it says whether it is enough, and the others what it is about.
+    // Only their newest message has to be there whole: it says whether it stops, and the others what it is about.
     const words = wordsIn(quoted, Math.max(...told.words.map((one) => one.at)))
-    if (!words) return { ...unsure(TOO_MUCH), ...none }
+    if (!words) return { ...unsure(TOO_MUCH), ...none, failed: true }
     let said = ''
     const text = enoughText({ ...told, words })
     const check = await this.#ask(turn, worker, ENOUGH_INSTRUCTIONS, text, stop, (answer) => (said = answer))
-    if (check.says !== 'yes') return { ...check, ...none }
+    const { says, for: how, more, all } = objectIn(said) ?? {}
+    // What it did not say itself, like after its time was over, is no doubt of its own.
+    if (says !== check.says) return { ...check, ...none, failed: true }
+    if (check.says !== 'yes') return { ...check, ...none, failed: false }
     const names = plainly(wordsOf(said))
     const from = told.words.findLast((one) => names !== '' && plainly(one.own).includes(names))
-    if (!from) return { ...unsure('It did not say which words of yours say so.'), ...none }
-    const { more, all } = objectIn(said) ?? {}
-    return { ...check, from: from.id, more: more === true, all: all === true }
+    if (!from) return { ...unsure('It did not say which words of yours say so.'), ...none, failed: false }
+    const isFor = how === 'good' ? 'good' : 'now'
+    return { ...check, from: from.id, how: isFor, more: more === true, all: all === true, failed: false }
   }
 
   /**

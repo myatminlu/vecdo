@@ -599,9 +599,13 @@ export async function windowOf(client: EngineClient) {
 /** What the independent check says of what the user asked for in these words of theirs, which it copies. */
 export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
 
-/** What the independent check says of whether the user ended the work in a task with these words of theirs. */
+/** What the independent check says where the user ended the work in a task for good with these words of theirs. */
 export const endsWith = (words: string, more: { more?: boolean; all?: boolean } = {}) =>
-  JSON.stringify({ says: 'yes', words, more: false, all: false, ...more, why: 'They are satisfied with it.' })
+  JSON.stringify({ says: 'yes', for: 'good', words, more: false, all: false, ...more, why: 'They are satisfied.' })
+
+/** The same where they stopped it only for now. */
+export const restsWith = (words: string, more: { more?: boolean; all?: boolean } = {}) =>
+  JSON.stringify({ says: 'yes', for: 'now', words, more: false, all: false, ...more, why: 'They want it to wait.' })
 
 /**
  * The user writes it in their app, which signs it, and the bot does this. What it said in the turn in which it read the

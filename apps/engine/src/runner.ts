@@ -88,7 +88,7 @@ import { type Decisions, IN_SHELL, JudgedAgain, onlyLooking } from './decisions.
 import { Delivery } from './delivered.ts'
 import type { DockerFilter } from './docker-filter.ts'
 import type { SaidEnough } from './enough.ts'
-import { FINISH_HERE, wasEnded } from './enough-words.ts'
+import { FINISH_HERE } from './enough-words.ts'
 import { toolFate } from './full-permission.ts'
 import type { GoingOn } from './going-on.ts'
 import { type Guard, NoGuard, ownBranch, throughProxy, withDocker } from './guard.ts'
@@ -328,6 +328,9 @@ export const MOST_KEPT_AT_ONCE = 20
  * work (enough.ts), so what Vecdo does after its agent ends at once, and the turn ends as finished.
  */
 type Stopped = 'user' | 'engine' | 'pause' | 'enough'
+
+/** What says where the user stopped the work, which each turn asks before it begins and before it ends (enough.ts). */
+type Gate = Pick<SaidEnough, 'hears' | 'read' | 'closes' | 'holds' | 'note' | 'stopped' | 'endsAs'>
 
 /** The agent that writes the title of a chat. */
 type Titling = { chatId: string; family: Family; run: AgentRun | null; done: Promise<void> }
@@ -590,7 +593,7 @@ export class Runner {
   /** Opens Docker and starts the containers of a project when its checks need them. */
   #services: Pick<ProjectServices, 'lacking' | 'bringUp'> | null = null
   /** Reads whether the user ended the work in a chat, where no agent reads what they write. */
-  #enough: Pick<SaidEnough, 'hears' | 'read' | 'closes' | 'holds'> | null = null
+  #enough: Gate | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /**
@@ -957,8 +960,8 @@ export class Runner {
     this.#local = local
   }
 
-  /** What knows where the user ended the work, so that nothing goes on there. */
-  useEnough(enough: Pick<SaidEnough, 'hears' | 'read' | 'closes' | 'holds'>): void {
+  /** What knows where the user stopped the work, so that nothing goes on there before they say so. */
+  useEnough(enough: Gate): void {
     this.#enough = enough
   }
 
@@ -1018,8 +1021,9 @@ export class Runner {
     // After "Pause all", or the stop of Vecdo Bot for what it leads, no agent makes another one begin.
     if ((by === 'task' || by === 'bot') && (this.#store.held() || this.#store.heldWithBot(params.chatId)))
       throw new RequestError('invalid', 'The user paused it, so it does not begin')
-    const isOver = this.#enough?.holds(params.chatId, by)
-    if (isOver) throw new RequestError('invalid', isOver)
+    // Nobody goes on with what the user stopped but the user, whatever would begin it, here or one day (enough.ts).
+    const isTheirs = this.#enough?.holds(params.chatId, woke ? 'wake' : by, byHand)
+    if (isTheirs) throw new RequestError('invalid', isTheirs)
     // What another task, Vecdo Bot, the Decider or Vecdo itself writes in a chat never has a value that the chat keeps as
     // a secret. The words of the user stay as they are.
     if (typeof by === 'object' || BY_OTHERS.has(by)) {
@@ -1148,7 +1152,7 @@ export class Runner {
       ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         managedNote(this.#store, this.#store.getChat(params.chatId), account) +
-        this.#endedNote(params.chatId) +
+        (this.#enough?.note(params.chatId, by, params.text) ?? '') +
         told
     const text = before(session) + words
 
@@ -1486,14 +1490,9 @@ export class Runner {
     running.messages.push({ id, text: said, attachments, given: false, read: false })
     this.#give(running)
     // Nobody else reads it before the checks, the review and the fixes are over, or before the turn has ended.
-    if (by === 'user' && (running.rounds || this.#store.enoughOf(turn.chatId))) this.#enough?.hears(turn)
+    const isTheirs = by === 'user' || by === 'voice'
+    if (isTheirs && (running.rounds || this.#store.stopOf(turn.chatId))) this.#enough?.hears(turn)
     return turn
-  }
-
-  /** What an agent is told first where the user had ended the work, so that it takes up nothing that was open then. */
-  #endedNote(chatId: string): string {
-    const kept = this.#store.enoughOf(chatId)
-    return kept ? wasEnded(kept.at, kept.left) : ''
   }
 
   /** Whether a chat is the one of Vecdo Bot. */
@@ -1522,22 +1521,29 @@ export class Runner {
    * turn ends as finished, without a new round. An agent that still does its first work is stopped, as with Stop, unless it
    * says so `itself` and ends its answer, or they want this done first (`more`). `here`: they wrote it in this chat, so
    * its agent reads it too. What they wrote and no agent has read is not done any more, but with `more`: gives its ids.
+   * `rests`: they stopped it only for now, so that waits until it goes on.
    */
-  enough(turnId: string, { itself = false, more = false, here = false } = {}): string[] {
+  enough(turnId: string, { itself = false, more = false, here = false, rests = false } = {}): string[] {
     const running = this.#running.get(turnId)
     const turn = this.#store.findTurn(turnId)
     if (!running || !turn || running.stoppedBy) return []
-    const unread = more ? [] : running.messages.filter(({ read }) => !read)
-    for (const message of unread) {
-      message.read = true
-      this.#store.append(turn, { type: 'message.read', id: message.id })
-    }
+    const unread = more || rests ? [] : running.messages.filter(({ read }) => !read)
+    for (const { id } of unread) this.took(turnId, id)
     if (running.rounds) this.#endRounds(turnId, running, itself, more && here)
     else if (more) return []
     else if (running.resting) this.#cut(turnId, running)
     // It ends when it has ended: who asks for this may be a tool of the turn itself.
     else if (!itself) void this.stop(turnId, 'user')
     return unread.map(({ id }) => id)
+  }
+
+  /** What the user wrote into a turn has done what it should, like stopping the work (enough.ts), so no agent reads it. */
+  took(turnId: string, id: string): void {
+    const message = this.#running.get(turnId)?.messages.find((one) => one.id === id)
+    const turn = this.#store.findTurn(turnId)
+    if (!turn || !message || message.read) return
+    message.read = true
+    this.#store.append(turn, { type: 'message.read', id })
   }
 
   /** Ends what runs for a turn whose agent has done its work, as the user wants no more of it. */
@@ -1909,6 +1915,8 @@ export class Runner {
    * stops it, not the user themselves, which the chat and the user are told.
    */
   async stop(turnId: string, by: 'user' | 'engine', agent: StoppedFor = null): Promise<Turn> {
+    // Before anything ends, so that nobody goes on there, also when the engine ends before its agent has.
+    if (by === 'user' && !agent) this.#enough?.stopped(turnId)
     const running = this.#running.get(turnId)
     if (running) {
       if (by === 'user') running.stoppedFor = running.stoppedBy === 'user' && agent ? running.stoppedFor : agent
@@ -2051,15 +2059,21 @@ export class Runner {
     return false
   }
 
-  /** The first turn of the task that was paused and resumed, perhaps several times, until `turn`. */
+  /**
+   * The first turn of the task that was paused and resumed, perhaps several times, until `turn`, also when the user asked
+   * something between that and it was only answered.
+   */
   #pausedSince(turn: Turn): Turn {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const turns = this.#store.listTurns(workspaceId).filter(({ chatId }) => chatId === turn.chatId)
     let first = turn
     for (let at = turns.findIndex(({ id }) => id === turn.id); at > 0; at--) {
-      const [started] = this.#store.readTurn(turns[at]?.id ?? '')
+      const events = this.#store.readTurn(turns[at]?.id ?? '')
+      const [started] = events
       const before = turns[at - 1]
-      if (started?.type !== 'turn.started' || !started.resumed || before?.status !== 'paused') break
+      const isResumed = started?.type === 'turn.started' && started.resumed === true && before?.status === 'paused'
+      const answered = events.some((event) => event.type === 'turn.paused' && event.still !== undefined)
+      if (!before || !(isResumed || answered)) break
       first = before
     }
     return first
@@ -2206,8 +2220,8 @@ export class Runner {
     const goOn = this.#goOnAfter.get(turn.id)
     this.#goOnAfter.delete(turn.id)
     const ended = this.#store.findTurn(turn.id) ?? turn
-    // Neither Vecdo nor the Decider goes on with what the user ended.
-    if (this.#store.enoughOf(ended.chatId)) return
+    // Neither Vecdo nor the Decider goes on with what the user stopped.
+    if (this.#store.stopOf(ended.chatId)) return
     if (goOn && !this.#closing && ended.status === 'finished') return this.goOnBy(ended, goOn, 'vecdo')
     if (this.#closing) return
     // While the task is held the Decider does not look at it either: it would start the task again.
@@ -2224,7 +2238,7 @@ export class Runner {
    * user paused meanwhile, the chat says why.
    */
   goOnBy(ended: Turn, text: string, by: 'vecdo' | 'decider'): void {
-    if (this.#closing || this.#store.enoughOf(ended.chatId)) return
+    if (this.#closing || this.#store.stopOf(ended.chatId)) return
     const { chatId, accountId, model, effort } = this.#store.goesOnAs(ended)
     if (this.#store.held(chatId)) return void this.#heldAfter.set(chatId, { ended, text, by })
     try {
@@ -2245,7 +2259,7 @@ export class Runner {
       this.#heldAfter.delete(chatId)
       // Like a message of the user, or the task that went on when they resumed it: that counts, not what was before.
       if (this.#closing || this.#store.findChat(chatId)?.lastTurn?.id !== ended.id) continue
-      if (this.#store.enoughOf(chatId)) continue
+      if (this.#store.stopOf(chatId)) continue
       if (text === null) this.#decider?.next(ended)
       else this.goOnBy(ended, text, by)
     }
@@ -2345,8 +2359,8 @@ export class Runner {
     const finished = () => typeof end !== 'string' && end.type === 'turn.finished'
     const goesOn = () => finished() && !running.stoppedBy && !running.declined
     const isUnread = () => running.messages.some(({ read }) => !read)
-    /** The user ended the work in this chat (enough.ts). */
-    const isEnough = () => running.stoppedBy === 'enough' || this.#store.enoughOf(turn.chatId) !== null
+    /** The user stopped the work in this chat, for good or for now (enough.ts), so nothing follows what its agent did. */
+    const isEnough = () => running.stoppedBy === 'enough' || this.#store.stopOf(turn.chatId) !== null
     /** What they ended there ends as finished, also where something of it was cut off. */
     const settles = () => {
       if (running.stoppedBy !== 'enough') return
@@ -2369,7 +2383,7 @@ export class Runner {
       const wasCut = running.stoppedBy === 'enough'
       settles()
       // They took it back before it had ended, so what was cut off begins anew.
-      if (wasCut && !this.#store.enoughKept(turn.chatId)) continue
+      if (wasCut && (this.#store.enoughKept(turn.chatId)?.is ?? 'over') === 'over') continue
       // What the user wrote while the checks or the review ran, or what the agent could not take in while it worked.
       if (!goesOn() || !isUnread()) {
         // Nothing of an ended turn may still use a tool.
@@ -2400,6 +2414,8 @@ export class Runner {
     // Stopped or paused with something that its agent has not read is not done, also when the agent was: it goes on with
     // that after Resume or a restart, or gets it with the next message.
     if (finished() && running.stoppedBy && isUnread()) end = running.stoppedBy
+    // What they stopped stays so, also where this turn only answered them.
+    if (finished()) end = this.#enough?.endsAs(turn) ?? end
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
     this.#baseHeads.delete(turn.id)

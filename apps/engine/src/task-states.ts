@@ -8,6 +8,7 @@ import {
   GOES_ON_SOON,
   notesIn,
   pullIs,
+  RESTS_HERE,
   STATE_NAMES,
   stoppedBy,
   type TaskIs,
@@ -135,7 +136,7 @@ export class TaskStates {
 
   /** A chat as clients get it: with how its task stands, and with the pull requests of that. */
   withState(chat: Chat): Chat {
-    const told = this.#withPulls(chat)
+    const told = this.#withPulls(this.#isAsked(chat))
     const task = this.#taskOf(chat)
     if (!task) return told
     const state = new Look(this.#facts([chat])).of(chat)
@@ -150,8 +151,13 @@ export class TaskStates {
     const { silent } = this.#parts.pulls.known()
     return chats.map((chat) => {
       const state = this.#states.get(chat.id)
-      return { ...this.#withPulls(chat, silent), ...(state ? { state } : {}) }
+      return { ...this.#withPulls(this.#isAsked(chat), silent), ...(state ? { state } : {}) }
     })
+  }
+
+  /** Without the question whether it goes on while the user is not asked: then it is one line of their list. */
+  #isAsked(chat: Chat): Chat {
+    return chat.goOn && this.#store.unaskedChats().has(chat.id) ? { ...chat, goOn: undefined } : chat
   }
 
   /** With the pull requests of its task that are known, also when the task was put away. */
@@ -365,13 +371,17 @@ class Look {
     if (!turn) return this.#is('new', createdAt)
     if (lined) return this.#is('works', lined.since, GOES_ON_SOON)
     if (status === 'running') return this.#running(chat, turn)
+    const asks = this.#asksWhetherOn(chat)
+    if (asks) return asks
     const ended = this.#endedHere(chat)
     if (ended) return ended
     const at = turn.endedAt ?? updatedAt
-    if (status === 'finished') return this.#finished(chat, turn, at)
-    if (status !== 'stopped') return this.#cutShort(chat, turn, at)
-    const by = this.#stops().get(id)
-    return this.#is('stopped', at, by ? stoppedBy({ byTask: true, byBot: by === 'bot' }) : null)
+    if (status === 'stopped') {
+      const by = this.#stops().get(id)
+      return this.#is('stopped', at, by ? stoppedBy({ byTask: true, byBot: by === 'bot' }) : null)
+    }
+    const state = status === 'finished' ? this.#finished(chat, turn, at) : this.#cutShort(chat, turn, at)
+    return this.#restsHere(chat, state)
   }
 
   #is(is: TaskIs, at: number, what: string | null = null, more: Partial<TaskState> = {}): TaskState {
@@ -415,6 +425,24 @@ class Look {
     }
     if (rests) return this.#is('watches', rests.since, 'A command still runs', { waitsFor: 'command' })
     return this.#is('works', turn.createdAt, still === null ? null : 'Nothing moved in it for a while')
+  }
+
+  /**
+   * Something happened for which work that the user stopped would have to go on, and they are asked, once, whether it does
+   * (enough.ts). `null`: nothing did, or they are not asked meanwhile, where it is one line of their list.
+   */
+  #asksWhetherOn({ id, goOn }: Chat): TaskState | null {
+    if (!goOn || this.#store.unaskedChats().has(id)) return null
+    const how = { waitsFor: 'answer' as const, detail: goOn.why }
+    return this.#said(id, this.#is('needs', goOn.at, 'You stopped it. Does it go on?', how))
+  }
+
+  /** What is open where the user let the work rest after its turn had ended rests with it. What is done stays done. */
+  #restsHere({ enough }: Chat, state: TaskState): TaskState {
+    const { is, what, detail, waitsFor } = state
+    const isBelow = is === 'watches' && waitsFor === 'tasks'
+    if (!enough?.now || is === 'done' || is === 'paused' || isBelow) return state
+    return this.#is('paused', enough.at, RESTS_HERE, { detail: what ?? detail })
   }
 
   /**
@@ -578,8 +606,8 @@ class Look {
   ): keyof typeof LOOKS_FIRST | 'passed' | null {
     const { chatId: botId, stopped } = this.#bot()
     const lead = status === 'finished' ? this.#store.findWorkspace(workspaceId)?.leadChatId : null
-    // One in which the user ended the work hears of its tasks no more.
-    const main = lead && lead !== botId && !this.#store.isAtRest(lead) ? this.#readBy(lead)(turnId) : null
+    // One that the user stopped or ended hears nothing of its tasks.
+    const main = lead && lead !== botId && !this.#store.stopOf(lead) ? this.#readBy(lead)(turnId) : null
     if (main === 'passed') return main
     if (this.#facts.now - at > LOOKS_MS || this.#isHeld()) return null
     const [run] = this.#store.listDeciderRuns({ chatId: id, limit: 1 })

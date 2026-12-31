@@ -30,22 +30,33 @@ export const isSame = (before: Trees, now: Trees): boolean =>
 /** Whether an agent was in the middle of something when its turn ended. */
 const wasCutOff = ({ status }: Pick<Turn, 'status'>): boolean => status !== 'finished' && status !== 'running'
 
+/** `serious`: what its review found that nobody saw fixed, when it loses data, opens or breaks something. */
+export interface LeftAsItIs {
+  left: string[]
+  serious: string | null
+}
+
 /** What stays as it is in a chat. The last turn may still run, when only its end is left to be written. */
-export async function leftAsItIs(parts: LeftParts, chat: Chat): Promise<string[]> {
+export async function leftAsItIs(parts: LeftParts, chat: Chat): Promise<LeftAsItIs> {
   const { workspaceId } = chat
   const { projectId } = parts.store.getWorkspace(workspaceId)
   const { git, computer } = parts.store.getProject(projectId)
   const turns = parts.store.lastTurns(chat.id, TURNS_BACK)
   const [last] = turns
-  return [
+  const { said, serious } = computer ? NOTHING : await unverified(parts, chat, turns)
+  const left = [
     ...(last && wasCutOff(last) ? ['its agent had not finished'] : []),
-    ...(computer ? [] : await unverified(parts, chat, turns)),
+    ...said,
     ...(git && !computer ? await unmerged(parts, workspaceId) : []),
   ]
+  return { left, serious }
 }
 
+type Unverified = { said: string[]; serious: string | null }
+const NOTHING: Unverified = { said: [], serious: null }
+
 /** What nobody has checked or reviewed, or found wrong last. `turns`: the newest first. */
-async function unverified(parts: LeftParts, { workspaceId }: Chat, turns: readonly Turn[]): Promise<string[]> {
+async function unverified(parts: LeftParts, { workspaceId }: Chat, turns: readonly Turn[]): Promise<Unverified> {
   const { review } = parts.store.getSettings()
   const checks = parts.hasChecks(workspaceId)
   const now = await parts.now(workspaceId)
@@ -54,23 +65,22 @@ async function unverified(parts: LeftParts, { workspaceId }: Chat, turns: readon
     if (found.checks || found.review) {
       // One that is over before its review began was never looked at by another agent.
       const unseen = review && !found.review && found.checks !== 'failed'
-      return [...found.said, ...(unseen ? ['nobody reviewed it'] : [])]
+      return { said: [...found.said, ...(unseen ? ['nobody reviewed it'] : [])], serious: found.serious }
     }
     const before = await parts.before(workspaceId, id)
     // What nobody knows is not told as if it were known.
-    if (!before || !now) return []
+    if (!before || !now) return NOTHING
     if (isSame(before, now)) continue
-    if (!checks && !review) return []
+    if (!checks && !review) return NOTHING
     const how = checks && review ? 'neither checked nor reviewed' : checks ? 'not checked' : 'not reviewed'
-    return [`what changed last was ${how}`]
+    return { said: [`what changed last was ${how}`], serious: null }
   }
-  return []
+  return NOTHING
 }
 
-interface Looks {
+interface Looks extends Unverified {
   checks: 'cut' | 'failed' | 'lacking' | 'passed' | null
   review: boolean
-  said: string[]
 }
 
 /** How the checks and the reviews of a turn ended, by its events. */
@@ -79,6 +89,7 @@ function looks(events: readonly TurnEvent[]): Looks {
   const reviews = new TurnReviews()
   let waits = false
   let reviewed: 'cut' | 'over' | null = null
+  let serious: string | null = null
   for (const event of events) {
     reviews.add(event)
     if (event.type === 'check.waiting') waits = true
@@ -89,7 +100,10 @@ function looks(events: readonly TurnEvent[]): Looks {
     if (event.type === 'check.finished')
       checks.set(event.name, event.ok ? 'passed' : event.needs ? 'lacking' : 'failed')
     if (event.type === 'review.started' && event.merge !== true) reviewed = 'cut'
-    if (event.type === 'review.finished' && event.merge !== true) reviewed = 'over'
+    if (event.type === 'review.finished' && event.merge !== true) {
+      reviewed = 'over'
+      serious = event.ok ? null : (event.serious?.[0] ?? null)
+    }
   }
   const those = (is: string) => [...checks].flatMap(([name, state]) => (state === is ? [name] : []))
   const [cut, failed, lacking] = [those('cut'), those('failed'), those('lacking')]
@@ -103,7 +117,7 @@ function looks(events: readonly TurnEvent[]): Looks {
   if (reviewed === 'cut') said.push('its review was cut off')
   else if (outcome === 'open') said.push('its review still finds problems')
   else if (outcome === 'found') said.push('nobody looked again at what its review found')
-  return { checks: is ?? (checks.size > 0 ? 'passed' : null), review: reviewed !== null, said }
+  return { checks: is ?? (checks.size > 0 ? 'passed' : null), review: reviewed !== null, said, serious }
 }
 
 /** What is not in the branch that it is for. */

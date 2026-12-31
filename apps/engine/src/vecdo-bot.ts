@@ -60,7 +60,7 @@ import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
 import { BotWaits, waitsText, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
-import { ENDED_THERE } from './enough-words.ts'
+import { ENDED_THERE, STOPPED_THERE } from './enough-words.ts'
 import type { GitHub } from './github.ts'
 import { ownerRepliedTo } from './instructions.ts'
 import { type LeftSteps, stepsForBot } from './left-steps.ts'
@@ -673,7 +673,7 @@ export class VecdoBot implements BotWakes {
     const own = this.#store.findChat(chatId)?.lastTurn
     // It only has tools of Vecdo, so nothing half done is left when its turn just ends.
     if (own?.status === 'running') void this.#runner.stop(own.id, 'user').catch(() => {})
-    this.#pauses.start({ id, chatIds })
+    this.#pauses.start({ id, chatIds }, true)
     return this.get()
   }
 
@@ -1211,10 +1211,11 @@ export class VecdoBot implements BotWakes {
     })
     if (wake.kind === 'task.handed' || wake.kind === 'task.managed') return ready(null)
     if (isAfter) return ready(wake.about.trouble ?? null)
-    // Where the user ended the work, nothing that is left is news (enough.ts). That it ended is, once, where the bot goes on
-    // with something else after it.
-    if (this.#store.isAtRest(chatId) && !(wake.kind === 'task.finished' && this.#goesOnWithout(chat, task)))
-      return { gone: ENDED_THERE }
+    // Where the user stopped the work, nothing that is left is news (enough.ts). That they ended it for good is, once, where
+    // the bot goes on with something else after it.
+    const isEnded = this.#store.isAtRest(chatId)
+    if (isEnded ? !(wake.kind === 'task.finished' && this.#goesOnWithout(chat, task)) : this.#store.isStopped(chatId))
+      return { gone: isEnded ? ENDED_THERE : STOPPED_THERE }
     if (wake.kind === 'task.left') {
       const asked = this.#store.withoutAsking(chatId) && chat.status === 'running' ? openAsks(this.#store, chat) : null
       const isSo = asked !== null && wake.id.endsWith(`left:${turnId}:${asked.at}`)
@@ -1390,17 +1391,17 @@ export class VecdoBot implements BotWakes {
    */
   #goesOnWithout(chat: Chat, workspace: Workspace): boolean {
     const main = mainOf(this.#store, workspace)
-    if (main && managesOf(this.#store, main) === 'bot' && !this.#store.isAtRest(main.chat.id)) return true
-    const ended = this.#store.chatsWithEnough()
+    if (main && managesOf(this.#store, main) === 'bot' && !this.#store.isStopped(main.chat.id)) return true
+    const stopped = this.#store.chatsStopped()
     const goals = readTodo(this.notes.todo).filter(({ steps }) =>
       steps.some(({ task }) => task !== null && chat.id.startsWith(task)),
     )
-    return goals.some(({ steps }) => steps.some((step) => isOpenStep(step, ended)))
+    return goals.some(({ steps }) => steps.some((step) => isOpenStep(step, stopped)))
   }
 
-  /** Whether something of its todo list is still to be done, but for what the user ended themselves. */
+  /** Whether something of its todo list is still to be done, but for what the user stopped themselves. */
   #hasOpenSteps(): boolean {
-    return hasOpenSteps(this.notes.todo, this.#store.chatsWithEnough())
+    return hasOpenSteps(this.notes.todo, this.#store.chatsStopped())
   }
 
   /** The pull requests of what it leads and of its goals, for what it waits for. The engine knows those of all tasks. */
@@ -1423,8 +1424,8 @@ export class VecdoBot implements BotWakes {
     const wanted = same(words)
     const todo = this.#todoAt?.turnId === turnId ? this.#todoAt.todo : ''
     const goals = readTodo(todo).filter(({ title }) => this.#goals.isTheirs(title))
-    const ended = this.#store.chatsWithEnough()
-    const steps = goals.flatMap((goal) => goal.steps.filter((step) => isOpenStep(step, ended)))
+    const stopped = this.#store.chatsStopped()
+    const steps = goals.flatMap((goal) => goal.steps.filter((step) => isOpenStep(step, stopped)))
     const isIt = (text: string) =>
       same(text) === wanted || (wanted.length >= STEP_LETTERS && same(text).startsWith(wanted))
     return steps.find(({ text, plain }) => isIt(text) || isIt(plain))?.plain ?? null
@@ -2182,16 +2183,16 @@ export class VecdoBot implements BotWakes {
   }
 
   #isOpen(chatId: string): boolean {
-    const isFailed = this.#store.findChat(chatId)?.status === 'failed' && !this.#store.isAtRest(chatId)
+    const isFailed = this.#store.findChat(chatId)?.status === 'failed' && !this.#store.isStopped(chatId)
     return isFailed || this.#goesOn(chatId)
   }
 
   /**
    * Whether something would go on in a task by itself while the engine runs: not in one that only failed, nor where the
-   * user ended the work.
+   * user stopped the work.
    */
   #goesOn(chatId: string): boolean {
-    if (this.#store.isAtRest(chatId)) return false
+    if (this.#store.isStopped(chatId)) return false
     const chat = this.#store.findChat(chatId)
     if (chat?.status === 'failed') return chat.lastTurn?.failure?.reason === 'limit'
     return chat?.status === 'running' || chat?.status === 'waiting' || chat?.status === 'interrupted'

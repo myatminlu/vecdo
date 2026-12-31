@@ -266,7 +266,7 @@ export function heldNote(holding: Holding): string {
 
 /** Why it may not write to a task that the user paused, with how that one goes on. */
 export const pausedNote = (name: string): string =>
-  `${name} is paused by the owner, and only they let it go on, with Continue in its chat.`
+  `${name} is paused by the owner, and only they let it go on: with Continue in its chat, or by asking you for it in this turn. Then resume it first, with pause.resume of do_in_vecdo.`
 
 /** Words of a task or of something it read, so that no line of them can be taken for one of Vecdo. */
 export const untrusted = (text: string): string =>
@@ -771,6 +771,9 @@ export const BOT_TOOLS: Tool[] = [
           description:
             'Only while the owner is not asked, for a task that asks them something at the end of its answer: the numbers of what this message answers, [] for none. The rest stays theirs, on their list. Of what only they decide, like money or a release, only what they answer themselves in their message of this turn, with full permission',
         },
+        has_to_go_on: words(
+          'Only after message_task said that the owner stopped this task, and only when it really has to go on, like when something that people use is broken by it: why, in one sentence in their language. Nothing is sent, and Vecdo asks them once',
+        ),
         ...GIVES,
       },
       ['task', 'message'],
@@ -793,14 +796,14 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: 'stop_task',
     description:
-      "Stops the agent of a task that you lead, or of one of the owner's own when they ask for that in this turn. What it has done stays. Say why, for the owner.",
+      "Stops the agent of a task that you lead, or of one of the owner's own when they ask for that in this turn. What it has done stays. Say why, for the owner. When it is they who want it stopped, Vecdo reads that in their words of this turn, and the task goes on only when they say so.",
     inputSchema: object({ task: TASK, why: words('Why, in a sentence') }, ['task', 'why']),
     annotations: writes,
   },
   {
-    name: 'user_ends_work',
+    name: 'user_stops_work',
     description:
-      'The owner ends the work in a task, because they are satisfied with it or want nothing more of it, like "the shop is good now, stop there" or "no more review for that". Call it at once when they write that to you, for each task that they mean, their own ones too. Vecdo reads their words of this turn itself and says whether they mean that task. Then its checks, review and fixes end, all stays as it is, it counts as ended by them and not as failed, and nobody writes there until they ask for work in it again. Never by your own judgment: to stop what goes wrong is stop_task. When it may be another task, ask them which one.',
+      'The owner stops the work in a task, for good, because they are satisfied or want nothing more of it, like "the shop is good now, stop there" or "no more review for that", or for now, like "hold on with that". Call it at once when they write that to you, for each task that they mean, their own ones too, also when nothing works there. Vecdo reads their words of this turn itself and says whether they mean that task, and how. Then its checks, review and fixes end, all stays as it is, it counts as stopped by them and not as failed, and nobody writes there until they ask for work in it again. Never by your own judgment: to stop what goes wrong is stop_task. When it may be another task, ask them which one.',
     inputSchema: object({ task: TASK }, ['task']),
     annotations: writes,
   },

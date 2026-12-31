@@ -173,7 +173,7 @@ function restingTasks(store: Store, known: OpenNow, now: number): Task[] {
     const turn = chat.lastTurn
     if (!workspace || !turn || !led.has(chat.id) || chat.lined || chat.id in pausing) return []
     if (!['waiting', 'finished', 'failed', 'interrupted'].includes(chat.status)) return []
-    if (store.isAtRest(chat.id)) return []
+    if (store.isStopped(chat.id)) return []
     if (chat.status === 'failed' && known.goesOn(chat.id)) return []
     const { automationId } = workspace
     if (automationId && (quiet.has(workspace.id) || lastRun.get(automationId) !== workspace)) return []
@@ -245,7 +245,7 @@ function stepsDue(
     if (day === undefined) return []
     const id = /\(([0-9a-f]{8})[0-9a-f-]*\)\s*$/i.exec(text)?.[1]?.toLowerCase()
     const chat = id ? store.listChats().find((one) => one.id.startsWith(id)) : undefined
-    if (chat && store.isAtRest(chat.id)) return []
+    if (chat && store.isStopped(chat.id)) return []
     const workspace = chat && store.findWorkspace(chat.workspaceId)
     const key = `due:${hashOf(text)}`
     return [

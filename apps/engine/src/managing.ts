@@ -104,14 +104,15 @@ export const STOPPED_BY: Record<StoppedByAgent, string> = {
   task: 'stopped by the agent of another task',
 }
 
-/** One in which the user ended the work themselves (enough.ts), as the bot reads it. */
+/** One in which the user ended the work themselves, or stopped it for now (enough.ts), as the bot reads it. */
 export const ENDED_BY_OWNER = 'ended by the owner'
+export const RESTS_FOR_OWNER = 'stopped by the owner until they go on with it'
 
 /** How the tasks of a main chat stand, in words, like "2 finished, 1 failed". `stops`: which an agent stopped. */
 function standing(members: readonly Member[], stops: ReadonlyMap<string, StoppedByAgent>): string {
   const wordOf = ({ id, status, lined, enough }: Chat) => {
     if (lined) return GOES_ON_ITSELF
-    if (enough) return ENDED_BY_OWNER
+    if (enough) return enough.now ? ENDED.paused : ENDED_BY_OWNER
     const by = stops.get(id)
     return by ? STOPPED_BY[by] : ENDED[status]
   }

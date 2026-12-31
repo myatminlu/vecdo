@@ -5,6 +5,7 @@ import {
   chosenWhilePaused,
   isPaused,
   leftNow,
+  PAUSED_BY_ITSELF,
   type Params,
   type PauseLook,
   type PauseState,
@@ -13,6 +14,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { inPlaceOf, stoppedWithAccount } from './account-pauses.ts'
+import type { SaidEnough } from './enough.ts'
 import { resetOf } from './going-on.ts'
 import { isOwnQuestion, STILL_THERE } from './instructions.ts'
 import { leavesKey } from './key-budget.ts'
@@ -27,6 +29,9 @@ import { closedKeyIn, goesOnWith, loginFirst, maySwitch } from './vecdo-bot-rule
 // restart of the engine. After "Pause all" nothing else starts by itself either, like the runs of automations, until
 // "Resume all" (`Store.held`). Resuming goes on with each task on the account, model and effort it had. Only "Resume
 // all" does not go on with an account that was paused since: nobody chose it for this, so another login goes on.
+//
+// What the user paused or stopped by itself goes on only by its name, as they asked on 2026-12-31 (enough.ts): "Resume
+// all" ends "Pause all" and leaves those, and says which.
 //
 // Vecdo Bot has its own button (vecdo-bot.ts): what its stop paused is left out of "Resume all" and goes on when the
 // bot does. Its own chat is never resumed, because each of its turns begins anew.
@@ -57,6 +62,8 @@ export class Pauses {
   #released: () => void = () => {}
   /** The user paused these chats by themselves, also where nothing works now. */
   #paused: (chatIds: readonly string[]) => void = () => {}
+  /** Keeps what they paused by itself, until they let that one go on. */
+  #enough: Pick<SaidEnough, 'paused' | 'resumed'> | null = null
   #presses = 0
   /** The last "Pause all", without the chats that the user left out, and the last press for each chat by itself. */
   #pressedAll: (Press & { except: readonly string[] }) | null = null
@@ -77,6 +84,10 @@ export class Pauses {
   /** The same hears of each chat that the user pauses by itself, because one that waits for a limit works on nothing. */
   onPaused(paused: (chatIds: readonly string[]) => void): void {
     this.#paused = paused
+  }
+
+  useEnough(enough: Pick<SaidEnough, 'paused' | 'resumed'>): void {
+    this.#enough = enough
   }
 
   state(): PauseState {
@@ -108,8 +119,11 @@ export class Pauses {
     })
   }
 
-  /** Pauses tasks. The answer does not wait for their agents to end their steps: `pausing` says which still do. */
-  start({ id, chatIds, except = [] }: Params<'pause.start'>): PauseState {
+  /**
+   * Pauses tasks. The answer does not wait for their agents to end their steps: `pausing` says which still do. `withBot`:
+   * the user stopped Vecdo Bot, which leads them, and named none of them.
+   */
+  start({ id, chatIds, except = [] }: Params<'pause.start'>, withBot = false): PauseState {
     // The same request again: nothing is paused again, also when tasks were resumed meanwhile.
     if (this.#store.findPauseRequest(id)) return this.state()
     const now = Date.now()
@@ -130,6 +144,8 @@ export class Pauses {
     // Also one that does not work now: a resume that is about to start it leaves it.
     const meant = (chatIds ?? []).filter((chatId) => !except.includes(chatId))
     for (const chatId of meant) this.#pressed.set(chatId, press)
+    // Before anything ends, so that the chat says how it is from its first event on.
+    if (!withBot) this.#enough?.paused(meant)
     this.#begin(turns, 'user', chatIds === null ? now : null)
     this.#paused(meant)
     return this.state()
@@ -232,9 +248,11 @@ export class Pauses {
     if (done?.kind === 'resume') return { ...(done.result as Omit<Resumed, 'pause'>), pause: this.state() }
     const began = this.#presses
     const { chatId: botId } = this.#store.getBot()
-    // What the user ended goes on only by name, too.
-    const isLeft = (chatId: string) => this.#store.heldWithBot(chatId) || this.#store.isAtRest(chatId)
-    const chosen = (chatId: string) => chatId !== botId && (chatIds ? chatIds.includes(chatId) : !isLeft(chatId))
+    // What they paused or stopped by itself goes on only by its name, too, and so not with Vecdo Bot.
+    const isOwn = (chatId: string) => !byName && this.#store.isStopped(chatId)
+    const isLeft = (chatId: string) => this.#store.heldWithBot(chatId)
+    const chosen = (chatId: string) =>
+      chatId !== botId && !isOwn(chatId) && (chatIds ? chatIds.includes(chatId) : !isLeft(chatId))
     const paused = () =>
       this.#store.listChats().flatMap((chat) => {
         const turn = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
@@ -274,6 +292,7 @@ export class Pauses {
     // Each up to where it has to wait for something: whatever waits for nothing has gone on when this has them all.
     const going = tasks.map(({ chat }) => this.#goOn(chat.id, each))
     if (chatIds === null) this.#leaveToBot(result.failed)
+    if (!byName) this.#leaveToThem(chatIds, result.failed)
     // Only "Resume all" ends the hold of "Pause all", as the owner decided: not the last task that goes on by itself,
     // from its chat or its menu. Until then nothing else starts, and the banner says so. It does not wait for a task
     // that cannot go on yet, and does not end a "Pause all" that came after it.
@@ -300,6 +319,7 @@ export class Pauses {
     // once more after what is waited for here.
     const isPausedSince = () => (this.#pressOf(chatId)?.n ?? 0) > began
     if (isPausedSince()) return stays('again', PAUSED_SINCE)
+    if (byName) this.#enough?.resumed(chatId)
     // One that still ends a step is not paused after all: it works on. One whose agent is stopped already is paused
     // first, and goes on like the others.
     if (chatId in this.#store.getPause().pausing) {
@@ -389,6 +409,22 @@ export class Pauses {
     for (const { id: chatId, title, status } of this.#store.listChats()) {
       if (chatId === botId || status !== 'paused' || !this.#store.heldWithBot(chatId)) continue
       failed.push({ chatId, title, reason: 'bot', why: WITH_BOT })
+    }
+  }
+
+  /**
+   * Names those that the user paused or stopped by themselves, which only their names let go on (enough.ts), also while
+   * the agent of one still ends its step.
+   */
+  #leaveToThem(chatIds: readonly string[] | null, failed: Failed[]): void {
+    const { chatId: botId } = this.#store.getBot()
+    const { pausing } = this.#store.getPause()
+    for (const { id: chatId, title, status } of this.#store.listChats()) {
+      const rests = status === 'paused' || chatId in pausing
+      if (chatId === botId || !rests || (chatIds && !chatIds.includes(chatId))) continue
+      // Of what waits for Vecdo Bot too, that is said.
+      if (this.#store.isStopped(chatId) && !failed.some((one) => one.chatId === chatId))
+        failed.push({ chatId, title, reason: 'own', why: PAUSED_BY_ITSELF })
     }
   }
 

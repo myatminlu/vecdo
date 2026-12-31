@@ -5,7 +5,7 @@ import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
-import { Enough, EnoughNote } from './enough.ts'
+import { Enough, EnoughNote, GoOn } from './enough.ts'
 import { FullAccess } from './full-access.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
@@ -305,8 +305,17 @@ export function retryLine(
   return `${why}. Trying again in ${wait}, try ${attempt} of ${of}.`
 }
 
-/** Who paused a turn, as a chat says it. `why`: Vecdo itself did, and why. */
-export function pausedBy({ by, why }: { by: 'user' | 'account'; why?: string | undefined }): string {
+/** What a chat says of a turn that ended as paused (`turn.paused`). */
+export interface PausedAs {
+  by: 'user' | 'account'
+  why?: string | undefined
+  said?: string | undefined
+  still?: 'paused' | 'stopped' | undefined
+}
+
+/** Who paused a turn, as a chat says it. `why`: Vecdo itself did, and why. `still`: the user had done it before. */
+export function pausedBy({ by, why, still }: PausedAs): string {
+  if (still) return still === 'stopped' ? 'Still stopped by you' : 'Still paused by you'
   if (why) return 'Paused by Vecdo'
   return by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
 }
@@ -318,10 +327,12 @@ export function stoppedBy({ byTask, byBot }: { byTask?: boolean | undefined; byB
 }
 
 /** What it says of that after `pausedBy` and the time. */
-export function pausedDetail(paused: { kept: number; cut?: boolean | undefined; why?: string | undefined }): string {
-  const { kept, cut, why } = paused
+export function pausedDetail(paused: Omit<PausedAs, 'by'> & { kept: number; cut?: boolean | undefined }): string {
+  const { kept, cut, why, said, still } = paused
   return [
     why ?? '',
+    said ? `As you wrote: “${said}”.` : '',
+    still ? 'Nothing goes on here by itself.' : '',
     kept === 1 ? 'Its question is kept and comes back when it goes on.' : '',
     kept > 1 ? `Its ${kept} questions are kept and come back when it goes on.` : '',
     cut ? 'A step ran longer than two minutes and was cut off, so the agent looks at it first.' : '',
@@ -399,7 +410,7 @@ export const AgentEvent = z.discriminatedUnion('type', [
     // What the answer before it asked and does not wait for the user any more, each in its words: the pull request that it
     // was about is over, as GitHub says, or they put it away. Only the engine writes it, by what it measured itself.
     settles: z.array(z.string()).min(1).optional().catch(undefined),
-    // The user ended the work here, or took that back, with what stayed as it was.
+    // The user ended the work here, or lets it rest, or took that back, with what stayed as it was.
     enough: EnoughNote.optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
@@ -1109,6 +1120,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
     // Vecdo itself paused it, and why, in words for the user. Only they let it go on, as after a pause of theirs, so `by`
     // is `user`. Older engines do not say it.
     why: z.string().optional(),
+    // They paused it with these words of theirs, like "hold on", and not with a press.
+    said: z.string().optional(),
+    // They had paused or stopped the work here before this turn, which only answered what they asked: that stays so.
+    still: z.enum(['paused', 'stopped']).optional().catch(undefined),
   }),
   // The agent stopped for a reason that passes, like a lost connection, and Vecdo tries again in the same turn: try
   // `attempt` of `of`, after `message`, the error. `at`: when it tries. `null`: the internet is not there, so it waits
@@ -1205,6 +1220,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
      * user, whatever this review found.
      */
     unseen: z.string().optional(),
+    /**
+     * Those of the problems that lose data, open something to others, cost money or keep the app from working, as the
+     * reviewer marked them, each without its place in the list. Missing where there is none, and from older engines.
+     */
+    serious: z.array(z.string()).optional().catch(undefined),
   }),
   // The agent kept a secret of the task with save_secret, or wrote one in the chat, where Vecdo kept and hid it. Only
   // its name and a note: the value never is in the chat (`secret.reveal`).
@@ -3778,8 +3798,15 @@ export const Chat = z.object({
    * none, and from older engines.
    */
   pulls: z.array(TaskPull).optional().catch(undefined),
-  /** The user ended the work in it, and nothing goes on there by itself. Missing where they did not. */
+  /**
+   * The user ended the work in it, or lets it rest where nothing worked (`now`), and nothing goes on there by itself.
+   * Missing where they did not, and where its last turn says it, like one that they stopped or paused.
+   */
   enough: Enough.optional().catch(undefined),
+  /** What the user is asked about work that they stopped, because it would have to go on. Missing while nothing is. */
+  goOn: GoOn.optional().catch(undefined),
+  /** Its last turn answered the user although the work rests (`turn.paused.still`), so it has something new to read. */
+  answered: z.literal(true).optional().catch(undefined),
 })
 export type Chat = z.infer<typeof Chat>
 
@@ -4351,6 +4378,11 @@ export const PauseState = z.object({
   pausing: z.array(Id),
   /** How many questions and permissions of paused tasks are kept until they go on. */
   kept: z.int().min(0),
+  /**
+   * The paused chats that the user paused or stopped by themselves, with a press or in words. "Resume all" leaves them:
+   * they go on only when the user names them. Older engines do not say it.
+   */
+  own: z.array(Id).optional().catch(undefined),
 })
 export type PauseState = z.infer<typeof PauseState>
 
@@ -4431,8 +4463,10 @@ export const BotTask = z.object({
   stoppedBy: z.enum(['task', 'bot']).optional(),
   /** While it waits for its turn to go on by itself, see `Lined`. */
   lined: Lined.optional(),
-  /** The user ended the work in it (`Chat.enough`), so nobody goes on with it. */
+  /** The user ended the work in it for good (`Chat.enough`), so nobody goes on with it. */
   enough: z.literal(true).optional().catch(undefined),
+  /** The user stopped or paused it by itself, so nobody goes on with it before they say so. Older engines do not say it. */
+  rests: z.literal(true).optional().catch(undefined),
   /** When something of it last changed. */
   at: z.int(),
 })
@@ -5503,9 +5537,10 @@ export const methods = {
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
   /**
    * The user is satisfied with a chat, or wants nothing more of it: its checks, its review and its fixes end, and nobody
-   * is woken for what is left. `on`: false takes that back. Gives the chat, whose turn ends in a moment.
+   * is woken for what is left. `on`: false takes that back. Gives the chat, whose turn ends in a moment. `asked`: only
+   * the answer "Leave it as it is" to the question of that time (`Chat.goOn`), which changes nothing else.
    */
-  'chat.enough': { params: z.object({ id: Id, on: z.boolean() }), result: Chat },
+  'chat.enough': { params: z.object({ id: Id, on: z.boolean(), asked: z.int().optional() }), result: Chat },
   /** What is paused now. Its changes come as a `change` of the kind `pause`. */
   'pause.get': { params: z.object({}), result: PauseState },
   /**

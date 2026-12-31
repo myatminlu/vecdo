@@ -10,6 +10,7 @@ import {
   goalCounts,
   isStepOver,
   lasted,
+  RESTS_HERE,
   type StepNow,
   stoppedBy,
   type TurnEvent,
@@ -389,7 +390,10 @@ export class BotGoals {
     above: readonly string[] = [],
   ): Stood {
     const parts = this.#partsOf(chat, known, now, [...above, chat.id])
-    const own = this.#own(chat, workspace, ticked, pull, parts, known, now)
+    const its = this.#own(chat, workspace, ticked, pull, parts, known, now)
+    // What is not done where they let it rest waits for them. The tasks below it go on, unless they meant these too.
+    const rests = chat.enough?.now && its.is !== 'works' && !isStepOver(its.is) ? chat.enough : null
+    const own: StepNow = rests ? { ...its, is: 'waits', what: RESTS_HERE, at: rests.at, until: null } : its
     const each = [own, ...parts.map((part) => ofTask(part.now))]
     const [shown = own] = SHOWS.flatMap((is) => each.find((one) => one.is === is) ?? [])
     const { lastTurn: turn } = chat

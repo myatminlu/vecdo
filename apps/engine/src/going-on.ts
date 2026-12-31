@@ -146,8 +146,8 @@ export class GoingOn {
     const { goOnAtReset, goOnAfterRestart } = this.#store.getSettings()
     const cutOff: Turn[] = []
     for (const { id, lastTurn } of this.#store.listChats()) {
-      // Vecdo Bot is woken anew, and what the user ended does not go on.
-      if (this.#isBot(id) || this.#store.isAtRest(id)) continue
+      // Vecdo Bot is woken anew, and what the user stopped does not go on by itself.
+      if (this.#isBot(id) || this.#store.isStopped(id)) continue
       // Where that was turned off meanwhile, what a limit stopped a while ago says so.
       if (lastTurn?.status === 'failed' && (goOnAtReset || isRecent(lastTurn))) this.#waitsAgain(lastTurn)
       // Its tasks go on with it after the user has stopped it.
@@ -228,10 +228,10 @@ export class GoingOn {
     }
   }
 
-  /** Whether nothing else happened in the chat of a turn since it ended, nor did the user end the work there. */
+  /** Whether nothing else happened in the chat of a turn since it ended, nor did the user stop the work there. */
   #isLast({ id, chatId, status }: Turn): boolean {
     const last = this.#store.findChat(chatId)?.lastTurn
-    return last?.id === id && last.status === status && !this.#store.isAtRest(chatId)
+    return last?.id === id && last.status === status && !this.#store.isStopped(chatId)
   }
 
   /** The same, and nothing holds or ended its task. */

@@ -40,7 +40,7 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { DockerFilter } from './docker-filter.ts'
 import { putAllBack } from './doubles.ts'
 import { SaidEnough } from './enough.ts'
-import { NOT_MERGED } from './enough-words.ts'
+import { notMerged } from './enough-words.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
@@ -603,7 +603,10 @@ export async function startEngine(
   const pulls = new BotPulls({
     ...{ store, github, origin: (id, repository) => workspaces.origin(id, repository) },
     isAllIn: (id, commit) => workspaces.isAllIn(id, commit),
-    ended: (pull, chatId) => vecdoBot.pullEnded(pull, chatId),
+    ended: (pull, chatId) => {
+      vecdoBot.pullEnded(pull, chatId)
+      enough.pullEnded(pull, chatId)
+    },
   })
   const settledAsks = new SettledAsks({
     ...{ store, github, repositoriesOf: (id) => pulls.repositories(id), pullsOf: (id) => pulls.of(id) },
@@ -701,12 +704,14 @@ export async function startEngine(
       setAside.tick()
     },
   })
-  // Where the user said that it is enough, nothing goes on by itself any more (enough.ts).
-  const enough = new SaidEnough({
+  // What the user stopped goes on only when they let it (enough.ts).
+  const enough: SaidEnough = new SaidEnough({
     ...{ store, checker, runner, workspaces, pulls, followUps, letDo, goingOn, decider, wakes },
-    ...{ bot: vecdoBot, waits: vecdoBot.waits, now: options.vecdoBot?.now },
+    ...{ bot: vecdoBot, waits: vecdoBot.waits },
   })
   runner.useEnough(enough)
+  pauses.useEnough(enough)
+  followUps.useEnough(enough)
   const taskTools = new TaskTools({
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
@@ -797,7 +802,10 @@ export async function startEngine(
   const ownMerges = new OwnMerges({
     ...{ store, github, merging, green, checker, order, ...options.merging },
     // A stop of theirs counts more than what lets it merge.
-    whyNot: (turn) => (store.isAtRest(turn.chatId) ? NOT_MERGED : authority.whyNotIn(turn)),
+    whyNot: (turn) => {
+      const stop = store.stopOf(turn.chatId)
+      return stop && !stop.more ? notMerged(stop) : authority.whyNotIn(turn)
+    },
     note: (text, chatId) => vecdoBot.noteAction('merged', text, chatId),
   })
   decisions.useMerges(ownMerges)
