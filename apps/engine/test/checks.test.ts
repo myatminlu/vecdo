@@ -22,6 +22,7 @@ import {
   temporaryRepository,
   textOf,
 } from './helpers.ts'
+import { says } from './vecdo-bot-setup.ts'
 
 const files = (root: string, all: Record<string, string>) => {
   for (const [name, text] of Object.entries(all)) {
@@ -141,6 +142,11 @@ function writer(plan: (text: string) => Record<string, string> | null) {
       return {
         stop() {},
         events: (async function* () {
+          // Who reads whether they stop the work finds nothing of that here. One that says nothing is asked once more.
+          if (input.instructions === ENOUGH_INSTRUCTIONS) {
+            yield { type: 'text.delta' as const, text: says('no', 'They stop nothing.') }
+            return yield { type: 'turn.finished' as const }
+          }
           const all = plan(input.text)
           if (all) files(input.cwd, all)
           yield { type: 'text.delta' as const, text: all ? `wrote ${Object.keys(all).join(', ')}` : 'nothing to do' }
