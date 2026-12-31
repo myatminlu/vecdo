@@ -31,6 +31,7 @@ export function AddTo({
   ideas,
   projects,
   into,
+  busy,
   onChoose,
 }: {
   /** `null` until they are known. */
@@ -38,6 +39,8 @@ export function AddTo({
   projects: Project[]
   /** The older one that the words go to, by its id, `null` for a new one. */
   into: string | null
+  /** They are on their way there, so it is too late for another one. */
+  busy: boolean
   onChoose: (id: string | null) => void
 }) {
   const button = useRef<HTMLButtonElement>(null)
@@ -52,11 +55,11 @@ export function AddTo({
       if (!isFind(event)) return
       event.preventDefault()
       // Held down, it is one press.
-      if (!event.repeat) setChoosing((open) => !open)
+      if (!event.repeat && !busy) setChoosing((open) => !open)
     }
     document.addEventListener('keydown', key)
     return () => document.removeEventListener('keydown', key)
-  }, [isAlone])
+  }, [isAlone, busy])
   if (isAlone) return <h2 className={styles.dialogTitle}>New idea</h2>
 
   const older = ideas?.find(({ id }) => id === into)
@@ -80,6 +83,7 @@ export function AddTo({
         ref={button}
         type="button"
         className={styles.choose}
+        disabled={busy}
         aria-haspopup="menu"
         aria-expanded={choosing}
         title={older ? ideaName(older) : `Add it to the end of an older idea (${FIND_KEYS})`}

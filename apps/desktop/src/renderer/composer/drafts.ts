@@ -37,7 +37,7 @@ export type Returned = Sending & { why: string }
 export interface DraftIdea {
   /** The older one to whose end they go, by its id. */
   into?: string
-  /** The `changedAt` of a kept one when its words were read, which they change. */
+  /** Which version they are of, by its `changedAt`: of the kept one that they change, or of a new one that is there. */
   since?: number
   /** Theirs since somebody tried to keep them (`idOfWords`), */
   id?: string
@@ -184,6 +184,9 @@ const tell = (key: string) => {
   for (const watch of [...(watchers.get(key) ?? [])]) watch()
 }
 
+/** Whether a composer shows the words of `key` now. */
+export const isShown = (key: string): boolean => watchers.has(key)
+
 /** Writes the draft of `key` from outside its composer, which shows it at once if it is open. */
 export function saveDraft(key: string, text: string, now = Date.now()): void {
   write(readAll(), key, { text }, now)
@@ -274,10 +277,19 @@ export function idOfWords(key: string, own: string | null): string {
   return id && isTheirs ? id : crypto.randomUUID()
 }
 
-/** Keeps with the words of `key` as what they go now, before anybody knows whether they arrive. */
-export function noteSent(key: string, id: string, sent: string): void {
-  changeDraft(key, { idea: { ...readIdea(key), id, sent } })
+/**
+ * Keeps with the words of `key` what is known of the idea that they go to, like before they go what that is. No composer
+ * hears of it, because its words are the same: one that lies under the box where the user writes on would take those.
+ */
+export function noteIdea(key: string, known: DraftIdea): void {
+  write(readAll(), key, { idea: { ...readIdea(key), ...known } }, Date.now())
   flushDrafts()
+}
+
+/** The older idea to whose end the words of `key` go, again when it changes. */
+export function useInto(key: string): string | null {
+  const subscribe = useCallback((listener: () => void) => watchDraft(key, listener), [key])
+  return useSyncExternalStore(subscribe, () => copy()[key]?.idea?.into ?? null)
 }
 
 const NOTHING: never[] = []

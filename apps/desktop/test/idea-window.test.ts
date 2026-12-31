@@ -209,12 +209,13 @@ test('words that are written while the ones before are on their way stay, in a b
   expect([box()?.textContent, readDraft(DRAFT), app.hidden]).toEqual(['Round and blue', 'Round and blue', 0])
   await key('Enter')
   // They go on from what is there, and take its place.
-  const [first, second] = app.asked.filter(({ method }) => method === 'idea.save')
-  expect([second?.params.text, second?.params.id]).toEqual(['Round and blue', first?.params.id])
+  const saves = app.asked.filter(({ method }) => method === 'idea.save')
+  expect(saves.at(-1)?.params.text).toBe('Round and blue')
+  expect(new Set(saves.map(({ params }) => params.id)).size).toBe(1)
   expect(says()).toBe('Kept in Ideas')
 })
 
-test('a box that came while the words were on their way is empty once they are kept, and says nothing of them', async () => {
+test('a box that came while the words were on their way has them until it is closed, and keeps them no second time', async () => {
   await write('Round')
   const { promise, resolve } = Promise.withResolvers<void>()
   app.until = promise
@@ -222,9 +223,13 @@ test('a box that came while the words were on their way is empty once they are k
   await opens()
   resolve()
   await tick(5_000)
-  expect([box()?.textContent, readDraft(DRAFT), app.hidden]).toEqual(['', '', 0])
+  expect([box()?.textContent, readDraft(DRAFT), app.hidden]).toEqual(['Round', 'Round', 0])
   await key('Escape')
-  expect([says(), app.hidden]).toEqual([null, 1])
+  const saves = app.asked.filter(({ method }) => method === 'idea.save')
+  expect([says(), new Set(saves.map(({ params }) => params.id)).size]).toEqual(['Kept in Ideas', 1])
+  await tick(5_000)
+  await opens()
+  expect(box()?.textContent).toBe('')
 })
 
 test('the ideas are there without another press once the engine is', async () => {

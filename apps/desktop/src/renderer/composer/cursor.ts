@@ -1,5 +1,5 @@
 import { type MouseEvent, type PointerEvent, type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
-import { MEANT_MS } from '../voice/presses.ts'
+import { beganAt, MEANT_MS } from '../voice/presses.ts'
 import { placeAtPoint, select, selectEnd, selectionOf } from './editor.ts'
 
 // The cursor of the message box: it stays there until the user puts it elsewhere. A press on a button of the box leaves
@@ -142,6 +142,28 @@ export const writesIn = (box: HTMLElement): boolean =>
   document.activeElement === box || open.at(-1)?.some(({ field }) => field === box) === true
 
 /**
+ * Whether Return only keeps here what is written, from where Undo brings it back, as in the box for an idea: there one
+ * chooses the older idea and the next one adds to it. Without words it would close the box before they are written.
+ */
+const onlyKeeps = (field: HTMLElement) => field.closest('[data-keeps]') !== null && field.textContent?.trim() !== ''
+
+/**
+ * Return closed what was open over a field, which has the keys again. Its second press, and the key held down a little
+ * longer, were meant for what was there: nobody sends an unfinished message by that, or runs half a command.
+ */
+function endsReturn(field: HTMLElement): void {
+  const until = performance.now() + MEANT_MS
+  const key = (event: KeyboardEvent) => {
+    const isSame = event.key === 'Enter' && !event.shiftKey && (event.repeat || beganAt(event) < until)
+    if (isSame && !onlyKeeps(field)) {
+      event.preventDefault()
+      event.stopPropagation()
+    } else document.removeEventListener('keydown', key, true)
+  }
+  document.addEventListener('keydown', key, true)
+}
+
+/**
  * For what takes the keys for a while, like a menu or Search: once it is gone, whoever wrote before it writes on, unless
  * something else has the keys by then.
  *
@@ -159,13 +181,23 @@ export function useKeysBack({ on = true, beside = false, over = false } = {}): v
     if (!on || !before) return
     if (!beside) open.push(before)
     if (over) writer()?.field.blur()
+    let byReturn = false
+    const press = (event: Event) => {
+      byReturn = event instanceof KeyboardEvent && event.key === 'Enter'
+    }
+    for (const what of ['keydown', 'pointerdown']) document.addEventListener(what, press, true)
     return () => {
+      for (const what of ['keydown', 'pointerdown']) document.removeEventListener(what, press, true)
       if (!beside) open.splice(open.indexOf(before), 1)
       // The newest that is still there: a menu that opened this one is gone too by now, with the field of its search.
       const back = before.map(fieldOf).findLast((field) => field !== null)
-      if (!back || !isFree(back)) return
-      if (back.isContentEditable) giveKeys(back)
-      else back.focus()
+      if (!back) return
+      if (isFree(back)) {
+        if (back.isContentEditable) giveKeys(back)
+        else back.focus()
+      }
+      // The composer gives them back itself after some of what it opens.
+      if (byReturn && document.activeElement === back) endsReturn(back)
     }
   }, [on, beside, over])
 }

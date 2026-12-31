@@ -3,7 +3,7 @@ import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import iconClose from '../assets/icon-close.svg'
 import { leavesKeys, useKeysBack } from '../composer/cursor.ts'
-import { changeDraft, readDraft, readIdea, saveDraft, useDraft } from '../composer/drafts.ts'
+import { changeDraft, readIdea, saveDraft, useDraft } from '../composer/drafts.ts'
 import { composing } from '../composer/MessageEditor.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
 import { useSteady } from '../parts/steady.ts'
@@ -80,22 +80,21 @@ export function IdeaBox({
     setTouched(true)
     setWritten(words)
   }
-  // Which version of the idea these words are of, also when they were written before somebody else changed it.
-  const [since] = useState(() => (idea ? (readIdea(draftKey).since ?? idea.changedAt) : null))
   const [chosen, setChosen] = useState(() => (idea ? null : (readIdea(draftKey).into ?? null)))
   const older = ideas?.find(({ id }) => id === chosen) ?? null
   /** It was deleted since it was chosen: the words are a new one then. */
   const isGone = chosen !== null && ideas !== null && !older
   const into = isGone ? null : chosen
   const hasWords = written.trim() !== ''
+  const now = idea?.changedAt
   useEffect(() => {
     if (!hasWords) return
-    const { into: _, since: __, ...theirs } = readIdea(draftKey)
-    const which = since !== null ? { since } : into ? { into } : {}
-    changeDraft(draftKey, { idea: { ...which, ...theirs } })
-  }, [draftKey, hasWords, since, into])
+    const { into: _, ...theirs } = readIdea(draftKey)
+    // Which version these words are of is known already when they were written before somebody else changed the idea.
+    changeDraft(draftKey, { idea: { ...(now ? { since: now } : {}), ...(into ? { into } : {}), ...theirs } })
+  }, [draftKey, hasWords, now, into])
 
-  const draft = useIdeaDraft(client, idea, text, write, project, { key: draftKey, since, first, into })
+  const draft = useIdeaDraft(client, idea, text, write, project, { key: draftKey, first, into })
   const box = useRef<HTMLDivElement>(null)
   useIdeaFocus(box)
   const voice = useContext(VoiceContext)
@@ -106,29 +105,20 @@ export function IdeaBox({
   /** Keeps what was written, when something was. `null`: it could not be kept, and the box stays and says why. */
   const kept = async (): Promise<{ idea: Idea | null; saved: Kept | null } | null> => {
     // A kept idea whose words were all taken out stays as it was: Delete in its menu takes it away.
-    if (!changed || !hasIdea(text)) {
+    if (!draft.isReading() && (!changed || !hasIdea(text))) {
       saveDraft(draftKey, '')
       return { idea, saved: null }
     }
     const saved = await draft.save()
     if (!saved) return null
-    // Not what was written in another box meanwhile, like over the other apps while the engine is slow.
-    if (readDraft(draftKey) === saved.text) saveDraft(draftKey, '')
     onKept?.(saved)
     return { idea: saved.idea, saved }
   }
-  /** Another box took its place meanwhile, and that one stays. */
-  const gone = useRef(false)
-  useEffect(() => {
-    gone.current = false
-    return () => {
-      gone.current = true
-    }
-  }, [])
   const close = useSteady(async () => {
     if (draft.busy || speaks()) return
     const now = await kept()
-    if (now && !gone.current) onClose(now.saved)
+    // Another box that took its place meanwhile stays.
+    if (now && !draft.isGone()) onClose(now.saved)
   })
   const then = async (act: (idea: Idea) => void) => {
     if (speaks()) return
@@ -176,7 +166,7 @@ export function IdeaBox({
           {idea ? (
             <h2 className={styles.dialogTitle}>Idea</h2>
           ) : (
-            <AddTo ideas={ideas} projects={projects} into={into} onChoose={setChosen} />
+            <AddTo ideas={ideas} projects={projects} into={into} busy={draft.busy} onChoose={setChosen} />
           )}
           {offered ? (
             <span className={styles.offered}>
@@ -195,7 +185,7 @@ export function IdeaBox({
                   : into
                     ? 'Added when you close it'
                     : 'Kept when you close it'}
-              {isFresh && ideas && ideas.length > 0 ? ` · ${FIND_KEYS} adds it to an older idea` : ''}
+              {isFresh && !draft.busy && ideas && ideas.length > 0 ? ` · ${FIND_KEYS} adds it to an older idea` : ''}
             </span>
           )}
           <button

@@ -89,9 +89,15 @@ function engine(...words: string[]) {
   const asked: { method: Method; params: Record<string, unknown> }[] = []
   /**
    * `fails`: it does not get there. `loses`: it does, but its answer does not come back. `breaks`: it is done, but not to
-   * the end, like when a file cannot be removed. `until`: it takes as long. `next`: what another window does right after.
+   * the end, like when a file cannot be removed. `until`: it takes as long. `answers`: only its answer does. `next`: what
+   * another window does right after.
    */
-  const line = { is: 'works' as 'works' | 'fails' | 'loses' | 'breaks', until: Promise.resolve(), next: () => {} }
+  const line = {
+    is: 'works' as 'works' | 'fails' | 'loses' | 'breaks',
+    until: Promise.resolve(),
+    answers: Promise.resolve(),
+    next: () => {},
+  }
   const request = async <M extends Method>(method: M, params: never) => {
     asked.push({ method, params })
     await line.until
@@ -111,7 +117,9 @@ function engine(...words: string[]) {
     line.next()
     if (line.is === 'loses') throw new Error('The connection to the engine was closed')
     if (line.is === 'breaks') throw new RequestError('internal', 'EBUSY: the file is in use')
-    return structuredClone(done) as Result<M>
+    const answer = structuredClone(done) as Result<M>
+    await line.answers
+    return answer
   }
   const textOf = (id: string) => store.findIdea(id)?.text
   /** Another window adds this to an idea. */
@@ -182,6 +190,22 @@ const hands = {
       pasteInto(box(), [new File(['png'], name, { type: 'image/png' })])
       await new Promise((resolve) => setTimeout(resolve, 20))
     }),
+  /** One that takes a while to read: until it is there, or cannot be read. */
+  pasteSlowly: async (name: string) => {
+    const file = new File(['png'], name, { type: 'image/png' })
+    const { promise, resolve, reject } = Promise.withResolvers<ArrayBuffer>()
+    Object.defineProperty(file, 'arrayBuffer', { value: () => promise })
+    await act(async () => pasteInto(box(), [file]))
+    const after = (what: () => void) =>
+      act(async () => {
+        what()
+        await new Promise((done) => setTimeout(done, 20))
+      })
+    return {
+      comes: () => after(() => resolve(new TextEncoder().encode('png').buffer)),
+      fails: () => after(() => reject(new Error('It is gone'))),
+    }
+  },
   /** Types into the search of the menu. */
   search: (words: string) =>
     act(async () => {
@@ -593,6 +617,238 @@ test('a change that was kept without an answer goes on in the same idea, however
   expect(again.kept).toMatchObject([{ beside: false }])
 })
 
+/** A new idea, or "Bigger cards", in a box of its own. */
+const opens = (played: PlayedEngine, which: string) => (which === 'new' ? open(played) : change(played))
+
+/** Nothing gets an answer until this is called. */
+const holds = (played: PlayedEngine) => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  played.line.until = promise
+  return () => act(async () => resolve())
+}
+
+test('what was kept of it already goes on as the same idea after the app ended, whichever answer nobody heard', async () => {
+  const answers = [
+    ...[['works', 'fails'] as const, ['works', 'loses'] as const],
+    ...[['loses', 'fails'] as const, ['loses', 'loses'] as const],
+  ]
+  for (const which of ['new', 'changed'])
+    for (const [first, second] of answers) {
+      const played = engine('Bigger cards')
+      const { write, key, did } = opens(played, which)
+      await write(' Round')
+      if (first === 'works') {
+        // What is written while that is on its way goes right after it.
+        const answer = holds(played)
+        await key('Enter')
+        await write(' and blue')
+        let saves = 0
+        played.line.next = () => {
+          saves++
+          if (saves === (second === 'fails' ? 1 : 2)) played.line.is = second
+        }
+        await answer()
+      } else {
+        played.line.is = first
+        await key('Enter')
+        await write(' and blue')
+        played.line.is = second
+        await key('Enter')
+      }
+      expect([did, hands.problem()], which).toEqual([[], expect.stringMatching(/^The /)])
+      startsAnew()
+      Object.assign(played.line, { is: 'works', next: () => {} })
+      const again = opens(played, which)
+      await again.write(' and green')
+      await again.key('Enter')
+      expect(played.texts(), `${which}: ${first}, ${second}`).toEqual(
+        which === 'new' ? ['Bigger cards', 'Round and blue and green'] : ['Bigger cards Round and blue and green'],
+      )
+      expect(again.kept).toMatchObject([{ beside: false }])
+      away()
+    }
+})
+
+test('another box goes on with words that are on their way from the one before, and they are kept once', async () => {
+  const ways = [
+    ...[['', '', false] as const, ['', ' and green', false] as const, ['', ' and green', true] as const],
+    ...[[' and blue', '', false] as const, [' and blue', ' and green', false] as const],
+    [' and blue', ' and green', true] as const,
+  ]
+  for (const which of ['new', 'changed'])
+    for (const [meanwhile, more, early] of ways) {
+      const played = engine('Bigger cards')
+      const first = opens(played, which)
+      await first.write(' Round')
+      const answer = holds(played)
+      await first.key('Enter')
+      if (meanwhile) await first.write(meanwhile)
+      // Like when the key of the box over the other apps is pressed again.
+      away()
+      const second = opens(played, which)
+      const has = `${which === 'new' ? '' : 'Bigger cards '}Round${meanwhile}`
+      expect(box().textContent?.trim()).toBe(has)
+      if (more) await second.write(more)
+      if (early) await second.key('Enter')
+      await answer()
+      const name = `${which}:${meanwhile}, ${more}, ${early}`
+      // The words that the user sees stay there until they are kept from there.
+      if (!early) {
+        expect(box().textContent?.trim(), name).toBe(has + more)
+        await second.key('Enter')
+      }
+      expect(played.texts(), name).toEqual(which === 'new' ? ['Bigger cards', has + more] : [has + more])
+      expect([first.did, second.did, second.kept.length], name).toEqual([[], ['closed'], 1])
+      expect(readDraft(which === 'new' ? NEW_IDEA : 'idea:i1'), name).toBe('')
+      away()
+    }
+})
+
+test('an answer to the box before says nothing of the words that went from the next one since', async () => {
+  for (const [words, all] of [
+    ['Blue', ['Round', 'Blue']],
+    ['Round and blue', ['Round and blue']],
+  ] as const) {
+    const played = engine()
+    const first = open(played)
+    await first.write('Round')
+    const { promise, resolve } = Promise.withResolvers<void>()
+    played.line.answers = promise
+    await first.key('Enter')
+    away()
+    const second = open(played)
+    await second.writeOver(words)
+    played.line.answers = Promise.resolve()
+    played.line.next = () => {
+      if (played.asked.at(-1)?.params.text === words) played.line.is = 'loses'
+    }
+    await second.key('Enter')
+    await act(async () => resolve())
+    expect([hands.problem(), played.texts()], words).toEqual(['The connection to the engine was closed', all])
+    // Nobody heard what became of those, also not after the app ended.
+    startsAnew()
+    Object.assign(played.line, { is: 'works', next: () => {} })
+    const third = open(played)
+    act(() => box().focus())
+    await third.key('Enter')
+    expect([third.did, played.texts()], words).toEqual([['closed'], all])
+    away()
+  }
+})
+
+/** A connection as the window has one: once it is lost it stays so, and the window gets another one. */
+const connection = (played: PlayedEngine) => {
+  const line = { open: true }
+  const request = (method: never, params: never) =>
+    line.open ? played.request(method, params) : Promise.reject(new Error('The connection to the engine is not open'))
+  const lose = () => {
+    line.open = false
+  }
+  return { client: { request } as never, lose }
+}
+
+test('what could not be kept without the engine is kept with the next Return, once the window has it again', async () => {
+  const becomes = {
+    ...{ new: ['Bigger cards', 'Round'], older: ['Bigger cards\n\nRound'] },
+    changed: ['Bigger cards Round'],
+  }
+  for (const [which, says] of Object.entries(becomes)) {
+    const played = engine('Bigger cards')
+    const { client, lose } = connection(played)
+    const idea = which === 'changed' ? (played.store.findIdea('i1') as Idea) : null
+    const { write, key, did, draw } = open(played, { client, idea, first: idea?.text ?? '' })
+    if (which === 'older') await toCards(hands)
+    await write(' Round')
+    lose()
+    await key('Enter')
+    expect([did, hands.problem()], which).toEqual([[], 'The connection to the engine is not open'])
+    draw({ client: connection(played).client })
+    await key('Enter')
+    expect([did, played.texts()], which).toEqual([['closed'], says])
+    away()
+  }
+})
+
+test('while the words are on their way nothing else is chosen for them', async () => {
+  const played = engine('Bigger cards')
+  const { write, find, key, rows, title } = open(played)
+  await write('Round')
+  const answer = holds(played)
+  await key('Enter')
+  await find()
+  expect([rows(), title()]).toEqual([[], 'New idea'])
+  expect([button('New idea'), button('Teashop ဆိုင်')]).toMatchObject([{ disabled: true }, { disabled: true }])
+  await answer()
+  expect(played.store.listIdeas()).toMatchObject([{ text: 'Round', projectId: 'p1' }, { text: 'Bigger cards' }])
+})
+
+test.each([
+  ['a new idea', 'Round ', ['Bigger cards', 'Round cards.png']],
+  ['a new idea without a word', '', ['Bigger cards', 'cards.png']],
+  ['an older idea', 'Round ', ['Bigger cards\n\nRound cards.png']],
+  ['a kept idea', ' Round ', ['Bigger cards Round cards.png']],
+  ['a kept idea without another word', '', ['Bigger cards cards.png']],
+  ['the field of the page', 'Round ', ['Bigger cards', 'Round cards.png']],
+])('a picture that is still read when Return is pressed goes along: %s', async (which, words, texts) => {
+  const played = engine('Bigger cards')
+  const isPage = which === 'the field of the page'
+  const idea = which.startsWith('a kept') ? (played.store.findIdea('i1') as Idea) : null
+  if (isPage) openPage(played)
+  const did = isPage ? [] : open(played, idea ? { idea, first: idea.text } : {}).did
+  if (which === 'an older idea') await toCards(hands)
+  else act(() => box().focus())
+  if (words) await hands.write(words)
+  const before = box().textContent
+  const picture = await hands.pasteSlowly('cards.png')
+  await hands.key('Enter')
+  await hands.key('Enter')
+  expect([did, played.asked, box().textContent]).toEqual([[], [], before])
+  if (!isPage) expect(hands.says()).toMatch(/Keeping it…$/)
+  await picture.comes()
+  expect(played.texts()).toEqual(texts)
+  expect(played.store.listIdeas().flatMap(({ attachments }) => attachments)).toHaveLength(1)
+  expect(played.asked).toHaveLength(1)
+  expect(did).toEqual(isPage ? [] : ['closed'])
+  away()
+  expect(readDraft(NEW_IDEA)).toBe('')
+})
+
+test('so does one that is added while the words are on their way', async () => {
+  for (const which of ['new', 'older', 'kept']) {
+    const played = engine('Bigger cards')
+    const idea = which === 'kept' ? (played.store.findIdea('i1') as Idea) : null
+    const { did } = open(played, idea ? { idea, first: idea.text } : {})
+    if (which === 'older') await toCards(hands)
+    else act(() => box().focus())
+    await hands.write(' Round ')
+    const answer = holds(played)
+    await hands.key('Enter')
+    const picture = await hands.pasteSlowly('cards.png')
+    await answer()
+    expect([which, did]).toEqual([which, []])
+    await picture.comes()
+    expect([did, played.disk.size]).toEqual([['closed'], 1])
+    expect(played.texts().at(-1), which).toMatch(/Round cards\.png$/)
+    expect(played.texts()).toHaveLength(which === 'new' ? 2 : 1)
+    away()
+    expect(readDraft(NEW_IDEA)).toBe('')
+  }
+})
+
+test('when the picture cannot be read, the box stays and says so, and the next Return keeps the words without it', async () => {
+  const played = engine('Bigger cards')
+  const { write, key, did, problem, pasteSlowly, says } = open(played)
+  await write('Round')
+  const picture = await pasteSlowly('cards.png')
+  await key('Enter')
+  expect(says()).toBe('Keeping it…')
+  await picture.fails()
+  expect(problem()).toMatch(/^Vecdo cannot read cards\.png\./)
+  expect([did, played.texts(), box().textContent]).toEqual([[], ['Bigger cards'], 'Round'])
+  await key('Enter')
+  expect([did, played.texts()]).toEqual([['closed'], ['Bigger cards', 'Round']])
+})
+
 test('what the engine does not take holds up nothing that is written after it', async () => {
   const played = engine('Bigger cards')
   const { write, writeOver, key, problem, did } = change(played)
@@ -652,7 +908,7 @@ test('nothing can be discarded while it is on its way, and only what was kept le
 /** Draws the page Ideas over that engine. It hears of what changed there only with `hears`. */
 function openPage(played: PlayedEngine) {
   const root = rootIn(document.createElement('div'))
-  /** Where the user went with an idea. */
+  /** Where the user went with an idea, and the window says that words went to the end of one. */
   const went: unknown[] = []
   const hears = () =>
     act(() =>
@@ -661,6 +917,7 @@ function openPage(played: PlayedEngine) {
           ...{ state: { client: played.client }, tasks: [taskOf('prices', 'Prices')] },
           data: { ideas: played.store.listIdeas(), projects: [shop] },
           ...{ onStart: () => void went.push('new'), onOpenTask: (id: string) => void went.push(id) },
+          onAdded: ({ idea }: AddedTo) => void went.push(`added to ${idea.id}`),
         } as never),
       ),
     )
@@ -683,6 +940,77 @@ test('the field of the page is empty once its words are kept, but not without th
   keepTyped(NEW_IDEA, 'Round and blue')
   await act(async () => resolve())
   expect([played.texts(), readDraft(NEW_IDEA)]).toEqual([['A timeline', 'Round'], 'Round and blue'])
+})
+
+test('the box that opens over the field of the page while its words are on their way keeps them no second time', async () => {
+  for (const isThere of [true, false]) {
+    const played = engine()
+    openPage(played)
+    act(() => box().focus())
+    await hands.write('Round')
+    const answer = holds(played)
+    await hands.key('Enter')
+    // The user may have left the page for another one by then.
+    if (!isThere) away()
+    const over = open(played)
+    const words = [...document.querySelectorAll<HTMLElement>('[data-composer]')].at(-1)
+    expect(words?.textContent).toBe('Round')
+    act(() => words?.focus())
+    await answer()
+    expect(words?.textContent).toBe(isThere ? '' : 'Round')
+    await hands.key('Escape')
+    expect([over.did, played.texts()]).toEqual([['closed'], ['Round']])
+    away()
+  }
+})
+
+test('the words that the box has for an older idea go there from the field of the page too, or are a new one', async () => {
+  const played = engine('Bigger cards')
+  for (const [is, says] of [
+    ['works', 'Bigger cards\n\nRound'],
+    ['loses', 'Bigger cards\n\nRound\n\nRound'],
+  ] as const) {
+    // Written before the app ended, or sent, and nobody heard whether it arrived.
+    const first = open(played)
+    await toCards(first)
+    await first.write('Round')
+    if (is === 'loses') {
+      played.line.is = is
+      await first.key('Enter')
+      played.line.is = 'works'
+    }
+    startsAnew()
+    const { went, hears } = openPage(played)
+    expect(document.body.textContent).toContain('Add to “Bigger cards”')
+    expect(button('Any project')).toBeUndefined()
+    act(() => box().focus())
+    await hands.key('Enter')
+    expect([went, played.texts(), box().textContent]).toEqual([['added to i1'], [says], ''])
+    hears()
+    // The next words are for a new one again.
+    expect([button('Add'), button('Any project') !== undefined]).toEqual([undefined, true])
+    away()
+  }
+  const second = open(played)
+  await toCards(second)
+  await second.write('A timeline')
+  startsAnew()
+  const { went } = openPage(played)
+  await hands.click('Keep it as a new idea instead')
+  expect(button('Add')).toBeUndefined()
+  await hands.click('Keep')
+  expect([went, played.texts().at(-1)]).toEqual([[], 'A timeline'])
+  away()
+
+  // One that is gone by then gets no words either.
+  const third = open(played)
+  await toCards(third)
+  await third.write('Dark mode')
+  played.ideas.remove('i1')
+  startsAnew()
+  openPage(played)
+  await hands.click('Keep')
+  expect(played.texts()).toEqual(['A timeline', 'Dark mode'])
 })
 
 /** Adds this to "Bigger cards", and what it was. */
@@ -1019,6 +1347,22 @@ test('an idea goes into a task as it is by now, also when it was open, or its me
   for (const draft of ['new', 'chat:prices']) changeDraft(draft, { text: '' })
 })
 
+test('what is written in a task while the picture of an idea is read for it stays there', async () => {
+  const played = engine()
+  played.save('i1', 'Bigger cards cards.png', {
+    chips: [{ at: 13, length: 9, attachment: 'a1' }],
+    attachments: [{ id: 'a1', name: 'cards.png', mediaType: 'image/png', data: btoa('png') }],
+  })
+  changeDraft('new', { text: 'Round' })
+  openPage(played)
+  const answer = holds(played)
+  await hands.click('New task')
+  keepTyped('new', 'Round and blue')
+  await answer()
+  expect(readDraft('new')).toMatch(/^Round and blue\n\nBigger cards .+cards\.png/)
+  changeDraft('new', { text: '' })
+})
+
 test('a window that has not read the ideas yet does not say that one was deleted', async () => {
   const played = engine('Bigger cards')
   changeDraft(NEW_IDEA, { text: 'Round', idea: { into: 'i1' } })
@@ -1089,4 +1433,23 @@ test('the window of the app says where the words went, and Undo opens the box wi
   await settle()
   await opens()
   expect(dialog()?.querySelector('h2 + span')?.textContent).toMatch(/^Kept when you close it/)
+  await hands.key('Escape')
+
+  // An Undo that did not get there is said until the words are in an idea again.
+  await opens()
+  await toCards(hands)
+  await words('Blue')
+  await hands.key('Enter')
+  await settle()
+  played.line.is = 'fails'
+  await act(async () => line()?.querySelector('button')?.click())
+  await settle()
+  const says = () => [...holder.querySelectorAll('[role="status"]')].map((one) => one.textContent)
+  expect(says()).toContain('The engine does not answer. The words are in the box again.OK')
+  played.line.is = 'works'
+  await opens()
+  await hands.key('Enter')
+  await settle()
+  expect([dialog(), line()?.textContent]).toEqual([null, 'Added to “Bigger cards”UndoOK'])
+  expect(played.textOf('i1')).toBe('Bigger cards\n\nRound\n\nBlue')
 }, 30_000)

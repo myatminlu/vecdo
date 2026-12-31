@@ -79,6 +79,17 @@
   white-space: nowrap;
 }
 
+/* In the field of the page, the older idea to whose end its words go. */
+.to {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 360px;
+  padding-left: 8px;
+}
+
 .problem {
   composes: meta from "../type.module.css";
   margin: 0;

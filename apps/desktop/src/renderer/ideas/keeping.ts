@@ -1,6 +1,6 @@
 import { type Idea, RequestError } from '@vecdo/protocol'
 import { keepFile, keptFile, partsOf, textOf } from '../composer/chips.ts'
-import { changeDraft, flushDrafts, readDraft, readIdea } from '../composer/drafts.ts'
+import { changeDraft, type DraftIdea, flushDrafts, readDraft, readIdea } from '../composer/drafts.ts'
 import { after, composerOf, type IdeaClient, wordsOfIdea } from './plan.ts'
 
 // What becomes of the words of the box for an idea: a new one, one that is there already and changes, or the end of an
@@ -31,21 +31,33 @@ export interface Kept {
 /** Keeps the text of a composer. `null` when there is nothing in it. */
 export type Keep = (text: string, projectId: string | null) => Promise<Kept | null>
 
-/** The kept idea that the words of a box change. */
-export interface Changes {
+/** What the words of a box become when they are an idea of their own, and what is known of that from before. */
+export interface Began {
+  /** A new one, or the kept one that they change. */
   id: string
-  /** Its `changedAt` when its words were read, and these as the box had them then. */
+  /** Which version of it they are of, by its `changedAt`. 0: nobody has heard yet that it is there. */
   since: number
-  read: string
-  /** What went before from another box, like before a restart, and nobody heard what became of it. */
+  /** What went there last, also from another box, like before a restart, and nobody heard what became of it. */
   unheard: { text: string; projectId: string | null } | null
+  /** Of a kept one: its words as the box had them at first, and the id of what may have to stand beside it. */
+  kept: { read: string; other: string } | null
 }
 
-/** Keeps what a composer has, as `read` gives it, and what is written there while that is on its way, in the same place. */
-export async function keepIdea(read: () => string, keep: (text: string) => Promise<Kept | null>): Promise<Kept | null> {
+/** Keeps for the words, wherever they are by now, as what they go: before they do, because nobody may hear of it. */
+type Note = (known: DraftIdea) => void
+
+/**
+ * Keeps what a composer has, as `read` gives it, and what is written there while that is on its way, in the same place,
+ * but not once somebody else does that (`isElsewhere`).
+ */
+export async function keepIdea(
+  read: () => string,
+  keep: (text: string) => Promise<Kept | null>,
+  isElsewhere: () => boolean,
+): Promise<Kept | null> {
   let text = read()
   let kept = await keep(text)
-  while (kept && read() !== text) {
+  while (kept && read() !== text && !isElsewhere()) {
     text = read()
     kept = (await keep(text)) ?? kept
   }
@@ -54,23 +66,29 @@ export async function keepIdea(read: () => string, keep: (text: string) => Promi
 
 /** At the end of an older one. What is sent again takes the place of what is there with its id. */
 export const atTheEnd =
-  (client: IdeaClient, id: string, ideaId: string): Keep =>
+  (client: IdeaClient, id: string, ideaId: string, note: Note): Keep =>
   async (text) => {
     const words = wordsOfIdea(text)
     if (!words) return null
+    note({ id, sent: text })
     const idea = await client.request('idea.append', { id, ideaId, ...words })
     return { idea, text, added: { id, idea, text, at: Date.now() }, beside: false }
   }
 
 /**
- * As an idea of its own: a new one with this id, or the kept one that the words change. Nobody writes over words that
- * they did not read. The same one is for all that a box sends, because it knows what went before.
+ * As an idea of its own. Nobody writes over words that they did not read. The same one is for all that a box sends,
+ * because it knows what went before.
  */
-export function asItsOwn(client: IdeaClient, id: string, of: Changes | null): Keep {
-  let place = { id: of?.id ?? id, since: of?.since ?? 0 }
-  let other = of ? id : crypto.randomUUID()
+export function asItsOwn(client: IdeaClient, { id, since, unheard: before, kept }: Began, note: Note): Keep {
+  let place = { id, since }
+  let other = kept?.other ?? crypto.randomUUID()
   let beside = false
-  let unheard = of?.unheard ?? null
+  let unheard = before
+  const noted = (sent: string) => {
+    if (!kept) return note({ ...place, sent })
+    // Its draft stays that of the kept one: which version of it the words are of, and as what they stand beside it.
+    note(beside ? { id: place.id, sent } : { id: other, since: place.since, sent })
+  }
 
   const ask: Keep = async (text, projectId) => {
     let [to, says] = [place, text]
@@ -78,6 +96,7 @@ export function asItsOwn(client: IdeaClient, id: string, of: Changes | null): Ke
       const words = wordsOfIdea(beside ? withOwnFiles(says) : says)
       if (!words) return null
       unheard = { text, projectId }
+      noted(text)
       try {
         const idea = await client.request('idea.save', { ...to, ...words, projectId })
         unheard = null
@@ -87,7 +106,7 @@ export function asItsOwn(client: IdeaClient, id: string, of: Changes | null): Ke
       } catch (error) {
         if (!(error instanceof RequestError) || error.code !== 'conflict') throw error
         // Only its project is another one here, so it keeps the words that somebody else gave it.
-        const now = of && !beside && text === of.read ? await newestOf(client, of.id) : null
+        const now = kept && !beside && text === kept.read ? await newestOf(client, id) : null
         if (now) {
           to = { ...place, since: now.changedAt }
           says = now.text

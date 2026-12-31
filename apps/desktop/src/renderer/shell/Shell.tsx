@@ -1173,6 +1173,10 @@ export function Shell({
     }
     void keep(droppedOf(transfer, pathOfFile)).catch((error: unknown) => setProblem(messageOf(error)))
   }
+  const saysAdded = (last: AddedTo) => {
+    setNote(null)
+    setAdded({ last, said: true })
+  }
   const preferences = {
     list: data.preferences,
     save: (id: string, text: string) => client.request('preference.save', { id, text }),
@@ -1381,7 +1385,7 @@ export function Shell({
                 )}
                 {added?.said && (
                   <AddedNote
-                    key={added.last.id}
+                    key={added.last.at}
                     client={client}
                     added={added.last}
                     draftKey={NEW_IDEA}
@@ -1432,6 +1436,7 @@ export function Shell({
                     tasks={tasks}
                     onStart={(projectId) => go({ kind: 'new', projectId })}
                     onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+                    onAdded={saysAdded}
                   />
                 )}
                 {cleaningUp && (
@@ -1718,9 +1723,10 @@ export function Shell({
                     idea={null}
                     project={project?.id ?? null}
                     last={added?.last ?? null}
-                    onKept={(kept) => {
-                      setNote(kept.added ? null : IDEA_KEPT)
-                      setAdded(kept.added && { last: kept.added, said: true })
+                    onKept={({ added }) => {
+                      if (added) return saysAdded(added)
+                      setNote(IDEA_KEPT)
+                      setAdded(null)
                     }}
                     onUndone={() => setAdded(null)}
                     onClose={() => setCapturing(false)}

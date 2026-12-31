@@ -197,6 +197,13 @@ const fills = async (field: Element | null | undefined, words: string) => {
   await settle()
 }
 
+/** Types into the box for an idea: these words stand there then. */
+const writesInto = (box: Element | null | undefined, words: string) =>
+  act(() => {
+    if (box) box.textContent = words
+    box?.dispatchEvent(new InputEvent('input', { bubbles: true }))
+  })
+
 /** Who has the keys now, in words, so that a failure says where they went. */
 const keysIn = (): string => {
   const has = document.activeElement
@@ -653,13 +660,16 @@ const [PASSWORD, TOKEN] = [
 ].map((parts) => parts.join('-')) as [string, string]
 const secret = (name: string): Chip => ({ k: 'secret', chatId: 'prices', name, path: `/secrets/prices/${name}` })
 
-/** Prices is at ⌘1 and Shop, with words of its own, at ⌘2. The engine keeps a secret only when the test says so. */
-const withSecrets = async () => {
+/**
+ * Prices is at ⌘1 and Shop, with words of its own, at ⌘2. The engine keeps a secret only when the test says so, or says
+ * then why it cannot.
+ */
+const withSecrets = async (why?: string) => {
   const kept: (() => void)[] = []
   const window = await writing('Prices', {
     'secret.add': ({ name, chatId }) =>
-      new Promise((resolve) => {
-        kept.push(() => resolve({ name, path: `/secrets/${chatId}/${name}` }))
+      new Promise((resolve, reject) => {
+        kept.push(() => (why ? reject(new Error(why)) : resolve({ name, path: `/secrets/${chatId}/${name}` })))
       }),
   })
   saveDraft('chat:shop', 'Words of the shop')
@@ -733,6 +743,32 @@ test.each([
     await keeps()
     expect([dialog('Add a secret'), editor().textContent]).toEqual([null, 'Words of the shop'])
     expect(partsOf(readDraft('chat:prices'))).toEqual(left)
+  },
+)
+
+test.each([
+  ['Make it a secret', `DB_PASSWORD=${PASSWORD}`],
+  ['Make them secrets', `DB_PASSWORD=${PASSWORD}\nAPI_TOKEN=${TOKEN}`],
+])(
+  '"%s" that could not be done is said in the task that has the values, and offered there again',
+  async (name, pasted) => {
+    const { editor, inBox, types, keeps, composer } = await withSecrets('There is no room for it')
+    types('')
+    act(() => pasteInto(editor(), [], pasted))
+    await settle()
+    await clicks(inBox(name))
+    if (dialog('Add a secret')) await press('Enter')
+    await goesTo(2)
+    await keeps()
+    const says = () => composer()?.querySelector('[role="status"]')?.textContent ?? null
+    expect([shown(), says()]).toEqual(['WShop', null])
+    await goesTo(1)
+    expect(says()).toMatch(/^[\w-]+ was not kept: There is no room for it/i)
+    expect(inBox(name)).toBeTruthy()
+    // It goes with the words that it is about, and those of another task have nothing to do with it.
+    types('')
+    await settle()
+    expect(says()).toBeNull()
   },
 )
 
@@ -912,11 +948,7 @@ test.each(['Prices', 'Vecdo Bot'])('what opens over the window gives the cursor 
   await press('i', { metaKey: true, shiftKey: true })
   const box = dialog('Keep an idea')
   expect(box?.contains(document.activeElement)).toBe(true)
-  act(() => {
-    const words = box?.querySelector('[data-composer]')
-    if (words) words.textContent = 'A list of prices for shops'
-    words?.dispatchEvent(new InputEvent('input', { bubbles: true }))
-  })
+  writesInto(box?.querySelector('[data-composer]'), 'A list of prices for shops')
   await press('Escape')
   await settle()
   expect(dialog('Keep an idea')).toBeNull()
@@ -1068,6 +1100,157 @@ const ideaBox = async () => {
   return { box, words }
 }
 
+const ideaOf = (id: unknown, text: unknown): Idea => ({
+  ...{ id: String(id), text: String(text), chips: [], attachments: [], folders: [], projectId: null },
+  ...{ createdAt: 1, changedAt: 1, usedAt: null },
+})
+/** The engine keeps each idea, as `ideaBox` writes one, and has an older one. */
+const keepsIdeas = {
+  'idea.list': () => [ideaOf('cards', 'Bigger cards')],
+  'idea.save': ({ id, text }: Record<string, unknown>) => ideaOf(id, text),
+  'idea.append': ({ ideaId, text }: Record<string, unknown>) => ideaOf(ideaId, `Bigger cards\n\n${text}`),
+}
+
+/** Return closes what is open, is pressed once more before anybody saw that, and held down a little longer. */
+const returnsTwice = async (later: (ms: number) => void) => {
+  await press('Enter')
+  later(200)
+  await press('Enter')
+  later(400)
+  await press('Enter', { repeat: true })
+}
+
+test('Return pressed twice in what is open over the box sends no unfinished message', async () => {
+  const { engine } = await writing('Prices', keepsIdeas)
+  const later = stopsClock()
+  writesInto((await ideaBox()).words, 'Round corners')
+  await returnsTwice(later)
+  expect([dialog('Keep an idea'), cursor(), engine.turns()]).toEqual([null, 'the message box, at 4', []])
+  // In Search, on the task that is there already.
+  await press('k', { metaKey: true })
+  await fills(document.activeElement, 'Prices')
+  await returnsTwice(later)
+  expect([dialog('Search'), cursor(), engine.turns()]).toEqual([null, 'the message box, at 4', []])
+  // After Escape it is a press of its own.
+  await press('k', { metaKey: true })
+  await press('Escape')
+  await press('Enter')
+  expect(engine.turns()).toMatchObject([{ text: 'Also show' }])
+})
+
+test('nor in the menu of the models or the dialog of a secret, after which the box takes the keys itself', async () => {
+  const { engine, editor, inBox, models, types, keeps } = await withSecrets()
+  const later = stopsClock()
+  types('Also show')
+  await clicks(models())
+  await fills(document.activeElement, 'Opus')
+  await returnsTwice(later)
+  expect([keysIn(), engine.turns()]).toEqual(['the message box', []])
+
+  types('')
+  act(() => pasteInto(editor(), [], `Use this one: DB_PASSWORD=${PASSWORD}`))
+  await settle()
+  await clicks(inBox('Make it a secret'))
+  await press('Enter')
+  await keeps()
+  expect([dialog('Add a secret'), keysIn()]).toEqual([null, 'the message box'])
+  later(200)
+  await press('Enter')
+  expect(engine.turns()).toEqual([])
+  later(400)
+  await press('Enter')
+  expect(engine.turns()).toHaveLength(1)
+})
+
+test('nor does it keep an automation that is not finished', async () => {
+  const { engine, holder, button } = await opened()
+  const later = stopsClock()
+  await clicks(button('Automations'))
+  await clicks(button('New automation'))
+  await fills(holder.querySelector('input[placeholder="Like Dependency check"]'), 'Prices')
+  const words = holder.querySelector<HTMLElement>('[data-composer]') ?? expect.fail('There is no box')
+  writesInto(words, 'Look at the pri')
+  act(() => words.focus())
+  const saves = () => engine.asked.filter(({ method }) => method === 'automation.save').length
+  const models = [...holder.querySelectorAll('button')].find((one) => one.textContent?.includes('Opus'))
+  await clicks(models ?? expect.fail('There is no button for the models'))
+  await fills(document.activeElement, 'Opus')
+  await returnsTwice(later)
+  expect([document.activeElement === words, saves()]).toEqual([true, 0])
+  later(600)
+  await press('Enter')
+  expect(saves()).toBe(1)
+})
+
+test('Return pressed twice to choose an older idea leaves the empty box there, for the words that come next', async () => {
+  const { engine } = await writing('Prices', keepsIdeas)
+  const later = stopsClock()
+  const { box, words } = await ideaBox()
+  await press('f', { metaKey: true })
+  await fills(document.activeElement, 'cards')
+  await returnsTwice(later)
+  expect([box.isConnected, box.querySelector('h2')?.textContent]).toEqual([true, 'Add to “Bigger cards”'])
+  expect(document.activeElement === words).toBe(true)
+  // A press of its own closes an empty box, as before.
+  later(600)
+  await press('Enter')
+  expect([dialog('Keep an idea'), cursor()]).toEqual([null, 'the message box, at 4'])
+
+  // With words in it already, the first one chooses where they go and the second one sends them there.
+  const again = await ideaBox()
+  writesInto(again.words, 'Round')
+  await press('f', { metaKey: true })
+  await fills(document.activeElement, 'cards')
+  await press('Enter')
+  later(200)
+  await press('Enter')
+  expect(dialog('Keep an idea')).toBeNull()
+  const added = engine.asked.filter(({ method }) => method === 'idea.append')
+  expect(added.map(({ params }) => params.text)).toEqual(['Round'])
+  expect(engine.turns()).toEqual([])
+})
+
+test('nor does it start a new conversation, answer an agent or run a command that is not finished', async () => {
+  const { engine, open, holder, types, editor, button } = await opened({
+    ...{ 'project.branches': () => [], 'github.repos': () => [] },
+    ...keepsIdeas,
+  })
+  const later = stopsClock()
+  const keepsOne = async () => {
+    writesInto((await ideaBox()).words, 'Round corners')
+    await returnsTwice(later)
+    expect(dialog('Keep an idea')).toBeNull()
+  }
+  types('Build a price list')
+  await cursorTo(editor(), 4)
+  await clicks(button('Folder: shop'))
+  await press('ArrowDown')
+  await returnsTwice(later)
+  expect(cursor()).toBe('the message box, at 4')
+  await keepsOne()
+  expect([cursor(), engine.asked.some(({ method }) => method === 'chat.create')]).toEqual([
+    'the message box, at 4',
+    false,
+  ])
+
+  await open('Prices')
+  await asks(engine, 'prices')
+  const answer = card(holder)?.querySelector('textarea')
+  act(() => answer?.focus())
+  await fills(answer, 'Not Kya')
+  await keepsOne()
+  expect(document.activeElement === answer).toBe(true)
+  expect(engine.asked.filter(({ method }) => method === 'decision.answer')).toEqual([])
+
+  await press('j', { metaKey: true })
+  const runs = vi.fn()
+  shell()?.addEventListener('keydown', runs)
+  await keepsOne()
+  expect([keysIn(), runs.mock.calls]).toEqual(['Terminal', []])
+  await press('Enter')
+  expect(runs).toHaveBeenCalledOnce()
+})
+
 test('a press on a button that is off, like Keep of an empty idea, leaves the cursor in the words', async () => {
   const { button } = await opened()
   const { box, words } = await ideaBox()
@@ -1105,10 +1288,7 @@ test('the line that says into which idea the words went leaves the cursor in the
   await press('f', { metaKey: true })
   await press('ArrowDown')
   await press('Enter')
-  act(() => {
-    words.textContent = 'Round'
-    words.dispatchEvent(new InputEvent('input', { bubbles: true }))
-  })
+  writesInto(words, 'Round')
   await press('Enter')
   expect(cursor()).toBe('the message box, at 4')
   await clicks(button('OK'))
@@ -1118,10 +1298,7 @@ test('the line that says into which idea the words went leaves the cursor in the
 test('the menu for the project of an idea gives the cursor back', async () => {
   const { button } = await opened()
   const { box, words } = await ideaBox()
-  act(() => {
-    words.textContent = 'A list of prices'
-    words.dispatchEvent(new InputEvent('input', { bubbles: true }))
-  })
+  writesInto(words, 'A list of prices')
   await cursorTo(words, 4)
   await clicks(button('Any project', box))
   expect(document.activeElement).not.toBe(words)

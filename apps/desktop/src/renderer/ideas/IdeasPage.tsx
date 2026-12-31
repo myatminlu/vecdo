@@ -19,6 +19,7 @@ import { ChipWords, usePicture } from '../task/ChipWords.tsx'
 import { IdeaBox } from './IdeaBox.tsx'
 import { IdeaEditor } from './IdeaEditor.tsx'
 import styles from './Ideas.module.css'
+import type { AddedTo } from './keeping.ts'
 import { after, canDrop, composerOf, droppedOf, ideasOf, NEW_IDEA, opensCard, textOfDropped } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -38,6 +39,7 @@ export function IdeasPage({
   tasks,
   onStart,
   onOpenTask,
+  onAdded,
 }: {
   state: EngineState
   data: EngineData
@@ -45,6 +47,8 @@ export function IdeasPage({
   /** Opens a new conversation, whose composer has the idea. */
   onStart: (projectId: string | null) => void
   onOpenTask: (workspaceId: string) => void
+  /** Words of its field went to the end of an older idea, which the window says, with Undo. */
+  onAdded: (added: AddedTo) => void
 }) {
   const { client } = state
   const [text, setText] = useDraft(NEW_IDEA)
@@ -74,7 +78,8 @@ export function IdeasPage({
 
   /** Puts an idea into a composer, after what it has already, and marks it used. */
   const use = async (idea: Idea, draft: string, then: () => void) => {
-    saveDraft(draft, after(readDraft(draft), await composerOf(idea, reads, true)))
+    const words = await composerOf(idea, reads, true)
+    saveDraft(draft, after(readDraft(draft), words))
     await client.request('idea.use', { id: idea.id, used: true })
     then()
   }
@@ -161,7 +166,10 @@ export function IdeasPage({
           What you want to say later: words, pictures, files, or a message dragged here. No agent sees it until you send
           it.
         </p>
-        <IdeaEditor client={client} projects={data.projects} text={text} onText={setText} />
+        <IdeaEditor
+          {...{ client, projects: data.projects, ideas: data.ideas }}
+          {...{ text, onText: setText, onAdded }}
+        />
         {problem && (
           <p className={styles.problem} role="alert">
             {problem}
