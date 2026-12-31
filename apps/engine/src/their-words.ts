@@ -4,7 +4,8 @@ import { answerSubject, CONTINUE, wordsSubject, writerOf } from '@vecdo/protocol
 import { type Checker, TOO_MUCH } from './checker.ts'
 import { type Critical, DONE_BY } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
-import { inOneLine, lettersOf, NAME, standsBetween } from './letters.ts'
+import { madeOf } from './known-words.ts'
+import { BLANKS, folded, inOneLine, lettersOf, NAME, PLAIN, setOf, standsBetween } from './letters.ts'
 import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
 import { hidesOnlyValues, withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
@@ -229,8 +230,11 @@ interface Counts {
   no: (chatId: string) => number
   /** What its agent read from outside, and when last. `null`: that does not matter. */
   outside: { last: number; what: string } | null
-  /** What only words ask for that name it, and which do. `null`: other words may ask for it too. */
-  only: { what: string; names: (one: Said) => boolean } | null
+  /**
+   * What only words ask for that name it, and which do. `isBare`: they only wrote its number, and not that it is a pull
+   * request. `null`: other words may ask for it too.
+   */
+  only: { what: string; names: (one: Said) => boolean; isBare: (one: Said) => boolean } | null
   /** Whether words name what the step is done to. */
   names: (text: string, one: Pick<Said, 'chips'>) => boolean
   /** Whether they say what is done at all. */
@@ -588,16 +592,27 @@ export class TheirWords {
       // One that is over is no wider than while it stood: without a name it never asks for a step by itself.
       orders: { all: this.#store.getBot().ordered, covers: step.order?.messageId ?? null },
       no: this.#noIn(chatId),
-      only: named
-        ? {
-            what: `pull request #${named.number}${named.repo === null ? '' : ` of ${named.repo}`}`,
-            names: (one) => {
-              const text = namedIn(one)
-              return namesPull(text, named.number) && (named.repo === null || namesRepository(text, named.repo))
-            },
-          }
-        : null,
+      only: named ? this.#only(named) : null,
       outside: outside && { last: outside.last ?? outside.at, what: outside.lastWhat ?? outside.what },
+    }
+  }
+
+  /** How words have to name a pull request that is not the task's own. */
+  #only({ number, repo }: NonNullable<TheirStep['named']>): Counts['only'] {
+    const isNamed = (text: string) => namesPull(text, number)
+    // Of a number alone nobody knows the repository, so it is that of the task, in whose chat they wrote it.
+    const isBare = (one: Said) =>
+      repo === null &&
+      one.isHere &&
+      !isNamed(namedIn(one)) &&
+      meansPull(one.byHand, number, [...one.seen, this.#answered(one).text ?? ''])
+    return {
+      what: `pull request #${number}${repo === null ? '' : ` of ${repo}`}`,
+      names: (one) => {
+        const text = namedIn(one)
+        return isNamed(text) ? repo === null || namesRepository(text, repo) : isBare(one)
+      },
+      isBare,
     }
   }
 
@@ -893,6 +908,7 @@ export class TheirWords {
     const goes = this.#goesNow(since).filter((one) => this.#hears(one.chatId).some((id) => heard.includes(id)))
     const refused = [...this.#refused.values()].filter((one) => one.chatId === chatId && one.of === of)
     const set = this.setBefore(chatId, step)
+    const byNumber = written.filter((one) => !one.isShown && counts.only?.isBare(one)).map(({ at }) => clock(at))
     return [
       `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
       taskGoesBy(this.#store, chatId),
@@ -922,6 +938,11 @@ export class TheirWords {
         : [`${set} Where that is somewhere else than what the owner means, the answer is not "yes".`]),
       ...this.#toBotFacts(chatId, written),
       ...this.#shownFacts(chatId, written, step),
+      ...(byNumber.length > 0
+        ? [
+            `In the message of ${byNumber.join(', ')} the owner wrote only the number of this pull request, and not that it is one. The answer is "yes" only when it is plain that they meant exactly this pull request.`,
+          ]
+        : []),
       ...(unnamed.length > 0
         ? [
             `The owner's newest words do not name these parts of the step, which are not the task's own: ${unsaid.join(', ')}${more > 0 ? `, and ${more} more` : ''}. The answer is "yes" only when it is plain that they meant exactly these.`,
@@ -1303,6 +1324,39 @@ function namesPull(text: string, number: number): boolean {
   const said = withDigits(text)
   if ([...said.matchAll(PULLS)].some(([row]) => row.match(/\d+/g)?.includes(String(number)))) return true
   return number > 99 && new RegExp(`(?<![\\d.])${number}(?![\\d.]\\d|\\d)`).test(said)
+}
+
+/** What says in an order that something is merged, and what else may stand in one, in English and in Burmese. */
+const MERGES = setOf('merge')
+const BESIDE = setOf(
+  `yes ok okay please now also too and as well
+  ဟုတ်ကဲ့ အိုကေ အခု ကို လည်း လဲ ပါ ရော ပဲ တော့ လိုက် ပေး လုပ်`,
+)
+const SIGNS = [...BLANKS, ...'.,!()“”"\'`၊။']
+/** Between two letters or digits these make one thing of them, like a time, a version or a name. */
+const JOINS = lettersOf('.,:/-_')
+
+/**
+ * Whether they mean a pull request by a number alone: they typed an order to merge that has this one number and nothing
+ * else, and nothing that they had read right before it uses the same number for something else.
+ */
+function meansPull(typed: string, number: number, before: readonly string[]): boolean {
+  const own = String(number)
+  const words = madeOf(withDigits(folded(typed)), new Set([...MERGES, ...BESIDE, ...SIGNS, own])) ?? []
+  if (!words.some((word) => MERGES.has(word)) || words.filter((word) => word === own).length !== 1) return false
+  return before.every((text) => namesPull(text, number) || !standsAlone(withDigits(text), own))
+}
+
+/** Whether a number stands in a text by itself, and is no part of a time, a version, a share or a name. */
+function standsAlone(text: string, number: string): boolean {
+  const isJoined = (sign: string, beyond: string) => JOINS.has(sign) && PLAIN.has(beyond)
+  const isPart = (sign = '', beyond = '') => PLAIN.has(sign) || sign === '%' || isJoined(sign, beyond)
+  return standsBetween(
+    text,
+    number,
+    (at) => !isPart(text[at - 1], text[at - 2]),
+    (at) => !isPart(text[at], text[at + 1]),
+  )
 }
 
 /** Whether words name a repository, like shop of me/shop. */

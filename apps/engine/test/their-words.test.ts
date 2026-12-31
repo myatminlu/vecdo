@@ -1093,6 +1093,78 @@ test('what names a step is its project, its pull request or its version, never t
   expect(names('@x', '', [{ ref: { kind: 'login', id: 'q' } }, { ref: { kind: 'task', id: 'q' } }])).toBe(false)
 })
 
+/** What becomes of the merge of a pull request that is not of the task when they wrote this, and what the check hears. */
+const mergesBy = async (
+  text: string,
+  {
+    read = [] as string[],
+    repo = null as string | null,
+    chat = CHAT,
+    number = 13,
+    more = {} as Parameters<typeof setup>[0],
+  } = {},
+) => {
+  const title = 'Merge a pull request?'
+  const line = `gh pr merge ${number} --merge --match-head-commit 0123abc`
+  const words = { [chat]: [word(text, NOW - HOUR, { seq: 1 })] }
+  const { ask, told } = setup({ words, said: { [chat]: read }, ...more })
+  const answer = await ask(step('main', { line, named: { number, repo }, title, titles: [title] }))
+  return { goes: answer !== null && 'words' in answer, why: answer && 'why' in answer ? answer.why : '', told: told() }
+}
+const ONLY_NUMBER = 'the owner wrote only the number of this pull request, and not that it is one'
+
+test('a number alone is a pull request in an order to merge it that says nothing else, and the check is told so', async () => {
+  for (const [text, ...read] of [
+    ['13 ကိုလည်း merge'],
+    ['13 ကိုလည်း merge လိုက်ပါ'],
+    ['၁၃ ကို merge လုပ်ပေးလိုက်ပါတော့။'],
+    ['13ကိုပါ Merge လုပ်ပါ'],
+    ['Merge 13 as well, please.'],
+    ['ok, merge 13 now'],
+    // Where the same number stands as a pull request in what they had read, or only as a part of something else.
+    ['13 ကိုလည်း merge လိုက်ပါ', 'PR #12 is in. #13 is green too, and has 13 commits.'],
+    ['13 ကိုလည်း merge လိုက်ပါ', 'It went in at 9:13 AM, as 1.13.0, and is 13% faster.'],
+  ] as [string, ...string[]][]) {
+    const { goes, told } = await mergesBy(text, { read })
+    expect(goes, text).toBe(true)
+    expect(told, text).toMatchObject({ answered: read[0] ?? null })
+    expect(told?.facts.join('\n'), text).toContain(ONLY_NUMBER)
+  }
+  // Who says what it is, is told nothing of that.
+  const named = await mergesBy('#13 ကိုလည်း merge လိုက်ပါ')
+  expect([named.goes, named.told?.facts.join('\n').includes(ONLY_NUMBER)]).toEqual([true, false])
+  // Without the yes of the check it goes nowhere.
+  expect((await mergesBy('13 ကိုလည်း merge လိုက်ပါ', { more: { says: 'unsure' } })).goes).toBe(false)
+})
+
+test('a number that is, or may be, something else than this pull request names none, and nobody has to think about it', async () => {
+  const other = { read: [] as string[] }
+  for (const [text, more] of [
+    // Another one, or more than one.
+    ...['12 ကိုလည်း merge လိုက်ပါ', '113 ကို merge လိုက်ပါ', '12 နဲ့ 13 ကို merge လိုက်ပါ', '12, 13 merge'].map((one) => [one, other]),
+    // Something that is counted, a day, a time, an order or a version.
+    ...['13 ခုကို merge လိုက်ပါ', '13 ရက်နေ့ merge လိုက်ပါ', 'merge 13 minutes later', 'merge 13 PRs'].map((one) => [one, other]),
+    ...['order 13 ကို merge လိုက်ပါ', 'merge v13', 'merge 1.13', 'merge 13%'].map((one) => [one, other]),
+    // Not now, or no order at all.
+    ...['13 ကို merge မလုပ်နဲ့ဦး', '13 ကို merge လုပ်ပါဦး', 'do not merge 13', 'no, merge 13'].map((one) => [one, other]),
+    ...['merge 13?', 'merge 13 when it is green', '13 ကို merge လိုက်မယ်', '13 ကို merge လုပ်ပြီးပြီ'].map((one) => [one, other]),
+    ...['13', '13 ကို', 'merge လိုက်ပါ'].map((one) => [one, other]),
+    // What they had read before has that number for something else.
+    ['13 ကိုလည်း merge လိုက်ပါ', { read: ['Order 13 has the wrong price.'] }],
+    ['13 ကိုလည်း merge လိုက်ပါ', { read: ['12. Keep both files\n13. Merge them into one'] }],
+    // Of another repository, and where they talk about more than this task.
+    ['13 ကိုလည်း merge လိုက်ပါ', { repo: 'you/other' }],
+    ['13 ကိုလည်း merge လိုက်ပါ', { chat: MAIN }],
+    ['13 ကိုလည်း merge လိုက်ပါ', { chat: BOT, more: { led: true } }],
+  ] as [string, NonNullable<Parameters<typeof mergesBy>[1]>][]) {
+    const { goes, why, told } = await mergesBy(text, more)
+    expect([goes, told], text).toEqual([false, undefined])
+    expect(why, text).toContain('your words do not name pull request #13')
+  }
+  // What an agent wrote and they only agreed to is no number of theirs.
+  expect((await mergesBy('ok', { read: ['Shall I merge 13 too?'] })).goes).toBe(false)
+})
+
 test('a no of the user takes back what they wrote before it: Stop, Do not allow, and what they dropped', async () => {
   const why = 'You pressed Stop or said no after you wrote that, so it asks for nothing any more.'
   const no = NOW - HOUR
