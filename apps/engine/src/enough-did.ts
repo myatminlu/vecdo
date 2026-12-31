@@ -5,8 +5,9 @@ import { membersOf } from './managing.ts'
 import { lastWords, type Store } from './store.ts'
 import type { Trees, Workspaces } from './workspaces.ts'
 
-// Whether a turn did something in a task whose work the user had stopped (enough.ts), so that the work goes on again with
-// it, or only answered them. It goes by what the engine sees itself, never by what an agent says of its work.
+// Whether a turn did something in a task whose work the user had stopped (enough.ts), or only answered them. Where nobody
+// can tell whether their words ask for work, this decides whether it goes on again, and else whether its chat says anew
+// what is left. It goes by what the engine sees itself, never by what an agent says of its work.
 
 /** The files and the commit of a task when the user wrote into a turn that ran already. */
 export interface Since {

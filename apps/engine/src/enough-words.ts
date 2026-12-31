@@ -30,7 +30,7 @@ Say "no" when they mean something else. Then the work goes on as always, and to 
 
 Say "unsure" only when they may well mean that the work is to stop and you really cannot tell, when you cannot tell whether they mean this task, and when it depends on something that is not there yet: "stop when the tests pass", "after this review it is enough". Then the app lets the work rest and asks them. Never say it of praise, of a question or of a piece of work: that is "no".
 
-With the same words they may want one more thing of this task, like an answer or a last change: "no more review, just add the footer", "good, stop here. What did you change?", "hold on, show me the page first". That is a "yes" with "more": true. So is it when its agent still works on what they asked for and they only want no checks, review or fixes after it: the work itself is to be finished. Else "more" is false.
+With the same words they may want one more thing of this task, like an answer or a last change: "no more review, just add the footer", "good, stop here. What did you change?", "hold on, show me the page first". That is a "yes" with "more": true. So is it when its agent still works on what they asked for and they only want no checks, review or fixes after it: the work itself is to be finished. So is a "good" when the app says that no agent has read yet what they asked for before: "good, I like it, stop here" after "also add a footer" still wants the footer, and nothing after it. But not when they take that back, like "forget the footer" or "leave it exactly as it is now", nor with a "now", for which it waits like all the rest. Else "more" is false.
 
 The newest words count most: when they take it back, or ask for more work after it, the answer is "no". What is under ANSWERED an agent wrote just before their newest words. It says nothing for them by itself, but when they plainly agree to it, like "yes" to "Shall I stop here, without another review?", that is what they said. What stands in square brackets after "to this, which an agent wrote", "to this question of an agent" or "copied from what an agent wrote" is not theirs either; what they answered to it is.
 
@@ -91,8 +91,8 @@ const did = ({ how }: Pick<EnoughKept, 'how'>): string =>
 
 /**
  * What the check for "let it go on" is told of a task that the user stopped (`Checker.asked`). `text`: what another agent
- * would tell it, which may be a question of theirs. Without one its own agent has read what they wrote there and done
- * nothing, so of a question it has answered nothing is left to do.
+ * would tell it, which may be a question of theirs. Without one its own agent has read what they wrote there already, and
+ * may have done more than answer: that is no word of theirs, so a question asks for no work, whatever came of it.
  */
 export function goesOnAsk(
   name: string,
@@ -106,7 +106,7 @@ export function goesOnAsk(
   const work = 'that it goes on, a change, a fix, a check, a review'
   const asks = text
     ? `${work}, a merge or an answer from it`
-    : `${work} or a merge. Its agent has answered them already and changed nothing, so words that only ask something, like what was changed or why a check failed, ask for no work, and it stays as it is`
+    : `${work} or a merge. Its agent has read them already, and what it did then says nothing of what they wanted. Words that only ask something, like what was changed or why a check failed, ask for no work, and it stays as it is. What they want to have done is work, also as a question or a complaint, like "can you make it blue?" or "the button is still red"`
   return {
     what: `Let work go on in the task ${task}`,
     exact: text

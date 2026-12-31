@@ -9,6 +9,7 @@ import {
   DAY,
   does,
   endsWith,
+  gate,
   HOUR,
   hands,
   MINUTE,
@@ -207,6 +208,63 @@ test('words to the bot end the work of an agent that runs, no other task, and ta
   clock.ahead += 26 * HOUR
   await settled()
   expect(await chatOf(world, id)).toMatchObject({ status: 'stopped', state: { is: 'done', what: ENDED_HERE } })
+})
+
+test('Stop for an answer that had just ended stops what the bot began there meanwhile, and the bot begins nothing after it', async () => {
+  const world = await begun()
+  const { plan, tell, has, client, id } = world
+  const seen = (await chatOf(world, id)).lastTurn?.id ?? ''
+  plan.tasks.set('Go on', works)
+  const go = tool('message_task', { task: 'Shop', message: 'Go on with the footer.' })
+  await tell('And the mail?', go)
+  const { lastTurn } = await has('Shop', 'running')
+  expect(lastTurn?.id).not.toBe(seen)
+  // They still see the answer before it, and press Stop for that one.
+  expect((await client().request('turn.stop', { id: seen })).id).toBe(lastTurn?.id)
+  await has('Shop', 'stopped')
+  plan.checks.push(says('no', 'They ask about the mail.'))
+  expect(await tell('How is the mail?', go)).toContain('The user stopped the work in "Shop" at')
+  await settled()
+  expect((await has('Shop', 'stopped')).lastTurn?.id).toBe(lastTurn?.id)
+})
+
+test('a stop that no agent had read when its turn failed is read before the bot, which is woken for that, begins there again', async () => {
+  const world = await setup({ delays })
+  const { plan, tell, has, project, client, idOf, reads, eventsOf } = world
+  const failing = gate()
+  plan.tasks.set('Build', async function* (_, stopped) {
+    yield { type: 'text.delta', text: 'Working.' }
+    await Promise.race([failing.opened, stopped])
+    yield { type: 'turn.failed', reason: 'invalid', message: 'It broke' }
+  })
+  await tell('I want a shop.', tool('new_task', { project: project.name, name: 'Shop', task: 'Build the shop' }))
+  const { id } = await has('Shop', 'running')
+  const message = { id: randomUUID(), chatId: id, accountId: idOf('Saya'), model: 'sonnet', text: 'ခဏ ရပ်ထားဦး' }
+  await client().write(message)
+  await vi.waitFor(async () => {
+    const added = (await eventsOf(id)).filter(({ event }) => event.type === 'message.added')
+    expect(added).toHaveLength(1)
+  }, PATIENTLY)
+  // The check takes its time, and the bot wants to try again as soon as it hears that the task failed.
+  const reading = gate()
+  plan.reads.push(async function* () {
+    await reading.opened
+    yield { type: 'text.delta', text: restsWith('ခဏ ရပ်ထားဦး') }
+    yield { type: 'turn.finished' }
+  })
+  plan.bot.push(tool('message_task', { task: 'Shop', message: 'Try again.' }))
+  failing.open()
+  await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
+  await settled()
+  expect(reads()).toHaveLength(1)
+  expect((await chatOf(world, id)).lastTurn?.text).toBe('Build the shop')
+  reading.open()
+  await vi.waitFor(
+    () => expect(textOf(world.chat.events)).toContain('The user paused the work in "Shop" at'),
+    PATIENTLY,
+  )
+  await settled()
+  expect((await chatOf(world, id)).lastTurn?.text).toBe('Build the shop')
 })
 
 test('a main chat that the user ends ends alone, its tasks go on, and all of them end when they plainly mean that', async () => {

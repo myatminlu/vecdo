@@ -338,7 +338,7 @@ export const MOST_KEPT_AT_ONCE = 20
 type Stopped = 'user' | 'engine' | 'pause' | 'enough'
 
 /** What says where the user stopped the work, which each turn asks before it begins and before it ends (enough.ts). */
-type Gate = Pick<SaidEnough, 'hears' | 'read' | 'closes' | 'holds' | 'note' | 'stopped' | 'endsAs'>
+type Gate = Pick<SaidEnough, 'hears' | 'weighs' | 'read' | 'closes' | 'holds' | 'note' | 'stopped' | 'endsAs'>
 
 /** What becomes of the documents of a project that the work of a turn leaves behind (docs-offer.ts). */
 type Docs = Pick<DocsOffers, 'due' | 'isDoing' | 'isText' | 'secretsIn' | 'finds' | 'ends'>
@@ -1936,7 +1936,9 @@ export class Runner {
    */
   async stop(turnId: string, by: 'user' | 'engine', agent: StoppedFor = null): Promise<Turn> {
     // Before anything ends, so that nobody goes on there, also when the engine ends before its agent has.
-    if (by === 'user' && !agent) this.#enough?.stopped(turnId)
+    const last = (by === 'user' && !agent && this.#enough?.stopped(turnId)) || turnId
+    // It had just ended, and another one began there by itself, which they did not see yet when they pressed.
+    if (last !== turnId) return this.stop(last, by)
     const running = this.#running.get(turnId)
     if (running) {
       if (by === 'user') running.stoppedFor = running.stoppedBy === 'user' && agent ? running.stoppedFor : agent
@@ -2393,8 +2395,10 @@ export class Runner {
     let offer: Found = null
     let hasDue = false
     for (;;) {
-      // What they wrote then opens it again, or not: only then the checks and the review begin, after that is done.
+      // What they wrote then opens it again, or not: only then the checks and the review begin, after that is done. Nor do
+      // they for what its agent did besides an answer, when what they wrote to work that they had stopped only asks something.
       const wasEnough = isEnough()
+      if (goesOn()) this.#enough?.weighs(turn)
       await this.#untilRead(turn.id, running)
       let isChecked = finished() && !isEnough() && !(wasEnough && isUnread())
       if (isChecked) {

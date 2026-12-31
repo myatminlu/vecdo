@@ -349,6 +349,11 @@ export interface EnoughKept {
   more?: true | undefined
   /** The turn that answered them while it stands (`turn.paused.still`). */
   answered?: string | undefined
+  /**
+   * While it is `asked`: the turns with the words for which its agent hears something again, also one that a limit cut off,
+   * or that of another agent, which they had write there.
+   */
+  from?: string[] | undefined
   /** What they are asked once, because it would have to go on (`Chat.goOn`), and whether that is settled. */
   asks?: (GoOn & { settled?: true | undefined }) | undefined
 }
