@@ -1163,6 +1163,9 @@ const HOLDS_COPIES = new Set(['srv', 'var', 'opt'])
 const PACKED = /\.(dump|bak|backup|tar|tgz|tbz2?|txz|gz|bz2|xz|zst|zip|7z|png|jpe?g|webp|mp4)$/i
 const PLAIN = /\.(sql|csv|tsv|parquet|sqlite3?|rdb|txt|log|json|jsonl|md5|sha256|sha512)$/i
 
+/** Whether a file says by its name that it is data. */
+export const isDataName = (name: string): boolean => PACKED.test(name) || PLAIN.test(name)
+
 /** Whether a new file at a path of another computer is only data: in a place for copies, where nothing uses it. */
 export function isForData(path: string): boolean {
   const [, home, rest = ''] = /^(~|\$HOME|\$\{HOME\})?(\/[\w.+@:,=/-]+)$/.exec(path) ?? []
@@ -1173,7 +1176,7 @@ export function isForData(path: string): boolean {
   if (folders.some((part) => USED.test(part))) return false
   const [top = '', second = ''] = folders
   const isPacked = PACKED.test(name)
-  const isData = isPacked || PLAIN.test(name)
+  const isData = isDataName(name)
   // In a home folder only itself and a folder for copies in it: what else is there may be a site.
   const inHome = (own: readonly string[]) => (own.length === 0 ? isPacked : FOR_COPIES.has(own[0] ?? '') && isData)
   if (home !== undefined) return inHome(folders)

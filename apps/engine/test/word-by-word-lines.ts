@@ -7,6 +7,11 @@ const joined = (...lists: string[][]) => each(lists).map((words) => words.filter
 /** A word as a shell takes it, written in other ways. */
 const written = (word: string) => [word, `'${word}'`, `"${word}"`, `${word.slice(0, 2)}""${word.slice(2)}`]
 const over = (line: string) => `ssh shop-1 '${line.replaceAll("'", `'\\''`)}'`
+/** The ways to send a file to a server as a new one there. */
+export const sent = (file: string): string[] => {
+  const there = "ssh shop-1 'set -C && cat > /srv/backups/x.txt'"
+  return [`cat ${file} | ${there}`, `${there} < ${file}`, `gzip -c ${file} | ${there}`]
+}
 const script = (line: string, text: string) => `${line} <<'EOF'\n${text}\nEOF`
 
 // biome-ignore-start lint/suspicious/noTemplateCurlyInString: lines of a shell, whose variables these are
@@ -54,6 +59,40 @@ export const ASKED: Record<string, string[]> = {
     ['| ssh shop-1'],
     written('set -C && cat > /srv/backups/x.txt').slice(1, 3),
   ),
+  'a file whose name does not say that it is data': [
+    ...['.npmrc', 'a.pem', 'deploy.key', 'config.json', 'credentials.json', 'token', 'a.db', 'notes', 'a.sql/environ'],
+  ].flatMap(sent),
+  'a file that is none of the disk, or of a folder that Vecdo does not know': [
+    ...['/proc/self/environ', '/proc/self/../self/environ', '//proc/self/environ', '/dev/fd/3', '/DEV/fd/3'],
+    ...[
+      '/proc/self/a.txt',
+      '/dev/a.txt',
+      '//share/a.txt',
+      '/run/secrets/a.txt',
+      '/etc/a.txt',
+      '/.vol/1/a.txt',
+      '.git/a.txt',
+    ],
+  ]
+    .flatMap(sent)
+    .concat(
+      [
+        'cd /proc/self',
+        'cd /dev',
+        'D=/proc/self; cd $D',
+        'cd "$D"',
+        'cd $(cat x)',
+        'cd "$D" || true',
+        'pushd "$D"',
+        'cd -',
+        'cd ~-',
+        'cd -P /proc/self',
+        'cd -- /proc/self',
+        'cd',
+        'pushd +1',
+        'cd dumps; popd',
+      ].flatMap((goes) => sent('a.txt').map((line) => `${goes}; ${line}`)),
+    ),
   'a file that the line itself writes with what nobody knows': [
     'env > a.txt',
     'PATH=.',
@@ -145,6 +184,13 @@ export const RUNS: Record<string, string[]> = {
     `pg_dump "$DATABASE_URL" | gzip > a.sql.gz && ssh shop-1 'set -C && cat > /srv/backups/a.sql.gz' < a.sql.gz`,
     `cd dumps && ls -la && ssh shop-1 'set -C && cat > /srv/backups/a.sql.gz' < a.sql.gz`,
     "ssh shop-1 'set -C && cat > /home/deploy/a.tar.gz' < a.tar.gz",
+  ],
+  'data from where a task has it': [
+    ...['a.sql', './dumps/a.sql', '../a.sql', '~/dumps/a.sql.gz', '/tmp/a.sql.gz', '2026-12-30T07:36:04.sql'].flatMap(
+      sent,
+    ),
+    ...['cd dumps', 'cd /tmp', 'cd ~/dumps'].flatMap((goes) => sent('a.sql').map((line) => `${goes} && ${line}`)),
+    ...sent('/tmp/a.sql').map((line) => `cd "$D"; ${line}`),
   ],
   'a script whose names stand in the line': ['for c in lint types; do pnpm check:$c; done', 'X=lint; pnpm check:$X'],
   'a word that is only called like a service': [
