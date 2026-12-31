@@ -399,11 +399,18 @@ export function goesOnWith(
 
 /**
  * The logins that Vecdo may go on with in a chat in the place of `from`, by the same rule and whatever they have left now:
- * for a chat that waits at a limit for the first of them that has something left again (limit-wait.ts).
+ * for a chat that waits at a limit for the first of them that has something left again (limit-wait.ts). `accounts`: as
+ * they will be, like once the user has paused none of them any more.
  */
-export function mayTakeOver(store: Store, chatId: string, from: Account, model: string): Account[] {
+export function mayTakeOver(
+  store: Store,
+  chatId: string,
+  from: Account,
+  model: string,
+  accounts = store.listAccounts(),
+): Account[] {
   if (!maySwitch(store, chatId)) return []
-  const beside = loginsBeside(store.listAccounts(), from, model)
+  const beside = loginsBeside(accounts, from, model)
   if (!ofBot(store, chatId)) return beside
   const { logins } = botSettings(store.getSettings())
   return beside.filter(({ id }) => logins.includes(id))

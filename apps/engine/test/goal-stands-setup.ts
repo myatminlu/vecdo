@@ -21,9 +21,19 @@ export const NO_BRAKES = { agents: NONE, tasks: NONE, wakes: NONE }
 /** Its agent waits for a command in the background. */
 export const RESTS: TurnEvent = { type: 'jobs', jobs: [{ id: 'ci', title: 'CI', since: 1 }], waiting: true }
 
+/** The same, and the bot itself works on another account than its tasks. */
+export function worldWithTwo() {
+  const all = world()
+  const { store, accountId, account } = all
+  const { id } = store.addAccount({ id: randomUUID(), family: 'claude', label: 'Main', home: '/tmp/m' } as never)
+  account(id)
+  store.changeSettings({ vecdoBot: { logins: [accountId, id] } } as never)
+  return all
+}
+
 export function world(parts: Partial<GoalsKnown> = {}) {
   const base = setup()
-  const { store, clock, github, states, accountId } = base
+  const { store, clock, states, accountId } = base
   /** What the CLI of an account says. It is one that the bot may use, with much left, but for what a test wants. */
   const account = (id: string, more: Partial<AccountInfo> = {}) =>
     store.saveAccountInfo(id, {
@@ -41,11 +51,8 @@ export function world(parts: Partial<GoalsKnown> = {}) {
   store.changeSettings({ vecdoBot: { logins: [accountId], keep: 0 } } as never)
   const all = states({ stands: (id) => known.stands(id) })
   const known: GoalsKnown = {
-    // One for each task is shown, an open one before those that ended (vecdo-bot-pulls.ts).
     get pulls() {
-      const inOrder = github.list.toSorted((a, b) => Number('endedAt' in a) - Number('endedAt' in b))
-      const list = inOrder.filter((pull, n) => inOrder.findIndex((one) => one.workspaceId === pull.workspaceId) === n)
-      return { list, others: github.list.filter((pull) => !list.includes(pull)), silent: github.silent }
+      return base.knownPulls()
     },
     askedAt: () => clock.now,
     stands: () => null,

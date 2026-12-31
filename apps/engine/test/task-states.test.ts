@@ -500,6 +500,8 @@ test('a main chat is done only when each of its tasks is, and says what is open 
   expect(line(world, main.chatId)).toBe('watches: 1 of its 2 tasks goes on, 1 stopped by a problem')
   pull(two.workspaceId, 12, 'merged')
   expect(line(world, main.chatId)).toBe('problem: Of its 2 tasks, 1 stopped by a problem')
+  // That it is the trouble of its tasks, and not its own.
+  expect(stands(main.chatId).waitsFor).toBe('tasks')
   // What it asks itself comes first. And one that is archived is not looked at any more.
   store.archiveWorkspace(one.workspaceId, clock.now)
   expect(line(world, main.chatId)).toBe('done')

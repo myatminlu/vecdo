@@ -276,6 +276,16 @@ test('each step is told once, several together, also after a restart and when it
   expect(said()).toEqual([])
   write(list('x', 'x'))
   expect(said()).toEqual(['step: “First” is done and tested. 2 of 4 steps are over.'])
+
+  // What was said while the clock was ahead does not hold back what is done once that is right again.
+  const ahead = setup()
+  const [four, five] = [ahead.did('Four', BEGAN, ...PASSED), ahead.did('Five', BEGAN, ...PASSED)]
+  const both = (b: string) => `# Shop\n- [x] First (${four.id})\n- [${b}] Second (${five.id})\n- [ ] Third`
+  ahead.write(both(' '))
+  expect(ahead.said(BEGAN + 900 * HOUR)).toHaveLength(1)
+  expect(ahead.said(BEGAN + HOUR)).toEqual([])
+  ahead.write(both('x'))
+  expect(ahead.said(BEGAN + HOUR + GATHERS_MS)).toEqual(['step: “Second” is done and tested. 2 of 3 steps are over.'])
 })
 
 test('the report comes once, when every step is over, and says what was not tested', () => {
@@ -424,6 +434,16 @@ test('a message of the user tells what needs a look once more at most, and only 
   // That the computer slept is nothing that went on.
   known.awakeSince = BEGAN + 9 * HOUR
   expect(said(BEGAN + 11 * HOUR)).toEqual([])
+
+  // Also when it was told while the clock was ahead, which is right again since.
+  const ahead = setup()
+  ahead.write(`# Shop\n- [ ] First (${ahead.did('One', BEGAN, failed('invalid', 'It broke')).id})`)
+  expect(ahead.said(BEGAN + 900 * HOUR)).toHaveLength(1)
+  expect(ahead.said(BEGAN + 2 * HOUR)).toEqual([])
+  ahead.says(BEGAN + 2 * HOUR + MINUTE)
+  expect(ahead.said(BEGAN + 2 * HOUR + 50 * MINUTE)).toEqual([])
+  expect(ahead.said(BEGAN + 2 * HOUR + 51 * MINUTE)).toHaveLength(1)
+  expect(ahead.said(BEGAN + 9 * HOUR)).toEqual([])
 })
 
 test('a goal that stands still again after something went on in it is told again, also one from before Vecdo knew goals', () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { TurnEvent } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { FAILED, NO_BRAKES, PASSED, week, world } from './goal-stands-setup.ts'
+import { FAILED, NO_BRAKES, PASSED, week, world, worldWithTwo } from './goal-stands-setup.ts'
 import { asks, DAY, FINISHED, failed, HOUR, MINUTE, NOW, REPO, says } from './states-setup.ts'
 
 // What a goal says and whom it calls while it waits for something elsewhere: for a pull request with the task of that, for
@@ -216,6 +216,70 @@ test('a main chat says what the first of its tasks needs, and its own trouble be
   pull(c.workspaceId, 14, 'merged')
   expect(line()).toEqual(['Needs a look: “All of it” · failed: “The main chat broke”'])
   expect(broke.chatId).toBe(a.chatId)
+
+  // Its own trouble is named also where one of its tasks failed too, while another one works.
+  for (const [more, words] of [
+    [{}, 'checks failed on #12'],
+    [{ conflicts: true }, '#12 has conflicts'],
+  ] as const) {
+    const it = world()
+    const lead = it.did('Shop', ...PASSED)
+    it.pull(lead.workspaceId, 12, 'conflicts' in more ? 'green' : 'red', more)
+    const [one, two] = [it.task('A', { leadChatId: lead.chatId }), it.task('B', { leadChatId: lead.chatId })]
+    it.turn(one.chatId, failed('invalid', 'No such model'))
+    it.turn(two.chatId)
+    it.write('# Shop', `- [ ] All of it (${it.id(lead)})`)
+    expect(it.line()).toEqual([`Needs a look: “All of it” · ${words}`])
+    expect(it.opens()).toEqual({ kind: 'task', workspaceId: lead.workspaceId })
+  }
+})
+
+test('a task that rests needs a look however deep it is below a main chat', () => {
+  const { accountId, account, task, turn, did, tells, pull, write, line, told, pass, id, clock, store } = world()
+  const main = did('Shop', ...PASSED)
+  const part = task('Part', { leadChatId: main.chatId })
+  turn(part.chatId, ...PASSED)
+  const deep = task('Deep', { leadChatId: part.chatId })
+  const ended = turn(deep.chatId, ...PASSED)
+  pull(deep.workspaceId, 14, 'green', { draft: true })
+  write('# Shop', `- [ ] All of it (${id(main)})`)
+  expect(line()).toEqual(['Next: “All of it” · #14 is a draft'])
+  pass(51 * MINUTE)
+  const draft = 'Needs a look: “All of it” · #14 is a draft, and nothing has gone on since'
+  expect(told()).toEqual([`stuck: Nothing has gone on here for 51 min. ${draft}.`])
+  // The one between them says itself that it cannot hear yet how that one went.
+  tells(part.chatId, ended)
+  account(accountId, week(clock.now + 6 * HOUR))
+  expect(line()).toEqual(['“All of it” goes on by itself at 2:54 pm · the limit of “Saya” resets'])
+  account(accountId, week(null, 10))
+  store.append(turn(deep.chatId), failed('invalid', 'No such model'))
+  expect(line()).toEqual(['Needs a look: “All of it” · one of its tasks: failed: “No such model”'])
+})
+
+test('that a task of a main chat failed is told also where only its state knows that', () => {
+  const { task, turn, did, known, write, line, id, clock } = world()
+  const main = did('Shop', ...PASSED)
+  turn(task('Part', { leadChatId: main.chatId }).chatId, ...PASSED)
+  write('# Shop', `- [ ] All of it (${id(main)})`)
+  const what = 'Of its 2 tasks, 1 stopped by a problem'
+  const state = { is: 'problem', what, detail: null, at: clock.now, waitsFor: 'tasks' } as const
+  known.stateOf = ({ id: chatId }) => (chatId === main.chatId ? state : undefined)
+  expect(line()).toEqual(['Needs a look: “All of it” · of its 2 tasks, 1 stopped by a problem'])
+})
+
+test('a task that is done holds its main chat up while it cannot hear how its own tasks went', () => {
+  const { store, accountId, account, task, turn, did, tells, write, line, id, clock } = worldWithTwo()
+  const main = did('Shop', ...PASSED)
+  const part = task('Part', { leadChatId: main.chatId })
+  turn(part.chatId, ...PASSED)
+  // The bot manages its tasks, so all that it hears of them is that they ended.
+  store.setManager(part.workspaceId, { who: 'bot', by: 'bot', at: clock.now } as never)
+  tells(part.chatId, turn(task('Deep', { leadChatId: part.chatId }).chatId, ...PASSED))
+  write('# Shop', `- [ ] All of it (${id(main)})`)
+  account(accountId, week(clock.now + 6 * HOUR))
+  expect(line()).toEqual(['“All of it” goes on by itself at 2:03 pm · the limit of “Saya” resets'])
+  account(accountId, week(null, 10))
+  expect(line()).toEqual(['Next: “All of it” · its task ended, and Vecdo Bot looks at it'])
 })
 
 test('what holds all of the goals up is told once for each of them, and what the user keeps is no trouble', () => {
@@ -644,11 +708,7 @@ test('a main chat that cannot hear how its tasks went says so whatever else wait
   }
 
   // Once it has heard all there is, that its account is paused holds nothing up, nor does it wait for a task that is idle.
-  const { store, accountId, account, task, turn, did, pull, write, line, told, pass, id, clock } = world()
-  // The bot itself has another one.
-  const { id: other } = store.addAccount({ id: randomUUID(), family: 'claude', label: 'Main', home: '/m' } as never)
-  account(other)
-  store.changeSettings({ vecdoBot: { logins: [accountId, other] } } as never)
+  const { store, accountId, task, turn, did, pull, write, line, told, pass, id, clock } = worldWithTwo()
   const main = did('Shop', ...PASSED)
   const part = task('A', { leadChatId: main.chatId })
   turn(part.chatId, ...PASSED)
@@ -663,6 +723,66 @@ test('a main chat that cannot hear how its tasks went says so whatever else wait
   const limit = turn(task('B', { leadChatId: main.chatId }).chatId, failed('limit', 'You have hit your limit'))
   store.append(limit, { type: 'turn.waits', accountId, until: null })
   expect(line()).toEqual(['“All of it” waits · 2 of its 2 tasks go on'])
+})
+
+test('an account that the user paused calls nobody, and hides nothing that failed or needs them beside it', () => {
+  const told = (words: string) => [`${words.startsWith('Needs you') ? 'needs' : 'stuck'}: ${LONG} ${words}.`]
+  const LONG = 'Nothing has gone on here for 51 min.'
+  const broke = '“No such model”'
+  for (const [whose, what, calls] of [
+    ['main chat', 'done', []],
+    ['main chat', 'failed', told(`Needs a look: “All of it” · one of its tasks: failed: ${broke}`)],
+    ['main chat', 'ready', told('Needs you: merge #14')],
+    ['task', 'done', []],
+    ['task', 'failed', told(`Needs a look: “It” · failed: ${broke}`)],
+    ['task', 'ready', told('Needs you: merge #14')],
+  ] as const) {
+    const all = worldWithTwo()
+    const { store, accountId, task, turn, did, tells, pull, write, pass, id, clock } = all
+    const main = did('Shop', ...PASSED)
+    const leadChatId = whose === 'main chat' ? main.chatId : null
+    const it = task('It', { leadChatId })
+    const other = task('Other', { leadChatId })
+    const ended = turn(it.chatId, ...(what === 'failed' ? [failed('invalid', 'No such model')] : PASSED))
+    if (what === 'ready') pull(it.workspaceId, 14, 'green')
+    if (whose === 'main chat') {
+      // It has not heard yet how the one went, and waits for another one that is at a limit.
+      tells(main.chatId, ended)
+      store.append(turn(other.chatId, failed('limit', 'You have hit your limit')), {
+        ...{ type: 'turn.waits', accountId, until: clock.now + 9 * DAY },
+      })
+      write('# Shop', `- [ ] All of it (${id(main)})`)
+    } else {
+      store.pauseTurn(turn(other.chatId), 'account', false)
+      write('# Shop', `- [ ] It (${id(it)})`, `- [ ] The other (${id(other)})`)
+    }
+    store.pauseAccount(accountId, { from: clock.now, until: null })
+    pass(51 * MINUTE)
+    expect([whose, what, all.told()]).toEqual([whose, what, calls])
+    pass(DAY)
+    expect([whose, what, all.told()]).toEqual([whose, what, []])
+  }
+})
+
+test('that the pull request of a main chat was closed is told also while it cannot hear of its tasks', () => {
+  const closed = 'Needs a look: “All of it” · its pull request #11 was closed and not merged'
+  for (const how of ['open', 'paused', 'at its limit', 'signed out']) {
+    const { store, accountId, account, task, turn, did, tells, pull, write, line, told, pass, id, clock } =
+      worldWithTwo()
+    const main = did('Shop', ...PASSED)
+    tells(main.chatId, turn(task('A', { leadChatId: main.chatId }).chatId, ...PASSED))
+    write('# Shop', `- [ ] All of it (${id(main)})`)
+    expect([how, line()]).toEqual([how, ['Works on “All of it”']])
+    pull(main.workspaceId, 11, 'closed')
+    if (how === 'paused') store.pauseAccount(accountId, { from: clock.now, until: null })
+    if (how === 'at its limit') account(accountId, week(clock.now + 5 * DAY))
+    if (how === 'signed out') account(accountId, { signedIn: false })
+    // What only the user can do for it comes first.
+    const words = how === 'signed out' ? 'Needs you: “Saya” is not signed in' : closed
+    expect([how, line()]).toEqual([how, [words]])
+    pass(51 * MINUTE)
+    expect([how, told()]).toEqual([how, [expect.stringContaining(words)]])
+  }
 })
 
 test('a main chat whose API key may not be spent any more needs the user, who hears of it', () => {
@@ -719,6 +839,12 @@ test('a main chat that Vecdo let go on with a key by itself hears of its tasks w
   expect(told()).toEqual([])
   account(accountId, week(clock.now + 9 * HOUR, 50))
   expect(line()).toEqual(['Works on “All of it”'])
+  // A pause of the user that has an end is over by itself, and one without is not.
+  store.pauseAccount(accountId, { from: clock.now, until: NOW + 8 * HOUR })
+  expect(line()).toEqual(['“All of it” goes on by itself at 4:00 pm · the pause of “Saya” ends'])
+  store.pauseAccount(accountId, { from: clock.now, until: null })
+  expect(line()).toEqual(['Needs you: Vecdo took “Key” by itself, and that is turned off in Settings › Vecdo Bot now'])
+  store.pauseAccount(accountId, null)
   // They paused the key, which goes for all that it does.
   store.pauseAccount(keyId, { from: clock.now, until: null })
   expect([line(), opens()]).toEqual([['Paused: “All of it” · you paused “Key”'], { kind: 'accounts' }])
@@ -753,6 +879,42 @@ test('a task that has two pull requests is known by both, and one that was put a
   expect(told()).toHaveLength(1)
   pull(one.workspaceId, 14, 'merged')
   expect(line()).toEqual(['Next: “Write them” · #14 was merged'])
+})
+
+test('a step that waits for one of two pull requests of a task goes by that one, whatever holds up the other', () => {
+  for (const [state, more] of [
+    ['red', {}],
+    ['running', {}],
+    ['green', { conflicts: true }],
+    ['green', { draft: true }],
+  ] as const) {
+    const { store, did, turn, pull, write, line, opens, handOver, pass } = world()
+    const one = did('Header', ...PASSED)
+    pull(one.workspaceId, 12, 'green')
+    pull(one.workspaceId, 14, state, more)
+    write('# News', '- [ ] Announce it (waits: #12)')
+    const said = () => [state, more, line()?.[0]]
+    expect(said()).toEqual([state, more, 'Needs you: merge #12'])
+    expect(opens()).toMatchObject({ kind: 'pull', number: 12 })
+    // Of the one that it waits for it says all.
+    pull(one.workspaceId, 12, 'red')
+    expect(said()).toEqual([state, more, 'Needs a look: “Announce it” · waits for #12: checks failed on #12'])
+    // While its task works, that one is not ready, and that its task failed holds up both of them.
+    pull(one.workspaceId, 12, 'green')
+    const works = turn(one.chatId)
+    expect(said()).toEqual([state, more, '“Announce it” waits for #12'])
+    store.append(works, failed('invalid', 'No such model'))
+    const broke = 'Needs a look: “Announce it” · waits for #12: failed: “No such model”'
+    expect(said()).toEqual([state, more, broke])
+    turn(one.chatId, ...PASSED)
+    // Where nobody asks the user, the bot has a while for it.
+    handOver()
+    pull(one.workspaceId, 12, 'green')
+    const next = 'Next: “Announce it” · waits for #12: #12 is green, not merged yet'
+    expect(said()).toEqual([state, more, next])
+    pass(21 * MINUTE)
+    expect(said()).toEqual([state, more, 'Needs you: merge #12'])
+  }
 })
 
 test('what the user paused calls nobody: an account that a step waits for, and a limit that resets meanwhile', () => {

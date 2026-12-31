@@ -30,6 +30,7 @@ import {
   taskModelOf,
   untickedKey,
 } from './vecdo-bot-rules.ts'
+import { WITH_ACCOUNT } from './while-away.ts'
 
 // The line of each goal of Vecdo Bot, and who has to do something next in each of its steps, as the owner asked on
 // 2026-12-31 (goal-stands.ts in the protocol). bot-goals.ts says what became of the work of a step, by its proofs, and
@@ -114,25 +115,31 @@ export class StandsLook {
     const isDone = isStepOver(own.is)
     if (isDone && !isPart) return own
     const state = this.#known.stateOf?.(chat) ?? stateOf(chat)
-    if (isDone) return state.is === 'done' ? own : { ...own, stands: this.#standsOf(chat, state, own, pull) }
+    if (isDone && state.is === 'done') return own
     // That it still has to hear how its tasks went is work, or something that comes by itself, only where it can hear that.
     // What went wrong in it, or what it asks, it says itself.
-    const isWoken = (own.is === 'works' || state.waitsFor === 'tasks') && state.is !== 'problem' && state.is !== 'needs'
+    const isOfTasks = state.waitsFor === 'tasks'
+    const isWoken = (own.is === 'works' || isOfTasks) && state.is !== 'problem' && state.is !== 'needs'
     const rests = chat.status === 'finished' && !chat.lined && !parts.some(isMoving)
-    const unheard = isWoken && rests ? this.#unheard(chat) : null
+    const lacks = isWoken && rests ? this.#unheard(chat) : null
+    // What went wrong in itself counts more than that it cannot hear of its tasks yet, but not than what they have to do.
+    const unheard = isWrong(own) && lacks?.is !== 'needs' ? null : lacks
     const found = unheard ?? this.#standsOf(chat, state, own, pull)
-    const isTheirs = !isWrong(own) && state.is === 'problem' && parts.some(({ stands }) => stands?.is === 'look')
+    const isWrongBelow = parts.some(({ stands }) => stands?.is === 'look')
+    const isTheirs = isOfTasks && state.is === 'problem' && isWrongBelow && !isWrong(own)
     const stands: StepStands = isTheirs ? { ...found, is: 'waits', detail: null } : found
+    const isBelow = isOfTasks && !unheard
+    // That it waits for its tasks says nothing where none of them waits for anything itself, like one that is a draft.
+    const isIdle =
+      isBelow && stands.is === 'waits' && !parts.some((part) => part.stands && WAITS.includes(part.stands.is))
+    if (isDone) return isIdle ? own : { ...own, stands }
     // While nobody asks the user, what it asks has called nobody.
     const isUncalled = stands.is === 'needs' && this.#isUnasked(chat.id)
     if ((own.is === 'checks' && stands.is !== 'look') || (own.is === 'waits' && !isUncalled)) return { ...own, stands }
     // A turn in which nothing moves counts as one that works for long, but nothing has gone on there since.
     if (stands.is === 'works') return isWrong(own) ? { ...own, stands } : { ...own, is: 'works', stands }
     if (stands.is === 'look') return { ...own, is: own.is === 'stuck' ? 'stuck' : 'look', what: stands.what, stands }
-    const isBelow = isTheirs || (state.waitsFor === 'tasks' && !unheard)
-    // That it waits for its tasks says nothing where none of them waits for anything itself, like one that is a draft.
-    if (isBelow && stands.is === 'waits' && !parts.some((part) => part.stands && WAITS.includes(part.stands.is)))
-      return isWrong(own) ? own : { ...own, is: 'open' }
+    if (isIdle) return isWrong(own) ? own : { ...own, is: 'open' }
     const waits = !isBelow && (stands.is === 'later' || stands.is === 'waits' || stands.is === 'paused')
     if (waits || this.#hasCalled(chat, state))
       return { ...own, is: 'waits', what: inWords(stands), until: stands.until, stands }
@@ -193,10 +200,9 @@ export class StandsLook {
     if (this.#store.held(chat.id))
       return as('paused', this.#known.held?.what ?? 'Paused by you, until you resume it', opensTask(chat))
     const account = this.#store.getAccount(last.accountId)
-    // In the place of a key that Vecdo took by itself, the first login that has something left again goes on there.
     const isHeld = isPaused(account, this.#now)
     const isTaken = this.#store.keyCame(chat.id, account.id) === 'itself' && !isHeld
-    const others = isTaken ? mayTakeOver(this.#store, chat.id, account, last.model) : []
+    const others = isTaken ? this.#inPlaceOf(account, chat, last.model) : []
     const unticked = untickedKey(this.#store, chat.id, account)
     const keys = unticked ? [] : [account.id]
     // What is kept for the user holds back such a login, and not the account with which it hears of its own tasks.
@@ -209,6 +215,15 @@ export class StandsLook {
     if (isHeld) return as('paused', `You paused ${labelOf(account)}`, ACCOUNTS)
     const why = unticked.why.replace(`"${account.label}"`, () => labelOf(account))
     return as('needs', upperFirst(inLine(why, QUESTION)), BOT_SETTINGS)
+  }
+
+  /**
+   * The logins that go on in a chat in the place of a key that Vecdo took by itself, once the first of them has something
+   * left again or the user has not paused it any more.
+   */
+  #inPlaceOf(key: Account, { id }: Chat, model: string): Account[] {
+    const all = this.#store.listAccounts().map((account) => ({ ...account, pause: null }))
+    return mayTakeOver(this.#store, id, key, model, all).map((account) => this.#store.getAccount(account.id))
   }
 
   /** Whether a task has called the user itself with what it asks. While nobody asks them, that has called nobody. */
@@ -297,8 +312,8 @@ export class StandsLook {
     if (known) return known
     this.#waitedFor.set(pull.url, null)
     const chat = this.#store.listChats(pull.workspaceId).at(-1)
-    let stands = chat && this.#known.stateOf?.(chat) ? this.#ofAnother(chat, pull) : undefined
-    if (!stands) stands = this.#goesIn(pull, true)
+    let stands = chat && this.#isStateOf(pull, chat) ? this.#ofAnother(chat, pull) : undefined
+    if (!stands) stands = this.#goesIn(pull, !chat || !this.#isUnasked(chat.id))
     else if (stands.is === 'look') {
       // What is wrong with the pull request itself it says in fewer words.
       const { is, what } = this.#goesIn(pull, true)
@@ -306,6 +321,18 @@ export class StandsLook {
     }
     this.#waitedFor.set(pull.url, stands)
     return stands
+  }
+
+  /**
+   * Whether the state of a task says something of this one of its pull requests. It goes by the one that holds the task up
+   * most, and where that is another one, what is wrong with that or runs there holds this one up in nothing.
+   */
+  #isStateOf({ url, workspaceId }: KnownPull, chat: Chat): boolean {
+    const state = this.#known.stateOf?.(chat)
+    const shown = this.#known.pulls.list.find((one) => one.workspaceId === workspaceId)
+    if (!state || !shown || shown.url === url || chat.status !== 'finished') return state !== undefined
+    if (state.is === 'problem') return shown.state !== 'red' && !shown.conflicts
+    return state.waitsFor !== 'checks' && state.waitsFor !== 'pull'
   }
 
   /** Those that ended, and those that GitHub is still asked about: of a task that was put away nobody asks any more. */
@@ -661,6 +688,12 @@ const inWords = ({ is, what, detail }: StepStands): string =>
 const isWrong = ({ is }: StepNow) => is === 'stuck' || is === 'look'
 /** Whether something goes on there by itself now. */
 export const isMoving = ({ is }: StepNow): boolean => is === 'works' || is === 'checks'
+/**
+ * Whether the user paused only the account with which a task works, or with which it would hear of others. That says
+ * nothing of the task, so it holds back no word of what failed or needs them beside it.
+ */
+export const isByAccount = ({ is, what, opens }: StepStands): boolean =>
+  is === 'paused' && (what === WITH_ACCOUNT || opens?.kind === 'accounts')
 /** Whether all that is left is that somebody merges it. */
 const isMerge = (stands: StepStands | undefined) => stands?.is === 'needs' && stands.opens?.kind === 'pull'
 /** What counts more than what the bot wrote of a step. */

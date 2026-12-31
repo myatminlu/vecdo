@@ -191,6 +191,46 @@ test('what the user stopped or paused is told as theirs and never as a problem, 
   expect(held.told()).toHaveLength(1)
 })
 
+test('a clock that was ahead and was set back loses no word of a goal, and tells none twice', () => {
+  const { did, turn, write, told, pass, id, clock, known } = world()
+  const AHEAD = 30 * DAY
+  const words = 'Needs a look: “The tests” · finished, but its last checks did not pass'
+  const stuck = [`stuck: Nothing has gone on here for 51 min. ${words}.`]
+  const page = did('Page', ...PASSED)
+  clock.now += AHEAD
+  known.awakeSince = clock.now
+  const red = did('Red', ...FAILED)
+  write('# Shop', `- [ ] The tests (${id(red)})`, `- [ ] The page (${id(page)})`)
+  // Everything was paused then, too.
+  known.held = { what: 'Paused by you, until you resume it', at: null }
+  expect(told()).toEqual([])
+  known.held = null
+  clock.now -= AHEAD
+  // Nobody knows any more when that was, so its hour begins with the first look after that.
+  expect(told()).toEqual([])
+  pass(49 * MINUTE)
+  expect(told()).toEqual([])
+  pass(2 * MINUTE)
+  expect(told()).toEqual(stuck)
+  pass(DAY)
+  expect(told()).toEqual([])
+  // It was told while the clock was ahead, which says it no second time, and then something went on again.
+  clock.now += AHEAD
+  turn(red.chatId, ...FAILED)
+  pass(51 * MINUTE)
+  expect(told()).toEqual(stuck)
+  clock.now -= AHEAD
+  expect(told()).toEqual([])
+  pass(DAY)
+  expect(told()).toEqual([])
+  turn(page.chatId, ...PASSED)
+  expect(told()).toEqual([])
+  pass(51 * MINUTE)
+  expect(told()).toEqual(stuck)
+  pass(DAY)
+  expect(told()).toEqual([])
+})
+
 /** A world in which nothing has moved in some turns since a time. */
 function quietWorld() {
   const quiet = new Map<string, number>()

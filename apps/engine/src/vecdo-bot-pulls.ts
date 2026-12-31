@@ -53,7 +53,7 @@ const holdsUp = ({ state, conflicts }: BotPull): number =>
  * Those of a task as they count for it: the open ones, first what holds it up most and then the oldest, so that one that is
  * green never hides one that failed, and then the others, the last one that ended first.
  */
-function inOrder(pulls: readonly KnownPull[]): KnownPull[] {
+export function inOrder(pulls: readonly KnownPull[]): KnownPull[] {
   const open = pulls.filter((pull) => !isOver(pull)).toSorted((a, b) => holdsUp(a) - holdsUp(b) || a.number - b.number)
   const over = pulls.filter(isOver).toSorted((a, b) => b.since - a.since || b.number - a.number)
   return [...open, ...over]

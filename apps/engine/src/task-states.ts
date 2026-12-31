@@ -504,7 +504,10 @@ class Look {
     return wake ? this.#is('watches', wake.createdAt, 'Hears soon how its tasks went', { waitsFor: 'tasks' }) : null
   }
 
-  /** What is open in the tasks of a main chat that has ended its own turn. `null`: nothing. */
+  /**
+   * What is open in the tasks of a main chat that has ended its own turn, which `waitsFor` says, also where one of them is
+   * stopped by a problem. `null`: nothing.
+   */
   #below(chat: Chat, at: number, more: Partial<TaskState>): TaskState | null {
     const tasks = this.#tasksOf(chat)
     const of = (...is: TaskIs[]) => tasks.filter((task) => is.includes(task.is)).length
@@ -517,8 +520,8 @@ class Look {
       paused > 0 && `${paused} paused`,
     ].filter((part) => part !== false)
     const words = `${goOn > 0 ? '' : `Of its ${count(tasks.length, 'task')}, `}${what.join(', ')}`
-    if (goOn + need > 0) return this.#is('watches', at, words, { waitsFor: 'tasks', ...more })
-    return this.#is(problem > 0 ? 'problem' : 'paused', at, words, more)
+    const is = goOn + need > 0 ? 'watches' : problem > 0 ? 'problem' : 'paused'
+    return this.#is(is, at, words, { waitsFor: 'tasks', ...more })
   }
 
   /**

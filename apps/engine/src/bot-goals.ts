@@ -20,7 +20,7 @@ import {
 } from '@vecdo/protocol'
 import { openAsks, stillOpen } from './asks.ts'
 import { plain, reportOf, wordsOf } from './goal-report.ts'
-import { firstOf, isMoving, StandsLook } from './goal-stands.ts'
+import { firstOf, isByAccount, isMoving, StandsLook } from './goal-stands.ts'
 import { isUnderWay, type Member, membersOf } from './managing.ts'
 import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } from './store.ts'
 import { type Mark, readStep } from './todo-marks.ts'
@@ -95,6 +95,8 @@ const MOST_KNOWN = 200
 /** How far back a check is looked for that passed. */
 const TURNS_BACK = 30
 const TITLE = 200
+/** What was written down as farther ahead than this was so while the clock was wrong. That of GitHub may be a little ahead. */
+const AHEAD_MS = 10 * 60_000
 /** So many letters of a step name it, when it goes on after them. */
 export const STEP_LETTERS = 12
 
@@ -355,7 +357,7 @@ export class BotGoals {
       return workspace && this.#stands(chat, workspace, false, pull, known, now).now.stands
     })
     this.#how = how
-    const list = this.#store.getGoals()?.list ?? []
+    const list = (this.#store.getGoals()?.list ?? []).map((goal) => byClock(goal, now))
     const pulls = new Map(known.pulls.list.map((pull) => [pull.workspaceId, pull]))
     /** The tasks of the steps that are still to be done. */
     const next = new Set(
@@ -373,9 +375,8 @@ export class BotGoals {
       const steps = looked.map(({ step }, index) =>
         how.withStands(step, looked[index]?.all ?? [], one.steps[index]?.now.stands, one.gone !== null),
       )
-      const cameAt = steps.map((step) => Math.min(how.cameAt(step), now))
-      const wentOn = Math.max(one.wentOn ?? 0, ...looked.map(({ movedAt: at }) => at), ...cameAt)
-      const goal = { ...one, steps, wentOn }
+      const times = [...looked.map(({ movedAt: at }) => at), ...steps.map((step) => how.cameAt(step))]
+      const goal = { ...one, steps, wentOn: Math.max(one.wentOn ?? 0, ...times.map((at) => asOf(at, now))) }
       const all = looked.map((step) => step.all)
       return { all, ...this.#standsNow(goal, all, known, now) }
     })
@@ -405,8 +406,7 @@ export class BotGoals {
   #stillSince(goal: KnownGoal, states: readonly StepNow[], known: GoalsKnown, now: number): number {
     if (movesOf(goal, states, known).isHeld || this.#how?.isHeld(goal.steps)) this.#heldAt.set(goal.id, now)
     const heldAt = this.#heldAt.get(goal.id) ?? 0
-    // Of a clock that was set back since, it says nothing.
-    return Math.max(movedAt(goal), heldAt <= now ? heldAt : 0, known.awakeSince)
+    return Math.max(movedAt(goal), asOf(heldAt, now), asOf(known.awakeSince, now))
   }
 
   #step(
@@ -534,9 +534,10 @@ export class BotGoals {
     }
     if (this.#store.wasUndone(chat.id)) return step('look', 'What it changed was undone')
     if (this.#leads.has(chat.id) && isUnderWay(this.#store, { chat, workspace })) {
-      // One that only waits for the user, or in which nothing moves, is no work, and shows so itself.
+      // One that only waits for the user, or in which nothing moves, is no work, and shows so itself. Nor does news that it
+      // may not hear for long hide that its own pull request was closed.
       const isWoken = () => this.#store.listWakes({ chatId: chat.id, status: ['waiting'] }).length > 0
-      if (parts.some(({ all }) => all.some(isMoving)) || isWoken()) {
+      if (parts.some(({ all }) => all.some(isMoving)) || (pull?.state !== 'closed' && isWoken())) {
         return step('works', 'Its tasks go on', turn.createdAt)
       }
     }
@@ -743,15 +744,29 @@ type GoalEvent = Extract<TurnEvent, { type: 'goal' }>
 const isWithin = (turns: string | null, before: string) =>
   (turns ?? '').split(' ').every((id) => before.split(' ').includes(id))
 
+/** When something was, by the clock of now. 0: it was written down while that was ahead, so nobody knows. */
+const asOf = (at: number, now: number) => (at > now + AHEAD_MS ? 0 : Math.min(at, now))
+
+/**
+ * A goal by the clock of now. What was written down in it while that was ahead counts as from the first look after it was
+ * put right, so that an hour begins then in which something may go on, and what was told by then is not told again.
+ */
+function byClock(goal: KnownGoal, now: number): KnownGoal {
+  const times = ['moved', 'wentOn', 'saidAt', 'stuckAt', 'stuckOn'] as const
+  const ahead = times.filter((time) => (goal[time] ?? 0) > now)
+  return { ...goal, ...Object.fromEntries(ahead.map((time) => [time, now])) }
+}
+
 /** When something last went on in a goal. That the computer slept, or that the bot looked at it, is nothing of it. */
 const movedAt = ({ moved, saidAt, wentOn }: KnownGoal) => Math.max(moved, saidAt ?? 0, wentOn ?? 0)
 
-/** How a task that another one split off stands, in the words for that one. */
+const BELOW = 'One of its tasks: '
+/** How a task that another one split off stands, in the words for that one. Its line says so once, however deep it is. */
 const ofTask = (now: StepNow): StepNow => {
-  const what = (words: string) => `One of its tasks: ${words}`
-  const { stands } = now
-  const said = stands?.is === 'look' ? { stands: { ...stands, what: what(lowerFirst(stands.what)) } } : {}
-  return { ...now, what: what(now.what), ...said }
+  const { stands, what } = now
+  const isUnsaid = stands?.is === 'look' && !stands.what.startsWith(BELOW)
+  const said = isUnsaid ? { stands: { ...stands, what: `${BELOW}${lowerFirst(stands.what)}` } } : {}
+  return { ...now, what: `${BELOW}${what}`, ...said }
 }
 
 /** A step of which nothing more is known than what is written down of it. */
@@ -842,9 +857,12 @@ function movesOf({ steps }: KnownGoal, states: readonly StepNow[], { held, probl
   // The bot sees to what failed once it can. What needs the user does not wait for that.
   const needsThem = steps.some(({ now: { stands } }) => stands?.is === 'needs')
   const isLater = !needsThem && (full !== null || (problem !== null && problem.until !== null))
-  // They stopped or paused it, or it asked them itself. What waits for a time or for something else hides nothing that
-  // failed or needs them beside it, so that counts only where nothing does (`StandsLook.isHeld`).
-  const isTheirs = waits.some(({ stands }) => !stands || stands.is === 'needs' || stands.is === 'paused')
+  // They stopped or paused it, or it asked them itself. What waits for a time or for something else, also for an account
+  // that they paused, hides nothing that failed or needs them beside it, so that counts only where nothing does
+  // (`StandsLook.isHeld`).
+  const isTheirs = waits.some(
+    ({ stands }) => !stands || stands.is === 'needs' || (stands.is === 'paused' && !isByAccount(stands)),
+  )
   return { goesOn, waits, full, isHeld: goesOn || held !== null || isTheirs || isLater }
 }
 
