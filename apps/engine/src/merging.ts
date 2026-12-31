@@ -26,8 +26,8 @@ export type NotMerged =
    * it was looked at on.
    */
   | { kind: 'fix'; merge: DeciderMerge | null; why: string; work: string; commit?: string }
-  /** The user decides, for `why`. `done`: it is merged already, so there is nothing to decide, and `work` says so. */
-  | { kind: 'left'; merge: DeciderMerge | null; why: string; work?: string; done?: boolean }
+  /** The user decides, for `why`. `done`: this one is merged already, so there is nothing to decide, and `work` says so. */
+  | { kind: 'left'; merge: DeciderMerge | null; why: string; work?: string; done?: Pick<Found, 'repo' | 'pr'> }
   /** No pull request into the main branch, like one into another branch or none yet: as if merging was not allowed. */
   | { kind: 'other'; why?: string; work?: string }
 
@@ -130,7 +130,7 @@ export class Merging {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #github: GitHub
-  readonly #ownBranches: Pick<OwnBranches, 'standsOn'>
+  readonly #ownBranches: Pick<OwnBranches, 'standsOn' | 'hasPushed'>
   readonly #green: Green
   readonly #localCi: LocalCi
   readonly #pollMs: number
@@ -151,7 +151,7 @@ export class Merging {
     store: Store
     workspaces: Workspaces
     github: GitHub
-    ownBranches: Pick<OwnBranches, 'standsOn'>
+    ownBranches: Pick<OwnBranches, 'standsOn' | 'hasPushed'>
     green: Green
     localCi: LocalCi
     /** Shorter in tests. */
@@ -173,9 +173,11 @@ export class Merging {
   /**
    * The pull request of the task of `turn` that may be verified for a merge into the main branch, else why not. It is that
    * of the branch that Vecdo made for the task, or, where its folder stands on another one that the engine saw it make
-   * (own-branches.ts), like for what comes after the first was merged, the one of that.
+   * (own-branches.ts), like for what comes after the first was merged, the one of that. `named`: the number of the one
+   * that is asked for. Where that of its branch is not open, this is the task's own too, when the task itself pushed the
+   * branch of it, while its folder stayed on the one before.
    */
-  async find(turn: Turn): Promise<Found | NotMerged> {
+  async find(turn: Turn, named: number | null = null): Promise<Found | NotMerged> {
     const left = (why: string): NotMerged => ({ kind: 'left', merge: null, why })
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const workspace = this.#store.getWorkspace(workspaceId)
@@ -191,14 +193,19 @@ export class Merging {
     let found: [Awaited<ReturnType<GitHub['repository']>>, PullRequest | null, string]
     /** Why the pull request of the branch that the task made is not told as its own. */
     let notOwn: string | null = null
+    /** The one that is asked for, from a branch that the task only pushed. */
+    let pushed: PullRequest | null = null
     try {
       const [repository, login, next] = await Promise.all([
         this.#github.repository(repo),
         this.#github.login(),
         other?.since ? this.#github.pullRequestOf(repo, other.branch) : null,
       ])
-      if (other && next) notOwn = await this.#notOwn(repo, next, other, login)
-      found = [repository, next ?? (await this.#github.pullRequestOf(repo, workspace.branch)), login]
+      const pr = next ?? (await this.#github.pullRequestOf(repo, workspace.branch))
+      if (named !== null && pr?.state !== 'OPEN' && pr?.number !== named)
+        pushed = await this.#pushed(turn, repo, named, login)
+      if (other && next && !pushed) notOwn = await this.#notOwn(repo, next, other, login)
+      found = [repository, pushed ?? pr, login]
     } catch (error) {
       return left(`GitHub could not be asked: ${messageOf(error)}`)
     }
@@ -206,17 +213,18 @@ export class Merging {
     const [{ defaultBranch: base, methods }, pr, login] = found
     // None yet, or into another branch: like without the switch, the merge asks the user.
     if (!pr) return { kind: 'other', why: 'The task has no pull request.', work: OPEN_FIRST }
-    const branch = other?.branch === pr.headRefName ? other.branch : workspace.branch
+    const branch = pushed?.headRefName ?? (other?.branch === pr.headRefName ? other.branch : workspace.branch)
     if (pr.state === 'OPEN' && pr.baseRefName !== base)
       return { kind: 'other', why: `Pull request #${pr.number} goes into ${pr.baseRefName}, not into ${base}.` }
     if (pr.state === 'MERGED') {
       const why = `Pull request #${pr.number} is merged already.`
       // Its work went on on another branch: that is what it wants merged now.
-      if (other && branch !== other.branch) {
+      if (other && !pushed && branch !== other.branch) {
         if (other.since) return { kind: 'other', why: `${why} ${other.branch} has none yet.`, work: OPEN_FIRST }
         return left(`${why} Its folder is on ${other.branch} now, and Vecdo did not see the task make that branch.`)
       }
-      return { kind: 'left', merge: null, why, work: isMergedAlready(pr.number, pr.baseRefName), done: true }
+      const work = isMergedAlready(pr.number, pr.baseRefName)
+      return { kind: 'left', merge: null, why, work, done: { repo, pr } }
     }
     if (pr.state === 'CLOSED') return left(`Pull request #${pr.number} is closed.`)
     if (pr.isCrossRepository || pr.headRefName !== branch)
@@ -247,6 +255,21 @@ export class Merging {
     ])
     if (since && made && made.at >= since && made.by === login && opened && opened >= since) return null
     return `Vecdo cannot tell from GitHub that the task made the branch ${branch} of pull request #${pr.number} itself.`
+  }
+
+  /**
+   * The pull request of this number, where the task made its branch on the server itself with a push, else `null`: GitHub
+   * says when that was and by whom, and the engine saw what the task ran in that moment.
+   */
+  async #pushed(turn: Turn, repo: string, number: number, login: string): Promise<PullRequest | null> {
+    const pr = await this.#github.pullRequestOf(repo, number)
+    if (!pr || pr.isCrossRepository) return null
+    const [made, opened] = await Promise.all([
+      this.#github.branchMade(repo, pr.headRefName),
+      this.#github.openedAt(repo, number),
+    ])
+    const isSince = made?.by === login && opened !== null && opened >= made.at
+    return isSince && this.#ownBranches.hasPushed(turn, pr.headRefName, made.at) ? pr : null
   }
 
   /**

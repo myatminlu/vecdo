@@ -573,6 +573,8 @@ interface WroteIn {
 }
 /** So many of the last steps of an agent are looked through for what it did since something (`didSince`). */
 const DID_STEPS = 400
+/** For so long at most a command ran before the time at which somebody wants to know what ran, and after it. */
+const RAN_MS = 6 * 60 * 60_000
 /** So many orders to finish everything are remembered, more than are given while their words count. */
 const ORDERS_KEPT = 50
 /** A little longer than words of the user count (their-words.ts), and of so many older turns the answers, in as many chats. */
@@ -4748,6 +4750,39 @@ export class Store {
         ? [{ kind: event.kind, title: event.title }]
         : [],
     )
+  }
+
+  /**
+   * The commands of the agents of a task that ran at some moment between two times, and ended well, as the engine saw each
+   * begin and end.
+   */
+  ranBetween(workspaceId: string, from: number, until: number): string[] {
+    const isOf = (type: TurnEvent['type']) => sql`${events.event} like ${`{"type":"${type}"%`}`
+    const steps = this.#db
+      .select({ chatId: events.chatId, at: events.at, event: events.event })
+      .from(events)
+      .innerJoin(chats, eq(events.chatId, chats.id))
+      .where(
+        and(
+          eq(chats.workspaceId, workspaceId),
+          gte(events.at, from - RAN_MS),
+          lte(events.at, until + RAN_MS),
+          or(and(isOf('tool.started'), lte(events.at, until)), isOf('tool.finished')),
+        ),
+      )
+      .orderBy(asc(events.chatId), asc(events.seq))
+      .all()
+    // Another run of a CLI may name its steps the same, so an end is that of the last one of its name before.
+    const begun = new Map<string, string>()
+    return steps.flatMap(({ chatId, at, event }) => {
+      if (event.type !== 'tool.started' && event.type !== 'tool.finished') return []
+      const step = JSON.stringify([chatId, event.id])
+      const line = begun.get(step)
+      begun.delete(step)
+      if (event.type === 'tool.finished') return line !== undefined && event.ok && at >= from ? [line] : []
+      if (event.kind === 'command') begun.set(step, event.title)
+      return []
+    })
   }
 
   /** What a chat says already that went on because the user had asked for it (`did` of a notice), since a time. */

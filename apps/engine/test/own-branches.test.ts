@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import type { ToolKind } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { OwnBranches } from '../src/own-branches.ts'
-import type { Store } from '../src/store.ts'
+import { Store } from '../src/store.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // Which branches the engine tells as made by a task itself, by git alone.
@@ -23,6 +25,8 @@ function tasks() {
     { id: 'other', path: '/nowhere', branch: 'vecdo/other' },
   ]
   let rows: Row[] = []
+  /** What its agent ran, and when. */
+  const ran: { line: string; from: number; until: number }[] = []
   const store = {
     getChat: (id: string) => ({ workspaceId: id }),
     getWorkspace: (id: string) => workspaces.find((one) => one.id === id),
@@ -35,6 +39,8 @@ function tasks() {
     keepOwnBranches: (id: string, there: string[]) => {
       rows = rows.filter(({ workspaceId, branch }) => workspaceId !== id || there.includes(branch))
     },
+    ranBetween: (id: string, from: number, until: number) =>
+      ran.flatMap((one) => (id === 'task' && one.from <= until && one.until >= from ? [one.line] : [])),
   } as unknown as Store
   const own = new OwnBranches(store)
   let turns = 0
@@ -48,7 +54,10 @@ function tasks() {
     expect(await own.standsOn(now)).toEqual(during)
     return during && { branch: during.branch, isOwn: during.since !== null }
   }
-  return { repository, folder, workspaces, turn, addRow: (row: Row) => void rows.push(row), rows: () => rows }
+  /** Whether a branch that was made on the server at this time is one that the task pushed. */
+  const hasPushed = (branch: string, at: number) => own.hasPushed({ chatId: 'task' }, branch, at)
+  const addRow = (row: Row) => void rows.push(row)
+  return { repository, folder, workspaces, turn, addRow, rows: () => rows, ran, hasPushed }
 }
 
 test('a branch that the task made in a turn is its own from then on, until it is gone', async () => {
@@ -104,4 +113,97 @@ test('what was there before, is shared, or is of somebody else is never told as 
     })
   expect(rows().filter(({ workspaceId }) => workspaceId === 'task')).toEqual([])
   expect(workspaces).toHaveLength(2)
+})
+
+test('a branch that the task only pushed is its own where a command of it did that when the server says it was made', () => {
+  const { ran, hasPushed, addRow } = tasks()
+  const MINUTE = 60_000
+  const at = 100 * MINUTE
+  /** Whether this line, which ran for a minute then, made the branch. */
+  const makes = (line: string, branch = 'next', when = at) => {
+    ran.splice(0, ran.length, { line, from: at - MINUTE / 2, until: at + MINUTE / 2 })
+    return hasPushed(branch, when)
+  }
+  for (const line of [
+    'git push origin HEAD:refs/heads/next',
+    'git push -u origin HEAD:next 2>&1 | tail -5',
+    'git push origin next',
+    'cd shop && git -C . push origin work:next',
+    'git commit -qm "Work" && git push origin HEAD:refs/heads/next && gh pr create --base main --head next --fill',
+  ])
+    expect([line, makes(line)]).toEqual([line, true])
+  for (const line of [
+    // Another one, none that it names, or nothing that is pushed.
+    'git push origin HEAD:refs/heads/nexts',
+    'git push origin HEAD:refs/heads/x/next',
+    'git push origin HEAD:refs/tags/next',
+    'git push origin HEAD',
+    'git push origin :next',
+    'git push origin "HEAD:$NAME"',
+    'git push --all origin',
+    'git fetch origin next',
+    'gh pr create --base main --head next --fill',
+    'echo "git push origin HEAD:refs/heads/next"',
+  ])
+    expect([line, makes(line)]).toEqual([line, false])
+  // Made before the command began, or after it ended.
+  const push = (branch: string) => `git push origin HEAD:refs/heads/${branch}`
+  expect(makes(push('next'), 'next', at - MINUTE)).toBe(false)
+  expect(makes(push('next'), 'next', at + MINUTE)).toBe(false)
+  // One that others work on too, or that is of another task.
+  addRow({ workspaceId: 'other', path: '/nowhere', branch: 'of-other', since: 1 })
+  for (const branch of ['main', 'dev', 'release/2', 'vecdo/other', 'of-other'])
+    expect([branch, makes(push(branch), branch)]).toEqual([branch, false])
+})
+
+test('what a task ran at a moment is each command of it that had begun by then, and ended well after it', () => {
+  let now = new Date(2026, 11, 31, 12).getTime()
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  onTestFinished(() => void vi.restoreAllMocks())
+  const store = new Store(join(temporaryFolder(), 'vecdo.db'))
+  onTestFinished(() => store.close())
+  const place = { path: '/tmp/shop', branch: 'main' }
+  const project = store.addProject({ id: randomUUID(), name: 'shop', git: true, ...place } as never)
+  const login = { id: randomUUID(), family: 'claude', label: 'Work', home: '/tmp/work' }
+  const accountId = store.addAccount(login as never).id
+  const task = (name: string) => {
+    const workspaceId = randomUUID()
+    const folder = { name, branch: `vecdo/${name}`, path: `/tmp/${name}` }
+    store.addWorkspace({ id: workspaceId, projectId: project.id, ...folder, base: null, copy: false } as never)
+    const agent = () => {
+      const chatId = store.createChat({ id: randomUUID(), workspaceId, title: name }).id
+      return store.startTurn({ id: randomUUID(), chatId, accountId, model: 'opus', text: 'Go' } as never)
+    }
+    return { workspaceId, agent }
+  }
+  const own = task('own')
+  const [one, two, other] = [own.agent(), own.agent(), task('other').agent()]
+  const begins = (turn: typeof one, id: string, title: string, kind: ToolKind = 'command') =>
+    store.append(turn, { type: 'tool.started', id, kind, title })
+  const ends = (turn: typeof one, id: string, ok = true) => store.append(turn, { type: 'tool.finished', id, ok })
+  const SECOND = 1_000
+  // Of each run of a CLI the steps may be called the same.
+  begins(one, 'a', 'over before')
+  now += SECOND
+  ends(one, 'a')
+  now += 30 * SECOND
+  begins(one, 'a', 'git push')
+  begins(one, 'b', 'failed')
+  begins(one, 'c', 'shop.ts', 'edit')
+  begins(one, 'd', 'never ends')
+  begins(two, 'a', 'beside it')
+  begins(other, 'a', 'of another task')
+  now += 30 * SECOND
+  const at = now
+  now += 30 * SECOND
+  begins(two, 'b', 'began after')
+  for (const id of ['a', 'c']) ends(one, id)
+  ends(one, 'b', false)
+  for (const id of ['a', 'b']) ends(two, id)
+  ends(other, 'a')
+  const ran = (from: number, until: number) => store.ranBetween(own.workspaceId, from, until).toSorted()
+  expect(ran(at, at)).toEqual(['beside it', 'git push'])
+  expect(ran(at - 60 * SECOND, at)).toEqual(['beside it', 'git push', 'over before'])
+  expect(ran(at, at + 60 * SECOND)).toEqual(['began after', 'beside it', 'git push'])
+  expect(ran(at + 60 * SECOND, at + 90 * SECOND)).toEqual([])
 })

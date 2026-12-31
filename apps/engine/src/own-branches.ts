@@ -6,12 +6,16 @@ import { readItself } from './own-files.ts'
 import { samePath } from './platform.ts'
 import { SHARED } from './policy.ts'
 import { execFile } from './processes.ts'
+import { isShared, pushWords } from './pushes.ts'
+import { stepsOf } from './steps.ts'
 import type { Store } from './store.ts'
 
 // Which branches a task made itself beside the one that Vecdo made for it, for the pull request that it opens after its
 // first one is merged. The engine sees it itself, by git before and after a turn, and never by what an agent says: a
 // branch that was not there when the turn began, neither here nor on a server as this repository knew it, on which the
-// folder of the task stands, and no other folder of the repository ever did. What it cannot tell is not the task's own.
+// folder of the task stands, and no other folder of the repository ever did. Or the folder stayed on the branch before, and
+// a command of the task pushed the new one in the moment in which GitHub says that it was made. What the engine cannot tell
+// is not the task's own.
 // It allows nothing: which pull request is the task's own is one thing of all that has to hold for a merge
 // (merging.ts, own-merges.ts), and GitHub has to say there too that the branch is not older than that turn.
 //
@@ -36,6 +40,8 @@ const NAMES = ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remote
 const HEAD = ['symbolic-ref', '--short', '--quiet', 'HEAD']
 /** The git folder of a folder itself, and the one that all folders of its repository share. */
 const FOLDERS = ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']
+/** So far the clock of this computer and that of GitHub, which leaves out parts of a second, may be from each other. */
+const CLOCKS_MS = 10_000
 /** The log of where a folder stood is read to its end, but no file that grew without one. */
 const MOST_OF_LOG = 32 * 1024 * 1024
 
@@ -82,6 +88,17 @@ export class OwnBranches {
     return { branch, since: own?.since ?? null }
   }
 
+  /**
+   * Whether the task of a turn made a branch on the server itself, at a time that GitHub says, without going onto it: a
+   * command of its agent ran then and ended well, and its words push exactly this name.
+   */
+  hasPushed({ chatId }: Pick<Turn, 'chatId'>, branch: string, at: number): boolean {
+    const { workspaceId } = this.#store.getChat(chatId)
+    if (isShared(branch) || this.#isOfAnother(workspaceId, branch)) return false
+    const ran = this.#store.ranBetween(workspaceId, at - CLOCKS_MS, at + CLOCKS_MS)
+    return ran.some((line) => branchesPushedBy(line).includes(branch))
+  }
+
   /** Writes down the branch on which the folder stands, when the task made it in this turn. */
   async #look(turnId: string): Promise<void> {
     const start = this.#starts.get(turnId)
@@ -101,6 +118,14 @@ export class OwnBranches {
     )
   }
 }
+
+/** The branches that the words of a line push. One that names none, or that Vecdo cannot read word by word, has none. */
+const branchesPushedBy = (line: string): string[] =>
+  stepsOf(line, null).flatMap(({ call }) => {
+    const [program, what, ...words] = call.split('\0')
+    const pushed = program === 'git' && what === 'push' ? pushWords(words) : null
+    return (pushed?.specs ?? []).flatMap(({ to, isTag }) => (to === null || isTag ? [] : [to]))
+  })
 
 /** The branch that a folder stands on, `null` for none, and for a name that a program would read as an option. */
 export async function branchOf(folder: string): Promise<string | null> {

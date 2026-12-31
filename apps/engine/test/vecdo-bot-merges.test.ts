@@ -8,12 +8,14 @@ import { logOf } from './full-permission-setup.ts'
 import { temporaryFolder, textOf } from './helpers.ts'
 import {
   answers,
+  at,
   CI,
   CI_FILE,
   commit,
   DONE,
   git,
   MERGE,
+  madeAt,
   NOTES,
   type Plan,
   REPO,
@@ -1159,6 +1161,75 @@ test('a pull request from another branch is not its own where Vecdo did not see 
   github({ made: {} })
   expect(await world.does(`run ${whole(head)}`)).toContain(SET_ASIDE)
   expect((await rowOf(world, whole(head))).why).toBe(notTold('unsaid'))
+  expect(merged()).toHaveLength(1)
+})
+
+test('the next pull request of a task that stayed on its branch and only pushed the new one is found by its number', async () => {
+  const { plan, opens, merged, does, path, first } = await second()
+  const stays = { begins: () => {} }
+  const push = (name: string) => `run git push origin HEAD:refs/heads/${name} 2>&1 | tail -3`
+  plan.checks.push(says('yes'))
+  const one = await opens('cart', () => [push('cart'), `run ${NEXT}`], stays)
+  expect(one.said).not.toContain('merged into main already')
+  expect(one.said).toContain('Vecdo has merged pull request #13 into main itself')
+  // In a later turn too, and nothing of what is checked is less for it.
+  const two = await opens('orders', () => [push('orders')], stays)
+  plan.checks.push(says('no'))
+  expect(await does(`run ${NEXT} --repo ${REPO} --merge --match-head-commit ${two.head}`)).toContain(SET_ASIDE)
+  plan.checks.push(says('yes'))
+  const three = await opens('sizes', () => [push('sizes')], stays)
+  expect(await does(`run ${NEXT}`)).toContain('Vecdo has merged pull request #13 into main itself')
+  expect(git(path, 'branch', '--show-current')).toBe(first)
+  expect(merged().map((call) => [call[2], call.at(-1)])).toEqual([
+    ['12', expect.any(String)],
+    ['13', one.head],
+    ['13', three.head],
+  ])
+})
+
+test('a pull request that the task did not open itself is never its own, whatever number its line names', async () => {
+  const world = await second()
+  const { plan, merged, github, path, does } = world
+  const head = commit(path, { 'cart.ts': 'export {}\n' })
+  /** Its agent asks for this one, of which GitHub says when its branch was made and by whom, in seconds from now. */
+  const asks = (way: string, name: string, { made = 0, opened = 1, by = 'me', number = 13 } = {}) => {
+    const now = Date.now()
+    const pr = { number: 13, title: name, headRefName: name, headRefOid: head, createdAt: at(now, opened) }
+    const same = { isDraft: false, author: { login: 'me' }, isCrossRepository: false, baseRefName: 'main' }
+    const stands = { state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }
+    github({
+      more: [{ ...pr, ...same, ...stands, url: `https://${REPO}/pull/13` }],
+      made: { [name]: madeAt(now + made * 1_000, by) },
+      ranAt: at(now, 60),
+    })
+    return `run gh pr merge ${number} ${way} --repo ${REPO} --match-head-commit ${head}`
+  }
+  plan.tasks.set('Ask for each', async function* (input, stopped) {
+    const lines = [
+      () => 'run git push origin HEAD:refs/heads/cart',
+      () => 'run git push origin HEAD:refs/heads/late — fails: rejected',
+      // It pushed no branch of this name, or not in the moment in which that was made, or somebody else made it, or the
+      // pull request is older.
+      () => asks('--merge', 'theirs'),
+      () => asks('--squash', 'cart', { made: -3_600 }),
+      () => asks('--rebase', 'cart', { by: 'you' }),
+      () => asks('-m', 'cart', { opened: -5 }),
+      () => asks('-r', 'late'),
+    ]
+    for (const line of lines)
+      for await (const event of uses(line())(input, stopped)) if (event.type !== 'turn.finished') yield event
+    yield { type: 'turn.finished' }
+  })
+  const said = await does('Ask for each')
+  expect(said).not.toContain('merged into main already')
+  // One that GitHub does not know.
+  world.clock.ahead += 11 * MINUTE
+  await does(asks('-s', 'cart', { number: 14 }))
+  const why = 'It names something else than its own pull request, #12, which is merged already.'
+  const rows = await listOf(world)
+  expect(rows.map((row) => [row.detail?.split(' ')[4], row.why]).toSorted()).toEqual(
+    ['--merge', '--rebase', '--squash', '-m', '-r', '-s'].map((way) => [way, why]),
+  )
   expect(merged()).toHaveLength(1)
 })
 

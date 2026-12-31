@@ -299,7 +299,7 @@ export class TheirMerges {
 
   /** Whether a pull request of the repository of the project is that of the task, also while its folder has more. */
   async #isOwn(turn: Turn, pr: PullRequest): Promise<boolean> {
-    const found = await this.#merging.find(turn)
+    const found = await this.#merging.find(turn, pr.number)
     if (found.kind === 'found') return found.pr.number === pr.number && found.head === pr.headRefOid
     const { branch } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
     return !pr.isCrossRepository && pr.headRefName === branch && pr.author === (await this.#github.login())

@@ -26,6 +26,7 @@ import {
   notUsedUp,
   PUSHED_MEANWHILE,
 } from './instructions.ts'
+import { DIGITS, isOf } from './letters.ts'
 import {
   type Found,
   type Green,
@@ -139,6 +140,14 @@ export function mergeIn(line: string, shell: Dialect): Asked | null {
   }
   const [way = null] = ways
   return { ...asked, way: ways.size === 1 ? way : null }
+}
+
+/** The number of the pull request that a line names, by itself or at the end of its address, `null` where it has none. */
+export function numberIn({ which }: Pick<Asked, 'which'>): number | null {
+  const last = which?.split('/').at(-1) ?? ''
+  const digits = last.startsWith('#') ? last.slice(1) : last
+  const number = isOf(digits, DIGITS) ? Number(digits) : 0
+  return number > 0 && Number.isSafeInteger(number) ? number : null
 }
 
 /** The line that merges what was found, and nothing else: in the way that the engine takes too, and exactly this commit. */
@@ -565,17 +574,19 @@ export class OwnMerges {
     const over = this.#over(turn, signal)
     if (over) return this.#not(asking, over, asked)
     if (!asked) return this.#not(asking, { why: 'Its line is more than one plain merge.', work: MERGE_ALONE }, asked)
-    const found = await this.#merging.find(turn)
+    const found = await this.#merging.find(turn, numberIn(asked))
+    const itsOwn = 'It names something else than its own pull request'
     if (found.kind !== 'found') {
       const { why = 'It has no pull request into the main branch.', work } = found
-      const done = found.kind === 'left' && found.done
-      return this.#not(asking, { why, work, done }, asked, { commit: found.kind === 'fix' ? found.commit : undefined })
+      const done = found.kind === 'left' ? found.done : undefined
+      // That this one is merged says nothing of another one that its line names.
+      if (done && !isAbout(asked, done))
+        return this.#not(asking, { why: `${itsOwn}, #${done.pr.number}, which is merged already.` }, asked)
+      const commit = found.kind === 'fix' ? found.commit : undefined
+      return this.#not(asking, { why, work, done: done !== undefined }, asked, { commit })
     }
     const { pr, base, head } = found
-    if (!isAbout(asked, found)) {
-      const why = `It names something else than its own pull request, #${pr.number}.`
-      return this.#not(asking, { why }, asked, { commit: head })
-    }
+    if (!isAbout(asked, found)) return this.#not(asking, { why: `${itsOwn}, #${pr.number}.` }, asked, { commit: head })
     // What they took off their list is not asked for in other words, like for the newest commit: that would put it there
     // again.
     const dropped = this.#dropped(turn, asked, found)
