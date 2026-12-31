@@ -18,6 +18,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { asksLeft, isLooked, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
+import type { Late } from './late-asks.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, isOver, nameOf } from './vecdo-bot-pulls.ts'
@@ -61,6 +62,8 @@ export interface StatesParts {
   stands: (turnId: string) => number | null
   /** Whether Vecdo goes on with a task by itself, or still finds that out (going-on.ts). */
   goesOn: (chatId: string) => 'yes' | 'finding' | 'no'
+  /** When a chat goes on with what its agent recommends of what it asks, and why the rest waits (late-asks.ts). */
+  late?: ((chat: Chat, log: ReadonlyMap<string, Standing>) => Late | null) | undefined
   /** How often it looks at all tasks, and how long what changed gathers before it does. */
   delays?: { tickMs?: number | undefined; soonMs?: number | undefined } | undefined
   now?: (() => number) | undefined
@@ -537,8 +540,10 @@ class Look {
     if (who) return this.#said(chat.id, this.#is('watches', at, LOOKS_FIRST[who], { waitsFor: who, detail }))
     const what = hands ? 'Waits for something that only you can do' : asksWords(asks.length)
     const waitsFor: WaitsFor = hands ? 'you' : 'answer'
-    const how = { waitsFor, detail, asks: { count: asks.length, at } }
-    return this.#said(chat.id, this.#is('needs', at, what, how))
+    // They may answer, and nothing stands still until they do, but for what says why it waits.
+    const late = this.#facts.late?.(chat, this.#log()) ?? {}
+    const how = { waitsFor, detail, asks: { count: asks.length, at }, ...late }
+    return this.#said(chat.id, this.#is('needs', at, what, { ...how, ...(late.goesOn && { until: late.goesOn.at }) }))
   }
 
   /**

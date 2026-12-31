@@ -112,6 +112,7 @@ import {
   type VecdoBot,
   VOICE_DEFAULTS,
   type Way,
+  type WentOn,
   WORDS,
   type Woke,
   type Workspace,
@@ -152,6 +153,7 @@ import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import { deciderLeaves, isLeftToAgent } from './instructions.ts'
+import type { LateAsked } from './late-asks.ts'
 import { isKept } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
@@ -280,6 +282,8 @@ const GOALS = 'vecdoBotGoals'
 const ROUND = 'vecdoBotRound'
 const AFTER = 'vecdoBotAfter'
 const WAITS = 'vecdoBotWaits'
+/** Which chats asked something at the end of their last answer that may go on without the user (late-asks.ts). */
+const LATE_ASKED = 'lateAsked'
 /** The key of how long the microphone was open on the last day that it was, beside the settings. */
 const VOICE_DAY = 'voiceDay'
 /** What Vecdo knows of the Docker that it opened (`DockerKept`), so that a restart of the engine changes nothing. */
@@ -980,6 +984,16 @@ export class Store {
 
   setAfter(after: AfterState): void {
     this.#keep(AFTER, after)
+  }
+
+  /** What goes on without the user when they do not answer in time, by its chat (late-asks.ts). */
+  getLateAsked(): LateAsked {
+    const value = this.#db.select().from(settings).where(eq(settings.key, LATE_ASKED)).get()?.value
+    return (value as LateAsked | undefined) ?? {}
+  }
+
+  setLateAsked(asked: LateAsked): void {
+    this.#keep(LATE_ASKED, asked)
   }
 
   /** What Vecdo Bot waits for (bot-waits.ts). */
@@ -3551,6 +3565,7 @@ export class Store {
     quote: Quote | null = null,
     letDo: LetDo | null = null,
     passes: readonly PassedOn[] = [],
+    wentOn: WentOn | null = null,
   ): Turn {
     const byDecider = by === 'decider'
     const { workspaceId, lastTurn: before } = this.getChat(chatId)
@@ -3583,6 +3598,7 @@ export class Store {
         // Only Vecdo wakes a chat: never marked on what anybody else wrote.
         ...(by === 'vecdo' && woke ? { woke } : {}),
         ...(by === 'letDo' && letDo ? { letDo } : {}),
+        ...(by === 'vecdo' && wentOn ? { wentOn } : {}),
         // What Vecdo Bot writes, and what the user only said, is marked like what another task writes: nothing takes it
         // for words that the user wrote.
         ...(by === 'task' || by === 'bot' || by === 'voice' ? { byTask: true } : {}),
@@ -5156,7 +5172,7 @@ export class Store {
     const hasAll = (text: string | null) => words.every((word) => text?.toLowerCase().includes(word.toLowerCase()))
     return [
       ...turnRows.flatMap(({ turn, workspace }) => [
-        // Not what Vecdo wrote to wake a chat, in which tasks are quoted, or of a step of the list: nobody asked that.
+        // Not what Vecdo wrote itself, like to wake a chat, in which tasks are quoted: nobody asked that.
         ...(hasAll(turn.text) && !this.begunByVecdo(turn.id)
           ? [
               {
@@ -5582,10 +5598,13 @@ export class Store {
     return this.startOf(turnId)?.woke ?? null
   }
 
-  /** Whether Vecdo wrote what a turn began with: news that woke the chat, or what the user let its task do. */
-  begunByVecdo(turnId: string): 'woke' | 'letDo' | null {
-    const { woke, letDo } = this.startOf(turnId) ?? {}
-    return woke ? 'woke' : letDo ? 'letDo' : null
+  /**
+   * Whether Vecdo wrote what a turn began with: news that woke the chat, what the user let its task do, or that it goes on
+   * because nobody answered what it asked.
+   */
+  begunByVecdo(turnId: string): 'woke' | 'letDo' | 'wentOn' | null {
+    const { woke, letDo, wentOn } = this.startOf(turnId) ?? {}
+    return woke ? 'woke' : letDo ? 'letDo' : wentOn ? 'wentOn' : null
   }
 
   /** Whether Vecdo Bot started a task: it wrote the first message there. */

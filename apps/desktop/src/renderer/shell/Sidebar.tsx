@@ -298,7 +298,7 @@ export const Sidebar = memo(function Sidebar({
             <MarkOrCheck
               workspaceId={workspace.id}
               chat={chat}
-              mark={<TaskMark is={left === undefined ? 'needs' : 'asks'} colour={colourOf(chat)} />}
+              mark={<TaskMark is={left === undefined ? 'needs' : markOf(chat)} colour={colourOf(chat)} />}
             />
           </span>
           <span className={styles.boxText}>

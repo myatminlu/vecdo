@@ -304,6 +304,30 @@ test('turned on, it goes on in the place of the user by its own judgment, and le
   expect(lefts(events)).toEqual([{ ...left, text: leftText(left) }])
 })
 
+test('what is left to the user only because it was not sure is told apart from what is theirs, also when asked again', async () => {
+  const { say, thought, settled, mode, plan } = await setup()
+  const read = { evidence: [{ claim: 'The project has a readme', source: 'nowhere.md:1' }] }
+  const items = (more: object = {}) => [
+    item('Which colour has the button', 'taste', 'grey', { confidence: 40, ...more }),
+    item('Which font', 'taste', 'Inter', { evidence: [], ...more }),
+    item('Where the logo goes', 'taste', 'left', { ...read, ...more }),
+    item('Delete the merged branches', 'data', 'yes', { confidence: 40, ...more }),
+    item('Which look', 'taste', 'the first', { confidence: 40, leave: 'you want to see it yourself.', ...more }),
+  ]
+  const unsure = async () => (await thought()).items?.map((one) => [one.leftToUser !== null, one.unsure === true])
+  const all = [true, true, true, false, false].map((is) => [true, is])
+  plan.next = { items: items() }
+  await mode('on')
+  await say('Build the page')
+  await settled(1)
+  expect(await unsure()).toEqual(all)
+  // Sure of all by then, it still leaves them, each for the reason from before.
+  plan.next = { items: items({ confidence: 99, evidence: item('', '', '').evidence }) }
+  await say('And the footer')
+  await settled(2)
+  expect(await unsure()).toEqual(all)
+})
+
 test('what it leaves to the user shows everything to decide at once, with Reply where the agent named it', async () => {
   const { say, thought, events, started, settled, mode, plan, told } = await setup()
   const status = {

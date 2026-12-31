@@ -725,6 +725,12 @@ function InOneProject({ settings, projects }: { settings: Settings; projects: re
   )
 }
 
+/** What becomes of a question that nobody answers in time, with full permission and without it. */
+const QUESTIONS_ALONE =
+  'When you do not answer in time, in the middle of its work or at the end of an answer. Where it recommends nothing, it decides that itself in the middle of its work, and waits for you at the end. A question is no permission: money, a merge, a release and what is deleted for good or sent to people stay yours.'
+const QUESTIONS_WAIT =
+  'When you do not answer a question in the middle of its work in time. What it asks at the end of an answer waits for you. A question is no permission: this never allows anything.'
+
 /**
  * When to ask: whether agents stop for the user at all, as the owner decided on 2026-12-25, and what they stop for when
  * they do. Losing data and spending money are always asked then.
@@ -801,7 +807,7 @@ export function WhenToAskPage({
         <SettingsList>
           <SettingsRow
             name="Go on with what the agent recommends after"
-            detail={`When you do not answer a question of an agent in time.${full ? ' Where it recommends nothing, it decides that itself.' : ''} A question is no permission: this never allows anything.`}
+            detail={full ? QUESTIONS_ALONE : QUESTIONS_WAIT}
             wrap
             control={
               <Choice

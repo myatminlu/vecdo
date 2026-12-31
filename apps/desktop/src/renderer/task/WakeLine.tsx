@@ -45,10 +45,24 @@ function VecdoMark() {
 
 /**
  * What Vecdo did itself, or told the agent, like what became of a question that nobody is asked now: a quiet line of its
- * own, never a message of the user. `more`: what it opens, like the whole command.
+ * own, never a message of the user. `more`: what it opens, like the whole command. `shows`: it is open until they fold it.
  */
-export function VecdoLine({ title, words, at, more }: { title?: string; words: string; at: number; more?: ReactNode }) {
-  const [open, setOpen] = useState(false)
+export function VecdoLine({
+  title,
+  words,
+  at,
+  more,
+  shows = false,
+}: {
+  title?: string
+  words: string
+  at: number
+  more?: ReactNode
+  shows?: boolean
+}) {
+  /** As they left it. */
+  const [left, setLeft] = useState<boolean | null>(null)
+  const open = left ?? shows
   return (
     <div className={styles.wake} data-copy-text={title ? `${title} · ${words}` : words}>
       <button
@@ -56,7 +70,7 @@ export function VecdoLine({ title, words, at, more }: { title?: string; words: s
         className={styles.lineOfWords}
         aria-expanded={more ? open : undefined}
         disabled={!more}
-        onClick={() => setOpen(!open)}
+        onClick={() => setLeft(!open)}
       >
         <VecdoMark />
         <span className={styles.wraps}>

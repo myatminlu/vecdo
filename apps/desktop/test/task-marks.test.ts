@@ -71,7 +71,7 @@ function task(title: string, state: TaskState | undefined, fields: Partial<Chat>
   return { workspace, chat }
 }
 
-const MARKS: MarkIs[] = ['works', 'next', 'needs', 'asks', 'watches', 'problem', 'paused', 'stopped', 'done']
+const MARKS: MarkIs[] = ['works', 'next', 'needs', 'asks', 'later', 'watches', 'problem', 'paused', 'stopped', 'done']
 
 test('each mark has a shape of its own and no word on it, and says what it is to the pointer and a screen reader', async () => {
   const shapes = new Set<string>()
@@ -117,6 +117,12 @@ test('what is left of a task is one line under its title, and nothing where its 
   expect([markOf(stood('waiting')), markOf(stood('finished', { state: merge }))]).toEqual(['needs', 'asks'])
   expect(markOf(stood('finished', { state: stands('needs', { waitsFor: 'step' }) }))).toBe('asks')
   expect(markOf(stood('failed', { state: stands('needs', { waitsFor: 'you' }) }))).toBe('needs')
+  // One that goes on by itself where nobody answers has another mark, and says when.
+  const at = new Date(2026, 11, 30, 11, 12).getTime()
+  const later = stood('finished', { state: { ...merge, until: at, goesOn: { at, turnId: 't', asks: [1] } } })
+  expect([markOf(later), leftLine(later, now)]).toEqual(['later', { text: 'PR သေးသေး ဖွင့်မလား?', more: 2 }])
+  expect(standsWords(later, now)).toBe('Needs you, or goes on at 11:12 am: PR သေးသေး ဖွင့်မလား? +2')
+  expect(standsWords(later, at)).toBe('Needs you, or goes on by itself: PR သေးသေး ဖွင့်မလား? +2')
 })
 
 /** A sidebar with these tasks. `led`: those that Vecdo Bot leads. */

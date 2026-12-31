@@ -621,6 +621,7 @@ export class Decider {
       const named = point === null ? null : (points[point - 1] ?? null)
       const leave = item.leave ?? this.#keptMerge(ended, topic, merges)
       let left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, leave) : null
+      let unsure = left !== null && !this.#isTheirs(topic, leave)
       // What was left to the user stays theirs however often and in whatever words it is asked. What it answered is not
       // answered again where nothing was done since, but for a merge, which the engine verifies anew each time.
       const before =
@@ -630,8 +631,10 @@ export class Decider {
       if (left === null && before) {
         const merging = topic === 'merge' && merges && verifies
         left = before.leftToUser ?? (item.now && !merging ? ANSWERED_BEFORE : null)
+        unsure = before.unsure === true
       }
-      return { ...item, topic, evidence, leftToUser: left, user: null, agreed: null, point: named }
+      const why = unsure ? { unsure } : {}
+      return { ...item, topic, evidence, leftToUser: left, ...why, user: null, agreed: null, point: named }
     })
     // What it would do itself and is big is questioned first, all together. Thinking deeply, all of it.
     let council: DeciderCouncil | null = null
@@ -857,15 +860,21 @@ export class Decider {
     sure: number,
     leave: string | null = null,
   ): string | null {
-    if (NEVER.has(topic)) return 'production, deleting, money and access are always yours.'
-    if (this.#store.topicStates().find((state) => state.topic === topic)?.paused)
-      return 'you asked it to leave this kind of question to you.'
-    // The user said or decided that this one is theirs, which the Decider judged itself.
-    if (leave) return leave
+    const theirs = this.#isTheirs(topic, leave)
+    if (theirs) return theirs
     if (confidence < sure) return `it is ${confidence}% sure, and you asked for ${sure}%.`
     if (evidence.length === 0) return 'it gave no reasons that can be checked.'
     if (evidence.some(({ checked }) => checked === false)) return 'not all of its reasons could be found.'
     return null
+  }
+
+  /** Why only the user answers, however sure it is. `null`: it may, once it is. */
+  #isTheirs(topic: DeciderTopic, leave: string | null): string | null {
+    if (NEVER.has(topic)) return 'production, deleting, money and access are always yours.'
+    if (this.#store.topicStates().find((state) => state.topic === topic)?.paused)
+      return 'you asked it to leave this kind of question to you.'
+    // The user said or decided that this one is theirs, which the Decider judged itself.
+    return leave
   }
 
   /**

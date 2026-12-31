@@ -198,6 +198,32 @@ test('of a turn that ended the user hears once, by what is open in its task then
   expect(told({}, at(stands('problem')))).toEqual(['Login page stopped'])
 })
 
+test('a task that asks says when it goes on without the user, so that they know whether they have to hurry', () => {
+  const now = new Date(2026, 11, 31, 15, 30).getTime()
+  const goesOn = { at: now + 15 * 60_000, turnId: 'turn-1', asks: [1] }
+  const asks = (more: object, text = 'Which green?', count = 1) =>
+    changesOf(seen(), seen({ chats: [over({ ...asking(text, 5, count), ...more })] }), prefs(), now).show[0]
+  expect(asks({ goesOn }, 'Which green?', 3)).toMatchObject({
+    ...{ id: 'asks:chat-1:5', title: 'Login page asks you', sound: true },
+    body: 'Which green? (and 2 more) Goes on by itself at 3:45 pm.',
+  })
+  // A long question leaves room for it, because that is what they look for.
+  const { body = '' } = asks({ goesOn }, 'ခလုတ်အရောင် ဘာထားမလဲ '.repeat(20)) ?? {}
+  expect(body).toMatch(/… Goes on by itself at 3:45 pm\.$/)
+  expect(body.length).toBeLessThanOrEqual(180)
+  // Its time is over by then, like after a night without the app: then it is as any question.
+  expect(asks({ goesOn: { ...goesOn, at: now } })).toMatchObject({
+    title: 'Login page needs you',
+    body: 'Which green?',
+  })
+
+  // That it does not go on by itself any more, or later, is no news.
+  const later = { chats: [over({ ...asking('Which green?', 5), goesOn: { ...goesOn, at: goesOn.at + 60_000 } })] }
+  const first = { chats: [over({ ...asking('Which green?', 5), goesOn })] }
+  expect(changesOf(seen(first), seen(later), prefs(), now)).toEqual({ show: [], close: [] })
+  expect(changesOf(seen(first), seen({ chats: [over(asking('Which green?', 5))] }), prefs(), now).show).toEqual([])
+})
+
 test('that tasks stand otherwise later calls nobody: not after an update, nor when a question is settled', () => {
   // As it was on 2026-12-30: 35 tasks from before that ask something, which an older app had under "Done".
   const names = Array.from({ length: 35 }, (_, at) => `chat-${at}`)

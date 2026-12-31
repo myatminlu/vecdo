@@ -135,9 +135,9 @@ export function stillAsking(tasks: number): string {
 export const AT_ONCE =
   'It counts at once: what waits for you now goes on too, or is left out. Nothing of what is set aside for you runs by this.'
 
-/** What becomes of the questions of agents once it is on. */
+/** What becomes of the questions of agents once it is on, in the middle of their work and at the end of an answer. */
 export const questionsThen = ({ answerAfter }: Pick<Settings, 'answerAfter'>): string =>
-  `Agents ask only what they cannot find out themselves. When you do not answer within ${answerAfter ?? GO_ON_AFTER} minutes, they go on with what they recommend, or decide it themselves.`
+  `Agents ask only what they cannot find out themselves. When you do not answer within ${answerAfter ?? GO_ON_AFTER} minutes, they go on with what they recommend, or decide it themselves in the middle of their work. That is no permission: money, a merge, a release and what is deleted for good or sent to people stay yours.`
 
 /** The answer to Vecdo's own question about checks that still fail, which it gives itself when nobody does in time. */
 export const LEAVE_IT = 'Stop and leave it as it is'

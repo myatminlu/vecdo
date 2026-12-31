@@ -1,5 +1,6 @@
 import { ago, atTime, type Project, stateOf } from '@vecdo/protocol'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { markOf } from '../parts/task-marks.ts'
 import type { BoxEntry } from '../shell/lead.ts'
 import styles from './DecisionsPage.module.css'
 
@@ -41,7 +42,7 @@ export function NeedsYou({
               title={[chat.title, project?.name, need, `Since ${since}`].filter(Boolean).join('\n')}
               onClick={() => onOpen(workspace.id)}
             >
-              <TaskMark is={left === undefined ? 'needs' : 'asks'} colour="var(--status-waiting)" />
+              <TaskMark is={left === undefined ? 'needs' : markOf(chat)} colour="var(--status-waiting)" />
               <span className={styles.twoLines}>
                 <span className={styles.whatNeeds}>{chat.title}</span>
                 <span className={styles.whatAsks}>

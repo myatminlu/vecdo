@@ -1,4 +1,5 @@
 import {
+  atTime,
   type Chat,
   GOES_ON_SOON,
   STATE_NAMES,
@@ -15,9 +16,10 @@ import { urlIn, withoutUrl } from '../task/left.ts'
 
 /**
  * What the mark in front of a task shows: how it stands, with two of these told apart. `asks`: it needs the user, but it
- * holds no agent up, like a question at the end of an answer. `next`: it works in a moment, at its turn (`Chat.lined`).
+ * holds no agent up, like a question at the end of an answer. `later`: the same, and it goes on by itself where nobody
+ * answers (`TaskState.goesOn`). `next`: it works in a moment, at its turn (`Chat.lined`).
  */
-export type MarkIs = TaskIs | 'asks' | 'next'
+export type MarkIs = TaskIs | 'asks' | 'later' | 'next'
 
 /** What each mark says, for the pointer that rests on it and for who hears the screen: the mark itself has no words. */
 export const NAME_OF_MARK: Record<MarkIs, string> = {
@@ -25,6 +27,7 @@ export const NAME_OF_MARK: Record<MarkIs, string> = {
   // Told apart in words too, like by the two marks.
   needs: `${STATE_NAMES.needs} now`,
   asks: STATE_NAMES.needs,
+  later: `${STATE_NAMES.needs}, or goes on by itself`,
   next: GOES_ON_SOON,
 }
 
@@ -32,7 +35,7 @@ export const NAME_OF_MARK: Record<MarkIs, string> = {
 export type MarkTone = 'waiting' | 'running' | 'failed' | 'done' | 'quiet'
 
 export function toneOfMark(is: MarkIs): MarkTone {
-  if (is === 'needs' || is === 'asks') return 'waiting'
+  if (is === 'needs' || is === 'asks' || is === 'later') return 'waiting'
   if (is === 'works') return 'running'
   if (is === 'problem') return 'failed'
   return is === 'done' ? 'done' : 'quiet'
@@ -45,8 +48,8 @@ export function holdsUp(chat: Stood): boolean {
 }
 
 export function markOf(chat: Stood): MarkIs {
-  const { is } = stateOf(chat)
-  if (is === 'needs') return holdsUp(chat) ? 'needs' : 'asks'
+  const { is, goesOn } = stateOf(chat)
+  if (is === 'needs') return holdsUp(chat) ? 'needs' : goesOn ? 'later' : 'asks'
   return is === 'works' && chat.lined ? 'next' : is
 }
 
@@ -72,9 +75,11 @@ export function leftLine(chat: Stood, now = Date.now()): WhatIsLeft | null {
 /** The same in words with the name of its state, like "Watching: Checks run on #12", for where no line shows it. */
 export function standsWords(chat: Stood, now = Date.now()): string {
   const left = leftLine(chat, now)
-  const { is, what } = stateOf(chat)
+  const { is, what, goesOn } = stateOf(chat)
   const says = left ? `${left.text}${left.more > 0 ? ` +${left.more}` : ''}` : is === 'works' ? null : what
-  const name = NAME_OF_MARK[markOf(chat)]
+  const mark = markOf(chat)
+  const soon = mark === 'later' && goesOn && goesOn.at > now
+  const name = soon ? `${STATE_NAMES.needs}, or goes on ${atTime(goesOn.at, now)}` : NAME_OF_MARK[mark]
   return says ? `${name}: ${says}` : name
 }
 

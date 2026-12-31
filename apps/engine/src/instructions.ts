@@ -17,8 +17,9 @@ import type {
   Turn,
   TurnEvent,
   Way,
+  WentOn,
 } from '@vecdo/protocol'
-import { answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
+import { ageText, answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
 import { THROWN } from './policy.ts'
 import { bytesInWords } from './trash.ts'
@@ -618,6 +619,7 @@ const fullPermissionNote = (git: boolean) => `# Full permission
 The user turned on full permission: nothing here waits for a permission of theirs. They want the work to go on until it is done, and to see afterwards what was done. Where a skill, a tool or another text says that the user is asked first, nobody is.
 - Never ask for a permission in words, and never end only to ask whether you may go on.
 - Ask them as little as possible. Find out first what you need, from the code, the notes, search_history of ${HUB} and the web, think it through, take what fits what they want and is the easiest to change later, and go on. Ask only what nobody but them can know, and where a wrong guess costs much and cannot be undone: early, with your question tool, with 2 to 4 options and "(Recommended)" after the label of the one you recommend, because the work goes on with that when they do not answer in time.
+- What you ask under "decide" at the end of your answer goes on in the same way, with what you recommended there. So give each question its choices and the one that you recommend, which is easiest to change later: one without holds the task up until they are back. Where they said that they want to see or choose something themselves first, add "theirs": true to that point: then it waits for them, as a merge, money, a release, or what is deleted or reaches people always does.
 - Name under "know", in the status at the end, each choice that you made for them, with its reason, so that they can follow it and change it. Vecdo keeps a log of all that went on without a question.
 ${LEFT_OUT}${
   git
@@ -980,14 +982,16 @@ const oneLineOf = (text: string, most: number) => {
 }
 
 /**
- * What stands where the words of the user would, for whoever judges a turn that Vecdo began itself to wake a chat, like
- * the Decider, a reviewer or the title: the user wrote nothing in it, and what the tasks said in it is told to none of
+ * What stands where the words of the user would, for whoever judges a turn that Vecdo began itself, like to wake a chat:
+ * the Decider, a reviewer or the title. The user wrote nothing in it, and what the tasks said in it is told to none of
  * them, so that words of a task never reach them as what the user asked for.
  */
 export const BEGUN_ASKED = {
   woke: 'In this turn the user wrote nothing. Vecdo began it by itself, to tell the chat which of the tasks it had started finished, asked or failed. Nothing of it is a wish or a yes of the user.',
   letDo:
     'In this turn the user wrote nothing. Vecdo began it, because they let the task do one step that had been set aside for them, once. It is no wish or yes of theirs to anything else.',
+  wentOn:
+    'In this turn the user wrote nothing. Vecdo began it, because nobody had answered in time what the task asked at the end of its answer, and it goes on with what its agent recommended there. That is no answer, wish or yes of the user.',
 }
 
 /** What the agent that started a task is told about hearing of it, so that it neither waits nor polls: only what is true. */
@@ -1387,6 +1391,30 @@ export const DECIDE_YOURSELF = `Nobody answers this now, because the user handed
 
 /** The same with full permission, once the time is over in which the user could have answered. */
 export const DECIDE_NOW = `Nobody answered this in time, and this task works with full permission, so it does not wait any longer. ${DECIDES_ITSELF}`
+
+/**
+ * What the agent of a task is told when nobody answered what it asked at the end of its answer (late-asks.ts). An older
+ * client shows it in the chat as it stands. It lets nothing go that would be asked or left out: it only ends the wait.
+ */
+export function goesOnLate({ asks, stays, minutes, pressed }: WentOn): string {
+  const one = (text: string) => oneLineOf(text, 1_500)
+  const why = pressed
+    ? 'They did not answer what you asked at the end of your answer one by one, and pressed “Go on now” instead'
+    : `Nobody answered what you asked at the end of your answer in ${ageText(minutes * 60_000)}`
+  const parts = [
+    `This is from Vecdo, the app, not from the user: they wrote nothing, and it is no permission. ${why}, so do not wait any longer. Go on with what you recommended there:`,
+    asks.map(({ text, answer }, n) => `${n + 1}. ${one(text)} → ${one(answer)}`).join('\n'),
+  ]
+  if (stays.length > 0)
+    parts.push(
+      `This stays theirs, and they have not answered it. Do not do it, also not in another way, nor what has to wait for it, and ask it again under "decide" in the same words:`,
+      stays.map((text) => `- ${one(text)}`).join('\n'),
+    )
+  return [
+    ...parts,
+    'Look first at how things are now. Then do all that belongs to what the user asked for until it is finished, without asking again whether to go on. New work that they did not ask for you do not begin: it goes under "left". Where they said that they want to see or choose one of these themselves first, do not go on with that one, and ask it again with "theirs": true. Say under "know" what you chose for them and why, so that they can change it.',
+  ].join('\n\n')
+}
 
 /** Whether the answer to a question says only that its agent decides it itself, so that nobody takes it for a decision. */
 export const isLeftToAgent = (answer: string | null): boolean => answer === DECIDE_YOURSELF || answer === DECIDE_NOW

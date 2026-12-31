@@ -1,6 +1,7 @@
 import {
   type Account,
   type Automation,
+  atTime,
   type Chat,
   type Decision,
   dollars,
@@ -69,9 +70,9 @@ const QUICK = new Set<Decision['category']>(['push', 'publish', 'deploy', 'tool'
 const BUTTONS = 5
 const BODY = 180
 
-const short = (text: string) => {
+const short = (text: string, most = BODY) => {
   const line = text.replace(/\s+/g, ' ').trim()
-  return line.length <= BODY ? line : `${line.slice(0, BODY - 1)}…`
+  return line.length <= most ? line : `${line.slice(0, most - 1)}…`
 }
 
 const taskOf = (chats: Chat[], chatId: string) => chats.find(({ id }) => id === chatId)?.title ?? 'A task'
@@ -129,12 +130,23 @@ export function todoNote(
 
 const todoId = (chatId: string, at: number) => `todo:${chatId}:${at}`
 
-/** What the ended answer of a task leaves to the user: its questions, or a step that waits for their yes. */
-function leftBy(chat: Chat): { id: string; text: string; more: number } | null {
-  const { is, waitsFor, asks, at } = stateOf(chat)
+/**
+ * What the ended answer of a task leaves to the user: its questions, or a step that waits for their yes. `goesOn`: when it
+ * goes on by itself with what its agent recommends.
+ */
+function leftBy(chat: Chat): { id: string; text: string; more: number; goesOn: number | null } | null {
+  const { is, waitsFor, asks, at, goesOn } = stateOf(chat)
   if (chat.status !== 'finished' || is !== 'needs' || !(asks || waitsFor === 'step')) return null
   const { text, more } = leftLine(chat) ?? { text: '', more: 0 }
-  return { id: `asks:${chat.id}:${asks?.at ?? at}`, text, more }
+  return { id: `asks:${chat.id}:${asks?.at ?? at}`, text, more, goesOn: goesOn?.at ?? null }
+}
+
+/** The notification for it. Whether it stands still until they answer is what they want to know when they are away. */
+function leftNote(chat: Chat, { id, text, more, goesOn }: NonNullable<ReturnType<typeof leftBy>>, now: number) {
+  const said = more > 0 ? `${text} (and ${more} more)` : text
+  if (goesOn === null || goesOn <= now) return { id, title: `${chat.title} needs you`, body: short(said) }
+  const alone = `Goes on by itself ${atTime(goesOn, now)}.`
+  return { id, title: `${chat.title} asks you`, body: `${short(said, BODY - alone.length - 1)} ${alone}` }
 }
 
 /**
@@ -171,7 +183,12 @@ const toldAsGoals = (goals: ReadonlySet<string> | undefined, { kinds }: NotePref
  * they hear once, by how its task stands then (`stateOf`): that it needs them, is done, or has only answered while
  * something in it is still open. That a task stands otherwise later calls nobody, nor how those from before an update do.
  */
-export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: Note[]; close: string[] } {
+export function changesOf(
+  before: Seen,
+  after: Seen,
+  prefs: NotePrefs,
+  now = Date.now(),
+): { show: Note[]; close: string[] } {
   const show: Note[] = []
   const still = new Set(after.waiting.map(({ id }) => id))
   const close = before.waiting.filter(({ id }) => !still.has(id)).map((d) => `decision:${d.chatId}:${d.id}`)
@@ -201,12 +218,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     const worked = was.status === 'running' || was.status === 'waiting'
     const silent = { sound: false, actions: [], reply: false, group: chat.id }
     const ended = chat.status === 'finished' && (worked || isLooked(was)) && !isLooked(chat)
-    if (ended && left && prefs.kinds.needs)
-      show.push({
-        ...{ id: left.id, title: `${chat.title} needs you` },
-        body: short(left.more > 0 ? `${left.text} (and ${left.more} more)` : left.text),
-        ...{ ...silent, sound: prefs.sound },
-      })
+    if (ended && left && prefs.kinds.needs) show.push({ ...leftNote(chat, left, now), ...silent, sound: prefs.sound })
     if (goals.has(chat.id)) continue
     if (ended && !left && prefs.kinds.done && !after.looked?.has(chat.id)) {
       const said = turn.result?.split('\n').find((line) => line.trim())

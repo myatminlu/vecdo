@@ -218,6 +218,9 @@ const IS_THEIRS_TOO = [
 
 /** Letters without a shape that `UNSEEN` leaves alone, which would part a word that nobody sees parted. */
 const JOINERS = /\u200b|\u200c|\u200d|\ufe0f/g
+/** Words as they are read, for who looks for some of them: without the letters that nobody sees. */
+export const lettersOf = (...texts: string[]): string =>
+  texts.join('\n').replace(UNSEEN, '').replace(JOINERS, '').normalize('NFKC')
 
 /**
  * Whether a question is about what is always the user's, like money, a password, production or a release, so that no
@@ -226,7 +229,7 @@ const JOINERS = /\u200b|\u200c|\u200d|\ufe0f/g
  * `ordered`: they ordered that everything is finished, so what is only about going live is not theirs to answer again.
  */
 export function isTheirs({ text, options }: Pick<Ask, 'text' | 'options'>, ordered = false): boolean {
-  const words = [text, ...options].join('\n').replace(UNSEEN, '').replace(JOINERS, '').normalize('NFKC')
+  const words = lettersOf(text, ...options)
   if (IS_THEIRS.test(words) || IS_THEIRS_TOO.some((one) => one.test(words))) return true
   return !ordered && (IS_LIVE.test(words) || IS_LIVE_TOO.some((one) => one.test(words)))
 }

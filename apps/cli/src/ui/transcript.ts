@@ -19,6 +19,7 @@ import {
   WorkClock,
   waitingFor,
   waitsWords,
+  wentOnText,
   wokeLine,
   wokeTasks,
   workedUntil,
@@ -145,6 +146,8 @@ export class Transcript extends Container {
           this.#add(new Text(quiet(`${wokeLine(event.woke)}\n${wokeTasks(event.woke)}`), 3, 0))
         } else if (event.letDo) {
           this.#add(new Text(quiet(letDoLine(event.letDo)), 3, 0))
+        } else if (event.wentOn) {
+          this.#add(new Text(quiet(wentOnText(event.wentOn)), 3, 0))
         } else {
           if (event.byVecdo) this.#add(new Text(quiet('Vecdo, while you were away:'), 3, 0))
           this.#add(spokenText(event.text))

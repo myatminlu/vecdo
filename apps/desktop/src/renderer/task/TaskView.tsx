@@ -6,6 +6,7 @@ import {
   type PassedOn,
   type Quote,
   type ReplyTo,
+  stateOf,
   todoOf,
   workOf,
 } from '@vecdo/protocol'
@@ -82,6 +83,7 @@ import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
 import { LatestTab } from './LatestTab.tsx'
+import type { HoldsAsks } from './LeftCard.tsx'
 import { LimitCard } from './LimitCard.tsx'
 import { signInProblem } from './left.ts'
 import { Moving } from './MovedLine.tsx'
@@ -783,6 +785,11 @@ export function TaskView({
   /** Sends the yes of the user to what Vecdo showed as left out, as a reply to exactly that. */
   const sayYes: SendsYes = useSteady(({ words, to }: SaysYes, id: string) => answerLeft(words, id, to))
 
+  /** What the last answer asks waits for the user, or goes on now with what its agent recommends. */
+  const holdAsks: HoldsAsks = useSteady(async (what, turnId) => {
+    await client.request(what === 'wait' ? 'asks.wait' : 'asks.goOn', { chatId: chat.id, turnId })
+  })
+
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   const answerQuestion = useSteady(async (decisionId: string, answer: string) => {
     await client.request('decision.answer', { id: decisionId, answer })
@@ -1080,6 +1087,9 @@ export function TaskView({
                     onPassed={onOpenBot ? openPassed : undefined}
                     onYes={task.workspace.archivedAt === null ? sayYes : undefined}
                     onJump={followNoMore}
+                    goesOn={stateOf(chat).goesOn ?? null}
+                    stays={stateOf(chat).stays ?? null}
+                    onHold={task.workspace.archivedAt === null ? holdAsks : undefined}
                   />
                 </KeepsPlace>
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
