@@ -480,12 +480,17 @@ test('an account that is closed says when it opens again by itself, and never wh
   expect(opensAgainAt(account({}, before), 'opus', rules, first - 1)).toBe(first)
   expect(closedFor(account({}, before), 'opus', rules, first + 1)).toBe('has nothing left now')
   expect(opensAgainAt(account({}, before), 'opus', rules, first + 1)).toBeNull()
-  // The pause of the user, whatever its limit says.
+  // The pause of the user counts beside its limits, also one that has not begun yet: what ends last lets it go on.
   expect(at({ pause: { from: 0, until: then } }, week(100))).toBe(then)
+  expect(at({ pause: { from: 0, until: first } }, week(100, then))).toBe(then)
+  expect(at({ pause: { from: 0, until: first } }, week(100, null))).toBeNull()
+  expect(at({ pause: { from: first - 1, until: then } }, week(100))).toBe(then)
+  expect(at({ pause: { from: then, until: then + 1 } }, week(100))).toBe(first)
   expect(at({ pause: { from: 0, until: null } }, week(100))).toBeNull()
   const key = { kind: 'key', budget: 20, spent: 20, budgetTold: null }
   expect(at(key, week(100))).toBeNull()
-  expect(at({ ...key, pause: { from: 0, until: then } })).toBe(then)
+  expect(at({ ...key, pause: { from: 0, until: then } })).toBeNull()
+  expect(at({ ...key, spent: 1, pause: { from: 0, until: then } })).toBe(then)
 
   // Those of the bot itself: the first one that comes back, of the logins that it may work on.
   const of = (...accounts: Account[]) => {
@@ -495,12 +500,17 @@ test('an account that is closed says when it opens again by itself, and never wh
     }
     return botOpensAgainAt(store as unknown as Store, now)
   }
-  const paused = account({ pause: { from: 0, until: null } }, week(100))
+  const one = (more: object, info: object) => account(more, { models: [{ id: 'opus', name: 'Opus' }], ...info })
+  const paused = one({ pause: { from: 0, until: null } }, week(100))
+  const later = one({ id: 'b' }, week(100, then))
   expect(of(paused)).toBeNull()
-  expect(of(account({}, { ...week(100), signedIn: false }))).toBeNull()
-  expect(of(paused, account({ id: 'b' }, week(100, then)))).toBe(then)
-  expect(of(account({}, week(100)), account({ id: 'b' }, week(100, then)))).toBe(first)
-  expect(of(account({ id: 'c' }, week(100)), account({ family: 'codex' }, week(100)))).toBeNull()
+  expect(of(one({}, { ...week(100), signedIn: false }))).toBeNull()
+  expect(of(paused, later)).toBe(then)
+  expect(of(one({}, week(100)), later)).toBe(first)
+  expect(of(one({ id: 'c' }, week(100)), one({ family: 'codex' }, week(100)))).toBeNull()
+  // The bot never works on one without Opus, whatever comes back of it.
+  expect(of(one({}, { ...week(100), models: [] }), later)).toBe(then)
+  expect(of(one({}, { ...week(100), models: [] }))).toBeNull()
 })
 
 test('what the checks of a commit come to', () => {
@@ -548,6 +558,8 @@ function pullOfOne() {
     fails: false,
     mergeable: 'MERGEABLE',
     isDraft: false,
+    /** The branch into which #7 goes. */
+    base: 'main',
     repo: 'cafe-app',
     /** The branch that Vecdo made for the task has one, #7. */
     hasFirst: true,
@@ -583,8 +595,8 @@ function pullOfOne() {
             return (there.find((one) => (typeof which === 'number' ? one.number : one.headRefName) === which) ??
               null) as never
           }
-          const { state, sha: headRefOid, mergeable, isDraft } = github
-          const is = { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft }
+          const { state, sha: headRefOid, mergeable, isDraft, base: baseRefName } = github
+          const is = { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft, baseRefName }
           const first = { ...is, headRefName: workspace.branch, isCrossRepository: false }
           const all = [...(github.hasFirst ? [first] : []), ...Object.values(github.others)]
           const others = { ...github.others, ...(github.hasFirst ? { [workspace.branch]: first } : {}) }
@@ -622,6 +634,20 @@ test('a pull request wakes the bot once for each commit whose checks end, and Gi
   expect(pulls.list(0)).toHaveLength(1)
   workspace.archivedAt = 1
   expect(pulls.list(0)).toEqual([])
+})
+
+test('a pull request stands in another way once it goes into another branch, which wakes nobody', async () => {
+  const { github, heard, open } = pullOfOne()
+  Object.assign(github, { checks: 'pass', base: 'vecdo/header' })
+  const pulls = open()
+  const since = async (at: number) => {
+    await pulls.look(['c'], at)
+    return pulls.known().list[0]?.since
+  }
+  expect([await since(2_000), await since(3_000)]).toEqual([1_000, 1_000])
+  github.base = 'main'
+  expect([await since(4_000), await since(5_000)]).toEqual([4_000, 4_000])
+  expect(heard).toEqual(['c one green'])
 })
 
 test('what GitHub says of a pull request is about the work of a turn only where its folder has nothing more', async () => {

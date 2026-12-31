@@ -519,6 +519,8 @@ export interface KnownGoal {
   /** When its chat last said that a step is done, that it is stuck, and what came out of it. */
   saidAt: number | null
   stuckAt: number | null
+  /** When something had last gone on there, as far as Vecdo knew as its chat said that. Not known of older ones. */
+  stuckOn?: number
   reportedAt: number | null
   /** The user wrote in the turn in which the bot wrote it first, or they wrote it. Not known of older ones. */
   theirs?: boolean

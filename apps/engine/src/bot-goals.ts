@@ -465,14 +465,15 @@ export class BotGoals {
     const parts = this.#partsOf(chat, known, now, [...above, chat.id])
     const became = this.#own(chat, workspace, ticked, pull, parts, known, now)
     const below = parts.map((part) => ofTask(part.now))
-    const own = this.#how?.ofTask(chat, became, pull, below, above.length > 0) ?? became
+    const all = parts.flatMap((part) => part.all)
+    const own = this.#how?.ofTask(chat, became, pull, all, above.length > 0) ?? became
     const each = [own, ...below]
     const [shown = own] = SHOWS.flatMap((is) => each.find((one) => one.is === is) ?? [])
     const { lastTurn: turn } = chat
     const times = [turn?.endedAt ?? turn?.createdAt, own.at, pull?.since, ...parts.map((part) => part.movedAt)]
     return {
       now: { ...shown, pull: shown.pull ?? own.pull, stands: firstOf(each) },
-      all: [own, ...parts.flatMap(({ all }) => all.map(ofTask))],
+      all: [own, ...all.map(ofTask)],
       movedAt: Math.max(...times.map((time) => time ?? 0)),
     }
   }
@@ -692,7 +693,7 @@ export class BotGoals {
     }
     if (still === null || !stands || now - still < known.tellStuckMs) return null
     if (!isUntold(goal, known.tellStuckMs, now, wroteAt)) return null
-    goal.stuckAt = now
+    Object.assign(goal, { stuckAt: now, stuckOn: movedAt(goal) })
     const { line } = goalStandsWords(stands, () => null)
     const event = this.#event(goal, 'stuck', `Nothing has gone on here for ${lasted(now - still)}. ${line}.`)
     return stands.is === 'needs' ? { ...event, needs: true } : event
@@ -758,11 +759,12 @@ const asBefore = (step: KnownStep) => ({ step: { ...step }, all: [step.now], mov
 
 /**
  * Whether the user was not told yet that nothing goes on in a goal. Told once for each time that it stands still: again
- * only when something went on since, or when the user wrote to the bot and then nothing did for as long once more.
+ * only when something went on that was not known then, like a merge that GitHub told a moment later, or when the user wrote
+ * to the bot and then nothing did for as long once more.
  */
 function isUntold(goal: KnownGoal, tellMs: number, now: number, wroteAt: () => number | null): boolean {
-  const { stuckAt } = goal
-  if (stuckAt === null || movedAt(goal) > stuckAt) return true
+  const { stuckAt, stuckOn } = goal
+  if (stuckAt === null || movedAt(goal) > (stuckOn ?? stuckAt)) return true
   const wrote = wroteAt()
   return wrote !== null && wrote > stuckAt && now - wrote >= tellMs
 }

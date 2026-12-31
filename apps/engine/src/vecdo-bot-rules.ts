@@ -90,9 +90,9 @@ export const isAtLimit = (account: Account, { logins }: LoginRules, now = Date.n
   account.kind === 'login' && logins.includes(account.id) && brokenLogin(account, now) === null
 
 /**
- * When an account that `closedFor` closes now opens again by itself: the pause of the user ends, or enough is left again
- * by all of its limits, which may be later than the first of them resets. `null`: nobody knows, or somebody has to do
- * something about it.
+ * When an account that `closedFor` closes now opens again by itself: once the pause of the user is over and enough is left
+ * by all of its limits, so not with the first of these that ends. `null`: nobody knows, or somebody has to do something
+ * about it.
  */
 export function opensAgainAt(
   account: Account,
@@ -100,18 +100,18 @@ export function opensAgainAt(
   rules: LoginRules,
   now = Date.now(),
 ): number | null {
-  const why = closedFor(account, model, rules, now)
-  if (why === PAUSED) return account.pause?.until ?? null
-  if (why === null || !isAtLimit(account, rules, now)) return null
   const { limits = [] } = account.info ?? {}
   const isOpen = (at: number) => {
+    if (account.removedAt !== null) return false
+    if (account.kind === 'key') return closedKey(account, rules, at) === null
     const left = percentLeft(limits, model, at)
-    return left > 0 && left >= keptOf(account, rules, at)
+    return isAtLimit(account, rules, at) && left > 0 && left >= keptOf(account, rules, at)
   }
   // Its limit has reset, and its CLI was not asked since. When another one resets says nothing of that.
-  if (isOpen(now)) return null
-  const resets = limits.flatMap(({ resetsAt }) => (resetsAt !== null && resetsAt > now ? [resetsAt] : []))
-  return resets.toSorted((a, b) => a - b).find(isOpen) ?? null
+  if (closedFor(account, model, rules, now) === null || isOpen(now)) return null
+  const times = [account.pause?.until ?? null, ...limits.map(({ resetsAt }) => resetsAt)]
+  const ahead = times.flatMap((at) => (at !== null && at > now ? [at] : []))
+  return ahead.toSorted((a, b) => a - b).find(isOpen) ?? null
 }
 
 /** The same of an API key. Its budget says how much of it may be used, so nothing more of it is kept for the user. */
@@ -350,13 +350,17 @@ export function botWorker(
 /** When the first login of Vecdo Bot itself opens again (`opensAgainAt`), while it has none to work on. */
 export function botOpensAgainAt(store: Store, now = Date.now()): number | null {
   const rules = botRules(store, now)
-  const all = ownLogins(store, rules).flatMap((account) => opensAgainAt(account, opusOf(account), rules, now) ?? [])
+  const all = couldWork(store, rules).flatMap((account) => opensAgainAt(account, opusOf(account), rules, now) ?? [])
   return all.length > 0 ? Math.min(...all) : null
 }
 
-/** The logins that Vecdo Bot itself may work on, as far as the user ticked them for it. */
-export const ownLogins = (store: Store, { logins }: LoginRules): Account[] =>
+/** The logins of Claude that the user ticked for Vecdo Bot. */
+const ownLogins = (store: Store, { logins }: LoginRules): Account[] =>
   store.listAccounts().filter(({ id, family }) => family === BOT_FAMILY && logins.includes(id))
+
+/** Those of them on which the bot itself could work once they are open. One without Opus never is one for it. */
+export const couldWork = (store: Store, rules: LoginRules): Account[] =>
+  ownLogins(store, rules).filter((account) => !account.info?.signedIn || opusOf(account) !== null)
 
 /** The model and effort with which a task of Vecdo Bot starts on an account, as the user set it for split-off tasks. */
 export function taskModelOf(store: Store, account: Account): string | null {
