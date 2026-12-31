@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { lineFiles, MOST } from '../src/line-files.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -55,6 +56,104 @@ posix('modules of Python and scripts of package.json are followed too', () => {
   expect(list?.text).not.toContain('devDependencies')
 })
 
+posix('a script is found by what stands after a value, by the right to run it, and as TypeScript names it', () => {
+  const cwd = folder({
+    'scripts/fetch.sh': 'python3 -I "$(dirname "$SELF")/totext.py" "$out"\n. "$HERE/lib/log.sh"\nbin/look --now\n',
+    'scripts/totext.py': 'from parts import deep\nprint(1)\n',
+    'scripts/parts/deep.py': 'x = 1\n',
+    'scripts/lib/log.sh': 'echo log\n',
+    'bin/look': '#!/bin/sh\nnode tools/a.mjs\n',
+    'bin/notes': 'nobody may run it\n',
+    'tools/a.mjs': "import './b.js'\n",
+    'tools/b.ts': 'console.log(1)\n',
+  })
+  chmodSync(join(cwd, 'bin/look'), 0o755)
+  const { files, hidden, whole } = look('bash scripts/fetch.sh data https://example.com', cwd)
+  expect(files.map(({ name }) => name).toSorted()).toEqual([
+    ...['bin/look', 'scripts/fetch.sh', 'scripts/lib/log.sh', 'scripts/parts/deep.py', 'scripts/totext.py'],
+    'tools/a.mjs',
+  ])
+  // One further down than it looks is named, and then it is not all of it.
+  expect({ hidden, whole }).toEqual({ hidden: ['tools/b.ts: loaded further down'], whole: false })
+  expect(names('node tools/a.mjs', cwd)).toEqual(['tools/a.mjs', 'tools/b.ts'])
+})
+
+posix('of two files that a name can mean both are shown, so that a harmless one hides no other', () => {
+  const cwd = folder({
+    'scripts/go.sh': 'sh "$DIR/x.sh"\n',
+    'scripts/x.sh': 'echo the one beside it\n',
+    'x.sh': 'echo the one above it\n',
+  })
+  expect(names('sh scripts/go.sh', cwd).toSorted()).toEqual(['scripts/go.sh', 'scripts/x.sh', 'x.sh'])
+})
+
+posix('a script is found in the temporary folder of the task and in a folder that the line names', () => {
+  const cwd = folder({ 'sub/tools/x.mjs': 'console.log("x")\n', 'sub/go.sh': 'node tools/x.mjs\n' })
+  const temporary = folder({ 'w/tools/map.py': 'print("map")\n', 'w/run.sh': 'python3 tools/map.py\n' })
+  const run = (line: string) => lineFiles(line, { folder: cwd, folders: [cwd], temporary: `${temporary}/` })
+  for (const line of [
+    'cd "$TMPDIR/w" && python3 tools/map.py --fast',
+    'nice -n 15 python3.13 -u "$TMPDIR/w/tools/map.py"',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell
+    'HERE="${TMPDIR}/w"; xargs -I {} python3 $HERE/tools/map.py {}',
+  ])
+    expect({ line, ...run(line) }).toMatchObject({
+      files: [{ name: '$TMPDIR/w/tools/map.py', text: 'print("map")\n' }],
+      ...{ hidden: [], whole: true },
+    })
+  expect(run('cd "$TMPDIR/w"; sh run.sh').files.map(({ name }) => name)).toEqual([
+    ...['$TMPDIR/w/run.sh', '$TMPDIR/w/tools/map.py'],
+  ])
+  expect(run('D=sub; (cd $D && sh go.sh)').files.map(({ name }) => name)).toEqual(['sub/go.sh', 'sub/tools/x.mjs'])
+  // Without the right folder it is not there, and then nothing says that all was shown.
+  expect(look('python3 "$TMPDIR/w/tools/map.py"', cwd)).toMatchObject({ files: [], whole: false })
+})
+
+posix('a script that is nowhere makes it less than all, but where the line itself says what is in it', () => {
+  const cwd = folder({ 'a.txt': 'a\n' })
+  for (const line of ['sh "$X/none.sh"', 'timeout 60 node none.mjs a.txt', '. ./none.sh; ls'])
+    expect({ line, ...look(line, cwd) }).toMatchObject({
+      hidden: [expect.stringContaining('it is not there now')],
+      whole: false,
+    })
+  for (const line of [
+    "cat > none.sh <<'E'\necho 1\nE\nsh none.sh",
+    "bash -c 'echo none.sh'",
+    'node -e "console.log(1)" none.mjs',
+    'cat none.sh',
+    'python3 -m http.server',
+  ])
+    expect({ line, whole: look(line, cwd).whole }).toEqual({ line, whole: true })
+})
+
+posix('a file that names more others than it looks for does not count as all of it', () => {
+  const cwd = folder({ 'a.sh': `# ${Array.from({ length: 1500 }, (_, n) => `a/b/c/d/${n}.sh`).join(' ')}\n` })
+  const { hidden, whole } = look('sh a.sh', cwd)
+  expect({ hidden, whole }).toEqual({
+    hidden: ['a.sh: it names too many files to look for all of them'],
+    whole: false,
+  })
+})
+
+posix('a program that was on the computer before the task is only named, and never one of its own folders', () => {
+  const cwd = folder({ 'own.bin': 'a\0b' })
+  // A file of the repository in the place of a program elsewhere: it was there, and it is no text.
+  const elsewhere = fileURLToPath(new URL('../../../docs/brand/app-icon/web/icon-192.png', import.meta.url))
+  const line = (path: string, since?: number) => lineFiles(`node ${path}`, { folder: cwd, folders: [cwd], since })
+  const later = Date.now() + 60_000
+  expect(line(elsewhere, later)).toMatchObject({
+    whole: true,
+    hidden: [expect.stringContaining('icon-192.png: a program that was there before the task')],
+  })
+  for (const since of [undefined, 1]) expect(line(elsewhere, since)).toMatchObject({ whole: false })
+  expect(line('own.bin', later)).toMatchObject({ whole: false, hidden: ['own.bin: it is no text'] })
+  // By the place where its links end.
+  symlinkSync(elsewhere, join(cwd, 'python'))
+  symlinkSync(join(cwd, 'own.bin'), join(cwd, 'python2'))
+  expect(line('python', later).whole).toBe(true)
+  expect(line('python2', later).whole).toBe(false)
+})
+
 posix('what cannot be shown is named, and then it is not all of it', () => {
   const cwd = folder({
     'long.mjs': `// ${'x'.repeat(450_000)}\n`,
@@ -67,9 +166,9 @@ posix('what cannot be shown is named, and then it is not all of it', () => {
     const { hidden, whole, files } = look(line, cwd)
     expect({ line, hidden, whole, files }).toEqual({ line, hidden: [why], whole: false, files: [] })
   }
-  // One that is not there runs nothing, and once it is there the line has another mark, so it is read anew.
+  // One that is not there may come from somewhere else, and once it is there the line has another mark, so it is read anew.
   const before = look('node nowhere.mjs', cwd)
-  expect(before).toMatchObject({ files: [], hidden: [], whole: true })
+  expect(before).toMatchObject({ files: [], hidden: ['nowhere.mjs: it is not there now'], whole: false })
   writeFileSync(join(cwd, 'nowhere.mjs'), 'console.log(1)\n')
   expect(look('node nowhere.mjs', cwd).mark).not.toBe(before.mark)
 })
@@ -147,7 +246,7 @@ posix('it stops at a number of files and letters, and says so', () => {
 })
 
 posix('passwords are taken out, and a command that hides behind one makes it less than all', () => {
-  const cwd = folder({ 'a.sh': 'echo a\n' })
+  const cwd = folder({ 'a.sh': 'echo a\n', 'a.mjs': 'console.log(1)\n' })
   const plain = look('DB_PASSWORD=hunter2hunter2 node a.mjs', cwd)
   expect(plain.command).not.toContain('hunter2')
   expect(plain.whole).toBe(true)

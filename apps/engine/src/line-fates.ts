@@ -103,9 +103,12 @@ export function needOf(found: readonly Concern[]): Need {
   return open.every(onlyUnread) ? 'opens' : 'words'
 }
 
-/** Whether something would be otherwise than without a reader by what one says, so that a second one has to say it too. */
-export const changes = (need: Need, { does }: Say): boolean =>
-  (need === 'opens' && does === 'runs') || (need === 'watches' && does === 'critical')
+/**
+ * Whether a line would end otherwise by what one reader says than without any, so that a second one has to say it too.
+ * `asks`: without a reader it is asked or left out here. What the policy cannot read runs in the guard of a project.
+ */
+export const changes = (need: Need, asks: boolean, { does }: Say): boolean =>
+  need !== 'words' && does === (asks ? 'runs' : 'critical')
 
 /** What two readers make of a line. Where they do not say the same, nobody can tell what it does. */
 export function ofBoth(first: Say, second: Say): Say {

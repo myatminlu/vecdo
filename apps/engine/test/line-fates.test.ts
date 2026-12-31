@@ -125,15 +125,16 @@ test('no reader changes anything alone: a second one has to say the same', () =>
   const runs = sayOf(reads([]), SEEN, PROJECT)
   const finds = sayOf(reads(['elsewhere'], { what: 'It deploys the shop.' }), SEEN, PROJECT)
   const untold = sayOf(null, SEEN, PROJECT)
-  // A second one is only asked where the first one would open a line, or would make it the user's.
-  const asked = (['words', 'opens', 'watches'] as Need[]).map((need) =>
-    [runs, finds, untold].map((say) => changes(need, say)),
-  )
-  expect(asked).toEqual([
-    [false, false, false],
-    [true, false, false],
-    [false, true, false],
-  ])
+  // A second one is only asked where the first one would let run what is asked now, or would ask about what runs now.
+  const asked = (need: Need) =>
+    [true, false].map((asks) => [runs, finds, untold].map((say) => changes(need, asks, say)))
+  for (const need of ['opens', 'watches'] as const)
+    expect(asked(need)).toEqual([
+      [true, false, false],
+      [false, true, false],
+    ])
+  // What the policy found itself no reader changes, however many say so.
+  expect(asked('words').flat()).not.toContain(true)
   expect(ofBoth(runs, runs)).toEqual({ does: 'runs' })
   expect(ofBoth(finds, finds)).toMatchObject({ does: 'critical', kind: 'deploy' })
   // One that finds something keeps a line closed that the other one would open, and says why.

@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
+import { namedByCalls, namedIn, placesOf, statOf } from './line-names.ts'
 import type { LineToRead } from './line-reader-words.ts'
 import { withoutSecrets } from './masking.ts'
 import { readItself } from './own-files.ts'
-import { isInside } from './platform.ts'
-import { concernsOf, forgetProjects, isInstalled, withFilesNow } from './policy.ts'
-import { callsIn, type Dialect, programOf } from './shell.ts'
+import { isInside, realPath } from './platform.ts'
+import { concernsOf, forgetProjects, isInstalled, isTemporary, withFilesNow } from './policy.ts'
+import { type Call, callsIn, type Dialect, programOf } from './shell.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
 // What the reader of a line is given to read (line-reader.ts): the line, and the text of the files that it runs as they
@@ -27,8 +28,6 @@ export const MOST = { files: 14, letters: 90_000, line: 48_000 } as const
 const LONGEST_FILE = 400_000
 /** How far it follows what a file names: the file that the line runs, its modules, and what those load. */
 const DEPTH = 2
-/** How many words of one file are looked for on the disk at most, so that a long one takes no time. */
-const LOOKS = 300
 
 /** What a line runs, for its reader. */
 export interface LineFiles extends Pick<LineToRead, 'command' | 'files' | 'hidden'> {
@@ -44,45 +43,66 @@ export interface LinePlace {
   /** The own folders of the task, its first one first. */
   folders: readonly string[]
   shell?: Dialect
+  /** The temporary folder that the guard gives the commands of the task (`ownTemporary`), as $TMPDIR says it there. */
+  temporary?: string
   /** What else has to be hidden, like the secrets that the task keeps (`Store.hides`). */
   hides?: (text: string) => string
   /** The files that the policy finds, for whoever has judged the line already. */
   runs?: (line: string) => string[]
+  /**
+   * When the task began, by the database of the engine. A program that was on the computer before, outside the folders
+   * where agents work, is only named: no agent of this task can have put it there. Without a time none counts as that.
+   */
+  since?: number
 }
 
 /** The line and what it runs, as it is now. It reads files, and it runs and changes nothing. */
 export function lineFiles(line: string, place: LinePlace): LineFiles {
-  const { folder, folders, shell = 'sh', hides = (text) => text, runs = runsOf(place) } = place
-  const mark = createHash('sha256').update(JSON.stringify([line, folder, folders, shell]))
+  const { folder, folders, shell = 'sh', temporary, hides = (text) => text, runs = runsOf(place), since } = place
+  const mark = createHash('sha256').update(JSON.stringify([line, folder, folders, shell, temporary ?? null]))
   const shown = (text: string) => hides(withoutSecrets(text))
   const command = shown(line)
   const files: LineFiles['files'][number][] = []
   const hidden: string[] = []
   let whole = command.length <= MOST.line && !hidesMore(line, command)
+  /** Something that its reader is told, but does not see. */
+  const lacks = (what: string) => {
+    if (!hidden.includes(what)) hidden.push(what)
+    whole = false
+  }
   let letters = 0
   const seen = new Set<string>()
   const calls = callsOf(line, shell)
-  let next = [...runs(line), ...calls.flatMap((words) => usualFiles(words, folder))]
+  const places = [...new Set([folder, ...folders, ...(temporary === undefined ? [] : [temporary])])]
+  const called = namedByCalls(calls, line, placesOf(calls, places))
+  if (!called.all) lacks('The line names too many files to look for all of them')
+  for (const name of called.missing) {
+    const path = name.includes('$') ? null : resolve(folder, name)
+    lacks(`${path ? nameOf(path, folders, temporary) : inLine(name, 200)}: it is not there now`)
+  }
+  let next = [...runs(line), ...calls.flatMap(({ words }) => usualFiles(words, folder)), ...called.files]
   for (let depth = 0; depth <= DEPTH && next.length > 0; depth++) {
     const named: string[] = []
     for (const path of next) {
       if (seen.has(path)) continue
       seen.add(path)
-      const name = nameOf(path, folders)
-      const stat = statSync(path, { throwIfNoEntry: false })
+      const name = nameOf(path, folders, temporary)
+      const stat = statOf(path)
       if (!stat) {
         // Not there yet: the line itself may write it, which its reader sees, or it does nothing at all.
         mark.update(JSON.stringify([path, null]))
-        if (depth === 0) hidden.push(`${name}: it is not there now`)
+        const what = `${name}: it is not there now`
+        if (depth === 0 && !hidden.includes(what)) hidden.push(what)
         continue
       }
       if (!stat.isFile()) continue
       if (isInstalled(path)) continue
-      const only = (why: string) => {
+      const only = (why: string, isProgram = false) => {
         // Its size and its time tell another one, where it is too long to be read each time.
-        mark.update(JSON.stringify([path, stat.size, stat.mtimeMs]))
-        hidden.push(`${name}: ${why}`)
-        whole = false
+        mark.update(JSON.stringify([path, stat.size, stat.mtimeMs, stat.ctimeMs]))
+        if (isProgram && wasBefore(path, folders, since))
+          hidden.push(`${name}: a program that was there before the task`)
+        else lacks(`${name}: ${why}`)
       }
       if (isSecretFile(path)) {
         only('it may keep passwords or keys')
@@ -90,12 +110,12 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
       }
       const bytes = stat.size > LONGEST_FILE ? null : readItself(path, { limit: LONGEST_FILE, follow: true })
       if (!bytes) {
-        only('it is too long')
+        only('it is too long', true)
         continue
       }
       const text = bytes.toString('utf8')
       if (text.includes('\0')) {
-        only('it is no text')
+        only('it is no text', true)
         continue
       }
       const own = isEnvFile(path) ? withoutValues(text) : withoutPackages(path, text)
@@ -112,22 +132,40 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
       letters += seenText.length
       if (hidesMore(own.text, seenText)) whole = false
       files.push({ ...own, name, text: seenText })
-      named.push(...namedIn(text, path, folders))
+      const names = namedIn(text, path, places)
+      named.push(...names.files)
+      if (!names.all) lacks(`${name}: it names too many files to look for all of them`)
     }
     next = named
   }
   const further = next.filter((path) => !seen.has(path) && !isInstalled(path))
   if (further.length > 0) {
-    hidden.push(`${inLine(further.map((path) => nameOf(path, folders)).join(', '), 300)}: loaded further down`)
-    whole = false
+    const all = further.map((path) => nameOf(path, folders, temporary)).join(', ')
+    lacks(`${inLine(all, 300)}: loaded further down`)
   }
   // What it shows is as it is now, and not as it may be when the line comes to it.
-  const brings = calls.find(bringsOthers)
-  if (brings && (files.length > 0 || hidden.length > 0)) {
-    hidden.push(`${inLine(brings.slice(0, 3).join(' '), 60)}: it may put other files in the place of these first`)
-    whole = false
-  }
+  const brings = calls.find(({ words }) => bringsOthers(words))
+  if (brings && (files.length > 0 || hidden.length > 0))
+    lacks(`${inLine(brings.words.slice(0, 3).join(' '), 60)}: it may put other files in the place of these first`)
   return { command: command.slice(0, MOST.line), files, hidden, whole, mark: mark.digest('hex') }
+}
+
+/**
+ * Whether a program was on the computer before a task began, like that of an app, or the Python of an environment, which
+ * leads to an installed one. By the place where its links end, never in a folder where a task works or a temporary one,
+ * and by the time of its last change of any kind, which no program can set back.
+ */
+function wasBefore(path: string, folders: readonly string[], since?: number): boolean {
+  try {
+    const real = realPath(path)
+    if (isInstalled(real)) return true
+    // The folders of the tasks stand beside each other, by project.
+    const tasks = folders.flatMap((folder) => [folder, dirname(dirname(folder))]).map(realPath)
+    if (since === undefined || isTemporary(real) || tasks.some((each) => isInside(each, real))) return false
+    return statSync(real).ctimeMs < since
+  } catch {
+    return false
+  }
 }
 
 /** The files that the policy finds when it follows the line, as they are now. */
@@ -143,10 +181,10 @@ const runsOf =
     }
   }
 
-/** The words of each command of a line, or none where it cannot be taken apart. */
-function callsOf(line: string, shell: Dialect): string[][] {
+/** The commands of a line, or none where it cannot be taken apart. */
+function callsOf(line: string, shell: Dialect): Call[] {
   try {
-    return callsIn(line, shell).map(({ words }) => words)
+    return callsIn(line, shell)
   } catch {
     return []
   }
@@ -168,7 +206,7 @@ function usualFiles([program = '', ...words]: readonly string[], folder: string)
   const found = new Map<number, string>()
   for (const each of USUAL.get(name) ?? []) {
     const path = join(folder, each)
-    const stat = statSync(path, { throwIfNoEntry: false })
+    const stat = statOf(path)
     if (stat && !found.has(stat.ino)) found.set(stat.ino, path)
   }
   return [...found.values()]
@@ -189,14 +227,14 @@ function bringsOthers([program = '', ...words]: readonly string[]): boolean {
   return BRINGS.has(name)
 }
 
-/** Its name from the folder of the task, or its whole path, with ~ for the home folder. */
-function nameOf(path: string, folders: readonly string[]): string {
+/** Its name from the folder of the task or in $TMPDIR, or its whole path, with ~ for the home folder. */
+function nameOf(path: string, folders: readonly string[], temporary?: string): string {
   const folder = folders.find((each) => isInside(each, path))
   const home = homedir()
-  return inLine(
-    folder ? path.slice(folder.length + 1) : isInside(home, path) ? `~${path.slice(home.length)}` : path,
-    200,
-  )
+  const within = (place: string) => path.slice(place.length + (place.endsWith('/') ? 0 : 1))
+  if (folder) return inLine(within(folder), 200)
+  if (temporary !== undefined && isInside(temporary, path)) return inLine(`$TMPDIR/${within(temporary)}`, 200)
+  return inLine(isInside(home, path) ? `~/${within(home)}` : path, 200)
 }
 
 /** Signs by which a text can be more than a value: what the shell puts in, a call, or where a command ends. */
@@ -277,87 +315,4 @@ function withoutPackages(path: string, text: string): { text: string; less?: str
   } catch {
     return { text }
   }
-}
-
-/** Endings of files that run, by themselves or with a program of their language. */
-const RUN = new Set([
-  ...['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.py', '.rb', '.pl', '.php', '.lua', '.sh'],
-  ...['.bash', '.zsh', '.command', '.ps1', '.psm1', '.bat', '.cmd', '.sql'],
-])
-/** What a language puts after the name of a module that is written without an ending. */
-const ENDINGS = [
-  '.ts',
-  '.js',
-  '.mjs',
-  '.cjs',
-  '.tsx',
-  '.jsx',
-  '.mts',
-  '.cts',
-  '.py',
-  '/index.ts',
-  '/index.js',
-  '/__init__.py',
-]
-
-/**
- * The files of the project that a text names and that are there: its modules, and the scripts that it starts. By its
- * words alone, whatever the language says around them, so that one too many is shown rather than one too few.
- */
-function namedIn(text: string, path: string, folders: readonly string[]): string[] {
-  // Of a list of scripts the policy follows each itself.
-  if (basename(path) === 'package.json') return []
-  const from = dirname(path)
-  const places = [from, ...folders]
-  const isOwn = (file: string) => places.some((place) => isInside(place, file)) && !file.includes('/node_modules/')
-  const found = new Set<string>()
-  let looks = 0
-  const look = (file: string): boolean => {
-    if (looks >= LOOKS || file === path || !isOwn(file)) return false
-    looks++
-    if (statSync(file, { throwIfNoEntry: false })?.isFile() !== true) return false
-    found.add(file)
-    return true
-  }
-  for (const word of new Set(wordsIn(text))) {
-    const isNear = word.startsWith('./') || word.startsWith('../')
-    if (RUN.has(extname(word))) {
-      if (isAbsolute(word)) look(word)
-      else (isNear ? [from, ...folders] : places).some((place) => look(resolve(place, word)))
-    } else if (isNear) ['', ...ENDINGS].some((ending) => look(resolve(from, word + ending)))
-  }
-  if (extname(path) === '.py')
-    for (const name of modulesIn(text))
-      ENDINGS.some((ending) => ending.endsWith('.py') && look(join(from, name + ending)))
-  return [...found]
-}
-
-/** The names of modules after import and from at the start of a line of Python, as a path: a.b is a/b. */
-function modulesIn(text: string): string[] {
-  return text.split('\n').flatMap((line) => {
-    const [first = '', ...rest] = line.trim().split(' ').filter(Boolean)
-    if (first !== 'import' && first !== 'from') return []
-    const names = first === 'from' ? rest.slice(0, 1) : rest.join(' ').split(',')
-    return names.flatMap((name) => {
-      const [module = ''] = name.trim().split(' ')
-      return [module.split('.').filter(Boolean).join('/')].filter(Boolean)
-    })
-  })
-}
-
-/** What stands between the words of code that can name a file. */
-const BETWEEN = new Set(' \t\r\n"\'`()[]{},;=<>|&+*:!?#$@%^\\')
-
-function wordsIn(text: string): string[] {
-  const words: string[] = []
-  let word = ''
-  for (const letter of text) {
-    if (!BETWEEN.has(letter)) word += letter
-    else if (word !== '') {
-      if (word.includes('.') && word.length < 200) words.push(word)
-      word = ''
-    }
-  }
-  if (word.includes('.') && word.length < 200) words.push(word)
-  return words
 }
