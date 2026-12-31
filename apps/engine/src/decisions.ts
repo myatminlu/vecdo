@@ -226,7 +226,7 @@ export class Decisions {
   #setAside: Pick<SetAside, 'takes' | 'put' | 'leaveOut'> | null = null
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
-  #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
+  #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'runEnded' | 'cancel'> | null = null
   #words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'goesNot' | 'setBefore'> | null = null
   #order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
@@ -238,6 +238,8 @@ export class Decisions {
   readonly #scripts = new Map<string, Look>()
   /** The backups that are being made for waiting questions, so that none is made twice. */
   readonly #keeping = new Map<string, Promise<Backup | null>>()
+  /** How many runs of its agent have ended in a turn that goes on, see `runEnded`. */
+  readonly #ended = new Map<string, number>()
 
   constructor(store: Store, options: Options = {}) {
     const { minuteMs = 60_000, secretsOf = () => null, minimum = hasMinimumGuard, lookup = systemLookup } = options
@@ -272,7 +274,7 @@ export class Decisions {
   }
 
   /** While the user handed over everything, the engine merges the pull request of a task itself, or nobody does. */
-  useMerges(merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'>): void {
+  useMerges(merges: Pick<OwnMerges, 'instead' | 'asLet' | 'runEnded' | 'cancel'>): void {
     this.#merges = merges
   }
 
@@ -516,8 +518,27 @@ export class Decisions {
     if (turn) this.#decider?.consider(turn, this.#store.getDecision(id))
   }
 
+  /**
+   * The run of an agent ended before its turn did, like at the end of a budget or with a lost connection, and another one
+   * may go on there. Nobody has read what this one was told last, so the next is told it as well, and what is let go only
+   * after that does not count as done, because nobody runs it.
+   */
+  runEnded(turnId: string): void {
+    this.#ended.set(turnId, (this.#ended.get(turnId) ?? 0) + 1)
+    this.#merges?.runEnded(turnId)
+    this.#theirMerges?.cancel(turnId)
+    this.#order?.cancel(turnId)
+  }
+
+  /** Whether the run that asks for something now is still there, once Vecdo has looked at that. */
+  #whileThere({ id }: Turn): () => boolean {
+    const ended = this.#ended.get(id)
+    return () => this.#ended.get(id) === ended
+  }
+
   /** Ends the waiting of a turn that is being stopped. */
   cancel(turnId: string): void {
+    this.#ended.delete(turnId)
     this.#decider?.cancel(turnId)
     this.#merges?.cancel(turnId)
     this.#theirMerges?.cancel(turnId)
@@ -707,6 +728,7 @@ export class Decisions {
     const stops = stopsTooMuch(command, shell)
     if (stops) return { allowed: false, message: stops }
     const since = Date.now()
+    const isThere = this.#whileThere(turn)
     const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, said, shell)
     const at = placeIn(workspace, folder)
     const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
@@ -843,6 +865,7 @@ export class Decisions {
             named: merge?.named ?? null,
             since: merge?.since ?? null,
             warns,
+            isThere,
           },
         })
         const isAsked = asked !== null && 'words' in asked
@@ -872,6 +895,10 @@ export class Decisions {
     if (asked && 'words' in asked) {
       const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null
       this.#mustRun(turn)
+      if (!isThere()) {
+        this.#words?.goesNot(turn, detail)
+        throw new TurnEnded()
+      }
       if (made && 'backup' in made) this.#kept(turn, made.backup, false)
       // What was to be kept first and could not be is another thing than what they were understood to ask for.
       if (!made || 'backup' in made || 'nothing' in made)

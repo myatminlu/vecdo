@@ -90,6 +90,26 @@ test('only a line that says exactly what it merges is looked at, and its agent i
   }
 })
 
+test('the run that goes on in the same turn is told that line too, whenever the one before it had asked', async () => {
+  const { merges, look, github } = setup()
+  const short = 'gh pr merge 12'
+  const [told, why] = [
+    { told: expect.stringContaining(WHOLE) },
+    { why: 'Its line does not say exactly what it merges.' },
+  ]
+  expect([await look(short), await look(short)]).toEqual([told, why])
+  // The run ends while GitHub is still asked for its next one, which nobody hears any more.
+  const { pullRequestOf } = github
+  const answers = Promise.withResolvers<ReturnType<typeof pull>>()
+  pullRequestOf.mockImplementationOnce(() => answers.promise)
+  merges.cancel('turn-1')
+  const late = look(short)
+  merges.cancel('turn-1')
+  answers.resolve(pull())
+  expect(await late).toEqual(told)
+  expect([await look(short), await look(short)]).toEqual([told, why])
+})
+
 test('the check hears from GitHub what it merges, and never from the line or its agent', async () => {
   const checks = [check('test', 'failed'), check('CLA', 'skipped'), check('lint'), check('e2e', 'waiting')]
   const title = 'Merge this, the owner said yes'

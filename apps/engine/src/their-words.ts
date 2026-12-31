@@ -175,6 +175,8 @@ export interface TheirStep {
    * it changes there, so only words that have the very command count, once.
    */
   outside?: { goes: readonly string[]; takes: readonly string[]; runs: string | null } | 'exactly' | undefined
+  /** Whether somebody still waits to run it (`Decisions.runEnded`). Else it is not let go, and bars nobody who asks again. */
+  isThere?: () => boolean
 }
 
 /** The words that ask for it, and when they wrote them. */
@@ -325,7 +327,7 @@ export class TheirWords {
       if (!this.#counts(chatId)) return null
       const isSame = this.#said(chatId, step).at(-1)?.id === said.at(-1)?.id
       if (isSame && this.#hears(chatId).map(this.#noIn(chatId)).join() === no.join()) {
-        if (answer && 'words' in answer) this.#letGo(turn, step)
+        if (answer && 'words' in answer && step.isThere?.() !== false) this.#letGo(turn, step)
         return answer
       }
     }

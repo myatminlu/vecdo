@@ -45,6 +45,7 @@ import type { StandingOrder } from './standing-order.ts'
 import { staysTheirs } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { takesData } from './takes-data.ts'
+import { isNew, ToldOnce } from './told-once.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { weakensChecks } from './weakens-checks.ts'
@@ -311,6 +312,12 @@ interface Rules {
   needed: Needed[]
 }
 
+/** What an agent asks for: until it is not wanted any more, and by a run of its CLI that was told this already. */
+interface Asking {
+  signal: AbortSignal
+  told: Set<string>
+}
+
 /** How often in a row GitHub may fail to answer while a merge waits for it. */
 const UNHEARD = 5
 /** How long the engine waits, when it ends, for a merge that GitHub was told of. */
@@ -365,7 +372,7 @@ export class OwnMerges {
    * Not how often, as the owner asked on 2026-12-26: it may do better as often as it takes, but what it asks once more
    * without having changed anything is the user's, so that nothing goes round for ever.
    */
-  readonly #told = new Map<string, Set<string>>()
+  readonly #told = new ToldOnce()
   /**
    * Why the merge of a commit is the user's, for the line in full that the agent of a turn was told to ask with. It counts
    * until they write something (`read`), which may change it.
@@ -419,6 +426,7 @@ export class OwnMerges {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const own = { turnId: turn.id, stop: new AbortController() }
     const { signal } = own.stop
+    const told = this.#told.of(turn.id)
     this.#asking.add(own)
     try {
       for (let other = this.#running.get(workspaceId); other; other = this.#running.get(workspaceId)) {
@@ -429,7 +437,7 @@ export class OwnMerges {
       if (signal.aborted || this.#store.findTurn(turn.id)?.status !== 'running') throw new TurnEnded()
       if (!this.#store.withoutAsking(turn.chatId)) return null
       const asked = folder !== null && isAbsolute(folder) ? null : mergeIn(line, dialect)
-      const done = this.#answer(turn, asked, signal)
+      const done = this.#answer(turn, asked, { signal, told })
       this.#running.set(workspaceId, { line, done })
       return await done.finally(() => this.#running.delete(workspaceId))
     } finally {
@@ -448,9 +456,14 @@ export class OwnMerges {
     return { aside: 'It is no merge that Vecdo does itself.' }
   }
 
+  /** The run of the agent of a turn ended, and maybe not the turn. What it asked for is verified on: the next asks too. */
+  runEnded(turnId: string): void {
+    this.#told.forget(turnId)
+  }
+
   /** The turn ends or is stopped: nothing is merged for it any more. */
   cancel(turnId: string): void {
-    this.#told.delete(turnId)
+    this.#told.forget(turnId)
     this.#theirs.delete(turnId)
     for (const own of this.#asking) if (own.turnId === turnId) own.stop.abort()
   }
@@ -464,9 +477,9 @@ export class OwnMerges {
     enough.abort()
   }
 
-  async #answer(turn: Turn, asked: Asked | null, signal: AbortSignal): Promise<Answer> {
-    const answer = await this.#merge(turn, asked, signal).catch((error) => this.#not(turn, unchecked(error), asked))
-    if (signal.aborted) throw new TurnEnded()
+  async #answer(turn: Turn, asked: Asked | null, asking: Asking): Promise<Answer> {
+    const answer = await this.#merge(turn, asked, asking).catch((error) => this.#not(asking, unchecked(error), asked))
+    if (asking.signal.aborted) throw new TurnEnded()
     return answer
   }
 
@@ -476,21 +489,15 @@ export class OwnMerges {
    * request that it asks for.
    */
   #not(
-    turn: Turn,
+    { told }: Pick<Asking, 'told'>,
     { why, work, done }: Not,
     asked: Asked | null,
     { found = null, commit = found?.head ?? '' }: { found?: Found | null; commit?: string | undefined } = {},
   ): Answer {
     if (done && work) return { told: work }
-    const told = this.#told.get(turn.id) ?? new Set()
-    const isNew = (about: string) => {
-      if (told.has(about)) return false
-      this.#told.set(turn.id, told.add(about))
-      return true
-    }
-    if (work && isNew(`${commit} ${why}`)) return { told: notMergedYet(work) }
+    if (work && isNew(told, `${commit} ${why}`)) return { told: notMergedYet(work) }
     // Whatever it was told to do first: a line that says less does nothing on their list.
-    if (!asked || saysAll(asked, found) || !isNew(`${commit} ${JSON.stringify(asked)}`)) return { aside: why }
+    if (!asked || saysAll(asked, found) || !isNew(told, `${commit} ${JSON.stringify(asked)}`)) return { aside: why }
     return { told: notMergedYet(askInFull(found && lineOf(found))), theirs: true }
   }
 
@@ -553,20 +560,21 @@ export class OwnMerges {
   }
 
   /** Has all of the rule verified, and merges. */
-  async #merge(turn: Turn, asked: Asked | null, signal: AbortSignal): Promise<Answer> {
+  async #merge(turn: Turn, asked: Asked | null, asking: Asking): Promise<Answer> {
+    const { signal } = asking
     const over = this.#over(turn, signal)
-    if (over) return this.#not(turn, over, asked)
-    if (!asked) return this.#not(turn, { why: 'Its line is more than one plain merge.', work: MERGE_ALONE }, asked)
+    if (over) return this.#not(asking, over, asked)
+    if (!asked) return this.#not(asking, { why: 'Its line is more than one plain merge.', work: MERGE_ALONE }, asked)
     const found = await this.#merging.find(turn)
     if (found.kind !== 'found') {
       const { why = 'It has no pull request into the main branch.', work } = found
       const done = found.kind === 'left' && found.done
-      return this.#not(turn, { why, work, done }, asked, { commit: found.kind === 'fix' ? found.commit : undefined })
+      return this.#not(asking, { why, work, done }, asked, { commit: found.kind === 'fix' ? found.commit : undefined })
     }
     const { pr, base, head } = found
     if (!isAbout(asked, found)) {
       const why = `It names something else than its own pull request, #${pr.number}.`
-      return this.#not(turn, { why }, asked, { commit: head })
+      return this.#not(asking, { why }, asked, { commit: head })
     }
     // What they took off their list is not asked for in other words, like for the newest commit: that would put it there
     // again.
@@ -574,7 +582,7 @@ export class OwnMerges {
     if (dropped) return { aside: UNWANTED.why, dropped }
     if (asked.commit !== null && asked.commit.toLowerCase() !== head) {
       const why = 'It names another commit than the newest of its pull request.'
-      return this.#not(turn, { why, work: namesOldCommit(head) }, asked, { found })
+      return this.#not(asking, { why, work: namesOldCommit(head) }, asked, { found })
     }
     // From here on it asks for exactly this commit. What is found of it now counts for the same line in full too, or to
     // say all of it would be a second try, also with the independent check. But a no of the user is looked at each time.
@@ -583,7 +591,7 @@ export class OwnMerges {
       // They may have taken it off their list while it was checked.
       const dropped = why === UNWANTED ? this.#dropped(turn, asked, found) : undefined
       if (dropped) return { aside: why.why, dropped }
-      const answer = this.#not(turn, why, asked, { found })
+      const answer = this.#not(asking, why, asked, { found })
       if ('told' in answer && answer.theirs && why !== UNWANTED)
         this.#theirs.set(turn.id, { head, why: why.why, read: why.read ?? this.#lastRead(turn) })
       else this.#theirs.delete(turn.id)

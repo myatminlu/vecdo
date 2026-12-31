@@ -8,6 +8,7 @@ import { type Merging, messageOf } from './merging.ts'
 import { lineOf, mergeIn, saysAll } from './own-merges.ts'
 import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
+import { isNew, ToldOnce } from './told-once.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -127,7 +128,7 @@ export class TheirMerges {
   readonly #workspaces: Pick<Workspaces, 'origin'>
   readonly #merging: Pick<Merging, 'find'>
   /** What the agent of a turn was told, each once. */
-  readonly #told = new Map<string, Set<string>>()
+  readonly #told = new ToldOnce()
 
   constructor(parts: {
     store: Store
@@ -141,9 +142,9 @@ export class TheirMerges {
     this.#merging = parts.merging
   }
 
-  /** The turn ended. */
+  /** The turn ended, or the run of its agent. */
   cancel(turnId: string): void {
-    this.#told.delete(turnId)
+    this.#told.forget(turnId)
   }
 
   /**
@@ -155,34 +156,28 @@ export class TheirMerges {
     line: string,
     { folder, dialect, isLive }: { folder: string | null; dialect: Dialect; isLive: boolean },
   ): Promise<MergeLook> {
+    const told = this.#told.of(turn.id)
     try {
       const asked = mergeIn(line, dialect)
       // In another folder it is about another repository, which only the line itself can say then.
       const isHere = folder === null || !isAbsolute(folder)
-      if (!asked || asked.which === null || (!isHere && asked.repo === null)) return this.inFull(turn)
-      return await this.#look(turn, { ...asked, which: asked.which }, isLive)
+      if (!asked || asked.which === null || (!isHere && asked.repo === null))
+        return first(told, askInFull(null), NOT_WHOLE)
+      return await this.#look(turn, { ...asked, which: asked.which }, { isLive, told })
     } catch (error) {
       return { why: `Vecdo could not ask GitHub what it merges: ${messageOf(error)}` }
     }
   }
 
   /** What an agent is told of a merge that does not say what it merges, like one by a tool: once, and then why not. */
-  inFull({ id }: Turn, line: string | null = null): MergeLook {
-    return this.#first(id, askInFull(line), NOT_WHOLE)
-  }
-
-  #first(turnId: string, work: string, why: string): MergeLook {
-    const told = this.#told.get(turnId) ?? new Set()
-    if (told.has(work)) return { why }
-    if (this.#told.size > 200) this.#told.clear()
-    this.#told.set(turnId, told.add(work))
-    return { told: notMergedYet(work) }
+  inFull({ id }: Turn): MergeLook {
+    return first(this.#told.of(id), askInFull(null), NOT_WHOLE)
   }
 
   async #look(
     turn: Turn,
     asked: NonNullable<ReturnType<typeof mergeIn>> & { which: string },
-    isLive: boolean,
+    { isLive, told }: { isLive: boolean; told: Set<string> },
   ): Promise<MergeLook> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const remote = await this.#workspaces.origin(workspaceId)
@@ -203,10 +198,10 @@ export class TheirMerges {
     const head = pr.headRefOid
     const whole = lineOf({ repo, pr, head, methods })
     if (asked.commit !== null && !head.startsWith(asked.commit.toLowerCase()))
-      return this.#first(turn.id, namesOldCommit(head), 'It names another commit than the newest of the pull request.')
+      return first(told, namesOldCommit(head), 'It names another commit than the newest of the pull request.')
     // By its number: the name of a branch may be that of another pull request, like one from a fork.
     const isNumber = [String(pr.number), `#${pr.number}`].includes(asked.which) || of === String(pr.number)
-    if (!isNumber || !saysAll(asked, { head, methods })) return this.inFull(turn, whole)
+    if (!isNumber || !saysAll(asked, { head, methods })) return first(told, askInFull(whole), NOT_WHOLE)
 
     const [now, openedAt, login, own] = await Promise.all([
       github.pullNow(repo, pr.number),
@@ -214,7 +209,7 @@ export class TheirMerges {
       github.login(),
       repo === ofProject ? this.#isOwn(turn, pr) : false,
     ])
-    if (now.headRefOid !== head) return this.#first(turn.id, namesOldCommit(now.headRefOid), CHANGED)
+    if (now.headRefOid !== head) return first(told, namesOldCommit(now.headRefOid), CHANGED)
     const { name: main, tip } = now.main
     const [live, checks] = await Promise.all([
       isLive ? this.#goesLive(repo, now) : null,
@@ -331,3 +326,7 @@ export class TheirMerges {
 }
 
 const CHANGED = 'It changed on GitHub while Vecdo looked at it.'
+
+/** What its agent does first, once in a run, and then why no words let it go on. */
+const first = (told: Set<string>, work: string, why: string): MergeLook =>
+  isNew(told, work) ? { told: notMergedYet(work) } : { why }
