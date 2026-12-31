@@ -1,14 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { cpSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import Database from 'better-sqlite3'
-import { drizzle } from 'drizzle-orm/better-sqlite3'
-import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import { expect, onTestFinished, test, vi } from 'vitest'
-import { Store } from '../src/store.ts'
+import { expect, test, vi } from 'vitest'
 import { askedOf, DEPLOY, ofType, RELEASE } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
+import { columnsOf, databaseOf, updatedFrom } from './older-database.ts'
 import { PATIENTLY, RAN, settled, setup, works } from './vecdo-bot-setup.ts'
 
 // What somebody finds who had Vecdo 0.1.8 or 0.1.9, whose database is the same, and gets 0.1.10, whose agents need no
@@ -16,44 +11,10 @@ import { PATIENTLY, RAN, settled, setup, works } from './vecdo-bot-setup.ts'
 // for them goes on by itself. What stood on the list of what was set aside is in full-permission-tasks.test.ts, and how full
 // permission begins after an update in full-permission-update.test.ts.
 
-const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 /** The last migration of 0.1.8, and of 0.1.9, which brought none. */
 const LAST = '20261224042732_set-aside'
-
-/** A database as they left it. */
-function older(rows: string): string {
-  const folder = temporaryFolder()
-  const then = join(folder, 'migrations')
-  for (const name of readdirSync(MIGRATIONS).filter((name) => name <= LAST))
-    cpSync(join(MIGRATIONS, name), join(then, name), { recursive: true })
-  const file = join(folder, 'data.db')
-  const sqlite = new Database(file)
-  migrate(drizzle({ client: sqlite }), { migrationsFolder: then })
-  sqlite.exec(rows)
-  sqlite.close()
-  return file
-}
-
-/** What the engine of now makes of such a database. */
-function updated(rows: string): Store {
-  const store = new Store(older(rows))
-  onTestFinished(() => store.close())
-  return store
-}
-
-/** The columns of every table once the engine of now had it, in their order by name. */
-function columnsOf(file: string): Record<string, string[]> {
-  new Store(file).close()
-  const sqlite = new Database(file, { readonly: true })
-  onTestFinished(() => void sqlite.close())
-  const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[]
-  return Object.fromEntries(
-    tables.map((table) => {
-      const columns = sqlite.prepare(`PRAGMA table_info("${table}")`).all() as { name: string; dflt_value: unknown }[]
-      return [table, columns.map(({ name, dflt_value }) => `${name} ${dflt_value}`).toSorted()]
-    }),
-  )
-}
+const older = (rows: string) => databaseOf(LAST, rows)
+const updated = (rows: string) => updatedFrom(LAST, rows)
 
 test('a database of 0.1.9 becomes the same as a new one', () => {
   expect(columnsOf(older(''))).toEqual(columnsOf(join(temporaryFolder(), 'new.db')))
