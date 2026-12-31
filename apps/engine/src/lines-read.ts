@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { type Decision, type Family, leftNow, PERMISSION, type Turn } from '@vecdo/protocol'
 import type { AgentAdapter } from './adapter.ts'
+import { isRefusedByBot } from './aside.ts'
 import type { Checker } from './checker.ts'
 import { FOUND } from './line-asks.ts'
 import { isDoubt, isOnServer, needOf, plainerWords, type Where, whyTheirs } from './line-fates.ts'
@@ -47,11 +48,18 @@ export interface LineLook {
   whole: boolean
   /** Whether an answer to what they found counts this once alone, however often the line comes. */
   once: boolean
+  /** Whether nothing that was allowed before lets go what they found, because somebody said no to such a thing since. */
+  each: boolean
   /**
    * What the line runs, once a doubt is gone for which it was asked each time. What an answer for longer lets go is then
    * only a line that still runs the same, whatever its script is called. `null`: nothing of the policy went.
    */
   same: string | null
+  /**
+   * What the line runs, wherever somebody read it: what the user lets a task do from their list is what they read of it
+   * there, and no other script that has its name by then.
+   */
+  exact: string | null
   /** What it does, in a sentence for whoever decides. */
   says: string | null
   /** Whether all of it is as it was read. To be asked right before it runs: what is not is decided without this. */
@@ -218,11 +226,12 @@ export class LinesRead {
     const { fate, there, by, whole = false, same = '' } = verdict
     const still = () => {
       if (verdict.still()) return true
-      its.changed.add(line)
+      // Where the policy finds nothing itself, nobody else would look at what it is now.
+      if (open.length > 0) its.changed.add(line)
       return false
     }
     const none = { told: null, passes: new Map<Concern, NeedsNobody>(), finds: [], gone: [], same: null, says: null }
-    const look = { ...none, once: false, whole, still }
+    const look = { ...none, once: false, each: false, whole, exact: verdict.same ?? null, still }
     /** What they say, without a password: they read what the task has as a secret only by its name. */
     const said = (what: string) => (what === '' ? null : `${BY_AI} ${inQuotes(this.#store.hides(turn.chatId, what))}`)
     if (fate.does === 'plainer') return { ...look, told: plainerWords(fate, there) }
@@ -250,12 +259,11 @@ export class LinesRead {
         {
           title,
           // With full permission the table says what becomes of each kind. A card shows some of them in a way of their
-          // own, like an amount, so without it they are asked as strictly as a password, and after a no so are all: then
-          // no answer for longer from before it lets one go.
-          category: full || (lasts && !isRefused) || category === 'data' ? category : 'secret',
+          // own, like an amount, so without it they are asked as strictly as a password.
+          category: full || lasts || category === 'data' ? category : 'secret',
           consequence: whyTheirs(does, where),
           ...(way === 'plain' ? { varies: true } : {}),
-          ...(does === 'push' ? { own: true } : {}),
+          ...(does === 'push' && !isRefused ? { own: true } : {}),
           ...(lasts ? { rule: asLongAs(line, same) } : {}),
         },
       ]
@@ -264,8 +272,8 @@ export class LinesRead {
     const gone = finds.length > 0 && whole && counts ? open.filter(isDoubt) : []
     return {
       ...look,
-      ...{ finds, gone, same: gone.length > 0 ? same : null, says: said(what) },
-      once: !whole || finds.some(({ category }) => !LASTS.has(category)),
+      ...{ finds, gone, same: gone.length > 0 ? same : null, says: said(what), each: isRefused },
+      once: !whole || isRefused || finds.some(({ category }) => !LASTS.has(category)),
     }
   }
 
@@ -289,8 +297,10 @@ export class LinesRead {
       [{ category, title }, ...(also ?? [])].some((one) => one.category !== 'question' && isOfReading(one as Concern))
     if (hasRefused(this.#store, chatId, isSo)) return true
     const its = this.#store.hides(chatId, line)
-    const isNoOfBot = ({ byBot, bot, answer, aside, detail }: Decision) =>
-      byBot && !aside && !bot?.way && answer === PERMISSION.no && detail === its
+    // Also one that stands on their list, or was left out, because its task had wanted too much by then.
+    const isLeft = ({ aside, bot }: Decision) => aside != null && !isRefusedByBot(bot?.left)
+    const isNoOfBot = (one: Decision) =>
+      one.byBot && !isLeft(one) && !one.bot?.way && one.answer === PERMISSION.no && one.detail === its
     return this.#store.listDecisions({ status: 'answered', chatId }).some((one) => isNoOfBot(one) && isSo(one))
   }
 

@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
@@ -16,7 +17,9 @@ import {
   PATIENTLY,
   RAN,
   rowOf,
+  setup,
   times,
+  together,
   unasked,
   uses,
   type World,
@@ -155,11 +158,11 @@ posix('a no to what is left to ask of a script for a server is one to reading to
   expect((await toldOf(world, disk.id)).ran).toBe(0)
 })
 
-posix('a no to a script that deletes there holds for what its turn made there itself', async () => {
+posix('a no to what a script changes elsewhere holds for what its turn made there itself', async () => {
   const { world, disk, runs } = await chat({})
   world.plan.readers = ({ text }) =>
     text.includes('print 1')
-      ? finds(['erases'], 'It removes the container try-1 on shop-1.')
+      ? finds(['elsewhere'], 'It changes the container try-1 on shop-1.')
       : finds(['elsewhere'], 'It changes a container.')
   const id = 'a1b2c3d4e5f6'.repeat(6).slice(0, 64)
   const [makes, takes] = ['ssh shop-1 docker run -d --name try-1 redis:8', `ssh shop-1 docker rm -f ${id}`]
@@ -267,4 +270,83 @@ posix('a step on their list is still the same one where only the AI puts it in o
   await afterTurns(world, shop.id, 3)
   const [again, ...others] = await listOf(world)
   expect([again?.decisionId, again?.times, others]).toEqual([row.decisionId, 2, []])
+})
+
+posix('what they let a task do from their list is what they read of its script there, and no other one', async () => {
+  const world = await unasked()
+  const { plan } = world
+  plan.readers = ({ text }) =>
+    finds(['loses'], text.includes('first') ? 'It deletes the history of a try.' : 'It deletes that of the shop.')
+  const shop = await withScript(world, 'Shop')
+  shop.writes('print first\n')
+  await world.start(shop.id, `run ${READ}`)
+  const row = await rowOf(world, READ)
+  expect(row.consequence).toContain('“It deletes the history of a try.”')
+  await world.has('Shop', 'finished')
+  shop.writes('print second\n')
+  plan.tasks.set(LET, uses(`run ${READ}`))
+  await decide(world, row)
+  expect(times(await afterTurns(world, shop.id, 2), RAN)).toBe(0)
+  const [next, ...others] = await listOf(world)
+  expect([next?.detail, others]).toEqual([READ, []])
+  expect(next?.consequence).toContain('“It deletes that of the shop.”')
+  expect(await world.log('done')).toEqual([])
+  // Of the one that they read now it counts.
+  await decide(world, next as typeof row)
+  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(1)
+})
+
+posix('what they let a task do from their list is done also after a no to another step of it', async () => {
+  const world = await unasked()
+  const { plan } = world
+  const other = 'T=sh; $T go.sh'
+  plan.readers = () => finds(['elsewhere'], 'It starts the shop anew.')
+  const shop = await withScript(world, 'Shop')
+  await world.start(shop.id, together(`run ${READ}`, `run ${other}`))
+  const [row, beside] = [await rowOf(world, READ), await rowOf(world, other)]
+  await world.has('Shop', 'finished')
+  await decide(world, beside, PERMISSION.no)
+  plan.tasks.set(LET, uses(`run ${READ}`, `run ${READ}`))
+  await decide(world, row)
+  // Once, as they let it: after their no the same line once more is a new step on their list.
+  expect(times(await afterTurns(world, shop.id, 2), RAN)).toBe(1)
+  expect([(await world.log('done')).length, await world.log('notDone')]).toEqual([1, []])
+  expect((await listOf(world)).map(({ detail }) => detail)).toEqual([READ])
+})
+
+posix('after a no a run that may push its own branch asks before a script that only readers say does it', async () => {
+  const world = await setup({ on: false })
+  const { client, project, idOf } = world
+  writeFileSync(join(project.path, 'go.sh'), 'print 1\n')
+  for (const args of [
+    ['add', '-A'],
+    ['commit', '--quiet', '-m', 'A script'],
+  ])
+    execFileSync('git', ['-C', project.path, ...args], { stdio: 'pipe' })
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const askBefore = { push: true, publish: true, branch: true, backedUp: false, unread: false }
+  await client().request('settings.set', { askBefore })
+  const other = 'T=sh; $T go.sh'
+  world.plan.readers = ({ text }) =>
+    text.includes('T=sh')
+      ? finds(['push'], 'It pushes the branch of the task.')
+      : finds(['files'], 'It empties the folder Documents.')
+  const its = {
+    id: randomUUID(),
+    projectId: project.id,
+    accountId: idOf('Saya'),
+    model: 'sonnet',
+    mode: 'code' as const,
+  }
+  const lines = [other, READ, other].map((line) => `run ${line}`)
+  const { id } = await client().request('automation.save', {
+    ...{ ...its, name: 'Nightly', prompt: together(...lines) },
+    schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] },
+  })
+  const { chatId } = await client().request('automation.run', { id, runId: randomUUID() })
+  expect(await asked(world)).toMatchObject({ detail: READ })
+  expect((await toldOf(world, chatId ?? '')).ran).toBe(1)
+  await world.answer(PERMISSION.no)
+  expect(await asked(world)).toMatchObject({ title: 'Push its own branch?', detail: other })
+  expect((await toldOf(world, chatId ?? '')).ran).toBe(1)
 })

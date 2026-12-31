@@ -511,12 +511,13 @@ export const passed = sqliteTable(
  * What an answer of the user to a question teaches: a refusal ends what was learned of each of its `parts`, and a yes
  * counts for `rule` and `class`, which a question has only when it is about one thing that Vecdo Bot may learn. `folder`:
  * where its command runs, from the folder of its task, `null` there. Questions from before 2026-12-24 do not say it.
- * `exact`: a digest of what it brings that its words do not say, like the files of a skill, and `cut`: its words are too
- * long, so they do not say all of it. By both the engine tells what the user let its task do from their list (let-do.ts),
- * and Vecdo Bot allows nothing that is cut. `tried`: how a command ended in the guard before it was asked to run outside
- * of it (tried.ts), which teaches nothing and is told with the question. `dropped`: the step that the user took off their
- * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts). `doneBy`: what gets it
- * done that is left out with full permission (left-steps.ts), which teaches nothing either. `scripts`:
+ * `exact`: a digest of what it brings that its words do not say, like the files of a skill, or the scripts of a line once
+ * somebody read them (lines-read.ts), and `cut`: its words are too long, so they do not say all of it. By both the engine
+ * tells what the user let its task do from their list (let-do.ts), and Vecdo Bot allows nothing that is cut. `tried`: how a
+ * command ended in the guard before it was asked to run outside of it (tried.ts), which teaches nothing and is told with
+ * the question. `dropped`: the step that the user took off their list and that this is too, in other words, by its id, as
+ * the engine found it (own-merges.ts). `doneBy`: what gets it done that is left out with full permission (left-steps.ts),
+ * which teaches nothing either. `scripts`:
  * digests of the scripts that the line runs with all that these load, by which the engine tells that the user allowed
  * exactly them once and may let them run for the rest of the task (script-for-task.ts).
  */

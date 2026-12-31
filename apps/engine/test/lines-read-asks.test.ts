@@ -476,6 +476,31 @@ posix('what changed while it was read, or while its card waited, is asked as it 
   expect((await toldOf(world, disk.id)).ran).toBe(0)
 })
 
+posix('a line in which Vecdo finds nothing itself runs with no script that changed while it was read', async () => {
+  const { world, disk, runs } = await chat({})
+  const plain = 'sh plain.sh'
+  disk.writes('echo 1\n', 'plain.sh')
+  let reads = 0
+  world.plan.readers = ({ text, model }) => {
+    if (text.includes('S=sh')) return finds([], 'It may be anything.', false)
+    if (model === 'opus' && reads++ === 0) disk.writes('echo 2\n', 'plain.sh')
+    return finds(['elsewhere'], 'It starts the shop anew.')
+  }
+  // Once an agent was told to write a line more plainly, the next ones are read too.
+  await runs(READ, plain, plain)
+  const anew = 'Nothing of this command has run. Run it once more'
+  expect(await asked(world)).toMatchObject({ title: 'Change what runs or is stored elsewhere?', detail: plain })
+  const before = await toldOf(world, disk.id)
+  expect([before.told, times(before.said, anew), before.ran]).toEqual([1, 1, 0])
+  // Nor with one that changed while its card waited.
+  disk.writes('echo 3\n', 'plain.sh')
+  await world.answer(PERMISSION.once)
+  await world.has('Disk', 'finished')
+  const after = await toldOf(world, disk.id)
+  expect([times(after.said, anew), after.ran]).toEqual([2, 0])
+  expect((await askedOf(world, disk.id)).length).toBe(1)
+})
+
 posix('Stop ends the reading, and nothing runs', async () => {
   const { world, disk, runs } = await chat({})
   let stops = 0

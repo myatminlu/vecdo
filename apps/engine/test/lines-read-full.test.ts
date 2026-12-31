@@ -242,6 +242,43 @@ posix('what was left out before and did not run in the end either stays left out
   expect(first).toMatchObject({ detail: READ, aside: { state: 'left' } })
 })
 
+posix('of a step that did not run in the end the log never says that it stands on a list', async () => {
+  const world = await free({ on: true, answers: true })
+  world.plan.readers = () => finds(['elsewhere'], 'It starts a shop anew.')
+  const shop = await inShop(world)
+  await world.client().request('bot.hand', { workspaceId: shop.workspaceId, to: true })
+  await world.start(shop.id, together(`run ${READ}`, 'The rest.'))
+  await world.has('Shop', 'finished')
+  world.plan.checks = [
+    async function* () {
+      shop.writes('print 2\n')
+      yield { type: 'text.delta', text: agreed('Start the shop anew') }
+      yield { type: 'turn.finished' }
+    },
+    says('no', 'It is another shop than they meant.'),
+  ]
+  expect(times(await writeIn(world, shop.id, 'Start the shop anew', [`run ${READ}`]), RAN)).toBe(0)
+  const log = (await world.log('notDone')).map(({ text }) => text)
+  expect(log).toEqual([expect.stringMatching(/^Not the same any more, and left out again, from "Shop"/)])
+})
+
+posix('a line in which Vecdo finds nothing itself runs with no script that changed while it was read', async () => {
+  const world = await free()
+  const shop = await inShop(world)
+  shop.writes('echo 1\n', 'plain.sh')
+  let reads = 0
+  world.plan.readers = ({ text, model }) => {
+    if (text.includes(READ)) return finds([], 'It may be anything.', false)
+    if (model === 'opus' && reads++ === 0) shop.writes('echo 2\n', 'plain.sh')
+    return finds(['elsewhere'], 'It starts the shop anew.')
+  }
+  await world.start(shop.id, together(`run ${READ}`, 'run sh plain.sh', 'run sh plain.sh', 'The rest.'))
+  await world.has('Shop', 'finished')
+  expect(await toldOf(world, shop.id)).toMatchObject({ told: 1, ran: 0 })
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual(['sh plain.sh'])
+  expect(await logOf(world, shop.id)).toEqual([])
+})
+
 posix('what the user takes back while a line is read counts at once', async () => {
   const world = await free()
   const shop = await inShop(world)

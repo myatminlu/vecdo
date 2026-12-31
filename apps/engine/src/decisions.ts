@@ -731,6 +731,12 @@ export class Decisions {
     }
     let line = this.#judge(turn, command, concerns, judging)
     const again = () => this.permit(turn, command, workspace, said, about, run, shell, guarded)
+    const isOpen = line.open.length > 0
+    /**
+     * What becomes of a line that is another one by now. What the policy asks about is asked as it is then. Where it finds
+     * nothing itself, nobody would look at the new one, so its agent runs that anew, and it is read as this one was.
+     */
+    const anew = () => (isOpen ? again() : { allowed: false as const, message: BECAME_OTHER, instead: 'way' as const })
     // What the policy cannot read is read before anybody is asked, or its agent writes it more plainly (lines-read.ts).
     const toRead = { ...asWritten, line: line.detail, finds: found.length > 0, held: guarded, full }
     const set = this.#setAs(turn)
@@ -741,7 +747,8 @@ export class Decisions {
     if (read?.told) return { allowed: false, message: read.told, instead: 'way' }
     if (read) {
       const now = asRead(concerns, line, read)
-      line = this.#judge(turn, command, bySeverity(now.concerns), { ...judging, read: now.read })
+      const each = read.each ? read.finds : []
+      line = this.#judge(turn, command, bySeverity(now.concerns), { ...judging, read: now.read, each })
     }
     const { worst, open, detail, fate } = line
     const stays = keptIn(line)
@@ -757,7 +764,7 @@ export class Decisions {
       if (becameOther()) {
         for (const id of used()) this.#letDo?.isOther(id)
         if (words) this.#words?.goesNot(turn, detail)
-        return again()
+        return anew()
       }
       const told = this.#passed(turn, line, { asked, folder: at, backup: kept ?? databases.first, words })
       return allowedWith(databases.tell(told), used())
@@ -904,7 +911,7 @@ export class Decisions {
     if (late?.told) return { allowed: false, message: late.told, instead: 'way' }
     // It became another one while it was read, so nobody is asked about what it was, and nothing is said to go on. What
     // their words let go is looked at right before it runs, which also takes these back.
-    if (!(asked && 'words' in asked) && becameOther()) return again()
+    if (!(asked && 'words' in asked) && becameOther()) return anew()
     const says = read?.says ?? late?.says ?? null
     if (asked && 'words' in asked) {
       const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null
@@ -948,6 +955,7 @@ export class Decisions {
       const permission = await this.#ask(turn, { ...decision, backup }, rules, {
         ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped, scripts: finds.length > 0 ? null : scripts },
         ...{ stays: stays !== null || (finds.length > 0 && read?.once), ...(ran?.isUnseen ? { cut: true } : {}) },
+        exact: (read ?? late)?.exact ?? undefined,
       })
       // Whoever answered for the user may have had it kept already (`keepFor`).
       const proven = await this.#provenOf(id)
@@ -967,6 +975,7 @@ export class Decisions {
           const unkept = open.map(({ category, own }) => ({ category, own }))
           const again = await this.#ask(turn, without, rules, {
             ...{ afterRefusal: others, parts: unkept, folder: at, stays: stays !== null },
+            exact: (read ?? late)?.exact ?? undefined,
             theirs: critical('unkept'),
           })
           if (!again.allowed) return again
@@ -1139,6 +1148,7 @@ export class Decisions {
       dialect = 'sh',
       isGiven = false,
       read = null,
+      each = [],
     }: Judging = {},
   ): Line {
     const detail = withoutShell(command)
@@ -1149,7 +1159,7 @@ export class Decisions {
     const about = { line: detail, folder, held: held === true, dialect }
     const stays = staysInLine(this.#store, turn.chatId, concerns, about)
     for (const concern of concerns) {
-      if (stays.has(concern) || (unmerged !== null && MERGES.has(concern.title))) {
+      if (stays.has(concern) || each.includes(concern) || (unmerged !== null && MERGES.has(concern.title))) {
         left.push(concern)
         continue
       }
@@ -2336,6 +2346,8 @@ const isSameRun = (before: readonly Concern[], now: readonly Concern[]): boolean
     return isSame && title === now[n]?.title && rule === now[n]?.rule
   })
 const CHANGED_SCRIPT = 'What it runs changed while Vecdo looked at it.'
+/** To its agent, where nobody but who read it would look at what became of it. */
+const BECAME_OTHER = `${CHANGED_SCRIPT} Nothing of this command has run. Run it once more, when nothing writes to the files that it runs any more.`
 /** The same of the file that a copy sends, like with a link in its place. */
 const CHANGED_FILE = 'The file that it sends became something else while Vecdo looked at it.'
 const INTO_MAIN =
@@ -2404,6 +2416,8 @@ interface Judging {
   isGiven?: boolean | undefined
   /** What of it needs nobody since it was read, and by what (lines-read.ts). */
   read?: LineLook['passes'] | null
+  /** What was found in it after a no to such a thing: nothing that they allowed before it lets that go. */
+  each?: readonly Concern[]
 }
 
 /** The scripts of a line, see `Decisions.#scriptsOf`. */

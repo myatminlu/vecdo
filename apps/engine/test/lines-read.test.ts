@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { type AccountInfo, type Decision, PERMISSION, type Turn } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
+import { refusedByBot } from '../src/aside.ts'
 import { fateOf } from '../src/full-permission.ts'
 import { FOUND } from '../src/line-asks.ts'
 import { DOES } from '../src/line-reader-words.ts'
@@ -202,6 +203,12 @@ posix('a no of Vecdo Bot is one to exactly this line, and what it only left to t
   for (const more of [{ aside: { state: 'open' } }, { aside: { state: 'left' } }, { bot: { way: 'plain' } }]) {
     decided(more)
     expect([more, (await look(READ))?.passes.size]).toEqual([more, 1])
+  }
+  // But where its no stands on their list, or was left out, because its task had wanted too much by then, it said one.
+  const left = `${refusedByBot('It is another shop.')} The task wanted too much.`
+  for (const state of ['open', 'left']) {
+    decided({ aside: { state }, bot: { left } })
+    expect([state, (await look(READ))?.passes.size]).toEqual([state, 0])
   }
 })
 

@@ -228,7 +228,9 @@ export class LetDo {
     const back = this.#store.changeAside(id, { state: 'open' })
     // What its task came to is the same step as the one on their list, which the log tells once.
     if (back.aside?.state === 'same') return
-    this.#note('notDone', (name) => `Not the same any more, and on your list again, from ${name}`, back)
+    // With full permission there is no list.
+    const then = back.aside?.state === 'left' ? 'left out again' : 'on your list again'
+    this.#note('notDone', (name) => `Not the same any more, and ${then}, from ${name}`, back)
   }
 
   /** Whether the engine finds of the step what it found when the user read it, and Vecdo keeps no less of what goes. */
