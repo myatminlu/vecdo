@@ -41,7 +41,7 @@ export function DecisionsPage({
 }: {
   state: EngineState
   data: EngineData
-  /** What the Decision Box of the sidebar has (`decisionBoxOf`). */
+  /** What the Decision Box of the sidebar has (`boxOf`). */
   box?: readonly BoxEntry[]
   /**
    * What it opens with. When not given, what Vecdo Bot did for a `part` of that, else what needs the user, what is set

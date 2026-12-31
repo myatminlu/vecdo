@@ -319,7 +319,7 @@ test('a key with a budget asks nobody, however much a task spends of it', async 
   // The log says once in a month that the task spends with it, and why nobody was asked.
   expect(passedIn(first)).toMatchObject([
     {
-      ...{ category: 'spend', title: 'Work with the key "Key"?', by: 'budget' },
+      ...{ category: 'spend', title: 'Work with the API key "Key"?', by: 'budget' },
       detail: '$20 of $20 is left for this month, and the agents that work with it end before they pass that.',
     },
   ])
@@ -342,9 +342,9 @@ test('a key without a budget still asks before a task spends with it, up to a ca
   expect(first.end).toEqual({ type: 'turn.finished' })
   expect(asked).toMatchObject([
     {
-      ...{ category: 'spend', title: 'Use the key "Key" for this task, up to $5?' },
+      ...{ category: 'spend', title: 'Use the API key "Key" for this task, up to $5?' },
       detail:
-        'Every message with a key costs money, and this one has no budget for a month. Set one in Settings › Accounts, and no task asks any more. Answer with another amount to allow that instead.',
+        'Every message with an API key costs money, and this one has no budget for a month. Set one in Settings › Accounts, and no task asks any more. Answer with another amount to allow that instead.',
       options: [{ label: 'Spend up to $5' }, { label: "Don't spend" }],
     },
   ])
@@ -372,8 +372,8 @@ test('without a budget a task stops at what it may spend and asks again, and spe
   const { events, end } = await say(id, 'spend 0.4 20')
   expect(end).toEqual({ type: 'turn.stopped', by: 'user' })
   expect(asked.map(({ title }) => title)).toEqual([
-    'Use the key "Key" for this task, up to $5?',
-    'This task has spent the $1 allowed with "Key". Spend up to $5 more?',
+    'Use the API key "Key" for this task, up to $5?',
+    'This task has spent the $1 allowed with the API key "Key". Spend up to $5 more?',
   ])
   expect(textOf(events)).not.toContain('step 20')
   expect(events.map(({ event }) => event)).toContainEqual({

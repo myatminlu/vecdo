@@ -662,12 +662,13 @@ export function Shell({ client }: { client: EngineClient }) {
   // What Vecdo Bot looks at first waits for nobody yet, so it is not in what needs the user.
   const calm = useMemo(() => whileBotLooks(data), [data])
   const lists = useLists(calm, tasks, side)
+  /** The Decision Box, as the sidebar has it. */
+  const box = useMemo(() => boxOf(lists.sidebar, lists.tasks), [lists.sidebar, lists.tasks])
   /** What needs the user, as many as in the Decision Box, for the line above the message box of the bot. */
   const needs = useMemo(() => {
-    const box = boxOf(lists.sidebar, lists.tasks)
     const first = firstNeed(box)
     return first && { count: box.length, first: first.chat.title }
-  }, [lists.sidebar, lists.tasks])
+  }, [box])
   /** The goals of the bot that have tasks on the Board. */
   const boardHas = useMemo(
     () => goalsOf(goals ?? [], lists.tasks, lists.sidebar.chats).map(({ id }) => id),
@@ -1371,7 +1372,7 @@ export function Shell({ client }: { client: EngineClient }) {
                       projectActions={projectActions}
                       onShowProject={onShowProject}
                       finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                      aside={asideMeanwhile(bot, lists.sidebar.chats)}
+                      aside={asideMeanwhile(bot, box)}
                       onPutAway={putAway}
                       onCleanUp={onCleanUp}
                       notice={notice}
@@ -1531,7 +1532,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     key={`${route.tab ?? ''}:${route.step ?? route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
                     state={state}
                     data={data}
-                    box={boxOf(lists.sidebar, lists.tasks)}
+                    box={box}
                     first={route.tab}
                     step={route.step}
                     chatId={route.chatId}

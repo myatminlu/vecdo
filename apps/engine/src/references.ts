@@ -123,7 +123,7 @@ const STATUS: Record<ChatStatus, string> = {
 
 const WHAT: Record<Reference['kind'], string> = {
   project: 'a project',
-  login: 'a login',
+  login: 'an account or API key',
   task: 'a task',
   skill: 'a skill',
 }
@@ -141,7 +141,7 @@ function lineOf(named: Named, short: boolean): string {
   if (named.kind === 'login') {
     const { account, left, closed } = named
     const isKey = account.kind === 'key'
-    const is = `${words} is the ${isKey ? 'API key' : 'login'} ${loginName(account)}, id ${account.id}`
+    const is = `${words} is the ${isKey ? 'API key' : 'account'} ${loginName(account)}, id ${account.id}`
     if (short) return `${is}.`
     const has = left === null ? '' : `, ${left} left${isKey ? ' of its budget for this month' : ''}`
     if (closed !== null)

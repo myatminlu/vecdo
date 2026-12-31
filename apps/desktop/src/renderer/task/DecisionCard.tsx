@@ -28,6 +28,7 @@ import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
+import { useMeant } from '../parts/useMeant.ts'
 import { Viewer } from '../parts/Viewer.tsx'
 import { PermissionHere } from '../permission/FullPermission.tsx'
 import { shortPath } from '../settings/plan.ts'
@@ -260,12 +261,12 @@ export function DecisionCard({
               {(command.cut || about) && (
                 <span className={styles.commandLinks} data-copy="skip">
                   {command.cut && (
-                    <button type="button" className={styles.more} onClick={() => setWhole(!whole)}>
+                    <button type="button" className={styles.more} data-shows onClick={() => setWhole(!whole)}>
                       {whole ? 'Show less' : `Show all ${command.lines} lines`}
                     </button>
                   )}
                   {about && (
-                    <button type="button" className={styles.more} onClick={() => setOpen(false)}>
+                    <button type="button" className={styles.more} data-shows onClick={() => setOpen(false)}>
                       Hide the command
                     </button>
                   )}
@@ -273,7 +274,7 @@ export function DecisionCard({
               )}
             </div>
           ) : (
-            <button type="button" className={styles.folded} onClick={() => setOpen(true)}>
+            <button type="button" className={styles.folded} data-shows onClick={() => setOpen(true)}>
               <Icon src={iconChevronRight} size={12} />
               <span>Command</span>
               <code className={styles.foldedCommand}>{firstLineOf(command.text)}</code>
@@ -581,6 +582,7 @@ function PictureChoices({
               <button
                 type="button"
                 className={styles.pictureView}
+                data-shows
                 aria-label={`Preview ${option.label}`}
                 onClick={() => setViewing(at)}
               >
@@ -640,7 +642,10 @@ function Card({
 }) {
   const waits = botLooks(decision) ? BOT_LOOKS : 'Waiting for your answer'
   const body = useId()
-  const inside = useRef<HTMLDivElement>(null)
+  const card = useRef<HTMLElement>(null)
+  // The next decision comes into the place of the one that was answered, with its "Allow" where that one had it. The second
+  // half of a double click, or a press in the moment in which it comes, is not for that: nobody has read it yet.
+  const meant = useMeant(decision.id)
   const foldButton = useRef<HTMLButtonElement>(null)
   const showButton = useRef<HTMLButtonElement>(null)
   // Where the keys go after it folded or opened, by focusAfter: the user's own fold keeps them in the card, and a new
@@ -648,7 +653,7 @@ function Card({
   const byUser = useRef(false)
   const focusInside = useRef(false)
   useLayoutEffect(() => {
-    const field = inside.current?.querySelector('textarea')
+    const field = card.current?.querySelector('textarea')
     const to = focusAfter({
       byUser: byUser.current,
       folded,
@@ -673,6 +678,7 @@ function Card({
 
   return (
     <section
+      ref={card}
       className={folded ? styles.cardFolded : styles.card}
       aria-label={decision.title}
       // A copy area, read together with the chat above it when a selection runs from one into the other.
@@ -814,7 +820,7 @@ function Card({
           </button>
         </div>
       )}
-      <div ref={inside} id={body} className={styles.body} hidden={folded}>
+      <div ref={meant} id={body} className={styles.body} hidden={folded}>
         {children}
       </div>
     </section>

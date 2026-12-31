@@ -157,7 +157,7 @@ export function CloneDialog({
         {problem && <p className={dialog.problem}>{problem}</p>}
         <div className={dialog.buttons}>
           <span className={dialog.note}>
-            {shown ? `Goes to ${shown}` : `Git uses the login it has, like an SSH key or ${theKeychain()}.`}
+            {shown ? `Goes to ${shown}` : `Git signs in as always, with an SSH key or ${theKeychain()}.`}
           </span>
           <Button look="secondary" onClick={onClose}>
             Cancel

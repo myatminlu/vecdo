@@ -235,9 +235,9 @@ const NOT_KEPT: Record<NotKept, (path: string, most: number) => string> = {
   missing: (path) => `No file ${path}`,
   large: (path, most) => `${basename(path)} is larger than ${Math.round(most / 1024 / 1024)} MB`,
   closed: (path) =>
-    `Vecdo does not show ${basename(path)}: agents may not read it, like the key of the engine or the login of another account`,
+    `Vecdo does not show ${basename(path)}: agents may not read it, like the key of the engine or the sign-in of another account`,
   secret: (path) =>
-    `Vecdo does not show ${basename(path)}: it holds passwords, keys or logins, which agents never read and the chat never keeps`,
+    `Vecdo does not show ${basename(path)}: it holds passwords, keys or sign-ins, which agents never read and the chat never keeps`,
   failed: (path) => `${basename(path)} could not be copied for the chat`,
 }
 
