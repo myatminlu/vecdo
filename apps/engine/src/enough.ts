@@ -4,6 +4,7 @@ import {
   CONTINUE,
   type EnoughNote,
   type GoOn,
+  type Params,
   RequestError,
   type Turn,
 } from '@vecdo/protocol'
@@ -751,6 +752,16 @@ export class SaidEnough {
     this.#store.setEnough(chatId, no || asks ? rest : null)
   }
 
+  /**
+   * Whether the user lets the work go on with a press that writes nothing new: Continue, or the message once more whose
+   * turn did not come to its end, as with /retry. One that was answered already may only ask something, so it is read.
+   */
+  #isGoOn({ text, again }: { text: string; again?: string | undefined }): boolean {
+    if (text.trim() === CONTINUE) return true
+    const turn = again === undefined ? undefined : this.#store.findTurn(again)
+    return turn !== undefined && turn.status !== 'finished'
+  }
+
   /** The user wrote there again: whether that opens the work shows when the turn is over (`#weighs`). */
   #opens({ id, chatId }: Turn): void {
     const kept = this.#store.stopOf(chatId)
@@ -791,10 +802,10 @@ export class SaidEnough {
   }
 
   /** What its agent is told before a message, where the user had stopped the work, so that it takes up nothing else. */
-  note(chatId: string, by: TurnBy, text: string): string {
+  note(chatId: string, by: TurnBy, message: Pick<Params<'turn.start'>, 'text' | 'again'>): string {
     const kept = this.#store.enoughKept(chatId)
     if (!kept) return ''
-    const isPress = by === 'resume' || typeof by === 'object' || (by === 'user' && text.trim() === CONTINUE)
+    const isPress = by === 'resume' || typeof by === 'object' || (by === 'user' && this.#isGoOn(message))
     if (isPress) return wasStopped(kept, 'on')
     const what = this.#let.get(chatId)?.what
     const goesOn = by === 'vecdo' || by === 'moved'
@@ -940,7 +951,7 @@ export class SaidEnough {
       // It goes on with that thing, like after a limit, a restart or a pause.
       const isSame = event.byVecdo || event.resumed || event.movedFrom !== undefined
       if (kept.more && isSame) return
-      if (event.followUp || (isOwners(event) && event.text.trim() === CONTINUE)) this.#lets(chatId, kept)
+      if (event.followUp || (isOwners(event) && this.#isGoOn(event))) this.#lets(chatId, kept)
       else this.#asked(chatId, kept)
       return
     }

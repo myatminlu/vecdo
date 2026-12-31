@@ -260,7 +260,8 @@ test('what is written while the agent works goes to it without stopping it, or w
   await sees('Stopped after')
   await send('so then')
   await sees(wrapped('did not get before it ended: not any more'))
-  await sees(/so then\s+Done in/)
+  // They stopped it, and these words ask for no work, so it stays so.
+  await sees(/so then\s+Still stopped by you after/)
 })
 
 test('a message while the agent works stays with its task, also when another one is opened', async () => {
@@ -729,7 +730,7 @@ test('/pause holds the open task at a safe point and /unpause goes on with it', 
   await send('work 40')
   await sees('esc to stop')
   await send('/pause')
-  await sees(/Paused: work-40\.\s+Go on with everything: \/unpause/)
+  await sees(/Paused: work-40\.\s+Go on: \/unpause/)
   await sees(/Paused by you after .*To go on: \/unpause/)
   const client = await connect()
   expect((await client.request('chat.list', {})).map((chat) => chat.status)).toEqual(['paused'])

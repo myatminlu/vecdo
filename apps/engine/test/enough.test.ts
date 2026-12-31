@@ -117,12 +117,12 @@ function world() {
     chatId: string,
     by: TurnBy = 'user',
     text = 'Do it',
-    { wake = false, byHand = by === 'user' || by === 'correction' || by === 'resume' } = {},
+    { wake = false, byHand = by === 'user' || by === 'correction' || by === 'resume', again = '' } = {},
   ): Turn | null => {
     if (enough.holds(chatId, wake ? 'wake' : by, byHand)) return null
     clock.now += MINUTE
     const step = by === 'letDo' ? { decisionId: randomUUID(), what: 'Push it', asks: false } : null
-    const params = { id: randomUUID(), chatId, accountId, model: 'opus', text }
+    const params = { id: randomUUID(), chatId, accountId, model: 'opus', text, ...(again ? { again } : {}) }
     return store.startTurn(params, [], by, [], [], [], null, null, step)
   }
   const wrote = (chatId: string, text: string, by: TurnBy = 'user') => {
@@ -425,6 +425,29 @@ test.each(each(LEAVES))('one that they %s stays so after %s', async (_, __, stop
 
 // ---- Whose words count, and what they say ----
 
+test('their message once more lets it go on where its turn was stopped, and is read where it had its answer', async () => {
+  const { worked, wrote, begins, enough, after, answers, ends, mayBegin, read } = world()
+  const { chatId } = await worked()
+  const turn = wrote(chatId, 'Build more')
+  enough().stopped(turn.id)
+  await after(turn, { type: 'turn.stopped', by: 'user' })
+  const again = turn.id
+  // Its agent gets just the message, and not that it stays stopped.
+  expect(enough().note(chatId, 'user', { text: 'Build more', again })).toBe('')
+  const more = begins(chatId, 'user', 'Build more', { again })
+  expect(mayBegin(chatId)).toEqual(ALL)
+  if (more) await ends(more)
+  expect(mayBegin(chatId)).toEqual(ALL)
+  expect(read.asked).toEqual([])
+
+  enough().press(chatId, true)
+  const question = await answers(chatId, 'What did you change?')
+  const once = begins(chatId, 'user', 'What did you change?', { again: question.id })
+  if (once) await ends(once)
+  expect(read.asked).toEqual([['What did you change?'], ['What did you change?']])
+  expect(mayBegin(chatId)).toEqual([])
+})
+
 test('words that somebody else wrote stop nothing and let nothing go on, and nobody even reads them', async () => {
   const made = world()
   const { worked, wrote, enough, read, mayBegin, ends, botId, followUp } = made
@@ -579,9 +602,9 @@ test('something for which it would have to go on asks them once, and it stays st
   expect(goOn()?.why).toBe('Vecdo Bot says that it has to go on: “The shop is down”')
   // Its agent hears why, when they let it.
   enough().resumed(chatId)
-  expect(enough().note(chatId, 'resume', '')).toContain('The shop is down')
+  expect(enough().note(chatId, 'resume', { text: '' })).toContain('The shop is down')
   await answers(chatId, 'Go on')
-  expect(enough().note(chatId, 'user', 'And more')).toBe('')
+  expect(enough().note(chatId, 'user', { text: 'And more' })).toBe('')
 })
 
 test('nobody is asked while they handed over everything: then it is one line of what is left to them', async () => {
@@ -661,7 +684,7 @@ test.each([
     expect(mayBegin(chatId)).toEqual(['vecdo', 'resume', 'moved'])
     await after(turn, failed('limit'))
     expect(mayBegin(chatId)).toEqual(['vecdo', 'resume', 'moved'])
-    expect(enough().note(chatId, 'vecdo', '')).toContain('do only what this message says')
+    expect(enough().note(chatId, 'vecdo', { text: '' })).toContain('do only what this message says')
     await ends(wrote(chatId, 'Go on', 'vecdo'), { does: true })
     expect(mayBegin(chatId)).toEqual([])
   },

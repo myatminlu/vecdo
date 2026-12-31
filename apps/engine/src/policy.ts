@@ -13648,10 +13648,12 @@ const RULES: Record<string, Rule> = {
 
   // `vecdo` in a command of an agent talks to the engine as the user: an answer to a question, also to its own, and the
   // settings of what agents, the Decider and Vecdo may do are the user's. Asked like a key, also with Full access, and
-  // never answered by the Decider. This catches what an agent forgets, not what it hides.
+  // never answered by the Decider. So is writing to a task, stopping one and letting one go on, because nobody does that in
+  // their place where they stopped the work (enough.ts): agents have tools for it, which say who it was. This catches what
+  // an agent forgets, not what it hides.
   vecdo: keys(
     'Answer or decide as you, through vecdo?',
-    /^(answer|edit)\b/,
+    /^(answer|edit|say|continue|resume|pause|stop|enough|docs)\b/,
     /^(ask|decider|review|checks|ci|nonstop|automations|auto-switch)\s+(?!log\b)\S/,
     /^aside\s+(do|drop)\b/,
     /^allowed\s+remove\b/,

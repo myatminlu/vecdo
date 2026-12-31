@@ -67,12 +67,15 @@ import {
   createTask,
   cutOffTasks,
   defaultModel,
+  endTask,
   findTask,
+  goOnAsAsked,
   listTasks,
   needsOf,
   pauseTasks,
   projectAt,
   resumeTasks,
+  STOPPED_ASKS,
   standsNow,
   startingChoice,
   taskName,
@@ -132,11 +135,14 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo watch <task>                      show a task from the start
   vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
+  vecdo enough <task>                     it is good as it is: its checks, review and fixes end, and nothing goes on
+                                          there by itself until you write there. Take it back: vecdo enough <task> undo
   vecdo pause                             pause everything that works, at a safe point: each agent ends its step first.
                                           Questions are kept, and follow-ups and automations are held until you resume
   vecdo pause <task> [task...]            pause only these. With --anyway: also one with a command in the background
-  vecdo resume                            go on with everything that is paused. With --key: also what works with an
-                                          API key without a budget. With --anyway: also when the internet is not there
+  vecdo resume                            go on with everything, but not with what you paused by its name. With --key:
+                                          also what works with an API key without a budget. With --anyway: also when the
+                                          internet is not there
   vecdo resume <task> [task...]
   vecdo undo <task>                       put the files back to before the last message
   vecdo apply <task>                      put the changes of a task into its folder without git
@@ -428,6 +434,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const accounts = await client.request('account.list', {})
     if (name) {
       const { chat, workspace } = await findTask(client, name)
+      const asked = await goOnAsAsked(client, { chat, workspace })
+      if (asked) return console.log(asked)
       // A paused task goes on with what it waited for, like with "vecdo resume".
       if (chat.status === 'paused') {
         const how = { anyway: options.anyway === true, keys: options.key === true }
@@ -875,6 +883,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(`Stopped ${taskName(workspace)}.`)
   },
 
+  async enough(client, [name, back]) {
+    if (back !== undefined && back !== 'undo') throw new Error('Say "vecdo enough <task>", or with "undo" after it.')
+    console.log(await endTask(client, await findTask(client, name), { on: back !== 'undo' }))
+  },
+
   async pause(client, names) {
     const chosen = names.length > 0 ? await Promise.all(names.map((name) => findTask(client, name))) : null
     for (const line of await pauseTasks(client, chosen, { anyway: options.anyway === true })) console.log(line)
@@ -962,7 +975,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (about) console.log(dim(about))
     }
     if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
-    if (needs.some(({ task: { chat } }) => chat.status === 'finished'))
+    if (needs.some(({ task: { chat } }) => chat.goOn)) console.log(dim(`\n${STOPPED_ASKS}`))
+    if (needs.some(({ task: { chat } }) => chat.status === 'finished' && !chat.goOn))
       console.log(dim('\nAnswer what a task asked at the end of its answer with: vecdo say <task> "..."'))
     if (aside.length > 0) console.log(dim(asideNote(aside.length)))
     if (leftOut.length > 0) console.log(dim(leftOutNote(leftOut.length)))
@@ -1145,7 +1159,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (chats.some((chat) => chat.lastTurn?.status === 'interrupted' && !chat.lined)) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
-    if (chats.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))
+    if (chats.some((chat) => chat.status === 'paused')) {
+      // After "vecdo pause" all of it goes on at once, and what was paused by its name goes on by that.
+      const { all } = await client.request('pause.get', {})
+      console.log(dim(`\nGo on with what is paused: vecdo resume${all === null ? ' <task>' : ''}`))
+    }
+    if (chats.some((chat) => chat.goOn)) console.log(dim(`\n${STOPPED_ASKS}`))
   },
 }
 

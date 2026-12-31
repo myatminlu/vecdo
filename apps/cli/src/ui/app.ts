@@ -69,6 +69,8 @@ import {
   createTask,
   cutOffTasks,
   defaultModel,
+  endTask,
+  goOnAsAsked,
   leftOf,
   listTasks,
   needsOf,
@@ -641,6 +643,9 @@ class App {
     const last = history.at(-1)
     if (last) this.#reading.shown(task.chat.id, last.seq, true)
     if (task.chat.lined) this.#transcript.say(linedWords(task.chat.lined, task.chat.status === 'running'))
+    // They stopped the work here, and something happened for which it would have to go on.
+    if (task.chat.goOn)
+      this.#transcript.say(`${task.chat.goOn.why} To go on: /continue · Done with it as it is: /enough`, amber)
     history = null
   }
 
@@ -841,6 +846,13 @@ class App {
     },
     { name: 'stop', description: 'stop the agent, like esc', run: () => this.#stop() },
     {
+      name: 'enough',
+      argument: '[undo]',
+      description: 'good as it is: checks, review and fixes end, and nothing goes on here by itself',
+      run: (word) => this.#enough(word?.trim() ?? ''),
+      complete: () => [{ value: 'undo', label: 'undo', description: 'open the work here again' }],
+    },
+    {
       name: 'pause',
       argument: '[all|anyway]',
       description: 'pause this task at a safe point, "/pause all" everything that works',
@@ -854,7 +866,7 @@ class App {
       // Not "/resume", which opens another task here, like in the CLIs of the agents.
       name: 'unpause',
       argument: '[key|anyway]',
-      description: 'go on with everything that is paused',
+      description: 'go on with this task, and after "/pause all" with everything',
       run: (word) => this.#unpause(word?.trim() ?? ''),
       complete: () => [
         {
@@ -1278,11 +1290,23 @@ class App {
     this.#tui.requestRender()
   }
 
-  /** Goes on with everything that is paused. */
+  /** Goes on with the open task by its name, where the user paused it by itself, and after "Pause all" with everything. */
   async #unpause(word: string): Promise<void> {
     const words = word.split(/\s+/)
     const how = { anyway: words.includes('anyway'), keys: words.includes('key'), screen: true }
-    this.#transcript.say((await resumeTasks(this.#client, null, how)).join('\n'))
+    const { all, own = [] } = await this.#client.request('pause.get', {})
+    const here = this.#task && own.includes(this.#task.chat.id) ? [this.#task] : null
+    const lines = here ? await resumeTasks(this.#client, here, how) : []
+    if (!here || all !== null) lines.push(...(await resumeTasks(this.#client, null, how)))
+    this.#transcript.say(lines.join('\n'))
+    this.#tui.requestRender()
+  }
+
+  /** The user is satisfied with the open task, or takes that back. */
+  async #enough(word: string): Promise<void> {
+    if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
+    if (word && word !== 'undo') throw new Error('Say "/enough", or "/enough undo"')
+    this.#transcript.say(await endTask(this.#client, this.#task, { on: word !== 'undo', screen: true }))
     this.#tui.requestRender()
   }
 
@@ -1342,6 +1366,8 @@ class App {
       const now = (await this.#client.request('chat.list', { workspaceId: workspace.id })).find(
         ({ id }) => id === chat.id,
       )
+      const asked = now && (await goOnAsAsked(this.#client, { chat: now, workspace }))
+      if (asked) return this.#transcript.say(asked)
       if (now?.status !== 'paused') return this.#send(CONTINUE)
       const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
       return this.#transcript.say(lines.join('\n'))

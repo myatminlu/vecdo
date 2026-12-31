@@ -1085,7 +1085,7 @@ function describeEnd(
 ): string {
   const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
   if (event.type === 'turn.paused') {
-    return `${warn(`${pausedBy(event)}. ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
+    return `${warn(`${pausedBy(event)}. ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume <task>')}`
   }
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {

@@ -1152,7 +1152,7 @@ export class Runner {
       ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         managedNote(this.#store, this.#store.getChat(params.chatId), account) +
-        (this.#enough?.note(params.chatId, by, params.text) ?? '') +
+        (this.#enough?.note(params.chatId, by, params) ?? '') +
         told
     const text = before(session) + words
 
