@@ -77,18 +77,20 @@ test('from the home folder of the user goes what is data, and nothing that is hi
     '~/shop/.state/a.sql',
     '~/Library/shop/a.csv',
     '~/AppData/a.csv',
-    '~/vecdo/logs/a.log',
+    '~/vecdo/logs/a.csv',
   ]
   expect(hidden.flatMap(sent).filter((line) => goes(line, true) || goes(line, false))).toEqual([])
 })
 
 notOnWindowsYet('a link counts as the file to which it leads', () => {
-  symlinkSync('/dev/null', join(folder, 'a.txt'))
-  symlinkSync('/etc/hosts', join(folder, 'b.txt'))
+  symlinkSync('/dev/null', join(folder, 'a.csv'))
+  symlinkSync('/etc/hosts', join(folder, 'b.csv'))
   symlinkSync('/etc', join(folder, 'c'))
-  writeFileSync(join(folder, 'd.txt'), '')
-  symlinkSync(join(folder, 'd.txt'), join(folder, 'e.txt'))
-  const lines = ['a.txt', './b.txt', 'c/hosts'].flatMap(sent)
+  writeFileSync(join(folder, 'd.csv'), '')
+  symlinkSync(join(folder, 'd.csv'), join(folder, 'e.csv'))
+  writeFileSync(join(folder, 'creds.csv'), '')
+  symlinkSync(join(folder, 'creds.csv'), join(folder, 'f.csv'))
+  const lines = ['a.csv', './b.csv', 'c/hosts', 'f.csv'].flatMap(sent)
   expect(lines.filter((line) => goes(line, true) || goes(line, false))).toEqual([])
-  expect(sent('e.txt').filter((line) => !goes(line, true))).toEqual([])
+  expect(sent('e.csv').filter((line) => !goes(line, true))).toEqual([])
 })
