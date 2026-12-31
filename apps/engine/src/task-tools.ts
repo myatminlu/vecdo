@@ -34,7 +34,7 @@ import { type Fate, OF_VECDO } from './full-permission.ts'
 import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
 import { giveWay, givingWay } from './give-way.ts'
 import { goesOnFrom } from './going-on.ts'
-import { fullAccessGuard, withoutHooks } from './guard.ts'
+import { fullAccessGuard, type Guard, hostGuard, withoutHooks } from './guard.ts'
 import {
   HELD_THERE,
   handedArtifacts,
@@ -51,6 +51,7 @@ import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { inItsWords, openDocker } from './open-docker.ts'
 import type { OpenHere } from './open-here.ts'
+import { outsideTold } from './outside-mark.ts'
 import { gitAsksNobody, inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
@@ -539,6 +540,8 @@ export class TaskTools {
   readonly #bot: Brakes
   #gate: Pick<Authority, 'spreads'> | null = null
   readonly #trashCan: Trash
+  /** The data guard, in which a copy to the user's own folders runs with only what it writes open besides. */
+  readonly #guard: Guard
   #openHere: OpenHere | null = null
 
   constructor(parts: {
@@ -557,6 +560,7 @@ export class TaskTools {
     bot: Brakes
     preferences: Preferences
     network?: Network | undefined
+    guard?: Guard | undefined
     services?: Pick<ProjectServices, 'bringUp'> | null
   }) {
     this.#network = parts.network ?? null
@@ -576,6 +580,7 @@ export class TaskTools {
     this.#services = parts.services ?? null
     this.#bot = parts.bot
     this.#trashCan = parts.trash ?? hostTrash()
+    this.#guard = parts.guard ?? hostGuard()
   }
 
   /** What a task reads of another one, or is told by it, carries what that one read from outside (authority.ts). */
@@ -749,7 +754,7 @@ export class TaskTools {
     const careful = this.#careful(caller)
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = this.#store.quoted(chat.id, chat.lastTurn)
-      const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id) !== null
+      const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id, 'said') !== null
       const start = turn && this.#store.startOf(turn.id)
       const { woke, letDo } = start ?? {}
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
@@ -774,10 +779,10 @@ export class TaskTools {
 
   /**
    * Whether who looks at a list gets no words of a task that read text from outside: Vecdo Bot and what it leads look often,
-   * and looking alone should not mark them (`Authority.spreads`).
+   * and looking alone should not mark them (`Authority.spreads`). One that has such text for good is marked already.
    */
   #careful({ turn: { chatId } }: Caller): boolean {
-    return (this.#bot.is(chatId) || this.#bot.leads(chatId)) && this.#store.outsideOf(chatId) === null
+    return (this.#bot.is(chatId) || this.#bot.leads(chatId)) && this.#store.outsideOf(chatId, 'own') === null
   }
 
   #readTask(caller: Caller, { workspace, chat }: Task): string {
@@ -1266,6 +1271,8 @@ export class TaskTools {
     let used: string[] = []
     // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
+    // Whether that guard is what may stop it.
+    let isHeld = false
     // The folder of a git that nobody let run a hook.
     let noHooks: string | undefined
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
@@ -1281,7 +1288,11 @@ export class TaskTools {
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
       used = answer.used
-      if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      const { opens, listing } = answer
+      if (listing) within = () => jobbed(listing)
+      else if (opens) within = (line) => this.#guard(line, [...withTheirGit(folders), ...opens])
+      else if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      isHeld = answer.minimum
       noHooks = answer.noHooks
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
@@ -1306,13 +1317,14 @@ export class TaskTools {
     )
     const isWell = code === 0 && !stopped
     this.#store.endAside(used, endOf(command, isWell))
+    this.#store.endPassed(caller.turn, command, endOf(command, isWell))
     if (isWell) {
       for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
       // Done now, so it waits for the user no more, should it stand on their list.
       this.#store.settleRun(caller.turn.chatId, command, null, true, endOf(command, true))
     }
     // It was not asked, so nobody could tell its agent that this guard is what stopped it.
-    const isHeld = within !== null && !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)
+    isHeld &&= !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)
     const end =
       stopped === 'time'
         ? `It was stopped after ${OUTSIDE_MINUTES} minutes.`
@@ -1348,7 +1360,9 @@ export class TaskTools {
     const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home)
     if ('refused' in answer) throw new Refused(answer.refused)
     const failed = await move(answer.chosen)
+    this.#store.endAside(answer.used ?? [], failed.length === 0 ? 'well' : 'failed')
     const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
+    this.#store.endPassed(caller.turn, trashLines(largestFirst, home), failed.length === 0 ? 'well' : 'failed')
     const moved = largestFirst.filter(
       ({ path }) => answer.chosen.includes(path) && !failed.some((one) => one.path === path),
     )
@@ -1404,7 +1418,7 @@ export class TaskTools {
         const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
         const what = kind === 'html' ? 'a page' : 'Markdown'
         const isBot = this.#bot.is(caller.turn.chatId)
-        const marked = careful && chatId !== caller.turn.chatId && this.#store.outsideOf(chatId) !== null
+        const marked = careful && chatId !== caller.turn.chatId && this.#store.outsideOf(chatId, 'ever') !== null
         // The bot needs the titles to know which page is meant. It has these words before it then, but only in this turn,
         // while a task that it leads would carry them from now on.
         if (marked && isBot) this.#gate?.spreads(chatId, caller.turn.chatId)
@@ -1572,7 +1586,7 @@ export class TaskTools {
 
   /** What the task that asks read from outside, like a page of the web. */
   #readOutside({ turn }: Caller): string | null {
-    return this.#store.outsideOf(turn.chatId)?.what ?? null
+    return outsideTold(this.#store.outsideOf(turn.chatId))
   }
 
   /** What becomes of giving work to another task with full permission: `unguarded` says how that one works. */

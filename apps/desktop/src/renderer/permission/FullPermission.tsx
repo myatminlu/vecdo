@@ -43,9 +43,15 @@ export const PermissionHere = createContext<{
   openLog: (chatId: string | null) => void
 } | null>(null)
 
-/** The risk in plain words. `projects`: those that have no data guard are named. */
-export function Risk({ projects }: { projects: readonly Project[] }) {
-  const open = unguardedWords(projects)
+/** The risk in plain words. `projects`: those that have no data guard are named. `fullAccess`: what stays theirs there. */
+export function Risk({
+  projects,
+  fullAccess,
+}: {
+  projects: readonly Project[]
+  fullAccess?: Settings['fullAccess'] | undefined
+}) {
+  const open = unguardedWords(projects, fullAccess)
   return (
     <div className={styles.risk}>
       <p>
@@ -122,7 +128,7 @@ export function TurnOn({
   onClose: () => void
 }) {
   const ready = useReady()
-  const done = doneAnyway(settings.askBefore)
+  const done = doneAnyway(settings.askBefore, settings.fullAccess)
   return (
     <Confirm
       title={title}
@@ -139,15 +145,15 @@ export function TurnOn({
         {only ? `In ${only.name} agents` : 'Agents'} run scripts, delete temporary files and push their own branch by
         themselves, until they are done.
       </p>
-      <Risk projects={only ? [only] : projects} />
+      <Risk projects={only ? [only] : projects} fullAccess={settings.fullAccess} />
       <ul className={styles.points}>
         <Point look="done">
           <b>Undo for 7 days</b> for files and git history, which Vecdo keeps first where it can.
         </Point>
         <Point look="words">
           <b>Nothing to press.</b> Production, releases, the main branch and what nothing brings back happen only when
-          you asked for it in your own words. Else the agent leaves it out, goes on and tells you at the end.{' '}
-          {done && <b>{done}</b>}
+          you asked for it in your own words. Else the agent leaves it out and goes on, and Vecdo shows you the step
+          once, with why. Mostly a “yes” is enough then. {done && <b>{done}</b>}
         </Point>
         <Point look="done">
           <b>Everything is written down</b> in the Decision Box: what was done without asking, when and by which task.
@@ -249,7 +255,7 @@ function OnNow({
   onClose: () => void
 }) {
   const ready = useReady()
-  const done = doneAnyway(settings.askBefore)
+  const done = doneAnyway(settings.askBefore, settings.fullAccess)
   const still = stillAsking(asks)
   const close = () => {
     // A key that was meant for what was there before closes nothing that comes only once.
@@ -271,7 +277,7 @@ function OnNow({
       onClose={close}
     >
       <p>{ON_NOW.lead}</p>
-      <Risk projects={projects} />
+      <Risk projects={projects} fullAccess={settings.fullAccess} />
       <ul className={styles.points}>
         <Point look="done">
           <b>{ON_NOW.notAsked.lead}</b> {ON_NOW.notAsked.text}

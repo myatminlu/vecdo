@@ -9,6 +9,7 @@ import {
   type Params,
   PERMISSION,
   type Project,
+  staysWords,
 } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
@@ -674,6 +675,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const bots = useBotActions({
     ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused, answering },
     deciderMerges: data.settings?.decider.mode === 'on' && data.settings.decider.merge,
+    stays: staysWords(data.settings?.fullAccess, null),
     onProblem: setProblem,
   })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.

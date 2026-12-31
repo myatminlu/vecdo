@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import styles from './Confirm.module.css'
 import { Button } from './parts.tsx'
@@ -56,6 +56,7 @@ export function Confirm({
   /** Another answer next to it, like "When they are done", which closes the dialog. */
   other?: { label: string; onClick: () => void }
 }) {
+  const text = useId()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const meant = useMeant(says ?? '')
@@ -82,9 +83,11 @@ export function Confirm({
   }
   return createPortal(
     <div className={styles.dim} data-dim>
-      <div className={styles.dialog} role="alertdialog" aria-modal aria-label={title}>
+      <div className={styles.dialog} role="alertdialog" aria-modal aria-label={title} aria-describedby={text}>
         <h2 className={styles.title}>{title}</h2>
-        <div className={styles.text}>{typeof children === 'function' ? children(confirm) : children}</div>
+        <div className={styles.text} id={text}>
+          {typeof children === 'function' ? children(confirm) : children}
+        </div>
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
           <Button

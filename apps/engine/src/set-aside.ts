@@ -19,7 +19,7 @@ import { count } from './vecdo-bot-lines.ts'
 const leftOutLine = (steps: number, tasks: number): string => {
   const [were, none, they] =
     steps === 1 ? ['was', 'It has not run', 'It stays'] : ['were', 'None of them has run', 'They stay']
-  return `Full permission has no list to press, so ${count(steps, 'step')} of ${count(tasks, 'task')} that stood on it ${were} left out. ${none}. ${they} written down in the Decision Box, under Decided. If you want one after all, write that to its task.`
+  return `Full permission has no list to press, so ${count(steps, 'step')} of ${count(tasks, 'task')} that stood on it ${were} left out. ${none}. ${they} written down in the Decision Box, under Decided. If you want one after all, tell Vecdo Bot or its task.`
 }
 
 export class SetAside {

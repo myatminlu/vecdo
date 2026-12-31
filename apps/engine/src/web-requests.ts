@@ -438,10 +438,36 @@ export function webRequests(program: string, args: readonly string[], beside: Be
   const { hasInput = false, line = '' } = beside
   const isElsewhere = hasInput || args.some((arg) => ELSEWHERE.test(arg))
   const isSigned = namesKey(args.join(' ')) || (isElsewhere && namesKey(line))
-  return requestsOf(program, args, hasInput).map((request) => ({
+  const requests = waysOf(args).flatMap((words) => requestsOf(program, words, hasInput))
+  return requests.map((request) => ({
     ...request,
     signed: request.signed || isSigned || request.addresses.some((address) => NAMES_USER.test(address)),
   }))
+}
+
+/** The most ways to read a line with words like ${name:+-d x}: each once with what stands in it, and once without. */
+const MOST_WAYS = 16
+
+/** The words of a command as it gets them: as they stand there where nobody can say which words are of a ${name:+…}. */
+function waysOf(args: readonly string[]): (readonly string[])[] {
+  const opened = (text: string) => text.split('{').length - text.split('}').length
+  let ways: string[][] = [[]]
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    const [, first] = /^\$\{\w+:?\+(.*)$/s.exec(arg) ?? []
+    if (first === undefined) {
+      for (const way of ways) way.push(arg)
+      continue
+    }
+    const words = [first]
+    for (let open = 1 + opened(first); open > 0 && n + 1 < args.length; open += opened(words.at(-1) ?? ''))
+      words.push(args[++n] ?? '')
+    const last = words.pop() ?? ''
+    if (!last.endsWith('}') || ways.length === MOST_WAYS) return [args]
+    const inside = [...words, last.slice(0, -1)].filter((word) => word !== '')
+    ways = ways.flatMap((way) => [way, [...way, ...inside]])
+  }
+  return ways
 }
 
 function requestsOf(program: string, args: readonly string[], hasInput: boolean): WebRequest[] {

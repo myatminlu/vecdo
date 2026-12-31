@@ -380,6 +380,8 @@ interface Allowed {
   full: boolean
   askBefore: Pick<Settings['askBefore'], 'push' | 'publish'>
   projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[]
+  /** What stays the user's own all the same. */
+  fullAccess?: Settings['fullAccess']
 }
 
 /** The parts of a line that are there, one after the other, which begin with a capital letter. */
@@ -389,10 +391,10 @@ const partsOf = (...parts: (string | false)[]) =>
     .join(' · ')
     .replace(/^./, (first) => first.toUpperCase())
 /** What is done all the same, because the user let it go without a question, as every place that tells the risk says. */
-const letGo = ({ askBefore, projects }: Allowed) =>
+const letGo = ({ askBefore, projects, fullAccess }: Allowed) =>
   [
-    doneAnyway(askBefore),
-    unguardedWords(projects),
+    doneAnyway(askBefore, fullAccess),
+    unguardedWords(projects, fullAccess),
     'What you let go without a question before, like with “Always allow”, still goes.',
   ]
     .filter(Boolean)

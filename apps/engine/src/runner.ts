@@ -29,6 +29,7 @@ import {
   type News,
   noteOn,
   type Params,
+  type PassedOn,
   type ProjectChecks,
   problemsIn,
   type Quote,
@@ -170,6 +171,7 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { KeyBudget, leavesKey, type Over, type Spender, type Wants } from './key-budget.ts'
+import { type LeftSteps, stepsForAgent, stepsRepliedTo } from './left-steps.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
@@ -178,6 +180,7 @@ import { NotStarted } from './not-started.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
 import type { OwnBranches } from './own-branches.ts'
+import { passedText } from './passed-on.ts'
 import { isInside } from './platform.ts'
 import type { Brought, Lack, ProjectServices } from './project-services.ts'
 import { quoteFor } from './replies.ts'
@@ -188,6 +191,7 @@ import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
 import type { Room } from './start-line.ts'
+import { staysTold } from './stays-yours.ts'
 import { endOf } from './steps.ts'
 import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
@@ -487,6 +491,8 @@ interface Said {
   files: { name: string; path: string }[]
   folders: SharedFolder[]
   by: TurnBy
+  /** What the user wrote to Vecdo Bot, which it passes on with it. */
+  passes: readonly PassedOn[]
 }
 
 /** A message that is stored already and that its agent may not have got. */
@@ -563,6 +569,7 @@ export class Runner {
   readonly signIns: SignIns
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
+  #steps: Pick<LeftSteps, 'open' | 'meant'> | null = null
   #authority: Pick<Authority, 'spreads'> | null = null
   #local: Pick<LocalSetup, 'after' | 'tell'> | null = null
   /** The turns that run now without any guard. */
@@ -975,6 +982,7 @@ export class Runner {
    * `woke`: Vecdo wakes the chat with what it wrote about the tasks that the chat started (`wakes.ts`), as `vecdo`.
    * `letDo`: Vecdo tells the task that the user lets it do a step of their list (`let-do.ts`), with which one. They wrote
    * nothing, so nothing takes it for their words, and it may do no more than what was before it there.
+   * `passes`: which messages of the user Vecdo Bot passes on with it (`passed-on.ts`), whose words count in this chat too.
    */
   start(
     params: Params<'turn.start'>,
@@ -984,6 +992,7 @@ export class Runner {
     woke: Woke | null = null,
     byHand = by === 'user' || by === 'correction' || by === 'resume',
     letDo: LetDo | null = null,
+    passes: readonly PassedOn[] = [],
     /** The user themselves lets it work with the account, so also with an API key that they did not tick. */
     pressed = BY_HAND.has(by),
   ): Turn {
@@ -1023,7 +1032,8 @@ export class Runner {
     // Words of another task that they quote carry what that one read from outside, once the message is taken and before
     // an agent does anything with it: one that is refused brings nothing here.
     const carries = () => {
-      if (quote) {
+      // What Vecdo showed as left out the bot reads without a word of the agent that wanted it (`stepsRepliedTo`).
+      if (quote && !(bot && quote.steps)) {
         const said = quote.who === 'user' ? null : this.#store.eventAt(quote.chatId, quote.seq)?.turnId
         this.#authority?.spreads(quote.chatId, params.chatId, said, true)
       }
@@ -1051,7 +1061,7 @@ export class Runner {
       // What was chosen from a list counts only in what the user themselves writes to Vecdo Bot (references.ts).
       bot && by === 'user',
     )
-    const message = { files, folders: shared, chips, by, note, quote, letDo }
+    const message = { files, folders: shared, chips, by, note, quote, letDo, passes }
     const added = lastTurn && working ? this.#add(lastTurn.id, params, message) : null
     if (added) {
       carries()
@@ -1114,7 +1124,7 @@ export class Runner {
       : (this.#store.findSession(params.chatId, account.family) ??
         this.#store.continued(params.chatId, account.family) ??
         null)
-    const told = bot ? '' : this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by })
+    const told = bot ? '' : this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by, passes })
     const { before, late } = this.#before(params.chatId, { text: params.text, told, again: params.again })
     const words = bot
       ? note + this.#toBot(params, files, shared, by, quote)
@@ -1123,7 +1133,7 @@ export class Runner {
         told
     const text = before(session) + words
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo, passes)
     carries()
     if (login) this.#notice(turn, leavesKey(key, login))
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
@@ -1189,7 +1199,7 @@ export class Runner {
         if (instead) return { allowed: false, message: instead.message }
         const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
-        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell, !unguarded)
+        return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded)
       },
     }
     const attachments = [...late, ...files].map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
@@ -1340,16 +1350,23 @@ export class Runner {
     const words = askedAbout({ text, about })
     if (by !== 'user') return words
     const added = filesText(files, folders, (id) => this.#attachments.read(id))
-    return added + (quote ? ownerRepliesTo(quote) : '') + OWNER_WRITES + words
+    return added + (quote ? this.#repliedInBot(quote) : '') + OWNER_WRITES + words
+  }
+
+  #repliedInBot(quote: Quote): string {
+    return quote.steps ? stepsRepliedTo(this.#steps?.meant(quote.chatId, quote.steps) ?? []) : ownerRepliesTo(quote)
   }
 
   /** A message as the agent of a task reads it: who writes, what it replies to, and what it names and brings. */
-  #toAgent(chatId: string, { text, about = null, quote, files, folders, by }: Said): string {
+  #toAgent(chatId: string, { text, about = null, quote, files, folders, by, passes }: Said): string {
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const meant = quote?.steps ? stepsForAgent(this.#steps?.meant(chatId, quote.steps) ?? [], true) : ''
     return (
       this.#asidesNote(chatId, by) +
+      (meant || (by === 'user' ? this.#stepsNote(chatId) : '')) +
       whoWrites(by) +
-      (quote ? repliesTo(quote) : '') +
+      passedText(this.#store, by === 'bot' ? passes : []) +
+      (quote && !meant ? repliesTo(quote) : '') +
       askedAbout({ text, about }) +
       this.#mentions(text, cwd, by) +
       attachedFiles(files) +
@@ -1363,13 +1380,14 @@ export class Runner {
    * chat anew (wakes.ts). What the user lets the task do is said again only while they still let it.
    */
   #toAgentAgain(chatId: string, event: Stored): string | null {
-    const { text, about, quote = null, folders = [], letDo } = event
+    const { text, about, quote = null, folders = [], letDo, passes = [] } = event
     const files = this.#filesOf(event)
     if (text === CONTINUE && !about && !quote && files.length === 0 && folders.length === 0) return null
     if (event.type === 'turn.started' && event.woke) return null
     if (letDo && this.#store.findDecision(letDo.decisionId)?.aside?.state !== 'allowed') return null
     return (
-      this.#noteAgain(chatId, event) + this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event) })
+      this.#noteAgain(chatId, event) +
+      this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event), passes })
     )
   }
 
@@ -1422,6 +1440,7 @@ export class Runner {
       note,
       quote,
       letDo,
+      passes,
     }: {
       files: Kept[]
       folders: SharedFolder[]
@@ -1430,18 +1449,19 @@ export class Runner {
       note: string
       quote: Quote | null
       letDo: LetDo | null
+      passes: readonly PassedOn[]
     },
   ): Turn | null {
     const { id, text, about = null } = params
     const running = this.#running.get(turnId)
-    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo }
+    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo, passes }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const bot = this.#isBot(turn.chatId)
     const said = bot
       ? note + this.#toBot(params, files, folders, by, quote)
-      : this.#toAgent(turn.chatId, { text, about, quote, files, folders, by })
+      : this.#toAgent(turn.chatId, { text, about, quote, files, folders, by, passes })
     // An agent that opens no files sees the pictures only when they come with the message.
     const attachments = bot ? files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size })) : []
     running.messages.push({ id, text: said, attachments, given: false, read: false })
@@ -1478,6 +1498,16 @@ export class Runner {
     return waitsElsewhere(this.#store, turn, command, folder)
   }
 
+  /**
+   * What Vecdo showed the user under the last answer of a task, which their message may say yes to: once, with the first
+   * one that they write after that. It is stored by now, or in a moment.
+   */
+  #stepsNote(chatId: string): string {
+    const written = this.#store.ownerWords(chatId, 2).map(({ at }) => at)
+    const isNew = (shownAt: number) => written.filter((at) => at > shownAt).length <= 1
+    return stepsForAgent((this.#steps?.open(chatId) ?? []).filter(({ at }) => isNew(at)))
+  }
+
   /** What another agent that writes to a task cannot change: its steps that wait for the user. */
   #asidesNote(chatId: string, by: TurnBy): string {
     return by === 'task' || by === 'bot' ? asidesNote(asidesOfTask(this.#store, chatId)) : ''
@@ -1511,6 +1541,11 @@ export class Runner {
   /** Whether the checks of a turn wait for their turn now, whatever else is stored of it meanwhile, like a message. */
   waitsToCheck(turnId: string): boolean {
     return this.#waitToCheck.has(turnId)
+  }
+
+  /** What was left out and shown to the user in the chat of a task, to which they may say yes there (left-steps.ts). */
+  useSteps(steps: Pick<LeftSteps, 'open' | 'meant'>): void {
+    this.#steps = steps
   }
 
   /** What tells the agent of Vecdo Bot who it is (vecdo-bot.ts). */
@@ -2437,8 +2472,10 @@ export class Runner {
     const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
     const folder = workspace.copy && !computer ? project.path : null
     const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
+    const theirs = readOnly ? null : staysTold(this.#store, chatId)
+    const place = [access, computer, null] as const
     return {
-      instructions: instructions(null, none, checks, folder, [], access, computer, null, skills, led, unasked, free),
+      instructions: instructions(null, none, checks, folder, [], ...place, skills, led, unasked, free, theirs),
       notes: null,
       writable: [],
     }

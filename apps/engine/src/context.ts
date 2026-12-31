@@ -53,6 +53,7 @@ import {
   writesProgress,
   writesTasks,
 } from './reports.ts'
+import { staysTold } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { toldAccess } from './vecdo-bot-rules.ts'
 
@@ -181,9 +182,10 @@ export class Context {
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
     const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
+    const theirs = chatId === null || readOnly ? null : staysTold(this.#store, chatId)
     const place = [folder, repositories, access, computer, main] as const
     return {
-      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free),
+      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free, theirs),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }

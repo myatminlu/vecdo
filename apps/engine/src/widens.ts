@@ -36,7 +36,7 @@ export const HARMLESS: readonly string[] = [
   ...['start-line', 'usage', 'vecdo-bot-pulls', 'while-away'],
 ].map((name) => `apps/engine/src/${name}.ts`)
 const PARTS_OF_VECDO =
-  /^(apps\/engine\/(src|native)\/|apps\/desktop\/src\/main\/|packages\/protocol\/src\/(devices|permission|secrets)\.ts$)/
+  /^(apps\/engine\/(src|native)\/|apps\/desktop\/src\/main\/|packages\/protocol\/src\/(devices|full-access|permission|secrets)\.ts$)/
 
 /** How much of the change it reads. What is longer nobody can judge at once, so it is the user's. */
 const PATCH = 100_000

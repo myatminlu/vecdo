@@ -130,6 +130,10 @@ test('each step says what it was, why nobody was asked, and what Vecdo could not
   expect(doneFacts({ by: 'words', words: 'ok,\n  merge #41 and deploy it' })).toBe(
     'You asked for it: “ok, merge #41 and deploy it”',
   )
+  // What an agent asked is not theirs, and says so.
+  expect(doneFacts({ by: 'words', words: 'yes', wordsTo: 'Merge #41?\nIt goes live.', unread: true })).toBe(
+    'You asked for it: “yes”, to “Merge #41? It goes live.” · Vecdo could not read all of it first',
+  )
   // Whatever let it, the log has words for it.
   for (const by of PassedBy.options) expect(doneFacts({ by })).toMatch(/^[A-Z].{8,}/)
 })

@@ -287,9 +287,7 @@ function Things({
     keep(id, { answers: all, message, words, failed: false })
     setBusy(true)
     try {
-      // The points of the agent, as they read them in its answer, the engine tells from their own words. What the Decider
-      // wrote it does not, so the app says nothing for that.
-      await onAnswers(words, message, source === 'agent')
+      await onAnswers(words, message)
       keep(id, { sent: true })
       setProblem(null)
     } catch (error) {

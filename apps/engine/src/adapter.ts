@@ -2,6 +2,7 @@ import type { Account, AccountInfo, AgentEvent, Decision, DeviceCode, Effort, Si
 import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
+import { givesTemporary } from './temporaries.ts'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
 /**
@@ -392,6 +393,17 @@ export function guardFor(
     ? fullAccessGuard(input.led === true)
     : withDocker(throughProxy(guard, input.network, input.cwd), input.docker)
   return withReadable(open, input.readable)
+}
+
+/** How the CLI of a turn is started in its guard (`guardFor`), of which the policy learns its temporary folder. */
+export function inGuard(
+  guard: Guard,
+  input: Parameters<typeof guardFor>[1],
+  ...given: Parameters<Guard>
+): ReturnType<Guard> {
+  const command = guardFor(guard, input)(...given)
+  if (!input.readOnly) givesTemporary(input.cwd, command)
+  return command
 }
 
 /**
