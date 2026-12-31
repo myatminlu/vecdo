@@ -3178,6 +3178,14 @@ export const Workspace = z.object({
    * branches and what was not committed kept, until `workspace.restore`. `null` while it is in use.
    */
   archivedAt: z.int().nullable(),
+  /**
+   * Since when the lists leave it out, as the user asked (`workspace.hide`): nothing of it stops, moves or goes, and what
+   * needs them in it after that still comes up (`isOutOfSight`). `null` while they show it. Nothing from an engine that
+   * does not know it.
+   */
+  hiddenAt: z.int().nullable().optional(),
+  /** Whether it needed the user when they hid it, or a problem had stopped it: they knew, so only what is newer comes up. */
+  hiddenNeeds: z.boolean().optional(),
 })
 export type Workspace = z.infer<typeof Workspace>
 
@@ -3409,6 +3417,16 @@ export const FinishedTask = z.object({
   usedAt: z.int(),
 })
 export type FinishedTask = z.infer<typeof FinishedTask>
+
+/** What goes for good when a task is archived, because only its folders have it (`workspace.losses`). */
+export const TaskLosses = z.object({
+  workspaceId: Id,
+  /** What git ignores there and nothing makes again, like `.env` or `data/`: names, and never what is in them. */
+  names: z.array(z.string()),
+  /** `false` when one of its folders could not be read, so that nobody takes no names for no files. */
+  known: z.boolean(),
+})
+export type TaskLosses = z.infer<typeof TaskLosses>
 
 /** Who did the work in the usage: the logins of an agent, or the API keys, which cost money. */
 export const UsageGroup = z.enum(['claude', 'codex', 'antigravity', 'echo', 'key'])
@@ -3772,6 +3790,18 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
   }
   if (status === 'interrupted') return is('problem', 'Cut off when Vecdo ended')
   return is(IS_OF[status], null, { detail: status === 'failed' ? (lastTurn?.failure?.message ?? null) : null })
+}
+
+/**
+ * Whether the lists leave a task out, the same in every client: the user hid it. One that came to need them after that, or
+ * that a problem stopped since, is there all the same, because hiding it neither answers nor mends anything. When it came
+ * to that is not always known, like of a turn in which nothing moves any more, so what counts is how it stood when it was
+ * hidden: only of one that needed them then already the time says whether this is something new.
+ */
+export function isOutOfSight({ hiddenAt, hiddenNeeds }: Pick<Workspace, 'hiddenAt' | 'hiddenNeeds'>, chat: Stood) {
+  if (!hiddenAt) return false
+  const { is, at } = stateOf(chat)
+  return (is !== 'needs' && is !== 'problem') || (hiddenNeeds === true && at <= hiddenAt)
 }
 
 /** What a task is called that asks something at the end of its answer. */
@@ -4380,6 +4410,8 @@ export const BotTask = z.object({
   stoppedBy: z.enum(['task', 'bot']).optional(),
   /** While it waits for its turn to go on by itself, see `Lined`. */
   lined: Lined.optional(),
+  /** The user took it out of their lists (`workspace.hide`). It goes on, and is led, as before. */
+  hidden: z.literal(true).optional(),
   /** When something of it last changed. */
   at: z.int(),
 })
@@ -5101,10 +5133,32 @@ export const methods = {
   /**
    * Archives a task: it leaves the sidebar and its folders are removed, which frees the disk. Its chats, its branches and
    * what was not committed are kept, and `workspace.restore` brings them back. Refused while it works or waits for the user.
+   *
+   * Refused as `invalid` where files would go for good with it (`workspace.losses`), so that nobody loses one without a
+   * word. `losing`: the names of those that the user was shown and let go, or `null` where they were told that Vecdo cannot
+   * see which there are, and archived it all the same. Any other file keeps the task.
    */
-  'workspace.archive': { params: z.object({ id: Id }), result: Workspace },
-  /** Brings an archived task back: its folders on their branches again, with what was not committed when it was archived. */
+  'workspace.archive': {
+    params: z.object({ id: Id, losing: z.array(z.string()).nullable().optional() }),
+    result: Workspace,
+  },
+  /** What would go for good if these tasks were archived now. It only looks. */
+  'workspace.losses': { params: z.object({ workspaceIds: z.array(Id).min(1).max(200) }), result: z.array(TaskLosses) },
+  /**
+   * Brings an archived task back: its folders on their branches again, with what was not committed when it was archived.
+   * One that was hidden before that is in the lists again too.
+   */
   'workspace.restore': { params: z.object({ id: Id }), result: Workspace },
+  /**
+   * Leaves tasks out of the lists, or shows them there again. Nothing else changes: what works goes on, and their folders,
+   * branches and chats stay. The tasks that a main chat split off go with it, and come back with it. One that is hidden
+   * already is hidden anew, for what came up in it meanwhile. An archived one is in no list and stays as it is. Returns
+   * all tasks that it was done to, as they are now. When the user writes in a hidden task themselves, it shows again.
+   */
+  'workspace.hide': {
+    params: z.object({ workspaceIds: z.array(Id).min(1).max(1_000), hidden: z.boolean() }),
+    result: z.array(Workspace),
+  },
   /**
    * Deletes a task for good: its chats, its folders and Vecdo's copies of them. A branch that Vecdo made for it goes too,
    * unless it has commits that are merged nowhere: then it stays, and `kept` names it. What its turns cost stays in the
@@ -5158,12 +5212,17 @@ export const methods = {
    * of tasks that do not work or wait now, all or those of `workspaceIds`. `copies`: copies of the database that Vecdo
    * does not read. `logs`: logs older than a week. `backups`: what the backups and the histories of folders without git
    * keep a second time, and never the only copy of anything, also not of what no branch names. `unused`: archives the
-   * tasks that nobody has used for 30 days and in which nothing is open, all or those of `workspaceIds`. Returns how much
-   * was freed, and for `backups` also what was left as it was, with why. Older engines do not say that.
+   * tasks that nobody has used for 30 days and in which nothing is open, all or those of `workspaceIds`, but none that is
+   * hidden. Returns how much was freed, and what was left as it was, with why: `left` for `backups`, and `stayed` for
+   * `unused`, like a task with files that would go for good. Older engines do not say that.
    */
   'storage.clean': {
     params: z.object({ what: StorageClean, workspaceIds: z.array(Id).optional() }),
-    result: z.object({ freed: z.int(), left: z.array(StorageLeft).optional() }),
+    result: z.object({
+      freed: z.int(),
+      left: z.array(StorageLeft).optional(),
+      stayed: z.array(z.object({ workspaceId: Id, why: z.string() })).optional(),
+    }),
   },
   /**
    * What agents did between the edges, which the client makes in its own time zone, like the days of a month: column i

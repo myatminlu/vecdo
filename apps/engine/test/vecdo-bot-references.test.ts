@@ -96,6 +96,7 @@ test('what was picked is a fact with its id beside the words, also with spaces, 
   await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya'), idOf('YEC'), codex] } })
   const own = await task('ငွေပေးချေမှု ပြင်ရန်')
   const hers = await led('Checkout page')
+  await client().request('workspace.hide', { workspaceIds: [own.workspaceId], hidden: true })
   const { text } = await send(
     world,
     message(
@@ -123,7 +124,7 @@ test('what was picked is a fact with its id beside the words, also with spaces, 
     `is the login Myat (Claude), id ${claude}. Nothing of yours may start on it now: it is not ticked`,
   )
   expect(lines[2]).toContain('That the owner named it changes nothing about that.')
-  expect(lines[3]).toContain("It is the owner's own: you only see it.")
+  expect(lines[3]).toContain("and hidden from their lists. It is the owner's own: you only see it.")
   expect(lines[4]).toContain('You lead it.')
   expect(lines[5]).toContain(`is the skill "review" of the project "${project.name}"`)
 })

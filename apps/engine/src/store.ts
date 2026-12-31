@@ -589,6 +589,9 @@ export type StoppedByAgent = NonNullable<BotTask['stoppedBy']>
  */
 export type AnsweredBy = 'user' | 'vecdo' | 'decider' | 'bot'
 
+/** Who writes a message, when that is the user themselves, by whatever way. */
+const BY_THEM: ReadonlySet<TurnBy> = new Set<TurnBy>(['user', 'voice', 'correction'])
+
 /** Who writes a message: see `start` of the runner. */
 export type TurnBy =
   | 'user'
@@ -2460,13 +2463,19 @@ export class Store {
       | 'manager'
       | 'automationId'
       | 'archivedAt'
+      | 'hiddenAt'
+      | 'hiddenNeeds'
     > & {
       leadChatId?: string | null
     },
   ): Workspace {
+    const main = workspace.leadChatId ? this.taskOf(workspace.leadChatId) : undefined
     const row = {
       ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, automationId: null },
       ...{ handedAt: null, handedUntil: null, keptAt: null, manager: null, createdAt: Date.now(), archivedAt: null },
+      // What a hidden main chat splits off would else come up by itself, without what it belongs to.
+      hiddenAt: main ? (this.findWorkspace(main)?.hiddenAt ?? null) : null,
+      hiddenNeeds: false,
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
@@ -2749,6 +2758,44 @@ export class Store {
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
+  }
+
+  /**
+   * Leaves tasks out of the lists, or shows them there again, see `workspace.hide`. The tasks of a main chat have the same
+   * time as it, by which they come back with it: one that the user hid by itself before stays hidden then. `needs`: those
+   * that need the user now, or that a problem stopped (`TaskStates.isHeldUp`), which is kept with the time.
+   */
+  hideWorkspaces(ids: readonly string[], hidden: boolean, needs = (_: string): boolean => false): Workspace[] {
+    const { workspaceId: botId } = this.getBot()
+    if (hidden && botId && ids.includes(botId))
+      throw new RequestError('invalid', 'This is the chat of Vecdo Bot, which is no task.')
+    const given = [...new Set(ids)].map((id) => this.getWorkspace(id))
+    const places = this.#places()
+    const below = Map.groupBy(this.listWorkspaces(), ({ leadChatId }) => leadChatId && places.get(leadChatId))
+    const changing = new Set<string>()
+    const change = ({ id, hiddenAt = null, archivedAt }: Workspace): void => {
+      if (changing.has(id) || archivedAt !== null || (!hidden && hiddenAt === null)) return
+      changing.add(id)
+      for (const one of below.get(id) ?? [])
+        if (one.hiddenAt === hiddenAt || (hidden && one.hiddenAt === null)) change(one)
+    }
+    given.forEach(change)
+    const held = hidden ? [...changing].filter(needs) : []
+    this.#db
+      .update(workspaces)
+      .set({ hiddenAt: hidden ? Date.now() : null, hiddenNeeds: inArray(workspaces.id, held) })
+      .where(inArray(workspaces.id, [...changing]))
+      .run()
+    return [...changing].map((id) => {
+      const workspace = this.getWorkspace(id)
+      this.#changed({ kind: 'workspace', workspace })
+      return workspace
+    })
+  }
+
+  /** The user writes in a task themselves, so it is not what they want out of sight any more. */
+  #inUse(id: string): void {
+    if (this.getWorkspace(id).hiddenAt) this.hideWorkspaces([id], false)
   }
 
   /** Adds what the programs of a task did with hosts since the last time (network.ts). */
@@ -3420,12 +3467,13 @@ export class Store {
     })
     // Whoever started it said with what, so what was chosen for it is used up.
     this.#keepChosen(chatId, null)
-    if (by === 'user' || by === 'voice' || by === 'correction') this.#byHand(chatId, accountId, goesOn !== accountId)
+    if (BY_THEM.has(by)) this.#byHand(chatId, accountId, goesOn !== accountId)
     // Nobody chose this key for it. Of a new task whoever makes it says how it came to its key.
     else if (before && goesOn !== accountId && this.getAccount(accountId).kind === 'key')
       this.setKeyCame(chatId, accountId, 'itself')
     this.#publish(record)
     this.#chatChanged(chatId)
+    if (BY_THEM.has(by)) this.#inUse(workspaceId)
     if (by !== 'bot' && chatId !== this.getBot().chatId) this.#projectUsed(this.getWorkspace(workspaceId).projectId)
     return turn
   }
@@ -3482,6 +3530,7 @@ export class Store {
     const rests = this.#restsAfter({ id: turnId, chatId: record.chatId }, record.event, record.seq)
     this.#publish(record)
     if (rests) this.#chatChanged(record.chatId)
+    if (BY_THEM.has(by)) this.#inUse(this.getChat(record.chatId).workspaceId)
     return this.findTurn(turnId) ?? null
   }
 

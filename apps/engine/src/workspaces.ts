@@ -30,6 +30,7 @@ import {
   type ProjectBranch,
   RequestError,
   type Result,
+  type TaskLosses,
   type TaskRepository,
   type UpdateFromMain,
   type Workspace,
@@ -132,6 +133,8 @@ const taskFoldersOf = ({ path, repositories }: Workspace): string[] => [
 const COMPARED_BYTES = 1024 * 1024
 /** The temporary files that pnpm makes and removes in the folder it runs in, a few folders deep. */
 const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
+/** So many tasks are looked at at once for what would go for good with them. */
+const LOOKING = 4
 /** How long keeping what is new in a folder without git may take, like large media on a slow disk. */
 const PLAN_MS = 60 * 60_000
 /** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
@@ -222,6 +225,11 @@ interface Archiving {
   left?: (path: string) => void
   /** Only when nothing was written in its folders and nothing would be lost: else they come back. */
   untouched?: boolean
+  /**
+   * What may go for good with it (`losses`), by the names that the user was shown, or `null` for all of it. None when it
+   * is not given: then a task with such files stays.
+   */
+  losing?: readonly string[] | null | undefined
 }
 
 /** A folder of Vecdo's own that goes with a task or a project. */
@@ -1484,6 +1492,8 @@ export class Workspaces {
    * because an editor made the folder again, one with such a file stays under another name (`#notLost`). Nor is it when not
    * all of its files are those of its last commit, once each was read: git says of one that it did not change by its
    * size and time alone, and what its index has of them something in the guard can write.
+   *
+   * Files that no backup keeps go only when `losing` names them.
    */
   async archive(id: string, how: Archiving = {}): Promise<Workspace> {
     // Not with the removal, which can take a while and is nothing that Restore has to wait for.
@@ -1497,7 +1507,7 @@ export class Workspaces {
   /** The same up to the removal of the folders: those that may go now. */
   async #archive(
     id: string,
-    { still = () => {}, moved = () => {}, left = () => {}, untouched = false }: Archiving,
+    { still = () => {}, moved = () => {}, left = () => {}, untouched = false, losing = [] }: Archiving,
   ): Promise<{ archived: Workspace; aside: Aside[] }> {
     const workspace = this.#store.getWorkspace(id)
     if (workspace.archivedAt !== null) return { archived: workspace, aside: [] }
@@ -1505,6 +1515,7 @@ export class Workspaces {
     this.#notBusy(workspace)
     // Before its terminals end, which do not come back when it stays.
     still()
+    if (losing !== null) await this.#losesOnly(workspace, new Set(losing))
     await this.#leaving(workspace)
     const parts = this.#allParts(workspace).filter((part) => existsSync(part.path))
     const saved: Saved[] = []
@@ -1562,8 +1573,45 @@ export class Workspaces {
 
   /** What only a folder of a task has and nothing keeps, which was moved to `to`. */
   #onlyIn(to: string, part: Part): Promise<string[]> {
-    const { project } = isPlain(part) ? this.#copy(part.workspace.id) : { project: null }
-    return onlyHereOf(to, project?.path ?? this.#sourceOf(part))
+    const project = this.#store.getProject(part.workspace.projectId)
+    // A chat of This computer came from no folder, so all of it is its own.
+    return onlyHereOf(to, isPlain(part) && !project.computer ? project.path : this.#sourceOf(part))
+  }
+
+  /** What would go for good if these tasks were archived now, see `workspace.losses`. */
+  losses(ids: readonly string[]): Promise<TaskLosses[]> {
+    return eachLimited(ids, LOOKING, (id) => this.#losses(this.#store.getWorkspace(id)))
+  }
+
+  /** The same for one. A folder that is not there loses nothing, and one that cannot be read is not taken for that. */
+  async #losses(workspace: Workspace): Promise<TaskLosses> {
+    const lost: TaskLosses = { workspaceId: workspace.id, names: [], known: true }
+    if (workspace.archivedAt !== null) return lost
+    for (const part of this.#allParts(workspace).filter(({ path }) => existsSync(path))) {
+      const names = await this.#onlyIn(part.path, part).catch(() => null)
+      if (names) lost.names.push(...names.map(inPart(part)))
+      else lost.known = false
+    }
+    return lost
+  }
+
+  /**
+   * Throws when archiving a task would take a file for good that is not among these. How many there are and not which,
+   * because this is also read by agents, and what a file is called an agent chose.
+   */
+  async #losesOnly(workspace: Workspace, told: ReadonlySet<string>): Promise<void> {
+    const { names, known } = await this.#losses(workspace)
+    if (!known)
+      throw new RequestError(
+        'invalid',
+        `Vecdo could not read the folder of "${workspace.name}", so it cannot say what would go for good. Nothing was archived.`,
+      )
+    const lost = names.filter((name) => !told.has(name)).length
+    if (lost > 0)
+      throw new RequestError(
+        'invalid',
+        `Only the folder of "${workspace.name}" has ${lost === 1 ? 'a file or folder' : `${lost} files or folders`} that git ignores, which would go for good. Nothing was archived. Hide it instead, or say that they may go.`,
+      )
   }
 
   /**
@@ -1700,7 +1748,9 @@ export class Workspaces {
           })
       })
     }
-    return this.#store.archiveWorkspace(id, null)
+    const restored = this.#store.archiveWorkspace(id, null)
+    // They want it now, so the lists have it, also when it was hidden before.
+    return this.#store.hideWorkspaces([id], false)[0] ?? restored
   }
 
   /**
@@ -2190,7 +2240,6 @@ export class Workspaces {
    * counts as not finished.
    */
   async leftIn(id: string): Promise<LeftInTask> {
-    const workspace = this.#store.getWorkspace(id)
     const all: LeftInTask = { changed: false, commits: 0, files: 0, onlyHere: [], read: true }
     for (const part of this.#parts(id)) {
       const left = await (isPlain(part) ? this.#leftInCopy(part) : this.#leftInFolder(part)).catch(() => null)
@@ -2201,8 +2250,7 @@ export class Workspaces {
       all.changed ||= left.changed
       all.commits += left.commits
       all.files += left.files
-      const inFolder = (path: string) => (workspace.repositories.length > 0 ? `${part.name}/${path}` : path)
-      all.onlyHere.push(...left.onlyHere.map(inFolder))
+      all.onlyHere.push(...left.onlyHere.map(inPart(part)))
     }
     return all
   }
@@ -3237,6 +3285,12 @@ const keyOf = (repository: string) => `repository-${createHash('sha256').update(
 
 /** The copy of a folder without git that a task works in, whose files are kept without compression. */
 const isPlain = ({ workspace, repository }: Pick<Part, 'workspace' | 'repository'>) => workspace.copy && !repository
+
+/** What a file in a folder of a task is called where all of its folders are looked at together. */
+const inPart =
+  ({ workspace, name }: Pick<Part, 'workspace' | 'name'>) =>
+  (path: string): string =>
+    workspace.repositories.length > 0 ? `${name}/${path}` : path
 
 /** A name of its own for each folder of a task, for files that are only there while it is read. */
 const scratchOf = ({ workspace, repository }: Pick<Part, 'workspace' | 'repository'>) =>

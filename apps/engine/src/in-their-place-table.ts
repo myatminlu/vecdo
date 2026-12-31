@@ -26,7 +26,7 @@ export interface Row<P = unknown> {
   /** What it does, for the bot, the log and the check, like "Archive a task". */
   does: string
   /** How it is taken back, for the log and the report. */
-  back?: string
+  back?: string | ((params: P) => string)
   /** Where in the app only the user does it. */
   where?: string
   /** What it reads has words of tasks, files or pages in it, which the turn of the bot carries from then on. */
@@ -79,6 +79,9 @@ const WITH_KEYS = {
 /** Which API keys the tasks of the bot may spend, and when. No words of theirs let it change that itself: they tick them. */
 const SPENDS = ({ vecdoBot }: Params<'settings.set'>): boolean =>
   vecdoBot?.keys !== undefined || vecdoBot?.keysAtLimit !== undefined
+
+/** Whether files go for good with a task that is archived. */
+const LOSES = ({ losing = [] }: Params<'workspace.archive'>): boolean => losing === null || losing.length > 0
 
 /** Every request of a client. */
 export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
@@ -171,8 +174,20 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'workspace.addRepository': itself('Add a repository to a task'),
   // Another project may let its agent do more, and other people may answer it there (moves.ts), so only they say so.
   'workspace.move': askedNow('Move a task to another project', 'Move it back'),
-  'workspace.archive': { ...itself('Archive a task', 'Restore it'), says: ARCHIVE, against: RESTORE },
+  'workspace.archive': {
+    // With files that only its folder has: Restore brings the task back, and never those.
+    place: (params) => (LOSES(params) ? 'askedNow' : 'itself'),
+    does: 'Archive a task',
+    back: (params) => (LOSES(params) ? 'Restore it, which brings back all but the files in losing' : 'Restore it'),
+    ...{ says: ARCHIVE, against: RESTORE, plain: (params) => !LOSES(params) },
+  },
+  // Agents choose what files are called.
+  'workspace.losses': reads(
+    'List the files that go for good when tasks are archived, which archiving takes in losing once the owner lets them go',
+  ),
   'workspace.restore': { ...itself('Restore an archived task', 'Archive it'), says: RESTORE, against: ARCHIVE },
+  // What they see is theirs to choose: nobody looks at a task that goes on out of sight.
+  'workspace.hide': asked('Hide tasks from the lists, or show them there again', 'the same switch'),
   // "Remove the dark toggle" may mean the toggle and not the task that is called so, so the check always looks at it.
   'workspace.delete': askedNow('Delete a task for good'),
   'workspace.list': looks('List the tasks'),

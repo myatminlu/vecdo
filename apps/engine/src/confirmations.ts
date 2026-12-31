@@ -323,6 +323,7 @@ export function describe(store: Store, method: string, params: unknown): { title
     'checks.set': `set the checks of ${named('project', given.projectId)}`,
     'ci.set': `set the CI on this computer of ${named('project', given.projectId)}`,
     'project.remove': `forget ${named('project', given.id)} and delete its tasks`,
+    'workspace.archive': 'archive a task with files that only its folder has, which go for good',
     'workspace.delete': 'delete a task with its folder',
     'storage.clean': 'delete what Vecdo keeps on the disk',
     'branch.cleanup': `delete the merged branches of ${named('project', given.projectId)}`,

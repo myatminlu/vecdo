@@ -654,8 +654,11 @@ test('an automation that changes code goes on with its one branch until its work
   expect(first.workspace.branch).toBe(automation.branch)
   expect(told.at(-1)).toContain('has no work of its own yet: it is at the newest main')
   expect(told.at(-1)).toContain('keep exactly one draft pull request')
-  // What the run did, like an agent that committed.
-  gitIn(first.workspace.path, 'commit', '--allow-empty', '--quiet', '-m', 'Update a dependency')
+  // What the run did, like an agent that committed, and a file that git ignores, which only its folder has.
+  writeFileSync(join(first.workspace.path, '.gitignore'), '.env\n')
+  writeFileSync(join(first.workspace.path, '.env'), 'PORT=1')
+  gitIn(first.workspace.path, 'add', '.gitignore')
+  gitIn(first.workspace.path, 'commit', '--quiet', '-m', 'Update a dependency')
   const work = gitIn(first.workspace.path, 'rev-parse', 'HEAD')
 
   // The next run takes over the branch, with the work of the run before; that task is archived and kept.
@@ -667,6 +670,13 @@ test('an automation that changes code goes on with its one branch until its work
   const archivedAt = tasks.find(({ id }) => id === first.workspace.id)?.archivedAt
   expect(archivedAt).not.toBeNull()
   expect(store.getAway().tidied).toEqual({ [first.workspace.id]: archivedAt })
+  // Nobody was there to ask about that file, so the chat of that run says that it went.
+  const notices = (await collect(client, first.run.chatId ?? '')).flatMap(({ event }) =>
+    event.type === 'notice' ? [event.text] : [],
+  )
+  expect(notices.filter((text) => text.startsWith('Vecdo archived this run by itself'))).toEqual([
+    'Vecdo archived this run by itself. These were only in its folder, so they went with it: .env.',
+  ])
 
   // GitHub says that its pull request was merged with a squash, which git alone cannot see: it starts again from main.
   github([{ state: 'MERGED', headRefOid: work }])
@@ -675,14 +685,14 @@ test('an automation that changes code goes on with its one branch until its work
   expect(told.at(-1)).toContain('has no work of its own yet')
 })
 
-// Seven runs, each with a worktree of its own, take a while where git starts slowly, like on Windows.
-test('of the runs of an automation the newest five tasks stay, and those the user wrote in', async () => {
+// Eight runs, each with a worktree of its own, take a while where git starts slowly, like on Windows.
+test('of the runs of an automation the newest five tasks stay, and those the user wrote in or hid', async () => {
   const { client, store, save, project } = await setup()
   const automation = await save()
   // While everything is handed over, it is written down what Vecdo put away by itself (while-away.ts).
   store.setEverything({ at: Date.now(), until: null, kept: [] })
   const made: Awaited<ReturnType<typeof runNow>>[] = []
-  for (let n = 0; n < 7; n++) {
+  for (let n = 0; n < 8; n++) {
     made.push(await runNow(client, automation.id))
     // The user went on in the first one.
     if (n === 0) {
@@ -693,18 +703,20 @@ test('of the runs of an automation the newest five tasks stay, and those the use
       })
       await ended(await collect(client, turn.chatId), 2)
     }
+    // The second they put out of sight, which is no word that it may go.
+    if (n === 1) await client.request('workspace.hide', { workspaceIds: [made[1]?.workspace.id ?? ''], hidden: true })
   }
   await vi.waitFor(async () => {
     const open = (await client.request('workspace.list', {})).filter(({ archivedAt }) => archivedAt === null)
     expect(open.map(({ id }) => id).toSorted()).toEqual(
-      [made[0], ...made.slice(2)].map((one) => one?.workspace.id).toSorted(),
+      [made[0], made[1], ...made.slice(3)].map((one) => one?.workspace.id).toSorted(),
     )
   }, PATIENTLY)
   // Written down when all of its folder is gone, which on a slow disk is a while after the list has it as archived.
-  await vi.waitFor(() => expect(Object.keys(store.getAway().tidied)).toEqual([made[1]?.workspace.id]), PATIENTLY)
+  await vi.waitFor(() => expect(Object.keys(store.getAway().tidied)).toEqual([made[2]?.workspace.id]), PATIENTLY)
   // The branch of the one that was put away had nothing of its own, so it went too.
   await vi.waitFor(
-    () => expect(gitIn(project.path, 'branch', '--list', made[1]?.workspace.branch ?? '')).toBe(''),
+    () => expect(gitIn(project.path, 'branch', '--list', made[2]?.workspace.branch ?? '')).toBe(''),
     PATIENTLY,
   )
 }, 60_000)

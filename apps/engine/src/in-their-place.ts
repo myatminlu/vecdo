@@ -303,7 +303,7 @@ export class InTheirPlace {
       what: this.#what(does, params),
       exact: safeJson(params, undefined, canonical),
       facts: [
-        ...this.#facts(turn, row, this.#thingsIn(params), was),
+        ...this.#facts(turn, backOf(row, params), this.#thingsIn(params), was),
         ...(row.takes ? [TO_ITSELF, ...this.#taken(row, params)] : this.#others(things)),
         ...timesIn(params),
         ...known,
@@ -476,7 +476,7 @@ export class InTheirPlace {
   ): string {
     const given = plain(params, does)
     const why = because.by === 'words' ? `You asked for it: “${inLine(because.words, 200)}”.` : 'By itself.'
-    const { back } = rowOf(does)
+    const back = backOf(rowOf(does), params)
     return [
       `${this.#what(does, params)}${given ? ` (${given})` : ''}.`,
       ...[why, ...(before ? [`Before: ${shownValue(before)}.`] : []), ...(more ? [more] : [])],
@@ -567,7 +567,7 @@ export class InTheirPlace {
   }
 
   /** What the engine knows of it, for the check. */
-  #facts(turn: Turn, { back }: Row<never>, things: Thing[], before: string | undefined): string[] {
+  #facts(turn: Turn, back: string | undefined, things: Thing[], before: string | undefined): string[] {
     return [
       ...things.map(({ given, kind, name }) => `${given} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`),
       // Quoted, because a value of a task can have been written by an agent.
@@ -596,6 +596,10 @@ interface Written extends Whose {
   chips?: TextChip[] | undefined
   byVoice: boolean
 }
+
+/** How what was asked is taken back, which can depend on what it is. */
+const backOf = ({ back }: Row<never>, params: unknown): string | undefined =>
+  typeof back === 'function' ? back(params as never) : back
 
 const becauseOf = ({ id, text, at }: Written): Because => ({ by: 'words', messageId: id, words: text.trim(), at })
 

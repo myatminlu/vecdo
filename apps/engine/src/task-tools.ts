@@ -754,8 +754,9 @@ export class TaskTools {
       const { woke, letDo } = start ?? {}
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
+      const away = workspace.archivedAt !== null ? ', archived' : workspace.hiddenAt ? ', hidden by the user' : ''
       const parts = [
-        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${statusOf(chat)}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
+        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${statusOf(chat)}${away}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
         // What Vecdo wrote to begin a turn is not what was asked there.
         turn &&
           (woke

@@ -8,6 +8,7 @@ import {
   isPaused,
   latestDue,
   type News,
+  namesText,
   type Params,
   type Project,
   RequestError,
@@ -444,7 +445,7 @@ export class Automations {
   async #branchFor(automation: Automation, project: Project, branch: string): Promise<'fresh' | 'open'> {
     for (const task of this.#store.listWorkspaces(project.id)) {
       if (task.automationId === automation.id && task.archivedAt === null && task.branch === branch) {
-        this.#store.markTidied(await this.#workspaces.archive(task.id))
+        await this.#putAway(task.id)
       }
     }
     const github = this.#github
@@ -466,7 +467,8 @@ export class Automations {
   /**
    * Puts away the tasks of the runs of an automation that are done with, as the owner decided on 2026-12-09: at once
    * those whose agent found nothing new and changed nothing (5A), and all but the newest five (3B). Never one that works
-   * or waits, or one that the user wrote in, which is theirs now. Branches that have nothing of their own go with them.
+   * or waits, or one that the user wrote in or hid, which is theirs now. Branches that have nothing of their own go with
+   * them.
    */
   async #tidy(automation: Automation): Promise<void> {
     const nothing = new Set(
@@ -482,15 +484,30 @@ export class Automations {
       const old = n >= KEPT_RUNS
       if (!old && !nothing.has(task.id)) continue
       if (!this.#store.listChats(task.id).every((chat) => this.#going(chat) === null)) continue
-      if (this.#store.userWrote(task.id)) continue
+      if (task.hiddenAt || this.#store.userWrote(task.id)) continue
       try {
         if (!old && (await this.#workspaces.hasWork(task.id))) continue
-        this.#store.markTidied(await this.#workspaces.archive(task.id))
+        await this.#putAway(task.id)
         await this.#workspaces.forgetEmptyBranches(task.id)
       } catch (error) {
         console.error(`The task "${task.name}" of the automation "${automation.name}" could not be put away`, error)
       }
     }
+  }
+
+  /**
+   * Archives the task of a run, also with files that only its folder has: nobody is there to ask, and a run that kept its
+   * branch or its folder would hold up those after it. Its chat says which files went.
+   */
+  async #putAway(id: string): Promise<void> {
+    const [loses] = await this.#workspaces.losses([id])
+    this.#store.markTidied(await this.#workspaces.archive(id, { losing: null }))
+    const last = this.#store.listChats(id).at(-1)?.lastTurn
+    if (last && loses && loses.names.length > 0)
+      this.#runner.notice(
+        last.id,
+        `Vecdo archived this run by itself. These were only in its folder, so they went with it: ${namesText(loses.names)}.`,
+      )
   }
 
   /**

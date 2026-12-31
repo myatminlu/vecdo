@@ -178,6 +178,13 @@ export class TaskStates {
     return this.#states.get(chat.id) ?? this.withState(chat).state
   }
 
+  /** Whether a task needs the user now, or a problem stopped it, by its newest chat, as every list shows it. */
+  isHeldUp(workspaceId: string): boolean {
+    const chat = this.#store.listChats(workspaceId).at(-1)
+    const is = chat && this.of(chat)?.is
+    return is === 'needs' || is === 'problem'
+  }
+
   /**
    * What is open in a task, in words that go on in a sentence, like "checks run on #12", worked out anew. `null`: nothing,
    * also of a chat in which nobody ever wrote.

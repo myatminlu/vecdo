@@ -85,8 +85,11 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'workspace.create': 'work',
   'workspace.addRepository': 'work',
   'workspace.move': 'work',
-  'workspace.archive': 'work',
+  // What only its folders have goes for good, as when it is deleted.
+  'workspace.archive': ({ losing = [] }) => (losing === null || losing.length > 0 ? 'authority' : 'work'),
+  'workspace.losses': 'read',
   'workspace.restore': 'work',
+  'workspace.hide': 'work',
   'workspace.delete': 'authority',
   'workspace.list': 'read',
   'storage.get': 'read',

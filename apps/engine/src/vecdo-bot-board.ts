@@ -161,6 +161,7 @@ export function makeBoard(store: Store, parts: BoardParts, now = Date.now()): Bo
       ...(chat.status === 'waiting' && asking.has(chat.id) ? { asksBot: true as const } : {}),
       ...(chat.lined ? { lined: chat.lined } : {}),
       ...(stops.has(chat.id) ? { stoppedBy: stops.get(chat.id) } : {}),
+      ...(workspace?.hiddenAt ? { hidden: true as const } : {}),
     }
   }
   const all = chats.map(taskOf).toSorted((a, b) => Number(b.led) - Number(a.led) || b.at - a.at)
@@ -498,13 +499,17 @@ function statusOf(task: BotTask): string {
   return cutShortBy(task) ?? STATUS_WORDS[is === 'needs' ? 'waiting' : status] ?? status
 }
 
+/** What says which task it is. One that is hidden the owner sees only when they look for it. */
+const calledOf = ({ chatId, name, hidden }: BotTask): string =>
+  `${shortId(chatId)} "${inLine(name, 70)}"${hidden ? ' (hidden by the owner)' : ''}`
+
 /** A main chat with its tasks below it, each with its number and how it stands. */
 function familyLines({ main, tasks, of, done, manages, chosen }: BotFamily): string[] {
   const who =
     manages === 'bot' ? 'you manage its tasks' : `it manages its tasks itself${chosen ? ', as the owner chose' : ''}`
   return [
-    `- ${shortId(main.chatId)} "${inLine(main.name, 70)}" · ${inLine(main.project, 40)} · a main chat, ${statusOf(main)} · ${done} of ${of} tasks done · ${who}:`,
-    ...tasks.map((task) => `  ${task.number}. ${shortId(task.chatId)} "${inLine(task.name, 70)}" · ${statusOf(task)}`),
+    `- ${calledOf(main)} · ${inLine(main.project, 40)} · a main chat, ${statusOf(main)} · ${done} of ${of} tasks done · ${who}:`,
+    ...tasks.map((task) => `  ${task.number}. ${calledOf(task)} · ${statusOf(task)}`),
     ...(of > tasks.length ? [`  … and ${of - tasks.length} more of its tasks.`] : []),
   ]
 }
@@ -520,10 +525,10 @@ const THEIR_PULLS =
  */
 export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
   const line = (task: BotTask) => {
-    const { chatId, name, project, lined } = task
+    const { project, lined } = task
     const isTold = ['watches', 'problem'].includes(taskIs(task)) || cutShortBy(task) !== null
     const why = !lined && isTold ? `: ${statusOf(task)}` : ''
-    return `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}${why}`
+    return `- ${calledOf(task)} · ${inLine(project, 40)}${why}`
   }
   // A main chat stands once, with all of its tasks, where the one of them stands that needs someone first.
   const { families = [] } = board

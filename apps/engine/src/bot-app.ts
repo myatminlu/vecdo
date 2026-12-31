@@ -59,6 +59,8 @@ const BEFORE_LETTERS = 4_000
 /** Whole texts that these write over stand there whole, as their way back. */
 const GIVEN_BACK: ReadonlySet<Does> = new Set(['context.write', 'automation.writeNotes', 'idea.save', 'idea.remove'])
 const WHOLE_LETTERS = 60_000
+/** So many hidden tasks are named to the check, for words like "show all that I hid". */
+const HIDDEN_NAMED = 40
 
 /**
  * What another tool of the bot does, because names, brakes or more than one request belong to it. The general tools say
@@ -210,6 +212,7 @@ export class BotApp {
       this.#place.do(turn, does, given as never, {
         ...(work ? { work: (because) => work(turn, given, because) } : {}),
         ...(before ? { before } : {}),
+        known: this.#known(does, given),
       }),
     )
     const said = safeJson(result ?? {}, cut)
@@ -365,6 +368,11 @@ export class BotApp {
         const { label, pause } = (store.listAccounts().find(({ id }) => id === params.id) ?? {}) as Args
         return { label, pause }
       }
+      if (does === 'workspace.hide')
+        return (given as Params<'workspace.hide'>).workspaceIds.flatMap((id) => {
+          const { name, hiddenAt } = store.findWorkspace(id) ?? {}
+          return name ? [{ name, hidden: Boolean(hiddenAt) }] : []
+        })
       if (does === 'chat.rename') return { title: store.findChat(params.id)?.title }
       if (does === 'chat.renameMany')
         return (params as unknown as Params<'chat.renameMany'>).chats.map(({ id }) => store.findChat(id)?.title)
@@ -400,6 +408,27 @@ export class BotApp {
         `What stands there now is too long for the log (${said.length} letters), so it could not be given back. The owner changes it in the app: open the place for them.`,
       )
     return inLine(said, GIVEN_BACK.has(does) ? WHOLE_LETTERS : BEFORE_LETTERS)
+  }
+
+  /** What the check has to know besides, where neither the request nor how it was before says it. */
+  #known(does: Does, given: unknown): string[] {
+    if (does === 'workspace.archive') {
+      const { losing = [] } = given as Params<'workspace.archive'>
+      if (losing === null) return ['Vecdo cannot read its folder, so it cannot say which files go for good with it.']
+      return losing.length > 0 ? ['The files in "losing" go for good: nothing brings them back.'] : []
+    }
+    if (does !== 'workspace.hide') return []
+    const { workspaceIds } = given as Params<'workspace.hide'>
+    const others = this.#store
+      .listWorkspaces()
+      .filter(({ id, hiddenAt, archivedAt }) => hiddenAt && archivedAt === null && !workspaceIds.includes(id))
+      .map(({ name }) => JSON.stringify(inLine(name, 80)))
+    const more = others.length > HIDDEN_NAMED ? ` and ${others.length - HIDDEN_NAMED} more` : ''
+    return [
+      others.length > 0
+        ? `Other tasks that are hidden now, which it leaves so: ${others.slice(0, HIDDEN_NAMED).join(', ')}${more}`
+        : 'No other task is hidden now.',
+    ]
   }
 
   /** What a file of rules or notes says now. */
