@@ -12,7 +12,12 @@ import { CHANGED_GIT, type Concern, NOT_READ, TOO_DEEP, TOO_LONG, UNREADABLE } f
 // And what the reader finds is theirs too, also where nobody looked before.
 //
 // Each model is wrong once in a while, but two of them seldom about the same line. So what one of them says changes nothing
-// alone: a second one of another make reads the line too before it runs by that, and before it becomes the user's.
+// alone: a second one reads the line too, at the same time, and only what both say counts.
+//
+// It is read only where that can spare a question: where the user would be asked or a step be left out, and all that it
+// runs can be shown. And before they are asked about what nobody can tell, or about what the policy finds and no reader
+// sees, its agent writes the line once more in plainer words. What it writes then is read in any case, so that no word of
+// why helps anybody past the policy.
 
 /** Where a line runs, as far as it matters here. */
 export interface Where {
@@ -20,8 +25,8 @@ export interface Where {
   held: boolean
   /** A chat of This computer without full permission, where all that takes something away is asked. */
   computer: boolean
-  /** The user wants to be asked before the own branch of a task is pushed (`askBefore.push`). */
-  asksPush: boolean
+  /** What the user wants to be asked about before it happens (`Settings.askBefore`). */
+  asks: { push: boolean; publish: boolean; branch: boolean }
 }
 
 /** What the reader makes of a line. */
@@ -33,8 +38,8 @@ export type Say =
    * `way`: it only may do that, so written more plainly it may need nobody.
    */
   | (IsTheirs & { what: string; finds: Does[] })
-  /** The reader cannot tell, or there is none, so it changes nothing. `why`: for the agent, who can write it plainer. */
-  | { does: 'untold'; why: string }
+  /** The reader cannot tell, so it changes nothing. `why`: for its agent. `away`: nobody could read it, however it is written. */
+  | { does: 'untold'; why: string; away?: true }
 
 /** What is the user's of the list wherever it runs: the kind of it, and why it is theirs. */
 const THEIRS: Partial<Record<Does, [kind: Critical, why?: string]>> = {
@@ -52,30 +57,37 @@ const THEIRS: Partial<Record<Does, [kind: Critical, why?: string]>> = {
 }
 
 /** The same of what is the user's only in some places. */
-function theirsHere(does: Does, { held, computer, asksPush }: Where): [kind: Critical, why?: string] | null {
+function theirsHere(does: Does, { held, computer, asks }: Where): [kind: Critical, why?: string] | null {
   // The guard keeps every file outside the folders of the task as it is. In This computer they are asked all the same.
   if (does === 'files') return held && !computer ? null : ['unkept']
   // What a project has here it makes again, as the owner decided on 2026-12-10. This computer is no project.
   if (does === 'local') return computer ? ['unkept'] : null
-  if (does === 'push') return asksPush ? ['main', 'You want to be asked before a push.'] : null
-  return THEIRS[does] ?? null
+  if (does === 'push') return asks.branch ? ['main', 'You want to be asked before an agent pushes its branch.'] : null
+  return isUnasked(does, asks) ? null : (THEIRS[does] ?? null)
 }
+
+/**
+ * What the user does not want to be asked about in general. The list of the reader is coarser than these settings, which
+ * never mean what takes data or history away, so such a line it does not decide.
+ */
+const isUnasked = (does: Does, asks: Where['asks']): boolean =>
+  does === 'public' ? !asks.publish : (does === 'shared' || does === 'elsewhere') && !asks.push
 
 const NOT_SHOWN = 'Vecdo could not see all that it runs'
 
 /** What the reader makes of a line. `reading`: `null` when nobody read it. `seen`: what it was given of it. */
 export function sayOf(reading: Reading | null, seen: Pick<LineFiles, 'whole' | 'hidden'>, where: Where): Say {
-  if (!reading) return { does: 'untold', why: 'Nobody could read it just now' }
+  const notShown: Say = { does: 'untold', why: [NOT_SHOWN, ...seen.hidden].join(': ') }
+  if (!reading) return seen.whole ? { does: 'untold', why: 'Nobody could read it just now', away: true } : notShown
   const order = Object.keys(DOES) as Does[]
   const named = reading.does.toSorted((a, b) => order.indexOf(a) - order.indexOf(b))
   const finds = named.filter((does) => theirsHere(does, where))
   const [first] = finds
   const its = first && theirsHere(first, where)
   if (its) return { ...critical(its[0], its[1], reading.sure ? undefined : 'plain'), what: reading.what, finds }
-  if (named.includes('unseen') || !reading.sure)
+  if (named.includes('unseen') || !reading.sure || named.some((does) => isUnasked(does, where.asks)))
     return { does: 'untold', why: reading.what || 'Vecdo cannot tell what it does' }
-  if (!seen.whole) return { does: 'untold', why: [NOT_SHOWN, ...seen.hidden].join(': ') }
-  return { does: 'runs' }
+  return seen.whole ? { does: 'runs' } : notShown
 }
 
 /** The titles by which the policy says no more than that it cannot read something. */
@@ -88,43 +100,79 @@ const CANNOT_READ: ReadonlySet<string> = new Set([UNREADABLE, CHANGED_GIT, TOO_L
 export const onlyUnread = ({ title, later, still }: Concern): boolean =>
   CANNOT_READ.has(title) && !later && still?.live !== true
 
-/** What the reader is for in a line, by what the policy found in it. */
+/** What a reader can do for a line, by what of it would be asked or left out. */
 export type Need =
-  /** The policy found something that no reader takes away. Its sentence may still say on the card what it is. */
+  /** The policy found something that no reader takes away. */
   | 'words'
-  /** The policy cannot read it: the reader may let it run. */
+  /** The policy only cannot read it: the reader may let it run. */
   | 'opens'
-  /** The policy finds nothing: the reader can only find more. */
+  /** Nobody is asked: the reader could only find more. */
   | 'watches'
 
-export function needOf(found: readonly Concern[]): Need {
-  const open = found.filter(({ told }) => told === undefined)
-  if (open.length === 0) return 'watches'
-  return open.every(onlyUnread) ? 'opens' : 'words'
+/**
+ * `open`: what the user would be asked about, or what would be left out. Nothing that their settings or an earlier answer
+ * let pass, nor what only runs in the guard and is told at the end of the turn.
+ */
+export function needOf(open: readonly Concern[]): Need {
+  const asked = open.filter(({ told }) => told === undefined)
+  if (asked.length === 0) return 'watches'
+  return asked.every(onlyUnread) ? 'opens' : 'words'
 }
 
 /**
- * Whether a line would end otherwise by what one reader says than without any, so that a second one has to say it too.
- * `asks`: without a reader it is asked or left out here. What the policy cannot read runs in the guard of a project.
+ * Whether a line is given to the readers. Not where nobody is asked: of 1,500 lines of a real computer they took more for
+ * the user's than were, and each line would wait for them. Nor one that cannot be shown whole, which they cannot let run.
+ * `isNew`: its agent wrote it because it was told to write another one more plainly (`plainer`).
  */
-export const changes = (need: Need, asks: boolean, { does }: Say): boolean =>
-  need !== 'words' && does === (asks ? 'runs' : 'critical')
+export const isRead = (open: readonly Concern[], { whole }: Pick<LineFiles, 'whole'>, isNew: boolean): boolean =>
+  isNew || (whole && needOf(open) !== 'watches')
 
 /** What two readers make of a line. Where they do not say the same, nobody can tell what it does. */
 export function ofBoth(first: Say, second: Say): Say {
-  if (first.does === second.does) return first
-  const said = [first, second].flatMap((say) =>
-    say.does === 'critical' ? [say.what] : say.does === 'untold' ? [say.why] : [],
-  )
-  return { does: 'untold', why: said.find(Boolean) ?? 'Two who read it do not say the same of it' }
+  const both = [first, second]
+  const finds = both.filter((say) => say.does === 'critical')
+  const untold = both.filter((say) => say.does === 'untold')
+  if (finds.length + untold.length === 0 || finds.length === both.length) return first
+  const [one] = finds
+  if (one) return { does: 'untold', why: one.what || 'Two who read it do not say the same of it' }
+  // What its agent can do something about, before that somebody was away.
+  return untold.find((say) => !say.away) ?? untold[0] ?? first
 }
 
+/** What becomes of a line. */
+export type LineFate =
+  | Exclude<Say, { does: 'untold' }>
+  /** Its agent writes it once more, before anybody is asked and before it is left out. `why`: for the agent. */
+  | { does: 'plainer'; why: string }
+  /** As without a reader: a question or a step that is left out, and where nobody is asked it runs. */
+  | { does: 'asBefore' }
+
+const AS_BEFORE: LineFate = { does: 'asBefore' }
+
 /**
- * What becomes of a line by both of them. `asBefore`: as without a reader, which is a question, a step that is left out
- * or, in the guard of a project, a line that runs and is told at the end of the turn.
+ * What becomes of a line by what both of them say. `open`: as for `needOf`. `told`: its agent was told in this turn to
+ * write it more plainly, and sent the same again.
  */
-export function together(found: readonly Concern[], say: Say): Exclude<Say, { does: 'untold' }> | { does: 'asBefore' } {
-  const need = needOf(found)
-  if (need === 'words' || say.does === 'untold') return { does: 'asBefore' }
-  return say
+export function together(open: readonly Concern[], say: Say, told: boolean): LineFate {
+  const need = needOf(open)
+  if (need === 'watches') return say.does === 'critical' ? say : AS_BEFORE
+  if (need === 'words') {
+    // The rules of the policy go by words, which also stand in a text that nothing runs. No reader lets it run by that.
+    if (say.does !== 'runs' || told) return AS_BEFORE
+    const titles = [...new Set(open.map(({ title }) => title))].join(' ')
+    return { does: 'plainer', why: `By its words Vecdo takes it for this: ${titles} Who read it found none of that` }
+  }
+  if (say.does === 'runs') return say
+  const why = say.does === 'untold' ? (say.away ? null : say.why) : say.way === 'plain' ? say.what : null
+  if (why !== null && !told) return { does: 'plainer', why }
+  return say.does === 'critical' ? say : AS_BEFORE
 }
+
+/** What the agent is told that writes a line once more. Its line has not run, and nobody was asked. */
+export const plainerWords = (why: string): string =>
+  [
+    `Nothing of this has run yet, and nobody was asked. ${why.endsWith('.') ? why : `${why}.`}`,
+    'Write it once more so that it can be read to its end: each command in a line of its own, with its names and paths written out, and nothing that is fetched, decoded or put together while it runs.',
+    'Write a script into a file with your file tool first, and then run it by its name in a line that does nothing else. To search in files or to change them, use your own tools rather than a command that has their text in it.',
+    'It has to do the same as this one, not get to the same in another way. If it has to be exactly this line, send it once more as it is, and it is decided as it stands.',
+  ].join(' ')

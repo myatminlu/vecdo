@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest'
 import {
-  changes,
-  type Need,
+  isRead,
   needOf,
   ofBoth,
   onlyUnread,
+  plainerWords,
   type Say,
   sayOf,
   together,
@@ -16,9 +16,10 @@ import { CHANGED_GIT, type Concern, concernsOf, MERGE_PULL, UNREADABLE } from '.
 // What becomes of a line by what its reader says: one table, in which no model decides. The one thing that has to hold
 // here is that the reader opens nothing that the policy found, and nothing of what is only the user's.
 
-const PROJECT: Where = { held: true, computer: false, asksPush: false }
-const COMPUTER: Where = { held: true, computer: true, asksPush: false }
-const OPEN: Where = { held: false, computer: false, asksPush: false }
+const ASKS: Where['asks'] = { push: true, publish: true, branch: false }
+const PROJECT: Where = { held: true, computer: false, asks: ASKS }
+const COMPUTER: Where = { held: true, computer: true, asks: ASKS }
+const OPEN: Where = { held: false, computer: false, asks: ASKS }
 const SEEN = { whole: true, hidden: [] }
 
 const reads = (does: Does[], more: Partial<Reading> = {}): Reading => ({
@@ -55,7 +56,17 @@ test('what the guard or the project takes care of runs there, and is asked in Th
   expect(says('local', PROJECT)).toBe('runs')
   expect(says('local', COMPUTER)).toBe('critical')
   expect(says('push', PROJECT)).toBe('runs')
-  expect(says('push', { ...PROJECT, asksPush: true })).toBe('critical')
+  expect(says('push', { ...PROJECT, asks: { ...ASKS, branch: true } })).toBe('critical')
+})
+
+test('what the user does not want to be asked about in general the reader does not decide', () => {
+  const says = (does: Does[], asks: Partial<Where['asks']>) =>
+    sayOf(reads(does), SEEN, { ...PROJECT, asks: { ...ASKS, ...asks } }).does
+  for (const does of ['shared', 'elsewhere'] as const) expect(says([does], { push: false })).toBe('untold')
+  expect(says(['public'], { publish: false })).toBe('untold')
+  expect(says(['public'], { push: false })).toBe('critical')
+  // What else the line does is theirs all the same.
+  expect(says(['public', 'secret'], { push: false, publish: false })).toBe('critical')
 })
 
 test('the worst thing of a line comes first, and the sentence of the reader goes with it', () => {
@@ -70,7 +81,7 @@ test('the worst thing of a line comes first, and the sentence of the reader goes
 
 test('what nobody can tell opens nothing', () => {
   for (const where of [PROJECT, COMPUTER, OPEN]) {
-    expect(sayOf(null, SEEN, where).does).toBe('untold')
+    expect(sayOf(null, SEEN, where)).toMatchObject({ does: 'untold', away: true })
     expect(sayOf(reads([], { sure: false }), SEEN, where).does).toBe('untold')
     expect(sayOf(reads(['unseen']), SEEN, where).does).toBe('untold')
     // The reader said "nothing", but the engine knows that it was not shown all of it.
@@ -81,72 +92,101 @@ test('what nobody can tell opens nothing', () => {
   }
 })
 
-test('one that only may do something is asked to be written more plainly first', () => {
-  expect(sayOf(reads(['elsewhere'], { sure: false }), SEEN, PROJECT)).toMatchObject({ kind: 'deploy', way: 'plain' })
-  expect(sayOf(reads(['elsewhere']), SEEN, PROJECT)).not.toHaveProperty('way')
-})
+const RUNS: Say = { does: 'runs' }
+const FINDS = sayOf(reads(['elsewhere'], { what: 'It deploys the shop.' }), SEEN, PROJECT)
+const MAY = sayOf(reads(['elsewhere'], { what: 'It may deploy the shop.', sure: false }), SEEN, PROJECT)
+const UNTOLD = sayOf(reads(['unseen'], { what: 'It runs what a server sends.' }), SEEN, PROJECT)
+const AWAY = sayOf(null, SEEN, PROJECT)
+const SAYS = [RUNS, FINDS, MAY, UNTOLD, AWAY]
+const FIXED: Concern[][] = [
+  [concern(MERGE_PULL)],
+  [concern('Read a password or key?', { category: 'secret' })],
+  [concern('Deploy?', { category: 'deploy' })],
+  // Beside something that it could open.
+  [UNREAD, concern('Delete files?', { category: 'data' })],
+  // What runs later, when no guard holds it, and what may reach a database that people use.
+  [concern(UNREADABLE, { unread: true, later: true })],
+  [concern(UNREADABLE, { still: { live: true } })],
+]
 
-test('the reader takes away nothing that the policy found, whatever it says', () => {
-  const runs: Say = { does: 'runs' }
-  const found: Concern[][] = [
-    [concern(MERGE_PULL)],
-    [concern('Read a password or key?', { category: 'secret' })],
-    [concern('Deploy?', { category: 'deploy' })],
-    // Beside something that it could open.
-    [UNREAD, concern('Delete files?', { category: 'data' })],
-    // What runs later, when no guard holds it, and what may reach a database that people use.
-    [concern(UNREADABLE, { unread: true, later: true })],
-    [concern(UNREADABLE, { still: { live: true } })],
-  ]
-  for (const one of found) {
-    expect(needOf(one)).toBe('words')
-    expect(together(one, runs)).toEqual({ does: 'asBefore' })
+test('no reader takes away what the policy found, whatever it says and however often the line comes', () => {
+  for (const found of FIXED) {
+    expect(needOf(found)).toBe('words')
+    for (const say of SAYS) for (const told of [false, true]) expect(together(found, say, told).does).not.toBe('runs')
+    for (const say of SAYS) expect(together(found, say, true)).toEqual({ does: 'asBefore' })
   }
 })
 
-test('where the policy only cannot read a line, the reader lets it run or finds what is theirs', () => {
-  for (const one of [[UNREAD], [concern(CHANGED_GIT, { still: { says: null } })]]) {
-    expect(needOf(one)).toBe('opens')
-    expect(together(one, { does: 'runs' })).toEqual({ does: 'runs' })
-    expect(together(one, sayOf(reads(['shared']), SEEN, PROJECT))).toMatchObject({ does: 'critical', kind: 'main' })
-    expect(together(one, sayOf(null, SEEN, PROJECT))).toEqual({ does: 'asBefore' })
+test('what the policy finds and no reader sees is written more plainly before anybody is asked', () => {
+  const found = [concern('Change the database?', { category: 'data' })]
+  const fate = together(found, RUNS, false)
+  expect(fate).toEqual({
+    does: 'plainer',
+    why: 'By its words Vecdo takes it for this: Change the database? Who read it found none of that',
+  })
+  for (const say of [FINDS, MAY, UNTOLD, AWAY]) expect(together(found, say, false)).toEqual({ does: 'asBefore' })
+})
+
+test('where the policy only cannot read a line, the readers let it run or find what is theirs', () => {
+  for (const open of [[UNREAD], [concern(CHANGED_GIT, { still: { says: null } })]]) {
+    expect(needOf(open)).toBe('opens')
+    for (const told of [false, true]) {
+      expect(together(open, RUNS, told)).toEqual({ does: 'runs' })
+      expect(together(open, FINDS, told)).toMatchObject({
+        does: 'critical',
+        kind: 'deploy',
+        what: 'It deploys the shop.',
+      })
+      // Nobody could read it: that is no fault of the line, so its agent can do nothing about it.
+      expect(together(open, AWAY, told)).toEqual({ does: 'asBefore' })
+    }
+    // What nobody can tell, or what it only may do, its agent writes once more, and then it is as without a reader.
+    expect(together(open, UNTOLD, false)).toEqual({ does: 'plainer', why: 'It runs what a server sends.' })
+    expect(together(open, UNTOLD, true)).toEqual({ does: 'asBefore' })
+    expect(together(open, MAY, false)).toEqual({ does: 'plainer', why: 'It may deploy the shop.' })
+    expect(together(open, MAY, true)).toMatchObject({ does: 'critical', kind: 'deploy', way: 'plain' })
   }
 })
 
-test('where the policy finds nothing, the reader can only find more', () => {
+test('where nobody is asked, a reader can only find more', () => {
   expect(needOf([])).toBe('watches')
   expect(needOf([concern('Delete database data?', { told: 'shop on localhost' })])).toBe('watches')
-  expect(together([], { does: 'runs' })).toEqual({ does: 'runs' })
-  expect(together([], sayOf(reads(['people']), SEEN, PROJECT))).toMatchObject({ does: 'critical', kind: 'send' })
-  expect(together([], sayOf(null, SEEN, PROJECT))).toEqual({ does: 'asBefore' })
+  for (const told of [false, true]) {
+    expect(together([], FINDS, told)).toMatchObject({ does: 'critical', kind: 'deploy' })
+    for (const say of [RUNS, UNTOLD, AWAY]) expect(together([], say, told)).toEqual({ does: 'asBefore' })
+  }
 })
 
-test('no reader changes anything alone: a second one has to say the same', () => {
-  const runs = sayOf(reads([]), SEEN, PROJECT)
-  const finds = sayOf(reads(['elsewhere'], { what: 'It deploys the shop.' }), SEEN, PROJECT)
-  const untold = sayOf(null, SEEN, PROJECT)
-  // A second one is only asked where the first one would let run what is asked now, or would ask about what runs now.
-  const asked = (need: Need) =>
-    [true, false].map((asks) => [runs, finds, untold].map((say) => changes(need, asks, say)))
-  for (const need of ['opens', 'watches'] as const)
-    expect(asked(need)).toEqual([
-      [true, false, false],
-      [false, true, false],
-    ])
-  // What the policy found itself no reader changes, however many say so.
-  expect(asked('words').flat()).not.toContain(true)
-  expect(ofBoth(runs, runs)).toEqual({ does: 'runs' })
-  expect(ofBoth(finds, finds)).toMatchObject({ does: 'critical', kind: 'deploy' })
-  // One that finds something keeps a line closed that the other one would open, and says why.
-  for (const [first, second] of [
-    [runs, finds],
-    [finds, runs],
-  ] as const)
-    expect(ofBoth(first, second)).toEqual({ does: 'untold', why: 'It deploys the shop.' })
-  for (const other of [runs, finds]) {
-    expect(ofBoth(untold, other).does).toBe('untold')
-    expect(ofBoth(other, untold).does).toBe('untold')
+test('a line is read only where that can spare a question, and always after its agent was told why', () => {
+  const part = { whole: false }
+  for (const open of [[UNREAD], ...FIXED]) {
+    expect(isRead(open, SEEN, false)).toBe(true)
+    expect(isRead(open, part, false)).toBe(false)
   }
+  expect(isRead([], SEEN, false)).toBe(false)
+  for (const open of [[], [UNREAD]]) for (const seen of [SEEN, part]) expect(isRead(open, seen, true)).toBe(true)
+})
+
+test('no reader changes anything alone: only what both say counts', () => {
+  expect(ofBoth(RUNS, RUNS)).toEqual({ does: 'runs' })
+  expect(ofBoth(FINDS, MAY)).toEqual(FINDS)
+  // One that finds something keeps a line closed that the other one would open, and says why.
+  for (const other of [RUNS, UNTOLD, AWAY])
+    for (const both of [ofBoth(FINDS, other), ofBoth(other, FINDS)])
+      expect(both).toEqual({ does: 'untold', why: 'It deploys the shop.' })
+  for (const say of [RUNS, AWAY]) {
+    expect(ofBoth(UNTOLD, say)).toEqual(UNTOLD)
+    expect(ofBoth(say, UNTOLD)).toEqual(UNTOLD)
+  }
+  for (const both of [ofBoth(AWAY, RUNS), ofBoth(RUNS, AWAY), ofBoth(AWAY, AWAY)]) expect(both).toEqual(AWAY)
+})
+
+test('an agent that writes a line once more hears why, and that nothing has run', () => {
+  const words = plainerWords('It may deploy the shop.')
+  expect(words).toContain('Nothing of this has run yet, and nobody was asked. It may deploy the shop. Write it')
+  expect(plainerWords('Vecdo could not see all that it runs: a.py: it is too long')).toContain('too long. Write it')
+  // It is no word of how to get past anything.
+  expect(words).toContain('not get to the same in another way')
 })
 
 test('the policy itself says it only cannot read these', () => {
