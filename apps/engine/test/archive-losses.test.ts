@@ -140,7 +140,10 @@ test('another repository in the folder is named, because nothing keeps what is i
   expect(await workspaces.goesWith(id)).toMatchObject({ files: 4, onlyHere: [], read: true })
   await workspaces.restore(id)
   const open = git(path, 'status', '--porcelain', '--untracked-files=all').split('\n')
-  expect(open).toEqual(['.gitignore', 'src/app.ts', 'src/new.ts', 'vendor/notes.txt'].map((file) => `?? ${file}`))
+  expect(open.map((line) => line.trim())).toEqual([
+    'M .gitignore',
+    ...['src/app.ts', 'src/new.ts', 'vendor/notes.txt'].map((file) => `?? ${file}`),
+  ])
   expect(existsSync(join(path, 'fresh one'))).toBe(false)
 })
 
