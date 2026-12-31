@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { type AttachmentUpload, type Idea, type Params, type Project, RequestError } from '@vecdo/protocol'
+import { type AttachmentUpload, type Idea, type Params, type Project, RequestError, type Result } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
@@ -92,7 +92,7 @@ function engine(...words: string[]) {
    * the end, like when a file cannot be removed. `until`: it takes as long. `next`: what another window does right after.
    */
   const line = { is: 'works' as 'works' | 'fails' | 'loses' | 'breaks', until: Promise.resolve(), next: () => {} }
-  const request = async (method: Method, params: never) => {
+  const request = async <M extends Method>(method: M, params: never) => {
     asked.push({ method, params })
     await line.until
     if (line.is === 'fails') throw new Error('The engine does not answer')
@@ -111,7 +111,7 @@ function engine(...words: string[]) {
     line.next()
     if (line.is === 'loses') throw new Error('The connection to the engine was closed')
     if (line.is === 'breaks') throw new RequestError('internal', 'EBUSY: the file is in use')
-    return structuredClone(done)
+    return structuredClone(done) as Result<M>
   }
   const textOf = (id: string) => store.findIdea(id)?.text
   /** Another window adds this to an idea. */
