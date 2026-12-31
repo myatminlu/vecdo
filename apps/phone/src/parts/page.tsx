@@ -2,7 +2,7 @@ import { type ComponentRef, type ReactNode, type Ref, useState } from 'react'
 import { ScrollView, type ScrollViewProps } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SIDE, useLook } from '@/look/look'
-import { useBars } from './ends'
+import { FIRST, useBars } from './ends'
 
 const ANDROID = process.env.EXPO_OS === 'android'
 
@@ -62,7 +62,8 @@ export function Page({
     <ScrollView
       ref={page}
       contentInsetAdjustmentBehavior="automatic"
-      keyboardShouldPersistTaps="handled"
+      // In a sheet the user writes and chooses in turn. A page takes a press on a control of the system for one beside all.
+      keyboardShouldPersistTaps={clear ? 'always' : 'handled'}
       keyboardDismissMode="on-drag"
       {...rest}
       onLayout={(event) => {
@@ -71,7 +72,7 @@ export function Page({
       }}
       style={{ flex: 1, backgroundColor: clear && !ANDROID ? 'transparent' : look.ground }}
       contentContainerStyle={[
-        { paddingHorizontal: SIDE, paddingTop: 8, paddingBottom: under + 28 + (ANDROID ? bottom : 0), gap: 12 },
+        { paddingHorizontal: SIDE, paddingTop: FIRST, paddingBottom: under + 28 + (ANDROID ? bottom : 0), gap: 12 },
         // The bars of the iPhone stand over the page. A sheet ends where they do below, and all others behind them.
         fills && (ANDROID ? { flexGrow: 1 } : { minHeight: Math.max(0, seen - bars.top - (clear ? 0 : bars.bottom)) }),
         contentContainerStyle,

@@ -11,6 +11,9 @@ name: The big button leads to the bot from every page, and its answer comes wher
 # Voice is not built, and nothing here looks as if it listened.
 - assertVisible:
     id: no-voice
+# The keyboard comes by itself. Where a slow simulator loses it on the way, a press brings it.
+- tapOn:
+    id: voice-words
 - inputText: Add gift cards to the shop
 - takeScreenshot: 7-voice
 - tapOn:
@@ -34,6 +37,8 @@ name: The big button leads to the bot from every page, and its answer comes wher
     visible:
       id: voice-words
     timeout: 10000
+- tapOn:
+    id: voice-words
 - inputText: A scarf in the colour of the bag
 - tapOn:
     id: keep-idea

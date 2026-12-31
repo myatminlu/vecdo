@@ -33,13 +33,15 @@ export function Choice({ name, options, at, onPick, before }: ChoiceProps) {
           paddingVertical: 8,
         }}
       >
-        <Say soft style={{ flex: 1 }}>
+        <Say soft style={{ maxWidth: '45%' }}>
           {name}
         </Say>
-        {before}
-        <Say size="strong" numberOfLines={1} style={{ flexShrink: 1 }}>
-          {options[at]}
-        </Say>
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 9 }}>
+          {before}
+          <Say size="strong" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {options[at]}
+          </Say>
+        </View>
         <Sign name="down" size={14} colour={look.soft} />
       </View>
     </Menu>

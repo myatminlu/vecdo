@@ -25,7 +25,7 @@ name: An idea is written down at once, is changed in its place, and outlives the
 # It goes where the finger was, in the middle of the words.
 - inputText: " and the bag"
 - takeScreenshot: 2-idea
-- hideKeyboard
+- runFlow: parts/keyboard-down.yaml
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible: .*and the bag.*
@@ -64,7 +64,7 @@ name: An idea is written down at once, is changed in its place, and outlives the
 - inputText: A card for a gift
 - tapOn: Task
 - takeScreenshot: 2-new
-- hideKeyboard
+- runFlow: parts/keyboard-down.yaml
 - runFlow: parts/back.yaml
 - tapOn: New
 - extendedWaitUntil:

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { afterEach, describe, expect, test } from 'vitest'
 import { isLocked, LONGEST } from '@/lock/when'
-import { grown, isTall, lineOf, longestIn, partsOf, wordsIn } from '@/look/letters'
+import { grown, inField, isTall, lineOf, longestIn, OVER, partsOf, wordsIn } from '@/look/letters'
 import { placeOf } from '@/phone/links'
 import { brief, clock, dayOf, daysAgo, moment } from '@/words/time'
 
@@ -98,6 +98,46 @@ describe('letters', () => {
     expect(twice.slice(0, 2)).toEqual([25, 28])
     expect(twice.slice(-2)).toEqual([44, 62])
     expect(twice).toEqual([...twice].sort((a, b) => a - b))
+  })
+})
+
+describe('words in a field of the iPhone', () => {
+  const composer = { minHeight: 44, maxHeight: 132, paddingVertical: 11 }
+  const sheet = { minHeight: 120, paddingVertical: 6 }
+  const letters = (fontSize: number, words: string) => ({ fontSize, lineHeight: lineOf(fontSize, words) })
+  test('have as much room above them as below, where one line stands in the middle', () => {
+    const { edge, field, hint } = inField(letters(16, 'Hello'), false, 'center', composer)
+    expect(field.paddingTop).toBeCloseTo(field.paddingBottom)
+    expect(hint).toEqual({ minHeight: 36, paddingTop: field.paddingTop, paddingBottom: field.paddingBottom })
+    expect(field.minHeight + 2 * edge).toBe(composer.minHeight)
+    expect((field.maxHeight ?? 0) + 2 * edge).toBe(composer.maxHeight)
+  })
+  test('leave a box as high as it is for English when they are Burmese', () => {
+    const own = letters(16, 'မင်္ဂလာပါ')
+    const { field, hint } = inField(own, true, 'center', composer)
+    expect(field.paddingTop + own.lineHeight + field.paddingBottom).toBeCloseTo(field.minHeight)
+    // The hint brings the room above its letters itself, so both begin at the same height.
+    expect(hint.paddingTop + 16 * OVER).toBeCloseTo(field.paddingTop)
+    expect(hint.paddingBottom - 16 * OVER).toBeCloseTo(field.paddingBottom)
+  })
+  test('begin at the top of a sheet with the room that every page has there', () => {
+    expect(inField(letters(20, 'Hello'), false, 'top', sheet)).toMatchObject({
+      edge: 0,
+      field: { minHeight: 120, maxHeight: undefined, paddingTop: 6, paddingBottom: 6 },
+    })
+    // Burmese stands so far above its line that it takes all of the room, to less than a point.
+    const { field, hint } = inField(letters(20, 'မ'), true, 'top', sheet)
+    expect(field.paddingBottom).toBe(0)
+    expect(Math.abs(hint.paddingTop - 6)).toBeLessThan(0.5)
+  })
+  test('are not cut off above, however large somebody chose them, and the box grows', () => {
+    for (const size of [12, 16, 20, 24, 29, 36, 44]) {
+      for (const [from, room] of [['center', composer] as const, ['top', sheet] as const]) {
+        const { field, hint } = inField(letters(size, 'မ'), true, from, room)
+        expect(field.paddingTop, `${size} ${from}`).toBeGreaterThanOrEqual(size * OVER)
+        expect(Math.min(field.paddingBottom, hint.paddingTop, hint.paddingBottom)).toBeGreaterThanOrEqual(0)
+      }
+    }
   })
 })
 

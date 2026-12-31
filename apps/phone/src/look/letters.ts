@@ -12,6 +12,48 @@ export const isTall = (words: string): boolean => TALL.test(words)
 export const lineOf = (size: number, words: string): number => Math.ceil(size * (isTall(words) ? 1.65 : 1.32))
 
 /**
+ * Of the letters of Burmese so much stands above their line, for their size, when an iPhone draws them with the font that
+ * has them. It is given to a text and taken from what follows.
+ */
+export const OVER = 0.315
+/** How high an iPhone makes a line by itself, for the size of its letters. */
+const OWN = 1.193
+/** An iPhone moves a long text only so far that its last line is just seen. This keeps that line off the edge of its box. */
+const EDGE = 4
+
+interface Room {
+  minHeight: number
+  maxHeight?: number
+  paddingVertical: number
+}
+
+/**
+ * How words stand in a field of the iPhone. By itself it makes lines of Burmese as low as those of English, where each one
+ * covers a part of the next. So they get the font and the height that they have everywhere (`parts/burmese.tsx`), and the
+ * first of them the room above it. `center`: one line stands in the middle, however large its letters are. The hint is a text
+ * and not a field, and brings that room itself.
+ */
+export function inField(
+  { fontSize, lineHeight }: { fontSize: number; lineHeight: number },
+  isBurmese: boolean,
+  from: 'top' | 'center',
+  { minHeight, maxHeight, paddingVertical }: Room,
+) {
+  const over = isBurmese ? fontSize * OVER : 0
+  const edge = from === 'center' ? EDGE : 0
+  const high = minHeight - 2 * edge
+  const free = from === 'center' ? high - (isBurmese ? lineHeight : fontSize * OWN) : 2 * paddingVertical
+  // Large letters leave nothing free, and the field grows with them.
+  const paddingTop = Math.max(over, Math.min(free, free / 2 + over))
+  const paddingBottom = Math.max(0, free - paddingTop)
+  return {
+    edge,
+    field: { minHeight: high, maxHeight: maxHeight && maxHeight - 2 * edge, paddingTop, paddingBottom },
+    hint: { minHeight: high, paddingTop: paddingTop - over, paddingBottom: paddingBottom + over },
+  }
+}
+
+/**
  * How large letters are for who chose other ones in their phone. The small ones grow by all of it and the large ones by
  * less, as those of both systems do: a big number that grew as much would have no room.
  */

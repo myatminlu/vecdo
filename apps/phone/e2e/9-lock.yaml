@@ -9,10 +9,19 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
 - scrollUntilVisible:
     element: Open with .*
     timeout: 20000
-- tapOn:
-    text: Open with .*
-    # An iPhone turns it only where the switch is.
-    point: 92%, 50%
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Open with .*
+# An iPhone turns it only where the switch is, at the end of the row. That has an id, and its words end long before.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: Open with .*
+          point: 92%, 50%
 - runFlow: parts/it-is-me.yaml
 - waitForAnimationToEnd:
     timeout: 2000
@@ -40,6 +49,8 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
     visible:
       id: voice-words
     timeout: 10000
+- tapOn:
+    id: voice-words
 - inputText: Add gift cards
 - pressKey: Home
 - extendedWaitUntil:
