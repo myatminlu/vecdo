@@ -60,6 +60,7 @@ import type { Locator } from './paths.ts'
 import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
 import { alsoShown, choicePictures, type PageBeside, type Shown, type ShownPage } from './shown.ts'
 import { Tried } from './Tried.tsx'
+import { useReady } from './together.ts'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -198,6 +199,9 @@ export function DecisionCard({
   const sendPicked = () => {
     if (ready !== null) void onAnswer(ready)
   }
+  // On a page with the cards of other tasks, one press sends this answer with theirs. Only what was picked, because words
+  // alone may not be finished, and never a permission, each of which takes a press of its own.
+  useReady(decision.id, picks && picked.length > 0 && sending === null ? sendPicked : null)
 
   const pager = count > 1 ? { position, count, onMove } : null
   if (decision.trash) {

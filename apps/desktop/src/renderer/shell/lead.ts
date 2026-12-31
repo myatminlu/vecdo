@@ -83,8 +83,9 @@ export interface BoxEntry {
 /**
  * The Decision Box: every task that needs the user, by what the engine says of it (`stateOf`), so that its number is how
  * many there are, also while Vecdo Bot leads them and while everything is handed over to it. What holds an agent up is
- * first, and of each the newest. It only shows: an answer counts where it is given, in the chat of the task. The column
- * "Needs you" of the Board has this same list (board/plan.ts), so that the two never say something else.
+ * first, and of each the newest. It only shows: they are answered in the chat of the task, or all of them on the page of
+ * the Decision Box (decisions/NeedsYou.tsx). The column "Needs you" of the Board has this same list (board/plan.ts), so
+ * that the two never say something else.
  *
  * A task of a main chat that waits for an answer is not there by itself: its main chat stands there once for all of them,
  * so that they are answered there, in the order they were asked. What else such a task needs its main chat cannot do for the

@@ -15,6 +15,7 @@ import { goesOnWords, unanswered } from '../src/renderer/task/goes-on.ts'
 import { agentLeft, type CardLeft, type Carried } from '../src/renderer/task/left.ts'
 import { quoteOfBlock } from '../src/renderer/task/replies.ts'
 import { transcript } from '../src/renderer/task/transcript.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // That a task goes on without the user when nobody answers what it asks at the end of its answer, as they see it: on its
 // card before it does, and in one line of the chat after it did. When it does is in apps/engine/test/late-asks.test.ts.
@@ -188,7 +189,13 @@ test('where nothing goes on without the user, the card says why, of each thing',
 test('"Wait for me" holds it and says so, and "Go on now" does not wait for the time', async () => {
   const onHold = vi.fn(async () => {})
   const given = props(card(0), goes(1), { onHold })
+  const before = performance.now()
   const { holder, again } = await draw(createElement(app.LeftCard, given))
+  // Nobody can take back what goes on then: a press of the first half second was meant for what stood there before. A
+  // computer that is busy may have needed longer until here.
+  if (performance.now() - before < MEANT_MS / 2) await press(button(holder, 'Go on now'))
+  expect(onHold).not.toHaveBeenCalled()
+  await act(() => new Promise((resolve) => setTimeout(resolve, MEANT_MS + 60)))
   await press(button(holder, 'Go on now'))
   expect(onHold.mock.calls).toEqual([['goOn', goes(1).turnId]])
   await press(button(holder, 'Wait for me'))

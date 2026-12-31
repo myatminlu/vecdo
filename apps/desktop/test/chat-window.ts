@@ -17,7 +17,7 @@ import {
 } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { vi } from 'vitest'
+import { onTestFinished, vi } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
@@ -32,11 +32,29 @@ export function partOf(stored: readonly ChatEvent[], until: number, wanted: Want
   return wanted.lines ? { ...part, events: onlyLines(part.events) } : part
 }
 
+/** The clock of the computer. The one of the window goes by it (`fillPage`). */
+const clock = performance.now.bind(performance)
 /** So much later it is than the clock says, so that the tests need not wait for the user to read. */
 let later = 0
+/** When it is, where a test says itself how the time goes by (`stopsClock`). */
+let stopped: number | null = null
 /** The user had the time to read what is there, so that their next press, tick or key is meant for it. */
 export const reads = (): void => {
   later += MEANT_MS + 1
+}
+/** However long a busy computer takes for a test, the user is as fast as it says: the clock goes on only with this. */
+export const stopsClock = (): ((ms: number) => void) => {
+  let now = performance.now()
+  stopped = now
+  onTestFinished(() => {
+    // It never goes back: what the window did a moment ago would be of a time to come.
+    later = Math.max(later, now - clock())
+    stopped = null
+  })
+  return (ms) => {
+    now += ms
+    stopped = now
+  }
 }
 
 /** What jsdom has not, for the window to be drawn in it, and a clock for which the user reads before they press. */
@@ -56,8 +74,7 @@ export function fillPage(): void {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   Element.prototype.scrollIntoView = () => {}
   HTMLElement.prototype.scrollTo ??= () => {}
-  const now = performance.now.bind(performance)
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
+  vi.spyOn(performance, 'now').mockImplementation(() => stopped ?? clock() + later)
 }
 
 export const project: Project = {
@@ -304,6 +321,8 @@ export async function openWindow(engine: PlayedEngine) {
     close: () => {
       act(() => root.unmount())
       holder.remove()
+      // Who wrote in it is gone with it. Else the box of the next window takes the keys for them (composer/cursor.ts).
+      document.dispatchEvent(new Event('pointerdown'))
     },
   }
 }

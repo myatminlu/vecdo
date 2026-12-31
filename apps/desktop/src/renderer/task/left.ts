@@ -393,7 +393,7 @@ export function asksAll(earlier: CardLeft, later: CardLeft): boolean {
 export function carriedAnswers(
   left: CardLeft,
   carry: Carried[],
-  keptOf: (id: string) => { answers: Answers; drafts?: string[]; sent: boolean } | null,
+  keptOf: (id: string) => { answers: Answers; drafts?: (string | undefined)[]; sent: boolean } | null,
 ): { answers: Answers; drafts: string[] } | null {
   // The newest last, as the cards come in the chat.
   const sources = carry.flatMap((card) => {
@@ -458,6 +458,29 @@ export type CardState = 'answering' | 'ready' | 'sent'
 export function cardState(answers: Answers, count: number, sent: boolean): CardState {
   if (sent) return 'sent'
   return nextOpen(answers, count, -1) === null ? 'ready' : 'answering'
+}
+
+/**
+ * Whether the user picked an answer to all that a card asks and none of it went, because its chat went on before they
+ * pressed Send. The card says so then and keeps its Send: left out, they would think that the agent has their answers, and
+ * sent along, a click by mistake would go too.
+ */
+export function isUnsent(
+  { open, again = false, left, replyId = null }: UnsentCard,
+  kept: { answers: Answers; message: string | null; sent: boolean } | null,
+): boolean {
+  if (open || again || !left || left.decisionId !== null || !kept || kept.sent) return false
+  // The message that closed it was its own, also when the app did not hear back.
+  if (replyId !== null && kept.message === replyId) return false
+  const count = left.items.length
+  return answeredCount(kept.answers, count) > 0 && cardState(kept.answers, count, false) === 'ready'
+}
+
+interface UnsentCard {
+  open: boolean
+  again?: boolean | undefined
+  left: CardLeft | null
+  replyId?: string | null | undefined
 }
 
 /**

@@ -8,7 +8,18 @@ import { longChat } from '../../engine/test/long-chat.ts'
 import { type Chip, partsOf } from '../src/renderer/composer/chips.ts'
 import { flushDrafts, readDraft, saveDraft } from '../src/renderer/composer/drafts.ts'
 import { select, selectionOf } from '../src/renderer/composer/editor.ts'
-import { account, botTask, engineOf, fillPage, openWindow, type PlayedEngine, settle, taskOf } from './chat-window.ts'
+import {
+  account,
+  botTask,
+  engineOf,
+  fillPage,
+  openWindow,
+  type PlayedEngine,
+  reads,
+  settle,
+  stopsClock,
+  taskOf,
+} from './chat-window.ts'
 import { edit, keysLikeChromium, pasteInto } from './editing.ts'
 
 // The cursor stays in the message box until the user puts it elsewhere: what comes meanwhile, like a question of an agent
@@ -169,16 +180,6 @@ const press = async (key: string, more: KeyboardEventInit = {}, began = performa
   await settle()
 }
 
-/** However long a busy computer takes for a test, the user is as fast as it says: the clock goes on only with this. */
-const stopsClock = () => {
-  let now = performance.now()
-  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
-  onTestFinished(() => clock.mockRestore())
-  return (ms: number) => {
-    now += ms
-  }
-}
-
 const card = (holder: HTMLElement) => holder.querySelector<HTMLElement>('section[aria-label="Which currency?"]')
 const dialog = (name: string) => document.querySelector<HTMLElement>(`[role="dialog"][aria-label="${name}"]`)
 
@@ -278,6 +279,7 @@ test('the cursor comes back into the box where it was, once the user has answere
   await asks(engine, 'prices')
   await clicks(button('Show', card(holder) ?? undefined))
   expect(composer()).toBeNull()
+  reads()
   await clicks(button('Baht', card(holder) ?? undefined))
   await clicks(button('Send', card(holder) ?? undefined))
   expect(engine.asked.filter(({ method }) => method === 'decision.answer')).toHaveLength(1)

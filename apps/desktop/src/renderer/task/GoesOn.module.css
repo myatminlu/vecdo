@@ -39,6 +39,10 @@
   gap: 6px;
 }
 
+.now {
+  display: flex;
+}
+
 .button {
   composes: meta main from "../type.module.css";
   padding: 3px 10px;

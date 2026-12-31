@@ -1626,6 +1626,8 @@ export function Shell({
                     part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                     onPutAway={putAway}
+                    onNote={say}
+                    handOver={(one) => bots.taskRows(one)[0]}
                   />
                 )}
                 {route.kind === 'settings' && data.settings && route.page === 'general' && (

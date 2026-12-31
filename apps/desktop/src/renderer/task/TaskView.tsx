@@ -2,7 +2,6 @@ import {
   type Account,
   CONTINUE,
   EFFORT_NAMES,
-  mayContinue,
   type PassedOn,
   type Quote,
   type ReplyTo,
@@ -79,6 +78,7 @@ import { useProblemOf } from './answering.ts'
 import { useStaysAtEnd } from './at-end.ts'
 import { keepsBox, useBoxStays } from './box-stays.ts'
 import { Conversation } from './Conversation.tsx'
+import { holdsAsks, isCutOff, sendAnswer, signsIn } from './card-answers.ts'
 import { DecisionCard } from './DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
 import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
@@ -87,7 +87,6 @@ import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fol
 import { LatestTab } from './LatestTab.tsx'
 import type { HoldsAsks } from './LeftCard.tsx'
 import { LimitCard } from './LimitCard.tsx'
-import { signInProblem } from './left.ts'
 import { Moving } from './MovedLine.tsx'
 import { differs, limitMove, saysOfKey } from './moving.ts'
 import { useNames } from './names.ts'
@@ -775,23 +774,9 @@ export function TaskView({
     onOpenBot?.()
   })
 
-  /**
-   * Sends the answers that the user gave in a card, of the Decider or of the agent, as one message of theirs, with the
-   * account and model of the composer. The card gives the id, the same when it sends again, so that it goes once.
-   */
+  /** Sends the answers that the user gave in a card, as one message of theirs, with the choice of the composer. */
   const answerLeft = useSteady(async (words: string, id: string, to?: ReplyTo) => {
-    if (!next) throw new Error('Sign in to an account first.')
-    // At 0% they do not go, like a message of the composer, so that no turn starts only to stop at the limit. The card
-    // keeps them for Try again, with the account chosen in the composer then. Not the Limits menu of the composer: what
-    // it sends with another account is the composer's own words. While a turn runs, also when it waits for a question,
-    // they go to it, and no turn starts.
-    if (chat.lastTurn?.status !== 'running' && left !== null && left <= 0)
-      throw new Error(`Nothing is left on ${next.account.label} now. Choose another account below, then Try again.`)
-    await client.write({
-      ...{ id, chatId: chat.id, accountId: next.account.id },
-      ...{ model: next.model, effort: next.effort, text: words },
-      ...(to ? { replyTo: to } : {}),
-    })
+    await sendAnswer(client, chat, { next, where: 'below' }, { id, words, to })
     following.current = true
   })
 
@@ -799,32 +784,17 @@ export function TaskView({
   const sayYes: SendsYes = useSteady(({ words, to }: SaysYes, id: string) => answerLeft(words, id, to))
 
   /** What the last answer asks waits for the user, or goes on now with what its agent recommends. */
-  const holdAsks: HoldsAsks = useSteady(async (what, turnId) => {
-    await client.request(what === 'wait' ? 'asks.wait' : 'asks.goOn', { chatId: chat.id, turnId })
-  })
+  const holdAsks: HoldsAsks = useSteady((what, turnId) => holdsAsks(client, chat.id)(what, turnId))
 
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   const answerQuestion = useSteady(async (decisionId: string, answer: string) => {
     await client.request('decision.answer', { id: decisionId, answer })
   })
 
-  /**
-   * Signs the login of the task in to an MCP server, by the name an agent gave it in its status, like Settings › MCP and
-   * skills does: the sign-in page opens in the browser, and this answers when the user is done, or has cancelled it.
-   */
-  const signIn = useSteady(async (name: string, signal: AbortSignal) => {
-    const server = data.servers.find((one) => one.name.toLowerCase() === name.toLowerCase())
-    if (!server) throw new Error(`${name} is not among the MCP servers of Settings › MCP and skills.`)
-    const accountId = chat.lastTurn?.accountId ?? next?.account.id
-    const stop = () => void client.request('mcp.stopLogin', { id: server.id, all: true }).catch(() => {})
-    signal.addEventListener('abort', stop, { once: true })
-    const after = await client
-      .request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
-      .finally(() => signal.removeEventListener('abort', stop))
-    // Done in the browser is not yet signed in: only what the engine says now counts, like when an account is added.
-    const problem = signInProblem(after, accountId ?? null)
-    if (problem) throw new Error(problem)
-  })
+  /** Signs the account of the task in to an MCP server, by the name an agent gave it in its status. */
+  const signIn = useSteady((name: string, signal: AbortSignal) =>
+    signsIn(client, data.servers, chat.lastTurn?.accountId ?? next?.account.id ?? null)(name, signal),
+  )
 
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = useSteady((command: string) => {
@@ -925,16 +895,10 @@ export function TaskView({
       .catch((error: unknown) => setProblem(messageOf(error)))
   }
 
-  // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does. Also where it goes on by
-  // itself in a while, for whoever wants that now.
-  const isCutOff =
-    Boolean(chat.lined) ||
-    chat.status === 'interrupted' ||
-    (chat.lastTurn?.failure ? mayContinue(chat.lastTurn.failure.reason) : false)
-  const canGoOn = isCutOff || (chat.status === 'paused' && onResume !== undefined)
+  const canGoOn = isCutOff(chat) || (chat.status === 'paused' && onResume !== undefined)
   const goOn = useSteady(() => {
     // A paused task goes on with what it waited for, which a message of the user would not bring back.
-    if (!isCutOff) return onResume?.(chat.id)
+    if (!isCutOff(chat)) return onResume?.(chat.id)
     setProblem(null)
     say(CONTINUE).catch((error: unknown) => setProblem(messageOf(error)))
   })
