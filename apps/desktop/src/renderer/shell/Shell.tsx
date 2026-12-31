@@ -638,7 +638,10 @@ export function Shell({ client }: { client: EngineClient }) {
   const left = useSame(listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at)))
   const aside = useSame(listedAside(bot) ?? undefined)
   const goals = useSame(bot?.board?.goals)
-  /** Takes what the last answer of a chat asked until a time out of what needs the user, by the engine, for every device. */
+  /**
+   * Takes what the last answer of a chat asked until a time out of the Decision Box and off the Board, by the engine, for
+   * every device.
+   */
   const putAway = useStable((chatId: string, at: number) => {
     void client.request('bot.dropLeft', { chatId, at }).catch((error: unknown) => setProblem(messageOf(error)))
   })
@@ -658,7 +661,7 @@ export function Shell({ client }: { client: EngineClient }) {
   // What Vecdo Bot looks at first waits for nobody yet, so it is not in what needs the user.
   const calm = useMemo(() => whileBotLooks(data), [data])
   const lists = useLists(calm, tasks, side)
-  /** What needs the user, as many as beside "Board" in the sidebar, for the line above the message box of the bot. */
+  /** What needs the user, as many as in the Decision Box, for the line above the message box of the bot. */
   const needs = useMemo(() => {
     const box = boxOf(lists.sidebar, lists.tasks)
     const first = firstNeed(box)
@@ -822,10 +825,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     : route.kind === 'accounts'
                       ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
                       : route.kind === 'decisions'
-                        ? {
-                            ...{ kind: 'page', icon: iconInbox, title: 'Decision Box' },
-                            ...{ parent: 'Board', onParent: () => go({ kind: 'board' }) },
-                          }
+                        ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
                         : route.kind === 'settings'
                           ? {
                               kind: 'page',
@@ -840,14 +840,7 @@ export function Shell({ client }: { client: EngineClient }) {
                                 kind: 'page',
                                 icon: iconBoard,
                                 title: 'Board',
-                                action: (
-                                  <BoardBar
-                                    data={lists.sidebar}
-                                    tasks={lists.tasks}
-                                    goals={goals}
-                                    onLog={() => go({ kind: 'decisions' })}
-                                  />
-                                ),
+                                action: <BoardBar data={lists.sidebar} tasks={lists.tasks} goals={goals} />,
                               }
                             : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
@@ -1082,7 +1075,7 @@ export function Shell({ client }: { client: EngineClient }) {
       else if (shortcut === 'newScreen') open({ kind: 'new', projectId: null })
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
-      else if (shortcut === 'board') open({ kind: 'board' })
+      else if (shortcut === 'decisions') open({ kind: 'decisions' })
       else if (shortcut === 'idea') {
         // What is selected, like feedback on an answer in the chat, is in it already.
         const selected = window.getSelection()?.toString().trim() ?? ''
@@ -1377,7 +1370,8 @@ export function Shell({ client }: { client: EngineClient }) {
                       projectActions={projectActions}
                       onShowProject={onShowProject}
                       finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                      aside={asideMeanwhile(bot, lists.sidebar.chats, left)}
+                      aside={asideMeanwhile(bot, lists.sidebar.chats)}
+                      onPutAway={putAway}
                       onCleanUp={onCleanUp}
                       notice={notice}
                       pause={pauseRow}
@@ -1536,13 +1530,13 @@ export function Shell({ client }: { client: EngineClient }) {
                     key={`${route.tab ?? ''}:${route.step ?? route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
                     state={state}
                     data={data}
-                    needs={boxOf(lists.sidebar, lists.tasks).length}
+                    box={boxOf(lists.sidebar, lists.tasks)}
                     first={route.tab}
                     step={route.step}
                     chatId={route.chatId}
                     part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onBoard={() => go({ kind: 'board' })}
+                    onPutAway={putAway}
                   />
                 )}
                 {route.kind === 'settings' && data.settings && route.page === 'general' && (

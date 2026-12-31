@@ -135,7 +135,7 @@ function Column({
       <CardList cards={cards} drawCard={(card) => drawCard(card, true)} />
     </div>
   )
-  // With a filter it says how many there are in all, because the sidebar has that number.
+  // With a filter it says how many there are in all, because the Decision Box has that number.
   const counted = is === 'needs' && needs > count ? `${count} of ${needs}` : String(count)
   const head = (
     <>

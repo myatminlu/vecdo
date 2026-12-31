@@ -118,7 +118,7 @@ function Head({
         type="button"
         className={styles.end}
         aria-label="Open the Board"
-        title={`Open the Board (${MAC ? '⌘I' : 'Ctrl+I'})`}
+        title="Open the Board"
         onClick={onOpenBoard}
       >
         <Icon src={iconExpand} size={14} />

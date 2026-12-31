@@ -17,30 +17,6 @@
   max-width: calc(100vw - 390px);
 }
 
-.log {
-  composes: ui soft from "../type.module.css";
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  white-space: nowrap;
-}
-
-.log:hover {
-  background: var(--bg-control);
-  color: var(--text-main);
-}
-
-.log:focus-visible {
-  outline: 2px solid var(--line-focus);
-  outline-offset: -2px;
-}
-
 .nothing {
   display: grid;
   gap: 10px;

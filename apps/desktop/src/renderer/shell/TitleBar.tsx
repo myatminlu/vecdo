@@ -32,8 +32,6 @@ export type TitleBarProps =
         icon: string | { mark: ReactNode }
         title: string
         parent?: string
-        /** Goes back to that. Without it the name of it is only told. */
-        onParent?: () => void
         /** Quiet words after the title, like on which login Vecdo Bot works. */
         detail?: string
         /** What the page does, at the right, like Stop of Vecdo Bot. */
@@ -139,18 +137,7 @@ export function TitleBar(props: TitleBarProps) {
           {typeof props.icon === 'string' ? <Icon src={props.icon} /> : props.icon.mark}
           {props.parent && (
             <>
-              {props.onParent ? (
-                <button
-                  type="button"
-                  className={styles.projectButton}
-                  title={`Back to ${props.parent}`}
-                  onClick={props.onParent}
-                >
-                  <span className={styles.parent}>{props.parent}</span>
-                </button>
-              ) : (
-                <span className={styles.parent}>{props.parent}</span>
-              )}
+              <span className={styles.parent}>{props.parent}</span>
               <span className={styles.parent}>/</span>
             </>
           )}

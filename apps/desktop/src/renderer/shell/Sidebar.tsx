@@ -10,10 +10,12 @@ import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
 import iconClock from '../assets/icon-clock.svg'
 import iconClock12 from '../assets/icon-clock-12.svg'
+import iconClose from '../assets/icon-close-12.svg'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconFilter from '../assets/icon-filter-14.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconIdea from '../assets/icon-idea.svg'
+import iconInbox from '../assets/icon-inbox.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconNotes from '../assets/icon-notes-12.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
@@ -35,10 +37,10 @@ import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
-import { boxOf, familyQuestions, type Member } from './lead.ts'
+import { type BoxEntry, boxOf, familyQuestions, foldedBox, type Member } from './lead.ts'
 import { MarkOrCheck, NotListedContext } from './Pause.tsx'
 import {
-  boardTitle,
+  boxCount,
   DEFAULT_VIEW,
   filteredOut,
   filteredTasks,
@@ -122,6 +124,7 @@ export const Sidebar = memo(function Sidebar({
   onShowProject,
   finished = 0,
   aside = 0,
+  onPutAway,
   onCleanUp,
   notice,
   pause,
@@ -150,8 +153,10 @@ export const Sidebar = memo(function Sidebar({
   onShowProject: (projectId: string) => void
   /** How many tasks are finished and still have folders, for the row that offers to clean them up. 0: no row. */
   finished?: number
-  /** How much is set aside for the user in tasks that go on meanwhile, and so do not need them themselves. */
+  /** How much is set aside for the user in tasks that go on meanwhile, and so are not in the Decision Box themselves. */
   aside?: number
+  /** Takes out of the Decision Box what the last answer of a chat asked at a time, on every device. */
+  onPutAway?: (chatId: string, at: number) => void
   onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
@@ -168,6 +173,8 @@ export const Sidebar = memo(function Sidebar({
   const [kept, setKept] = useState(readView)
   /** The view when the menu of the heading opened, `null` while it is closed. */
   const [viewing, setViewing] = useState<SidebarView | null>(null)
+  /** The older ones of the Decision Box are open. */
+  const [olderOpen, setOlderOpen] = useState(false)
   const viewButton = useRef<HTMLButtonElement>(null)
   /** The menu of a task or a project, under the row it belongs to. */
   const [rowMenu, setRowMenu] = useState<{ key: string; rows: MenuRow[] } | null>(null)
@@ -197,9 +204,9 @@ export const Sidebar = memo(function Sidebar({
           mainOf,
         )
       : null
-  // What needs the user comes from every task, also of a hidden project, and also of those that Vecdo Bot leads: the same
-  // number as on the Board, whatever the lists below are filtered by.
-  const needs = boxOf(data, tasks).length
+  // What needs the user comes from every task, also of a hidden project, and also of those that Vecdo Bot leads.
+  const box = boxOf(data, tasks)
+  const inBox = foldedBox(box)
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
   // This computer does not show for the chat of Vecdo Bot alone, which has its own row.
   const shownProjects = data.bot?.hides ? data.projects.filter(({ id }) => id !== data.bot?.hides) : data.projects
@@ -212,7 +219,7 @@ export const Sidebar = memo(function Sidebar({
   }
   const used = taskFiltersOf(unfiltered, data.accounts)
   const view = viewOf(kept, listed, used)
-  // Only the tasks of the accounts and the models that are chosen.
+  // Only the tasks of the accounts and the models that are chosen. The Decision Box keeps every question, like for a project.
   const inSidebar = filteredTasks(unfiltered, view)
   const byProject = view.group === 'project'
   const projects = sidebarProjects(listed, inSidebar, view, data.chats, seeingChatId)
@@ -272,6 +279,63 @@ export const Sidebar = memo(function Sidebar({
     localStorage.setItem(CLOSED_KEY, JSON.stringify([...next]))
   }
 
+  /** A task in the Decision Box: what it is, and what it needs under that. */
+  const boxRow = ({ task, task: { workspace, chat }, need, updatedAt, left }: BoxEntry) => {
+    const asked = left === undefined ? undefined : stateOf(chat).asks
+    return (
+      <div key={workspace.id} className={styles.boxRow}>
+        <button
+          type="button"
+          title={[chat.title, need].filter(Boolean).join('\n')}
+          className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
+          onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+          // The same menu as in the list below, like to hand the task to Vecdo Bot.
+          onContextMenu={(event) => {
+            event.preventDefault()
+            openMenu(workspace.id, taskActions(task), event.currentTarget)
+          }}
+        >
+          <span className={styles.dot}>
+            <MarkOrCheck
+              workspaceId={workspace.id}
+              chat={chat}
+              mark={<TaskMark is={left === undefined ? 'needs' : 'asks'} colour={colourOf(chat)} />}
+            />
+          </span>
+          <span className={styles.boxText}>
+            <span className={styles.boxTop}>
+              <span className={styles.boxTask}>{chat.title}</span>
+              {led.has(workspace.id) && <BotMark led />}
+              <span className={styles.time}>
+                {workspace.automationId && <RunMark />}
+                {ago(updatedAt)}
+              </span>
+            </span>
+            {left === undefined ? (
+              <span className={styles.need}>{need}</span>
+            ) : (
+              <span className={styles.leftLine}>
+                <span className={styles.leftNeed}>{need}</span>
+                {left > 1 && <span className={styles.leftMore}>+{left - 1}</span>}
+              </span>
+            )}
+          </span>
+        </button>
+        {asked && onPutAway && (
+          <button
+            type="button"
+            className={styles.aside}
+            title="Take it out of the Decision Box. It stays in the chat."
+            aria-label={`Take ${chat.title} out of the Decision Box`}
+            onClick={() => onPutAway(chat.id, asked.at)}
+          >
+            <Icon src={iconClose} size={12} />
+          </button>
+        )}
+      </div>
+    )
+  }
+
   return (
     <nav className={styles.sidebar} aria-label="Sidebar">
       <div className={styles.windowBar}>
@@ -315,16 +379,13 @@ export const Sidebar = memo(function Sidebar({
         {data.bot && <BotRow bot={data.bot} selected={route.kind === 'bot'} onOpen={() => onRoute({ kind: 'bot' })} />}
         <button
           type="button"
-          // What was decided is a part of it: it opens from there.
-          className={`${styles.menuRow} ${route.kind === 'board' || route.kind === 'decisions' ? styles.selected : ''}`}
-          title={boardTitle({ needs, aside })}
-          data-shortcut="⌘I"
+          className={`${styles.menuRow} ${route.kind === 'board' ? styles.selected : ''}`}
+          title="Every task once, by whose turn it is"
           onClick={() => onRoute({ kind: 'board' })}
         >
           <Icon src={iconBoard} />
+          {/* How many need the user stands once in the sidebar, at the Decision Box. */}
           <span className={styles.menuName}>Board</span>
-          {aside > 0 && <span className={styles.count}>{aside} aside</span>}
-          {needs > 0 && <span className={styles.needs}>{needs}</span>}
         </button>
         <button
           type="button"
@@ -368,6 +429,55 @@ export const Sidebar = memo(function Sidebar({
           {openIdeas > 0 && <span className={styles.count}>{openIdeas}</span>}
         </button>
       </div>
+
+      {/* The Decision Box and the heading of the projects stay in place; only the list of projects scrolls under them. */}
+      <section className={styles.decisionBox} aria-label="Decision Box">
+        <div className={styles.boxHeader}>
+          <Icon src={iconInbox} size={14} />
+          <span className={styles.boxTitle}>Decision Box</span>
+          <span
+            className={styles.boxCount}
+            title={
+              [
+                box.length > 0 ? `${box.length} ${box.length === 1 ? 'task needs' : 'tasks need'} you` : '',
+                aside > 0 ? `${aside} set aside for you, while their tasks go on` : '',
+              ]
+                .filter(Boolean)
+                .join('\n') || undefined
+            }
+          >
+            {boxCount({ waiting: box.length, aside })}
+          </span>
+          <button
+            type="button"
+            className={styles.open}
+            data-shortcut="⌘I"
+            onClick={() => onRoute({ kind: 'decisions' })}
+          >
+            Open
+          </button>
+        </div>
+        {box.length > 0 && (
+          <div className={styles.boxList}>
+            {inBox.open.map(boxRow)}
+            {inBox.older.length > 0 && (
+              <button
+                type="button"
+                className={styles.older}
+                aria-expanded={olderOpen}
+                title="What tasks asked more than a week ago, and nobody has answered"
+                onClick={() => setOlderOpen(!olderOpen)}
+              >
+                <span className={`${styles.olderArrow} ${olderOpen ? '' : styles.folded}`}>
+                  <Icon src={iconDisclosure} size={12} />
+                </span>
+                {inBox.older.length} older
+              </button>
+            )}
+            {olderOpen && inBox.older.map(boxRow)}
+          </div>
+        )}
+      </section>
 
       <section className={styles.projects} aria-label={byProject ? 'Projects' : 'Tasks'}>
         <div className={styles.projectsHeader}>
@@ -654,7 +764,7 @@ export const Sidebar = memo(function Sidebar({
 
 /** Sidebar / Project of the design, Expanded or Collapsed, with its tasks (Sidebar / Task). */
 function ProjectRows({
-  item: { project, tasks, members, count, needs, unread },
+  item: { project, tasks, members, count, unread },
   open,
   selected,
   shown,
@@ -727,11 +837,6 @@ function ProjectRows({
         >
           <span className={styles.projectName}>{project.name}</span>
           {handed !== undefined && <BotMark led="project" until={handed} />}
-          {!open && needs > 0 && (
-            <span className={styles.waitingCount} title={`${needs} ${needs === 1 ? 'needs' : 'need'} you`}>
-              {needs}
-            </span>
-          )}
           {!open && unread > 0 && (
             <span className={styles.projectUnread} title={`${unread} unread`}>
               <span className={styles.projectUnreadDot} />

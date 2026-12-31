@@ -84,7 +84,7 @@ export interface SkippedHere {
 
 /**
  * The chats whose last answer the engine still takes as waiting for the user, although they skipped all that it asks in
- * its card, or took it off the Board before the engine heard of that: it has to be told, so that it waits
+ * its card, or took it out of the Decision Box before the engine heard of that: it has to be told, so that it waits
  * nowhere any more. Not of answers that went as a message, which the engine sees itself.
  */
 export function skippedHere(all: Readonly<Record<string, Kept>>, chats: readonly Chat[]): SkippedHere[] {

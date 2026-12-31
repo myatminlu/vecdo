@@ -23,7 +23,7 @@ export const tickedOf = (choice: unknown): string[] => CleanUpChoice.safeParse(c
 
 /**
  * What is ticked at first: all that are finished, but those that something speaks against, like that the last answer left
- * the user something to decide. Its points would go off the Board with it, so that takes a click of the user.
+ * the user something to decide. Its points would go out of the Decision Box with it, so that takes a click of the user.
  */
 export const firstTicked = (words: CardWords): CleanUpChoice | undefined => {
   const tasks = viewOf(words)?.tasks

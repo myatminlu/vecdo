@@ -8,6 +8,7 @@ import {
   searchWords,
   stateOf,
   type Workspace,
+  waitsForUser,
 } from '@vecdo/protocol'
 import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
@@ -38,9 +39,9 @@ export type Route =
   /** `adding`: with Add an account open. */
   | { kind: 'accounts'; adding: boolean }
   /**
-   * What was decided, and what is always allowed. What waits is on the Board. `tab`: with what is set aside for the user,
-   * of which `step` is open, by its decision, or the log of what was done without asking, of one chat or of all. `log`: a
-   * part of what the bot did.
+   * What needs the user, as in the sidebar, what was decided, and what is always allowed. `tab`: with what is set aside for
+   * them, of which `step` is open, by its decision, or the log of what was done without asking, of one chat or of all.
+   * `log`: a part of what the bot did.
    */
   | { kind: 'decisions'; tab?: 'aside' | 'done'; step?: string; chatId?: string | null; log?: LogPart }
   /** A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used. */
@@ -82,14 +83,13 @@ export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {
 }
 
 /**
- * What the numbers beside "Board" say, for the pointer that rests on it: how many tasks need the user, and how much is set
- * aside for them in tasks that go on meanwhile.
+ * What stands beside "Decision Box": how many tasks need the user, all of them in one number, and how much is set aside for
+ * them in tasks that go on meanwhile. There is room for a dozen letters, so nothing stands beside "4 set aside" while no
+ * task needs them.
  */
-export function boardTitle({ needs, aside }: { needs: number; aside: number }): string {
-  return [
-    needs > 0 ? `${needs} ${needs === 1 ? 'task needs' : 'tasks need'} you` : 'Nothing needs you now',
-    ...(aside > 0 ? [`${aside} set aside for you, while their tasks go on`] : []),
-  ].join('\n')
+export function boxCount({ waiting, aside }: { waiting: number; aside: number }): string {
+  if (aside === 0) return String(waiting)
+  return waiting === 0 ? `${aside} set aside` : `${waiting} · ${aside} aside`
 }
 
 /**
@@ -125,14 +125,15 @@ export function recentProjects(projects: Project[]): Project[] {
 
 export interface SidebarProject {
   project: Project
-  /** Its tasks, the one that did something last first. Those that a main chat split off are under it, not here. */
+  /**
+   * Its tasks that do not wait for the user, the one that did something last first. A main chat stays here also while
+   * it waits, with the tasks it split off under it, which are not here by themselves.
+   */
   tasks: Task[]
   /** The tasks of each main chat among them, by its workspace, numbered in the order they were made. */
   members: ReadonlyMap<string, Member[]>
-  /** All its tasks, also those under a main chat. */
+  /** All its tasks, also those in the Decision Box. */
   count: number
-  /** How many of them need the user, for when they are folded away. */
-  needs: number
   /** Completed tasks in this project whose latest activity has not been read yet (including sub-task members). */
   unread: number
 }
@@ -268,11 +269,12 @@ export function filteredTasks(tasks: Task[], view: Pick<SidebarView, 'accounts' 
 
 /**
  * The tasks that a list does not show although it is of them, by their workspaces, so that they are counted at its end
- * and nobody takes them for lost. One that needs the user is among them too, and is on the Board whatever is filtered here.
+ * and nobody takes them for lost. Not one that needs the user, which is in the Decision Box whatever is filtered.
  */
 export function filteredOut(tasks: readonly Task[], listed: readonly Task[]): ReadonlySet<string> {
   const there = new Set(listed.map(({ workspace }) => workspace.id))
-  return new Set(tasks.flatMap(({ workspace }) => (there.has(workspace.id) ? [] : [workspace.id])))
+  const out = tasks.filter(({ workspace, chat }) => !there.has(workspace.id) && stateOf(chat).is !== 'needs')
+  return new Set(out.map(({ workspace }) => workspace.id))
 }
 
 /**
@@ -319,10 +321,11 @@ export function sidebarProjects(
     const own = tasks.filter(({ workspace }) => workspace.projectId === project.id)
     return {
       project,
-      tasks: own.filter((task) => !isMember(task)).toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt),
+      tasks: own
+        .filter((task) => !isMember(task) && (!waitsForUser(task.chat) || byLead.has(task.workspace.id)))
+        .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt),
       members: new Map([...byLead].filter(([lead]) => own.some(({ workspace }) => workspace.id === lead))),
       count: own.length,
-      needs: own.filter(({ chat }) => stateOf(chat).is === 'needs').length,
       unread: own.filter(({ chat }) => isUnreadChat(chat, chat.id === seeingChatId)).length,
     }
   })
@@ -338,12 +341,11 @@ export interface TaskGroup {
   tasks: Task[]
 }
 
-/** The headings by how the tasks stand, in this order: what needs the user, what went wrong, what goes on, what is over. */
-const STATUS_GROUPS: readonly Exclude<MarkIs, 'needs'>[] = [
-  ...(['asks', 'problem', 'works', 'next', 'watches', 'paused', 'done', 'stopped', 'new'] as const),
-]
-/** Under which of them a mark stands: whether an agent waits for the user or not, both need them. */
-const groupOf = (mark: MarkIs): MarkIs => (mark === 'needs' ? 'asks' : mark)
+/**
+ * The headings by how the tasks stand, in this order: what went wrong, what goes on, what is over. Those that need the user
+ * are in the Decision Box above them, and only there.
+ */
+const STATUS_GROUPS: readonly MarkIs[] = ['problem', 'works', 'next', 'watches', 'paused', 'done', 'stopped', 'new']
 
 /** The order of the tasks under a heading. Your own order is for projects: tasks go by when they did something. */
 function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: Task) => number {
@@ -358,14 +360,14 @@ function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: T
 
 /**
  * The tasks of the sidebar when they are not under their projects: by the day they last did something (or were made,
- * when they are sorted so), by how they stand, or in one list.
+ * when they are sorted so), by how they stand, or in one list. Those that wait for the user are in the Decision Box.
  */
 export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): TaskGroup[] {
-  const shown = tasks.filter(({ workspace }) => lets(view.projects, workspace.projectId))
+  const shown = tasks.filter(({ chat, workspace }) => !waitsForUser(chat) && lets(view.projects, workspace.projectId))
   const order = taskOrder(view)
   if (view.group === 'status')
     return STATUS_GROUPS.flatMap((mark) => {
-      const own = shown.filter(({ chat }) => groupOf(markOf(chat)) === mark)
+      const own = shown.filter(({ chat }) => markOf(chat) === mark)
       return own.length > 0 ? [{ key: mark, name: NAME_OF_MARK[mark], tasks: own.toSorted(order) }] : []
     })
   if (view.group === 'date') {

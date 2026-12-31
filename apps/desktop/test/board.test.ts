@@ -10,13 +10,11 @@ import { DAY, dataOf, goal, HOUR, leftOf, NOW, over, pull, task, waits, works } 
 import { asking, stands } from './states.ts'
 
 // The Board on the screen, as the owner chose on 2026-12-30: every task once by whose turn it is, a press on one opens its
-// chat, and nothing on a card does or allows anything else. What stands where is in board-plan.test.ts. Nothing is laid out
-// here: how it looks in wide and narrow windows was tried in the window itself.
+// chat, and nothing on a card does or allows anything else. What stands where is in board-plan.test.ts, and that the
+// Decision Box has the same tasks as its first column in box-and-board.test.ts. Nothing is laid out here: how it looks in
+// wide and narrow windows was tried in the window itself.
 
-const load = async () => ({
-  ...(await import('../src/renderer/board/BoardPage.tsx')),
-  ...(await import('../src/renderer/shell/Sidebar.tsx')),
-})
+const load = () => import('../src/renderer/board/BoardPage.tsx')
 let app: Awaited<ReturnType<typeof load>>
 
 beforeAll(async () => {
@@ -54,13 +52,13 @@ async function board(
   { goals = [] as BotGoal[], aside = [] as BotAside[], left = [] as BotLeft[], led = [] as string[] } = {},
 ) {
   const [open, openStep, putAway] = [vi.fn(), vi.fn(), vi.fn()]
-  const [fresh, picked, log] = [vi.fn(), vi.fn(), vi.fn()]
+  const [fresh, picked] = [vi.fn(), vi.fn()]
   const data = dataOf(tasks, led)
   const holder = await draw(
     createElement(
       'div',
       null,
-      createElement(app.BoardBar, { data, tasks, goals, onLog: log }),
+      createElement(app.BoardBar, { data, tasks, goals }),
       createElement(app.BoardPage, {
         ...{ data, tasks, goals, aside, left, onOpen: open, onOpenStep: openStep, onPutAway: putAway, onNew: fresh },
         taskActions: ({ chat }) => [{ key: 'pin', name: `Pin ${chat.title}`, onPick: () => picked(chat.title) }],
@@ -107,7 +105,7 @@ async function board(
         ),
     )
   const focused = () => (document.activeElement ? titleOf(document.activeElement) : undefined)
-  return { holder, all, column, shows, card, button, press, key, focused, open, openStep, putAway, fresh, picked, log }
+  return { holder, all, column, shows, card, button, press, key, focused, open, openStep, putAway, fresh, picked }
 }
 
 test('every task stands once under whose turn it is, and what a group has in common is said above it', async () => {
@@ -135,23 +133,6 @@ test('every task stands once under whose turn it is, and what a group has in com
   // Who hears the screen gets all of it in words.
   expect(card('Carts')?.getAttribute('aria-label')).toContain('Watching. Pull request #7 · Checks passed')
   expect(all('[data-card]')).toHaveLength(6)
-})
-
-test('the number beside "Board" in the sidebar is the one of its first column', async () => {
-  const tasks = [waits('A', 'Which?'), task('B', asking('Merge it?')), task('C', stands('problem')), works('D')]
-  const { column } = await board(tasks)
-  const nothing = () => {}
-  const sidebar = await draw(
-    createElement(app.Sidebar, {
-      data: { ...dataOf(tasks), bot: null },
-      ...{ tasks, route: { kind: 'board' }, macOS: true, onRoute: nothing, onAddProject: nothing, onSearch: nothing },
-      ...{ onKeepIdea: nothing, onHide: nothing, onShowProject: nothing },
-      ...{ taskActions: () => [], projectActions: () => [] },
-    }),
-  )
-  const row = [...sidebar.querySelectorAll('button')].find(({ textContent }) => textContent?.startsWith('Board'))
-  expect(column('needs').querySelector('h2 button')?.textContent).toBe('Needs you2')
-  expect(row?.textContent).toBe('Board2')
 })
 
 test('a press on a card opens the chat of its task, and what an agent wrote on it stays words', async () => {
@@ -296,11 +277,9 @@ test('several projects and several goals can be chosen, and what needs the user 
   ])
 })
 
-test('with one project and no goal there is nothing to filter by, and what was decided is one press away', async () => {
-  const { all, press, button, log } = await board([works('Login'), over('Icons')])
+test('with one project and no goal there is nothing to filter by', async () => {
+  const { all } = await board([works('Login'), over('Icons')])
   expect(all('[aria-label^="Filter by"]')).toEqual([])
-  await press(button('Decision Box'))
-  expect(log).toHaveBeenCalledOnce()
 })
 
 test('the arrows go from card to card and to the column beside, past one that has none', async () => {

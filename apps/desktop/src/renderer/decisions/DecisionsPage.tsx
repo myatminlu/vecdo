@@ -5,8 +5,8 @@ import { AsideList } from '../bot/AsideList.tsx'
 import { SetAside } from '../bot/aside.ts'
 import { whoAnswered } from '../bot/plan.ts'
 import { AccountTile, Icon, projectIcon } from '../parts/parts.tsx'
-import { TaskMark } from '../parts/TaskMark.tsx'
 import { knowsFullPermission } from '../permission/plan.ts'
+import type { BoxEntry } from '../shell/lead.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { LazyPicture } from '../task/ShownFiles.tsx'
 import { pickedPicture } from '../task/shown.ts'
@@ -16,35 +16,36 @@ import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
 import { DoneLog } from './DoneLog.tsx'
+import { NeedsYou } from './NeedsYou.tsx'
 import { byDay, decidedAt, FROM_TERMINAL, type LogPart, resultOf } from './plan.ts'
 
-type Tab = 'aside' | 'decided' | 'done' | 'decider' | 'bot' | 'allowed'
+type Tab = 'needs' | 'aside' | 'decided' | 'done' | 'decider' | 'bot' | 'allowed'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * Screen "3 Decision Box": what was decided, by day, what was done without asking, the commands that are always allowed, and
- * what is set aside for the user. It opens from the Board, where what needs them stands, and says how much that is, so that
- * nobody takes an empty list here for "nothing waits".
+ * Screen "3 Decision Box": what needs the user, as in the sidebar and on the Board, what is set aside for them, what was
+ * decided, by day, what was done without asking, and the commands that are always allowed. What waits is answered in its
+ * chat.
  */
 export function DecisionsPage({
   state,
   data,
-  needs = 0,
+  box = [],
   first,
   step = null,
   chatId = null,
   part = null,
   onOpen,
-  onBoard,
+  onPutAway,
 }: {
   state: EngineState
   data: EngineData
-  /** How many tasks need the user, as beside "Board" in the sidebar. */
-  needs?: number
+  /** What the Decision Box of the sidebar has (`decisionBoxOf`). */
+  box?: readonly BoxEntry[]
   /**
-   * What it opens with. When not given, what Vecdo Bot did for a `part` of that, else what is set aside for the user, or
-   * what was decided when nothing is.
+   * What it opens with. When not given, what Vecdo Bot did for a `part` of that, else what needs the user, what is set
+   * aside for them, or what was decided when nothing is.
    */
   first?: Tab | undefined
   /** The one that is open among what is set aside, by its decision. */
@@ -55,14 +56,14 @@ export function DecisionsPage({
   part?: LogPart | null
   /** Opens the task of a decision. */
   onOpen: (workspaceId: string) => void
-  /** Goes to the Board. */
-  onBoard?: () => void
+  /** Takes out of the Decision Box what the last answer of a chat asked at a time. */
+  onPutAway?: (chatId: string, at: number) => void
 }) {
   const { client } = state
   // The same while the page shows, so that a picture that could not be read is not read again with every change.
   const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
   const aside = useContext(SetAside)?.list ?? []
-  const waits = aside.length > 0 ? 'aside' : 'decided'
+  const waits = box.length > 0 ? 'needs' : aside.length > 0 ? 'aside' : 'decided'
   const [chosen, setTab] = useState<Tab>(first ?? (part ? 'bot' : waits))
   const [only, setOnly] = useState(part)
   const knows = data.settings !== null && knowsFullPermission(data.settings)
@@ -100,6 +101,7 @@ export function DecisionsPage({
   const accountOf = (id: string) => data.allAccounts.find((account) => account.id === id)
   const projectOf = (id: string) => data.projects.find((project) => project.id === id)
   const tabs: { id: Tab; name: string }[] = [
+    { id: 'needs', name: box.length > 0 ? `Needs you ${box.length}` : 'Needs you' },
     // With full permission nothing is put on that list: what was left out stands with what was decided.
     ...((knows && data.settings?.fullPermission !== true) || aside.length > 0
       ? [{ id: 'aside' as const, name: aside.length > 0 ? `Set aside ${aside.length}` : 'Set aside' }]
@@ -118,17 +120,11 @@ export function DecisionsPage({
       <div className={styles.content}>
         <h1 className={styles.title}>Decision Box</h1>
         <p className={styles.intro}>
-          What needs you stands on the Board, and you answer it in its chat.{' '}
+          What needs you stands first, here, in the sidebar and on the Board, and you answer it in its chat.{' '}
           {data.settings?.fullPermission
             ? 'Agents work until they are done. What nobody was asked about is written down here, and so is what they left out, with why.'
             : 'Agents work without asking, and stop only when something could lose data, go public or cost money.'}
         </p>
-        {needs > 0 && onBoard && (
-          <button type="button" className={styles.onBoard} onClick={onBoard}>
-            <TaskMark is="needs" colour="var(--status-waiting)" says="" />
-            {needs} {needs === 1 ? 'task needs' : 'tasks need'} you, on the Board
-          </button>
-        )}
         <div className={styles.filter} role="tablist">
           {tabs.map(({ id, name }) => (
             <button
@@ -145,6 +141,7 @@ export function DecisionsPage({
         </div>
         {problem && <p className={styles.problem}>{problem}</p>}
 
+        {tab === 'needs' && <NeedsYou box={box} projects={data.projects} onOpen={onOpen} onPutAway={onPutAway} />}
         {tab === 'aside' && (
           <AsideList
             step={step}

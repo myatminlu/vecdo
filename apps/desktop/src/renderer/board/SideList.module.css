@@ -13,7 +13,7 @@
   composes: count from "./SideHead.module.css";
 }
 
-/* What needs the user is counted in its colour, as in the sidebar. */
+/* What needs the user is counted in its colour. */
 .count[data-needs] {
   color: var(--status-waiting);
 }
