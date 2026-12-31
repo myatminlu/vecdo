@@ -61,6 +61,7 @@ import {
   withoutBot,
 } from '../bot/plan.ts'
 import { PreparedCards, preparedCards } from '../bot/prepared.ts'
+import { SetUpBot } from '../bot/SetUp.tsx'
 import { Switching } from '../bot/switching.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Connecting } from '../composer/ConnectAccount.tsx'
@@ -1765,6 +1766,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onClose={() => setSearching(false)}
                   />
                 )}
+                <SetUpBot state={state} data={everything} onDone={() => go({ kind: 'bot' })} />
               </main>
               {voice && <TalkAtEnd voice={voice} covered={covered} />}
             </div>

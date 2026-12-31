@@ -63,12 +63,14 @@ const STATUS: Partial<Record<Chat['status'], string>> = {
   paused: 'paused',
 }
 
-const projectsOf = ({ projects }: Rows): Project[] =>
+/** The projects to choose from, the one that was used last first. */
+export const projectsOf = ({ projects }: Pick<Rows, 'projects'>): Project[] =>
   projects
     .filter(({ hiddenAt, computer }) => hiddenAt === null && !computer)
     .toSorted((a, b) => (b.usedAt ?? 0) - (a.usedAt ?? 0))
 
-const openTasks = ({ workspaces, chats, bot }: Rows): Task[] =>
+/** The tasks that are not put away, the one in which something happened last first. */
+export const openTasks = ({ workspaces, chats, bot }: Pick<Rows, 'workspaces' | 'chats' | 'bot'>): Task[] =>
   tasksOf(workspaces, chats)
     .filter(({ workspace }) => workspace.archivedAt === null && workspace.id !== bot?.workspaceId)
     .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)

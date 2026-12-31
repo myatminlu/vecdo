@@ -73,12 +73,14 @@ export function Choice({
   label,
   name,
   open,
+  disabled = false,
   onClick,
   ref,
 }: {
   label: string
   name?: string
   open: boolean
+  disabled?: boolean
   onClick: () => void
   ref?: Ref<HTMLButtonElement>
 }) {
@@ -90,6 +92,7 @@ export function Choice({
       aria-label={name && `${name}: ${label}`}
       aria-haspopup="menu"
       aria-expanded={open}
+      disabled={disabled}
       onClick={onClick}
     >
       <span className={styles.choiceLabel}>{label}</span>

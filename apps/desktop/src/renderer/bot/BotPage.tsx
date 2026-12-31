@@ -61,6 +61,7 @@ import { ComputerView } from './ComputerView.tsx'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
 import { EverythingBanner, useHanded } from './Everything.tsx'
 import { Everything } from './everything.ts'
+import { FirstMessages, firstMessages } from './FirstMessages.tsx'
 import { GoalCards } from './GoalCards.tsx'
 import { cursorPoint, type Point } from './gaze.ts'
 import { handedRows } from './hand-overs.ts'
@@ -69,6 +70,8 @@ import { type Needs, NeedsLine } from './NeedsLine.tsx'
 import { Perch } from './Perch.tsx'
 import { type BotPages, type BotTab, COMPUTER, listWidth, tabOfPage } from './panel.ts'
 import { askerName, botQuestions, haltedWords, ledByBot, stoppedWords } from './plan.ts'
+import { openSetUp } from './setting-up.ts'
+import { SET_UP } from './setup.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
 import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
@@ -247,7 +250,7 @@ export function BotPage(props: PageProps) {
     if (hadTabs.current && !tabs && !room) onBoard?.(null)
     hadTabs.current = tabs
   }, [tabs, room, onBoard])
-  // Never turned on: what it is, and where it is turned on.
+  // Never turned on: what it is, and what turns it on.
   if (!chatId)
     return (
       <div className={styles.page}>
@@ -266,8 +269,8 @@ export function BotPage(props: PageProps) {
             <li>It and its tasks use only the accounts you tick, and a task an API key only when you tick that too.</li>
             <li>One button stops it and everything it started.</li>
           </ul>
-          <Button look="ember" onClick={onSettings}>
-            Set it up
+          <Button look="ember" onClick={openSetUp}>
+            {SET_UP}
           </Button>
         </div>
       </div>
@@ -652,6 +655,8 @@ function BotChat({
   )
   const stopped = bot.on ? bot.stopped : null
   const words = stopped ? stoppedWords(stopped) : null
+  /** What to begin with, while it could begin with it. */
+  const firsts = empty && bot.on && !stopped && !bot.problem ? firstMessages(data, led) : []
   const everything = useContext(Everything)
   const { handed } = useHanded(everything)
   const unasked = handed !== null && !everything?.asks
@@ -687,15 +692,18 @@ function BotChat({
         </div>
       )}
       {empty ? (
-        <div className={styles.empty}>
+        <div className={styles.empty} data-firsts={firsts.length > 0 || undefined}>
           <div className={styles.character}>
             <Listener size={CHARACTER_PX} words={text} on={bot.on} />
           </div>
           <h1 className={styles.emptyTitle}>What should get done?</h1>
           <p className={styles.emptyText}>
-            Tell it a goal for any project, and it starts tasks and watches them until it is done. All else in Vecdo it
-            does for you too, like “rename these tasks”, “lead Shop until tomorrow” or “turn the light theme on”.
+            Tell it a goal for any project, and it starts tasks and watches them until it is done.{' '}
+            {firsts.length > 0
+              ? 'Or begin with one of these:'
+              : 'All else in Vecdo it does for you too, like “rename these tasks”, “lead Shop until tomorrow” or “turn the light theme on”.'}
           </p>
+          {firsts.length > 0 && <FirstMessages messages={firsts} text={text} onText={setText} />}
         </div>
       ) : (
         <div
@@ -849,7 +857,9 @@ function BotChat({
             <span className={styles.offText}>
               Vecdo Bot is off. Nothing wakes it, and its tasks work on as your own. Its chat and its notes stay.
             </span>
-            <Button onClick={onSettings}>Settings › Vecdo Bot</Button>
+            <Button look="ember" onClick={openSetUp}>
+              {SET_UP}
+            </Button>
           </div>
         )}
         {(problem ?? choiceProblem ?? notSent) && (

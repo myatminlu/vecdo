@@ -1,0 +1,632 @@
+/* "Set up Vecdo Bot" over the dimmed window: three steps, each of which asks one thing. */
+.dim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: 20px;
+  background: rgb(0 0 0 / calc(0.5 * var(--dim)));
+}
+
+/* In a low window it reaches over the title bar, which would take the presses to move the window. */
+.dialog {
+  -webkit-app-region: no-drag;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 540px;
+  max-width: 100%;
+  min-height: 0;
+  max-height: 100%;
+  border: 1px solid var(--line-card);
+  border-radius: 16px;
+  outline: none;
+  background: var(--bg-raised);
+  box-shadow: 0 24px 60px rgb(0 0 0 / calc(0.6 * var(--shadow)));
+}
+
+/* As high at each step, so that the buttons stay where they are. */
+.dialog[data-steps] {
+  min-height: min(492px, 100%);
+}
+
+.title {
+  flex: none;
+  margin: 0;
+  padding: 20px 52px 12px 24px;
+  font: 600 16px / 24px var(--font-ui);
+  letter-spacing: -0.16px;
+  color: var(--text-main);
+}
+
+.dialog[data-steps] .title {
+  padding-bottom: 0;
+}
+
+.close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.close:hover {
+  background: var(--bg-control);
+}
+
+.close:disabled {
+  opacity: 0.4;
+  background: transparent;
+}
+
+/* Where the user is, and the way back to what they passed. */
+.steps {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 14px 24px 12px;
+  list-style: none;
+}
+
+.step {
+  composes: meta quiet from "../type.module.css";
+  width: 100%;
+  padding: 8px 0 0;
+  border: none;
+  border-top: 3px solid var(--line-card);
+  background: transparent;
+  text-align: left;
+  transition:
+    border-color var(--motion) var(--ease-out),
+    color var(--motion) var(--ease-out);
+}
+
+.step[data-is] {
+  border-color: var(--brand-ember);
+}
+
+.step[data-is="now"] {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.step[data-is="past"] {
+  color: var(--text-soft);
+}
+
+.step[data-is="past"]:hover:enabled {
+  color: var(--text-main);
+}
+
+.rest {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* What a step asks scrolls, and its buttons stay in sight. */
+.body {
+  composes: scrollFade from "../fade.module.css";
+  --fade-size: 20px;
+  flex: 1;
+  min-height: 0;
+  padding: 4px 24px 6px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-card) transparent;
+}
+
+.asks {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.question {
+  margin: 0;
+  font: 600 14px / 22px var(--font-ui);
+  color: var(--text-main);
+}
+
+.count {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.explains {
+  composes: ui quiet from "../type.module.css";
+  margin: 1px 0 12px;
+}
+
+/* A word in a sentence that does something. */
+.link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--text-main);
+  text-decoration: underline;
+  text-decoration-color: var(--line-focus);
+  text-underline-offset: 3px;
+}
+
+.card {
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.card > :not(:first-child),
+.rows > :not(:first-child) {
+  border-top: 1px solid var(--line-soft);
+}
+
+/* More than five scroll in their own place, so that what is below stays in sight. */
+.long {
+  composes: scrollFade from "../fade.module.css";
+  --fade-size: 24px;
+  max-height: 230px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-card) transparent;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 50px;
+  padding: 6px 14px;
+}
+
+/* One with a tick or a choice: the whole row takes the press. */
+.tickRow {
+  composes: row;
+}
+
+.tickRow:hover {
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+}
+
+.tickRow[data-off] {
+  opacity: 0.5;
+}
+
+.text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.name {
+  composes: uiMedium main cut from "../type.module.css";
+  margin-block: -5px;
+  padding-block: 5px;
+}
+
+.needed {
+  font-weight: 400;
+  color: var(--text-quiet);
+}
+
+/* What is left of an account, and the mark that says why nothing starts on it now. */
+.stands {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.detail {
+  composes: meta quiet cut from "../type.module.css";
+  margin-block: -5px;
+  padding-block: 5px;
+}
+
+/* When it has something again, right behind its clock. */
+.again {
+  composes: detail;
+  margin-left: -6px;
+}
+
+.says {
+  composes: meta quiet from "../type.module.css";
+}
+
+.logo {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+}
+
+/* How much is left of an account, with the part of it that stays for the user drawn as taken. */
+.meter {
+  position: relative;
+  flex: none;
+  width: 92px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-control);
+  overflow: hidden;
+}
+
+.meterLeft {
+  position: absolute;
+  inset: 0 auto 0 0;
+  opacity: 0.85;
+  transition: width var(--motion) var(--ease-out);
+}
+
+.meterKept {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-right: 2px solid var(--bg-raised);
+  background: repeating-linear-gradient(120deg, var(--bg-raised) 0 1.6px, transparent 1.6px 3.6px);
+}
+
+.kept {
+  composes: meta quiet from "../type.module.css";
+  margin: 9px 4px 14px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 18px;
+  height: 6px;
+  margin-right: 8px;
+  border-radius: 3px;
+  background: repeating-linear-gradient(120deg, var(--bg-raised) 0 1.6px, transparent 1.6px 3.6px) var(--text-quiet);
+  vertical-align: 1px;
+}
+
+.more {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 14px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.connects > :not(:empty) {
+  margin-top: 10px;
+}
+
+/* The API keys: one line, which opens. */
+.fold {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.more:hover,
+.fold:hover {
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+}
+
+.foldName {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+}
+
+.foldValue {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1;
+  margin-block: -5px;
+  padding-block: 5px;
+  text-align: right;
+}
+
+.foldArrow {
+  transition: transform var(--motion) var(--ease-out);
+}
+
+.fold[aria-expanded="true"] .foldArrow {
+  transform: rotate(180deg);
+}
+
+.folded {
+  padding: 0 14px 14px;
+  animation: vecdo-fade var(--motion) var(--ease-out);
+}
+
+.card > .folded {
+  border-top: none;
+}
+
+.keys {
+  composes: card;
+  background: var(--bg-raised);
+}
+
+.keysNote {
+  composes: meta quiet from "../type.module.css";
+  margin: 8px 4px 0;
+}
+
+/* The second step. */
+.radio {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1px solid var(--line-focus);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.radio:checked {
+  border: 5px solid var(--action-fill);
+}
+
+.pickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-top: 12px;
+}
+
+.picker {
+  composes: ui quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.aside {
+  composes: meta quiet from "../type.module.css";
+  margin: 8px 0 0;
+}
+
+/* The last step. */
+.hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.character {
+  --behind: var(--bg-raised);
+  flex: none;
+}
+
+.promise {
+  composes: ui soft from "../type.module.css";
+  margin: 2px 0 0;
+  text-wrap: pretty;
+}
+
+.chosen {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  padding: 6px 14px;
+}
+
+.chosenName {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  width: 76px;
+}
+
+.chosenIs {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.change {
+  composes: link;
+  flex: none;
+  font: 400 13px / 20px var(--font-ui);
+  color: var(--text-soft);
+}
+
+.may {
+  display: grid;
+  gap: 9px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mayRow {
+  display: grid;
+  grid-template-columns: 16px 148px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.mayRow > :first-child {
+  margin-top: 2px;
+}
+
+.mayName {
+  composes: uiMedium main from "../type.module.css";
+}
+
+.mayText {
+  composes: ui quiet from "../type.module.css";
+}
+
+.besides {
+  composes: meta quiet from "../type.module.css";
+  margin: 12px 0 0;
+}
+
+.answers {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+/* The buttons, and beside them what hinders or what is good to know. */
+.foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 68px;
+  padding: 12px 24px 20px;
+}
+
+.line {
+  composes: meta quiet from "../type.module.css";
+  flex: 1 1 190px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.line[data-look="warn"] {
+  color: var(--status-waiting);
+}
+
+.line[data-look="bad"] {
+  color: var(--status-danger);
+  user-select: text;
+}
+
+.buttons {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-right: 7px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -2px;
+  animation: turn 0.8s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.close:focus-visible,
+.step:focus-visible,
+.link:focus-visible,
+.change:focus-visible,
+.radio:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.radio:focus-visible {
+  border-radius: 50%;
+}
+
+/* These fill the width of their card, which would cut a ring around them. */
+.more:focus-visible,
+.fold:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -3px;
+  border-radius: 12px;
+}
+
+:root[data-motion="less"] .spinner,
+:root[data-motion="less"] .folded {
+  animation: none;
+}
+
+/* On a narrow screen the words come first. */
+@media (max-width: 500px) {
+  .dim {
+    padding: 8px;
+  }
+
+  .title {
+    padding: 16px 46px 10px 16px;
+  }
+
+  .steps {
+    padding: 12px 16px 10px;
+  }
+
+  .body {
+    padding: 4px 16px 2px;
+  }
+
+  .foot {
+    padding: 12px 16px 16px;
+  }
+
+  .meter,
+  .swatch,
+  .character {
+    display: none;
+  }
+
+  .kept {
+    margin: 7px 4px 9px;
+  }
+
+  .mayRow {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+
+  .mayText {
+    grid-column: 2;
+    margin-top: -8px;
+  }
+
+  .fold {
+    flex-wrap: wrap;
+    gap: 0 12px;
+    padding: 8px 14px;
+  }
+
+  .foldName {
+    flex: 1;
+  }
+
+  .foldValue {
+    order: 1;
+    flex: 1 0 100%;
+    text-align: left;
+  }
+}

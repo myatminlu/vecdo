@@ -212,7 +212,7 @@ export function sideOf(
   const look = lookOf(bot, asks, own || agents > 0)
   const aside = (listedAside(bot)?.length ?? 0) + left
   const words: Record<BotLook, string> = {
-    off: 'Off. Turn it on in Settings › Vecdo Bot.',
+    off: 'Off. Set it up to turn it on.',
     stopped: bot.stopped ? stoppedWords(bot.stopped).strong : '',
     asking: `${count(asks, 'question')} of its tasks ${asks === 1 ? 'waits' : 'wait'} for you`,
     problem: bot.problem ?? 'It answers nothing for you any more',
@@ -374,7 +374,7 @@ interface MayDo {
 }
 
 /** What of the settings and the projects changes what the bot and its tasks may do. */
-interface Allowed {
+export interface Allowed {
   /** Full permission is on. */
   full: boolean
   askBefore: Pick<Settings['askBefore'], 'push' | 'publish'>
@@ -390,7 +390,7 @@ const partsOf = (...parts: (string | false)[]) =>
     .join(' · ')
     .replace(/^./, (first) => first.toUpperCase())
 /** What is done all the same, because the user let it go without a question, as every place that tells the risk says. */
-const letGo = ({ askBefore, projects, fullAccess }: Allowed) =>
+export const letGo = ({ askBefore, projects, fullAccess }: Omit<Allowed, 'full'>) =>
   [
     doneAnyway(askBefore, fullAccess),
     unguardedWords(projects, fullAccess),
