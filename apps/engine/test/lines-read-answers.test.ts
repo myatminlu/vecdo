@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { UNREADABLE } from '../src/policy.ts'
@@ -84,6 +86,7 @@ posix('what they allowed of a script that Vecdo reads itself lets go none that i
 posix('an answer for the task to what both found in a script is none to that script with other words', async () => {
   const { world, disk, runs } = await chat({})
   const sorts = (name: string) => `bash go.sh notes.txt data/${name}; bash go.sh notes.txt data/${name}-again`
+  mkdirSync(join(disk.folder, 'data'))
   disk.writes('sort "$1" > "$2"\n')
   world.plan.readers = () => finds([], 'It may be anything.', false)
   await runs(sorts('one'), sorts('one'))
