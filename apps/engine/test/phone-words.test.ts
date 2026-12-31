@@ -786,6 +786,7 @@ const READS: Record<string, string> = {
   'own-merges.ts': 'take back no "no", of theirs or of the check, and are read before a merge that it agreed to',
   'around-aside.ts': 'do not open again what they dropped',
   'their-no.ts': 'do not take back what they refused',
+  'enough.ts': 'stop the work in a task for now, and let none go on',
   // The chats of tasks, in which no phone writes.
   'account-pauses.ts': 'are not there',
   'asks.ts': 'are not there',

@@ -5502,6 +5502,9 @@ export const UNREADABLE = 'Run a script that Vecdo cannot read first?'
 export const OWN_PUSH = 'Push its own branch?'
 /** The question about a push that reaches more than the branch of its task, or a server that Vecdo does not know. */
 export const PUSH_ELSEWHERE = 'Push to the server?'
+const PUSH_OVER = 'Push and overwrite what is on the server?'
+/** Whether it takes commits to a server, also where it writes over what that has. */
+export const isPush = ({ category, title }: Concern): boolean => category === 'push' || title === PUSH_OVER
 /** The questions of the rule of gh about the merge of a pull request, also in a script that the line runs. */
 export const MERGE_PULL = 'Merge the pull request?'
 export const MERGES: ReadonlySet<string> = new Set([MERGE_PULL, 'Merge the pull request and delete its branch?'])
@@ -11498,7 +11501,7 @@ const ofGit: Rule = (all, start) => {
         // Said in the question, so that it does not read as if Vecdo could not tell what goes.
         const shared = goes ? undefined : pushTargets(rest, ownBranch(at))?.find((target) => SHARED.test(target))
         return {
-          ...kept(data('Push and overwrite what is on the server?'), goes),
+          ...kept(data(PUSH_OVER), goes),
           ...(shared ? { never: sharedWhy(shared) } : {}),
         }
       }
@@ -13862,11 +13865,14 @@ const RULES: Record<string, Rule> = {
 
   // `vecdo` in a command of an agent talks to the engine as the user: an answer to a question, also to its own, and the
   // settings of what agents, the Decider and Vecdo may do are the user's. Asked like a key, also with Full access, and
-  // never answered by the Decider. This catches what an agent forgets, not what it hides.
+  // never answered by the Decider. So is writing to a task, stopping one and letting one go on, because nobody does that in
+  // their place where they stopped the work (enough.ts): agents have tools for it, which say who it was. This catches what
+  // an agent forgets, not what it hides.
   vecdo: keys(
     'Answer or decide as you, through vecdo?',
-    /^(answer|edit)\b/,
+    /^(answer|edit|say|continue|resume|pause|stop|enough)\b/,
     /^(ask|decider|review|checks|ci|nonstop|automations|auto-switch)\s+(?!log\b)\S/,
+    /^docs\s+\S/,
     /^aside\s+(do|drop)\b/,
     /^allowed\s+remove\b/,
     /^accounts\s+(add|budget|key|login|pause|resume|separate|remove)\b/,

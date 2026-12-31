@@ -21,6 +21,7 @@ import type { AnyCardKind } from '../src/cards/kind.ts'
 import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
@@ -214,9 +215,12 @@ const TOGETHER = 'One after the other:'
  */
 export const together = (...lines: string[]) => [...(lines.length > 1 ? [TOGETHER] : []), ...lines].join('\n')
 
+type Started = Pick<TurnInput, 'instructions'>
 /** Whether an agent was started as the independent check, of a step, of what the owner asked for or of what a merge widens. */
-const isCheck = ({ instructions }: TurnInput) =>
-  [CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, ORDER_INSTRUCTIONS, WIDENS_INSTRUCTIONS].includes(instructions ?? '')
+const CHECKS = [CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, ORDER_INSTRUCTIONS, WIDENS_INSTRUCTIONS]
+const isCheck = ({ instructions }: Started) => CHECKS.includes(instructions ?? '')
+/** Whether it was to find out if the owner stops the work with their words, which may follow each message of theirs. */
+const isRead = ({ instructions }: Started) => instructions === ENOUGH_INSTRUCTIONS
 
 /** What the independent check says. */
 export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })
@@ -296,6 +300,8 @@ export async function setup({
     answers: [] as Reply[][],
     /** What the independent check says the next times: its words, or a script. */
     checks: [] as (string | Script)[],
+    /** The same of whether words of the user stop the work, see `isRead`. Without one they stop nothing. */
+    reads: [] as (string | Script)[],
   }
   const answering = (text: string) => {
     const next = IS_ASKED.test(text) ? plan.answers.shift() : undefined
@@ -331,9 +337,11 @@ export async function setup({
           : undefined
       const asked = isCheck(input)
         ? saying(plan.checks.shift() ?? 'Nobody told me.')
-        : input.onlyHub
-          ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
-          : scriptOf(input)
+        : isRead(input)
+          ? saying(plan.reads.shift() ?? says('no', 'They stop nothing.'))
+          : input.onlyHub
+            ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
+            : scriptOf(input)
       if (asked === null) return echo.run(input)
       if (typeof asked === 'string') {
         const run = said(asked)
@@ -496,9 +504,10 @@ export async function setup({
     }
   }
   /** What the bot was given in each of its turns. */
-  const botInputs = () => inputs.filter((input) => input.onlyHub && !isCheck(input))
+  const botInputs = () => inputs.filter((input) => input.onlyHub && !isCheck(input) && !isRead(input))
   /** What the independent check was given, each time. */
   const checks = () => inputs.filter(isCheck)
+  const reads = () => inputs.filter(isRead)
 
   const chats = () => client.request('chat.list', {})
   const chatNamed = async (title: string) => (await chats()).find((one) => one.title === title)
@@ -587,7 +596,7 @@ export async function setup({
   return {
     ...{ clock, plan, inputs, botInputs, data, login, key, idOf, nameOf, project, chat, turnOn, get, follow },
     ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, startOwn, eventsOf, decisions, asked, answer },
-    ...{ restart, log, working, checks, decided, led },
+    ...{ restart, log, working, checks, reads, decided, led },
     client: (): EngineClient => client,
     engine: () => engine,
   }
@@ -623,6 +632,14 @@ export async function windowOf(client: EngineClient) {
 
 /** What the independent check says of what the user asked for in these words of theirs, which it copies. */
 export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+
+/** What the independent check says where the user ended the work in a task for good with these words of theirs. */
+export const endsWith = (words: string, more: { more?: boolean; all?: boolean } = {}) =>
+  JSON.stringify({ says: 'yes', for: 'good', words, more: false, all: false, ...more, why: 'They are satisfied.' })
+
+/** The same where they stopped it only for now. */
+export const restsWith = (words: string, more: { more?: boolean; all?: boolean } = {}) =>
+  JSON.stringify({ says: 'yes', for: 'now', words, more: false, all: false, ...more, why: 'They want it to wait.' })
 
 /** Until no turn of the bot runs, and this is so. */
 export const rests = ({ chat }: Pick<World, 'chat'>, is = () => {}) =>

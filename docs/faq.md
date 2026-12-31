@@ -87,6 +87,7 @@ Than the same agent alone, most likely yes, because Vecdo adds work of its own. 
 - Checks that fail go back to the agent, up to three times.
 - Short runs make the title of a new chat, or tell a chat what became of the tasks that it started.
 - With full permission, a separate check looks at some steps before they run, like a merge that you asked for.
+- A short check reads what you wrote where it may mean that the work is to stop, or that a stopped task goes on.
 - [The Decider](../README.md#the-decider) and [Vecdo Bot](../README.md#vecdo-bot) use a model too. Both are off until you turn them on.
 
 Many tasks at once also reach a limit sooner than one.

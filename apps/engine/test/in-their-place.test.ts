@@ -48,6 +48,8 @@ function setup({
   waits = false,
   /** The chats whose task is paused. All others work. */
   paused = [] as string[],
+  /** Those of them that the user paused by themselves. */
+  byName = [] as string[],
   /** What GitHub said of the pull requests of the tasks. */
   pulls = { list: [] as object[], others: [] as object[], silent: null },
   /** What the account is that all of them work with. */
@@ -104,6 +106,7 @@ function setup({
     ledByBot: (one: string) => one === OURS.chat,
     ledChats: () => new Set([OURS.chat]),
     getPause: () => ({ all: null, pausing: {} }),
+    isStopped: (one: string) => byName.includes(one),
     goesOnAs: (turn: object) => turn,
     readTurn: (one: string) => [
       {
@@ -931,6 +934,13 @@ test('of words that may mean fewer than all the check sees which tasks it takes,
   expect(facts).toMatch(/^- .*"Voice of the app".* with Work \(Claude\), opus, last turn .* to now, paused by Vecdo$/m)
   expect(facts).toMatch(/^- .*"Fix the login".*, paused by Vecdo, with its account$/m)
   expect(work.mock.lastCall?.[0]).toEqual({ by: 'words', messageId: TURN, words, at: NOW })
+  // One that they paused by itself is not meant with such words, which the check is told.
+  const own = setup({ events: [wrote(words)], paused, byName: [THEIRS.chat] })
+  await own.place.do(own.turn, 'pause.resume', all, { work: () => 'goes on' })
+  const list = own.checked.mock.calls[0]?.[1].facts ?? []
+  expect(list.join('\n').match(/^- .*so general words do not mean it.*$/gm)).toEqual([
+    expect.stringMatching(/"Voice of the app".*, which they stopped by itself, so general words do not mean it$/),
+  ])
   // What works is nothing that could go on, and the bot itself is none of its tasks.
   const none = setup({ events: [wrote(words)], paused: [BOT_CHAT] })
   await none.place.do(none.turn, 'pause.resume', all, { work })

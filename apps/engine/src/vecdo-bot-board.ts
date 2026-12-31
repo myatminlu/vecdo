@@ -27,7 +27,7 @@ import {
 import { droppedLast, leftToThem } from './asks.ts'
 import { placeWords } from './bot-pull-line.ts'
 import { asksThen } from './let-do.ts'
-import { GOES_ON_ITSELF, managesOf, STOPPED_BY } from './managing.ts'
+import { ENDED_BY_OWNER, GOES_ON_ITSELF, isOpen, managesOf, RESTS_FOR_OWNER, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { Store } from './store.ts'
@@ -149,6 +149,7 @@ export function makeBoard(store: Store, parts: BoardParts, now = Date.now()): Bo
   const led = store.ledChats()
   const asking = store.askingBot()
   const stops = store.stoppedByAgent(chats)
+  const stopped = new Set(store.chatsStopped())
   const taskOf = (chat: Chat): BotTask => {
     const workspace = workspaces.get(chat.workspaceId)
     // As the bot reads it: without what the task keeps as secrets, also where the user typed one, like in its name.
@@ -162,6 +163,8 @@ export function makeBoard(store: Store, parts: BoardParts, now = Date.now()): Bo
       ...(chat.status === 'waiting' && asking.has(chat.id) ? { asksBot: true as const } : {}),
       ...(chat.lined ? { lined: chat.lined } : {}),
       ...(stops.has(chat.id) ? { stoppedBy: stops.get(chat.id) } : {}),
+      ...(chat.enough && !chat.enough.now ? { enough: true as const } : {}),
+      ...(stopped.has(chat.id) && !store.enoughOf(chat.id) && !isOpen(chat) ? { rests: true as const } : {}),
       ...(workspace?.hiddenAt ? { hidden: true as const } : {}),
     }
   }
@@ -359,9 +362,16 @@ export const goalsOf = (todo: string, tasks: BotTask[]): BotGoal[] =>
     }),
   }))
 
-/** Whether something of the todo list is still to be done. */
-export const hasOpenSteps = (todo: string): boolean =>
-  readTodo(todo).some(({ steps }) => steps.some(({ ticked }) => !ticked))
+/**
+ * Whether something of the todo list is still to be done. Nothing is where the user stopped the work themselves
+ * (enough.ts): `stopped`, the chats of these tasks.
+ */
+export const hasOpenSteps = (todo: string, stopped: readonly string[] = []): boolean =>
+  readTodo(todo).some(({ steps }) => steps.some((step) => isOpenStep(step, stopped)))
+
+/** The same of one step. */
+export const isOpenStep = ({ ticked, task }: WrittenGoal['steps'][number], stopped: readonly string[]): boolean =>
+  !ticked && !(task !== null && stopped.some((chatId) => chatId.startsWith(task)))
 
 const STATUS_WORDS: Record<string, string> = {
   running: 'working',
@@ -391,7 +401,8 @@ export const lacksReason = ({ now }: BotGoal): boolean => now?.stands?.is === 'l
  * The todo list as the bot reads it: its own words, with the state from the database behind each step with a task.
  * `goals`: how the engine sees each of them (bot-goals.ts), in the order of the list, so that the bot learns which step it
  * ticked although something speaks against that, what a step does not wait for any more, and where nobody knows what one
- * waits for.
+ * waits for. They have the task of a step also when `tasks`, those of its board, has it no more, like one that was over
+ * yesterday: else the bot reads that there is none, and begins the same work again.
  */
 export function todoText(todo: string, tasks: BotTask[], goals: readonly BotGoal[] = []): string {
   let goal = -1
@@ -535,7 +546,10 @@ function cutShortBy({ status, state }: BotTask): string | null {
 
 /** The status of a task in words, for the bot: of one whose last turn ended well also what is still open. */
 function statusOf(task: BotTask): string {
-  const { status, asksBot, stoppedBy, lined, state } = task
+  const { status, asksBot, stoppedBy, lined, state, enough, rests } = task
+  // What to do with it stands beside it, because only few boards have one.
+  if (enough) return `${ENDED_BY_OWNER}, so leave it as it is`
+  if (rests) return `${RESTS_FOR_OWNER}, so leave it until they do`
   if (asksBot) return ASKS_BOT
   if (lined) return GOES_ON_ITSELF
   if (stoppedBy) return STOPPED_BY[stoppedBy]
@@ -572,7 +586,8 @@ const THEIR_PULLS =
 export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
   const line = (task: BotTask) => {
     const { project, lined } = task
-    const isTold = ['watches', 'problem'].includes(taskIs(task)) || cutShortBy(task) !== null
+    const isTheirs = task.enough || task.rests
+    const isTold = isTheirs || ['watches', 'problem'].includes(taskIs(task)) || cutShortBy(task) !== null
     const why = !lined && isTold ? `: ${statusOf(task)}` : ''
     return `- ${calledOf(task)} · ${inLine(project, 40)}${why}`
   }
@@ -620,9 +635,10 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     ...part(WATCHING, watching, false),
     ...part('Done today', finished, false),
   ]
-  const ofPulls = pulls.map(({ number, project, state, conflicts, draft, base, line: place, url }) => {
-    const is = [state, conflicts && 'conflicts', draft && 'a draft', place && placeWords(base, place)].filter(Boolean)
-    return `- #${number} of ${inLine(project, 40)}: ${is.join(', ')} · ${inLine(url, 120)}`
+  const ofPulls = pulls.map(({ number, project, state, conflicts, draft, base, line: place, enough, url }) => {
+    const ended = enough && `the work on it was ${ENDED_BY_OWNER}, so leave it as it is`
+    const how = [state, conflicts && 'conflicts', draft && 'a draft', place && placeWords(base, place), ended]
+    return `- #${number} of ${inLine(project, 40)}: ${how.filter(Boolean).join(', ')} · ${inLine(url, 120)}`
   })
   const lines = [
     `${count(board.tasks, 'task')} in ${count(board.projects, 'project')}.`,

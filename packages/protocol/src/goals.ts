@@ -35,6 +35,8 @@ export const StepNow = z.object({
   /** When it goes on by itself, like at the reset of a limit. */
   until: z.int().nullable(),
   pull: GoalPull.nullable(),
+  /** The user ended its task themselves (enough.ts): it is over as it is, neither failed nor given up. */
+  ended: z.literal(true).optional().catch(undefined),
 })
 export type StepNow = z.infer<typeof StepNow>
 
@@ -63,7 +65,9 @@ const Place = z.uuid().nullable()
 export const GoalReport = z.object({
   from: z.int(),
   to: z.int(),
-  steps: z.array(StepNow.pick({ is: true, what: true, pull: true }).extend({ text: z.string(), workspaceId: Place })),
+  steps: z.array(
+    StepNow.pick({ is: true, what: true, pull: true, ended: true }).extend({ text: z.string(), workspaceId: Place }),
+  ),
   /** Pictures that its tasks showed, kept with the files of their chats (`attachment.read`). */
   pictures: z.array(
     z.object({
@@ -96,7 +100,7 @@ export const GoalReport = z.object({
 })
 export type GoalReport = z.infer<typeof GoalReport>
 
-type Steps = readonly { now?: Pick<StepNow, 'is'> | undefined }[]
+type Steps = readonly { now?: Pick<StepNow, 'is' | 'ended'> | undefined }[]
 
 /** Whether a step needs nothing any more. */
 export const isStepOver = (is: StepIs | undefined): boolean => is === 'done' || is === 'untested'
@@ -105,22 +109,29 @@ export interface GoalCounts {
   of: number
   done: number
   untested: number
+  /** What the user ended themselves before it was tested, which is not `untested`: they wanted it so. */
+  ended: number
 }
 
 export function goalCounts(steps: Steps): GoalCounts {
   const number = (is: StepIs) => steps.filter(({ now }) => now?.is === is).length
-  return { of: steps.length, done: number('done'), untested: number('untested') }
+  const ended = steps.filter(({ now }) => now?.is === 'untested' && now.ended).length
+  return { of: steps.length, done: number('done'), untested: number('untested') - ended, ended }
 }
 
-/** How far a goal is, like "5 of 8": how many of its steps need nothing any more. How many nobody tested is in `goalWords`. */
-export const goalProgress = ({ of, done, untested }: GoalCounts): string => `${done + untested} of ${of}`
+/**
+ * How far a goal is, like "5 of 8": how many of its steps need nothing any more. How many nobody tested, and how many the
+ * user ended themselves, is in `goalWords`.
+ */
+export const goalProgress = ({ of, done, untested, ended }: GoalCounts): string => `${done + untested + ended} of ${of}`
 
 /** The same in words, like "5 of 8 steps done, 1 of them not tested". Never more than the engine knows. */
 export function goalWords(counts: GoalCounts): string {
-  const { of, untested } = counts
+  const { of, untested, ended } = counts
   if (of === 0) return 'No steps yet'
   const words = `${goalProgress(counts)} ${of === 1 ? 'step' : 'steps'} done`
-  return untested > 0 ? `${words}, ${untested} of them not tested` : words
+  const some = [ended > 0 && `${ended} ended by you`, untested > 0 && `${untested} of them not tested`]
+  return [words, ...some].filter(Boolean).join(', ')
 }
 
 /** How to take back what a goal changed, by what the engine knows of it. */

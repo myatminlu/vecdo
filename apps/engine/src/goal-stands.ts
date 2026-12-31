@@ -155,6 +155,8 @@ export class StandsLook {
       return { ...{ is: now, what: words, detail: null, at: state.at, until: null, opens: opensTask(chat) }, ...more }
     }
     const wrong = isWrong(own)
+    // The user stopped it, and is asked once whether it goes on (enough.ts).
+    if (is === 'needs' && chat.goOn) return as('needs', `Say whether it goes on: ${lowerFirst(chat.goOn.why)}`)
     // What goes on at a time also without an answer holds nothing up.
     if (is === 'needs' && state.until === undefined) return as('needs', ...asksOf(state, wrong ? own.what : null))
     // One with conflicts does not go in, whatever its checks still come to.

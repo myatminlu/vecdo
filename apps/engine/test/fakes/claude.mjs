@@ -410,7 +410,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const content = message.message.content
   // Pictures come as blocks before the words.
-  const request = Array.isArray(content) ? (content.find((block) => block.type === 'text')?.text ?? '') : content
+  const said = Array.isArray(content) ? (content.find((block) => block.type === 'text')?.text ?? '') : content
+  // What is asked for stands behind what Vecdo tells the agent of work that the user had stopped.
+  const request = said.replace(/^\(Vecdo, the app: at [^)]*\)\n\n/, '')
   const pictures = Array.isArray(content) ? content.filter((block) => block.type === 'image') : []
   current = message
   lifecycle(message, 'started')
@@ -724,7 +726,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     })
     end('You have hit your weekly limit', true)
   } else {
-    appendFileSync(transcript, `${request}\n`)
+    appendFileSync(transcript, `${said}\n`)
     text(readFileSync(transcript, 'utf8').trim().split('\n').join('|'))
     end('ok')
   }

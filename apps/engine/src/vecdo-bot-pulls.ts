@@ -174,6 +174,7 @@ export class BotPulls {
       return (!isOver(pull) || pull.since >= from) && (tasks?.has(pull.workspaceId) ?? true)
     })
     const line = pullLine(shown)
+    const ended = this.#store.placesOf(new Set(this.#store.chatsWithEnough()))
     return shown
       .toSorted((a, b) => b.number - a.number)
       .map((pull) => {
@@ -189,7 +190,8 @@ export class BotPulls {
           ...is
         } = pull
         const place = line.get(pull.url)
-        return place ? { ...is, line: place } : is
+        const enough = ended.has(pull.workspaceId) && !isOver(pull) ? { enough: true as const } : {}
+        return { ...is, ...enough, ...(place ? { line: place } : {}) }
       })
   }
 

@@ -242,6 +242,11 @@ export class LetDo {
     return { closed: this.#close(one, `Its task says that it is not needed any more: ${inLine(why, 300)}`) }
   }
 
+  /** The user ended the work in a task (enough.ts): none of its steps waits for them any more. Gives what was closed. */
+  closeAll(chatId: string, why: string): Decision[] {
+    return this.#store.listOpenSteps(chatId).map((decision) => this.#close(decision, why))
+  }
+
   /** Whether a task has such a step, so that its agent gets the tool for that. */
   hasOpen(chatId: string): boolean {
     return this.#store.listOpenSteps(chatId).length > 0

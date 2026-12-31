@@ -564,6 +564,8 @@ export class InTheirPlace {
         ...goesBy(store, { createdAt, led: led.has(id), turn }),
         ...(turn ? [`last turn ${clock(turn.createdAt)} to ${turn.endedAt ? clock(turn.endedAt) : 'now'}`] : []),
         ...(pause ? [`paused by ${pausedBy}`] : []),
+        // Words that let everything go on are none for that one (enough.ts).
+        ...(pause && store.isStopped(id) ? ['which they stopped by itself, so general words do not mean it'] : []),
       ].join(', ')
     }
     const isTaken = (chat: Chat): boolean | null => {

@@ -156,6 +156,30 @@ test('while a task works it gets the message in the middle, and a stop ends it',
   expect((await use('stop_task', { task: 'Long work' })).told).toContain('does not work now')
 })
 
+test('what they stopped goes on by voice only with a click, because a word may have been heard wrong', async () => {
+  const { client, task, talk } = await world()
+  const login = await task('Login page', 'Hello')
+  const enough = async () => (await client.request('chat.list', {})).find(({ id }) => id === login.chat.id)?.enough
+  await client.request('chat.enough', { id: login.chat.id, on: true })
+  const { use, action, answer, click } = await talk()
+  const words = 'ask Which colour? | Red | Blue'
+  await use('message_task', { task: 'Login page', words })
+  expect(action()).toMatchObject({ what: 'message', words, wait: null })
+  expect(action()?.why).toContain('You stopped this task')
+  await answer('seen')
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(startedIn(login.events)).toHaveLength(1)
+  expect(await enough()).toBeDefined()
+  expect((await click())?.state).toBe('done')
+  const waiting = () => client.request('decision.list', { status: 'waiting' })
+  await until(async () => expect(await waiting()).toHaveLength(1))
+  // Its agent changes something for that, so its work goes on as before.
+  writeFileSync(join(login.workspace.path, 'button.txt'), 'Red')
+  await client.request('decision.answer', { id: (await waiting())[0]?.id ?? '', answer: 'Red' })
+  await ended(login.events, 2)
+  await until(async () => expect(await enough()).toBeUndefined())
+})
+
 test('a new task begins in the project and with the login of the screen', async () => {
   const { client, project, talk, here, accountId } = await world()
   const { use, action, click } = await talk()

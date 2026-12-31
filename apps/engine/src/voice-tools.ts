@@ -98,6 +98,8 @@ const HAS_PROBLEM = 'was stopped by a problem'
 const THIS = /^(?:this|here|current|(?:this|the current) (?:one|task|project))$/i
 
 const ANSWERS = 'What an agent asks you, only you answer.'
+/** What the user said may have been heard wrong, so it lets nothing go on that they stopped (enough.ts). */
+const GOES_ON = 'You stopped this task, so it goes on only when you click here.'
 
 export class VoiceTools {
   readonly #store: Store
@@ -263,16 +265,18 @@ export class VoiceTools {
   #message(args: Record<string, unknown>, here: VoiceHere): VoicePlan {
     const task = this.#task(textIn(args, 'task'), here)
     const words = wordsIn(args, 'words')
-    const click = costs(this.#goesOn(task, words, here).account)
+    const asksClick = (account: Account) =>
+      costs(account) ?? (this.#store.stopOf(task.chat.id) === null ? null : GOES_ON)
+    const click = asksClick(this.#goesOn(task, words, here).account)
     return {
       shown: { ...shownOf(task), what: 'message', question: null, words },
       click,
       run: async (outside) => {
         const { account, turn } = this.#goesOn(this.#again(task), words, here)
-        // It may work with another login by now, which the user did not see when they let this go.
-        const money = costs(account)
-        if (money !== null && money !== click) {
-          throw new VoiceRefused(money, { hint: 'Call message_task again, so that the user sees that first.' })
+        // It may work with another login by now, or be stopped, which the user did not see when they let this go.
+        const why = asksClick(account)
+        if (why !== null && why !== click) {
+          throw new VoiceRefused(why, { hint: 'Call message_task again, so that the user sees that first.' })
         }
         if (outside) this.#gate.spreads(outside, task.chat.id)
         this.#runner.start({ ...turn, chatId: task.chat.id }, 'voice')

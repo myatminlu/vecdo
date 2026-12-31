@@ -7,6 +7,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { notMerged } from '../src/enough-words.ts'
 import { GitHub, repositoryOf } from '../src/github.ts'
 import { DECIDER_INSTRUCTIONS, DECIDER_NEXT_INSTRUCTIONS, REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
 import { Workspaces } from '../src/workspaces.ts'
@@ -987,6 +988,28 @@ test('when the user writes in the chat while it waits for GitHub, the merge is t
   await vi.waitFor(async () => expect((await runs()).at(-1)?.merge?.state).toBe('left'), { timeout: 20_000 })
   const [run] = (await runs()).filter(({ merge }) => merge !== null)
   expect(run?.merge?.why).toBe('You wrote in the chat meanwhile, so the merge is yours.')
+  expect(merges()).toEqual([])
+})
+
+test.each([
+  ['end the work', undefined, { on: true }],
+  ['pause it', 'pause' as const, null],
+])('when they %s while it waits for GitHub, nothing is merged, also once all is green', async (_, how, enough) => {
+  const { say, runs, merges, events, client, workspace, changePlan } = await setup({
+    waitMs: 60_000,
+    plan: { checkRuns: [{ id: 1, name: 'check (ubuntu-latest)', status: 'in_progress', conclusion: null }] },
+  })
+  await say('Build the login API')
+  await vi.waitFor(() => expect(stepOf(cards(events).at(-1), 'github')?.text).toBe('0 of 1 checks done'), {
+    timeout: 20_000,
+  })
+  const id = (await client.request('chat.list', {})).find((one) => one.workspaceId === workspace.id)?.id ?? ''
+  if (enough) await client.request('chat.enough', { id, ...enough })
+  else await client.request('pause.start', { id: randomUUID(), chatIds: [id] })
+  await vi.waitFor(async () => expect((await runs()).at(-1)?.merge?.state).toBe('left'), { timeout: 20_000 })
+  expect((await runs()).at(-1)?.merge?.why).toBe(notMerged({ how }))
+  changePlan({ checkRuns: [{ id: 1, name: 'check (ubuntu-latest)', status: 'completed', conclusion: 'success' }] })
+  await new Promise((resolve) => setTimeout(resolve, 400))
   expect(merges()).toEqual([])
 })
 

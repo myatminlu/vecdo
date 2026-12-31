@@ -120,19 +120,21 @@ export function withStuckTogether(blocks: readonly Shown[]): Shown[] {
 
 /**
  * How a goal ended, for its line: it says "Done" only when nothing is left, and how much was not done or not tested, also
- * of one that was given up, because its report opens only with a press.
+ * of one that was given up, because its report opens only with a press. What the user ended themselves is over as they
+ * wanted it, so it is told apart from what nobody tested.
  */
 export function endedAs({ did, report }: Pick<GoalSaid, 'did' | 'report'>): { is: GoalIs; words: string } {
   const dropped = did === 'dropped'
   if (!report) return dropped ? { is: 'dropped', words: 'Given up' } : { is: 'untested', words: 'Done' }
   const left = notDone(report).length
-  const untested = report.steps.filter(({ is }) => is === 'untested').length
+  const { of, untested, ended } = goalCounts(report.steps.map((step) => ({ now: step })))
   const words = [
-    dropped ? 'Given up' : left > 0 ? 'Ended' : 'Done',
+    dropped ? 'Given up' : left > 0 ? 'Ended' : ended > 0 && ended === of ? 'Ended by you' : 'Done',
     left > 0 && `${left} not done`,
+    ended > 0 && ended < of && `${ended} ended by you`,
     untested > 0 && `${untested} not tested`,
   ]
-  const is = dropped ? 'dropped' : left > 0 ? 'look' : untested > 0 ? 'untested' : 'done'
+  const is = dropped ? 'dropped' : left > 0 ? 'look' : untested + ended > 0 ? 'untested' : 'done'
   return { is, words: words.filter(Boolean).join(' · ') }
 }
 

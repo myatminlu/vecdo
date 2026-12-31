@@ -416,7 +416,7 @@ export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): 
 export const isRunning = (chat: Stood): boolean => markOf(chat) === 'works'
 
 /** What says whether the user has read a chat. */
-type ReadSide = Pick<Chat, 'status' | 'lastSeq' | 'readSeq' | 'rests' | 'lined'>
+type ReadSide = Pick<Chat, 'status' | 'lastSeq' | 'readSeq' | 'rests' | 'lined' | 'answered'>
 
 /**
  * Whether the agent of a chat has ended an answer that asks nothing of the user, and its turn runs on only for its
@@ -427,13 +427,15 @@ const hasAnswered = ({ status, rests }: ReadSide): boolean => status === 'runnin
 /**
  * Whether a completed chat, or one that has answered and only waits for its commands, has activity the user has not read
  * yet (matches `tabMark`'s `'answer'` rule). Not one that the user paused, nor one that waits for its turn to go on by
- * itself: it is not done, and pausing many tasks, or a restart, should not fill the unread ones with all of them.
+ * itself: it is not done, and pausing many tasks, or a restart, should not fill the unread ones with all of them. But one
+ * that answered them there and rests on (`Chat.answered`).
  */
 export function isUnreadChat(chat: ReadSide, seen = false): boolean {
   if (seen || chat.lined || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return false
   // Only up to its answer: that one of its commands ended after it is nothing to read.
   if (hasAnswered(chat)) return chat.readSeq < (chat.rests?.seq ?? 0)
-  return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new' && chat.status !== 'paused'
+  if (chat.status === 'paused') return chat.answered === true
+  return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
 }
 
 /** Whether a chat can be toggled between read and unread from menus. */

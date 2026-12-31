@@ -31,6 +31,7 @@ import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
 import { isSameAsk } from './asked-again.ts'
 import { noteDecided } from './asks.ts'
 import { isOfUser, onlyLooking } from './decisions.ts'
+import { nothingToDecide, notMerged } from './enough-words.ts'
 import { cliMaintenance } from './install.ts'
 import {
   ANSWERED_BEFORE,
@@ -314,6 +315,19 @@ export class Decider {
     if (last.status !== 'advised' && last.status !== 'thinking') return
     this.#store.changeDeciderRun(last.id, { userAnswer: turn.text })
     if (last.status === 'advised') this.#compare(last.id, turn)
+  }
+
+  /**
+   * The user stopped the work in a chat (enough.ts), for good or as `how` says: it merges nothing there, and what it still
+   * thinks about is no use.
+   */
+  ended(chatId: string, how?: 'pause'): void {
+    for (const merge of this.#merges.values()) if (merge.chatId === chatId) merge.stop.abort(notMerged({ how }))
+    for (const job of this.#thinking.values()) {
+      if (job.turnId !== null || this.#store.findTurn(job.about)?.chatId !== chatId) continue
+      job.stopped = true
+      job.run?.stop()
+    }
   }
 
   /** After a question was answered. When it was the user, the Decider learns how far it would have agreed. */
@@ -610,6 +624,13 @@ export class Decider {
     )
     const input = this.#input(ended, by, DECIDER_NEXT_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
+    // Stopped by the user meanwhile, also only for now (enough.ts).
+    const stop = () => this.#store.stopOf(ended.chatId)
+    const before = stop()
+    if (before) {
+      this.#store.changeDeciderRun(id, { status: 'skipped', leftToUser: nothingToDecide(before), items: [] })
+      return
+    }
     const read = words === null ? null : readDeciderNext(words)
     if (!read) {
       const left = words === null ? 'It did not finish.' : 'It found no answer.'
@@ -680,6 +701,8 @@ export class Decider {
     )
     if (merging >= 0 && verifies) {
       const still = () => {
+        const stopped = stop()
+        if (stopped) return notMerged(stopped)
         const latest = this.#store.getChat(ended.chatId).lastTurn
         return latest?.id === ended.id && latest.status !== 'running'
           ? null
@@ -699,7 +722,7 @@ export class Decider {
     const message = deciderGoesOn(items, work)
     // Only when nobody has written in the chat meanwhile, and nothing runs in it.
     const latest = this.#store.getChat(ended.chatId).lastTurn
-    const isThere = !this.#closed && latest?.id === ended.id && latest.status !== 'running'
+    const isThere = !this.#closed && latest?.id === ended.id && latest.status !== 'running' && !stop()
     // An agent that has nothing to do now would only ask the rest once more.
     const goesOn = mode === 'on' && isThere && decided.some(({ now }) => now !== false)
     this.#store.changeDeciderRun(id, {
@@ -719,7 +742,7 @@ export class Decider {
     const isNew = items.some(({ leftToUser }, n) => leftToUser !== null && !shown.has(n))
     // Not when the user wrote while it thought: they answered it themselves, and a card under their reply would ask again.
     // While the work goes on, the card that asks the same already stays the one that asks.
-    if (run.userAnswer === null) {
+    if (run.userAnswer === null && !stop()) {
       if (isThere && !goesOn && decided.length > 0) this.#tell(ended.id, deciderNotNow(decided))
       if (left.length > 0 && (!goesOn || isNew)) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
     }

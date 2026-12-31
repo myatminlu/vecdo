@@ -177,6 +177,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     back: 'the same switch',
   },
   'project.hide': itself('Hide a project in the sidebar, or show it', 'the same switch'),
+  'project.docs': asked(
+    'Say whether agents bring the documents of a project up to date: ask once, always or never',
+    'the same setting',
+  ),
   'project.remove': askedNow('Remove a project from Vecdo, which leaves its folder', 'Add the folder again'),
 
   'workspace.create': itself('Make a task', 'Archive it'),
@@ -274,6 +278,13 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'folder.describe': reads('Say what is in a folder'),
   'attachment.read': reads('Read a file that was added to a message'),
   'turn.stop': { ...itself('Stop a task', 'Write to it again'), says: PAUSE, against: RESUME, stops: true, own: true },
+  // Only their message of this turn, because an older one would end again what they went on with since.
+  'chat.enough': {
+    ...askedNow('End the work in a task, as it is good enough for them', 'Undo in that chat'),
+    own: true,
+  },
+  // An offer is newer than what they wrote before it.
+  'chat.docs': askedNow('Answer whether a task brings documents of its project up to date'),
   'pause.get': looks('Say what is paused'),
   'pause.look': looks('Say how a pause would come'),
   'pause.start': {

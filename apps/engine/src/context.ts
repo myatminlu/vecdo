@@ -29,6 +29,7 @@ import {
   utf8Bytes,
   type Workspace,
 } from '@vecdo/protocol'
+import { docsTold } from './docs-offer.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { inPieces, OnceAtATime } from './in-pieces.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
@@ -184,8 +185,9 @@ export class Context {
     const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
     const theirs = chatId === null || readOnly ? null : staysTold(this.#store, chatId)
     const place = [folder, repositories, access, computer, main] as const
+    const docs = docsTold(this.#store, chatId, readOnly)
     return {
-      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free, theirs),
+      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free, theirs, docs),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }

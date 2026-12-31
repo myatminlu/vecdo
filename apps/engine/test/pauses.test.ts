@@ -6,6 +6,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { isDue, WAITS_FOR_THEM } from '../src/enough-words.ts'
 import { HAS_ENDED, STILL_THERE } from '../src/instructions.ts'
 import {
   addAccount,
@@ -304,15 +305,19 @@ test('nothing wakes a paused task: not its follow-up, not a restart of the engin
 
   clock.now += 7 * DAY
   await moment(300)
-  expect(await client.request('followup.list', {})).toMatchObject([
-    { status: 'waiting', reason: 'Its task is paused.' },
-  ])
+  const [due] = await client.request('followup.list', {})
+  expect(due).toMatchObject({ status: 'waiting', reason: WAITS_FOR_THEM })
+  // They are asked, once, whether it goes on.
+  const asked = { why: isDue('Check the logs'), followUp: due?.id }
+  expect((await client.request('chat.list', {})).find(({ id }) => id === chat.id)?.goOn).toMatchObject(asked)
   expect(inputs).toHaveLength(2)
 
   // After a restart it is still paused, though Vecdo goes on with what a shutdown cut off.
   const after = await restart()
   await moment(300)
-  expect((await after.request('chat.list', {})).find(({ id }) => id === chat.id)?.status).toBe('paused')
+  expect((await after.request('chat.list', {})).find(({ id }) => id === chat.id)).toMatchObject({
+    ...{ status: 'paused', goOn: asked },
+  })
   expect(inputs).toHaveLength(2)
 
   // Once the user has resumed it and it has ended, its follow-up starts.
@@ -740,7 +745,7 @@ test('what the user pauses while a resume is at work stays paused, and a newer P
   // In any order: both tasks were made at once.
   expect(failed.map(({ title, reason }) => `${title}: ${reason}`).toSorted()).toEqual(['One: again', 'Two: again'])
 
-  // Pause of one: only that one stays, and nothing else is held any more.
+  // Pause of one: only that one stays, which no "Resume all" opens, and nothing else is held any more.
   release = holding()
   resuming = resume()
   await moment()
@@ -748,22 +753,40 @@ test('what the user pauses while a resume is at work stays paused, and a newer P
   release()
   expect(await resuming).toMatchObject({
     resumed: [one.chat.id],
-    failed: [{ chatId: two.chat.id, reason: 'again' }],
+    failed: [{ chatId: two.chat.id, reason: 'own' }],
     pause: { all: null },
   })
   expect(await two.status()).toBe('paused')
   expect(await client.request('pause.get', {})).toMatchObject({ pausing: [] })
 })
 
+test('Resume all names what the user paused by itself, but nothing that they ended for good since', async () => {
+  const { client, task, pause, resume } = await setup()
+  const [rests, done] = [await task('Rests'), await task('Done')]
+  for (const { start, status } of [rests, done]) {
+    await start('ask Which one? | Red')
+    await vi.waitFor(async () => expect(await status()).toBe('waiting'), PATIENTLY)
+  }
+  await pause([rests.chat.id, done.chat.id])
+  await Promise.all([rests, done].map(({ events }) => ended(events)))
+  const named = async () => (await resume()).failed.map(({ title, reason }) => `${title}: ${reason}`)
+  expect((await named()).toSorted()).toEqual(['Done: own', 'Rests: own'])
+  await client.request('chat.enough', { id: done.chat.id, on: true })
+  expect(await named()).toEqual(['Rests: own'])
+  expect(await done.status()).toBe('paused')
+  // By its name it goes on all the same.
+  expect(await resume([done.chat.id])).toMatchObject({ resumed: [done.chat.id], failed: [] })
+})
+
 test.each(['Pause all', 'Pause'])(
   '%s while a resume looks for the internet counts for a task that still ends its step too',
   async (press) => {
     const { net, task, pause, resume } = await setup()
-    // One that is paused already, so that the resume has something to go on with.
+    // One that is paused already with everything, so that the resume has something to go on with.
     const asks = await task('Asks')
     await asks.start('ask Which one? | Red')
     await vi.waitFor(async () => expect(await asks.status()).toBe('waiting'), PATIENTLY)
-    await pause([asks.chat.id])
+    await pause(null)
     await ended(asks.events)
     const builds = await task('Builds')
     const { script, release } = step()
@@ -778,7 +801,8 @@ test.each(['Pause all', 'Pause'])(
     look()
     const { workOn, failed, pause: held } = await resuming
     expect(workOn).toEqual([])
-    expect(failed).toContainEqual(expect.objectContaining({ chatId: builds.chat.id, reason: 'again' }))
+    const reason = press === 'Pause all' ? 'again' : 'own'
+    expect(failed).toContainEqual(expect.objectContaining({ chatId: builds.chat.id, reason }))
     expect(held.pausing).toEqual([builds.chat.id])
     // Its step ends, and then it is paused, as they pressed.
     release()
