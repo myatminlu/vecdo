@@ -547,7 +547,7 @@ const commits = (cwd: string, text: string, file = 'README.md') => {
   git(cwd, 'add', '-A')
   git(cwd, 'commit', '--quiet', '-m', 'Write it')
 }
-const pushOf = (cwd: string) => `git -C ${cwd} push origin ${git(cwd, 'branch', '--show-current')}`
+const pushOf = (cwd: string) => `git -C '${cwd}' push origin ${git(cwd, 'branch', '--show-current')}`
 const WITH_KEY = `# Shop\n\nUse ${KEY}\n`
 const WITHOUT = '# Shop\n\nUse <your key>\n'
 const REFUSED = { allowed: false, message: expect.stringContaining('out of each commit that has it') }
