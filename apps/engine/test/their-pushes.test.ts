@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
 import type { Push, WrittenRef } from '../src/pushes.ts'
 import type { Own } from '../src/step-names.ts'
-import { factsOfPush, type KnownPush, knownPushes, type Naming, whyNotPushed } from '../src/their-pushes.ts'
+import { areApart, factsOfPush, type KnownPush, knownPushes, type Naming, whyNotPushed } from '../src/their-pushes.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // Whether words of the user name what a push writes, and where it goes (their-pushes.ts): by exactly these names, and
@@ -296,4 +296,14 @@ test('the check hears what a push writes, from what and where, and what of it th
   expect(facts(known(null, { to: null }), typed('git push --all'))).toEqual([
     'Of this push: Vecdo cannot tell from the line which branches it writes, and where. The answer is "yes" only when the owner wrote exactly this command, or said yes to it where Vecdo had shown it.',
   ])
+})
+
+test('only what surely writes nothing but branches of some work is known to merge nothing', () => {
+  const { known } = project({ main: 'next' })
+  const tag = { name: 'v2', isTag: true as const }
+  expect(areApart(known(['ci/runners', 'fix/progress']))).toBe(true)
+  for (const writes of [['dev'], ['main'], ['next'], ['ci/runners', 'release/2'], [tag], ['ci/runners', tag], [], null])
+    expect(areApart(known(writes)), JSON.stringify(writes)).toBe(false)
+  expect(areApart(known(['ci/runners'], { to: null }))).toBe(false)
+  expect([areApart([]), areApart(null)]).toEqual([false, false])
 })

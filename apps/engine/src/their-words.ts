@@ -27,7 +27,7 @@ import {
 } from './step-names.ts'
 import type { ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
-import { factsOfPush, type KnownPush, knownPushes, whyNotPushed } from './their-pushes.ts'
+import { areApart, factsOfPush, type KnownPush, knownPushes, whyNotPushed } from './their-pushes.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
@@ -285,6 +285,11 @@ export class TheirWords {
     const newest = written.at(-1)
     if (newest) newest.answers = this.#answered(newest).text
     return written.some((one) => whyItCounts(one, counts) === null)
+  }
+
+  /** Whether a step surely does nothing but push branches on which nobody else works, so that nothing is merged by it. */
+  isApart({ chatId }: Turn, step: TheirStep): boolean {
+    return step.pushes?.isAll === true && areApart(this.#from(chatId, step).pushes)
   }
 
   /**

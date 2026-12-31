@@ -227,7 +227,7 @@ export class Decisions {
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
-  #words: Pick<TheirWords, 'ask' | 'may' | 'goesNot' | 'setBefore'> | null = null
+  #words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'goesNot' | 'setBefore'> | null = null
   #order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
@@ -278,7 +278,7 @@ export class Decisions {
 
   /** Finds what the user asked for in their own words, for what only they decide with full permission. */
   useWords(
-    words: Pick<TheirWords, 'ask' | 'may' | 'goesNot' | 'setBefore'>,
+    words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'goesNot' | 'setBefore'>,
     merges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'>,
   ): void {
     this.#words = words
@@ -805,8 +805,10 @@ export class Decisions {
     if (theirs) theirs = { ...theirs, by: doneByOf(isWhole ? asItStands(theirs, open) : theirs, step, open) }
     let asked: Awaited<ReturnType<TheirWords['ask']>> = null
     if (step && this.#words && isWhole) {
-      // No agent gets more than it has by words that were written before anybody knew that this brings it in.
-      const looks = step.kinds.includes('main') && !unmerged?.startsWith(CHANGES_RIGHTS)
+      // No agent gets more than it has by words that were written before anybody knew that this brings it in. A push that
+      // only writes a branch of its own brings nothing in: that is looked at once it is to be merged.
+      const isIn = step.kinds.includes('main') && !this.#words.isApart(turn, step)
+      const looks = isIn && !unmerged?.startsWith(CHANGES_RIGHTS)
       const rights = looks ? await this.#widens?.ofLine(turn, detail, dialectOf(command, shell)) : null
       // What it merges GitHub says, and not the line: exactly that is what their words have to ask for.
       const merges = open.some(({ title }) => MERGES.has(title)) && this.#words.may(turn, step)

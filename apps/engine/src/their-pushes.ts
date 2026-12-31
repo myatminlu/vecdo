@@ -183,6 +183,16 @@ function whyNotWritten(
 const isOfOthers = ({ name, isTag }: WrittenRef, { mains }: KnownPush): boolean =>
   !isTag && (isShared(name) || mains.has(name))
 
+/** Whether pushes surely write nothing but branches on which nobody else works: no tag, and nothing that Vecdo cannot tell. */
+export function areApart(pushes: readonly KnownPush[] | null): boolean {
+  const isApart = (push: KnownPush) => {
+    const { to, writes } = push
+    if (to === null || writes === null || writes.length === 0) return false
+    return writes.every((written) => !written.isTag && !isOfOthers(written, push))
+  }
+  return pushes !== null && pushes.length > 0 && pushes.every(isApart)
+}
+
 /** A word that may be the name of a branch. */
 interface Word {
   text: string
