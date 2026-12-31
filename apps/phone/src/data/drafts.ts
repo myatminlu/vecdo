@@ -10,12 +10,14 @@ import type { Attached } from './world'
 // and is only in the memory of the app. Of all of it only what they began to note outlives the app, in the drawer.
 
 const NOTHING: Unsent = { text: '', files: [] }
-const isNothing = ({ text, files }: Unsent) => text === '' && files.length === 0
+export const isNothing = ({ text, files }: Unsent) => text === '' && files.length === 0
 
 const unsent = new Map<string, Unsent>()
 const listeners = new Set<() => void>()
 
 export const unsentAt = (place: string): Unsent => unsent.get(place) ?? NOTHING
+/** The files that wait with the words at any place. */
+export const filesUnsent = (): readonly Attached[] => [...unsent.values()].flatMap(({ files }) => files)
 
 export function setUnsent(place: string, change: Partial<Unsent>): void {
   unsent.set(place, { ...unsentAt(place), ...change })

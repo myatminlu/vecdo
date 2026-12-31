@@ -51,6 +51,19 @@ test('nothing that was thrown away comes back by a write that takes longer', asy
   expect(held.size).toBe(0)
 })
 
+test('throws open copies away only after what was kept before, and asks then what is still shown', async () => {
+  const { safe, held, tidied } = memory(() => setTimeout(5))
+  const drawer = new Drawer(safe)
+  let shown = ['file:///picked/p']
+  drawer.keep(idea('a', 'Bags', [photo('p')]))
+  const done = drawer.tidy(() => shown)
+  expect(tidied).toEqual([])
+  shown = []
+  await done
+  expect(held.get('a.p')).toBe('file:///picked/p')
+  expect(tidied).toEqual([[]])
+})
+
 test('says when an idea could not be kept, and which ones it cannot open', async () => {
   const { safe, held } = memory()
   const failed = vi.fn()

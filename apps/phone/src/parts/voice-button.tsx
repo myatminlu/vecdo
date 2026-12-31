@@ -1,5 +1,6 @@
 import { View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useKeyboard } from '@/look/keyboard'
 import { useLook } from '@/look/look'
 import { Sign } from './sign'
 import { Tap } from './tap'
@@ -16,11 +17,13 @@ const SHAPE = IOS ? { width: 70, height: 70, borderRadius: 35 } : { width: 64, h
 export function VoiceButton({ end, onPress }: { end: number | null; onPress: () => void }) {
   const look = useLook()
   const { bottom } = useSafeAreaInsets()
+  const writes = useKeyboard() > 0
   // The bar of the iPhone floats at one height over the end of the screen. On Android it begins where the pages end.
   const place = IOS
     ? { bottom: Math.max(bottom - 13, 4) - RING }
     : end !== null && { top: end, bottom, justifyContent: 'center' as const }
-  if (!place) return null
+  // The keyboard of the iPhone is of glass, and the colour of the button would shine through it.
+  if (!place || writes) return null
   return (
     <View
       pointerEvents="box-none"

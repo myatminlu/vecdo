@@ -17,15 +17,15 @@ export default function Settings() {
   const { look: chosen, lock } = useKept()
   const [how, setHow] = useState<How | null>()
   useEffect(() => {
-    const look = () => howItAsks().then(setHow, () => {})
-    look()
+    const find = () => howItAsks().then(setHow, () => {})
+    find()
     // Whoever has no passcode yet sets one in the settings of the phone, and comes back.
-    const heard = AppState.addEventListener('change', (state) => state === 'active' && look())
+    const heard = AppState.addEventListener('change', (state) => state === 'active' && find())
     return () => heard.remove()
   }, [])
   // Who finds an open phone could else turn the lock off, or on with a face of their own.
   const turnLock = async (on: boolean) => {
-    if (await isTheUser(t).catch(() => false)) keep({ lock: on })
+    if (await isTheUser(t, on ? t.lock.turnOn : t.lock.turnOff).catch(() => false)) keep({ lock: on })
   }
   return (
     <Form>

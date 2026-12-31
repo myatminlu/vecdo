@@ -26,9 +26,10 @@ import { projectColour, SIDE, TOUCH, useLook } from '@/look/look'
 import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Doll } from '@/parts/doll'
+import { useEnds } from '@/parts/ends'
 import { Glass, HAS_GLASS } from '@/parts/glass'
 import { Mark } from '@/parts/mark'
-import { Page, useEnds } from '@/parts/page'
+import { Page } from '@/parts/page'
 import { Picture } from '@/parts/pictures'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
@@ -303,6 +304,11 @@ export default function Board() {
   const none = shown.length === 0 && isFiltered(filter)
   const only = columns ? null : onlyColumn(filter)
   const search = useRef<SearchBarCommands>(null)
+  const typed = useRef('')
+  const lookFor = (words: string) => {
+    typed.current = words
+    setFilter({ words })
+  }
   const { moves, toTop } = useEnds()
   // What comes in its place begins at its top: a short column would be out of sight where a long one was read.
   const show = (what: Parameters<typeof keep>[0]) => {
@@ -312,6 +318,10 @@ export default function Board() {
 
   // The field of the system begins empty, also when what was chosen here outlived its page.
   useEffect(() => setFilter({ words: '' }), [])
+  // And it says nothing any more once somebody took all of the filter away.
+  useEffect(() => {
+    if (filter.words === '' && typed.current !== '') search.current?.cancelSearch()
+  }, [filter.words])
   // Columns that come anew stand at the first one.
   useEffect(() => {
     if (columns && !none) setAt('you')
@@ -351,15 +361,17 @@ export default function Board() {
         ref={search}
         placeholder={t.board.search}
         cancelButtonText={t.cancel}
-        hideWhenScrolling
+        // As a button, because an iPhone hides the field over the page until somebody pulls it down.
+        placement="integratedButton"
+        allowToolbarIntegration={false}
         autoCapitalize="none"
         textColor={look.text}
         hintTextColor={look.soft}
         headerIconColor={look.text}
         tintColor={look.text}
-        onChangeText={({ nativeEvent }) => setFilter({ words: nativeEvent.text })}
-        onCancelButtonPress={() => setFilter({ words: '' })}
-        onClose={() => setFilter({ words: '' })}
+        onChangeText={({ nativeEvent }) => lookFor(nativeEvent.text)}
+        onCancelButtonPress={() => lookFor('')}
+        onClose={() => lookFor('')}
       />
       {/* Without a colour of its own the button of a menu stands on a square in the colour of the menu on Android. */}
       <Stack.Toolbar
@@ -396,14 +408,7 @@ export default function Board() {
             <Say size="sentence" centred>
               {t.board.none}
             </Say>
-            <Press
-              kind="other"
-              label={t.board.clear}
-              onPress={() => {
-                search.current?.clearText()
-                setBoard({ filter: NO_FILTER })
-              }}
-            />
+            <Press kind="other" label={t.board.clear} onPress={() => setBoard({ filter: NO_FILTER })} />
           </View>
         ) : columns ? (
           <Columns

@@ -13,6 +13,7 @@ import {
   isAllStopped,
   NO_FILTER,
   onlyColumn,
+  urisIn,
 } from '@/data/views'
 import type { Attached, Idea, New, Task } from '@/data/world'
 import { WORDS } from '@/words/all'
@@ -131,6 +132,14 @@ describe('a task of the demo', () => {
     const { demo, task } = begin()
     demo.answer('report-ask', DEMO.en.asks.report.options[2] ?? '')
     expect(task('report').state).toBe('paused')
+  })
+  test('asks first only until it is answered', () => {
+    const { demo } = begin()
+    const last = demo.now().asks.at(-1)
+    demo.putFirst(last?.id ?? '')
+    expect(demo.now().asks.filter(({ first }) => first)).toHaveLength(1)
+    demo.tell(last?.taskId ?? '', 'Do it another way', [])
+    expect(demo.now().asks.filter(({ first }) => first)).toEqual([])
   })
   test('reads what is written to it, stops and goes on', () => {
     const { demo, goOn, task } = begin()
@@ -368,6 +377,17 @@ describe('an idea', () => {
     await expect.poll(() => next.now().ideas.length).toBe(7)
     expect(ideaIn(next, 'idea-2')).toBeUndefined()
   })
+  test('of the demo whose note cannot be opened is there as it was, and only one of the user is told of', async () => {
+    const { safe, held } = memory()
+    held.set('idea-2', 'broken')
+    held.set('mine', 'broken')
+    const { demo } = begin('14:30', new Drawer(safe))
+    await expect.poll(() => demo.now().unopened).toBe(1)
+    expect(demo.now().ideas).toHaveLength(8)
+    demo.dropUnopened()
+    await new Drawer(safe).ideas()
+    await expect.poll(() => [...held.keys()]).toEqual(['idea-2'])
+  })
   test('outlives the demo with its files, also when it became a task there', async () => {
     const { safe } = memory()
     const photo = { id: 'photo', name: 'Bag.jpg', uri: 'file:///picked/1.jpg', picture: null }
@@ -434,8 +454,11 @@ test('the board finds, sorts and counts each task once', () => {
   expect(onlyColumn({ ...NO_FILTER, states: ['bad'] })).toBeNull()
   expect(onlyColumn(NO_FILTER)).toBeNull()
   for (const by of ['state', 'project', 'day'] as const) {
-    const groups = grouped(tasks, by, now())
-    expect(names(groups.flatMap((group) => group.tasks)).toSorted()).toEqual(names(tasks).toSorted())
+    // Also on a phone whose clock is behind that of the computer, which wrote the times.
+    for (const at of [now(), dayOf(now()) - MINUTE]) {
+      const groups = grouped(tasks, by, at)
+      expect(names(groups.flatMap((group) => group.tasks)).toSorted()).toEqual(names(tasks).toSorted())
+    }
   }
   const [mine] = grouped(tasks, 'state', now())
   // What asks comes before what has a problem, and both are the user's turn.
@@ -443,6 +466,17 @@ test('the board finds, sorts and counts each task once', () => {
   expect(mine?.tasks.map(({ state }) => columnOf(state))).toEqual(['you', 'you', 'you'])
   // An empty column keeps its place.
   expect(grouped([], 'state', now()).map(({ key }) => key)).toEqual(['you', 'working', 'watching', 'paused', 'done'])
+})
+
+test('the files are found wherever they are shown', () => {
+  const { demo } = begin()
+  const photo = (id: string) => ({ id, name: `${id}.jpg`, uri: `file:///picked/${id}`, picture: null })
+  expect(urisIn([demo.now(), []])).toEqual([])
+  demo.add(note('mine', 'Blue bags', [photo('a'), photo('b')]))
+  demo.tell('pay', 'Like this', [photo('c')])
+  expect(new Set(urisIn([undefined, demo.now(), [photo('d')]]))).toEqual(
+    new Set(['a', 'b', 'c', 'd'].map((id) => `file:///picked/${id}`)),
+  )
 })
 
 test('a long first line becomes a short name, and no letter is cut in two', () => {

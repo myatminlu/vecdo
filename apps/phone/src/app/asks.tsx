@@ -60,7 +60,7 @@ export default function Asks() {
     return (
       <>
         <Stack.Title>{NO_TITLE}</Stack.Title>
-        <Page contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}>
+        <Page fills contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', gap: 12 }}>
           <Doll mood="done" size={170} alive />
           <Say size="title" centred accessibilityRole="header" testID="none-left">
             {t.ask.none}

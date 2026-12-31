@@ -15,6 +15,10 @@ interface ThisPhone {
   hideInSwitcher(hides: boolean): void
   /** Only on Android. */
   forgetRights?(): void
+  nameOf?(file: string): string | null
+  /** Only on the iPhone. */
+  closeQuestions?(): Promise<void>
+  showCursor?(): Promise<void>
 }
 
 const phone = requireOptionalNativeModule<ThisPhone>('ThisPhone')
@@ -31,6 +35,26 @@ export const hideInSwitcher = (hides: boolean): void => phone?.hideInSwitcher(hi
 
 /** Android lets an app read a file that the user took there for good. Vecdo gives that back. */
 export const forgetRights = (): void => phone?.forgetRights?.()
+
+/** What a file is called. Of one of another app the address on Android may say only a number. */
+export function nameOf(file: string): string {
+  const said = phone?.nameOf?.(file)
+  if (said) return said
+  const name = file.split('/').at(-1) ?? ''
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    // A "%" that stands for itself, like in "100%.pdf".
+    return name
+  }
+}
+
+const nothing = () => {}
+/** On an iPhone the questions of the system stand over all that the app draws, also over what covers it. */
+export const closeQuestions = (): void => void phone?.closeQuestions?.().catch(nothing)
+
+/** Moves the page of an iPhone to where the user writes in it. */
+export const showCursor = (): void => void phone?.showCursor?.().catch(nothing)
 
 function needed(): ThisPhone {
   if (!phone) throw new Error('This app was built without the key of the phone')

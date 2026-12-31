@@ -44,24 +44,59 @@ public class ThisPhoneModule: Module {
       self.hides = hides
     }
     OnAppEntersBackground {
-      if self.hides { self.putCover() }
+      if self.hides {
+        self.closeQuestions()
+        self.putCover()
+      }
     }
     OnAppBecomesActive {
       self.cover?.removeFromSuperview()
       self.cover = nil
     }
+    AsyncFunction("closeQuestions") { self.closeQuestions() }.runOnQueue(.main)
+
+    // The system moves a page to the cursor only as somebody writes, and not when the keyboard or a button comes over it.
+    AsyncFunction("showCursor") { self.showCursor() }.runOnQueue(.main)
+  }
+
+  private var windows: [UIWindow] {
+    UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
   }
 
   private func putCover() {
-    guard cover == nil,
-      let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows)
-        .first(where: \.isKeyWindow)
-    else { return }
+    guard cover == nil, let window = windows.first(where: { $0.windowLevel == .normal && !$0.isHidden }) else { return }
     let cover = UIView(frame: window.bounds)
     cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     cover.backgroundColor = .systemBackground
     window.addSubview(cover)
     self.cover = cover
+  }
+
+  /// Each question has a window of its own over the whole app, also over what covers it while it is locked. It goes away as
+  /// if nobody had answered.
+  private func closeQuestions() {
+    for window in windows where window.windowLevel > .alert {
+      guard let page = window.rootViewController, page.presentedViewController is UIAlertController else { continue }
+      page.dismiss(animated: false)
+      window.isHidden = true
+      window.windowScene = nil
+    }
+  }
+
+  private func showCursor() {
+    guard let field = windows.lazy.compactMap(self.written).first, let at = field.selectedTextRange else { return }
+    var around = field.superview
+    while let view = around, !(view is UIScrollView) { around = view.superview }
+    guard let page = around as? UIScrollView else { return }
+    let cursor = page.convert(field.caretRect(for: at.end), from: field)
+    if cursor.isNull || cursor.isInfinite { return }
+    page.scrollRectToVisible(cursor.insetBy(dx: 0, dy: -12), animated: true)
+  }
+
+  /// Where the user writes now.
+  private func written(in view: UIView) -> (UIView & UITextInput)? {
+    if view.isFirstResponder { return view as? (UIView & UITextInput) }
+    return view.subviews.lazy.compactMap(self.written).first
   }
 }
 

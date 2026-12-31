@@ -1,0 +1,62 @@
+appId: dev.vecdo.phone
+name: Vecdo locks itself, also over a sheet, and opens for the user alone
+---
+# On Android the phone needs a code for it: adb shell locksettings set-pin 1234
+- runFlow: parts/demo.yaml
+- tapOn: Library
+- tapOn: Settings.*
+- scrollUntilVisible:
+    element: Open with .*
+    timeout: 20000
+- tapOn:
+    text: Open with .*
+    # An iPhone turns it only where the switch is.
+    point: 92%, 50%
+- runFlow: parts/it-is-me.yaml
+- waitForAnimationToEnd:
+    timeout: 2000
+- takeScreenshot: 9-lock-on
+# It asks as soon as it is opened again.
+- stopApp
+- launchApp:
+    stopApp: false
+- runFlow: parts/not-me.yaml
+- extendedWaitUntil:
+    visible:
+      id: locked
+    timeout: 90000
+- takeScreenshot: 9-locked
+- assertNotVisible:
+    id: sentence
+- runFlow: parts/it-is-me.yaml
+- extendedWaitUntil:
+    visible:
+      id: sentence
+    timeout: 10000
+# A minute out of sight closes it too, with all that was open. What was written there is still there after that.
+- tapOn: Tell the Bot
+- extendedWaitUntil:
+    visible:
+      id: voice-words
+    timeout: 10000
+- inputText: Add gift cards
+- pressKey: Home
+- extendedWaitUntil:
+    visible: Nothing says this
+    timeout: 62000
+    optional: true
+- launchApp:
+    stopApp: false
+- runFlow: parts/not-me.yaml
+- extendedWaitUntil:
+    visible:
+      id: locked
+    timeout: 20000
+- takeScreenshot: 9-locked-again
+- assertNotVisible: Add gift cards
+- runFlow: parts/it-is-me.yaml
+- extendedWaitUntil:
+    visible: Add gift cards
+    timeout: 10000
+- assertNotVisible:
+    id: locked

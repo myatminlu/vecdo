@@ -13,9 +13,10 @@ import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Composer } from '@/parts/composer'
 import { Doll } from '@/parts/doll'
+import { useEnds } from '@/parts/ends'
 import { Floor } from '@/parts/floor'
 import { Mark } from '@/parts/mark'
-import { NO_TITLE, Page, useEnds } from '@/parts/page'
+import { NO_TITLE, Page } from '@/parts/page'
 import { Picture } from '@/parts/pictures'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
@@ -156,7 +157,7 @@ function Gone() {
   const t = useWords()
   const router = useRouter()
   return (
-    <Page contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 14 }}>
+    <Page fills contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', gap: 14 }}>
       <Doll mood="listen" size={130} />
       <Say size="sentence" centred>
         {t.task.gone}

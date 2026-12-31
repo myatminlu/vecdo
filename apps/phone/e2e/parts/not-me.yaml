@@ -1,0 +1,11 @@
+# Android asks over the whole screen. What it covers is seen only after a no.
+appId: dev.vecdo.phone
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible: Unlock Vecdo
+          timeout: 60000
+      - back

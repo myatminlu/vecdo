@@ -62,8 +62,10 @@ export function grouped(tasks: readonly Task[], by: GroupBy, now: number): Group
   if (by === 'state')
     return COLUMNS.map((key) => ({ key, tasks: sorted.filter((task) => columnOf(task.state) === key) }))
   if (by === 'day') {
-    return ['0', '1', '2']
-      .map((key) => ({ key, tasks: sorted.filter((task) => String(Math.min(daysAgo(task.at, now), 2)) === key) }))
+    // A computer whose clock is a little ahead may write a time of tomorrow, and nothing is left out for that.
+    const ago = ({ at }: Task) => Math.min(Math.max(daysAgo(at, now), 0), 2)
+    return [0, 1, 2]
+      .map((days) => ({ key: String(days), tasks: sorted.filter((task) => ago(task) === days) }))
       .filter((group) => group.tasks.length > 0)
   }
   const names = [...new Set(sorted.map((task) => task.project))]
@@ -118,3 +120,10 @@ export function ideaOfDay(ideas: readonly Idea[], now: number): Idea | null {
 /** What the bot answered to a message, as far as that has come. */
 export const answerTo = (message: string, items: readonly Item[]) =>
   items.filter((item) => item.kind === 'answer').find(({ of }) => of === message)
+
+/** Where the files are that stand anywhere in it. */
+export function urisIn(shown: unknown): string[] {
+  if (typeof shown !== 'object' || shown === null) return []
+  if ('uri' in shown) return typeof shown.uri === 'string' ? [shown.uri] : []
+  return Object.values(shown).flatMap(urisIn)
+}

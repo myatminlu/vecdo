@@ -1,12 +1,13 @@
 import { Directory, File, Paths } from 'expo-file-system'
 import type { Safe } from '@/data/drawer'
-import { forgetRights, sealFile, sealText, unsealFile, unsealText } from '.'
+import { forgetRights, nameOf, sealFile, sealText, unsealFile, unsealText } from '.'
+import { isPicking } from './pick'
 
 // Where the ideas wait that no computer has yet. Each is a file of the app, closed with a key that the phone made and
 // that never leaves it. So nothing of them can be read in a backup, in a copy of these files, or on another phone.
 
 const kept = new Directory(Paths.document, 'ideas')
-/** What was opened to be looked at. No backup has it. The system may clear it at any time, and Vecdo does when it starts. */
+/** What was opened to be looked at. No backup has it, and it goes once nobody looks at it any more. */
 const opened = new Directory(Paths.cache, 'ideas')
 
 const placeOf = (name: string) => {
@@ -36,26 +37,33 @@ export const safe: Safe = {
     const file = new File(kept, name)
     if (file.exists) file.delete()
   },
+  tidy(shown) {
+    if (!isPicking()) tidy(shown)
+  },
 }
 
 const isInbox = ({ name }: Directory | File) => name.endsWith('-Inbox')
 /**
- * Of each photo and file that the user takes, the system puts a copy into folders of the app and never removes it, or
- * lets the app read it for good. None is needed any more once the app was closed: what is to be kept is in the safe.
+ * Of each photo and file that the user takes, the system puts a copy into folders of the app and never removes it. Those
+ * that nothing shows any more go: what is to be kept is in the safe.
  */
-function forgetTaken(): void {
+function tidy(shown: readonly string[]): void {
+  // The same letters, however the system wrote them: some of Burmese it keeps in two ways.
+  const names = new Set(shown.map((uri) => nameOf(uri).normalize()))
   // On the iPhone the files come into a folder for what is temporary, beside the one of the cache.
   const temporary = new Directory(Paths.cache, '..', '..', 'tmp')
-  const inboxes = process.env.EXPO_OS === 'ios' && temporary.exists ? temporary.list() : []
-  const copies = [opened, new Directory(Paths.cache, 'ImagePicker'), ...inboxes.filter(isInbox)]
-  for (const copy of copies) {
-    try {
-      if (copy.exists) copy.delete()
-    } catch {
-      // The next start tries it again.
+  const inboxes = process.env.EXPO_OS === 'ios' && temporary.exists ? temporary.list().filter(isInbox) : []
+  for (const folder of [opened, new Directory(Paths.cache, 'ImagePicker'), ...inboxes]) {
+    if (!(folder instanceof Directory) || !folder.exists) continue
+    for (const copy of folder.list()) {
+      try {
+        if (!names.has(copy.name.normalize())) copy.delete()
+      } catch {
+        // The next time tries it again.
+      }
     }
   }
-  forgetRights()
 }
-// Before anybody can open or take something new.
-forgetTaken()
+// Before anybody can open or take something new, nothing is shown.
+tidy([])
+forgetRights()

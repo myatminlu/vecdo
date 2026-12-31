@@ -6,7 +6,7 @@ import { useLook } from '@/look/look'
 import { Doll } from '@/parts/doll'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
-import { hideInSwitcher } from '@/phone'
+import { closeQuestions, hideInSwitcher } from '@/phone'
 import { useWords } from '@/words'
 import { howItAsks, isTheUser, since } from './ask'
 import { isLocked, LONGEST } from './when'
@@ -35,7 +35,7 @@ export function useLock(): Lock {
       // read this got further by it: the app opens, and its lock is off, as its settings then say.
       const nothingAsks = (await howItAsks()) === null
       if (nothingAsks) keep({ lock: false })
-      if (nothingAsks || (await isTheUser(t))) setLocked(false)
+      if (nothingAsks || (await isTheUser(t, t.lock.why))) setLocked(false)
     } catch {
       // The system could not ask, like while another app does. The button is still there.
     } finally {
@@ -59,6 +59,7 @@ export function useLock(): Lock {
         return setLocked(false)
       }
       Keyboard.dismiss()
+      closeQuestions()
       setLocked(true)
       if (asksToo && AppState.currentState === 'active') open()
     }

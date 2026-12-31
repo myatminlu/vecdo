@@ -1,5 +1,5 @@
 import { Stack, useIsFocused } from 'expo-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { AccessibilityInfo, View } from 'react-native'
 import { useStopAll } from '@/data/act'
 import { BOT } from '@/data/drafts'
@@ -13,9 +13,10 @@ import { Between } from '@/parts/bubbles'
 import { DemoTag } from '@/parts/chips'
 import { Composer } from '@/parts/composer'
 import { Doll, type Mood } from '@/parts/doll'
+import { useStaysAtEnd } from '@/parts/ends'
 import { Floor } from '@/parts/floor'
 import { Glass } from '@/parts/glass'
-import { NO_TITLE, useEnds } from '@/parts/page'
+import { NO_TITLE } from '@/parts/page'
 import { Say } from '@/parts/say'
 import { Sign } from '@/parts/sign'
 import { Tap } from '@/parts/tap'
@@ -46,9 +47,7 @@ export default function Bot() {
   const { bot, computer } = world
   const { items, drafts } = bot
   const here = computer.is === 'here'
-  const atEnd = useRef(true)
-  const { moves, toEnd, fromEnd } = useEnds(() => atEnd.current && toEnd(false))
-  const [below, setBelow] = useState(false)
+  const { moves, below, toEnd, stayAtEnd } = useStaysAtEnd()
   const now = Date.now()
   const [mood, stands, why] = standing(world, t, now)
 
@@ -59,8 +58,8 @@ export default function Bot() {
   // Whatever the user writes is shown to them, also what they wrote behind the big button.
   const mine = drafts.at(-1)?.id ?? items.findLast(({ kind }) => kind === 'said')?.id
   useLayoutEffect(() => {
-    if (mine) atEnd.current = true
-  }, [mine])
+    if (mine) stayAtEnd()
+  }, [mine, stayAtEnd])
 
   const last = items.at(-1)
   const thinks = bot.is === 'working' && last?.kind !== 'answer' && !(last?.kind === 'step' && last.runs)
@@ -111,12 +110,8 @@ export default function Bot() {
       </Stack.Toolbar>
       <Floor
         {...moves}
-        onScroll={({ nativeEvent }) => {
-          atEnd.current = fromEnd(nativeEvent) < 60
-          setBelow(!atEnd.current)
-        }}
-        scrollEventThrottle={64}
-        contentContainerStyle={{ gap: 14, flexGrow: 1, justifyContent: 'flex-end' }}
+        fills
+        contentContainerStyle={{ gap: 14, justifyContent: 'flex-end' }}
         floor={
           <View style={{ gap: 8 }}>
             {below && (

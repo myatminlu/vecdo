@@ -186,7 +186,8 @@ export default function Voice() {
       </Stack.Toolbar>
       <Floor
         clear
-        contentContainerStyle={{ gap: 16, flexGrow: 1 }}
+        fills
+        contentContainerStyle={{ gap: 16 }}
         floor={
           shown.is === 'writes' ? (
             <Pair

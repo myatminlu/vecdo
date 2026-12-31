@@ -6,6 +6,8 @@ import { Appearance } from 'react-native'
 import { kept, type LookChoice, useKept } from '@/data/kept'
 import { useLook } from './look'
 
+const ANDROID = process.env.EXPO_OS === 'android'
+
 const showAs = (chosen: LookChoice) => Appearance.setColorScheme(chosen === 'system' ? 'unspecified' : chosen)
 // Before anything is drawn, or it would be seen in the other one for a moment.
 showAs(kept().look)
@@ -29,7 +31,8 @@ export function LookGiver({ children }: PropsWithChildren) {
   }, [look])
   return (
     <ThemeProvider value={theme}>
-      <StatusBar style={look.dark ? 'light' : 'dark'} />
+      {/* On the iPhone each page says it (`useStackLook`). */}
+      {ANDROID && <StatusBar style={look.dark ? 'light' : 'dark'} />}
       {children}
     </ThemeProvider>
   )

@@ -2,7 +2,7 @@ import { randomUUID } from 'expo-crypto'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { useState } from 'react'
 import { View } from 'react-native'
-import { moveUnsent, NEW_IDEA, setFiles, setUnsent, useUnsent } from '@/data/drafts'
+import { isNothing, moveUnsent, NEW_IDEA, setFiles, setUnsent, unsentAt, useUnsent } from '@/data/drafts'
 import { useIsHere, useSource, useWorld } from '@/data/source'
 import type { Kind } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
@@ -19,6 +19,8 @@ import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
 
 const IOS = process.env.EXPO_OS === 'ios'
+/** Where what is written here waits, as long as it was never an idea. */
+const NEW = 'new'
 const KINDS = ['task', 'idea', 'automation', 'project'] as const satisfies readonly (keyof Kind)[]
 const PLACES = { idea: '/ideas', automation: '/library/automations', project: '/library/projects' } as const
 
@@ -35,17 +37,19 @@ export default function New() {
   const source = useSource()
   const here = useIsHere()
   const { projects } = useWorld()
-  const [kind, setKind] = useState<keyof Kind>(only ?? 'task')
+  // Whoever closed it over an idea that they had not kept yet finds that again.
+  const [kind, setKind] = useState<keyof Kind>(
+    () => only ?? (isNothing(unsentAt(NEW)) && !isNothing(unsentAt(NEW_IDEA)) ? 'idea' : 'task'),
+  )
   const [chosen, setChosen] = useState(() => projects.find(({ name }) => name === asked.project)?.name ?? null)
   const [when, setWhen] = useState(0)
   const [may, setMay] = useState(0)
   // Once for this page, so that pressing twice makes one.
   const [id] = useState(randomUUID)
-  // An idea has a draft of its own, because it alone outlives the app, and so has a project, which is only a name.
-  const draftOf = (one: keyof Kind) => (one === 'idea' ? NEW_IDEA : only || one === 'project' ? `new-${one}` : 'new')
-  // What it was before it became a project: there are the words that the next kind goes on with.
-  const [written, setWritten] = useState(kind)
-  const draft = draftOf(kind)
+  // Where the words wait, whichever kind they are for. An idea has a place of its own, because it alone outlives the app, and
+  // so has a project, which is only a name.
+  const [place, setPlace] = useState(kind === 'idea' ? NEW_IDEA : only ? `new-${only}` : NEW)
+  const draft = kind === 'project' ? 'new-project' : place
   const { text, files } = useUnsent(draft)
   const takesFiles = kind === 'task' || kind === 'idea'
   // Only an idea may be for no project, and only an idea waits on the phone while the computer is away.
@@ -53,12 +57,12 @@ export default function New() {
   const possible = kind === 'idea' || (here && (kind === 'project' || project !== null))
   const ready = possible && (text.trim() !== '' || (takesFiles && files.length > 0))
 
-  /** Who finds that it is something else has written it already. */
+  /** Who finds that it is something else has written it already. What was an idea once stays where that outlives the app. */
   const become = (next: keyof Kind) => {
-    if (next !== 'project') {
-      if (written !== 'project') moveUnsent(draftOf(written), draftOf(next))
-      setWritten(next)
-    }
+    if (next === 'idea') {
+      moveUnsent(place, NEW_IDEA)
+      setPlace(NEW_IDEA)
+    } else if (isNothing(unsentAt(place))) setPlace(NEW)
     setKind(next)
   }
   const make = () => {
