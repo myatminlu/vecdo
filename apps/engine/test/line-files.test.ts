@@ -138,50 +138,88 @@ function repository(settings: string, files: Record<string, string> = {}): strin
   return cwd
 }
 
+const OF_FOLDER = 'The folder of the task: what its settings start'
+
 posix('what the settings of a repository start, which no word of the line says, makes it less than all', () => {
-  const unseen = (line: string) => ({ whole: false, hidden: [`${line}: what its settings start`] })
+  const settled = '\tfsmonitor = $TOOL/watch\n'
   for (const [settings, line] of [
-    ['\tfsmonitor = $TOOL/watch\n', 'git status'],
+    [settled, 'git status'],
     ['[credential]\n\thelper = other\n', 'git log --oneline -5'],
-    ['\thooksPath = ~other/hooks\n', 'git commit -m a'],
+    ['\tsshCommand = $TOOL ssh\n', 'git fetch'],
     ['[alias]\n\tship = !$TOOL ship\n', 'git ship'],
   ] as const) {
     const cwd = repository(settings)
-    expect({ line, ...look(line, cwd) }).toMatchObject({ line, ...unseen(line) })
+    const unseen = { whole: false, hidden: [OF_FOLDER] }
+    expect({ line, ...look(line, cwd) }).toMatchObject({ line, ...unseen })
     // Also beside code that is shown, in a script, and from another folder.
-    expect(look(`python3 -c 'print(1)'; ${line}`, cwd)).toMatchObject(unseen(line))
+    expect(look(`python3 -c 'print(1)'; ${line}`, cwd)).toMatchObject(unseen)
     writeFileSync(join(cwd, 'go.sh'), `echo a\n${line}\n`)
-    expect(look('sh go.sh', cwd)).toMatchObject(unseen(line))
-    expect(look(`cd ${cwd} && ${line}`, folder({}))).toMatchObject(unseen(line))
+    expect(look('sh go.sh', cwd)).toMatchObject(unseen)
+    expect(look(`cd ${cwd} && ${line}`, folder({}))).toMatchObject({ whole: false })
+    // However the line or a script says that it is git, and in which folder.
+    const words = line.slice('git '.length)
+    const spelled = [
+      ...[`/usr/bin/git ${words}`, `nice -n 5 /usr/bin/git ${words}`, `env A=/b/c git ${words}`],
+      ...[`for g in git; do $g ${words}; done`, `for g in /usr/bin/git; do "$g" ${words}; done`],
+      ...[`g() { "$1" ${words}; }; g git`, `$(echo git) ${words}`, `/usr/bin/gi* ${words}`],
+    ]
+    for (const each of spelled) expect({ each, whole: look(each, cwd).whole }).toEqual({ each, whole: false })
+    const elsewhere = folder({ 'go.sh': `cd ${cwd}\nfor g in git; do $g ${words}; done\n` })
+    expect(look('sh go.sh "$X" && $TOOL x', elsewhere).whole).toBe(false)
   }
+  // Which command of git it is stands in a value, so nobody can say what its name starts.
+  expect(look('git "$x" origin', folder({}))).toMatchObject({
+    whole: false,
+    hidden: ['git "$x" origin: what its settings start'],
+  })
   // Settings that start nothing.
   const plain = repository('[remote "origin"]\n\turl = https://example.com/shop.git\n')
-  for (const line of ['git status', 'git commit -m a', "python3 -c 'print(1)'; git log -5"])
+  for (const line of ['git status', 'git commit -m a', "python3 -c 'print(1)'; git log -5", '$TOOL x; git status'])
     expect({ line, whole: look(line, plain).whole }).toEqual({ line, whole: true })
-  // An alias that runs a script, which is shown while it is there.
-  const alias = repository('[alias]\n\tship = !sh ship.sh\n', { 'ship.sh': '$TOOL ship\n' })
-  expect(look('git ship', alias)).toMatchObject({ whole: true, files: [{ name: 'ship.sh' }] })
-  rmSync(join(alias, 'ship.sh'))
-  expect(look('git ship', alias)).toMatchObject({ whole: false, hidden: ['ship.sh: it is not there now'] })
 })
 
 posix('so does a shell that the settings of a package manager name', () => {
   const list = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }) }
   expect(look('npm test', folder(list)).whole).toBe(true)
-  for (const line of ['npm test', 'pnpm test'])
-    expect(look(line, folder({ ...list, '.npmrc': 'script-shell=./x.sh\n' }))).toMatchObject({
-      whole: false,
-      hidden: [`${line}: what its settings start`],
-    })
+  for (const line of ['npm test', 'pnpm test']) {
+    const cwd = folder({ ...list, '.npmrc': 'script-shell=./x.sh\n', 'sub/a.txt': '' })
+    expect(look(line, cwd)).toMatchObject({ whole: false, hidden: [OF_FOLDER] })
+    expect(look(`cd sub && for n in npm; do $n test; done`, cwd).whole).toBe(false)
+  }
+})
+
+posix('what the policy cannot read by a sign of the shell its reader sees as well', () => {
+  const cwd = folder({ 'go.sh': 'echo a\n' })
+  for (const line of ['case "$x" in *) $y ;; esac', 'sh go.sh "$r" "a/$(echo $r | tr / _).txt"', '"*}" .test.ts'])
+    expect({ line, ...look(line, cwd) }).toMatchObject({ line, whole: true, hidden: [] })
+})
+
+posix('a make in a script, in another folder or by a value comes with its file', () => {
+  const cwd = folder({
+    ...{ Makefile: 'look:\n\techo a\n', 'sub/Makefile': 'look:\n\techo b\n' },
+    ...{ 'a.sh': 'nice make look\n', 'b.py': 'run(["make", "look"])\n', 'c.py': '# make sure of it\n' },
+  })
+  expect(names('sh a.sh', cwd)).toEqual(['a.sh', 'Makefile'])
+  expect(names('python3 b.py', cwd)).toEqual(['b.py', 'Makefile'])
+  expect(names('python3 c.py', cwd)).toEqual(['c.py'])
+  expect(names('for m in make; do $m look; done', cwd)).toEqual(['Makefile'])
+  expect(names('cd sub && make look', cwd).toSorted()).toEqual(['Makefile', 'sub/Makefile'])
 })
 
 posix('a script without an ending is found too, and one that sets up the shell', () => {
   const cwd = folder({ run: '$TOOL x\n', '.envrc': '$TOOL y\n' })
   for (const line of ['sh run', 'source .envrc'])
     expect({ line, ...look(line, cwd) }).toMatchObject({ hidden: [], whole: true, files: [{}] })
-  for (const line of ['bash ./none', 'source none'])
-    expect({ line, ...look(line, cwd) }).toMatchObject({ hidden: ['none: it is not there now'], whole: false })
-  expect(look("printf 'echo 1' > none; bash ./none", cwd).whole).toBe(true)
+  for (const [line, name] of [
+    ['bash ./none', 'none'],
+    ['source none', 'none'],
+    ['./none.sh "$X"', 'none.sh'],
+  ] as const) {
+    const hidden = [`${name}: it is not there now`]
+    expect({ line, ...look(line, cwd) }).toMatchObject({ hidden, whole: false })
+    // What the line writes there itself its reader sees.
+    expect({ line, whole: look(`echo "$A" > ${name}; ${line}`, cwd).whole }).toEqual({ line, whole: true })
+  }
 })
 
 posix('a line at which the policy stops, or that cannot be taken apart, does not count as all of it', () => {

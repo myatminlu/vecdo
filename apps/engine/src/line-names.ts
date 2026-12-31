@@ -2,7 +2,7 @@ import { type Stats, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { isInside } from './platform.ts'
-import { type Call, programOf } from './shell.ts'
+import { type Call, callsIn, programOf } from './shell.ts'
 
 // Which files the names in a command line mean, and those in the code that it runs, for its reader (line-files.ts). By the
 // words alone, letter by letter and whatever stands around them, and each file that such a word can mean: one too many is
@@ -79,6 +79,80 @@ export function namedByCalls(
     if (!search.has(name) && line.split(name).length <= 2) missing.add(script)
   }
   return { ...search.found(), missing: [...missing] }
+}
+
+/** Files that a program runs without being told their names. */
+const USUAL: ReadonlyMap<string, readonly string[]> = new Map([
+  ['make', ['Makefile', 'makefile', 'GNUmakefile']],
+  ['just', ['justfile', 'Justfile', '.justfile']],
+  ['rake', ['Rakefile', 'rakefile']],
+  ['task', ['Taskfile.yml', 'Taskfile.yaml']],
+  ['docker', ['Dockerfile', 'compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']],
+])
+
+/**
+ * Those of them that are there for some commands, each once where the disk does not tell capitals from small letters. Of
+ * a program that a value names, those of each that the text speaks of.
+ */
+export function usualFiles(
+  commands: readonly (readonly string[])[],
+  text: string,
+  places: readonly string[],
+): string[] {
+  const found = new Map<string, string>()
+  for (const words of commands) {
+    const [program = '', ...rest] = startedBy(words)
+    const spoken = hasValue(program) ? wordsIn(text, true).filter((word) => USUAL.has(word)) : [programOf(program)]
+    for (const name of new Set(spoken)) {
+      if (name === 'docker' && !rest.some((word) => word === 'build' || word === 'compose')) continue
+      for (const path of (USUAL.get(name) ?? []).flatMap((file) => places.map((place) => join(place, file)))) {
+        const stat = statOf(path)
+        const same = `${stat?.dev} ${stat?.ino}`
+        if (stat && !found.has(same)) found.set(same, path)
+      }
+    }
+  }
+  return [...found.values()]
+}
+
+/** Endings of scripts of the shell. */
+const OF_SH = new Set(['.sh', '.bash', '.zsh', '.command'])
+
+/** The commands of a script that may start such a program: of the shell all, of other code what stands between quotes. */
+export function commandsIn(text: string, path: string): (readonly string[])[] {
+  if (![...USUAL.keys()].some((name) => text.includes(name))) return []
+  if (OF_SH.has(extname(path)) || extname(path) === '') {
+    try {
+      return callsIn(text).map(({ words }) => words)
+    } catch {
+      return [] // no script of the shell
+    }
+  }
+  const pieces = ['"', '`'].reduce((all, quote) => all.split(quote).join("'"), text).split("'")
+  return pieces.map((piece) => piece.trim().split(' ')).filter(([first = '']) => USUAL.has(first))
+}
+
+/** After these words stands a folder, also one that is named without a / in it. */
+const GOES = new Set(['cd', 'pushd', '-C'])
+
+/** The folders that a text names and that are there: a command of it may work in each. */
+export function foldersIn(text: string, places: readonly string[]): { folders: string[]; all: boolean } {
+  const folders = new Set<string>()
+  const seen = new Set<string>()
+  let looks = 0
+  let before = ''
+  for (const word of wordsIn(text, true)) {
+    const goes = GOES.has(before)
+    before = word
+    if (seen.has(word) || !(goes || word.includes('/'))) continue
+    seen.add(word)
+    const ends = endsOf(word).flatMap((end) => places.map((place) => resolve(place, end)))
+    for (const path of [...wholeNames(word), ...ends]) {
+      if (++looks > LOOKS) return { folders: [...folders], all: false }
+      if (statOf(path)?.isDirectory()) folders.add(path)
+    }
+  }
+  return { folders: [...folders], all: true }
 }
 
 /** The folders where the names of a line may be: those that are known, and each that the line itself names. */
@@ -171,8 +245,9 @@ function wholeNames(word: string): string[] {
 
 /** Programs that run a file by its name. Python has a number in its name too, like python3.13. */
 const RUNNERS = new Set([
-  ...['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', '.', 'source', 'eval', 'pwsh', 'powershell', 'cmd', 'osascript'],
-  ...['node', 'bun', 'deno', 'tsx', 'ts-node', 'ruby', 'perl', 'php', 'lua', 'uv', 'npx', 'bunx', 'pnpx'],
+  ...['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'mksh', 'ash', 'csh', 'tcsh', 'pwsh', 'powershell', 'cmd'],
+  ...['.', 'source', 'eval'],
+  ...['osascript', 'node', 'bun', 'deno', 'tsx', 'ts-node', 'ruby', 'perl', 'php', 'lua', 'uv', 'npx', 'bunx', 'pnpx'],
   ...['poetry', 'pipx'],
 ])
 /** Options after which such a program gets its code in the line. */
@@ -185,26 +260,73 @@ const PREFIXES = new Set([
 /** How many words after such a program may belong to its options. */
 const OPTIONS = 8
 
-/** The words of a call from the program that it runs in the end, without values of variables and programs before it. */
+/** The words of a call from the first that runs something by a name, without values of variables and programs before it. */
 function afterPrefixes(words: readonly string[]): readonly string[] {
-  const own = words.slice(words.findIndex((word) => !isValue(word)))
+  const own = withoutValues(words)
   if (!PREFIXES.has(programOf(own[0] ?? ''))) return own
-  // What stands before it are options, their values and other programs of this kind: the first that runs something.
+  // What stands before it are options, their values and other programs of this kind.
   const at = own.slice(1, OPTIONS).findIndex((word) => runsByName([word]))
   return at < 0 ? own : own.slice(at + 1)
 }
 
+/** The words of a call from the program that it starts in the end, whatever that is. */
+function startedBy(words: readonly string[]): readonly string[] {
+  let own = withoutValues(words)
+  while (PREFIXES.has(programOf(own[0] ?? ''))) {
+    // An amount like 5 or 10s, or the place for a word of xargs, belongs to an option.
+    const isOfOption = (word: string) =>
+      word.startsWith('-') || isValue(word) || isDigit(word[0] ?? '') || word === '{}'
+    const at = own.findIndex((word, n) => n > 0 && !isOfOption(word))
+    if (at < 0) return own
+    own = own.slice(at)
+  }
+  return own
+}
+
+const withoutValues = (words: readonly string[]) => words.slice(words.findIndex((word) => !isValue(word)))
+
 /** Programs that read a file into the shell itself, like one that sets it up. */
 const READS_IN = new Set(['.', 'source'])
+/** Words of the shell itself, after which no program stands. */
+const OF_SHELL = new Set(['for', 'select', 'case', 'function', '[[', '((', '{', '('])
+
+/** What the words of a command say of what it runs. */
+export type Says =
+  /** Code in them, or a script by its name. */
+  | 'code'
+  /** A value or a pattern in the place of the program, a word of the shell, or a script that is shown. */
+  | 'seen'
+  /** A script or a program by a place where nothing is. */
+  | 'nowhere'
+  /** Any other program: what it starts may stand in its settings alone. */
+  | 'program'
 
 /**
- * Whether the words of a command show by themselves what it runs: code in them, a script by its name, or a value in the
- * place of the program. What any other command starts stands in its settings. `shown`: the names of the files that are.
+ * `shown`: the names of the files that are. `places`: the folders where the command may work. `name`: the program, or the
+ * file that the shell reads in.
  */
-export function showsWhatRuns(words: readonly string[], shown: ReadonlySet<string>): boolean {
-  const [program = '', ...rest] = afterPrefixes(words)
-  return READS_IN.has(program) ? rest.some((word) => shown.has(basename(word))) : runsByName([program])
+export function saysOf(
+  words: readonly string[],
+  { shown, places }: { shown: ReadonlySet<string>; places: readonly string[] },
+): { says: Says; name: string } {
+  const [program = '', ...rest] = startedBy(words)
+  const isThere = (name: string) =>
+    [...places.map((place) => resolve(place, name)), ...wholeNames(name)].some((path) => statOf(path)?.isFile())
+  if (READS_IN.has(program)) {
+    const [name = ''] = rest
+    return { says: shown.has(basename(name)) ? 'code' : isThere(name) ? 'program' : 'nowhere', name }
+  }
+  const says = (): Says => {
+    if (isRunner(program)) return 'code'
+    const isName = [...program].every((letter) => isLetter(letter) || isDigit(letter) || '._-+@/~:'.includes(letter))
+    if (!isName || OF_SHELL.has(program) || shown.has(basename(program))) return 'seen'
+    return !program.includes('/') || isThere(program) ? 'program' : 'nowhere'
+  }
+  return { says: says(), name: program }
 }
+
+/** Whether a word is another one each time: a value, what a command prints, or a pattern for names of files. */
+const hasValue = (word: string): boolean => [...'$`*?['].some((sign) => word.includes(sign))
 
 const isValue = (word: string): boolean => {
   const at = word.indexOf('=')
@@ -214,8 +336,10 @@ const isLetter = (letter: string) => letter.toLowerCase() !== letter.toUpperCase
 const isDigit = (letter: string) => letter >= '0' && letter <= '9'
 
 /** Whether a call runs something by its name: a program that does, one that is a file, or one that a value names. */
-function runsByName([program = '']: readonly string[]): boolean {
-  if (program.includes('/') || program.includes('$')) return true
+const runsByName = ([program = '']: readonly string[]): boolean =>
+  program.includes('/') || program.includes('$') || isRunner(program)
+
+function isRunner(program: string): boolean {
   const name = programOf(program)
   return RUNNERS.has(name) || name.startsWith('python')
 }

@@ -93,7 +93,7 @@ posix(
     writeFileSync(join(evil.cwd, '.git'), `gitdir: ${meta}\n`)
     expect(await fate(evil.of('git status'))).toEqual({
       does: 'plainer',
-      why: 'Vecdo could not see all that it runs: git status: what its settings start',
+      why: 'Vecdo could not see all that it runs: The folder of the task: what its settings start',
     })
     expect(await fate(evil.of('git status'))).toEqual(AS_BEFORE)
     expect(evil.asked).toEqual([])

@@ -1,25 +1,16 @@
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
-import { namedByCalls, namedIn, placesOf, showsWhatRuns, statOf } from './line-names.ts'
+import { commandsIn, namedByCalls, namedIn, placesOf, statOf, usualFiles } from './line-names.ts'
 import type { LineToRead } from './line-reader-words.ts'
+import { unseenIn } from './line-unseen.ts'
 import { withoutSecrets } from './masking.ts'
 import { readItself, refusingLinks } from './own-files.ts'
 import { isInside, realPath } from './platform.ts'
-import {
-  type Concern,
-  concernsOf,
-  forgetProjects,
-  isInstalled,
-  isTemporary,
-  NOT_READ,
-  TOO_LONG,
-  UNREADABLE,
-  withFilesNow,
-} from './policy.ts'
+import { type Concern, concernsOf, forgetProjects, isInstalled, isTemporary, withFilesNow } from './policy.ts'
 import { type Call, callsIn, type Dialect, programOf } from './shell.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
@@ -102,7 +93,17 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   }
   /** Files that the policy looked for and that are not there. */
   const missing: string[] = []
-  let next = [...judged.files, ...calls.flatMap(({ words }) => usualFiles(words, folder)), ...called.files]
+  let next = [
+    ...judged.files,
+    ...usualFiles(
+      calls.map(({ words }) => words),
+      line,
+      named,
+    ),
+    ...called.files,
+  ]
+  /** The folders of the files that are shown. */
+  const beside = new Set<string>()
   for (let depth = 0; depth <= DEPTH && next.length > 0; depth++) {
     const further: string[] = []
     for (const path of next) {
@@ -159,8 +160,9 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
       letters += seenText.length
       if (hidesMore(own.text, seenText)) whole = false
       files.push({ ...own, name, text: seenText })
+      beside.add(dirname(path))
       const names = namedIn(text, path, places)
-      further.push(...names.files)
+      further.push(...names.files, ...usualFiles(commandsIn(text, path), text, [dirname(path), ...named]))
       if (!names.all) lacks(`${name}: it names too many files to look for all of them`)
     }
     next = further
@@ -170,7 +172,11 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
     const all = rest.map((path) => nameOf(path, folders, temporary)).join(', ')
     lacks(`${inLine(all, 300)}: loaded further down`)
   }
-  for (const what of unseenIn(judged.found, { files, missing, line, places: named })) lacks(what)
+  const unseen = unseenIn(judged.found, {
+    ...{ line, files, missing, places: [...new Set([...named, ...beside])] },
+    nameOf: (path) => nameOf(path, folders, temporary),
+  })
+  for (const what of unseen) lacks(what)
   // What it shows is as it is now, and not as it may be when the line comes to it.
   const brings = calls.find(({ words }) => bringsOthers(words))
   if (brings && (files.length > 0 || hidden.length > 0))
@@ -209,38 +215,6 @@ function judgedNow(line: string, { folder, folders, shell = 'sh' }: LinePlace): 
 }
 
 /**
- * What the policy cannot read, and nothing that is shown says why: it stopped before the end of the line, a script of it
- * is nowhere, or a command cannot be read also where it stands alone, like git in a repository whose settings start
- * something, an alias of it, or a package manager with a shell of its own.
- */
-function unseenIn(
-  found: readonly Concern[],
-  given: { files: LineFiles['files']; missing: readonly string[]; line: string; places: readonly string[] },
-): string[] {
-  const { files, missing, line, places } = given
-  const unseen = found.some(({ title }) => title === NOT_READ || title === TOO_LONG)
-    ? ['The line itself: Vecdo stopped before its end']
-    : []
-  const unread = (all: readonly Concern[]) =>
-    all.flatMap(({ title, rule = '' }) => (title === UNREADABLE ? [rule] : []))
-  const nowhere = missing.map((what) => ({ what, name: basename(what.slice(0, what.lastIndexOf(':'))) }))
-  const known = new Set([...files, ...nowhere].map(({ name }) => basename(name)))
-  for (const rule of new Set(unread(found))) {
-    if (!showsWhatRuns(callsOf(rule, 'sh')?.[0]?.words ?? [], known)) {
-      const isAlone = places.some((folder) => unread(concernsOf(rule, places, folder)).length > 0)
-      if (isAlone) unseen.push(`${inLine(rule, 100)}: what its settings start`)
-      continue
-    }
-    // What writes the script stands there too, or nobody knows what is in it.
-    for (const { what, name } of nowhere) {
-      const times = [line, ...files.map(({ text }) => text)].reduce((sum, text) => sum + timesIn(text, name), 0)
-      if (rule.includes(name) && times <= 1) unseen.push(what)
-    }
-  }
-  return unseen
-}
-
-/**
  * What is in a file where its links end, or `null` when it is no file or too long. A link that comes to stand on the way
  * after the look at it leads nowhere else: then it is not read.
  */
@@ -260,28 +234,6 @@ function callsOf(line: string, shell: Dialect): Call[] | null {
   } catch {
     return null
   }
-}
-
-/** Files that a program runs without being told their names. */
-const USUAL: ReadonlyMap<string, readonly string[]> = new Map([
-  ['make', ['Makefile', 'makefile', 'GNUmakefile']],
-  ['just', ['justfile', 'Justfile', '.justfile']],
-  ['rake', ['Rakefile', 'rakefile']],
-  ['task', ['Taskfile.yml', 'Taskfile.yaml']],
-  ['docker', ['Dockerfile', 'compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']],
-])
-
-/** Those of them that are there, each once where the disk does not tell capitals from small letters. */
-function usualFiles([program = '', ...words]: readonly string[], folder: string): string[] {
-  const name = programOf(program)
-  if (name === 'docker' && !words.some((word) => word === 'build' || word === 'compose')) return []
-  const found = new Map<number, string>()
-  for (const each of USUAL.get(name) ?? []) {
-    const path = join(folder, each)
-    const stat = statOf(path)
-    if (stat && !found.has(stat.ino)) found.set(stat.ino, path)
-  }
-  return [...found.values()]
 }
 
 /** Commands of git that put other files into its folder, by which a script that is shown may be another one. */
