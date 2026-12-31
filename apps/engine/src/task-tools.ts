@@ -1266,6 +1266,8 @@ export class TaskTools {
     let used: string[] = []
     // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
+    // Whether that guard is what may stop it.
+    let isHeld = false
     // The folder of a git that nobody let run a hook.
     let noHooks: string | undefined
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
@@ -1281,7 +1283,10 @@ export class TaskTools {
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
       used = answer.used
-      if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      const { listing } = answer
+      if (listing) within = () => jobbed(listing)
+      else if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      isHeld = answer.minimum
       noHooks = answer.noHooks
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
@@ -1312,7 +1317,7 @@ export class TaskTools {
       this.#store.settleRun(caller.turn.chatId, command, null, true, endOf(command, true))
     }
     // It was not asked, so nobody could tell its agent that this guard is what stopped it.
-    const isHeld = within !== null && !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)
+    isHeld &&= !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)
     const end =
       stopped === 'time'
         ? `It was stopped after ${OUTSIDE_MINUTES} minutes.`

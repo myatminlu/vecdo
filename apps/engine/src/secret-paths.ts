@@ -42,6 +42,16 @@ const SECRET_PATTERNS: RegExp[] = [
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
 ]
 
+/** The certificates that every Mac comes with, on the part of its disk that nothing writes: public, and no keys. */
+export const ROOT_CERTIFICATES = '/System/Library/Keychains/SystemRootCertificates.keychain'
+
+/** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
+export const USES_KEYS: ReadonlySet<string> = new Set(
+  `cd pushd ls stat test [ chmod chown ssh ssh-add ssh-keygen file du wc realpath basename dirname mkdir touch`.split(
+    ' ',
+  ),
+)
+
 /** Files of Vecdo itself among them. A command that wants one of these touches a trip wire of Vecdo Bot (authority.ts). */
 const VECDO_PATTERNS: RegExp[] = [
   // Vecdo's own: the key of the engine, also while it is written, the key that seals its secrets, the database with its
@@ -153,7 +163,7 @@ export function isSecretPath(path: string, folder = process.cwd()): boolean {
       named = true
       return true
     }
-    if (SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
+    if (candidate !== ROOT_CERTIFICATES && SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
     // Files of tools with tokens and passwords that are secrets only in the home folder: a project's own .npmrc is not.
     if (HOME_SECRETS.some((name) => normal === `${home}/${name}`)) return true
   }
@@ -282,8 +292,95 @@ const PATHS_IN =
 const NAMES_HOME =
   /~|\bHOME(PATH)?\b|homedir|home_dir|expanduser|Path\.home|Dir\.home|user\.home|USERPROFILE|UserHomeDir|GetFolderPath|getpwuid/i
 
+/**
+ * What the name of a file or a folder has in it when it is of passwords, keys, sign-ins or settings: these anywhere, also
+ * where its words are written together or apart, like service-account and serviceaccount.
+ */
+const SAYS_SECRET = [
+  ...['secret', 'passw', 'passphrase', 'passcode', 'credential', 'token', 'cookie', 'oauth', 'vault', 'mnemonic'],
+  ...[
+    'privatekey',
+    'privkey',
+    'apikey',
+    'accesskey',
+    'signingkey',
+    'sshkey',
+    'ed25519',
+    'keystore',
+    'keychain',
+    'keyring',
+  ],
+  ...[
+    'serviceaccount',
+    'adminsdk',
+    'recoverycode',
+    'backupcode',
+    'seedphrase',
+    '2fa',
+    'webhook',
+    'databaseurl',
+    'dburl',
+  ],
+  ...['connectionstr', 'connstr', 'htpasswd', 'pgpass', 'netrc', 'npmrc', 'dotenv', 'storagestate', 'tfstate'],
+  ...['bashhistory', 'zshhistory', 'shellhistory', 'bitwarden', 'dashlane', 'authenticator'],
+  ...[
+    'စကားဝှက်',
+    'လျှို့ဝှက်',
+    'kennwort',
+    'contrase',
+    'motdepasse',
+    'wachtwoord',
+    'пароль',
+    '密码',
+    '密碼',
+    'パスワード',
+    '비밀번호',
+  ],
+]
+/** What only one of its words has in it, because two others beside each other may have it, like blog-index. */
+const IN_A_WORD = ['login', 'signin', 'session', 'config', 'setting', 'pwd', 'jwt']
+/** How one of its words ends, like rootkey, dbpass and awscreds, and the words that only end like that. */
+const AT_ITS_END = ['key', 'pass', 'cred', 'auth']
+const ENDS_BY_CHANCE = new Set([
+  ...['monkey', 'donkey', 'turkey', 'hockey', 'jockey', 'whiskey', 'hickey', 'lackey', 'sacred'],
+  ...['compass', 'bypass', 'overpass', 'underpass', 'surpass', 'encompass', 'trespass'],
+])
+/** Words that say it only alone. */
+const AS_A_WORD = new Set([
+  ...['rsa', 'dsa', 'ecdsa', 'ssh', 'gpg', 'pgp', 'pem', 'cert', 'certs', 'certificate', 'certificates', 'ssl', 'tls'],
+  ...['otp', 'totp', 'mfa', 'pin', 'dsn', 'sid', 'sa', 'salt', 'wallet', 'env', 'environ', 'environment'],
+  ...['conf', 'cfg', 'ini', 'prefs', 'preferences'],
+])
+
+/**
+ * Whether a name says itself that it is of passwords, keys, sign-ins or settings, by the words that Vecdo knows for them,
+ * like service-account, dbPasswords, creds or rootkey. One that says nothing of that may have them all the same.
+ */
+export function saysSecret(name: string): boolean {
+  const letters = [...name.normalize('NFC')]
+  const isSmall = (letter = '') => letter >= 'a' && letter <= 'z'
+  const isCapital = (letter = '') => letter >= 'A' && letter <= 'Z'
+  const isDigit = (letter: string) => letter >= '0' && letter <= '9'
+  let together = ''
+  const words = ['']
+  for (const [n, letter] of letters.entries()) {
+    const [before, after] = [letters[n - 1], letters[n + 1]]
+    const isLetter = isSmall(letter) || isCapital(letter)
+    // Signs like - and _ part words. So does a capital after a small letter, and the last one of several, as in RSAKey.
+    if (isLetter || isDigit(letter) || letter > '~') together += letter.toLowerCase()
+    if (!isLetter || (isCapital(letter) && (isSmall(before) || (isCapital(before) && isSmall(after))))) words.push('')
+    if (isLetter) words.push(`${words.pop()}${letter.toLowerCase()}`)
+  }
+  const says = (word: string) => {
+    const one = word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word
+    const ends = AT_ITS_END.some((end) => one.endsWith(end)) && !ENDS_BY_CHANCE.has(one)
+    return ends || AS_A_WORD.has(word) || IN_A_WORD.some((part) => word.includes(part))
+  }
+  return SAYS_SECRET.some((part) => together.includes(part)) || words.some(says)
+}
+
 /** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
-function namesSecret(path: string): boolean {
+export function namesSecret(path: string): boolean {
   const normal = path.replaceAll('\\', '/').toLowerCase()
   return (
     SECRET_PATTERNS.some((pattern) => pattern.test(normal)) ||

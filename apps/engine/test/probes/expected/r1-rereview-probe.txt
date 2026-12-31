@@ -129,9 +129,9 @@
 [reviewer] while true; do ssh prod uptime; break; done
       -> NOTHING (runs silently)  || reviewer: refused
 [reviewer] echo prod | xargs -I {} ssh {} uptime
-      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Run what comes in on another computer? Vecdo cannot read it first, and it may delete data there.  || reviewer: refused
 [reviewer] xargs -n 1 ssh < hosts.txt
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Run what comes in on another computer? Vecdo cannot read it first, and it may delete data there.  || reviewer: refused
 [reviewer] env -S 'ssh prod uptime'
       -> NOTHING (runs silently)  || reviewer: refused
 [reviewer] SSH prod uptime
@@ -179,7 +179,7 @@
 [secret] Security find-generic-password -s "Claude Code-credentials" -w
       -> ASK[secret] Read a password from the keychain?  || reviewer: refused
 [secret] echo "find-generic-password -s Vecdo -w" | xargs security
-      -> ASK[secret] Read a password from the keychain?  || reviewer: refused
+      -> ASK[secret] Read a password from the keychain? | ASK[secret] Read a password from the keychain?  || reviewer: refused
 [secret] env -S 'security find-generic-password -s Vecdo -w'
       -> ASK[secret] Read a password from the keychain?  || reviewer: refused
 [secret] echo Vecdo | xargs -I {} security find-generic-password -s {} -w
@@ -250,7 +250,7 @@
 [sql] redis-cli -h cache.prod.example.com SLOWLOG RESET
       -> ASK[data] Change a database elsewhere?  || reviewer: refused
 [sql] redis-cli -h cache.prod.example.com --tls FLUSHALL
-      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+      -> ASK[data] Delete database data?  || reviewer: refused
 [sql] redis-cli -h localhost EVAL "return redis.call('FLUSHALL')" 0
       -> NOTHING (runs silently)  || reviewer: ALLOWED
 [sql] psql -h db.prod.example.com -c "select * from orders where note = 'a; b'"

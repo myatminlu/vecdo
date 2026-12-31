@@ -764,7 +764,8 @@ test('the shell reader keeps quoted text together and finds nested calls', () =>
     ['echo', '$(< ~/.npmrc)'],
   ])
   expect(words('< notes.txt')).toEqual([['cat', 'notes.txt']])
-  expect(words('> empty.txt')).toEqual([['empty.txt']])
+  // And files alone that it writes are no program, like the log in ( npm test ) > test.log.
+  expect(words('> empty.txt')).toEqual([[':', 'empty.txt']])
   expect(words('>nul 2>&1 git push -f', 'cmd')).toEqual([['git', 'push', '-f', 'nul']])
   expect(words('2>$null git push -f 2>&1', 'powershell')).toEqual([['git', 'push', '-f', '$null']])
 })

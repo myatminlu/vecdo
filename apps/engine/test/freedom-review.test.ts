@@ -697,10 +697,12 @@ test('reading a database is never asked, changing one elsewhere is', () => {
     'psql -h db.example.com shop -c "select count(*) from orders"',
     'psql -h localhost shop -c "update users set admin = true where id = 1"',
     'docker exec db psql -c "insert into users values (1)"',
-    'mongosh "mongodb+srv://cluster0.example.net/shop" --eval "db.orders.find().limit(5)"',
   ]) {
     expect(concernOf(command, '/'), command).toBeNull()
   }
+  // A script of mongosh is JavaScript, of which Vecdo takes none as one that only reads.
+  const mongosh = 'mongosh "mongodb+srv://cluster0.example.net/shop" --eval "db.orders.find().limit(5)"'
+  expect(concernOf(mongosh, '/')).toMatchObject({ title: 'Change a database elsewhere?' })
   expect(concernOf('psql -h db.example.com shop -c "UPDATE users SET admin = true"', '/')).toMatchObject({
     category: 'data',
     title: 'Change a database elsewhere?',
