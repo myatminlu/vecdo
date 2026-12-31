@@ -297,7 +297,8 @@ test('a copy of a folder without git loses what is not put into the folder, and 
   // Its folder was gone before it was archived, so that nothing was kept: only its branch still has what it did.
   const { workspace: lost } = await make(project.id, 'Lost')
   commit(lost.path, 'sixth.txt')
-  rmSync(lost.path, { recursive: true })
+  // Windows refuses for a moment while something still has it open.
+  rmSync(lost.path, { recursive: true, maxRetries: 10 })
   await workspaces.archive(lost.id)
   expect(await lookAt(lost)).toEqual({ ...NOTHING, files: 1, branches: [] })
 

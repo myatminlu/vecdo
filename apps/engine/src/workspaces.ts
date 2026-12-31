@@ -1384,7 +1384,7 @@ export class Workspaces {
     const { workspace, project } = this.#copy(id)
     return this.#alone(project.id, async () => {
       const message = `Before ${workspace.name} was put into the folder`
-      const { history, now, inFolder, marks, changes } = await this.#plan(project, workspace, message)
+      const { history, now, inFolder, marks, changes } = await this.#plan(project, workspace, message, true)
       const wanted = changes.map(({ path, before, sha, mode }) => ({ path, from: before, sha, mode }))
       const { take, conflicts, over } = await chosen(history, project.path, inFolder, wanted, keep)
       if (conflicts.length > 0) return { written: [], removed: [], conflicts }
@@ -2457,7 +2457,7 @@ export class Workspaces {
     return goingOn(PLAN_MS, () =>
       this.#alone(project.id, async () => {
         const history = await this.#history(project)
-        const now = await this.#snapshot(project, history, `Before ${name} was looked at`)
+        const now = await this.#snapshot(project, history, `Before ${name} was looked at`, false)
         return filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', now))
       }),
     )
@@ -2508,15 +2508,18 @@ export class Workspaces {
   /**
    * For each file a task has changed: its version before the task, in the task, and in the folder now. `marks`: how they
    * were on the disk before Vecdo looked at what is in them, so that what the user saves from then on is found.
+   *
+   * `exact`: it fails where git would leave out a part of either, for putting the task in, which else would miss that
+   * without a word. Who only looks hears of such a part in another way (`onlyHereOf`).
    */
-  async #plan(project: Project, workspace: Workspace, message: string) {
+  async #plan(project: Project, workspace: Workspace, message: string, exact = false) {
     const history = await this.#history(project)
     // An index of its own: the one of the trees of the task stays, and is used in another queue.
-    const task = await currentTree(workspace.path, join(this.#root, `.${workspace.id}.apply.index`))
-    const base = workspace.base ?? (await this.#snapshot(project, history, message))
+    const task = await currentTree(workspace.path, join(this.#root, `.${workspace.id}.apply.index`), { exact })
+    const base = workspace.base ?? (await this.#snapshot(project, history, message, exact))
     const changed = diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', base, task))
     const marks = marksOf(project.path, changed)
-    const now = await this.#snapshot(project, history, message)
+    const now = await this.#snapshot(project, history, message, exact)
     const inFolder = filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', now))
     const changes = changed.map((change) => ({ ...change, folder: inFolder.get(change.path)?.sha ?? null }))
     return { history, now, inFolder, marks, changes }
@@ -3299,8 +3302,12 @@ export class Workspaces {
     return history
   }
 
-  /** Keeps the folder as it is now, when it has changed since the last time. Returns that commit. */
-  async #snapshot(project: Project, history: string, message: string): Promise<string> {
+  /**
+   * Keeps the folder as it is now, when it has changed since the last time. Returns that commit. `exact`: it fails where
+   * git would leave out a part of the folder, because a task that began without that would not know it, and nobody would
+   * say so. Not for who only looks what of a task the folder does not have.
+   */
+  async #snapshot(project: Project, history: string, message: string, exact = true): Promise<string> {
     // An index of its own, so that only changed files are read again.
     const folder = { ...US, GIT_DIR: history, GIT_WORK_TREE: project.path }
     const withIndex = { ...folder, GIT_INDEX_FILE: join(history, 'folder.index') }
@@ -3311,7 +3318,7 @@ export class Workspaces {
           env: gitEnv({ ...process.env, ...(own ? withIndex : folder) }),
         })
       ).stdout.trim()
-    await addAll(project.path, withIndex)
+    await addAll(project.path, withIndex, { exact })
     const tree = await run(['write-tree'], true)
     const last = await run(['rev-parse', '--verify', '--quiet', `refs/heads/${FOLDER}`]).catch(() => null)
     if (last && (await run(['rev-parse', `${last}^{tree}`])) === tree) return last

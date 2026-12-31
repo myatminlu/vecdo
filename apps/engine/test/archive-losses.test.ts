@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { lossText } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
@@ -8,6 +8,12 @@ import { temporaryFolder, temporaryRepository } from './helpers.ts'
 // Archiving a task frees its folder. What git ignores there and nobody makes again, like `.env` or a folder of data, no
 // backup keeps, and neither what is in another repository there, so it goes for good: never without a word, and never
 // because a task was only hidden.
+
+/** What git reads first in the folder of a task. Windows writes into no hidden file, as git makes this one there. */
+const writeGit = (path: string, text: string) => {
+  rmSync(join(path, '.git'))
+  writeFileSync(join(path, '.git'), text)
+}
 
 test('what would go for good is named, and nothing that comes again or that the project has too', async () => {
   const { workspaces, addProject, make } = setup()
@@ -30,7 +36,7 @@ test('what would go for good is named, and nothing that comes again or that the 
   write(join(workspace.path, 'data', 'a.db'), 'rows\n')
   write(join(workspace.path, 'data', 'b.db'), 'rows\n')
   mkdirSync(join(workspace.path, 'empty'))
-  symlinkSync(temporaryFolder(), join(workspace.path, 'link'))
+  symlinkSync(temporaryFolder(), join(workspace.path, 'link'), 'junction')
   const lost = await losses()
   expect(lost).toEqual({ workspaceId: workspace.id, names: ['.env', 'data/'], known: true })
   expect(lost && lossText(lost)).toBe('only its folder has .env, data/')
@@ -192,7 +198,7 @@ test('a folder that cannot be read is not taken for one without such files', asy
   const { workspace } = await make(project.id, 'Shop')
   write(join(workspace.path, '.env'), 'OWN=1\n')
   const link = readFileSync(join(workspace.path, '.git'), 'utf8')
-  writeFileSync(join(workspace.path, '.git'), 'broken\n')
+  writeGit(workspace.path, 'broken\n')
   const [lost] = await workspaces.losses([workspace.id])
   expect(lost).toEqual({ workspaceId: workspace.id, names: [], known: false })
   expect(lost && lossText(lost)).toBe('Vecdo could not read its folder')
@@ -202,7 +208,7 @@ test('a folder that cannot be read is not taken for one without such files', asy
   })
   expect(there(workspace)).toBe(true)
   // Told so, the user may still let all of it go.
-  writeFileSync(join(workspace.path, '.git'), link)
+  writeGit(workspace.path, link)
   await workspaces.archive(workspace.id, { losing: null })
   expect(existsSync(workspace.path)).toBe(false)
   // A folder that somebody removed has nothing to lose any more.
@@ -226,6 +232,10 @@ test('the chats of This computer and of a folder without git are looked at the s
   expect(await workspaces.losses([workspace.id])).toMatchObject([{ names: ['own.key'], known: true }])
   git(workspace.path, 'clone', '--quiet', library(), 'lib')
   expect(await workspaces.losses([workspace.id])).toMatchObject([{ names: ['own.key', 'lib/'], known: true }])
+  expect(await workspaces.leftIn(workspace.id)).toMatchObject({ files: 1, onlyHere: ['own.key', 'lib/'], read: true })
+  // One without a commit that the user began in the folder itself keeps no task from being looked at.
+  write(join(folder, 'mine', 'a.txt'), 'a\n')
+  git(join(folder, 'mine'), 'init', '--quiet')
   expect(await workspaces.leftIn(workspace.id)).toMatchObject({ files: 1, onlyHere: ['own.key', 'lib/'], read: true })
 
   const computer = await workspaces.computer('00000000-0000-4000-8000-000000000002')
@@ -252,7 +262,7 @@ test('tasks that nobody used are archived without those that are hidden or would
   ]
   store.hideWorkspaces([hidden.id], true)
   write(join(keeps.path, '.env'), 'OWN=1\n')
-  writeFileSync(join(unread.path, '.git'), 'broken\n')
+  writeGit(unread.path, 'broken\n')
 
   // Also where somebody named the hidden one.
   const chosen = [quiet, hidden, keeps, unread].map(({ id }) => id)

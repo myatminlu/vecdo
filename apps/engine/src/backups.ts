@@ -236,8 +236,8 @@ async function hashesOf(cwd: string, paths: string[]): Promise<string[]> {
  * those that a sparse checkout leaves out and that are there all the same, which `add` passes over without a word.
  *
  * Another repository in the folder is only the commit that it is at. One that has none yet git does not add, and then
- * nothing else either: so such ones are left out, and all else is added. `exact`: it fails there, for where nothing may
- * be in the folder that the index does not say.
+ * nothing else either: so such ones are left out, and all else is added. `exact`: it fails there and says so, for where
+ * nothing may be in the folder that the index does not say, like before a merge, and in the folder of the user itself.
  */
 export async function addAll(
   cwd: string,
@@ -354,19 +354,22 @@ export async function keepPlain(repository: string): Promise<void> {
  * `whole`: every file is read, for the last copy of a folder that goes. Git takes a file whose size and time are those in
  * its index for the one that the index names, and an index can say so of a file that is another one. One that is as git
  * checked it out stays as it was committed, see `asCheckedOut`.
+ *
+ * `exact`: it fails where `addAll` would leave out a part of the folder, for whoever takes the tree for all that is there.
  */
 export async function currentTree(
   path: string,
   index: string,
-  { keep = false, whole = false }: { keep?: boolean; whole?: boolean } = {},
+  { keep = false, whole = false, exact = false }: { keep?: boolean; whole?: boolean; exact?: boolean } = {},
 ): Promise<string> {
+  const how = { keep, whole, exact }
   try {
     if (whole) forgetTree(index)
-    return await treeOf(path, index, keep, whole)
+    return await treeOf(path, index, how)
   } catch (error) {
     if (!keep) throw error
     forgetTree(index) // made afresh, as the next copy would be
-    return treeOf(path, index, keep, whole)
+    return treeOf(path, index, how)
   }
 }
 
@@ -393,7 +396,11 @@ export async function treeAfresh(path: string, index: string): Promise<string> {
  */
 const INDEX_LIMIT = 256 * 1024 * 1024
 
-async function treeOf(path: string, index: string, keep: boolean, whole: boolean): Promise<string> {
+async function treeOf(
+  path: string,
+  index: string,
+  { keep, whole, exact }: { keep: boolean; whole: boolean; exact: boolean },
+): Promise<string> {
   const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
   const tracked = keep ? await gitWith(path, ['ls-files', '--stage', '-z'], '') : ''
   const seed = `${index}.tracked`
@@ -413,7 +420,7 @@ async function treeOf(path: string, index: string, keep: boolean, whole: boolean
   const own = { ...US, GIT_INDEX_FILE: index }
   const named = whole ? await listedIn(path, own) : []
   try {
-    await addAll(path, own)
+    await addAll(path, own, { exact })
     if (whole) await asCheckedOut(path, index, named)
     if (keep) await leaveOutIgnored(path, index, tracked)
     const tree = await git(path, ['write-tree'], own)
@@ -1833,6 +1840,11 @@ export class Backups {
     if (lstatSync(join(path, '.gitmodules'), { throwIfNoEntry: false })) {
       throw new NotKept('it has submodules, and what is not committed in them cannot be kept')
     }
+    // Nor can what any other repository in it has, like one that was cloned there: the copy says only at which commit that
+    // is. Where an agent may write the settings, a worktree with such a one counts as open below (`isOpen`).
+    if (!repository.inside && (await repositoriesIn(path)).length > 0) {
+      throw new NotKept('it has another repository in it, and what is in that cannot be kept')
+    }
     // Only a worktree that the task surely made itself goes without a question: one in its own folder, or in a
     // temporary one. Any other may be one that the user made, with work of theirs in it.
     const own = isInside(realOf(repository.path) ?? repository.path, path) || isTemporary(path)
@@ -1885,7 +1897,7 @@ export class Backups {
         const { inside } = repository
         const tree = inside
           ? await run(path, ['rev-parse', `${head}^{tree}`])
-          : await currentTree(path, join(kept, 'index'))
+          : await currentTree(path, join(kept, 'index'), { exact: true })
         const made = ['commit-tree', tree, '-p', head, '-m', 'Before the worktree was removed']
         const snapshot = inside ? head : await git(path, made, US)
         const { bundle, bytes: commits } = await this.#commits(id, kept, repository, path, [snapshot])
