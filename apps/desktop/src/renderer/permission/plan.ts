@@ -190,7 +190,7 @@ export const withFullPermission = (
     look: 'never',
     title: 'Never, whatever is on',
     items: [
-      'In the data guard, reading the files of Vecdo itself, the logins of your other accounts, and files with passwords, keys and tokens.',
+      'In the data guard, reading the files of Vecdo itself, the sign-ins of your other accounts, and files with passwords, keys and tokens.',
       'In the data guard, changing the settings and hooks of git or what starts programs, like LaunchAgents and the files of your shell.',
       'Typing a password, a code or the number of a card in the browser of the task.',
     ],

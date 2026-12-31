@@ -160,8 +160,8 @@ function CodeToEnter({
       )}
       <p className={styles.enterNote}>Never share this code, and never enter one that somebody sent you.</p>
       <p className={styles.enterNote}>
-        Does the page say that device codes are off? Turn on device code login in the security settings of ChatGPT, or
-        ask the admin of your workspace, and then enter the code.
+        Does the page say that device codes are off? Turn them on in the security settings of ChatGPT, or ask the admin
+        of your workspace, and then enter the code.
       </p>
       <span className={styles.enterButtons}>
         {enter && !turning && (

@@ -99,7 +99,7 @@ export const typed = (
 /** The same for who has to tell what they asked for: each gap says what stands there, with the id of what was picked. */
 export const typedBy = (message: { text: string; chips?: TextChip[] | undefined }): string =>
   typed(message, ({ ref, folder, attachment }) => {
-    if (ref) return `[the ${ref.kind} ${ref.id}]`
+    if (ref) return `[the ${ref.kind === 'login' ? 'account or API key' : ref.kind} ${ref.id}]`
     return folder
       ? '[a folder that they added]'
       : attachment

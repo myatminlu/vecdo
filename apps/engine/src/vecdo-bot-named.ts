@@ -39,7 +39,7 @@ export function loginNamed(store: Pick<Store, 'listAccounts'>, which: string): A
   const [account, ...more] = found.length > 0 ? found : named
   if (more.length > 0) {
     const each = named.map((one) => `${loginName(one)}, id ${one.id}`).join('; ')
-    throw new BotRefused(`Several logins have this name: ${each}. Use the id. When you cannot tell, ask the owner.`)
+    throw new BotRefused(`Several accounts have this name: ${each}. Use the id. When you cannot tell, ask the owner.`)
   }
   return account
 }

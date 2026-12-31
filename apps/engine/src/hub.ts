@@ -468,11 +468,11 @@ export class Hub {
     if (!this.#servers.canSignIn(account.id)) {
       const why =
         account.kind === 'key'
-          ? `Vecdo signs in to ${server.name} only with logins, and this task runs with an API key`
+          ? `Vecdo signs in to ${server.name} only for an account that the user signs in to, and this task runs with an API key`
           : `${server.name} lets only certain apps sign in, and ${cli} is not one of them`
       const instead = isFigma(server.url) ? figmaAppSays(await this.#servers.figmaApp()) : null
       return failure(
-        `${why}, so it cannot use it here. ${instead ?? 'Say in your final answer that a task of a login of Claude Code or Codex can do this.'}`,
+        `${why}, so it cannot use it here. ${instead ?? 'Say in your final answer that a task on an account of Claude Code or Codex can do this.'}`,
       )
     }
     if ((await this.#servers.isSignedIn(server.name, account.id)) === true)

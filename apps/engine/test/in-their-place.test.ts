@@ -87,7 +87,7 @@ function setup({
     getProject: (one: string) => projects.find((project) => project.id === one),
     listProjects: () => projects,
     leadsProject: ({ id: one }: { id: string }) => one === SHOP,
-    listAccounts: () => [{ id: LOGIN, label: 'Work' }],
+    listAccounts: () => [{ id: LOGIN, label: 'Work', family: 'claude', kind }],
     listWorkspaces: () => workspaces,
     getWorkspace: (one: string) => workspaces.find((workspace) => workspace.id === one),
     findWorkspace: (one: string) => workspaces.find((workspace) => workspace.id === one),
@@ -675,6 +675,31 @@ test('the name of what they picked from a list is not among their words, and nei
   expect(later.checked.mock.calls[0]?.[1].words[0]?.text).not.toContain('give it full access')
 })
 
+test('a login and an account are the same for the check, which hears whose it is and whether it is an API key', async () => {
+  const told = async (words: string, kind: 'login' | 'key' = 'login') => {
+    const { place, turn, checked, ran } = setup({ events: [wrote(words)], kind })
+    await place.do(turn, 'account.rename', { id: LOGIN, label: 'Main' })
+    expect(ran, words).toHaveBeenCalledOnce()
+    // All that the check gets, but for the words themselves.
+    return { ...(checked.mock.calls[0]?.[1] as Told & { what: string }), words: [] }
+  }
+  // The engine finds nothing in the one word that it does not find in the other, in every language.
+  const login = await told('Call my Work login Main')
+  for (const words of ['Call my Work account Main', 'Work login ကို Main လို့ ပြောင်းပေး', 'Work အကောင့်ကို Main လို့ ပြောင်းပေး'])
+    expect(await told(words), words).toEqual(login)
+  expect(login.what).toBe('Rename an account or an API key: the account “Work (Claude)”')
+  // With whose it is, so that nobody takes an account on GitHub that is called the same for it.
+  expect(login.facts).toContain(`${LOGIN} is the account called "Work (Claude)"`)
+  const key = await told('Call my Work key Main', 'key')
+  expect(key.facts).toContain(`${LOGIN} is the API key called "Work (Claude)"`)
+
+  // What they picked from the list with "@" says the same.
+  const chips = [{ at: 5, length: 14, ref: { kind: 'login', id: LOGIN } }]
+  const picked = setup({ events: [wrote('Call @Work (Claude) Main', { chips })] })
+  await picked.place.do(picked.turn, 'account.rename', { id: LOGIN, label: 'Main' })
+  expect(picked.checked.mock.calls[0]?.[1].words[0]?.text).toBe(`Call [the account or API key ${LOGIN}] Main`)
+})
+
 test('an idea of the user is written over only when they ask, and what is looked at from outside marks the turn', async () => {
   const idea = { id: id(90), text: 'Mine', chips: [], attachments: [], folders: [], projectId: null }
   const woken = setup({ events: [wrote('A task finished', { byVecdo: true, woke: { tasks: [] } })] })
@@ -904,7 +929,7 @@ test('of words that may mean fewer than all the check sees which tasks it takes,
   expect(facts).toContain(`which it takes: 1\n${theirs}`)
   expect(facts).toContain(`which it leaves alone: 1\n${ours}`)
   expect(facts).toMatch(/^- .*"Voice of the app".* with Work \(Claude\), opus, last turn .* to now, paused by Vecdo$/m)
-  expect(facts).toMatch(/^- .*"Fix the login".*, paused by Vecdo, with its login$/m)
+  expect(facts).toMatch(/^- .*"Fix the login".*, paused by Vecdo, with its account$/m)
   expect(work.mock.lastCall?.[0]).toEqual({ by: 'words', messageId: TURN, words, at: NOW })
   // What works is nothing that could go on, and the bot itself is none of its tasks.
   const none = setup({ events: [wrote(words)], paused: [BOT_CHAT] })

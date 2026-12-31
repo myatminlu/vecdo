@@ -422,7 +422,7 @@ export class Transcript extends Container {
       if (event.reason === 'limit')
         this.say(
           this.#isKey(this.#accountId)
-            ? 'Give the key a larger budget with /budget, or choose another account or agent with /account, then /continue'
+            ? 'Give the API key a larger budget with /budget, or choose another account or agent with /account, then /continue'
             : 'To go on now, choose another account or agent with /account, then /continue',
         )
       else if (retriesOf(event.reason) > 0) this.say('To go on when it works again: /continue')

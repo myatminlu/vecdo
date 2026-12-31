@@ -117,7 +117,7 @@ export function trashRefusal(
     return `${given} holds your own things as a whole`
   }
   if (NEVER_IN_HOME.some((folder) => inside(join(realHome, folder))))
-    return `${given} is kept: logins, keys or the ${TRASH}`
+    return `${given} is kept: sign-ins, keys or the ${TRASH}`
   const where = (folder: string) => (existsSync(folder) ? realpathSync.native(folder) : folder)
   if (inside(where(dataDir)) || holds(where(dataDir))) return `${given} holds the data of Vecdo`
   if (projects.some((project) => holds(where(project)))) return `${given} is a project of Vecdo`
