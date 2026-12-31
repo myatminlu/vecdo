@@ -37,8 +37,14 @@ import { fileIn, type TaskFolder, type Workspaces } from './workspaces.ts'
 // engine looks itself whether a password or a key got into it.
 
 /** What people read as text, by its name. Never .txt alone, which is also requirements.txt and CMakeLists.txt. */
-const DOCUMENT =
-  /\.(?:md|mdx|markdown|rst|adoc|org)$|^(?:readme|change(?:log|s)|history|news|authors|contributing)(?:\.txt)?$/i
+const ENDINGS = ['md', 'mdx', 'markdown', 'rst', 'adoc', 'org']
+const NAMES = ['readme', 'changelog', 'changes', 'history', 'news', 'authors', 'contributing']
+const DOCUMENT = new RegExp(`\\.(?:${ENDINGS.join('|')})$|^(?:${NAMES.join('|')})(?:\\.txt)?$`, 'i')
+/** The same for git. */
+const DOCUMENTS = [
+  ...ENDINGS.map((ending) => `:(icase,glob)**/*.${ending}`),
+  ...NAMES.flatMap((name) => [`:(icase,glob)**/${name}`, `:(icase,glob)**/${name}.txt`]),
+]
 /** One that a site is built from, with code in it. */
 const WITH_CODE = /\.mdx$/i
 /** Outside the project for whoever reads it as a shell does, whatever is called so in it. */
@@ -102,12 +108,12 @@ export type Found = Named | 'same' | null
 
 export class DocsOffers {
   readonly #store: Store
-  readonly #workspaces: Pick<Workspaces, 'folders' | 'changes' | 'fileAt' | 'tree'>
+  readonly #workspaces: Pick<Workspaces, 'folders' | 'changes' | 'fileAt' | 'committedSince' | 'isIgnored'>
   readonly #runner: Pick<Runner, 'start'>
 
   constructor(parts: {
     store: Store
-    workspaces: Pick<Workspaces, 'folders' | 'changes' | 'fileAt' | 'tree'>
+    workspaces: Pick<Workspaces, 'folders' | 'changes' | 'fileAt' | 'committedSince' | 'isIgnored'>
     runner: Pick<Runner, 'start'>
   }) {
     this.#store = parts.store
@@ -132,11 +138,10 @@ export class DocsOffers {
     if (answer === 'no') return this.#store.setDocs(id, { no: Date.now(), answered: asked })
     const { accountId, model, effort } = this.#store.goesOnAs(chat.lastTurn)
     const letDo = { docs: files, what: inLine(what || docsNames(files), LONGEST_WHAT), asks: false }
-    const text = docsWords(files, what)
+    const turn = { id: randomUUID(), chatId: id, accountId, model, effort, text: docsWords(files, what) }
     // Before it begins, because what its agent is told goes by this.
-    this.#store.setDocs(id, { doing: { files, what }, answered: asked })
+    this.#store.setDocs(id, { doing: { files, what, since: turn.id }, answered: asked })
     try {
-      const turn = { id: randomUUID(), chatId: id, accountId, model, effort, text }
       // They press it themselves, so it goes on with the account that worked there.
       this.#runner.start(turn, 'letDo', '', [], null, true, letDo, [], true)
     } catch (error) {
@@ -152,6 +157,16 @@ export class DocsOffers {
   /** Whether the user let the agent of a chat bring documents up to date, and it has not ended that yet. */
   isDoing(chatId: string): boolean {
     return this.#store.docsKept(chatId).doing !== undefined
+  }
+
+  /** The turn with which it began that, which a limit, a restart or a pause may have cut off since. */
+  began(chatId: string): string | null {
+    return this.#store.docsKept(chatId).doing?.since ?? null
+  }
+
+  /** Whether it writes documents without asking what, because the user let it or nobody is asked: nobody else looks at them. */
+  isWriting(chatId: string): boolean {
+    return this.isDoing(chatId) || docsTold(this.#store, chatId)?.how === 'do'
   }
 
   /**
@@ -172,24 +187,29 @@ export class DocsOffers {
   }
 
   /**
-   * The documents in which a turn wrote something that looks like a password or a key, as the user reads their names.
-   * Only where its agent writes documents for the user without asking what: nobody else may have looked at them.
+   * The documents in which a turn wrote something that looks like a password or a key, as the user reads their names. Only
+   * where its agent writes them without asking what. Also in a commit since `head`, the one that the turn began with,
+   * because a push takes along what a later commit took out again.
    */
-  async secretsIn({ chatId }: Turn, changed: Changed, readOnly: boolean): Promise<string[]> {
-    if (!this.isDoing(chatId) && docsTold(this.#store, chatId, readOnly)?.how !== 'do') return []
+  async secretsIn({ chatId }: Turn, changed: Changed, head: string | null): Promise<string[]> {
+    if (!this.isWriting(chatId)) return []
     const { workspaceId } = this.#store.getChat(chatId)
-    const found: string[] = []
+    const found = new Set<string>()
     for (const { folder, from, to, files } of (await changed()) ?? []) {
       for (const file of files.filter(isDocument)) {
         const read = (tree: string) => this.#workspaces.fileAt(workspaceId, tree, file, folder.repository)
         const [before, now] = await Promise.all([read(from), read(to)])
-        // What was there before the turn is not of its agent.
-        const known = new Set((before ?? '').split('\n'))
-        const added = (now ?? '').split('\n').filter((line) => !known.has(line))
-        if (hideSecrets(added.join('\n')).kinds.length > 0) found.push(fileIn(folder, file))
+        if (hasSecret((now ?? '').split('\n'), before)) found.add(fileIn(folder, file))
       }
     }
-    return found
+    // Where git cannot tell, like in a folder without commits, only the files count.
+    const committed = head
+      ? await this.#workspaces.committedSince(workspaceId, head, DOCUMENTS).catch(() => null)
+      : null
+    for (const [file, lines] of committed ?? []) {
+      if (hasSecret(lines, await this.#workspaces.fileAt(workspaceId, head ?? '', file))) found.add(file)
+    }
+    return [...found]
   }
 
   // ---- Where the work ends ----
@@ -205,6 +225,12 @@ export class DocsOffers {
     return (await changed())?.length === 0 ? 'same' : null
   }
 
+  /** What the user let the agent of a chat do is over, however it ended: the next work leaves documents of its own. */
+  stops(chatId: string): void {
+    const { doing, ...kept } = this.#store.docsKept(chatId)
+    if (doing) this.#store.setDocs(chatId, kept)
+  }
+
   /** The turn ends now as finished, with what `finds` gave. */
   ends({ chatId }: Turn, found: Found): void {
     const kept = this.#store.docsKept(chatId)
@@ -218,9 +244,17 @@ export class DocsOffers {
     return Math.max(Date.now(), (offer?.at ?? 0) + 1, (answered ?? 0) + 1)
   }
 
-  /** Of what an agent named, what may be offered: the documents that are really behind. */
+  /** Of what an agent named, what may be offered: nothing where git cannot tell, because no turn ends otherwise for it. */
   async #named({ chatId }: Turn, named: NamedDocs | null, changed: Changed): Promise<Named | null> {
     if (!named) return null
+    return this.#behind(chatId, named, changed).catch((error) => {
+      console.error(`Which documents the work in ${chatId} leaves behind could not be told`, error)
+      return null
+    })
+  }
+
+  /** The documents that are really behind, of those that an agent named. */
+  async #behind(chatId: string, named: NamedDocs, changed: Changed): Promise<Named | null> {
     const { workspaceId } = this.#store.getChat(chatId)
     const folders = this.#workspaces.folders(workspaceId)
     const places = named.files.flatMap((file) => placeOf(folders, file) ?? [])
@@ -236,7 +270,8 @@ export class DocsOffers {
       const wrote = inTurn?.some((one) => isHere(one) && one.files.includes(file))
       // After a turn that changed no more than text, what the task wrote there before counts too.
       const isIn = wrote || (!didWork && inTask.some((one) => isHere(one) && one.file === file))
-      if (isIn || (await this.#isIgnored(workspaceId, { folder, file }))) continue
+      // What git leaves out, like what a build writes, no commit would have.
+      if (isIn || (await this.#workspaces.isIgnored(workspaceId, file, folder.repository))) continue
       const name = fileIn(folder, file)
       if (!files.includes(name)) files.push(name)
     }
@@ -255,13 +290,12 @@ export class DocsOffers {
     )
     return all.flat()
   }
+}
 
-  /** Whether git leaves out a file that is there, like what a build writes: no commit would have it. */
-  async #isIgnored(workspaceId: string, { folder, file }: Place): Promise<boolean> {
-    if (!lstatSync(join(folder.path, file), { throwIfNoEntry: false })) return false
-    const tree = await this.#workspaces.tree(workspaceId, folder.repository)
-    return (await this.#workspaces.fileAt(workspaceId, tree, file, folder.repository)) === null
-  }
+/** Whether something in these lines looks like a password or a key, without those that the file had `before`. */
+function hasSecret(lines: readonly string[], before: string | null): boolean {
+  const known = new Set((before ?? '').split('\n'))
+  return hideSecrets(lines.filter((line) => !known.has(line)).join('\n')).kinds.length > 0
 }
 
 /**

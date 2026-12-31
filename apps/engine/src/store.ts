@@ -364,8 +364,8 @@ export interface DocsKept {
   offer?: DocsOffer | undefined
   /** When they said no, after which nothing is offered in this chat any more. */
   no?: number | undefined
-  /** They said yes: what its agent brings up to date now, until a turn there has finished. */
-  doing?: Pick<DocsOffer, 'files' | 'what'> | undefined
+  /** They said yes: what its agent brings up to date now, since the turn `since`, until it has ended or they stop it. */
+  doing?: (Pick<DocsOffer, 'files' | 'what'> & { since: string }) | undefined
   /** The time of the offer that they answered last, so that the same answer once more does nothing. */
   answered?: number | undefined
 }

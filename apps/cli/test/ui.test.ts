@@ -1130,12 +1130,18 @@ test('documents that finished work left behind are asked about once under its an
   }
   const { open, add, connect } = await setup({ accounts: [], claude })
   await add('claude', 'Writer')
-  const { sees, send, text } = await open({ columns: 120 })
+  const { sees, send, text, terminal } = await open({ columns: 120 })
   await send('/docs yes')
   await sees('Open a task first: /tasks')
   await send('Add the export')
   const question = wrapped('Bring README.md up to date? How orders are exported Answer with: /docs yes, or no.')
   await sees(question)
+  // Enter takes what the list shows first, and a "yes" begins something, so it shows only what they began to type.
+  terminal.type('/docs y')
+  await sees(/→ yes /)
+  terminal.type('\x7f')
+  await vi.waitFor(async () => expect(await text()).not.toContain('→ yes'), 5_000)
+  terminal.type('\x15')
   const client = await connect()
   const [chat] = await client.request('chat.list', {})
   // It is a line and nothing else: the task is done.

@@ -2501,6 +2501,37 @@ export class Workspaces {
   }
 
   /**
+   * What the commits since `head` that no server has yet wrote into the files that `paths` name, by file: the lines that a
+   * push takes along, also those that a later one of them took out again. Of the own folder of the task.
+   */
+  async committedSince(workspaceId: string, head: string, paths: readonly string[]): Promise<Map<string, string[]>> {
+    const { path } = this.#part(workspaceId)
+    const plain = ['--no-show-signature', '--no-merges', '--format=', '--no-renames', '--no-ext-diff', '--no-textconv']
+    const lines = ['--patch', '--unified=0', '--text', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
+    const range = [`${head}..HEAD`, '--not', '--remotes', '--', ...paths]
+    const patch = await git(path, '-c', 'core.quotePath=false', 'log', ...plain, ...lines, ...range)
+    const added = new Map<string, string[]>()
+    let file: string[] | null = null
+    for (const line of patch.split('\n')) {
+      if (line.startsWith('+++ b/')) {
+        const name = line.slice('+++ b/'.length)
+        file = added.get(name) ?? []
+        added.set(name, file)
+      } else if (line.startsWith('+')) file?.push(line.slice(1))
+    }
+    return added
+  }
+
+  /** Whether git leaves a file out, also one that is not there yet. Not one that it has already. */
+  isIgnored(workspaceId: string, file: string, repository?: string | null): Promise<boolean> {
+    const { path } = this.#part(workspaceId, repository)
+    return git(path, 'check-ignore', '--quiet', '--', file).then(
+      () => true,
+      () => false,
+    )
+  }
+
+  /**
    * The patch between two trees of a folder of the task. A very long one is cut. What git shows as text is said by the
    * attributes of `from`, never by those in the folder, with which an agent could hide a file from its reviewer. An
    * older git does not know that yet, and then says of such a file only that it changed.

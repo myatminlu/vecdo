@@ -1559,17 +1559,24 @@ export const docsWords = (files: readonly string[], what: string): string =>
 export const docsAreWork = (files: readonly string[], what: string, why: 'always' | 'unasked' | 'led'): string =>
   `This is from Vecdo, the app, not from the user. You named documents of the project that your work leaves behind: ${quotedFiles(files)}.${wouldGoIn(what)} Nobody is asked about that here, because ${DOCS_ARE_WORK[why]}: bring them up to date now, ${WRITE_DOCS}. ${COMMIT_DOCS} Then end your answer again with where the task stands, with all that is in it.`
 
+const NO_SECRET =
+  'No document may have one. Take it out of the file, and out of each commit that has it and is not pushed yet, like with git commit --amend, because another commit after it leaves it in the history. Write in its place what nobody takes for a real one, like <your key>.'
+
 /** For an agent whose text has something in it that looks like a password or a key. Nobody else has looked at it. */
 export const docsHaveSecret = (files: readonly string[]): string =>
-  `This is from Vecdo, the app, not from the user. What you wrote into ${quotedFiles(files)} has something in it that looks like a password, a key or a token. No document may have one. Take it out, and out of the commit that you made for it too while that one is not pushed, and write in its place what nobody takes for a real one, like <your key>. Then say in one sentence what you took out, without the value.`
+  `This is from Vecdo, the app, not from the user. What you wrote into ${quotedFiles(files)} has something in it that looks like a password, a key or a token. ${NO_SECRET} Then say in one sentence what you took out, without the value, and whether a server has it already: then the user has to make it invalid.`
+
+/** For an agent that wants to push such a text: once a server has it, taking it out helps nobody any more. */
+export const docsBeforePush = (files: readonly string[]): string =>
+  `This is from Vecdo, the app, not from the user. This did not run, because a push would take what you wrote into ${quotedFiles(files)} to a server, and that has something in it, or a commit of it has, that looks like a password, a key or a token. ${NO_SECRET} Then push it.`
 
 /** The same in the chat. */
 export const docsHadSecret = (names: string): string =>
   `What the agent wrote into ${names} looks like a password or a key, so it takes that out.`
 
-/** In the chat, when it is still there after that. */
-export const docsStillHaveSecret = (names: string): string =>
-  `What was written into ${names} still has something in it that looks like a password or a key. Look at it before you push or merge this.`
+/** In the chat, when it is still there after that, or nobody takes it out, like after a Stop. */
+export const docsKeepSecret = (names: string): string =>
+  `What was written into ${names}, or a commit of it, has something in it that looks like a password or a key. Look at it before you push or merge this. When a server has it already, make it invalid.`
 
 /** In the chat, when text alone was changed for the user. */
 export const DOCS_ONLY = 'No checks and no review, because only documents were changed.'

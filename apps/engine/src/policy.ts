@@ -5489,6 +5489,9 @@ export const CHANGED_GIT = 'Run git with hooks or settings that the line changes
 export const UNREADABLE = 'Run a script that Vecdo cannot read first?'
 /** The question about a push that reaches more than the branch of its task, or a server that Vecdo does not know. */
 export const PUSH_ELSEWHERE = 'Push to the server?'
+const PUSH_OVER = 'Push and overwrite what is on the server?'
+/** Whether it takes commits to a server, also where it writes over what that has. */
+export const isPush = ({ category, title }: Concern): boolean => category === 'push' || title === PUSH_OVER
 /** The questions of the rule of gh about the merge of a pull request, also in a script that the line runs. */
 export const MERGE_PULL = 'Merge the pull request?'
 export const MERGES: ReadonlySet<string> = new Set([MERGE_PULL, 'Merge the pull request and delete its branch?'])
@@ -11485,7 +11488,7 @@ const ofGit: Rule = (all, start) => {
         // Said in the question, so that it does not read as if Vecdo could not tell what goes.
         const shared = goes ? undefined : pushTargets(rest, ownBranch(at))?.find((target) => SHARED.test(target))
         return {
-          ...kept(data('Push and overwrite what is on the server?'), goes),
+          ...kept(data(PUSH_OVER), goes),
           ...(shared ? { never: sharedWhy(shared) } : {}),
         }
       }

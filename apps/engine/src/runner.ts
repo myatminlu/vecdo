@@ -122,10 +122,11 @@ import {
   DROPPED_WORDS,
   didNotEnd,
   docsAreWork,
+  docsBeforePush,
   docsGoOn,
   docsHadSecret,
   docsHaveSecret,
-  docsStillHaveSecret,
+  docsKeepSecret,
   dueFollowUp,
   fixesReviewRequest,
   gaveUp,
@@ -192,6 +193,7 @@ import type { OpenHere } from './open-here.ts'
 import type { OwnBranches } from './own-branches.ts'
 import { passedText } from './passed-on.ts'
 import { isInside } from './platform.ts'
+import { concernsOf, isPush } from './policy.ts'
 import type { Brought, Lack, ProjectServices } from './project-services.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
@@ -328,6 +330,8 @@ type Running = {
   rounds?: boolean
   /** What its agent fixes now is the last that the user wants of it, with the one more thing that they told it. */
   isLast?: boolean
+  /** What the turn has changed itself so far, once it is known what was there before. */
+  changed?: () => Promise<ChangedIn[] | null>
   /** Its agent has answered and only waits for its commands. */
   resting?: boolean
 }
@@ -345,7 +349,10 @@ type Stopped = 'user' | 'engine' | 'pause' | 'enough'
 type Gate = Pick<SaidEnough, 'hears' | 'weighs' | 'read' | 'closes' | 'holds' | 'note' | 'stopped' | 'endsAs'>
 
 /** What becomes of the documents of a project that the work of a turn leaves behind (docs-offer.ts). */
-type Docs = Pick<DocsOffers, 'due' | 'isDoing' | 'isText' | 'secretsIn' | 'finds' | 'ends'>
+type Docs = Pick<
+  DocsOffers,
+  'due' | 'isDoing' | 'isWriting' | 'began' | 'isText' | 'secretsIn' | 'finds' | 'ends' | 'stops'
+>
 
 /** The agent that writes the title of a chat. */
 type Titling = { chatId: string; family: Family; run: AgentRun | null; done: Promise<void> }
@@ -1240,6 +1247,8 @@ export class Runner {
         if (instead) return { allowed: false, message: instead.message }
         const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
+        const leaks = readOnly ? null : await this.#leaksInPush(turn, command, paths, folder, shell)
+        if (leaks) return { allowed: false, message: leaks }
         return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded)
       },
     }
@@ -2385,7 +2394,9 @@ export class Runner {
     const { input: prepared, trees: own } = await this.#prepare(turn, workspaceId, input, start)
     // A task that goes on after a pause is checked and reviewed for all it changed since the turn that was paused
     // first: the checks and reviews that the pause stopped run again, and what the agent did before it is not left out.
-    const trees = (await this.#sincePause(turn, running, workspaceId)) ?? own
+    const trees = (await this.#sinceBegan(turn, running, workspaceId)) ?? own
+    const changed = () => this.#changedIn(turn, workspaceId, trees)
+    if (!input.readOnly) running.changed = changed
     const ready = await this.#withKept(turn, running, prepared)
     const keepEnv = async () => {
       if (input.readOnly || this.#isBot(turn.chatId)) return
@@ -2412,10 +2423,11 @@ export class Runner {
       Object.assign(running, { stoppedBy: null, clock: null, isLast: false })
       end = { type: 'turn.finished' }
     }
-    const changed = () => this.#changedIn(turn, { workspaceId, folders, trees })
     /** What becomes of the documents that the work leaves behind, once the turn has ended (docs-offer.ts). */
     let offer: Found = null
     let hasDue = false
+    /** Nobody has looked for keys in what its agent wrote last into them. */
+    let isUnseen = true
     for (;;) {
       // What they wrote then opens it again, or not: only then the checks and the review begin, after that is done. Nor do
       // they for what its agent did besides an answer, when what they wrote to work that they had stopped only asks something.
@@ -2434,7 +2446,13 @@ export class Runner {
           if (finished() && gated) end = await this.#gate(turn, running, ready, place)
           if (finished()) end = await this.#reviewed(turn, running, ready, place)
         }
-        if (finished()) end = await this.#withoutSecretsInDocs(turn, running, ready, changed)
+      }
+      // Also where the user had ended the work, and let its agent do only this.
+      if (finished() && (isChecked || this.#docs?.isDoing(turn.chatId))) {
+        end = await this.#withoutSecretsInDocs(turn, running, ready)
+        isUnseen = false
+      }
+      if (isChecked) {
         await this.#untilRead(turn.id, running)
         isChecked = !isEnough()
       }
@@ -2468,11 +2486,15 @@ export class Runner {
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? ready.account.id)
       const session = this.#sessionOf(turn, account.family)
       const meanwhile = { account, session, text: writtenMeanwhile(texts), attachments: [] }
+      isUnseen = true
       end = await this.#agents(turn, running, { ...this.#now(turn, ready), ...meanwhile })
     }
+    // What was cut off, or that the user ended, nobody may look at any more, also when it goes on one day.
+    if (isUnseen && end !== 'engine' && !running.left) this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
     // Stopped or paused with something that its agent has not read is not done, also when the agent was: it goes on with
     // that after Resume or a restart, or gets it with the next message.
     if (finished() && running.stoppedBy && isUnread()) end = running.stoppedBy
+    const isOver = finished() || end === 'user'
     // What they stopped stays so, also where this turn only answered them.
     if (finished()) end = this.#enough?.endsAs(turn) ?? end
     // Nothing of an ended turn may still use a tool.
@@ -2482,6 +2504,7 @@ export class Runner {
     if (running.left) return
     this.#learn(turn, workspaceId)
     if (finished()) this.#docs?.ends(turn, offer)
+    else if (isOver) this.#docs?.stops(turn.chatId)
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
     this.#end(turn, running, end)
     await this.#context.refresh(workspaceId).catch((error) => {
@@ -2516,11 +2539,13 @@ export class Runner {
 
   /**
    * The files of a task that goes on after a pause as they were before the turn that was paused first, so that the
-   * checks and the review see all that it changed since then. `null` for any other turn, and when they were not kept.
+   * checks and the review see all that it changed since then. So are those of one that goes on with the documents that the
+   * user let it bring up to date. `null` for any other turn, and when they were not kept.
    */
-  async #sincePause(turn: Turn, running: Running, workspaceId: string): Promise<Trees | null> {
-    if (!running.resumes) return null
-    const first = this.#pausedSince(running.resumes.from)
+  async #sinceBegan(turn: Turn, running: Running, workspaceId: string): Promise<Trees | null> {
+    const docs = this.#store.findTurn(this.#docs?.began(turn.chatId) ?? '')
+    const first = docs ?? (running.resumes && this.#pausedSince(running.resumes.from))
+    if (!first || first.id === turn.id) return null
     const trees = await this.#workspaces.saved(workspaceId, first.id).catch(() => null)
     if (trees) this.#baseHeads.set(turn.id, first.head)
     return trees
@@ -2721,32 +2746,51 @@ export class Runner {
    * No document gets a password or a key: what an agent wrote into them for the user without asking what, nobody else may
    * have looked at. It takes out what the engine finds, and what is there after that is told.
    */
-  async #withoutSecretsInDocs(
-    turn: Turn,
-    running: Running,
-    input: TurnInput,
-    changed: () => Promise<ChangedIn[] | null>,
-  ): Promise<End> {
-    const find = async () => (await this.#docs?.secretsIn(turn, changed, input.readOnly)) ?? []
-    const found = await find()
-    if (found.length === 0 || running.stoppedBy) return running.stoppedBy ?? { type: 'turn.finished' }
-    this.#inRound(turn, running)
-    this.#notice(turn, docsHadSecret(docsNames(found)))
-    const end = await this.#goesOnWith(turn, running, input, docsHaveSecret(found))
-    const still = await find()
-    if (still.length > 0) this.#notice(turn, docsStillHaveSecret(docsNames(still)), true)
+  async #withoutSecretsInDocs(turn: Turn, running: Running, input: TurnInput): Promise<End> {
+    const found = await this.#secretsInDocs(turn)
+    let end: End = { type: 'turn.finished' }
+    if (found.length > 0 && !running.stoppedBy) {
+      this.#inRound(turn, running)
+      this.#notice(turn, docsHadSecret(docsNames(found)))
+      end = await this.#goesOnWith(turn, running, input, docsHaveSecret(found))
+      this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
+    } else this.#saySecretsInDocs(turn, found)
     return running.stoppedBy ?? end
+  }
+
+  /** The documents in which the agent of a turn wrote something like a password or a key for the user, as it is now. */
+  async #secretsInDocs(turn: Turn): Promise<string[]> {
+    const changed = this.#running.get(turn.id)?.changed
+    return (changed && (await this.#docs?.secretsIn(turn, changed, this.#headBefore(turn)))) ?? []
+  }
+
+  #saySecretsInDocs(turn: Turn, found: readonly string[]): void {
+    if (found.length > 0) this.#notice(turn, docsKeepSecret(docsNames(found)), true)
+  }
+
+  /** What an agent hears in place of a push with which a password or a key in such a document would reach a server. */
+  async #leaksInPush(
+    turn: Turn,
+    command: string,
+    folders: string[],
+    folder?: string,
+    shell?: Dialect,
+  ): Promise<string | null> {
+    if (!this.#docs?.isWriting(turn.chatId)) return null
+    if (!concernsOf(command, folders, folder, 0, false, shell).some(isPush)) return null
+    const found = await this.#secretsInDocs(turn)
+    return found.length > 0 ? docsBeforePush(found) : null
   }
 
   /**
    * What a turn has changed itself in each folder, without what came with a merge of another branch, like main, which is
    * not the agent's work. `null` when it cannot be told, like when the files could not be kept.
    */
-  async #changedIn(turn: Turn, { workspaceId, folders, trees }: Place): Promise<ChangedIn[] | null> {
+  async #changedIn(turn: Turn, workspaceId: string, trees: Trees | null): Promise<ChangedIn[] | null> {
     if (!trees) return null
     try {
       const all: ChangedIn[] = []
-      for (const { repository, name, path, branch } of folders) {
+      for (const { repository, name, path, branch } of this.#workspaces.folders(workspaceId)) {
         const start = trees.get(repository)
         const to = await this.#workspaces.tree(workspaceId, repository)
         if (!start || to === start) continue
@@ -3188,9 +3232,14 @@ export class Runner {
     start: string,
     repository: string | null,
   ): Promise<{ tree: string; merged: boolean }> {
-    const own = this.#baseHeads.has(turn.id) ? this.#baseHeads.get(turn.id) : this.#store.findTurn(turn.id)?.head
-    const head = repository === null ? (own ?? null) : null
+    const head = repository === null ? this.#headBefore(turn) : null
     return this.#workspaces.ownBase(workspaceId, start, head, repository).catch(() => ({ tree: start, merged: false }))
+  }
+
+  /** The commit on which the own folder of a task was when what this turn does began. */
+  #headBefore(turn: Turn): string | null {
+    const known = this.#baseHeads.get(turn.id)
+    return (known === undefined ? this.#store.findTurn(turn.id)?.head : known) ?? null
   }
 
   /** `afresh`: only what was found green on files that were all read again, for a merge that nobody is asked about. */

@@ -889,7 +889,7 @@ class App {
       // Never one that is not typed so: enter would take it, and a "yes" begins something.
       complete: (prefix) =>
         DocsAnswer.options
-          .filter((answer) => answer.startsWith(prefix))
+          .filter((answer) => prefix && answer.startsWith(prefix))
           .map((value) => ({ value, label: value, description: DOCS_ANSWERS[value].means })),
     },
     {

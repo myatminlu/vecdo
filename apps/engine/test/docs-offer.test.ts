@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   type AgentEvent,
@@ -47,6 +47,8 @@ const README = { files: ['README.md'], what: WHAT }
 interface Does {
   files?: Record<string, string>
   say?: string
+  /** What it does once these are written, like a commit. */
+  does?: (input: TurnInput) => unknown
   /** It ends only when it is stopped. */
   hangs?: true
 }
@@ -69,6 +71,8 @@ async function world(
     reads = [] as string[],
     prepare = (_repository: string) => {},
     others = [] as string[],
+    /** Whether what they write to work that they stopped asks for work there. */
+    wants = 'no' as 'yes' | 'no',
   } = {},
 ) {
   const told: TurnInput[] = []
@@ -78,7 +82,7 @@ async function world(
     run(input) {
       let it: Does
       if (input.instructions === ENOUGH_INSTRUCTIONS) it = { say: reads.shift() ?? 'Nobody told me.' }
-      else if (input.instructions === ASKED_INSTRUCTIONS) it = { say: says('no', 'They only thank.') }
+      else if (input.instructions === ASKED_INSTRUCTIONS) it = { say: says(wants, 'By their words.') }
       else if (input.readOnly) {
         reviews++
         it = { say: 'VERDICT: OK' }
@@ -87,7 +91,7 @@ async function world(
         const next = runs.shift() ?? { say: answer('Nothing to do.') }
         it = typeof next === 'function' ? next(input) : next
       }
-      const { files = {}, say = 'Done.', hangs } = it
+      const { files = {}, say = 'Done.', does, hangs } = it
       const { promise: stopped, resolve: stop } = Promise.withResolvers<void>()
       return {
         stop,
@@ -97,6 +101,7 @@ async function world(
             mkdirSync(dirname(join(input.cwd, name)), { recursive: true })
             writeFileSync(join(input.cwd, name), text)
           }
+          await does?.(input)
           if (hangs) await stopped
           yield { type: 'text.delta', text: say }
           yield { type: 'turn.finished' }
@@ -329,6 +334,23 @@ test('what is no document of the project is never offered, and of a list only wh
   expect(docs?.what).not.toContain('sk-ant')
 })
 
+test('a document that git would leave out is not offered before it is there either', async () => {
+  const shop = await world(
+    [{ ...FEATURE, say: answer('The export is there.', { files: ['build/out.md'], what: WHAT }) }],
+    {
+      prepare: (repository) => writeFileSync(join(repository, '.gitignore'), 'build/\n'),
+    },
+  )
+  expect((await shop.asks('Export the orders as CSV.')).docs).toBeUndefined()
+})
+
+test('work ends as finished also where git cannot tell which documents it leaves behind', async () => {
+  const shop = await world([{ ...FEATURE, does: ({ cwd }) => rmSync(join(cwd, '.git'), { recursive: true }) }])
+  const chat = await shop.asks('Export the orders as CSV.')
+  expect(chat.status).toBe('finished')
+  expect(chat.docs).toBeUndefined()
+})
+
 // ---- The answers ----
 
 test('a yes writes it on the branch of the task, as words of Vecdo, and text alone brings no checks and no review', async () => {
@@ -435,26 +457,29 @@ test('a project that was removed and added again has nothing set for its documen
 // ---- What must never be in a document ----
 
 const KEY = `sk-ant-api03-${'Ab3xK9'.repeat(8)}`
+const LEAKS: Does = { files: { 'README.md': `# Shop\n\nUse ${KEY}\n` }, say: answer('Written.') }
+const CLEANS: Does = { files: { 'README.md': '# Shop\n\nUse <your key>\n' }, say: answer('I took it out.') }
+/** What the user reads where a key stays in a document, and what its agent reads that has to take it out. */
+const KEEPS = 'has something in it that looks like a password or a key'
+const TAKE_OUT = 'has something in it that looks like a password, a key or a token'
 
 test('what looks like a key goes back to the agent once, and the user hears of it only when it is still there', async () => {
-  const leaks = { files: { 'README.md': `# Shop\n\nUse ${KEY}\n` }, say: answer('Written.') }
-  const clean = { files: { 'README.md': '# Shop\n\nUse <your key>\n' }, say: answer('I took it out.') }
-  const good = await world([FEATURE, leaks, clean])
+  const good = await world([FEATURE, LEAKS, CLEANS])
   await good.asks('Export the orders as CSV.')
   await good.replies('yes')
   await good.over()
   expect(good.told[2]?.text).toContain('looks like a password, a key or a token')
   expect(good.told[2]?.text).not.toContain(KEY)
   expect(good.told).toHaveLength(3)
-  expect(good.notices().filter((text) => text.includes('still has something'))).toEqual([])
+  expect(good.notices().filter((text) => text.includes(KEEPS))).toEqual([])
 
-  const bad = await world([FEATURE, leaks, { say: answer('It is only an example.') }])
+  const bad = await world([FEATURE, LEAKS, { say: answer('It is only an example.') }])
   await bad.asks('Export the orders as CSV.')
   await bad.replies('yes')
   await bad.over()
   // It is asked once, and not again and again.
   expect(bad.told).toHaveLength(3)
-  const last = bad.events.findLast(({ event }) => event.type === 'notice' && event.text.includes('still has'))?.event
+  const last = bad.events.findLast(({ event }) => event.type === 'notice' && event.text.includes(KEEPS))?.event
   expect(last).toMatchObject({ needsYou: true })
   expect(JSON.stringify(last)).not.toContain(KEY)
 })
@@ -470,6 +495,80 @@ test('a key that stood there before the turn is not taken for one of its agent',
   await shop.asks('Export the orders as CSV.')
   await shop.replies('yes')
   await shop.over()
+  expect(shop.told).toHaveLength(2)
+})
+
+test('a key goes back to the agent also in work that the user had ended, where nothing else is looked at', async () => {
+  const shop = await world([FEATURE, LEAKS, CLEANS])
+  await shop.asks('Export the orders as CSV.')
+  await shop.client().request('chat.enough', { id: shop.chatId, on: true })
+  await shop.replies('yes')
+  await shop.over()
+  expect(shop.told[2]?.text).toContain(TAKE_OUT)
+  expect(shop.told).toHaveLength(3)
+  expect((await shop.now()).enough).toBeDefined()
+  expect(shop.notices().filter((text) => text.includes(KEEPS))).toEqual([])
+})
+
+test('one that was written before a restart cut the turn off is not taken for older than the documents', async () => {
+  const shop = await world([FEATURE, { ...LEAKS, hangs: true }, { say: answer('It was written already.') }, CLEANS])
+  await shop.asks('Export the orders as CSV.')
+  await shop.replies('yes')
+  await vi.waitFor(() => expect(readFileSync(join(shop.cwd, 'README.md'), 'utf8')).toContain(KEY), { timeout: 20_000 })
+  await shop.restart()
+  await vi.waitFor(async () => expect((await shop.now()).status).toBe('finished'), { timeout: 30_000 })
+  expect(shop.told[3]?.text).toContain(TAKE_OUT)
+  expect(shop.told).toHaveLength(4)
+})
+
+test('after a Stop the user hears of it, and what they let the agent write is over: the next work asks again', async () => {
+  const more = { files: { 'src/b.ts': 'b\n' }, say: answer('More.', { files: ['docs/b.md'], what: 'The other view' }) }
+  const shop = await world([FEATURE, { ...LEAKS, hangs: true }, more], { wants: 'yes' })
+  await shop.asks('Export the orders as CSV.')
+  await shop.replies('yes')
+  await vi.waitFor(() => expect(readFileSync(join(shop.cwd, 'README.md'), 'utf8')).toContain(KEY), { timeout: 20_000 })
+  await shop.client().request('turn.stop', { id: (await shop.now()).lastTurn?.id ?? '' })
+  await shop.over()
+  const said = shop.events.filter(({ event }) => event.type === 'notice' && event.text.includes(KEEPS))
+  expect(said).toMatchObject([{ event: { needsYou: true } }])
+  expect(shop.told).toHaveLength(2)
+  expect((await shop.asks('Also in the other view.')).docs).toMatchObject({ files: ['docs/b.md'] })
+})
+
+test('no push takes one to a server, also not in a commit after which it was taken out', async () => {
+  const pushes: unknown[] = []
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
+  const push = async ({ cwd, permit }: TurnInput) => {
+    const branch = git(cwd, 'branch', '--show-current').toString().trim()
+    pushes.push(await permit(`git push origin ${branch}`))
+  }
+  const commit = (cwd: string, text: string) => {
+    writeFileSync(join(cwd, 'README.md'), text)
+    git(cwd, 'commit', '--quiet', '-am', 'README')
+  }
+  const does = async (input: TurnInput) => {
+    commit(input.cwd, `# Shop\n\nUse ${KEY}\n`)
+    await push(input)
+    commit(input.cwd, '# Shop\n\nUse <your key>\n')
+    await push(input)
+    git(input.cwd, 'reset', '--quiet', '--soft', 'HEAD~2')
+    commit(input.cwd, '# Shop\n\nUse <your key>.\n')
+    await push(input)
+  }
+  const shop = await world([FEATURE, { does, say: answer('Written.') }], {
+    prepare: (repository) => {
+      const server = temporaryFolder()
+      execFileSync('git', ['init', '--quiet', '--bare', server], { stdio: 'pipe' })
+      git(repository, 'remote', 'add', 'origin', server)
+    },
+  })
+  await shop.asks('Export the orders as CSV.')
+  await shop.replies('yes')
+  await shop.over()
+  const refused = { allowed: false, message: expect.stringContaining('out of each commit that has it') }
+  expect(pushes).toEqual([refused, refused, expect.objectContaining({ allowed: true })])
+  expect(JSON.stringify(pushes)).not.toContain(KEY)
+  // Nothing is left of it, so nobody is asked to take it out.
   expect(shop.told).toHaveLength(2)
 })
 
