@@ -780,6 +780,21 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   expect(await handedAt()).toEqual(expect.any(Number))
 })
 
+test('turned off while it is still being turned on, Vecdo Bot is off: the engine does one after the other', async () => {
+  // On this rests "Turn on" of its setup, when the connection ended before the engine said that the bot is on
+  // (`turn-on.ts` of the app).
+  const app = await connect((await start()).engine)
+  const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+  const [, off] = await Promise.all([
+    app.request('bot.switch', { on: true, answers: true, ...places }),
+    app.request('bot.switch', { on: false, ...places }),
+  ])
+  // Its chat is there, so the first one was done to its end before.
+  expect(off).toMatchObject({ on: false, chatId: places.chatId })
+  expect(await app.request('bot.get', {})).toMatchObject({ on: false })
+  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ on: false })
+})
+
 test('what a request grants comes from its own words, and a signature covers exactly that', () => {
   const id = randomUUID()
   expect(covers('project.access', { id, access: 'full' })).toEqual([{ what: `access ${id}`, value: 'full' }])

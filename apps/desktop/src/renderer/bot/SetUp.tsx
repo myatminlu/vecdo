@@ -69,8 +69,11 @@ export function SetUpBot({
 
   /** After a press that failed. It can be on all the same, because only the answer was lost. */
   const look = (why: string) =>
-    settle(client).then(
-      (on) => setPress(on ? 'on' : { why }),
+    settle(client, ids.current).then(
+      (bot) => {
+        if (bot) state.heardBot(bot)
+        setPress(bot?.on ? 'on' : { why })
+      },
       () => setPress('lost'),
     )
   const start = (draft: Draft) => {

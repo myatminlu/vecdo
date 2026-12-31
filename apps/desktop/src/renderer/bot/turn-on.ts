@@ -8,12 +8,15 @@ import { changesOf, type Draft } from './setup.ts'
 
 type Client = Pick<EngineClient, 'request'>
 type Choices = ReturnType<typeof changesOf>
+/** Of the chat of the bot, which the engine makes the first time. */
+type Ids = Pick<Params<'bot.switch'>, 'projectId' | 'workspaceId' | 'chatId'>
 
 /**
- * What the settings had before a press whose end nobody knows yet, as far as that press writes them. Only in the memory of
- * this window: the app signs what is given back, so it must never come from a file that somebody else can write.
+ * A press whose end nobody knows yet: what the settings had before it, as far as it writes them, and whether the engine
+ * may still be at it. Only in the memory of this window: the app signs what is given back, so it must never come from a
+ * file that somebody else can write.
  */
-let owed: Choices | null = null
+let owed: { before: Choices; isAtIt: boolean } | null = null
 
 /** Whether nobody knows yet how the last press ended, so that it has to be looked at first (`settle`). */
 export const isUnsettled = (): boolean => owed !== null
@@ -29,44 +32,57 @@ const set = async (client: Client, choices: Choices): Promise<void> => {
 }
 
 /**
- * Keeps the choices and turns the bot on, and gives how the bot is then. `ids`: of its chat, which the engine makes the
- * first time. The same ones for each try, so that a second one makes no second chat. After an error `settle` says how it
- * ended.
+ * Keeps the choices and turns the bot on, and gives how the bot is then. `ids`: the same ones for each try, so that a
+ * second one makes no second chat. After an error `settle` says how it ended.
  */
-export async function turnOn(
-  client: Client,
-  { draft, ids }: { draft: Draft; ids: Pick<Params<'bot.switch'>, 'projectId' | 'workspaceId' | 'chatId'> },
-): Promise<VecdoBot> {
+export async function turnOn(client: Client, { draft, ids }: { draft: Draft; ids: Ids }): Promise<VecdoBot> {
   // From the engine itself, because the window can be a moment behind, like after its connection came back: what is taken
   // for there already is not written, and then the bot would be on without it.
   const { vecdoBot: own } = await client.request('settings.get', {})
   const changes = changesOf(own, draft)
-  owed = before(own, changes)
+  const press = { before: before(own, changes), isAtIt: false }
+  owed = press
   await set(client, changes).catch((error: unknown) => {
     // What the engine refused changed nothing, so nothing has to be given back.
     if (!isLost(error)) owed = null
     throw error
   })
-  const bot = await client.request('bot.switch', { on: true, ...ids, answers: draft.answers })
+  const bot = await client
+    .request('bot.switch', { on: true, ...ids, answers: draft.answers })
+    .catch((error: unknown) => {
+      press.isAtIt = isLost(error)
+      throw error
+    })
   owed = null
   return bot
 }
 
 /**
- * After a press that failed: whether the bot is on all the same, because only the answer was lost. Where it is not, the
- * settings get back what they had. Fails while the engine cannot be reached, and then nobody knows it yet.
+ * After a press that failed: how the bot is, which can be on all the same, because only the answer was lost. Where it is
+ * not, the settings get back what they had. `null`: nothing was left open. Fails while the engine cannot be reached, and
+ * then nobody knows it yet.
  */
-export async function settle(client: Client): Promise<boolean> {
-  if (!owed) return false
-  const { on } = await client.request('bot.get', {})
-  if (!on)
-    await set(client, owed).catch((error: unknown) => {
-      // What the engine refuses it refuses the next time too, like an account that was removed meanwhile.
-      if (isLost(error)) throw error
-    })
+export async function settle(client: Client, ids: Ids): Promise<VecdoBot | null> {
+  const press = owed
+  if (!press) return null
+  let bot = await client.request('bot.get', {})
+  if (!bot.on) {
+    // Turning it on takes the engine a moment, like to make its chat. It does one switch after the other, so once it has
+    // done this one that press is over. Else the bot could get on right after its settings are given back, and work on
+    // other accounts than the user saw.
+    if (press.isAtIt) bot = (await unlessRefused(client.request('bot.switch', { on: false, ...ids }))) ?? bot
+    await unlessRefused(set(client, press.before))
+  }
   owed = null
-  return on
+  return bot
 }
+
+/** What the engine refuses it refuses the next time too, like an account that was removed meanwhile. */
+const unlessRefused = <T>(request: Promise<T>): Promise<T | undefined> =>
+  request.catch((error: unknown) => {
+    if (isLost(error)) throw error
+    return undefined
+  })
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 

@@ -93,6 +93,9 @@ function world({
   const holds = new Map<string, Promise<void>>()
   /** The connection of this window ended. */
   let away = false
+  /** What turning the bot on still waits for, like for its chat, and the last switch: it does one after the other. */
+  let works: Promise<void> | undefined
+  let switching: Promise<unknown> = Promise.resolve()
   let engine: PlayedEngine
   const settingsNow = () => ({ ...SETTINGS, ...state.settings, vecdoBot: state.own }) as unknown as Settings
   const botNow = (): VecdoBot => {
@@ -126,16 +129,20 @@ function world({
       return settingsNow()
     },
     'bot.switch': ({ on, workspaceId, chatId }, tell) => {
-      const isFirst = state.ids.chatId === null
-      if (isFirst) state.ids = { projectId, workspaceId: String(workspaceId), chatId: String(chatId) }
-      state.on = Boolean(on)
-      if (isFirst) {
-        const { workspace, chat } = itsTask()
-        tell({ kind: 'workspace', workspace })
-        tell({ kind: 'chat', chat })
-      }
-      // How the bot is the engine tells all windows only a second later (`tells`), and the one that asked in its answer.
-      return botNow()
+      switching = switching.then(async () => {
+        if (on) await works
+        const isFirst = on && state.ids.chatId === null
+        if (isFirst) state.ids = { projectId, workspaceId: String(workspaceId), chatId: String(chatId) }
+        state.on = Boolean(on)
+        if (isFirst) {
+          const { workspace, chat } = itsTask()
+          tell({ kind: 'workspace', workspace })
+          tell({ kind: 'chat', chat })
+        }
+        // How the bot is the engine tells all windows only a second later (`tells`), and the one that asked in its answer.
+        return botNow()
+      })
+      return switching
     },
     'account.pause': ({ id, pause }, tell) => change(String(id), { pause } as Partial<Account>, tell),
     // What a sign-in needs. It waits for the browser until the test brings the user back.
@@ -171,14 +178,12 @@ function world({
     await holds.get(method)
     const failure = fails.get(method)
     fails.delete(method)
-    const ends = () => {
-      away = failure?.error === LOST
-      throw failure?.error
-    }
-    if (failure && !failure.done) ends()
-    // Of what the engine did as the connection ended, the window hears nothing.
-    const result = await does[method]?.(params, (one) => !failure && engine.tells(one))
-    return failure ? ends() : result
+    if (failure) away = failure.error === LOST
+    if (failure && !failure.done) throw failure.error
+    // Of what the engine does while the connection is away, the window hears nothing.
+    const result = does[method]?.(params, (one) => !away && engine.tells(one))
+    if (failure) throw failure.error
+    return result
   }
   const connect = () => {
     away = false
@@ -192,6 +197,12 @@ function world({
     ...{ state, heard, connect, change },
     /** The next request of this kind fails. `done`: the engine did it all the same, and only its answer was lost. */
     fail: (method: string, error: Error, done = false) => void fails.set(method, { error, done }),
+    /** Turning the bot on takes the engine until what this gives is called. */
+    takesTime: () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      works = promise
+      return resolve
+    },
     /** Requests of this kind get no answer before what this gives is called. */
     hold: (method: string) => {
       const { promise, resolve } = Promise.withResolvers<void>()
@@ -277,6 +288,9 @@ const rowOf = (label: string) => {
 const begin = (view: View) => press(SET_UP, view.holder)
 const isInItsChat = (view: View) =>
   dialog() === null && view.composer() !== null && document.activeElement === view.editor()
+/** Where the sidebar has the bot. Only once: its chat is never one of the tasks. */
+const botRows = (view: View) =>
+  buttonsOf(view.holder).flatMap((one) => nameOf(one)?.match(/^(Vecdo Bot|This computer).*/)?.[0] ?? [])
 
 // ---- From each place where it opens to the chat of the bot ----
 
@@ -337,12 +351,10 @@ test('four presses and nothing to choose: what can be told is chosen, and the en
   expect(has(SET_UP, document)).toBe(false)
   expect(at.turns()).toEqual([])
   // At once, before the engine tells all windows: until then its chat would stand in the list as a task.
-  const rows = () =>
-    buttonsOf(view.holder).flatMap((one) => nameOf(one)?.match(/^(Vecdo Bot|This computer).*/)?.[0] ?? [])
-  const alone = rows()
+  const alone = botRows(view)
   expect(alone).toEqual([expect.stringMatching(/^Vecdo Bot\. /)])
   await act(async () => at.tells())
-  expect(rows()).toEqual(alone)
+  expect(botRows(view)).toEqual(alone)
 })
 
 test('what the user chooses is what the bot has: fewer accounts, its own one with an effort, and no answers for them', async () => {
@@ -712,6 +724,33 @@ test('the connection ends in the middle: once it is back Vecdo looks how it ende
   await settle()
   expect(dialog()).not.toBeNull()
   await view.connects(at.connect())
+  await settle()
+  expect(at.state).toMatchObject({ on: true, own: { logins: ['Personal', 'Work'] } })
+  expect(isInItsChat(view)).toBe(true)
+})
+
+test('the engine is still at it when the connection is back: the bot never gets on with other accounts than were seen', async () => {
+  const at = world({ accounts: [account('Work', 38), account('Personal', 11)], own: { logins: ['Personal'] } })
+  const view = await open(at)
+  await begin(view)
+  await pick('Work')
+  await press('Continue')
+  await press('Continue')
+  const ends = at.takesTime()
+  at.fail('bot.switch', LOST, true)
+  await press('Turn on')
+  await settle()
+  await view.connects(at.connect())
+  await settle()
+  // The bot is off, but not for sure yet: nothing is said, and nothing is given back that it would then get on with.
+  expect(line()).toBe('The connection to the engine was lost. Once it is back, Vecdo looks whether the bot is on.')
+  expect(at.state).toMatchObject({ on: false, own: { logins: ['Personal', 'Work'] } })
+  await act(async () => ends())
+  await settle()
+  expect(line()).toBe('It is not turned on: the connection to the engine was lost. Your choices are kept.')
+  expect(at.state).toMatchObject({ on: false, own: { logins: ['Personal'] } })
+  expect(botRows(view)).toHaveLength(1)
+  await press('Try again')
   await settle()
   expect(at.state).toMatchObject({ on: true, own: { logins: ['Personal', 'Work'] } })
   expect(isInItsChat(view)).toBe(true)

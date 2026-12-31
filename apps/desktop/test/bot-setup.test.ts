@@ -439,6 +439,9 @@ const LOST = new Error('The connection to the engine was closed')
 /** An engine that keeps the settings of the bot, whose requests can be refused or lost, before or after it did them. */
 function engine(first: Partial<BotSettings> = {}) {
   const state = { own: own(first), on: false }
+  /** What turning the bot on still waits for, like for its chat, and the last switch: it does one after the other. */
+  let works: Promise<void> | undefined
+  let switching: Promise<unknown> = Promise.resolve()
   /** All that it was asked, but what its settings are, which each press looks at first. */
   const asked: [string, unknown][] = []
   const fails = new Map<string, { error: Error; done: boolean }>()
@@ -448,8 +451,12 @@ function engine(first: Partial<BotSettings> = {}) {
       state.own = { ...state.own, ...vecdoBot }
     },
     'bot.switch': ({ on }: { on: boolean }) => {
-      state.on = on
-      return { on }
+      switching = switching.then(async () => {
+        if (on) await works
+        state.on = on
+        return { on }
+      })
+      return switching
     },
     'bot.get': () => ({ on: state.on }),
   }
@@ -466,12 +473,18 @@ function engine(first: Partial<BotSettings> = {}) {
     ...{ state, asked, client: { request } as never },
     /** The next request of this kind fails. `done`: the engine did it all the same, only its answer was lost. */
     fail: (method: string, error: Error, done = false) => void fails.set(method, { error, done }),
+    /** Turning the bot on takes the engine until what this gives is called. */
+    takesTime: () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      works = promise
+      return resolve
+    },
     methods: () => asked.map(([method]) => method),
   }
 }
 // What is owed lives in the window, so a test never leaves something for the next one.
 afterEach(async () => {
-  await settle(engine().client)
+  await settle(engine().client, IDS)
   expect(isUnsettled()).toBe(false)
 })
 
@@ -501,7 +514,7 @@ test('it does not get on: the settings have again what they had, and nothing els
   const choices = { draft: draft(['Work', 'Personal'], { keys: ['Key'] }), ids: IDS }
   await expect(turnOn(at.client, choices)).rejects.toThrow('No room on the disk')
   expect(isUnsettled()).toBe(true)
-  expect(await settle(at.client)).toBe(false)
+  expect((await settle(at.client, IDS))?.on).toBe(false)
   expect(at.asked.at(-1)).toEqual(['settings.set', { vecdoBot: { logins: ['Personal'] } }])
   expect(at.state).toEqual({ on: false, own: own(before) })
   // The second try is the first one again, with the same ids, so that there is no second chat.
@@ -531,7 +544,7 @@ test('the choices are refused: nothing was changed, so the bot is not turned on 
   const at = engine({ logins: ['Personal'] })
   at.fail('settings.set', new RequestError('invalid', '"Work" was removed'))
   await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toThrow('removed')
-  expect(await settle(at.client)).toBe(false)
+  expect(await settle(at.client, IDS)).toBeNull()
   expect(at.methods()).toEqual(['settings.set'])
 })
 
@@ -546,19 +559,38 @@ test('the connection is lost at any moment: once it is back Vecdo looks how it e
     await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toBe(LOST)
     // It is still away, and then away once more in the middle.
     at.fail('bot.get', LOST)
-    await expect(settle(at.client)).rejects.toBe(LOST)
+    await expect(settle(at.client, IDS)).rejects.toBe(LOST)
     at.fail('settings.set', LOST)
-    await expect(settle(at.client)).rejects.toBe(LOST)
+    await expect(settle(at.client, IDS)).rejects.toBe(LOST)
     expect(isUnsettled()).toBe(true)
-    expect(await settle(at.client)).toBe(false)
+    expect((await settle(at.client, IDS))?.on).toBe(false)
     expect(at.state).toEqual({ on: false, own: own({ logins: ['Personal'] }) })
   }
   // Only the answer was lost: it is on, and what was chosen stays.
   const at = engine({ logins: ['Personal'] })
   at.fail('bot.switch', LOST, true)
   await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toBe(LOST)
-  expect(await settle(at.client)).toBe(true)
+  expect((await settle(at.client, IDS))?.on).toBe(true)
   expect(at.state).toMatchObject({ on: true, own: { logins: ['Work'] } })
+})
+
+test('the engine is still at it when the connection is back: that press is over before anything is given back', async () => {
+  const at = engine({ logins: ['Personal'] })
+  const ends = at.takesTime()
+  at.fail('bot.switch', LOST, true)
+  await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toBe(LOST)
+  // It says that the bot is off, and would turn it on a moment later: with "Personal", which the user did not see there.
+  const settled = settle(at.client, IDS)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(at.state).toEqual({ on: false, own: own({ logins: ['Work'] }) })
+  ends()
+  expect(await settled).toMatchObject({ on: false })
+  expect(at.asked.slice(2)).toEqual([
+    ['bot.get', {}],
+    ['bot.switch', { on: false, ...IDS }],
+    ['settings.set', { vecdoBot: { logins: ['Personal'] } }],
+  ])
+  expect(at.state).toEqual({ on: false, own: own({ logins: ['Personal'] }) })
 })
 
 test('what cannot be given back, like an account that was removed meanwhile, is not tried again and again', async () => {
@@ -566,7 +598,7 @@ test('what cannot be given back, like an account that was removed meanwhile, is 
   at.fail('bot.switch', new RequestError('internal', 'No'))
   await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toThrow('No')
   at.fail('settings.set', new RequestError('invalid', '"Personal" was removed'))
-  expect(await settle(at.client)).toBe(false)
+  expect((await settle(at.client, IDS))?.on).toBe(false)
   expect(isUnsettled()).toBe(false)
 })
 
