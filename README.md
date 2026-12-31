@@ -328,7 +328,7 @@ A merged pull request says that its work is in the main branch, not that anybody
 
 | Column | What stands there |
 |---|---|
-| **Needs you** | What goes on only with you: first where an agent waits, then what only you can do, then questions. Under them, and not in its number, what is set aside for you while its task goes on, and what a problem stopped. |
+| **Needs you** | What asks you: first where an agent waits, then what only you can do, then questions, then what goes on by itself with what its agent recommends when you do not answer, the next one first. Under them, and not in its number, what is set aside for you while its task goes on, and what a problem stopped. |
 | **Working** | What an agent works on, what Vecdo Bot looks at before you are asked, and what goes on soon. |
 | **Watching** | What goes on by itself, by what it waits for. First the pull requests whose checks passed and that nobody merged yet, at the end what is paused, was stopped or did not begin. |
 | **Done** | What has nothing open, by what became of its pull request. |
