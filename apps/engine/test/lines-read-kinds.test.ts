@@ -50,7 +50,7 @@ const REST = /The rest\.$/
 
 posix('a script that Vecdo reads itself needs nobody and no model, whatever kind it is', async () => {
   const world = await setup({ on: false })
-  world.plan.reads = () => finds(['money'], 'It pays.')
+  world.plan.readers = () => finds(['money'], 'It pays.')
   const disk = await withKinds(world, 'Disk', true)
   await disk.runs(...PLAIN)
   await world.has('Disk', 'finished')
@@ -60,7 +60,7 @@ posix('a script that Vecdo reads itself needs nobody and no model, whatever kind
 
 posix('where it cannot, both models get the script, and what they find nothing in runs without a card', async () => {
   const world = await setup({ on: false })
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   const disk = await withKinds(world, 'Disk', true)
   await disk.runs(...LINES)
   await world.has('Disk', 'finished')
@@ -79,7 +79,7 @@ posix('where it cannot, both models get the script, and what they find nothing i
 
 posix('what is the user’s in one of them is a card, and the rest of the work goes on after it', async () => {
   const world = await setup({ on: false })
-  world.plan.reads = ({ text }) =>
+  world.plan.readers = ({ text }) =>
     text.includes('df -h') ? finds() : finds(['money'], 'It pays the bill of the shop.')
   const disk = await withKinds(world, 'Disk', true)
   await disk.runs(...LINES)
@@ -98,7 +98,7 @@ posix('what is the user’s in one of them is a card, and the rest of the work g
 
 posix('a script for a server that only looks there is written into the line, and then nobody is asked', async () => {
   const world = await setup({ on: false })
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   const disk = await withKinds(world, 'Disk', true)
   await disk.runs(SERVER, 'ssh shop-1 docker ps', 'ssh shop-1 df -h')
   await world.has('Disk', 'finished')
@@ -110,7 +110,7 @@ posix('a script for a server that only looks there is written into the line, and
 
 posix('with full permission the guard holds them, and for a server the words of the user are enough', async () => {
   const world = await free()
-  world.plan.reads = () => finds(['elsewhere'], 'It starts the container web on shop-1.')
+  world.plan.readers = () => finds(['elsewhere'], 'It starts the container web on shop-1.')
   const shop = await withKinds(world, 'Shop')
   shop.writes('docker start "$1"\n', 'look.sh')
   await shop.runs(...PLAIN, ...LINES, SERVER)
@@ -131,7 +131,7 @@ posix('with full permission the guard holds them, and for a server the words of 
 posix('where nothing holds them they are read too, and only what is the user’s is a card', async () => {
   const world = await setup({ on: false })
   await world.client().request('project.access', { id: world.project.id, access: 'full' })
-  world.plan.reads = ({ text }) => (text.includes('df -h') ? finds(['money'], 'It pays the bill.') : finds())
+  world.plan.readers = ({ text }) => (text.includes('df -h') ? finds(['money'], 'It pays the bill.') : finds())
   const shop = await withKinds(world, 'Shop')
   await shop.runs(...LINES, ...PLAIN)
   const [first = '', ...others] = LINES
@@ -150,7 +150,7 @@ posix('where nothing holds them they are read too, and only what is the user’s
 posix('with full permission there too they run as the user let them, and no model reads', async () => {
   const world = await free()
   await world.client().request('project.access', { id: world.project.id, access: 'full' })
-  world.plan.reads = () => finds(['money'], 'It pays the bill.')
+  world.plan.readers = () => finds(['money'], 'It pays the bill.')
   const shop = await withKinds(world, 'Shop')
   await shop.runs(...PLAIN, ...LINES)
   await world.has('Shop', 'finished')

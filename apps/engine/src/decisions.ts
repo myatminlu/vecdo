@@ -749,16 +749,17 @@ export class Decisions {
     const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null, words?: SaidSo) => {
       // Done now, however it was allowed, it waits for the user no more.
       this.#store.settleRun(turn.chatId, detail, at)
+      const used = () => this.#store.usedSince({ chatId: turn.chatId, detail, folder: at }, since, 'guard', true)
       await this.#local?.before(turn.chatId, reached, taken)
       const databases = await this.#keepDatabases(turn, detail, taken, goes)
-      // It was read, or allowed, as it stood then. What it runs may be another thing by now.
+      // It was read, or allowed, as it stood then. What it runs may be another thing by now: then nothing of it is done.
       if ([read, late].some((look) => look?.still() === false)) {
+        for (const id of used()) this.#store.changeAside(id, { state: 'open' })
         if (words) this.#words?.goesNot(turn, detail)
         return again()
       }
       const told = this.#passed(turn, line, { asked, folder: at, backup: kept ?? databases.first, words })
-      const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: at }, since, 'guard', true)
-      return allowedWith(databases.tell(told), used)
+      return allowedWith(databases.tell(told), used())
     }
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }

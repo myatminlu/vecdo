@@ -46,7 +46,7 @@ const asked = async ({ asked: waits }: World) => (await waits())[0]
 
 posix('what both have read and found nothing in runs without a card, and is read once', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   await runs(READ, READ)
   await world.has('Disk', 'finished')
   expect(await toldOf(world, disk.id)).toMatchObject({ told: 0, ran: 2 })
@@ -75,7 +75,7 @@ posix('what both have read and found nothing in runs without a card, and is read
 
 posix('what both find is one card that says what it does, and an answer to it counts once', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = () => finds(['money'], 'It pays the bill of the shop.')
+  world.plan.readers = () => finds(['money'], 'It pays the bill of the shop.')
   await runs(READ, READ)
   const card = {
     ...{ title: 'Pay, or move money?', detail: READ, chatId: disk.id, status: 'waiting' },
@@ -96,7 +96,7 @@ posix('what both find is one card that says what it does, and an answer to it co
 
 posix('a deploy may be let go for the task, as where Vecdo finds it itself', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = () => finds(['elsewhere'], 'It starts the shop anew.')
+  world.plan.readers = () => finds(['elsewhere'], 'It starts the shop anew.')
   await runs(READ)
   const card = await asked(world)
   expect(card).toMatchObject({ category: 'deploy', title: 'Change what runs or is stored elsewhere?' })
@@ -119,7 +119,7 @@ posix('all that both find is asked, also what only one of them names beside it',
       ? finds(['elsewhere', 'files'], 'It starts the shop anew and empties the folder Documents.')
       : finds(['elsewhere'], 'It starts the shop anew.')
   const { world, runs } = await chat({})
-  world.plan.reads = ({ model }) => both(model)
+  world.plan.readers = ({ model }) => both(model)
   await runs(READ)
   const card = await asked(world)
   expect([card, ...(card?.also ?? [])].map((one) => one?.title).toSorted()).toEqual([
@@ -140,7 +140,7 @@ posix('all that both find is asked, also what only one of them names beside it',
 posix('what the user refused no reader lets go, in these words or others, until they write there', async () => {
   const { world, disk, runs } = await chat({})
   const other = 'T=sh; $T go.sh'
-  world.plan.reads = ({ text }) => (text.includes('T=sh') ? finds() : finds([], 'It may be anything.', false))
+  world.plan.readers = ({ text }) => (text.includes('T=sh') ? finds() : finds([], 'It may be anything.', false))
   // Told once, and then asked as it stands. The same script behind other words both find nothing in.
   await runs(READ, READ, other, other)
   for (const detail of [READ, other, other]) {
@@ -160,7 +160,7 @@ posix('what the user refused no reader lets go, in these words or others, until 
 
 posix('what the words say that a script gets no reader takes away', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   const line = 'S=sh; $S go.sh "gh pr merge 5 --squash"'
   await runs(line, line)
   expect(await asked(world)).toMatchObject({ detail: line })
@@ -172,7 +172,7 @@ posix('what the words say that a script gets no reader takes away', async () => 
 /** What both say of the next line, but only after the user has done something meanwhile. */
 function both({ plan, lines }: World, says: string, meanwhile: () => Promise<unknown>) {
   const [reads, before] = [gate(), lines().length]
-  plan.reads = () =>
+  plan.readers = () =>
     async function* () {
       await reads.opened
       yield { type: 'text.delta', text: says }
@@ -223,7 +223,7 @@ posix('what the user starts elsewhere while a line is read changes nothing of wh
 posix('where the policy finds it itself too, a yes is one to what its script was then', async () => {
   const { world, disk, runs } = await chat({})
   const line = 'sh go.sh && gh pr merge 3 --squash'
-  world.plan.reads = () => finds(['shared'], 'It prints 1 and merges pull request 3.')
+  world.plan.readers = () => finds(['shared'], 'It prints 1 and merges pull request 3.')
   await runs(line)
   const first = await asked(world)
   expect(first).toMatchObject({ title: MERGE_PULL, consequence: expect.stringContaining('It prints 1 and merges') })
@@ -236,7 +236,7 @@ posix('where the policy finds it itself too, a yes is one to what its script was
 
 posix('why something is the user’s is said of that, whatever its kind has in common with others', async () => {
   const { world, runs } = await chat({})
-  world.plan.reads = () => finds(['people'], 'It mails the customers of the shop.')
+  world.plan.readers = () => finds(['people'], 'It mails the customers of the shop.')
   await runs(READ)
   const card = await asked(world)
   expect(card).toMatchObject({ title: 'Send something to people?', authority: { why: expect.any(String) } })
@@ -248,7 +248,7 @@ posix('what they let a task do from their list goes on where the AI says the sam
   const world = await unasked()
   const { plan } = world
   let says = 'It starts the shop anew.'
-  plan.reads = () => finds(['elsewhere'], says)
+  plan.readers = () => finds(['elsewhere'], says)
   const shop = await withScript(world, 'Shop')
   await world.start(shop.id, `run ${READ}`)
   const row = await rowOf(world, READ)
@@ -272,7 +272,7 @@ posix('what they let a task do from their list goes on where the AI says the sam
 
 posix('what they cannot tell its agent writes more plainly before anybody is asked', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = () => finds([], 'It may empty a folder that it gets from a file.', false)
+  world.plan.readers = () => finds([], 'It may empty a folder that it gets from a file.', false)
   await runs(READ, READ)
   // The same once more is decided as it stands, and who decides it reads what they made of it.
   const card = await asked(world)
@@ -288,7 +288,7 @@ posix('what they cannot tell its agent writes more plainly before anybody is ask
   expect((await askedOf(world, disk.id)).length).toBe(1)
   // Told so, an agent writes a line of which nobody has to ask, or one that is read.
   const other = await withScript(world, 'Other', { computer: true })
-  world.plan.reads = ({ text }) => (text.includes('T=sh') ? finds() : finds([], 'It may be anything.', false))
+  world.plan.readers = ({ text }) => (text.includes('T=sh') ? finds() : finds([], 'It may be anything.', false))
   await world.start(other.id, together(`run ${READ}`, 'run T=sh; $T go.sh'))
   await afterTurns(world, other.id, 1)
   expect(await toldOf(world, other.id)).toMatchObject({ told: 1, ran: 1 })
@@ -298,7 +298,7 @@ posix('what they cannot tell its agent writes more plainly before anybody is ask
 posix('of a script for a server only that something changes there is left to ask', async () => {
   const { world, disk, runs } = await chat({})
   disk.writes('docker start "$1"\n')
-  world.plan.reads = () => finds(['elsewhere'], 'It starts the container web on shop-1.')
+  world.plan.readers = () => finds(['elsewhere'], 'It starts the container web on shop-1.')
   const line = "ssh shop-1 'bash -s -- web' < go.sh"
   await runs(line)
   const card = await asked(world)
@@ -324,7 +324,7 @@ posix('of a script for a server only that something changes there is left to ask
 
 posix('what its turn made on a server it may take away, and nothing that is called alike', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = () => finds(['elsewhere'], 'It starts a container.')
+  world.plan.readers = () => finds(['elsewhere'], 'It starts a container.')
   const id = 'a1b2c3d4e5f6'.repeat(6).slice(0, 64)
   const makes = 'ssh shop-1 docker run -d --name try-1 redis:8'
   await runs(
@@ -348,7 +348,7 @@ posix('what its turn made on a server it may take away, and nothing that is call
 
 posix('what ran outside the guard may have changed something there, so nothing is its own after that', async () => {
   const { world, disk } = await chat({})
-  world.plan.reads = () => finds(['elsewhere'], 'It changes a container.')
+  world.plan.readers = () => finds(['elsewhere'], 'It changes a container.')
   const id = 'a1b2c3d4e5f6'.repeat(6).slice(0, 64)
   const makes = 'ssh shop-1 docker run -d --name try-1 redis:8'
   const takes = `ssh shop-1 docker rm -f ${id}`
@@ -370,7 +370,7 @@ posix(
   async () => {
     const { world, disk, runs } = await chat({})
     const merge = 'gh pr merge 3 --squash'
-    world.plan.reads = () => finds(['shared'], 'It merges pull request 3 of the shop.')
+    world.plan.readers = () => finds(['shared'], 'It merges pull request 3 of the shop.')
     await runs(merge)
     expect(await asked(world)).toMatchObject({
       ...{ title: MERGE_PULL, detail: merge },
@@ -380,7 +380,7 @@ posix(
     await world.has('Disk', 'finished')
     expect((await toldOf(world, disk.id)).told).toBe(0)
     // A text that only has these words in it.
-    world.plan.reads = () => finds()
+    world.plan.readers = () => finds()
     const text = 'echo "gh pr merge 3" > "$F"; sh "$F"'
     await runs(text, text)
     expect(await asked(world)).toMatchObject({ detail: text })
@@ -398,7 +398,7 @@ const away: Record<string, Script | string> = {
 for (const [how, says] of Object.entries(away))
   posix(`${how} nothing runs by that, and the rest of the work goes first`, async () => {
     const { world, disk, runs } = await chat({})
-    world.plan.reads = () => says
+    world.plan.readers = () => says
     await runs(READ, 'ls', READ)
     const card = await asked(world)
     expect(card).toMatchObject({ title: 'Run a script that Vecdo cannot read first?', detail: READ })
@@ -412,7 +412,7 @@ for (const [how, says] of Object.entries(away))
 
 posix('a login that the user paused, or that has nothing left, reads nothing', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   await world.start(disk.id, 'Hello')
   await world.has('Disk', 'finished')
   const pause = { from: Date.now(), until: null }
@@ -432,7 +432,7 @@ posix('a login that the user paused, or that has nothing left, reads nothing', a
 
 posix('an API key pays for no reading, and all is as it was', async () => {
   const { world, disk } = await chat({})
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   await world.key()
   await world.start(disk.id, `run ${READ}`, 'Key')
   expect(await asked(world)).toMatchObject({ title: 'Run a script that Vecdo cannot read first?' })
@@ -441,7 +441,7 @@ posix('an API key pays for no reading, and all is as it was', async () => {
 
 posix('in a folder that nobody says its agent says it first', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   await runs(`${READ} — in: ?`, `cd ${disk.folder} && ${READ} — in: ?`)
   await world.has('Disk', 'finished')
   const { said, told, ran } = await toldOf(world, disk.id)
@@ -452,7 +452,7 @@ posix('in a folder that nobody says its agent says it first', async () => {
 
 posix('what changed while it was read, or while its card waited, is asked as it is then', async () => {
   const { world, disk, runs } = await chat({})
-  world.plan.reads = ({ model }) => {
+  world.plan.readers = ({ model }) => {
     if (model === 'opus') disk.writes('print 2\n')
     return finds()
   }
@@ -462,7 +462,7 @@ posix('what changed while it was read, or while its card waited, is asked as it 
   await world.answer(PERMISSION.no)
   await world.has('Disk', 'finished')
 
-  world.plan.reads = () => finds(['money'], 'It pays the bill of the shop.')
+  world.plan.readers = () => finds(['money'], 'It pays the bill of the shop.')
   await runs(READ)
   const first = await asked(world)
   expect(first).toMatchObject({ title: 'Pay, or move money?' })
@@ -476,7 +476,7 @@ posix('what changed while it was read, or while its card waited, is asked as it 
 posix('Stop ends the reading, and nothing runs', async () => {
   const { world, disk, runs } = await chat({})
   let stops = 0
-  world.plan.reads = () =>
+  world.plan.readers = () =>
     async function* (_, stopped) {
       yield { type: 'text.delta', text: '{' }
       await stopped
@@ -496,7 +496,7 @@ posix('Stop ends the reading, and nothing runs', async () => {
 posix('who wants to be asked before each such script still is, and reads what they said of it', async () => {
   const askBefore = { push: true, publish: true, branch: false, backedUp: false, unread: true }
   const { world, runs } = await chat({ settings: { askBefore } })
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   await runs(READ)
   expect(await asked(world)).toMatchObject({
     title: 'Run a script that Vecdo cannot read first?',
@@ -508,20 +508,20 @@ posix('with Full access, where nothing holds a script, it is read too, and files
   const world = await setup({ on: false })
   await world.client().request('project.access', { id: world.project.id, access: 'full' })
   const shop = await withScript(world, 'Shop')
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   await world.start(shop.id, `run ${READ}`)
   await world.has('Shop', 'finished')
   expect(await askedOf(world, shop.id)).toEqual([])
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: READ, by: 'read' }])
   shop.writes('print 2\n')
-  world.plan.reads = () => finds(['files'], 'It empties the folder Documents.')
+  world.plan.readers = () => finds(['files'], 'It empties the folder Documents.')
   await world.start(shop.id, `run ${READ}`)
   expect(await asked(world)).toMatchObject({ title: 'Change or delete files outside the task?', category: 'data' })
 })
 
 posix('in the guard of a project nobody waits for a reader, and all runs as before', async () => {
   const world = await setup({ on: false })
-  world.plan.reads = () => finds(['money'], 'It pays.')
+  world.plan.readers = () => finds(['money'], 'It pays.')
   const shop = await withScript(world, 'Shop')
   await world.start(shop.id, together(`run ${READ}`, 'run pnpm test', 'run rm -rf build'))
   await world.has('Shop', 'finished')
@@ -534,7 +534,7 @@ posix(
   'a task of Vecdo Bot is read for with what the user keeps of its login, and not after text from outside',
   async () => {
     const world = await setup({ answers: true, bot: { keep: 30 } })
-    world.plan.reads = () => finds()
+    world.plan.readers = () => finds()
     const shop = await withScript(world, 'Shop')
     await world.client().request('bot.hand', { workspaceId: shop.workspaceId, to: true })
     await world.start(shop.id, `run ${READ}`)

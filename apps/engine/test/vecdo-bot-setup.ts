@@ -267,7 +267,7 @@ export async function setup({
     /** What the independent check says the next times: its words, or a script. */
     checks: [] as (string | Script)[],
     /** What each of the two says who read a line before anybody is asked about it. Without it nobody reads any. */
-    reads: null as ((input: TurnInput) => string | Script) | null,
+    readers: null as ((input: TurnInput) => string | Script) | null,
   }
   const answering = (text: string) => {
     const next = IS_ASKED.test(text) ? plan.answers.shift() : undefined
@@ -279,7 +279,7 @@ export async function setup({
   const adapter: AgentAdapter = {
     ...echo,
     keyPattern: /^sk-test-/,
-    readers: () => (plan.reads ? ['sonnet', 'opus'] : null),
+    readers: () => (plan.readers ? ['sonnet', 'opus'] : null),
     async check(account) {
       const used = plan.used.get(account.label) === undefined ? 20 : plan.used.get(account.label)
       const week = (model: string | null, usedPercent: number) => ({
@@ -302,7 +302,7 @@ export async function setup({
           ? (plan.signed.shift() ?? plan.owner.shift())
           : undefined
       const asked = input.once
-        ? saying(plan.reads?.(input) ?? 'Nobody told me.')
+        ? saying(plan.readers?.(input) ?? 'Nobody told me.')
         : isCheck(input)
           ? saying(plan.checks.shift() ?? 'Nobody told me.')
           : input.onlyHub
@@ -596,7 +596,7 @@ export async function windowOf(client: EngineClient) {
   return cards
 }
 
-/** What one says who read a line (`plan.reads`): what of the list it does, and that in a sentence. Nothing at first. */
+/** What one says who read a line (`plan.readers`): what of the list it does, and that in a sentence. Nothing at first. */
 export const finds = (does: string[] = [], what = '', sure = true) => JSON.stringify({ does, sure, what })
 
 /** What the independent check says of what the user asked for in these words of theirs, which it copies. */

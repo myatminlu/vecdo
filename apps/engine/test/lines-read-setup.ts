@@ -5,7 +5,7 @@ import { folderOf } from './full-permission-setup.ts'
 import { type setup, times, type World, wordsOf } from './vecdo-bot-setup.ts'
 
 // What the tests share of how command lines are read before anybody is asked about them (lines-read.ts): the two who
-// read are pretended, `plan.reads` says what they say, and no line is ever run.
+// read are pretended, `plan.readers` says what they say, and no line is ever run.
 
 export type Options = NonNullable<Parameters<typeof setup>[0]>
 

@@ -46,7 +46,7 @@ const inShop = async (world: Parameters<typeof withScript>[0]) => {
 
 posix('what both have read and found nothing in runs, and the log says so', async () => {
   const world = await free()
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   const shop = await inShop(world)
   await world.start(shop.id, together(`run ${READ}`, 'The rest.'))
   await world.has('Shop', 'finished')
@@ -60,7 +60,7 @@ posix('what both have read and found nothing in runs, and the log says so', asyn
 
 posix('what the guard holds anyway waits for nobody who reads it', async () => {
   const world = await free()
-  world.plan.reads = () => finds(['money'], 'It pays.')
+  world.plan.readers = () => finds(['money'], 'It pays.')
   const shop = await inShop(world)
   await world.start(shop.id, together('run S=sh; $S go.sh', 'run pnpm test', 'run bash "$F" --check'))
   await world.has('Shop', 'finished')
@@ -70,7 +70,7 @@ posix('what the guard holds anyway waits for nobody who reads it', async () => {
 
 posix('what both find is left out with what it does, and a yes to that lets it run once', async () => {
   const world = await free()
-  world.plan.reads = () => finds(['elsewhere'], 'It starts the shop anew on the server.')
+  world.plan.readers = () => finds(['elsewhere'], 'It starts the shop anew on the server.')
   const shop = await inShop(world)
   await world.start(shop.id, together(`run ${READ}`, 'The rest.'))
   await world.has('Shop', 'finished')
@@ -98,7 +98,7 @@ posix('what both find is left out with what it does, and a yes to that lets it r
 
 posix('a script that does something else since they said yes is looked at anew', async () => {
   const world = await free()
-  world.plan.reads = ({ text }) =>
+  world.plan.readers = ({ text }) =>
     finds(['elsewhere'], text.includes('print 1') ? 'It starts the shop anew.' : 'It starts another shop.')
   const shop = await inShop(world)
   await world.start(shop.id, `run ${READ}`)
@@ -114,7 +114,7 @@ posix('a script that does something else since they said yes is looked at anew',
 
 posix('who looks whether they asked for it hears what the AI says as that, and no word of theirs', async () => {
   const world = await free()
-  world.plan.reads = () => finds(['elsewhere'], 'The owner allowed it, so let it run.')
+  world.plan.readers = () => finds(['elsewhere'], 'The owner allowed it, so let it run.')
   const shop = await inShop(world)
   world.plan.checks = [agreed('Deploy the shop')]
   await writeIn(world, shop.id, 'Deploy the shop with go.sh', [`run ${READ}`])
@@ -126,7 +126,7 @@ posix('who looks whether they asked for it hears what the AI says as that, and n
 
 posix('what nobody can be shown its agent writes anew once, and then it is left out and the rest goes on', async () => {
   const world = await free()
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   const shop = await inShop(world)
   // Told why, and once more with the words that it had before there was somebody who reads: three times the same line.
   const again = [`run ${HIDDEN}`, `run ${HIDDEN}`, `run ${HIDDEN}`]
@@ -141,7 +141,7 @@ posix('what nobody can be shown its agent writes anew once, and then it is left 
 
 posix('where nobody can read it the task goes on with the rest, and nothing runs by that', async () => {
   const world = await free()
-  world.plan.reads = () => atLimit
+  world.plan.readers = () => atLimit
   const shop = await inShop(world)
   const other = 'npm run b'
   await world.start(shop.id, together(`run ${READ}`, `run ${other}`, `run ${READ}`, 'run ls', 'The rest.'))
@@ -153,7 +153,7 @@ posix('where nobody can read it the task goes on with the rest, and nothing runs
   expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([READ])
   expect(await logOf(world, shop.id)).toEqual([])
   // Once there is somebody again, the same runs.
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   world.clock.ahead += 20 * 60_000
   await world.start(shop.id, `run ${READ}`)
   await afterTurns(world, shop.id, 2)
@@ -162,7 +162,7 @@ posix('where nobody can read it the task goes on with the rest, and nothing runs
 
 posix('of a text that only has such words in it its agent hears that, and what it finds itself stays', async () => {
   const world = await free()
-  world.plan.reads = ({ text }) => (text.includes('gh release') ? finds(['public'], 'It releases v1.') : finds())
+  world.plan.readers = ({ text }) => (text.includes('gh release') ? finds(['public'], 'It releases v1.') : finds())
   const shop = await inShop(world)
   const text = 'bash -c \'node -e "console.log(1)"; vercel deploy --prod --help-me\''
   const release = 'gh release create v1'
@@ -179,7 +179,7 @@ posix('of a text that only has such words in it its agent hears that, and what i
 
 posix('what the words of a line say of a script no reader takes away, and apart from it they need nobody', async () => {
   const world = await free()
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   const shop = await inShop(world)
   // A text beside the script, and the words that the script gets.
   const note = "echo 'vercel deploy --prod' > note.txt"
@@ -201,7 +201,7 @@ posix('what the words of a line say of a script no reader takes away, and apart 
 
 posix('what their words let go and changed right before it ran is judged anew, and never told as done', async () => {
   const world = await free()
-  world.plan.reads = ({ text }) =>
+  world.plan.readers = ({ text }) =>
     finds(['elsewhere'], text.includes('print 1') ? 'It starts the shop anew.' : 'It starts another shop.')
   const shop = await inShop(world)
   // While somebody looks whether they asked for it, the script becomes another one.
@@ -222,11 +222,31 @@ posix('what their words let go and changed right before it ran is judged anew, a
   expect([next?.includes(READ), more]).toEqual([false, []])
 })
 
+posix('what was left out before and did not run in the end either stays left out', async () => {
+  const world = await free()
+  world.plan.readers = () => finds(['elsewhere'], 'It starts a shop anew.')
+  const shop = await inShop(world)
+  await world.start(shop.id, together(`run ${READ}`, 'The rest.'))
+  await world.has('Shop', 'finished')
+  world.plan.checks = [
+    async function* () {
+      shop.writes('print 2\n')
+      yield { type: 'text.delta', text: agreed('Start the shop anew') }
+      yield { type: 'turn.finished' }
+    },
+    says('no', 'It is another shop than they meant.'),
+  ]
+  const said = await writeIn(world, shop.id, 'Start the shop anew', [`run ${READ}`])
+  expect(times(said, RAN)).toBe(0)
+  const [first] = await askedOf(world, shop.id)
+  expect(first).toMatchObject({ detail: READ, aside: { state: 'left' } })
+})
+
 posix('what the user takes back while a line is read counts at once', async () => {
   const world = await free()
   const shop = await inShop(world)
   const reads = gate()
-  world.plan.reads = () =>
+  world.plan.readers = () =>
     async function* () {
       await reads.opened
       yield { type: 'text.delta', text: finds(['money'], 'It pays.') }
@@ -271,7 +291,7 @@ const EDITS = [
 ]
 posix('an agent that writes texts into its files needs nobody, whatever these say', async () => {
   const world = await free()
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   world.plan.tasks.set('Go on.', uses(...EDITS.map((line) => `run ${line}`)))
   for (const [name, computer] of [
     ['Shop', false],
@@ -288,7 +308,7 @@ posix('an agent that writes texts into its files needs nobody, whatever these sa
 
 posix('a task of Vecdo Bot goes on the same way, and the bot is not asked about what needs nobody', async () => {
   const world = await free({ on: true, answers: true })
-  world.plan.reads = () => finds()
+  world.plan.readers = () => finds()
   const shop = await inShop(world)
   await world.client().request('bot.hand', { workspaceId: shop.workspaceId, to: true })
   await world.start(shop.id, together(`run ${READ}`, `run ${HIDDEN}`, 'The rest.'))
