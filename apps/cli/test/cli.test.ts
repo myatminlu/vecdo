@@ -182,12 +182,15 @@ test('everything that works is paused with one command, and goes on with another
   expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
   expect((await vecdo('tasks')).output).toMatch(/ask-one-yes +paused.*Go on with what is paused: vecdo resume/s)
 
-  // One of them by its name: everything else stays held, until all of it is resumed.
+  // One of them by its name: everything else stays held, until all of it is resumed. It is asked again what it had asked
+  // before, so it does not work yet, and the answer says so.
   const first = (await vecdo('resume', 'ask-one-yes')).output
-  expect(first).toContain('Going on: ask-one-yes.')
+  expect(first).toContain('ask-one-yes goes on later: It waits for your answer.')
+  expect(first).not.toContain('Going on:')
   expect(first).toContain('Everything else is still held, like follow-ups and automations. End that: vecdo resume')
   const rest = (await vecdo('resume')).output
-  expect(rest).toContain('Going on: ask-two-yes.')
+  expect(rest).toContain('ask-two-yes goes on later: It waits for your answer.')
+  expect(rest).not.toContain('ask-one-yes')
   expect(rest).not.toContain('still held')
   // The questions are back, and the tasks go on with the answers.
   await vi.waitFor(bothWait, { timeout: SLOW_MS, interval: 300 })
@@ -202,7 +205,8 @@ test('everything that works is paused with one command, and goes on with another
   await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
   expect((await vecdo('pause', 'ask-one-yes')).output).toMatch(/^Paused: ask-one-yes\. One question is kept\.\n/)
   await one
-  expect((await vecdo('continue', 'ask-one-yes')).output).toContain('Going on: ask-one-yes.')
+  const again = (await vecdo('continue', 'ask-one-yes')).output
+  expect(again).toContain('ask-one-yes goes on later: It waits for your answer.')
   await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
 }, 150_000)
 
