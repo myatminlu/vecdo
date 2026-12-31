@@ -1,19 +1,9 @@
 import { wordsShown } from './databases.ts'
 import { commandsInCode, SAME } from './full-permission-lines.ts'
 import { folded, isOf, lettersOf, nextOf, setOf, wordsIn } from './letters.ts'
-import { runnerCommand, runs } from './policy.ts'
-import {
-  type Call,
-  callsIn,
-  cmdLine,
-  type Dialect,
-  ownWords,
-  powerShellRuns,
-  programOf,
-  SHELLS,
-  shellRuns,
-} from './shell.ts'
-import { assignmentOf, hasGap, optionOf } from './shell-words.ts'
+import { MAX_LINE, runnerCommand, runs } from './policy.ts'
+import { type Call, callsIn, cmdLine, type Dialect, ownWords, powerShellRuns, SHELLS, shellRuns } from './shell.ts'
+import { assignmentOf, hasGap, optionOf, plainProgramOf } from './shell-words.ts'
 import { slashed } from './windows-paths.ts'
 
 // All programs that a line starts, each with its own words, however they stand in it: behind sudo or env -S, as what npx,
@@ -49,9 +39,15 @@ export interface Unread extends Pick<Started, 'isApart' | 'isElsewhere' | 'isMay
 export type Found = Started | Unread
 export const isUnread = (one: Found): one is Unread => 'unread' in one
 
-/** So many lines in one another somebody still oversees, and so many letters all of them may have together. */
+/**
+ * So many lines in one another somebody still oversees. All that stand in one command may have as many letters together as
+ * the longest line that Vecdo reads: so one of them is always read, and what comes after that is told as not read.
+ */
 const MOST_LINES = 3
-const MOST_READ = 500_000
+const MOST_READ = MAX_LINE
+/** A line or a command that is no longer than this is kept while the text around it is read, where many are the same. */
+const SHORT = 500
+const MOST_KEPT = 5_000
 
 /** Programs that take their words as a text, of which nothing runs. */
 const TEXTS = setOf('echo printf print test [ [[ grep egrep fgrep rg ag write-host write-output say gh glab')
@@ -82,11 +78,11 @@ const ENDS_OF_CODE = ['.js', '.cjs', '.mjs']
 
 /** The one name of a program, however it is called: by its path, its package or its image, with a version or without. */
 export function itsName(word: string): string {
-  const given = folded(programOf(word))
+  const given = folded(plainProgramOf(word))
   // As deno has the packages of npm.
   const name = given.startsWith('npm:') ? given.slice(4) : given
-  const plain = name.slice(0, nextOf(name, BEHIND_NAME, 1))
-  const end = ENDS_OF_CODE.find((one) => plain.endsWith(one))
+  const plain = name.includes('@') || name.includes(':') ? name.slice(0, nextOf(name, BEHIND_NAME, 1)) : name
+  const end = plain.includes('.') ? ENDS_OF_CODE.find((one) => plain.endsWith(one)) : undefined
   const own = end === undefined ? plain : plain.slice(0, -end.length)
   return SAME.get(own) ?? CALLED.get(own) ?? own
 }
@@ -128,7 +124,7 @@ function onlyCallOf(text: string): Call | null {
 
 function printedBy(call: Call, most = MOST_PIPES): string | null {
   const { path, args, inner } = runs(ownWords(call))
-  const program = programOf(path)
+  const program = plainProgramOf(path)
   // The same behind another program, like in npx echo … or dotenv -- echo ….
   const [behind] = inner === null ? (runnerCommand(program, [...args])?.commands ?? []) : [onlyCallOf(inner)?.words]
   if (behind && most > 0) return printedBy({ ...call, words: behind, inputs: [], outputs: [] }, most - 1)
@@ -174,28 +170,73 @@ const KNOWS_OPTIONS = setOf('ssh scp sftp rsync mosh ssh-copy-id')
 const withoutValues = (args: readonly string[]): string[] =>
   args.filter((_, n) => !args[n - 1]?.startsWith('-') || args[n - 1] === '--')
 
+/** Whether a command says all that it does by its words: nothing comes into it, and what it prints is of nobody else. */
+export const isAlone = ({ stdin, piped, inside, inputs, outputs }: Call): boolean =>
+  stdin === '' && !piped && !inside && !inputs && !outputs
+
 /** Reads what one line starts. `isKnown`: a program about which who asks wants to know, also where another one may start it. */
 export class Reader {
   readonly #isKnown: (program: string) => boolean
   #left = MOST_READ
+  /** What short lines and commands start, by their words. Who gets it makes a list of its own to add something. */
+  readonly #kept = new Map<string, readonly Found[]>()
 
   constructor(isKnown: (program: string) => boolean) {
     this.#isKnown = (name) => isKnown(name) || SHELLS.has(name) || RUNNERS.has(name) || TAKES_CODE.has(name)
   }
 
-  /** `input`: what comes into the line from around it, which its commands read. */
-  line(text: string, dialect: Dialect, depth: number, how: How, input: Call | null = null): Found[] {
-    if (text.trim() === '') return []
-    this.#left -= text.length
-    if (depth > MOST_LINES || this.#left < 0) return [{ unread: text, ...how }]
-    try {
-      return callsIn(slashed(text), dialect).flatMap((call) => this.call(call, dialect, depth, how, input))
-    } catch {
-      return [{ unread: text, ...how }]
-    }
+  /** The next command of a text begins, and what stands in it has room of its own. */
+  begin(): void {
+    this.#left = MOST_READ
   }
 
-  call(call: Call, dialect: Dialect, depth: number, how: How, input: Call | null = null): Found[] {
+  /** `what`: a line, or the words of a command, which may be one word that looks like a line. */
+  #once(
+    what: string | readonly string[],
+    dialect: Dialect,
+    depth: number,
+    how: How,
+    read: () => readonly Found[],
+  ): readonly Found[] {
+    if (what.length > SHORT) return read()
+    const key = JSON.stringify([what, dialect, depth, how.isApart, how.isElsewhere, how.isMaybe])
+    const known = this.#kept.get(key)
+    if (known) return known
+    const found = read()
+    // Without room for all of it, it is not all that it starts.
+    if (this.#left >= 0 && this.#kept.size < MOST_KEPT) this.#kept.set(key, found)
+    return found
+  }
+
+  /** `input`: what comes into the line from around it, which its commands read. `calls`: these, where they are read already. */
+  line(
+    text: string,
+    dialect: Dialect,
+    depth: number,
+    how: How,
+    input: Call | null = null,
+    calls?: readonly Call[],
+  ): readonly Found[] {
+    if (text.trim() === '') return []
+    const read = (): readonly Found[] => {
+      if (depth > 0) this.#left -= text.length
+      if (depth > MOST_LINES || this.#left < 0) return [{ unread: text, ...how }]
+      try {
+        const all = calls ?? callsIn(slashed(text), dialect)
+        return all.flatMap((call) => this.call(call, dialect, depth, how, input))
+      } catch {
+        return [{ unread: text, ...how }]
+      }
+    }
+    return input === null && depth > 0 ? this.#once(text, dialect, depth, how, read) : read()
+  }
+
+  call(call: Call, dialect: Dialect, depth: number, how: How, input: Call | null = null): readonly Found[] {
+    const read = () => this.#call(call, dialect, depth, how, input)
+    return input === null && isAlone(call) ? this.#once(call.words, dialect, depth, how, read) : read()
+  }
+
+  #call(call: Call, dialect: Dialect, depth: number, how: How, input: Call | null): Found[] {
     const all = dialect === 'sh' ? call.words : call.words.map((word) => word.replaceAll('\\', '/'))
     const own = ownWords(call).length
     const files = all.slice(own)
@@ -209,9 +250,9 @@ export class Reader {
   }
 
   /** What a command prints into a script, or in the place of $( … ), which may run it. */
-  printed(call: Call, depth: number, how: How): Found[] {
+  printed(call: Call, depth: number, how: How): readonly Found[] {
     const { inside, outputs = [], words } = call
-    const files = programOf(words[0] ?? '') === 'tee' ? words.slice(1) : outputs
+    const files = plainProgramOf(words[0] ?? '') === 'tee' ? words.slice(1) : outputs
     const isScript = (file: string) => {
       const name = file.slice(file.lastIndexOf('/') + 1)
       return !name.includes('.') || SCRIPTS.has(folded(name.slice(name.lastIndexOf('.') + 1)))
@@ -222,32 +263,46 @@ export class Reader {
     return text === null ? [] : this.#asLine(text, depth + 1, { ...how, isApart: true, isMaybe: true })
   }
 
-  words(words: readonly string[], input: Call | null, dialect: Dialect, depth: number, how: How): Found[] {
+  /** `ran`: what `runs` says of these words, where somebody asked it already. */
+  words(
+    words: readonly string[],
+    input: Call | null,
+    dialect: Dialect,
+    depth: number,
+    how: How,
+    ran?: ReturnType<typeof runs>,
+  ): Found[] {
     if (depth > MOST_LINES + 1) return [{ unread: words.join(' '), ...how }]
-    const { path, args, env, inner } = runs(words)
+    const { path, args, env, inner } = ran ?? runs(words)
     // What somebody asks about is told by its one name, and all else as it is written.
     const name = itsName(path)
     const itself: Started = {
-      ...{ program: this.#isKnown(name) ? name : programOf(path), path, args, env, ...how },
+      ...{ program: this.#isKnown(name) ? name : plainProgramOf(path), path, args, env, ...how },
       before: path === '' ? words : words.slice(0, Math.max(0, words.length - args.length - 1)),
     }
     const found = [itself, ...this.#behind(itself, inner, input, dialect, depth + 1)]
     // What xargs adds to its words, where the line says that too.
-    const fed = input && itself.before.some((word) => programOf(word) === 'xargs') ? printedTo(input) : null
+    const fed = input && itself.before.some((word) => plainProgramOf(word) === 'xargs') ? printedTo(input) : null
     if (fed === null) return found
     const at = itself.before.findIndex((word) => word.startsWith('-I'))
     const mark = itself.before[at]?.slice(2) || (at < 0 ? undefined : itself.before[at + 1]) || '{}'
-    const isPut = args.some((word) => word.includes(mark))
-    const given = isPut ? args.map((word) => word.replaceAll(mark, fed)) : [...args, ...wordsFrom(fed)]
-    return [
-      ...found,
-      ...this.words(path === '' ? given : [path, ...given], null, dialect, depth + 1, { ...how, isApart: true }),
-    ]
+    const puts = args.reduce((count, word) => count + word.split(mark).length - 1, 0)
+    const apart: How = { ...how, isApart: true }
+    // Put there again and again, a short text makes a line that has no end.
+    if (puts * fed.length > this.#left) return [...found, { unread: wordsShown(words), ...apart }]
+    const given = puts > 0 ? args.map((word) => word.replaceAll(mark, fed)) : [...args, ...wordsFrom(fed)]
+    return [...found, ...this.#handedOn(path === '' ? given : [path, ...given], null, depth + 1, apart)]
+  }
+
+  /** The same of words that another program hands on, which count as the line that they would be. */
+  #handedOn(words: readonly string[], input: Call | null, depth: number, how: How): Found[] {
+    this.#left -= words.reduce((count, word) => count + word.length + 1, 0)
+    return this.#left < 0 ? [{ unread: words.join(' '), ...how }] : this.words(words, input, 'sh', depth, how)
   }
 
   /** What a call runs that names no program of its own, by the line that the policy found in it and by its own words. */
   #inside({ before, env }: Started, inner: string | null, input: Call | null, depth: number, how: How): Found[] {
-    const found = inner === null ? [] : this.line(inner, 'sh', depth, how, input)
+    const found: Found[] = inner === null ? [] : [...this.line(inner, 'sh', depth, how, input)]
     // A value may be a command that a later one runs by its name.
     for (const value of Object.values(env))
       if (hasGap(value)) found.push(...this.#asLine(value, depth, { ...how, isMaybe: true }))
@@ -262,7 +317,13 @@ export class Reader {
   }
 
   /** What a program starts in its turn. */
-  #behind(itself: Started, inner: string | null, input: Call | null, dialect: Dialect, depth: number): Found[] {
+  #behind(
+    itself: Started,
+    inner: string | null,
+    input: Call | null,
+    dialect: Dialect,
+    depth: number,
+  ): readonly Found[] {
     const { program, args, before: _, path: __, env: ___, ...how } = itself
     const apart: How = { ...how, isApart: true }
     if (program === '') return this.#inside(itself, inner, input, depth, apart)
@@ -270,7 +331,7 @@ export class Reader {
     if (program === 'eval') return this.line(args.join(' '), dialect, depth, how, input)
     const name = folded(program)
     if (EVAL_OF_POWERSHELL.has(name)) return this.line(args.join(' '), 'powershell', depth, how)
-    const incoming = (as: Dialect): Found[] => {
+    const incoming = (as: Dialect): readonly Found[] => {
       const text = input && printedTo(input)
       if (text) return this.line(text, as, depth, apart)
       return input?.piped ? [{ unread: `what comes in here: ${shownWith(input)}`, ...apart, isMaybe: true }] : []
@@ -293,7 +354,7 @@ export class Reader {
       return line === null ? incoming('cmd') : this.line(line, 'cmd', depth, apart)
     }
     const commands = runnerCommand(program, [...args])?.commands
-    if (commands) return commands.flatMap((words) => this.words(words, input, 'sh', depth, apart))
+    if (commands) return commands.flatMap((words) => this.#handedOn(words, input, depth, apart))
     if (TEXTS.has(name)) return []
     if (name === 'git' && !args.some((word) => RUNS_OF_GIT.has(word))) {
       // An alias of git that begins with ! is a line for the shell.
@@ -337,36 +398,60 @@ export class Reader {
         (assignmentOf(word) || this.#isKnown(itsName(word)))
       ) {
         if (depth > MOST_LINES) return [...found, { unread: args.slice(n).join(' '), ...how }]
-        return [...found, ...this.words(args.slice(n), input, 'sh', depth, how)]
+        return [...found, ...this.#handedOn(args.slice(n), input, depth, how)]
       }
     }
     return found
   }
 
   /** What a word starts that is a line of its own, where one of its commands is a known program. Any other text is only that. */
-  #asLine(text: string, depth: number, how: How): Found[] {
+  #asLine(text: string, depth: number, how: How): readonly Found[] {
     const found = this.line(text, 'sh', depth, how)
     return found.some((one) => isUnread(one) || this.#isKnown(itsName(one.program))) ? found : []
   }
 }
 
 /** All that a line starts, in the order in which it stands there. */
-export const startedIn = (text: string, dialect: Dialect, isKnown: (program: string) => boolean): Found[] =>
+export const startedIn = (text: string, dialect: Dialect, isKnown: (program: string) => boolean): readonly Found[] =>
   new Reader(isKnown).line(text, dialect, 0, {})
 
 /** The same of one command of it, by its own words: first the program itself, and then what that starts. */
-export const startedBy = (words: readonly string[], call: Call, reader: Reader): Found[] => [
-  ...reader.words(words, call, 'sh', 0, {}),
-  ...reader.printed(call, 0, {}),
-]
+export const startedBy = (
+  words: readonly string[],
+  call: Call,
+  reader: Reader,
+  ran: ReturnType<typeof runs>,
+): Found[] => {
+  reader.begin()
+  return [...reader.words(words, call, 'sh', 0, {}, ran), ...reader.printed(call, 0, {})]
+}
 
-/** Whether something in a line is still open where it ends, like a quote, so that nobody can tell what belongs to it. */
-export function isLeftOpen(text: string): boolean {
-  const mark = 'vecdo-reads-to-here'
+/** What stands behind a text to see whether that is over where it ends. */
+const MARK = 'vecdo-reads-to-here'
+
+/** The calls of a text with something behind it, `null` where that is not one of its own, and so belongs to the text. */
+function callsBefore(text: string): Call[] | null {
   try {
-    const last = callsIn(`${text}\n: ${mark}`).at(-1)
-    return !last || ownWords(last).join(' ') !== `: ${mark}`
+    const calls = callsIn(`${text}\n: ${MARK}`)
+    const last = calls.pop()
+    return last && ownWords(last).join(' ') === `: ${MARK}` ? calls : null
   } catch {
-    return true
+    return null
   }
+}
+
+/**
+ * All that a line starts, and whether something in it is still open where it ends, like a quote, so that nobody can tell
+ * what belongs to it.
+ */
+export function readWhole(
+  text: string,
+  isKnown: (program: string) => boolean,
+): { found: readonly Found[]; isOpen: boolean } {
+  const calls = callsBefore(text)
+  // A text after << that has no end takes in what stands behind it, and of a path of Windows the shell takes the \ away:
+  // then what it starts is read by itself.
+  const isSame = calls !== null && !text.includes('<<') && slashed(text) === text
+  const found = new Reader(isKnown).line(text, 'sh', 0, {}, null, isSame ? calls : undefined)
+  return { found, isOpen: calls === null }
 }

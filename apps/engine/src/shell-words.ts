@@ -1,4 +1,5 @@
 import { ABC, BLANKS, DASHED, DIGITS, endOf, folded, isOf, lettersOf, NAME, nextOf, PLAIN } from './letters.ts'
+import { programOf } from './shell.ts'
 
 // What stands in one word of a command, read from its first letter to its last as a shell reads it: a variable that it
 // sets, an option with its value, and what the shell puts in the place of a part of it. What these do not know they say.
@@ -134,6 +135,10 @@ export function isSpread(word: string): boolean {
   }
   return false
 }
+
+/** What `programOf` says, faster for the many words of a long line that have neither a folder nor an ending. */
+export const plainProgramOf = (word: string): string =>
+  word.includes('/') || word.includes('\\') || word.includes('.') ? programOf(word) : word
 
 /** Whether a word is a line of its own, because the shell that got it kept a gap in it. */
 export const hasGap = (word: string): boolean => nextOf(word, BLANKS) < word.length

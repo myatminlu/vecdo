@@ -52,6 +52,7 @@ import {
   type Input,
   inputsHere,
   isDataFile,
+  isDataName,
   isForData,
   mayRead,
   type ValuesHere,
@@ -60,7 +61,7 @@ import {
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES, withDrive } from './platform.ts'
-import { holdsSecrets, ROOT_CERTIFICATES, secretWords, USES_KEYS } from './secret-paths.ts'
+import { holdsSecrets, namesSecret, ROOT_CERTIFICATES, saysSecret, secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   ASSIGNMENT,
   type Call,
@@ -5983,11 +5984,11 @@ function isBrought(path: string): boolean {
   })
 }
 
+/** The temporary folders of the computer. */
+const temporaryFolders = () => [tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
 /** Whether a path is in a temporary folder of the computer, like /tmp. */
 export function isTemporary(path: string): boolean {
-  return [tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders'].some((folder) =>
-    isInside(path, folder),
-  )
+  return temporaryFolders().some((folder) => isInside(path, folder))
 }
 
 /**
@@ -13093,15 +13094,58 @@ const PACKS_WITH = new Set('cdkfnqvT0123456789')
 /** Programs that write out a database, whatever their other words say. */
 const DUMPS = new Set(['pg_dump', 'mysqldump', 'mariadb-dump', 'mongodump'])
 
-/** Whether a word is the whole name of one file, and none with passwords or keys, also not where a link leads. */
+/** Folders at home in which programs, and Vecdo, keep what is theirs, like sign-ins, beside all that is hidden there. */
+const OF_APPS = new Set(['library', 'appdata', 'vecdo'])
+/** The names on the way from a folder to a file in it, where links lead, `null` for one that is not in it. */
+function namesBelow(path: string, folder: string): string[] | null {
+  const whole = real(path)
+  const parent = [folder, real(folder)].find((each) => whole.startsWith(`${each}${sep}`))
+  return parent === undefined ? null : whole.slice(parent.length + 1).split(sep)
+}
+
+/**
+ * The names on the way to a file from where a task has its data: from one of its folders, a temporary one, or the home
+ * folder of the user, by the innermost of these. `null` in the git of one, in what is hidden or of programs at home, and
+ * anywhere else, where a file may show what a program or the system has, like /proc/self/environ and /dev/fd/3, which Git
+ * Bash has on Windows too.
+ */
+function namesAmongData(path: string, at: Place): string[] | null {
+  const isGit = (name: string) => name.toLowerCase() === '.git'
+  const isHidden = (name: string, n: number) => name.startsWith('.') || (n === 0 && OF_APPS.has(name.toLowerCase()))
+  const places = [
+    ...[...at.workspace, ...temporaryFolders(), placeOf('/tmp', at)].map((folder) => ({ folder, closes: isGit })),
+    { folder: homedir(), closes: isHidden },
+  ]
+  let own: { names: string[]; isClosed: boolean } | undefined
+  for (const { folder, closes } of places) {
+    const names = namesBelow(path, folder)
+    if (names && (!own || names.length < own.names.length)) own = { names, isClosed: names.some(closes) }
+  }
+  return own && !own.isClosed ? own.names : null
+}
+
+/** Whether a file may be of passwords, keys, sign-ins or settings, by the names on the way to it and by its paths. */
+const mayHaveSecrets = (names: readonly string[], paths: readonly string[], at: Place): boolean =>
+  names.some(saysSecret) ||
+  paths.some(
+    (path) => isEnvFile(path) || namesSecret(path) || secretWords([path], at.folder, { onDisk: false }).length > 0,
+  )
+
+/**
+ * Whether a word is the whole name of one file with data, and none with passwords or keys, also not where a link leads:
+ * by its name, by those of the folders on its way, and by where it is.
+ */
 function isNamedFile(word: string, at: Place): boolean {
   const rest = word.startsWith('~/') ? word.slice(2) : word
   if (rest === '' || [...rest].some((letter) => '*?[]{}$`~'.includes(letter))) return false
+  // After cd "$X" a name may be any file.
+  if (at.unsure && rest === word && !isAbsolute(onDrive(word, at))) return false
   const path = placeOf(word, at)
-  if (path.startsWith('/proc/') || path.startsWith('/dev/')) return false
-  return ![word, path, real(path)].some(
-    (name) => isEnvFile(name) || secretWords([name], at.folder, { onDisk: false }).length > 0,
-  )
+  const names = namesAmongData(path, at)
+  if (names === null) return false
+  // Its own name, and that of the file to which it leads.
+  const files = [basename(path), names.at(-1) ?? '']
+  return files.every(isDataName) && !mayHaveSecrets([...files, ...names], [word, path, real(path)], at)
 }
 
 /** Whether what a program prints is known: the dump of a database, or files by their whole names, packed or not. */
@@ -13120,7 +13164,13 @@ const comesFromSource = (call: Call, at: Place): boolean =>
 
 /** Programs that write no file, beside those that only show something. */
 const WRITES_NO_FILE = new Set(['cd', 'mkdir', 'set', 'test', '[', 'date', 'ssh'])
-/** Whether a line writes no file but with what is known, so that a name in it has what stood there before. */
+/** What changes the folder in sh, and whether it names it: only the shell knows where cd -, cd -P x and popd lead. */
+const MOVES = new Set(['cd', 'pushd', 'popd'])
+const namesFolder = ([, name = '-', ...more]: readonly string[]) => more.length === 0 && !'-+'.includes(name.charAt(0))
+/**
+ * Whether a line writes no file but with what is known, and goes only to folders that it names, so that a name in it has
+ * what stood there before.
+ */
 function writesOnlyKnown(line: string, at: Place): boolean {
   let calls: Call[]
   try {
@@ -13132,6 +13182,7 @@ function writesOnlyKnown(line: string, at: Place): boolean {
     const { own } = ownWords(call)
     const [program = ''] = own
     if (DUMPS.has(program) || HANDS_ON.has(program)) return isSource(call, at)
+    if (MOVES.has(program) && !namesFolder(own)) return false
     // H=shop-1 alone, but not PATH=., by which cat may be another program.
     const isGiven = own.every((word) => ASSIGNMENT.test(word) && isHarmlessName(word.split('=')[0] ?? ''))
     const isKnown = isGiven || WRITES_NO_FILE.has(program) || showsAlways(program)
@@ -13172,10 +13223,6 @@ const RSYNC_COPIES = /^(?:(?:-[46hpqtvz]+|--(?:compress|human-readable|partial|p
 /** A path that says itself where it is, in letters that no shell reads otherwise: nothing hidden, and no .. after a name. */
 const PLAIN_PATH =
   /^(?:~\/|\/|(?:\.\.?\/)+)?(?:(?![.=-])[\p{L}\p{M}\p{N}_.@+,=%-]+\/)*(?![.=-])[\p{L}\p{M}\p{N}_.@+,=%-]+$/u
-/** A file that may be settings or a key, or have a password in it, by what it or its folder is called. */
-const SOUNDS_SECRET =
-  /(?:^|[^a-z])(?:pass(?:wd|words?|phrases?)?|pwd|secrets?|tokens?|cred(?:ential)?s?|(?:access|api|auth|deploy|license|master|private|root|secret|ssh)?keys?|keystores?|cert(?:ificate)?s?|private|cookies?|wallets?|vault|ssh|gpg|gnupg|id_(?:rsa|dsa|ecdsa|ed25519)|(?:kube)?conf(?:ig)?s?|settings?|htpasswd|pgpass|(?:git|net|npm|pypi|yarn)rc|cnf|env|tfstate|tfvars)(?:[^a-z]|$)/i
-
 /**
  * The whole path of the one file of this computer that scp or rsync sends. `null` where that is no file with data by what
  * it is called, but settings, a key or whatever may have a password in it, where it is a folder, a pattern, behind a
@@ -13196,7 +13243,7 @@ function oneFileOf(args: readonly string[], at: Place, onlyCopies: RegExp): stri
   const root = roots.find((folder) => isWithin(folder, path))
   const name = root === undefined ? path.replace(/^\/private(?=\/)/, '') : relative(root, path)
   if (!isDataFile(basename(path)) || /(?:^|[\\/])\./.test(name)) return null
-  if (SOUNDS_SECRET.test(name.replace(/([a-z\d])([A-Z])/g, '$1_$2'))) return null
+  if (mayHaveSecrets(name.split(sep), [path], at)) return null
   if (![at.folder, dirname(path)].every((folder) => isOnlyFolders(folder, roots))) return null
   try {
     const there = lstatSync(path, { throwIfNoEntry: false })

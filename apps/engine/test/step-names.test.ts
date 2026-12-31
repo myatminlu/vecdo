@@ -814,6 +814,34 @@ describe('however a command is started', () => {
     30_000,
   )
 
+  it('a command and one word that looks like it are two things, whichever stands there first', () => {
+    const [line, word] = ['fly deploy -a evil', "'fly deploy -a evil'"]
+    for (const both of [`${line}; ${word}`, `${word}; ${line}`, `sh -c "${word}"; sh -c "${line}"`])
+      expect(
+        placesOf(both, own).map(({ text }) => text),
+        both,
+      ).toEqual(['evil'])
+    const code = `node -e 'require("child_process").execSync("fly deploy -a evil")'`
+    for (const start of ['npm exec -c=', 'alias next=', 'make next CMD='])
+      expect(
+        placesOf(`${start}${single(code)}`, own).map(({ text }) => text),
+        start,
+      ).toEqual(['evil'])
+  })
+
+  it('what one command of a script starts is never told of another one, however often they stand there', () => {
+    const told = (...commands: string[]) => {
+      const itself = { command: 'fly deploy', texts: ['./go.sh', [...commands, 'fly deploy'].join('\n')] }
+      return ranIn('./go.sh', [{ category: 'data', title: 'Deploy?', rule: 'fly deploy', itself } as never]).all
+    }
+    const sets = `echo x | xargs dotenv -- env NEXT='firebase use evil' -S 'ls'`
+    const lists = `echo x | xargs dotenv -- env -S 'ls'`
+    expect(told(lists, lists)).toEqual(['fly deploy'])
+    expect(told(sets, lists, lists)).toEqual(told(sets))
+    expect(told(lists, sets, lists)).toEqual(told(sets))
+    expect(told(sets)).not.toEqual(told(lists))
+  })
+
   it('these are all commands, in each kind of quotes, in each of them and in two of them', () => {
     expect(QUOTED.length).toBe(3)
     expect(COMMANDS.length * linesOf('ls').length).toBeGreaterThan(90_000)

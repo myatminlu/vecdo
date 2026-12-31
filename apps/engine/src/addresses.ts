@@ -14,6 +14,7 @@ const withoutBrackets = (host: string): string => (host[0] === '[' && host.at(-1
 
 /** Whether a text looks like the host of a server on the web, like db.example.com, also with the dot of the root behind it. */
 export function isHostName(text: string): boolean {
+  if (!text.includes('.')) return false
   const labels = (text.endsWith('.') ? text.slice(0, -1) : text).split('.')
   const last = labels.pop() ?? ''
   const isLabel = (label: string) => isOf(label, LABEL) && label[0] !== '-' && label.at(-1) !== '-'

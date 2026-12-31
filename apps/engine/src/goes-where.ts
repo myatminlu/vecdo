@@ -151,8 +151,9 @@ interface Said {
 }
 
 const OF_COMMAND = lettersOf([...NAME, ':.'].join(''))
+const HIDES = lettersOf('@')
 function withoutHiding(word: string): string {
-  const plain = word.slice(endOf(word, lettersOf('@')))
+  const plain = word.slice(endOf(word, HIDES))
   return isOf(plain, OF_COMMAND) ? plain : word
 }
 /** The value of a parameter of PowerShell that is joined to its name. */

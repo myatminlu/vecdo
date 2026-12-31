@@ -82,10 +82,10 @@ export function slashed(text: string): string {
   return withDrives(whole.includes('\\') ? turned(whole, leadsOut) : whole)
 }
 
+const OPENS = lettersOf('"\'`')
 /** The same in words that somebody wrote, where on Windows each \ but one before a quote stands in a path. */
 export function slashedWords(said: string): string {
   if (!isWindows || !said.includes('\\')) return slashed(said)
   const parts = said.split('\\')
-  const begins = lettersOf('"\'`')
-  return slashed(parts.map((part, n) => (n === 0 ? part : (begins.has(part[0] ?? '') ? '\\' : '/') + part)).join(''))
+  return slashed(parts.map((part, n) => (n === 0 ? part : (OPENS.has(part[0] ?? '') ? '\\' : '/') + part)).join(''))
 }

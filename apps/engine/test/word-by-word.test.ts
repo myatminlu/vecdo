@@ -1,12 +1,12 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { probe } from '../src/databases.ts'
 import { fateOfLine } from '../src/full-permission.ts'
 import { moreIn } from '../src/full-permission-lines.ts'
 import { concernsOf } from '../src/policy.ts'
-import { temporaryFolder } from './helpers.ts'
-import { ASKED, RUNS } from './word-by-word-lines.ts'
+import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
+import { ASKED, RUNS, sent } from './word-by-word-lines.ts'
 
 // Each kind in all of the ways in which its words may be written: with other options, behind what runs it, and in quotes.
 
@@ -63,4 +63,38 @@ test('a script with a variable in its name counts as each script of the project 
   const written = ['cat a > package.json', 'cat a > "$F"', 'cp a package.json', 'node a.js', 'pnpm pkg set a=b']
   asked.push(...written.map((before) => `${before}; pnpm check:$X`), 'X=$(cat x); pnpm check:$X')
   expect(asked.filter((line) => goes(line, true))).toEqual([])
+})
+
+test('from the home folder of the user goes what is data, and nothing that is hidden or of programs there', () => {
+  const home = temporaryFolder()
+  mkdirSync(join(home, '.ssh'))
+  writeFileSync(join(home, '.ssh/known_hosts'), 'shop-1,203.0.113.7 ssh-ed25519 AAAA\n')
+  for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, home)
+  expect(['~/a.sql', '~/dumps/a.sql.gz'].flatMap(sent).filter((line) => !goes(line, true))).toEqual([])
+  const hidden = [
+    '~/.config/a.csv',
+    '~/.a.csv',
+    '~/shop/.state/a.sql',
+    '~/Library/shop/a.csv',
+    '~/AppData/a.csv',
+    '~/vecdo/logs/a.csv',
+  ]
+  expect(hidden.flatMap(sent).filter((line) => goes(line, true) || goes(line, false))).toEqual([])
+})
+
+notOnWindowsYet('a link counts as the file to which it leads', () => {
+  symlinkSync('/dev/null', join(folder, 'a.csv'))
+  symlinkSync('/etc/hosts', join(folder, 'b.csv'))
+  symlinkSync('/etc', join(folder, 'c'))
+  writeFileSync(join(folder, 'd.csv'), '')
+  symlinkSync(join(folder, 'd.csv'), join(folder, 'e.csv'))
+  writeFileSync(join(folder, 'creds.csv'), '')
+  symlinkSync(join(folder, 'creds.csv'), join(folder, 'f.csv'))
+  // The line names nothing of the folder of keys.
+  mkdirSync(join(folder, '.gnupg'))
+  writeFileSync(join(folder, '.gnupg/a.csv'), '')
+  symlinkSync(join(folder, '.gnupg/a.csv'), join(folder, 'g.csv'))
+  const lines = ['a.csv', './b.csv', 'c/hosts', 'f.csv', 'g.csv'].flatMap(sent)
+  expect(lines.filter((line) => goes(line, true) || goes(line, false))).toEqual([])
+  expect(sent('e.csv').filter((line) => !goes(line, true))).toEqual([])
 })
