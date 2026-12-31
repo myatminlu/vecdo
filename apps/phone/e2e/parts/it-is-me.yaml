@@ -14,5 +14,15 @@ appId: dev.vecdo.phone
     when:
       platform: Android
     commands:
+      - runFlow:
+          when:
+            visible:
+              id: unlock
+          commands:
+            - tapOn:
+                id: unlock
+            - extendedWaitUntil:
+                visible: Unlock Vecdo
+                timeout: 10000
       - inputText: "1234"
       - pressKey: Enter

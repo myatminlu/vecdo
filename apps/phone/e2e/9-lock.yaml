@@ -8,7 +8,10 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
 - scrollUntilVisible:
     element: Open with .*
     timeout: 20000
-- tapOn: Open with .*
+- tapOn:
+    text: Open with .*
+    # An iPhone turns it only where the switch is.
+    point: 92%, 50%
 - runFlow: parts/it-is-me.yaml
 - waitForAnimationToEnd:
     timeout: 2000
@@ -17,6 +20,7 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
 - stopApp
 - launchApp:
     stopApp: false
+- runFlow: parts/not-me.yaml
 - extendedWaitUntil:
     visible:
       id: locked
@@ -43,6 +47,7 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
     optional: true
 - launchApp:
     stopApp: false
+- runFlow: parts/not-me.yaml
 - extendedWaitUntil:
     visible:
       id: locked
