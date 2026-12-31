@@ -211,6 +211,7 @@ import {
   workspaces,
 } from './schema.ts'
 import { hasRefused } from './their-no.ts'
+import type { Mark } from './todo-marks.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
 import { chosenBy, closedFor } from './vecdo-bot-rules.ts'
 import { isOwners, ownWords, typedBy, type Wrote } from './whose-words.ts'
@@ -496,6 +497,11 @@ export interface KnownStep {
   turnId: string | null
   /** The chat said that it is done, which it says once. */
   told: boolean
+  /** What the bot wrote behind it that it waits for, and since when. */
+  mark?: Mark & { since: number }
+  /** By this Vecdo finds the step again for which it waits (`Wait.steps`), and what of that has come last. */
+  id?: string
+  came?: { at: number; what: string }
 }
 
 /** A goal of Vecdo Bot, which stays the same one when the bot names it anew or changes its steps (bot-goals.ts). */
@@ -525,7 +531,7 @@ export interface KnownGoals {
   list: KnownGoal[]
   news: VecdoBot['goalNews']
   /** What a notification still has to tell, because the last one was only a moment ago. */
-  untold: { done: number; untested: number; out: number; stuck: number; dropped: number }
+  untold: { done: number; untested: number; out: number; stuck: number; needs?: number; dropped: number }
 }
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */

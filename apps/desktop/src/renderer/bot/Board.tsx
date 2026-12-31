@@ -6,6 +6,8 @@ import {
   type BotTask,
   isStepOver,
   type Manages,
+  standsInOrder,
+  stepStandsLine,
   type VecdoBot,
 } from '@vecdo/protocol'
 import { type ReactNode, useContext, useState } from 'react'
@@ -17,7 +19,9 @@ import { BotMark } from './BotMark.tsx'
 import { EverythingOnBoard } from './Everything.tsx'
 import { count, Everything } from './everything.ts'
 import { Families } from './Families.tsx'
-import { overOf } from './goals.ts'
+import { StandsMark } from './GoalStands.tsx'
+import { standsOf, standsOfStep } from './goal-stands.ts'
+import { goalCount, goalOver } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
 import {
@@ -241,7 +245,7 @@ export function Board({
         }
       >
         {board.goals.length === 0 && <p className={styles.empty}>Tell it a goal, and its steps stand here.</p>}
-        {keyed(board.goals.map((goal) => ({ text: `goal ${goal.title}`, goal }))).map(({ key, goal }) => {
+        {keyed(goalsInOrder(board.goals).map((goal) => ({ text: `goal ${goal.title}`, goal }))).map(({ key, goal }) => {
           return <Goal key={key} goal={goal} open={open.has(key)} onToggle={() => toggle(key)} onOpen={onOpenTask} />
         })}
       </Part>
@@ -402,12 +406,19 @@ function keyed<T extends { text: string }>(steps: readonly T[]): (T & { key: str
   })
 }
 
+/** What needs the user first, as at the end of the chat, and last what is over, of which the chat has the report. */
+function goalsInOrder(goals: readonly BotGoal[]): BotGoal[] {
+  const isOver = ({ now }: BotGoal) => now?.reported === true
+  const going = goals.filter((goal) => !isOver(goal))
+  return [...standsInOrder(going, (goal) => standsOf(goal).is), ...goals.filter(isOver)]
+}
+
 /**
- * A goal that the bot wrote down, with how many of its steps are done, and the steps when it is opened. A step has its tick
- * from the engine: what nobody tested has another mark, and what is only said to be done has none.
+ * A goal that the bot wrote down, with how it stands and how many of its steps are done, and the steps when it is opened. A
+ * step has its tick from the engine: what nobody tested has another mark, and what is only said to be done has none.
  */
 function Goal({
-  goal: { title, steps },
+  goal,
   open,
   onToggle,
   onOpen,
@@ -417,17 +428,22 @@ function Goal({
   onToggle: () => void
   onOpen: (workspaceId: string) => void
 }) {
+  const { title, steps } = goal
   return (
     <div>
       <button type="button" className={styles.line} aria-expanded={open} title={title} onClick={onToggle}>
+        {goal.now && !goal.now.reported && <StandsMark is={standsOf(goal).is} />}
         <span className={styles.name}>{title}</span>
-        <span className={styles.of}>{overOf({ steps })}</span>
+        <span className={styles.of} role="img" aria-label={goalCount(goal)}>
+          {goalOver(goal)}
+        </span>
       </button>
       {open && steps.length > 0 && (
         <div className={styles.tasks}>
           {keyed(steps).map(({ key, text, done, task, now }) => {
             const ticked = now ? isStepOver(now.is) : done
-            const how = now ? now.what : null
+            const stands = standsOfStep({ now, done })
+            const how = now ? (stands ? stepStandsLine(stands) : now.what) : null
             const parts = (
               <>
                 <span className={styles.tick} aria-hidden>

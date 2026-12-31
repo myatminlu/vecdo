@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Account, BOT_DEFAULTS, type BotBoard, type BotPull, type BotTask, type TaskState } from '@vecdo/protocol'
+import {
+  type Account,
+  BOT_DEFAULTS,
+  type BotBoard,
+  type BotGoal,
+  type BotPull,
+  type BotTask,
+  type StandsIs,
+  type TaskState,
+} from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
 import type { KnownPulls, Store } from '../src/store.ts'
@@ -16,6 +25,8 @@ import {
   goalsOf,
   hasOpenSteps,
   MEMORY_LETTERS,
+  marksText,
+  readTodo,
   todoText,
   tokensOf,
 } from '../src/vecdo-bot-board.ts'
@@ -196,6 +207,79 @@ test('the todo list shows the true state of each task, whatever is ticked', () =
   expect(hasOpenSteps(todo)).toBe(true)
   expect(hasOpenSteps('# Done\n- [x] All')).toBe(false)
   expect(hasOpenSteps('Just words')).toBe(false)
+})
+
+/** The goals of a list with how their steps stand, in its order: a word of `StandsIs` for each, `null` for one that is over. */
+const standing = (todo: string, ...all: ({ is: StandsIs; what: string; by?: 'bot' } | null)[][]): BotGoal[] =>
+  goalsOf(todo, []).map((goal, n) => {
+    const of = (one: { is: StandsIs; what: string; by?: 'bot' }) => ({
+      detail: null,
+      at: null,
+      until: null,
+      opens: null,
+      ...one,
+    })
+    const steps = goal.steps.map((step, index) => {
+      const stands = all[n]?.[index]
+      const now = { what: stands?.what ?? 'Checks passed', at: null, until: null, pull: null }
+      return {
+        ...step,
+        now: { ...now, is: stands ? ('open' as const) : ('done' as const), ...(stands ? { stands: of(stands) } : {}) },
+      }
+    })
+    return { ...goal, steps }
+  })
+
+test('the bot reads what a step waits for no more, and where it never said why nothing goes on', () => {
+  const todo = [
+    ...[
+      '# Shop',
+      '- [ ] The API (waits: #12)',
+      '- [ ] The page (waits: 2027-02-01)',
+      '- [x] The header (waits: owner)',
+    ],
+    ...['# Mail', '- [ ] Write it', '# News', '- [ ] Send it'],
+  ].join('\n')
+  const goals = standing(
+    todo,
+    [{ is: 'next', what: '#12 was merged' }, { is: 'later', what: 'Waits until then', by: 'bot' }, null],
+    [{ is: 'look', what: 'Not begun yet, and Vecdo Bot has not said why' }],
+    [{ is: 'look', what: 'Not begun yet, and Vecdo Bot has not said why' }],
+  )
+  const line = { step: null, works: null, next: null, detail: null, at: null, until: null, also: null }
+  const now = { id: randomUUID(), since: 0, why: null, stuck: null, reported: false }
+  const looks = { ...now, stands: { ...line, is: 'look' as const, what: 'It', opens: null, still: true as const } }
+  const text = todoText(todo, [], [goals[0], { ...goals[1], now: looks }, { ...goals[2], now: looks }] as BotGoal[])
+  const lines = text.split('\n')
+  expect(lines[1]).toBe(
+    '- [ ] The API (waits: #12) — ENGINE: #12 was merged, so go on with it and take "(waits: …)" out',
+  )
+  expect(lines.slice(2, 4)).toEqual(['- [ ] The page (waits: 2027-02-01)', '- [x] The header (waits: owner)'])
+  // The whole of it once, however many goals there are.
+  expect(lines[4]).toContain(`# Mail — ENGINE: nothing goes on here, and the owner sees that you have not said why.`)
+  expect(lines[4]).toContain('(waits: owner), (waits: #12), (waits: account Main), (waits: 2026-12-28) or (put off)')
+  expect(lines[6]).toBe('# News — ENGINE: nothing goes on here either, and you have not said why')
+  // What needs a look because it failed the bot reads at its task.
+  const failed = { ...looks, stands: { ...looks.stands, still: undefined } }
+  expect(todoText('# Mail\n- [ ] Write it', [], [{ title: 'Mail', steps: [], now: failed }])).toBe(
+    '# Mail\n- [ ] Write it',
+  )
+
+  expect(marksText(readTodo(todo), goals)).toBe(
+    'These wait for nothing any more, so go on with them: "The API" (#12 was merged).',
+  )
+  const other = '# Shop\n- [ ] Pay (waits: soon)\n- [ ] Send (waits: me/shop#7)\n- [x] Old (waits: later)'
+  const waits = standing(other, [
+    { is: 'next', what: 'Not started' },
+    { is: 'waits', what: 'Waits for #7', by: 'bot' },
+    null,
+  ])
+  expect(marksText(readTodo(other), waits)).toBe(
+    'Vecdo cannot read (waits: soon): it knows only (waits: owner), (waits: #12), (waits: account Main), (waits: 2026-12-28) or (put off). No task here has me/shop#7, so Vecdo looks for it only with wake_me_when.',
+  )
+  expect(
+    marksText(readTodo('# Shop\n- [ ] Pay'), standing('# Shop\n- [ ] Pay', [{ is: 'next', what: 'Not started' }])),
+  ).toBe('')
 })
 
 test('texts are cut to their tokens, and counted rather too long than too short', () => {

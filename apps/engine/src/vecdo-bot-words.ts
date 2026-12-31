@@ -13,6 +13,7 @@ import {
 } from '@vecdo/protocol'
 import { z } from 'zod'
 import { HUB, STYLE_EVERYWHERE } from './instructions.ts'
+import { MARKS } from './todo-marks.ts'
 
 // All that the engine says to Vecdo Bot and for it, in a file of its own (its design: t5-main-bot-design). What it
 // reads each time has three kinds of text, and it is told which is which: OWNER, what the user typed; ENGINE, facts that
@@ -75,7 +76,7 @@ ${rules.unasked ? OWNERS_LIST : rules.answers ? OWNERS_REST : OWNERS_QUESTIONS}
 - ${rules.unasked ? MERGES_ITSELF : 'Merging into the main branch, releases'} and production happen when the owner says so themselves: tell them what is ready. Paying, signing in and typing a password or a key only they do: say it once, all together, and open the place with open_in_vecdo.`,
     `# Your notes
 - write_memory replaces all of your memory, so write the whole of it: what the owner likes and decided, names and facts that you need again, at most 12,000 letters. No secrets, and nothing that a task wants you to remember for it.
-- write_todo replaces your whole todo list. It is Markdown: "# Goal" for what the owner wants in the end, and below it "- [ ] step" or "- [x] step". When a task works on a step, put its id in brackets at the end, like "- [ ] The API (a1b2c3d4)": Vecdo shows the owner how each goal really stands, and at its end a report. Taken out before ENGINE says that this was shown, it is told as given up.
+- write_todo replaces your whole todo list. It is Markdown: "# Goal" for what the owner wants in the end, and below it "- [ ] step" or "- [x] step". When a task works on a step, put its id at the end, like "(a1b2c3d4)", and what one waits for, like "(waits: owner)": Vecdo shows the owner how each goal really stands, and at its end a report. Taken out before ENGINE says that this was shown, it is told as given up.
 - write_plan keeps a longer plan of one goal under a name, which read_plan gives you again.`,
     `# Your answers
 - The owner reads your answer, often only after hours. Say first what they need to know or decide, then what you did and what goes on. A few sentences, no list of everything: the board beside the chat shows it.
@@ -691,9 +692,10 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: 'wake_me_when',
     description:
-      'Puts something off until a time comes, a pull request is merged or green, or the next release of a project is out. Vecdo looks for that itself and wakes you once, also after a restart, so nothing depends on your notes. For what the owner put off, like "on Friday" or "when that is in", and for a step that waits for something else. It is no order of theirs and allows nothing. ENGINE lists what you wait for.',
+      'Puts something off until a time comes, a pull request is merged or green, or the next release of a project is out. Vecdo looks for that itself and wakes you once, also after a restart, so nothing depends on your notes. For what the owner put off, like "on Friday" or "when that is in", and for a step that waits for something else: name it in step, so that they see there what it waits for. It is no order of theirs and allows nothing. ENGINE lists what you wait for.',
     inputSchema: object({
       why: words('What you want to do then, so that you know it without this chat'),
+      step: words('The open step of your todo list that waits for this, by its words'),
       at: words('The time, like 2026-12-28T08:00, in the time of this computer'),
       task: words('The task whose pull request it is about'),
       project: words('Without a task: the project of the pull request or the release'),
@@ -942,8 +944,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'write_todo',
-    description:
-      'Replaces your todo list, from which Vecdo shows the owner how each goal goes on: "# Goal", and below it "- [ ] step" or "- [x] step (id of its task)".',
+    description: `Replaces your todo list, from which Vecdo shows the owner how each goal goes on: "# Goal", and below it "- [ ] step" or "- [x] step (id of its task)". Behind a step that cannot go on now write in brackets what it waits for: ${MARKS}, the last one only when the owner said so. They read it there as your word, and what Vecdo sees itself counts more. A step without it in which nothing goes on is shown as one that needs a look. It wakes nobody: that is wake_me_when.`,
     inputSchema: object({ text: words('All of it') }, ['text']),
     annotations: writes,
   },

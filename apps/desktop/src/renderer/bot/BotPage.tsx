@@ -1,4 +1,4 @@
-import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, VecdoBot } from '@vecdo/protocol'
+import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, StandsOpens, VecdoBot } from '@vecdo/protocol'
 import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
@@ -586,6 +586,16 @@ function BotChat({
     setReply(quote)
     requestAnimationFrame(() => focusComposer(false))
   })
+  const connecting = useContext(Connecting)
+  /** Opens where the user does what a goal needs of them. Nothing is done by that. */
+  const onOpens = (opens: StandsOpens) => {
+    if (opens.kind === 'task') onOpenTask(opens.workspaceId)
+    else if (opens.kind === 'pull') openLink(opens.url)
+    else if (opens.kind === 'accounts') connecting?.openAccounts(false)
+    // While the bot is off there is nobody to write to, and its settings turn it on.
+    else if (opens.kind === 'settings' || !bot.on) onSettings()
+    else focusComposer(false)
+  }
   /** Reads the chat back to a quoted message that is not read yet, which then shows. */
   const readQuote = useSteady((quote: Quote) => {
     if (quote.chatId !== chatId || quote.seq > start) return
@@ -710,7 +720,7 @@ function BotChat({
           )}
           <AsideList onDecide={() => setDecidedHere(true)} />
           {/* The last, so that how the goals stand is what the end of the chat shows. */}
-          <GoalCards goals={goals} onSize={goalsGrew} onOpenTask={onOpenTask} onOpenLink={openLink} />
+          <GoalCards {...{ goals, onOpenTask, onOpens }} onSize={goalsGrew} onOpenLink={openLink} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}

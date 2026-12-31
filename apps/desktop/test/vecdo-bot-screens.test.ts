@@ -487,7 +487,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   expect(holder.querySelector('[title="This brake holds it now"]')?.textContent).toBe('Tasks started40 / 40')
   expect(holder.textContent).toContain('Tasks started40 / 40Wake-ups31TODO')
   const goals = [...holder.querySelectorAll<HTMLButtonElement>('button[title="SIM"]')]
-  expect(goals.map((goal) => goal.textContent)).toEqual(['SIM1/1', 'SIM'])
+  expect(goals.map((goal) => goal.textContent)).toEqual(['SIM1 of 1', 'SIM'])
 })
 
 test('the board shows a main chat with its numbered tasks, and the user says who manages them', async () => {

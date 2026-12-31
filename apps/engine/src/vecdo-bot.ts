@@ -5,6 +5,7 @@ import {
   BOT_DEFAULTS,
   type BotAction,
   type BotAway,
+  type BotGoal,
   type BotNote,
   type BotSettings,
   type BotTask,
@@ -55,12 +56,13 @@ import {
 } from './asks.ts'
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
-import { BotGoals, type GoalsKnown } from './bot-goals.ts'
+import { BotGoals, type GoalsKnown, STEP_LETTERS } from './bot-goals.ts'
 import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
 import { BotWaits, waitsText, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import type { GitHub } from './github.ts'
+import { cameWords } from './goal-stands.ts'
 import { ownerRepliedTo } from './instructions.ts'
 import { type LeftSteps, stepsForBot } from './left-steps.ts'
 import type { LetDo } from './let-do.ts'
@@ -84,7 +86,9 @@ import {
   dayStart,
   fitting,
   hasOpenSteps,
+  lacksReason,
   makeBoard,
+  marksText,
   readTodo,
   saysSomething,
   todoText,
@@ -179,8 +183,6 @@ const FRESH_MS = 5 * 60_000
 /** Whether so many more are more than the user allows. Where they chose no number, nothing is. */
 const isOver = ({ used, of }: { used: number; of: number | null }, more: number): boolean =>
   of !== null && used + more > of
-/** So much of a step of its todo list names it. */
-const STEP_LETTERS = 12
 /** When a task failed this often in a row, who starts it again is told so. It holds nothing back (`failsNote`). */
 export const FAILS_TOLD = 2
 
@@ -304,9 +306,11 @@ export class VecdoBot implements BotWakes {
     })
     this.#waits = new BotWaits({
       ...{ store, github },
-      tells: ({ id, why }, what) => {
+      tells: (wait, what) => {
+        const { id, why, steps = [] } = wait
         const { chatId } = this.#store.getBot()
         const dueAt = this.#now() + this.#delays.soonMs
+        this.#goals.came(steps, cameWords(wait, what, this.#now()), this.#now())
         if (chatId) this.#wake('bot.waited', `waited:${id}`, chatId, { waited: { what, why } }, dueAt)
       },
     })
@@ -454,7 +458,7 @@ export class VecdoBot implements BotWakes {
     const status = chatId ? this.#store.findChat(chatId)?.status : undefined
     const isWoken = () => chatId !== null && this.#store.listWakes({ chatId, status: ['waiting'] }).length > 0
     return {
-      ...{ pulls: this.#pulls.known(), askedAt: (id) => this.#pulls.askedAt(id), brakes, held },
+      ...{ pulls: this.#pulls.known(), askedAt: (id) => this.#pulls.askedAt(id), brakes, held, stateOf: this.#stateOf },
       ...{ stands: (turnId) => this.#stands(turnId, now), waitsToCheck: (id) => this.#runner.waitsToCheck(id) },
       problem: problem === null ? null : { what: 'Vecdo Bot has no account to work on', until: this.#nextReset(now) },
       // Without a login it stays woken and does nothing.
@@ -462,6 +466,15 @@ export class VecdoBot implements BotWakes {
       awakeSince: Math.max(this.#awakeSince, this.#heldAt),
       ...{ stuckMs: this.#delays.stuckMs, tellStuckMs: this.#delays.stuckMs + this.#delays.heartbeatMs },
     }
+  }
+
+  /**
+   * Its goals for the bot itself. While it looks at them nobody else is told that nothing goes on there, but it has to hear
+   * that, so that it goes on or says why before the user is called.
+   */
+  #goalsForBot(tasks: BotTask[] = []): BotGoal[] {
+    const now = this.#now()
+    return this.#goals.board(this.notes.todo, tasks, { ...this.#goalsKnown(now), busy: false }, now)
   }
 
   /** When the first limit of its own logins resets. `null`: nobody knows. */
@@ -1507,10 +1520,19 @@ export class VecdoBot implements BotWakes {
     this.#touch()
   }
 
-  /** It wrote its todo list, in this turn. */
-  wroteTodo(turnId: string): void {
-    this.#goals.wrote(this.notes.todo, this.#now(), { asked: this.#store.userWroteIn(turnId) !== null })
+  /** It wrote its todo list, in this turn. What it should hear of it at once, `''` for nothing. */
+  wroteTodo(turnId: string): string {
+    const { todo } = this.notes
+    const now = this.#now()
+    this.#goals.wrote(todo, now, { asked: this.#store.userWroteIn(turnId) !== null })
     this.#touch()
+    return marksText(readTodo(todo), this.#goals.board(todo, [], this.#goalsKnown(now), now))
+  }
+
+  /** The open step of its todo list that some words name, for what it waits for. */
+  stepOf(words: string): ReturnType<BotGoals['stepOf']> {
+    this.#goals.wrote(this.notes.todo, this.#now())
+    return this.#goals.stepOf(words)
   }
 
   /** Writes down what the bot does. Before it does it, see `bot_log`. `decisionId`: the question that it is about. */
@@ -1937,7 +1959,7 @@ export class VecdoBot implements BotWakes {
         .join('\n'),
       board: boardText(board, boardTokens),
       memory: cutTo(this.notes.memory, memory),
-      todo: cutTo(todoText(this.notes.todo, all, board.goals), todo),
+      todo: cutTo(todoText(this.notes.todo, all, this.#goalsForBot(all)), todo),
       plans: this.notes.plans(),
       said: this.#said(words),
       untrusted: said,
@@ -2175,6 +2197,7 @@ export class VecdoBot implements BotWakes {
       ...[board.working, board.waiting, board.failed, board.paused, board.finished, board.watching ?? []].map(of),
       [...board.logins, ...(board.keys ?? [])].map(({ accountId, closed }) => accountId + (closed === null)),
       board.pulls.map(({ url, state }) => url + state),
+      this.#goalsForBot().flatMap((goal) => (lacksReason(goal) ? (goal.now?.id ?? []) : [])),
       dayStart(board.at),
       idle,
     ]

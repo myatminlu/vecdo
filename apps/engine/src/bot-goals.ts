@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import {
   type BotBoard,
   type BotGoal,
@@ -7,20 +8,24 @@ import {
   type GoalCounts,
   type GoalNow,
   goalCounts,
+  goalStandsWords,
   isStepOver,
   lasted,
   type StepNow,
   stoppedBy,
+  type TaskState,
   type TurnEvent,
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
 import { openAsks, stillOpen } from './asks.ts'
 import { plain, reportOf, wordsOf } from './goal-report.ts'
+import { firstOf, StandsLook } from './goal-stands.ts'
 import { isUnderWay, type Member, membersOf } from './managing.ts'
 import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } from './store.ts'
+import { type Mark, readStep } from './todo-marks.ts'
 import { readTodo, type WrittenGoal } from './vecdo-bot-board.ts'
-import { count, upperFirst } from './vecdo-bot-lines.ts'
+import { count, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
 import { endedAs, hasPassed, notFine, type Stands, standsNow } from './while-away.ts'
 
 // How the goals of the user go on that Vecdo Bot works at, as the owner asked on 2026-12-26: they say once what they want,
@@ -42,7 +47,8 @@ import { endedAs, hasPassed, notFine, type Stands, standsNow } from './while-awa
 //   twice, and what was told is written down before it is said, so that a restart tells it no second time.
 //
 // What could be too much: a line for each step, a notification for each goal. The lines of a goal gather, and so do the
-// notifications, of which there are two: all of it is done, and nothing goes on there any more.
+// notifications, of which there are two: all of it is done, and nothing goes on there any more, because it waits for the
+// user or needs a look. Which of these it is, and what goes on in the others, goal-stands.ts says.
 
 /** What only the engine that runs knows of it, besides the database. */
 export interface GoalsKnown {
@@ -51,6 +57,8 @@ export interface GoalsKnown {
   askedAt: (workspaceId: string) => number | null
   /** Since when nothing moves in a turn that works, `null` while something does. */
   stands: (turnId: string) => number | null
+  /** How the task of a chat stands for all that shows it (task-states.ts). `undefined`: it was put away. */
+  stateOf?: ((chat: Chat) => TaskState | undefined) | undefined
   waitsToCheck: (turnId: string) => boolean
   brakes: BotBoard['brakes']
   /** Why Vecdo Bot has no login to work on, and when one resets. `null`: it has one. */
@@ -87,6 +95,8 @@ const MOST_KNOWN = 200
 /** How far back a check is looked for that passed. */
 const TURNS_BACK = 30
 const TITLE = 200
+/** So many letters of a step name it, when it goes on after them. */
+export const STEP_LETTERS = 12
 
 /** Who wrote the list. */
 type By = { user: true } | { asked: boolean }
@@ -115,6 +125,8 @@ interface Stood {
 interface Looked {
   goal: KnownGoal
   now: GoalNow
+  /** Since when nothing goes on there, while nothing says that it goes on by itself or that the user knows of it. */
+  still: number | null
   /** For each step how its tasks stand, one by one (`Stood.all`). */
   all: StepNow[][]
 }
@@ -140,6 +152,8 @@ export class BotGoals {
   /** Which chats split off tasks, and those tasks, read once for each look, because every step asks for its own. */
   #leads: ReadonlySet<string | null> = new Set()
   readonly #members = new Map<string, Member[]>()
+  /** Who has to do something next, for each look. */
+  #how: StandsLook | null = null
   /** When GitHub was last to be asked for the task of a chat. */
   readonly #askedFor = new Map<string, number>()
   /** When something last went on in a goal, or held it up for a time or for the user. After a start `awakeSince` counts. */
@@ -230,7 +244,8 @@ export class BotGoals {
         untold.untested += goalCounts(goal.steps).untested
         untold.out += goal.left.length
       }
-      if (told.did === 'stuck') untold.stuck++
+      if (told.did === 'stuck' && told.needs) untold.needs = (untold.needs ?? 0) + 1
+      else if (told.did === 'stuck') untold.stuck++
       if (told.did === 'dropped' && !goal.gone?.asked) untold.dropped++
     }
     const next: KnownGoals = { list: list.slice(-MOST_KNOWN), ...newsOf(state.news, untold, now) }
@@ -253,9 +268,9 @@ export class BotGoals {
           null)
     const goals = written.map(({ title, steps }) => ({
       title: title.slice(0, 4 * TITLE),
-      steps: steps.slice(0, MOST_STEPS).map(({ text, plain: words, ticked, task }) => {
+      steps: steps.slice(0, MOST_STEPS).map(({ unmarked, plain: words, ticked, task, mark }) => {
         const chatId = chatOf(task)
-        return { text: chatId ? words : text, ticked, chatId }
+        return { text: chatId ? words : unmarked, ticked, chatId, mark }
       }),
     }))
     const found = new Map<number, KnownGoal>()
@@ -298,10 +313,36 @@ export class BotGoals {
     return goal?.theirs !== false
   }
 
+  /** The open step of the list that some words name, by an id that it keeps. `null`: there is none. */
+  stepOf(words: string): { id: string; text: string } | null {
+    const state = this.#store.getGoals()
+    const wanted = same(readStep(words).plain)
+    const open = state?.list.flatMap(({ gone, steps }) => (gone ? [] : steps.filter(({ ticked }) => !ticked))) ?? []
+    const step =
+      open.find(({ text }) => same(text) === wanted) ??
+      (wanted.length >= STEP_LETTERS ? open.find(({ text }) => same(text).startsWith(wanted)) : undefined)
+    if (!state || !step) return null
+    step.id ??= randomUUID().slice(0, 8)
+    this.#store.setGoals(state)
+    return { id: step.id, text: step.text }
+  }
+
+  /** What some steps waited for has come (bot-waits.ts), or did not come in a long time. */
+  came(ids: readonly string[], what: string, now: number): void {
+    const state = this.#store.getGoals()
+    const steps =
+      state?.list.flatMap((goal) => goal.steps).filter(({ id }) => id !== undefined && ids.includes(id)) ?? []
+    if (!state || steps.length === 0) return
+    for (const step of steps) step.came = { at: now, what: plain(what, TITLE) }
+    this.#store.setGoals(state)
+  }
+
   // ---- How it stands ----
 
   #look(known: GoalsKnown, now: number): Looked[] {
     this.#readTasks()
+    const how = new StandsLook(this.#store, known, now)
+    this.#how = how
     const list = this.#store.getGoals()?.list ?? []
     const pulls = new Map(known.pulls.list.map((pull) => [pull.workspaceId, pull]))
     /** The tasks of the steps that are still to be done. */
@@ -317,16 +358,43 @@ export class BotGoals {
         const isBefore = step.ticked && isStepOver(step.now.is) && step.chatId && next.has(step.chatId)
         return isTold || isBefore ? asBefore(step) : this.#step(step, one.gone !== null, pulls, known, now)
       })
-      const wentOn = Math.max(one.wentOn ?? 0, ...looked.map(({ movedAt: at }) => at))
-      const goal = { ...one, steps: looked.map(({ step }) => step), wentOn }
+      const steps = looked.map(({ step }) => how.withStands(step, one.gone !== null))
+      const cameAt = steps.map((step) => Math.min(how.cameAt(step), now))
+      const wentOn = Math.max(one.wentOn ?? 0, ...looked.map(({ movedAt: at }) => at), ...cameAt)
+      const goal = { ...one, steps, wentOn }
       const all = looked.map((step) => step.all)
-      return { goal, all, now: goalNow(goal, all.flat(), known, now, this.#stillSince(goal, all.flat(), known, now)) }
+      const stillSince = this.#stillSince(goal, all.flat(), known, now)
+      return { all, ...this.#standsNow(goal, all.flat(), known, now, stillSince) }
     })
+  }
+
+  /** The line of a goal, and whether nothing goes on in it any more. */
+  #standsNow(
+    goal: KnownGoal,
+    states: readonly StepNow[],
+    known: GoalsKnown,
+    now: number,
+    stillSince: number,
+  ): Omit<Looked, 'all'> {
+    const { why, stuck, ...all } = goalNow(goal, states, known, now, stillSince)
+    const isOver = goal.steps.every((step) => isStepOver(step.now.is))
+    const how = this.#how
+    if (isOver || !how) return { goal, now: { ...all, why, stands: null, stuck: null }, still: null }
+    const isStill = stuck !== null && how.isStill(goal.steps)
+    const steps = isStill ? how.whenStill(goal.steps) : goal.steps
+    const { full } = movesOf(states, known)
+    const stands = how.ofGoal(steps, ({ chatId, text }) => this.#quoted(chatId, text), isStill, full)
+    const isLook = isStill && stands.is === 'look'
+    return {
+      goal: { ...goal, steps },
+      now: { ...all, why, stands, stuck: isLook ? { at: stillSince, what: stands.what } : null },
+      still: isStill ? stillSince : null,
+    }
   }
 
   /** Since when a goal could stand still: nothing went on in it since, and nothing that is known held it up. */
   #stillSince(goal: KnownGoal, states: readonly StepNow[], known: GoalsKnown, now: number): number {
-    if (movesOf(states, known).isHeld) this.#heldAt.set(goal.id, now)
+    if (movesOf(states, known).isHeld || this.#how?.isHeld(goal.steps)) this.#heldAt.set(goal.id, now)
     const heldAt = this.#heldAt.get(goal.id) ?? 0
     // Of a clock that was set back since, it says nothing.
     return Math.max(movedAt(goal), heldAt <= now ? heldAt : 0, known.awakeSince)
@@ -386,13 +454,15 @@ export class BotGoals {
     above: readonly string[] = [],
   ): Stood {
     const parts = this.#partsOf(chat, known, now, [...above, chat.id])
-    const own = this.#own(chat, workspace, ticked, pull, parts, known, now)
-    const each = [own, ...parts.map((part) => ofTask(part.now))]
+    const became = this.#own(chat, workspace, ticked, pull, parts, known, now)
+    const below = parts.map((part) => ofTask(part.now))
+    const own = this.#how?.ofTask(chat, became, pull, below, above.length > 0) ?? became
+    const each = [own, ...below]
     const [shown = own] = SHOWS.flatMap((is) => each.find((one) => one.is === is) ?? [])
     const { lastTurn: turn } = chat
     const times = [turn?.endedAt ?? turn?.createdAt, own.at, pull?.since, ...parts.map((part) => part.movedAt)]
     return {
-      now: { ...shown, pull: shown.pull ?? own.pull },
+      now: { ...shown, pull: shown.pull ?? own.pull, stands: firstOf(each) },
       all: [own, ...parts.flatMap(({ all }) => all.map(ofTask))],
       movedAt: Math.max(...times.map((time) => time ?? 0)),
     }
@@ -592,7 +662,7 @@ export class BotGoals {
 
   /** What there is to say of a goal of the list. It changes the goal to one of which that was said. */
   #goesOn(
-    { goal, now: stands }: Looked,
+    { goal, now: { stands }, still }: Looked,
     known: GoalsKnown,
     now: number,
     wroteAt: () => number | null,
@@ -609,10 +679,12 @@ export class BotGoals {
       const words = fresh.map(({ chatId, text, now: { is } }) => ({ text: this.#quoted(chatId, text), is }))
       return this.#event(goal, 'step', stepWords(words, goalCounts(steps)))
     }
-    const { stuck } = stands
-    if (!stuck || now - stuck.at < known.tellStuckMs || !isUntold(goal, known.tellStuckMs, now, wroteAt)) return null
+    if (still === null || !stands || now - still < known.tellStuckMs) return null
+    if (!isUntold(goal, known.tellStuckMs, now, wroteAt)) return null
     goal.stuckAt = now
-    return this.#event(goal, 'stuck', `Nothing has gone on here for ${lasted(now - stuck.at)}. ${stuck.what}.`)
+    const { line } = goalStandsWords(stands, () => null)
+    const event = this.#event(goal, 'stuck', `Nothing has gone on here for ${lasted(now - still)}. ${line}.`)
+    return stands.is === 'needs' ? { ...event, needs: true } : event
   }
 
   /** What there is to say of a goal that the bot took off its list. `forget`: nothing, and it is not one any more. */
@@ -666,7 +738,12 @@ const movedAt = ({ moved, saidAt, wentOn }: KnownGoal) => Math.max(moved, saidAt
 const isMoving = ({ is }: StepNow) => is === 'works' || is === 'checks'
 
 /** How a task that another one split off stands, in the words for that one. */
-const ofTask = (now: StepNow): StepNow => ({ ...now, what: `One of its tasks: ${now.what}` })
+const ofTask = (now: StepNow): StepNow => {
+  const what = (words: string) => `One of its tasks: ${words}`
+  const { stands } = now
+  const said = stands?.is === 'look' ? { stands: { ...stands, what: what(lowerFirst(stands.what)) } } : {}
+  return { ...now, what: what(now.what), ...said }
+}
 
 /** A step of which nothing more is known than what is written down of it. */
 const asBefore = (step: KnownStep) => ({ step: { ...step }, all: [step.now], movedAt: step.now.at ?? 0 })
@@ -696,7 +773,7 @@ function taken(goal: KnownGoal, now: number): KnownGoal {
 function withSteps(
   goal: KnownGoal | undefined,
   title: string,
-  written: { text: string; ticked: boolean; chatId: string | null }[],
+  written: { text: string; ticked: boolean; chatId: string | null; mark: Mark | null }[],
   now: number,
   by: By,
 ): KnownGoal {
@@ -715,13 +792,17 @@ function withSteps(
   find((step, wanted) => step.chatId !== null && step.chatId === wanted.chatId)
   // What is left was written in other words, in the same order.
   find((step, wanted) => step.chatId === null || wanted.chatId === null)
-  const steps = written.map(({ text, ticked, chatId }, index): KnownStep => {
+  const steps = written.map(({ text, ticked, chatId, mark: words }, index): KnownStep => {
     const before = found.get(index)
-    if (!before) return { text, chatId, ticked, moved: now, now: { ...OPEN, at: now }, turnId: null, told: false }
+    const mark = words ? { ...words, since: now } : undefined
+    if (!before) return { text, chatId, ticked, moved: now, now: { ...OPEN, at: now }, turnId: null, told: false, mark }
     const moved = before.ticked === ticked && before.chatId === chatId ? before.moved : now
     // Other words for something that is still to be done are something else, which is told when it is done.
     const isNew = !ticked && same(before.text) !== same(text)
-    return { ...before, text, ticked, chatId, moved, ...(isNew ? { told: false, turnId: null } : {}) }
+    // That it waits for something else now is nothing that went on.
+    const isAsBefore = mark && isDeepStrictEqual({ ...mark, since: before.mark?.since }, before.mark)
+    const isWritten = { text, ticked, chatId, moved, mark: isAsBefore ? before.mark : mark }
+    return { ...before, ...isWritten, ...(isNew ? { told: false, turnId: null } : {}) }
   })
   const words = new Set(steps.map(({ text }) => same(text)))
   const dropped = 'user' in by ? [] : [...old].filter(({ now: { is } }) => !isStepOver(is)).map(({ text }) => text)
@@ -823,21 +904,29 @@ function newsOf(
   untold: KnownGoals['untold'],
   now: number,
 ): Pick<KnownGoals, 'news' | 'untold'> {
-  const { done, untested, out, stuck, dropped } = untold
-  if (done + stuck + dropped === 0 || (last && now >= last.at && now - last.at < GATHERS_MS))
+  const { done, untested, out, stuck, needs = 0, dropped } = untold
+  if (done + stuck + needs + dropped === 0 || (last && now >= last.at && now - last.at < GATHERS_MS))
     return { news: last, untold }
+  const goals = (some: number, does: string) => `${count(some, 'goal')} ${some === 1 ? 'needs' : 'need'} ${does}`
   const words = [
+    needs > 0 ? goals(needs, 'you') : '',
+    stuck > 0 ? goals(stuck, 'a look') : '',
     done > 0 ? `${count(done, 'goal')} done` : '',
-    stuck > 0 ? `${count(stuck, 'goal')} stuck` : '',
     dropped > 0 ? `${count(dropped, 'goal')} given up` : '',
   ].filter(Boolean)
   const text = [
+    needs > 0 ? 'The chat says what to do.' : '',
+    stuck > 0 ? 'Nothing goes on there by itself any more. The chat says why.' : '',
     done > 0 ? `${done === 1 ? 'Its report is' : 'Their reports are'} in the chat.` : '',
     untested > 0 ? `${count(untested, 'step')} not tested.` : '',
     out > 0 ? `${count(out, 'step')} left out.` : '',
-    stuck > 0 ? 'Nothing goes on there by itself any more. The chat says why.' : '',
     dropped > 0 ? 'The chat says what was not done.' : '',
   ].filter(Boolean)
-  const news = { at: now, title: `Vecdo Bot: ${words.join(', ')}`, text: text.join(' '), stuck: stuck + dropped > 0 }
+  const news = {
+    at: now,
+    title: `Vecdo Bot: ${words.join(', ')}`,
+    text: text.join(' '),
+    stuck: needs + stuck + dropped > 0,
+  }
   return { news, untold: NOTHING }
 }

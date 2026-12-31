@@ -26,18 +26,9 @@
   --is: var(--status-done);
 }
 
-[data-is="works"],
-[data-is="checks"] {
-  --is: var(--status-running);
-}
-
-[data-is="waits"],
+/* Something was not done, in a report. */
 [data-is="look"] {
   --is: var(--status-waiting);
-}
-
-[data-is="stuck"] {
-  --is: var(--status-danger);
 }
 
 [data-is="open"],
@@ -106,14 +97,6 @@
   --is: var(--text-quiet);
 }
 
-.ring {
-  box-sizing: border-box;
-  width: 9px;
-  height: 9px;
-  border: 1.5px solid var(--is);
-  border-radius: 50%;
-}
-
 /*
  * One line, and all of it on hover and once it is opened. Burmese letters reach above and below the line, which what is cut
  * at its sides must not cut.
@@ -142,12 +125,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.stands b,
-.all b {
-  font-weight: 400;
-  color: var(--is);
-}
-
 .opens {
   display: flex;
   align-items: center;
@@ -174,8 +151,9 @@
   composes: ui quiet from "../type.module.css";
   align-self: flex-start;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 0 12px;
   max-width: 100%;
   margin: 0 -8px;
   padding: 3px 8px;
@@ -205,55 +183,34 @@
   gap: 3px;
 }
 
+/* What waits, comes later or was put off is only not done yet, so it has no colour. */
 .piece {
   flex: 1 1 0;
   min-width: 2px;
   height: 5px;
   border-radius: 3px;
-  background: var(--is);
+  background: var(--bg-control);
 }
 
-.piece[data-is="open"] {
-  background: var(--bg-control);
+.piece[data-is="done"] {
+  background: var(--status-done);
+}
+
+.piece[data-is="works"] {
+  background: var(--status-running);
+}
+
+.piece[data-is="needs"] {
+  background: var(--status-waiting);
+}
+
+.piece[data-is="look"] {
+  background: var(--status-danger);
 }
 
 /* Not tested is never the full green: that is only for what was. */
 .piece[data-is="untested"] {
   background: repeating-linear-gradient(135deg, var(--is) 0 3px, var(--bg-control) 3px 6px);
-}
-
-.rows {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-}
-
-.row {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
-  gap: 0 10px;
-}
-
-.name {
-  color: var(--text-quiet);
-}
-
-.row[data-is] .name {
-  color: var(--is);
-}
-
-.text {
-  margin: 0;
-}
-
-.text b {
-  font-weight: 400;
-  color: var(--text-main);
-}
-
-.quiet {
-  color: var(--text-quiet);
 }
 
 .more,
@@ -346,15 +303,8 @@ button.open:focus-visible {
 }
 
 .mark[data-is="done"],
-.mark[data-is="waits"],
-.mark[data-is="stuck"],
 .mark[data-is="look"] {
   background: var(--is);
-}
-
-.mark[data-is="works"],
-.mark[data-is="checks"] {
-  background: color-mix(in srgb, var(--is) 40%, transparent);
 }
 
 .mark[data-is="untested"] {
@@ -424,26 +374,20 @@ button.open:focus-visible {
   margin: 0;
 }
 
-/* Narrow, like beside the board or on a phone: how a goal stands comes under its name, and a name over its words. */
+/* Narrow, like beside the board or on a phone: how a goal ended comes under its name. How far one is stays beside it. */
 @container (width < 420px) {
-  .line {
+  .over .line {
     flex-wrap: wrap;
     row-gap: 0;
   }
 
-  .title,
   .over .title {
     flex: 1 0 calc(100% - 20px);
   }
 
-  .stands {
+  .over .stands {
     flex: 1;
     margin-left: 20px;
-  }
-
-  .row {
-    grid-template-columns: minmax(0, 1fr);
-    padding-top: 2px;
   }
 
   .item {

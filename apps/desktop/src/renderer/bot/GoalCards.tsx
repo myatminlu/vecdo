@@ -1,26 +1,19 @@
+import { type BotGoal, type StandsOpens, standsInOrder } from '@vecdo/protocol'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useEveryMinute } from '../state/same.ts'
 import { showOpened } from '../task/at-end.ts'
 import { useGoalsOpen } from './aside-fold.ts'
 import { Chevron, GoalLine } from './GoalLine.tsx'
+import { PutOff, StandsChips, StandsLine, StandsMark } from './GoalStands.tsx'
 import styles from './Goals.module.css'
-import {
-  goalCount,
-  goalRows,
-  goalTone,
-  type KnownBotGoal,
-  ONE_BY_ONE,
-  pieces,
-  STEP_WORDS,
-  stepWhen,
-  toLookAt,
-  webPull,
-} from './goals.ts'
+import { firstSteps, pieces, pullOfStep, standsOf, standsOfStep, stepIs, stepSays } from './goal-stands.ts'
+import { goalCount, goalOver, type KnownBotGoal, ONE_BY_ONE, STEP_WORDS } from './goals.ts'
 
-/** Stands among the goals that are open for the list of all of them. */
+/** Stand among the goals that are open for the list of all of them, and for that of those that were put off. */
 const ALL = 'all'
-/** So many steps show at once when their goal is opened. Of more, only what happens now until the user asks for all. */
+const OFF = 'off'
+/** So many steps show at once when their goal is opened. Of more, what happens now and next until the user asks for all. */
 const FEW_STEPS = 6
 
 /**
@@ -29,19 +22,24 @@ const FEW_STEPS = 6
  * nothing. The text of a goal and its steps is the bot's: plain words, whatever stands in them.
  *
  * Each is a line until the user opens it, and many are one line together, as they asked on 2026-12-30: the cards took the
- * room of what they and the bot say to each other. What is open stays so, also when more goals come.
+ * room of what they and the bot say to each other. What is open stays so, also when more goals come. Below its name a goal
+ * says what it waits for, for whom, and what goes on meanwhile, as they asked on 2026-12-31. What needs them stands first,
+ * and what they put off is behind one line at the end.
  */
 export function GoalCards({
   goals,
   onSize,
   onOpenTask,
   onOpenLink,
+  onOpens,
 }: {
   goals: readonly KnownBotGoal[]
   /** They are higher or lower than before, by what happened or by what the user opened. */
   onSize: () => void
   onOpenTask: (workspaceId: string) => void
   onOpenLink: (url: string) => void
+  /** Opens the place where the user does what a goal needs of them. */
+  onOpens: (opens: StandsOpens) => void
 }) {
   const [opened, setOpened] = useGoalsOpen()
   /** Those of which all steps show. */
@@ -64,47 +62,74 @@ export function GoalCards({
   useEveryMinute()
   if (none) return null
   const now = Date.now()
-  const many = goals.length > ONE_BY_ONE
+  const inOrder = standsInOrder(
+    goals.map((goal) => ({ goal, stands: standsOf(goal) })),
+    ({ stands }) => stands.is,
+  )
+  const going = inOrder.filter(({ stands }) => stands.is !== 'off')
+  const off = inOrder.filter(({ stands }) => stands.is === 'off')
+  const many = going.length > ONE_BY_ONE
   const all = opened.has(ALL)
-  const shown = many && !all ? goals.filter((goal) => opened.has(goal.now.id)) : goals
   const open = (id: string, is: boolean) => setOpened(changed(opened, id, is))
+  const line = ({ goal, stands }: (typeof inOrder)[number]) => {
+    const { id } = goal.now
+    return (
+      <GoalLine
+        key={id}
+        mark={<StandsMark is={stands.is} />}
+        title={goal.title}
+        words={goalOver(goal)}
+        says={goalCount(goal)}
+        below={(id) => <StandsLine {...{ id, stands, now, onOpens }} />}
+        label={goal.title}
+        open={opened.has(id)}
+        onOpen={(is) => open(id, is)}
+        onOpened={(opened) => showOpened(opened, end.current ?? opened)}
+      >
+        <GoalCard
+          goal={goal}
+          now={now}
+          listed={listed.has(id)}
+          onList={() => setListed(changed(listed, id, !listed.has(id)))}
+          onOpenTask={onOpenTask}
+          onOpenLink={onOpenLink}
+        />
+      </GoalLine>
+    )
+  }
+  const showAll = () => end.current && showOpened(end.current)
   return (
     <section ref={end} className={styles.end} aria-label={goals.length === 1 ? 'Goal' : 'Goals'}>
       {many && (
-        <AllGoals
-          goals={goals}
-          open={all}
-          onOpen={(is) => {
+        <button
+          type="button"
+          className={styles.all}
+          aria-expanded={all}
+          data-shows
+          onClick={() => {
             // To fold them folds each of them too, so that one line is left.
-            setOpened(is ? changed(opened, ALL, true) : new Set())
+            flushSync(() => setOpened(all ? new Set() : changed(opened, ALL, true)))
+            if (!all) showAll()
           }}
-          onOpened={() => end.current && showOpened(end.current)}
-        />
+        >
+          <span>Goals · {goals.length}</span>
+          <StandsChips goals={inOrder.map(({ stands }) => stands)} />
+          <Chevron />
+        </button>
       )}
-      {shown.map((goal) => {
-        const { id } = goal.now
-        return (
-          <GoalLine
-            key={id}
-            is={goalTone(goal)}
-            title={goal.title}
-            words={goalCount(goal)}
-            label={goal.title}
-            open={opened.has(id)}
-            onOpen={(is) => open(id, is)}
-            onOpened={(opened) => showOpened(opened, end.current ?? opened)}
-          >
-            <GoalCard
-              goal={goal}
-              now={now}
-              listed={listed.has(id)}
-              onList={() => setListed(changed(listed, id, !listed.has(id)))}
-              onOpenTask={onOpenTask}
-              onOpenLink={onOpenLink}
-            />
-          </GoalLine>
-        )
-      })}
+      {(many && !all ? inOrder.filter(({ goal }) => opened.has(goal.now.id)) : going).map(line)}
+      {off.length > 0 && (!many || all) && (
+        <PutOff
+          count={off.length}
+          open={opened.has(OFF)}
+          onOpen={(is) => {
+            flushSync(() => open(OFF, is))
+            if (is) showAll()
+          }}
+        >
+          {off.map(line)}
+        </PutOff>
+      )}
     </section>
   )
 }
@@ -112,46 +137,9 @@ export function GoalCards({
 const changed = (ids: ReadonlySet<string>, id: string, is: boolean): ReadonlySet<string> =>
   is ? new Set(ids).add(id) : new Set([...ids].filter((one) => one !== id))
 
-/** Many goals as one line: how many there are, and how many of them the user should look at. */
-function AllGoals({
-  goals,
-  open,
-  onOpen,
-  onOpened,
-}: {
-  goals: readonly KnownBotGoal[]
-  open: boolean
-  onOpen: (open: boolean) => void
-  onOpened: () => void
-}) {
-  return (
-    <button
-      type="button"
-      className={styles.all}
-      aria-expanded={open}
-      data-shows
-      onClick={() => {
-        flushSync(() => onOpen(!open))
-        if (!open) onOpened()
-      }}
-    >
-      <span>
-        Goals · {goals.length}
-        {toLookAt(goals).map(({ is, text }) => (
-          <span key={is}>
-            {' · '}
-            <b data-is={is}>{text}</b>
-          </span>
-        ))}
-      </span>
-      <Chevron />
-    </button>
-  )
-}
-
 /**
- * What stands under the line of a goal once it is opened: how far it is, what holds it up, and its steps, or of many what
- * happens now and what comes next.
+ * What stands under the line of a goal once it is opened: how far it is, and its steps, each with what it waits for, or of
+ * many those that something happens with now and the next one.
  */
 function GoalCard({
   goal,
@@ -171,9 +159,7 @@ function GoalCard({
 }) {
   const { steps } = goal
   const many = steps.length > FEW_STEPS
-  const lists = listed || !many
-  // What stands in the list of the steps is not said a second time above it.
-  const rows = goalRows(goal, now).filter(({ name }) => !lists || name === 'Why' || name === 'Stuck')
+  const first = many && !listed ? firstSteps(steps, FEW_STEPS) : null
   return (
     <>
       {steps.length > 0 && (
@@ -184,31 +170,18 @@ function GoalCard({
           ))}
         </div>
       )}
-      {rows.length > 0 && (
-        <dl className={styles.rows}>
-          {rows.map(({ name, text, rest }) => (
-            <div key={name} className={styles.row} data-is={name === 'Stuck' ? 'stuck' : undefined}>
-              <dt className={styles.name}>{name}</dt>
-              <dd className={styles.text}>
-                <b>{text}</b>
-                {rest && <span className={styles.quiet}>{` · ${rest}`}</span>}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      )}
-      {lists && steps.length > 0 && (
+      {(first?.size ?? steps.length) > 0 && (
         <ol className={styles.list}>
-          {steps.map(({ text, task, now: step }, index) => {
-            const is = step?.is ?? 'open'
-            const pull = webPull(step?.pull)
-            const when = step ? stepWhen(step, now) : null
+          {steps.map((step, index) => {
+            if (first && !first.has(index)) return null
+            const { text, task } = step
+            const pull = pullOfStep(step)
             const words = (
               <>
-                <span className={styles.mark} data-is={is} role="img" aria-label={STEP_WORDS[is]} />
+                <StepMark step={step} />
                 <span className={styles.about}>
                   <span>{text}</span>
-                  <span className={styles.what}>{[step?.what, when].filter(Boolean).join(' · ')}</span>
+                  <span className={styles.what}>{stepSays(step, now)}</span>
                 </span>
               </>
             )
@@ -258,4 +231,18 @@ function GoalCard({
       )}
     </>
   )
+}
+
+/** How a step stands, before its name: as a goal does, or that it is over. One that nobody has begun is an empty ring. */
+function StepMark({ step }: { step: BotGoal['steps'][number] }) {
+  const stands = standsOfStep(step)
+  if (stands && stands.is !== 'next')
+    return (
+      <span className={styles.sign}>
+        <StandsMark is={stands.is} />
+      </span>
+    )
+  const is = stands ? 'open' : stepIs(step)
+  const says = STEP_WORDS[is]
+  return <span className={styles.mark} data-is={is} role="img" aria-label={says} title={says} />
 }

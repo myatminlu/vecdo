@@ -53,7 +53,8 @@ export interface Seen {
   looked?: ReadonlySet<string>
   /**
    * Those of them that work for a goal (`inGoals`), whose card says how it goes on: the user is told when the goal is
-   * done or stuck, and not of each task that failed on the way. What waits for them still calls them.
+   * done, waits for them or needs a look, and not of each task that failed on the way. What waits for them still calls
+   * them.
    */
   goals?: ReadonlySet<string>
   /**
@@ -160,8 +161,8 @@ export function waitingNote(decisions: Decision[], chats: Chat[], prefs: NotePre
 }
 
 /**
- * The tasks of goals, which the user hears of as the goal: that it is done or stuck. Who turned these notifications off
- * would hear nothing then, so they get those of the tasks as without a goal.
+ * The tasks of goals, which the user hears of as the goal: that it is done, waits for them or needs a look. Who turned
+ * these notifications off would hear nothing then, so they get those of the tasks as without a goal.
  */
 const toldAsGoals = (goals: ReadonlySet<string> | undefined, { kinds }: NotePrefs): ReadonlySet<string> =>
   (kinds.bot && goals) || new Set()
@@ -315,9 +316,9 @@ const OLD_MS = 24 * 60 * 60_000
 
 /**
  * What Vecdo Bot itself tells: once a day what happened while everything was handed over and the user was not asked, in
- * the numbers of the engine (`VecdoBot.told`), when goals of theirs are done or stuck (`goalNews`), and at once when it
- * stopped itself. Never with a word of a task or a goal: why it stopped can name one, so that stands in its chat. Who left
- * the window in front and went away gets it too.
+ * the numbers of the engine (`VecdoBot.told`), when goals of theirs are done, wait for them or need a look (`goalNews`),
+ * and at once when it stopped itself. Never with a word of a task or a goal: why it stopped can name one, so that stands in
+ * its chat. Who left the window in front and went away gets it too.
  */
 export function botNotes(
   bot: VecdoBot | null,

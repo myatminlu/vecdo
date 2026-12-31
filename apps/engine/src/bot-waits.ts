@@ -17,7 +17,7 @@ import { stateOf } from './vecdo-bot-pulls.ts'
 
 const DAY_MS = 24 * 60 * 60_000
 /** What has not happened by then is told as that. */
-const LONGEST_MS = 30 * DAY_MS
+export const LONGEST_MS = 30 * DAY_MS
 /** The latest time that it may wait for: what is later than this nobody means. */
 export const FURTHEST_MS = 366 * DAY_MS
 /** So many GitHub is asked about at one look, those first that were not for the longest, so that no number holds them. */
@@ -38,6 +38,8 @@ export interface Wait {
   for: WaitFor
   /** What the bot wants to do then, in its words. */
   why: string
+  /** The steps of its todo list that wait for this (`KnownStep.id`). */
+  steps?: string[]
 }
 
 type Sees = Pick<GitHub, 'pullRequestOf' | 'ci' | 'releases'>
@@ -94,10 +96,10 @@ export class BotWaits {
 
   /**
    * Waits for something from now on, or says that it is so already. One that waits for the same takes the place of the one
-   * before. Throws when GitHub does not know it, or for a release when it gives no answer, because nobody could tell then
-   * which one is the next.
+   * before, with its steps. `step`: the one that waits for this. Throws when GitHub does not know it, or for a release when
+   * it gives no answer, because nobody could tell then which one is the next.
    */
-  async add(asked: WaitAsked, why: string, now: number): Promise<{ wait: Wait } | { already: string }> {
+  async add(asked: WaitAsked, why: string, now: number, step?: string): Promise<{ wait: Wait } | { already: string }> {
     let what: WaitFor
     if ('release' in asked) {
       const [newest] = await this.#github.releases(asked.repo)
@@ -110,8 +112,17 @@ export class BotWaits {
       const already = found && (await this.#seen(what).catch(() => null))
       if (already) return { already }
     }
-    const wait = { id: randomUUID().slice(0, 8), since: now, for: what, why }
-    this.#store.setWaits([...this.list().filter((one) => !isSame(one.for, what)), wait])
+    const all = this.list()
+    const before = all.filter((one) => isSame(one.for, what))
+    const steps = [...new Set([...before.flatMap((one) => one.steps ?? []), ...(step ? [step] : [])])]
+    const wait: Wait = {
+      id: randomUUID().slice(0, 8),
+      since: now,
+      for: what,
+      why,
+      ...(steps.length > 0 ? { steps } : {}),
+    }
+    this.#store.setWaits([...all.filter((one) => !before.includes(one)), wait])
     return { wait }
   }
 
