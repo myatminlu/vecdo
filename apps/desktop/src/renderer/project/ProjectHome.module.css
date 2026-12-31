@@ -43,6 +43,12 @@
   padding-top: 24px;
 }
 
+.days {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* The tasks of one day. */
 .group {
   display: flex;
@@ -68,6 +74,13 @@
 .gap {
   flex: none;
   height: 6px;
+}
+
+/* A row and the box that chooses it (selection/Selection.tsx), which stands where the row begins. */
+.line,
+.archivedRow {
+  --box-middle: 25px;
+  --box-height: 100%;
 }
 
 /* One task: who worked on it, how it stands, its title over what is left of it, its branch and when. A click opens it. */

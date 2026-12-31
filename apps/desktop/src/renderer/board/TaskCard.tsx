@@ -5,7 +5,8 @@ import { BotMark } from '../bot/BotMark.tsx'
 import { PullTag } from '../parts/Pull.tsx'
 import { Dot, HiddenMark, Icon } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import { markOf } from '../parts/task-marks.ts'
+import { markOf, standsWords } from '../parts/task-marks.ts'
+import { Lead, SELECT_LINE, SelectBox } from '../selection/Selection.tsx'
 import { hiddenWords } from '../shell/hiding.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { cardBeside } from './keys.ts'
@@ -41,12 +42,15 @@ export function TaskCard({
   const unread = isUnreadChat(chat)
   const pulls = chat.pulls ?? []
   return (
-    <div className={`${styles.card} ${menuOpen ? styles.menuOpen : ''}`}>
+    <div className={`${styles.card} ${SELECT_LINE} ${menuOpen ? styles.menuOpen : ''}`}>
+      <SelectBox id={task.workspace.id} title={chat.title} />
       <button
         type="button"
         data-card
+        data-select={task.workspace.id}
         className={styles.open}
-        title={chat.title}
+        // The box stands in the place of the mark while the pointer is on the card.
+        title={marked ? `${chat.title}\n${standsWords(chat)}` : chat.title}
         aria-label={cardWords(card, { project, led, unread })}
         onClick={onOpen}
         onContextMenu={(event) => {
@@ -54,8 +58,12 @@ export function TaskCard({
           onMenu(event.currentTarget)
         }}
       >
-        <span className={styles.top}>
-          {marked && <TaskMark is={markOf(chat)} colour={colourOf(chat)} />}
+        <span className={`${styles.top} ${marked ? '' : styles.unmarked}`}>
+          {marked && (
+            <Lead>
+              <TaskMark is={markOf(chat)} colour={colourOf(chat)} />
+            </Lead>
+          )}
           <span className={styles.project}>{project}</span>
           <HiddenMark words={hiddenWords(task)} />
           {led && <BotMark led />}

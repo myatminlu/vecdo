@@ -8,6 +8,7 @@ import { Dot, Icon } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf, standsWords } from '../parts/task-marks.ts'
 import page from '../project/ProjectHome.module.css'
+import { Lead, SELECT_LINE, SelectBox } from '../selection/Selection.tsx'
 import { hiddenWords } from '../shell/hiding.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import styles from './PutAwayRow.module.css'
@@ -66,10 +67,12 @@ export function PutAwayRow({
   }
   return (
     <li>
-      <div className={page.archivedRow}>
+      <div className={`${page.archivedRow} ${SELECT_LINE}`}>
+        <SelectBox id={workspace.id} title={chat.title} />
         <button
           type="button"
           data-card
+          data-select={workspace.id}
           className={`${page.row} ${unread ? page.unreadRow : ''}`}
           title={`${chat.title}\n${since}`}
           aria-label={[chat.title, project, branch, since, hidden && standsWords(chat), unread && 'Unread']
@@ -81,9 +84,11 @@ export function PutAwayRow({
             onMenu(event.currentTarget)
           }}
         >
-          <span className={styles.kind} role="img" aria-label={kind} title={kind}>
-            <Icon src={hidden ? iconHide : iconArchive} />
-          </span>
+          <Lead>
+            <span className={styles.kind} role="img" aria-label={kind} title={kind}>
+              <Icon src={hidden ? iconHide : iconArchive} />
+            </span>
+          </Lead>
           <span className={page.words}>
             <span className={page.what}>{chat.title}</span>
             {(project || branch) && (

@@ -22,6 +22,10 @@
   box-shadow: 0 24px 60px rgb(0 0 0 / calc(0.6 * var(--shadow)));
 }
 
+.wide {
+  width: 580px;
+}
+
 .title {
   margin: 0;
   font: 600 16px / 24px var(--font-ui);

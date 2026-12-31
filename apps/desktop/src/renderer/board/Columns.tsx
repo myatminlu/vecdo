@@ -1,5 +1,6 @@
 import { type ReactNode, useRef } from 'react'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { usePlace } from '../selection/Selection.tsx'
 import { CardList } from './CardList.tsx'
 import { ColumnMark } from './ColumnMark.tsx'
 import styles from './Columns.module.css'
@@ -62,6 +63,7 @@ export function Columns({
   drawCard: DrawCard
 }) {
   const { columns, needs, beyond, out } = board
+  const place = usePlace('board')
   const fold = (is: ColumnIs) => {
     const next = view.folded.includes(is) ? view.folded.filter((one) => one !== is) : [...view.folded, is]
     // One always stays open, so the last one that is folded opens the others.
@@ -84,7 +86,7 @@ export function Columns({
   )
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the keys go from one card to another, and each card is a button
-    <div className={styles.columns} onKeyDown={onCardKeys}>
+    <div className={styles.columns} {...place} onKeyDown={onCardKeys}>
       {first && draw(first)}
       {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for a form, and these choose what stands beside "Needs you" */}
       <div className={styles.tabs} role="group" aria-label="The column beside “Needs you”">

@@ -1,5 +1,5 @@
 import type { Account, Project } from '@vecdo/protocol'
-import { type KeyboardEvent, memo, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, memo, useMemo, useState } from 'react'
 import { shortPath } from '../../shared/paths.ts'
 import iconArchive from '../assets/icon-archive.svg'
 import iconHide from '../assets/icon-hide.svg'
@@ -13,8 +13,9 @@ import type { MenuRow } from '../parts/Menu.tsx'
 import { accountColour, Icon, projectIcon } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import page from '../project/ProjectHome.module.css'
+import { usePlace } from '../selection/Selection.tsx'
 import type { Task } from '../shell/plan.ts'
-import { useEveryMinute } from '../state/same.ts'
+import { useEveryMinute, useSame } from '../state/same.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import styles from './ArchivePage.module.css'
 import { PutAwayRow } from './PutAwayRow.tsx'
@@ -89,7 +90,6 @@ export const ArchivePage = memo(function ArchivePage({
   }
   const [most, setMost] = useState(MOST)
   const menu = useRowMenu(264)
-  const list = useRef<HTMLDivElement>(null)
 
   const all = useMemo(() => putAwayOf(tasks), [tasks])
   const names = useMemo(() => new Map(projects.map(({ id, name }) => [id, name])), [projects])
@@ -128,6 +128,9 @@ export const ArchivePage = memo(function ArchivePage({
   )
   const inFilters = foundPutAway(all, view, '', nameOf)
   const found = foundPutAway(inFilters, ALL_PUT_AWAY, looked.words, nameOf)
+  // "Select all" is about all that was found, and draws the rest of it first.
+  const ids = useSame(found.map(({ task }) => task.workspace.id))
+  const place = usePlace('archive', { ids, draw: () => setMost((now) => Math.max(now, ids.length)) })
   const away = hiddenProjectsOf(projects, view, looked.words)
   const clear = () => look({ ...ALL_PUT_AWAY, words: '' })
   const colourOf = ({ chat }: Task) => {
@@ -158,7 +161,7 @@ export const ArchivePage = memo(function ArchivePage({
     }
     if (event.key !== 'ArrowDown') return
     event.preventDefault()
-    list.current?.querySelector<HTMLElement>('[data-card]')?.focus()
+    place.ref.current?.querySelector<HTMLElement>('[data-card]')?.focus()
   }
 
   return (
@@ -194,7 +197,7 @@ export const ArchivePage = memo(function ArchivePage({
           </p>
         )}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: the keys go from one row to another, and each of them is a button */}
-        <div ref={list} data-column="all" onKeyDown={onCardKeys}>
+        <div {...place} data-column="all" onKeyDown={onCardKeys}>
           {putAwayByDay(found, most).map(({ day, count, put }) => (
             <section key={day} className={page.group} aria-label={day}>
               <div className={page.heading}>

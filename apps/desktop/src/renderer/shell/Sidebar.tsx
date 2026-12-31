@@ -37,10 +37,11 @@ import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { Lead, SELECT_LINE, SelectBox, usePlace } from '../selection/Selection.tsx'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
 import { hiddenWords, seenOf, visibilityFilter } from './hiding.ts'
 import { boxOf, familyQuestions, type Member } from './lead.ts'
-import { MarkOrCheck, NotListedContext } from './Pause.tsx'
+import { NotListedContext } from './Pause.tsx'
 import {
   boardTitle,
   DEFAULT_VIEW,
@@ -153,7 +154,7 @@ export const Sidebar = memo(function Sidebar({
   projectActions: (project: Project, tasks: number) => MenuRow[]
   /** Shows a hidden project in the sidebar again. */
   onShowProject: (projectId: string) => void
-  /** Begins to select tasks, to hide or pause several at once: their rows then have a check box (Pause.tsx). */
+  /** Shows the box of every task here, to do something with several at once (selection/Selection.tsx). */
   onSelect?: () => void
   /** How many tasks are finished and still have folders, for the row that offers to clean them up. 0: no row. */
   finished?: number
@@ -178,6 +179,7 @@ export const Sidebar = memo(function Sidebar({
   const viewButton = useRef<HTMLButtonElement>(null)
   /** The menu of a task or a project, under the row it belongs to. */
   const rowMenu = useRowMenu(264, 'right')
+  const place = usePlace('sidebar')
   const openMenu = (key: string, rows: MenuRow[], anchor: HTMLElement) => {
     if (rows.length > 0) rowMenu.open(key, rows, anchor)
   }
@@ -499,7 +501,7 @@ export const Sidebar = memo(function Sidebar({
             </button>
           </div>
         )}
-        <div className={styles.scroll}>
+        <div className={styles.scroll} {...place}>
           {projectsOpen && view.unreadOnly && scopedUnread.length > 0 && (
             <div className={styles.group}>
               {scopedUnread.map((task) => (
@@ -803,36 +805,36 @@ function ProjectRows({
                       const memberUnread = isUnreadChat(member.chat, member.chat.id === seeingChatId)
                       const memberReadDone = markOf(member.chat) === 'done' && !memberUnread
                       return (
-                        <button
-                          key={member.workspace.id}
-                          type="button"
-                          title={`${member.chat.title}\n${standsWords(member.chat)}`}
-                          className={`${styles.member} ${selected === member.workspace.id ? styles.selectedTask : ''} ${memberUnread ? styles.unreadTask : ''} ${memberReadDone ? styles.readDone : ''}`}
-                          onClick={() => onRoute({ kind: 'task', workspaceId: member.workspace.id })}
-                          onContextMenu={(event) => {
-                            event.preventDefault()
-                            onMenu(member.workspace.id, event.currentTarget)
-                          }}
-                        >
-                          <MarkOrCheck
-                            workspaceId={member.workspace.id}
-                            mark={
+                        <div key={member.workspace.id} className={`${styles.memberLine} ${SELECT_LINE}`}>
+                          <SelectBox id={member.workspace.id} title={member.chat.title} />
+                          <button
+                            type="button"
+                            data-select={member.workspace.id}
+                            title={`${member.chat.title}\n${standsWords(member.chat)}`}
+                            className={`${styles.member} ${selected === member.workspace.id ? styles.selectedTask : ''} ${memberUnread ? styles.unreadTask : ''} ${memberReadDone ? styles.readDone : ''}`}
+                            onClick={() => onRoute({ kind: 'task', workspaceId: member.workspace.id })}
+                            onContextMenu={(event) => {
+                              event.preventDefault()
+                              onMenu(member.workspace.id, event.currentTarget)
+                            }}
+                          >
+                            <Lead>
                               <TaskMark
                                 is={markOf(member.chat)}
                                 colour={colourOf(member.chat)}
                                 says={standsWords(member.chat)}
                               />
-                            }
-                          />
-                          <span className={styles.memberNumber}>{number}</span>
-                          <span className={styles.taskTitle}>{member.chat.title}</span>
-                          <span className={isRunning(member.chat) ? styles.running : styles.time}>
-                            {memberUnread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
-                            <HiddenMark words={hiddenWords(member)} />
-                            <NotesMark chat={member.chat} />
-                            {ago(member.chat.updatedAt)}
-                          </span>
-                        </button>
+                            </Lead>
+                            <span className={styles.memberNumber}>{number}</span>
+                            <span className={styles.taskTitle}>{member.chat.title}</span>
+                            <span className={isRunning(member.chat) ? styles.running : styles.time}>
+                              {memberUnread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
+                              <HiddenMark words={hiddenWords(member)} />
+                              <NotesMark chat={member.chat} />
+                              {ago(member.chat.updatedAt)}
+                            </span>
+                          </button>
+                        </div>
                       )
                     })}
                   </div>
@@ -907,9 +909,11 @@ function TaskRow({
   const readDone = is === 'done' && !unread
   const left = leftLine(chat)
   return (
-    <div className={`${styles.taskLine} ${menuOpen ? styles.taskLineOpen : ''}`}>
+    <div className={`${styles.taskLine} ${SELECT_LINE} ${menuOpen ? styles.taskLineOpen : ''}`}>
+      <SelectBox id={workspace.id} title={chat.title} />
       <button
         type="button"
+        data-select={workspace.id}
         title={[chat.title, project, standsWords(chat)].filter(Boolean).join('\n')}
         className={`${styles.task} ${project || left ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''} ${unread ? styles.unreadTask : ''} ${readDone ? styles.readDone : ''}`}
         onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
@@ -918,10 +922,9 @@ function TaskRow({
           onMenu(event.currentTarget.parentElement ?? event.currentTarget)
         }}
       >
-        <MarkOrCheck
-          workspaceId={workspace.id}
-          mark={<TaskMark is={is} colour={colour} says={left ? undefined : standsWords(chat)} />}
-        />
+        <Lead>
+          <TaskMark is={is} colour={colour} says={left ? undefined : standsWords(chat)} />
+        </Lead>
         <span className={styles.taskText}>
           <span className={styles.taskTop}>
             <span className={styles.taskTitle}>{chat.title}</span>

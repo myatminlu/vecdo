@@ -16,6 +16,7 @@ import { AccountTile, accountColour, Button, Dot, HiddenMark, Icon, projectIcon 
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { leftLine, markOf, standsWords } from '../parts/task-marks.ts'
 import { PermissionHere } from '../permission/FullPermission.tsx'
+import { Lead, SELECT_LINE, SelectBox, usePlace } from '../selection/Selection.tsx'
 import { hiddenWords, isAway } from '../shell/hiding.ts'
 import { isUnreadChat, type Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
@@ -72,6 +73,7 @@ export function ProjectHome({
   onSettings: () => void
 }) {
   const permission = useContext(PermissionHere)
+  const place = usePlace('project')
   const putAway = putAwayOf(tasks)
   // One that needs the user again stands by its day, and only there.
   const hidden = putAway.filter(({ is, task }) => is === 'hidden' && isAway(task))
@@ -104,7 +106,7 @@ export function ProjectHome({
   }
   return (
     <div className={styles.page}>
-      <div className={styles.content}>
+      <div className={styles.content} {...place}>
         <div className={styles.top}>
           <Icon src={projectIcon(project)} size={20} />
           <h1 className={styles.title}>{project.name}</h1>
@@ -146,58 +148,30 @@ export function ProjectHome({
             {besides ? `No tasks besides the ${besides} ones.` : 'No tasks yet.'} Start one with New conversation.
           </p>
         )}
-        {days.map(({ day, tasks: ofDay }) => (
-          <section key={day} className={styles.group} aria-label={day}>
-            <div className={styles.heading}>
-              <span className={styles.headingTitle}>{day}</span>
-              <span className={styles.headingNote}>{ofDay.length}</span>
-            </div>
-            <div className={styles.gap} />
-            {ofDay.map((task) => {
-              const turn = task.chat.lastTurn
-              const account = turn ? accounts.find(({ id }) => id === turn.accountId) : undefined
-              const left = leftLine(task.chat)
-              const unread = isUnreadChat(task.chat, false)
-              return (
-                <button
-                  key={task.workspace.id}
-                  type="button"
-                  className={`${styles.row} ${unread ? styles.unreadRow : ''}`}
-                  title={`${task.chat.title}\n${standsWords(task.chat)}`}
-                  onClick={() => onOpen(task.workspace.id)}
-                  onContextMenu={(event) => {
-                    event.preventDefault()
-                    open(task.workspace.id, taskActions(task), event.currentTarget)
-                  }}
-                >
-                  {account ? <AccountTile account={account} /> : <span className={styles.noTile} />}
-                  <TaskMark
-                    is={markOf(task.chat)}
-                    colour={account ? accountColour(account) : 'var(--status-running)'}
-                    done={account ? undefined : 'var(--status-done)'}
-                    says={left ? undefined : standsWords(task.chat)}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: the keys go from one row to another, and each of them is a button */}
+        <div className={styles.days} data-column="days" onKeyDown={onCardKeys}>
+          {days.map(({ day, tasks: ofDay }) => (
+            <section key={day} className={styles.group} aria-label={day}>
+              <div className={styles.heading}>
+                <span className={styles.headingTitle}>{day}</span>
+                <span className={styles.headingNote}>{ofDay.length}</span>
+              </div>
+              <div className={styles.gap} />
+              {ofDay.map((task) => {
+                const { id } = task.workspace
+                return (
+                  <DayRow
+                    key={id}
+                    task={task}
+                    account={accounts.find((one) => one.id === task.chat.lastTurn?.accountId)}
+                    onOpen={() => onOpen(id)}
+                    onMenu={(at) => open(id, taskActions(task), at)}
                   />
-                  <span className={styles.words}>
-                    <span className={styles.what}>{task.chat.title}</span>
-                    {left && (
-                      <span className={styles.left}>
-                        <span className={styles.leftText}>{left.text}</span>
-                        {left.more > 0 && <span className={styles.leftMore}>+{left.more}</span>}
-                      </span>
-                    )}
-                  </span>
-                  <HiddenMark words={hiddenWords(task)} />
-                  {unread && <Dot colour="var(--status-running)" size={7} label="Unread" />}
-                  {/* A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */}
-                  {task.workspace.branch && !task.workspace.copy && (
-                    <span className={styles.branch}>{task.workspace.branch}</span>
-                  )}
-                  <span className={styles.time}>{timeOfDay(task.chat.updatedAt)}</span>
-                </button>
-              )
-            })}
-          </section>
-        ))}
+                )
+              })}
+            </section>
+          ))}
+        </div>
         <Fold name="Hidden" count={hidden.length} note="They are only out of the lists. What works in them goes on.">
           {hidden.slice(0, FOLDED).map(row)}
         </Fold>
@@ -235,6 +209,63 @@ export function ProjectHome({
           />
         )}
       </div>
+    </div>
+  )
+}
+
+/** A task by its day: who worked on it, how it stands, its title over what is left of it, its branch and when. */
+function DayRow({
+  task,
+  account,
+  onOpen,
+  onMenu,
+}: {
+  task: Task
+  /** The one that worked on it last. */
+  account: Account | undefined
+  onOpen: () => void
+  onMenu: (anchor: HTMLElement) => void
+}) {
+  const { workspace, chat } = task
+  const left = leftLine(chat)
+  const unread = isUnreadChat(chat, false)
+  return (
+    <div className={`${styles.line} ${SELECT_LINE}`}>
+      <SelectBox id={workspace.id} title={chat.title} />
+      <button
+        type="button"
+        data-card
+        data-select={workspace.id}
+        className={`${styles.row} ${unread ? styles.unreadRow : ''}`}
+        title={[chat.title, standsWords(chat), account?.label].filter(Boolean).join('\n')}
+        onClick={onOpen}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          onMenu(event.currentTarget)
+        }}
+      >
+        <Lead>{account ? <AccountTile account={account} /> : <span className={styles.noTile} />}</Lead>
+        <TaskMark
+          is={markOf(chat)}
+          colour={account ? accountColour(account) : 'var(--status-running)'}
+          done={account ? undefined : 'var(--status-done)'}
+          says={left ? undefined : standsWords(chat)}
+        />
+        <span className={styles.words}>
+          <span className={styles.what}>{chat.title}</span>
+          {left && (
+            <span className={styles.left}>
+              <span className={styles.leftText}>{left.text}</span>
+              {left.more > 0 && <span className={styles.leftMore}>+{left.more}</span>}
+            </span>
+          )}
+        </span>
+        <HiddenMark words={hiddenWords(task)} />
+        {unread && <Dot colour="var(--status-running)" size={7} label="Unread" />}
+        {/* A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */}
+        {workspace.branch && !workspace.copy && <span className={styles.branch}>{workspace.branch}</span>}
+        <span className={styles.time}>{timeOfDay(chat.updatedAt)}</span>
+      </button>
     </div>
   )
 }

@@ -82,8 +82,24 @@ export function useArchive({
 /** So many names stand in the dialog, which scrolls. The others are a number. */
 const NAMED = 40
 
+/** The names of files that would go for good, each on a line of its own. */
+export function FileNames({ names, most = NAMED }: { names: readonly string[]; most?: number }) {
+  if (names.length === 0) return null
+  const more = names.length - most
+  return (
+    <ul className={styles.names}>
+      {names.slice(0, most).map((name) => (
+        <li key={name}>
+          <bdi className={styles.name}>{name}</bdi>
+        </li>
+      ))}
+      {more > 0 && <li>and {more} more</li>}
+    </ul>
+  )
+}
+
 /** Before files go for good with a task: which they are, and the way that keeps them, on which the keys start. */
-function LosingFiles({
+export function LosingFiles({
   task: { title, hidden },
   losses: { names, known },
   onHide,
@@ -96,7 +112,6 @@ function LosingFiles({
   onArchive: () => void
   onClose: () => void
 }) {
-  const more = names.length - NAMED
   return (
     <Confirm
       title={
@@ -117,16 +132,7 @@ function LosingFiles({
           ? `Git ignores ${names.length === 1 ? 'it' : 'them'} and Vecdo keeps no copy. The folder of the task goes, and ${names.length === 1 ? 'this goes' : 'these go'} for good with it:`
           : 'So it cannot say what would go for good with it. Files that git ignores, like .env, have no copy anywhere else.'}
       </p>
-      {names.length > 0 && (
-        <ul className={styles.names}>
-          {names.slice(0, NAMED).map((name) => (
-            <li key={name}>
-              <bdi className={styles.name}>{name}</bdi>
-            </li>
-          ))}
-          {more > 0 && <li>and {more} more</li>}
-        </ul>
-      )}
+      <FileNames names={names} />
       <p>A hidden task is out of the lists too, and keeps its folder with everything in it.</p>
     </Confirm>
   )

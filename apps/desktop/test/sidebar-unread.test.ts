@@ -44,6 +44,7 @@ function ManageHarness({
     onTaskGone: () => {},
     onProjectGone: () => {},
     onCleanUp: () => {},
+    onDelete: () => {},
   })
   onCapture(manage.taskRows, manage.projectRows)
   return null

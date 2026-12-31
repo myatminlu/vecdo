@@ -188,9 +188,15 @@ export function keepTyped(key: string, text: string, now = Date.now()): void {
   flushSoon(now)
 }
 
-export function readPick(key: string): Picked | null {
-  const picked = readAll()[key]?.picked
-  return picked && typeof picked.accountId === 'string' && typeof picked.model === 'string' ? picked : null
+export const readPick = (key: string): Picked | null => picksNow()(key)
+
+/** The same for many keys, with one look at the storage for all of them. */
+export function picksNow(): (key: string) => Picked | null {
+  const all = readAll()
+  return (key) => {
+    const picked = all[key]?.picked
+    return picked && typeof picked.accountId === 'string' && typeof picked.model === 'string' ? picked : null
+  }
 }
 
 /** Writes the choice of `key` from outside its composer, which shows it at once if it is open. */

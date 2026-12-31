@@ -44,26 +44,6 @@
   background: var(--bg-hover);
 }
 
-/* Its cross stands where the words of the row stand otherwise. */
-.selecting {
-  gap: 4px 6px;
-  padding-left: 4px;
-}
-
-.action.cancel {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  margin-right: -4px;
-  padding: 0;
-  color: var(--text-quiet);
-}
-
-.action.cancel:hover:enabled {
-  background: var(--bg-control);
-  color: var(--text-main);
-}
-
 /* Two classes, so that they count more than what the sidebar says about every button of its. */
 .action.secondary,
 .action.secondary:hover:enabled {
@@ -74,32 +54,6 @@
 .action.primary:hover:enabled {
   background: var(--action-fill);
   color: var(--action-text);
-}
-
-/* The check box of a task while tasks are selected, where its mark is otherwise: the same 12 square. */
-.check {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 12px;
-  height: 12px;
-  border: 1px solid var(--line-focus);
-  border-radius: 3px;
-}
-
-.checked {
-  border-color: var(--text-main);
-  background: var(--text-main);
-}
-
-.checked::after {
-  content: "";
-  width: 6px;
-  height: 3px;
-  margin-top: -1px;
-  border-left: 1.5px solid var(--bg-window);
-  border-bottom: 1.5px solid var(--bg-window);
-  transform: rotate(-45deg);
 }
 
 /* The banner at the top of the window while tasks are paused. */

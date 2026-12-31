@@ -1,5 +1,7 @@
 /* A task on the Board (TaskCard.tsx): whose it is, what it is, and what it needs. All of it opens the chat. */
 .card {
+  --box-height: 28px;
+  --box-line-radius: 7px;
   position: relative;
 }
 
@@ -34,6 +36,16 @@
   gap: 6px;
   min-width: 0;
   min-height: 18px;
+}
+
+/* It begins with words, which make room for the box of the card (selection/Selection.tsx) while that is there. */
+.unmarked {
+  padding-left: var(--box-room, 0px);
+  transition: padding-left var(--motion-fast) var(--ease-out);
+}
+
+:root[data-motion="less"] .unmarked {
+  transition: none;
 }
 
 /* Burmese letters reach above and below a line, which what is cut at its end must not cut. */

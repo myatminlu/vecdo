@@ -48,6 +48,22 @@
   text-decoration: underline;
 }
 
+/* The tasks to which something was not done, a line for each reason. Many of them scroll, so that the page keeps its room. */
+.notDone {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 168px;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.notDoneTo {
+  color: var(--text-main);
+}
+
 .gone {
   composes: ui quiet from "../type.module.css";
   margin: auto;

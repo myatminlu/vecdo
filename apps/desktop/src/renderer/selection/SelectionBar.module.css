@@ -1,0 +1,172 @@
+/* What can be done with the chosen tasks: a bar of its own under the page, which makes room for it, so that it covers no
+   row and no message box. In a narrow window it has a second line, and its buttons only words. */
+.room {
+  flex: none;
+  container-type: inline-size;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  animation: come 160ms ease-out;
+}
+
+@keyframes come {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+  }
+}
+
+/* What is chosen, or how far it is with that. */
+.about {
+  composes: meta quiet from "../type.module.css";
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  min-width: 0;
+  min-height: 28px;
+}
+
+.count {
+  composes: uiMedium main from "../type.module.css";
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-right: -6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.link {
+  composes: meta main from "../type.module.css";
+  padding: 0 4px;
+  margin: 0 -4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.along {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.action {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.clear:hover {
+  background: var(--bg-control);
+}
+
+.danger {
+  color: var(--status-danger);
+}
+
+/* For how many of the chosen ones it is. */
+.some {
+  composes: meta soft from "../type.module.css";
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.between {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 5px;
+  background: var(--line-card);
+}
+
+.action[aria-disabled="true"] {
+  opacity: 0.4;
+}
+
+.bar:focus-visible,
+.clear:focus-visible,
+.link:focus-visible,
+.action:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.action[aria-expanded="true"],
+.action[aria-disabled="false"]:hover {
+  background: var(--bg-control);
+}
+
+.action[aria-expanded="true"] .some,
+.action[aria-disabled="false"]:hover .some {
+  background: var(--bg-raised);
+}
+
+/* The words of the buttons say more than their icons, and need the room. */
+@container (max-width: 900px) {
+  .icon {
+    display: none;
+  }
+
+  .action {
+    padding: 0 7px;
+  }
+}
+
+/* For screen readers only. */
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

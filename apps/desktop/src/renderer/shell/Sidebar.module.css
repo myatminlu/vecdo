@@ -731,8 +731,16 @@
   background: var(--bg-control);
 }
 
-.taskLine {
+/* A task and its box (selection/Selection.tsx), which stands where the mark does. */
+.taskLine,
+.memberLine {
+  --box-line-radius: var(--radius-small);
   position: relative;
+}
+
+.memberLine {
+  --box-middle: 12px;
+  --box-height: 28px;
 }
 
 .sidebar .taskMore {

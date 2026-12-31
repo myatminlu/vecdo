@@ -117,7 +117,7 @@ async function windowWith(tasks: Task[], { losses = {}, refuses = {} }: Engine =
     ...{ client, projects: [project('shop', 'ဆိုင်'), project('app', 'mobile-app', 5)], tasks, unreadTasks: [] },
     ...{ seeingChatId: null, onMarkRead: () => {}, onMarkUnread: () => {}, onMarkAllRead: () => {} },
     ...{ onProblem: (problem: string) => problems.push(problem), onTaskGone: gone, onProjectGone: () => {} },
-    ...{ onCleanUp: () => {}, openId: open?.workspace.id ?? null, onOpen: opened },
+    ...{ onCleanUp: () => {}, onDelete: vi.fn(), openId: open?.workspace.id ?? null, onOpen: opened },
   }
   const hand = (now: Manage) => {
     manage = now
@@ -182,7 +182,8 @@ describe('Hide', () => {
     await pick(main, 'Hide')
     // Nothing else is asked of the engine: no pause, no stop and no archive.
     expect(asked).toEqual([['workspace.hide', { workspaceIds: ['w-Pay'], hidden: true }]])
-    expect(gone.mock.calls.map(([id]) => id)).toEqual(['w-Pay', 'w-Card', 'w-Cash'])
+    // At once, so that nothing of it is on the screen for a moment.
+    expect(gone.mock.calls).toEqual([['w-Pay', 'w-Card', 'w-Cash']])
     expect(note()).toBe('“Pay” and its 2 tasks are hidden. UndoOK')
     await press('Undo')
     expect(sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ['w-Pay', 'w-Card', 'w-Cash'], hidden: false })
