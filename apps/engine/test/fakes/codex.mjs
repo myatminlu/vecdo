@@ -79,6 +79,7 @@ const askUs = (method, params, then) => {
 }
 const steered = []
 let onSteer
+let endsBeforeStop = false
 
 const methods = {
   'turn/steer': ({ input }) => {
@@ -170,6 +171,9 @@ const methods = {
         isActive = false
         const id = `turn${turn}`
         setTimeout(() => say({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } }), 150)
+      } else if (request === 'question, and it ends just before it hears of the stop') {
+        askLater()
+        endsBeforeStop = true
       } else if (request.startsWith('The answer to your question')) answerWith(`new turn: ${request}`)
       else if (request.startsWith('pictures')) {
         const pictures = input
@@ -331,7 +335,7 @@ const methods = {
     return { turn: { id: `turn${turn}` } }
   },
   'turn/interrupt': () => {
-    setImmediate(() => complete('interrupted'))
+    setImmediate(() => complete(endsBeforeStop ? 'completed' : 'interrupted'))
     return {}
   },
 }
