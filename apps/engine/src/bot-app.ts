@@ -54,13 +54,13 @@ import { ANSWER_TOOL, CARD_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-wo
 const READ_LETTERS = 12_000
 const TEXT_LETTERS = 6_000
 const DID_LETTERS = 1_500
+/** So many hidden tasks are named to the check, for words like "show all that I hid". */
+const HIDDEN_NAMED = 40
 /** So much of what was there before stands in the log, so that it can be put back. */
 const BEFORE_LETTERS = 4_000
 /** Whole texts that these write over stand there whole, as their way back. */
 const GIVEN_BACK: ReadonlySet<Does> = new Set(['context.write', 'automation.writeNotes', 'idea.save', 'idea.remove'])
 const WHOLE_LETTERS = 60_000
-/** So many hidden tasks are named to the check, for words like "show all that I hid". */
-const HIDDEN_NAMED = 40
 
 /**
  * What another tool of the bot does, because names, brakes or more than one request belong to it. The general tools say
@@ -210,9 +210,9 @@ export class BotApp {
     const before = await this.#before(turn, does, given)
     const { result, because } = await this.#refusing(() =>
       this.#place.do(turn, does, given as never, {
+        known: this.#known(does, given),
         ...(work ? { work: (because) => work(turn, given, because) } : {}),
         ...(before ? { before } : {}),
-        known: this.#known(does, given),
       }),
     )
     const said = safeJson(result ?? {}, cut)

@@ -26,7 +26,9 @@ export interface Row<P = unknown> {
   /** What it does, for the bot, the log and the check, like "Archive a task". */
   does: string
   /** How it is taken back, for the log and the report. */
-  back?: string | ((params: P) => string)
+  back?: string
+  /** What that does not bring back, where it is asked with these params: words that go on after it, or none. */
+  butNot?: (params: P) => string
   /** Where in the app only the user does it. */
   where?: string
   /** What it reads has words of tasks, files or pages in it, which the turn of the bot carries from then on. */
@@ -175,10 +177,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   // Another project may let its agent do more, and other people may answer it there (moves.ts), so only they say so.
   'workspace.move': askedNow('Move a task to another project', 'Move it back'),
   'workspace.archive': {
+    ...itself('Archive a task', 'Restore it'),
     // With files that only its folder has: Restore brings the task back, and never those.
     place: (params) => (LOSES(params) ? 'askedNow' : 'itself'),
-    does: 'Archive a task',
-    back: (params) => (LOSES(params) ? 'Restore it, which brings back all but the files in losing' : 'Restore it'),
+    butNot: (params) => (LOSES(params) ? ', but not the files in losing' : ''),
     ...{ says: ARCHIVE, against: RESTORE, plain: (params) => !LOSES(params) },
   },
   // Agents choose what files are called.
