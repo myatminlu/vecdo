@@ -35,6 +35,7 @@
 .title {
   composes: meta quiet cut from "../type.module.css";
   min-width: 0;
+  line-height: 20px;
   margin-block: -5px;
   padding-block: 5px;
 }

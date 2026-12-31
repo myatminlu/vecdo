@@ -9,14 +9,14 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { PullChip, PullMark } from '../parts/Pull.tsx'
-import { PassageNames } from '../parts/TaskNames.tsx'
+import { type AnswerLead, AnswerNames, PassageNames } from '../parts/TaskNames.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { namesAnother, pullTip, pullWords, useAsked, useLinkedPull } from '../state/pulls.ts'
 import { DeliveredList } from './Delivered.tsx'
 import type { HandedOver } from './delivered.ts'
 import styles from './Markdown.module.css'
 import { bareUrl, commandIn, decodedUrl, readableUrl, wordParts } from './markdown.ts'
-import { addressesOf, remarkPassages } from './passages.ts'
+import { remarkPassages } from './passages.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -182,12 +182,13 @@ export function Words({ text }: { text: string }) {
   )
 }
 
-/** The tasks whose names stand above the whole answer already, by their workspaces. */
-const NamedAbove = createContext('')
+/** What stands above the answer, where Vecdo woke the chat for it. */
+const Lead = createContext<AnswerLead | null>(null)
 
-const PassagePlace = (place: { pulls: string; before: string }) => (
-  <PassageNames {...place} above={addressesOf(useContext(NamedAbove))} />
-)
+function PassagePlace({ top, pulls, before }: { top: boolean; pulls: string; before: string }) {
+  const lead = useContext(Lead)
+  return top ? <AnswerNames {...{ pulls, lead }} /> : <PassageNames {...{ pulls, before, lead }} />
+}
 
 /** A part of Markdown with the words of a sentence, see `remarkPaths`. */
 interface MarkdownNode {
@@ -350,8 +351,12 @@ function componentsFor(
 ): Components {
   return {
     // The only one that is made here: the place for the names above a passage (`remarkPassages`), as HTML is left out.
-    div: ({ node: _, ...place }: { node?: unknown; 'data-pulls'?: string; 'data-before'?: string }) => (
-      <PassagePlace pulls={place['data-pulls'] ?? ''} before={place['data-before'] ?? ''} />
+    div: (place: { node?: unknown; 'data-top'?: string; 'data-pulls'?: string; 'data-before'?: string }) => (
+      <PassagePlace
+        top={place['data-top'] !== undefined}
+        pulls={place['data-pulls'] ?? ''}
+        before={place['data-before'] ?? ''}
+      />
     ),
     // A block of code comes as <pre><code class="language-…">: drawn with Copy and Run.
     pre: ({ children }) => {
@@ -476,11 +481,11 @@ export const Markdown = memo(function Markdown({
   links = null,
   handedOver = null,
   decideApart = false,
-  above,
+  lead,
 }: {
   text: string
-  /** Above its passages stand the names of tasks. These stand above all of it already (`namedIn` of wakes.ts). */
-  above?: string | undefined
+  /** The names of tasks stand above it and its passages, with this around the first of them. Without it, none do. */
+  lead?: AnswerLead | null | undefined
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   /** The links of the chat of a task: its files and folders that the text names open a menu. */
@@ -491,7 +496,7 @@ export const Markdown = memo(function Markdown({
   decideApart?: boolean | undefined
 }) {
   const paths = links !== null
-  const isNamed = above !== undefined
+  const isNamed = lead !== undefined
   // When the task may have changed its files, the paths of the text look again, without the text being read again.
   const read = useMemo(
     () => (
@@ -515,7 +520,7 @@ export const Markdown = memo(function Markdown({
     <div className={styles.text}>
       <Links.Provider value={links}>
         <HandedOverWith.Provider value={withStatus}>
-          <NamedAbove value={above ?? ''}>{read}</NamedAbove>
+          <Lead value={lead ?? null}>{read}</Lead>
         </HandedOverWith.Provider>
       </Links.Provider>
     </div>

@@ -82,22 +82,23 @@ const Still = ({ is, count, says }: { is: MarkIs; count: number; says: string })
  * happened in them and what the bot did, in the place of the line of the wake-up and of its steps.
  */
 export function AboutAnswer({
+  names,
   lead: { wake, folded },
   open,
   onOpen,
   draw,
 }: {
+  names: ReactNode
   lead: Lead
   open: boolean
   onOpen: () => void
   draw: Draw
 }) {
-  const told = toldOf(wake.woke)
   const when = stretchOf(wake.at, wake.at)
   return (
     <div className={styles.about} data-copy="skip">
       <div className={styles.top}>
-        <TaskNames tasks={told} />
+        {names}
         {folded && (
           <button
             type="button"

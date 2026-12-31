@@ -83,6 +83,7 @@ import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { AccountTile, Button, Icon } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import type { AnswerLead } from '../parts/TaskNames.tsx'
 import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
@@ -156,9 +157,9 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
-import { AboutAnswer, QuietWakes } from './WakeFold.tsx'
+import { AboutAnswer, QuietWakes, toldOf } from './WakeFold.tsx'
 import { VecdoLine, WakeLine } from './WakeLine.tsx'
-import { type Lead, namedIn, type Wake, withWakesFolded } from './wakes.ts'
+import { type Lead, type Wake, withWakesFolded } from './wakes.ts'
 
 /** The same while a chat folds no wake-ups. */
 const NO_LEADS: ReadonlyMap<string, Lead> = new Map()
@@ -329,12 +330,14 @@ export const Conversation = memo(function Conversation({
     if (open && wakes[0]) next.add(wakes[0].key)
     setOpenedIn({ ...openedIn, [chatId]: next })
   }
-  /** The names of the tasks that an answer is about, where Vecdo woke the chat for it. */
-  const aboutOf = (key: string, draw: (step: Block) => ReactNode) => {
-    const lead = leads.get(key)
+  /** What stands above an answer: the tasks that it is about, where Vecdo woke the chat for it. */
+  const leadOf = (answer: string, draw: (step: Block) => ReactNode): AnswerLead | null | undefined => {
+    if (!foldsWakes) return undefined
+    const lead = leads.get(answer)
     if (!lead) return null
-    const { key: wake } = lead.wake
-    return <AboutAnswer lead={lead} open={opened.has(wake)} onOpen={() => toggle(wake)} draw={draw} />
+    const { key, woke } = lead.wake
+    const around = { lead, draw, open: opened.has(key), onOpen: () => toggle(key) }
+    return { tasks: toldOf(woke), line: (names) => <AboutAnswer {...around} names={names} /> }
   }
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
@@ -511,11 +514,10 @@ export const Conversation = memo(function Conversation({
             case 'text':
               return (
                 <div key={block.key} data-said={block.key} data-message={block.key}>
-                  {aboutOf(block.key, draw)}
                   {block.card ? (
                     <Report
                       text={block.text}
-                      above={foldsWakes ? namedIn(leads.get(block.key)) : undefined}
+                      lead={leadOf(block.key, draw)}
                       card={block.card.id}
                       apart={block.card.apart}
                       replyId={block.card.replyId ?? null}
@@ -527,7 +529,7 @@ export const Conversation = memo(function Conversation({
                   ) : (
                     <Markdown
                       text={block.text}
-                      above={foldsWakes ? namedIn(leads.get(block.key)) : undefined}
+                      lead={leadOf(block.key, draw)}
                       onRun={onRun}
                       onReply={onReply}
                       links={links}
@@ -1719,7 +1721,7 @@ function AnswersCard({
  */
 function Report({
   text,
-  above,
+  lead,
   card,
   apart,
   replyId,
@@ -1729,7 +1731,7 @@ function Report({
   handedOver,
 }: {
   text: string
-  above: string | undefined
+  lead: AnswerLead | null | undefined
   card: string
   apart: boolean
   /** The message that closed its card, which is the card's own when its answers went. */
@@ -1744,7 +1746,7 @@ function Report({
   return (
     <Markdown
       text={text}
-      above={above}
+      lead={lead}
       onRun={onRun}
       onReply={onReply}
       links={links}

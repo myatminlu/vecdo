@@ -66,10 +66,6 @@ function isQuiet(block: Shown | undefined): block is Step {
 /** Its turn ended by itself, without a review that found something. */
 const isOver = (block: Shown | undefined): boolean => block?.type === 'worked' && block.review === undefined
 
-/** The tasks whose names stand above an answer, for whatever else in it would name them again. */
-export const namedIn = (lead: Lead | undefined): string =>
-  [...new Set(lead?.wake.woke.tasks.map(({ workspaceId }) => workspaceId))].join(' ')
-
 export function withWakesFolded(blocks: readonly Shown[]): { shown: Shown[]; leads: ReadonlyMap<string, Lead> } {
   const shown: Shown[] = []
   const leads = new Map<string, Lead>()

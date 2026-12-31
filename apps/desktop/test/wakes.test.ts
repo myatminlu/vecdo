@@ -154,7 +154,9 @@ afterEach(() => {
 })
 
 async function window(turns: Turn[], tasks: Task[]) {
-  const engine = engineOf({ tasks: [botTask(), ...tasks], events: { bot: chatOf(turns) } })
+  // Seven in the morning of today, so that the times stand there without a day.
+  const events = { bot: chatOf(turns, new Date().setHours(7, 0, 0, 0)) }
+  const engine = engineOf({ tasks: [botTask(), ...tasks], events })
   const shown = await openWindow(engine)
   onTestFinished(shown.close)
   await shown.open('Vecdo Bot')
@@ -218,6 +220,24 @@ test('the name of the task stands above what the bot says of it, as it is called
   expect(chat().querySelectorAll('li')).toHaveLength(1)
   await press(button(long))
   expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(long)
+})
+
+test('above an answer stands one line of names: of its first passage, else of the tasks that it was woken for', async () => {
+  const url = (n: number) => `https://github.com/acme/shop/pull/${n}`
+  const pull = (n: number) => ({ number: n, url: url(n), title: 'x', is: 'green' as const, at: SEVEN })
+  const answers = (text: string): Turn => ({ woke: { tasks: [news('a')] }, does: [says(text)] })
+  const { chat } = await window(
+    [answers(`Colours first: ${url(2)}.\n\nThen ${url(1)}.`), answers(`It is done.\n\nSee ${url(1)}, then ${url(2)}.`)],
+    [task('a', 'Icons', 'done', { pulls: [pull(1)] }), task('b', 'Colours', 'works', { pulls: [pull(2)] })],
+  )
+  const named = [...chat().querySelectorAll('[data-said]')].map((answer) => [
+    ...[...answer.querySelectorAll('button')].map((one) => one.textContent),
+  ])
+  // The arrow says what woke the bot, also where that is not what the first passage is about.
+  expect(named).toEqual([
+    ['Colours', '7:00 am', 'Icons'],
+    ['Icons', '7:15 am', 'Icons', 'Colours'],
+  ])
 })
 
 test('two tasks of the same name are told apart, and a passage has the names of whose pull requests it links to', async () => {

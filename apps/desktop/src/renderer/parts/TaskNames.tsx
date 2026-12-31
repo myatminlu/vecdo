@@ -1,5 +1,5 @@
-import { useContext, useState } from 'react'
-import { Names, saysOf, tasksAt, tipOf } from '../state/named-tasks.ts'
+import { type ReactNode, useContext, useState } from 'react'
+import { type NamedTasks, Names, saysOf, tasksAt, tipOf } from '../state/named-tasks.ts'
 import { addressesOf } from '../task/passages.ts'
 import { TaskMark } from './TaskMark.tsx'
 import styles from './TaskNames.module.css'
@@ -71,19 +71,43 @@ function TaskName({ workspaceId, name }: Told) {
   )
 }
 
-/**
- * Above a passage of an answer: the tasks that made the pull requests to which it links (passages.ts), where these are
- * others than those above it. `above`: the tasks that stand above the whole answer.
- */
-export function PassageNames({ pulls, before, above }: { pulls: string; before: string; above: readonly string[] }) {
+/** The tasks that made the pull requests to which a passage links (passages.ts). None where these are many. */
+function toldAt(here: NamedTasks, pulls: string): Told[] {
+  const tasks = tasksAt(here, addressesOf(pulls))
+  if (tasks.length > PASSAGE) return []
+  return tasks.map((workspaceId) => ({ workspaceId, name: here.tasks[workspaceId]?.title ?? '' }))
+}
+
+const areSame = (some: readonly Told[], others: readonly Told[]): boolean =>
+  some.length === others.length && some.every(({ workspaceId }, n) => workspaceId === others[n]?.workspaceId)
+
+/** What stands above an answer for which Vecdo woke the chat: the tasks that it was woken for, around whose names is more. */
+export interface AnswerLead {
+  tasks: readonly Told[]
+  line: (names: ReactNode) => ReactNode
+}
+
+/** At the top of an answer: the tasks of its first passage, else those that it was woken for. */
+export function AnswerNames({ pulls, lead }: { pulls: string; lead: AnswerLead | null }) {
   const here = useContext(Names)
   if (!here) return null
-  const tasks = tasksAt(here, addressesOf(pulls))
-  const last = before ? tasksAt(here, addressesOf(before)) : above
-  if (tasks.length === 0 || tasks.length > PASSAGE || tasks.join() === last.join()) return null
+  const own = toldAt(here, pulls)
+  const tasks = own.length > 0 ? own : (lead?.tasks ?? [])
+  if (tasks.length === 0) return null
+  const names = <TaskNames tasks={tasks} />
+  return lead ? lead.line(names) : <div className={styles.passage}>{names}</div>
+}
+
+/** Above a further passage of an answer: its tasks, where these are others than those of the passage before it. */
+export function PassageNames({ pulls, before, lead }: { pulls: string; before: string; lead: AnswerLead | null }) {
+  const here = useContext(Names)
+  if (!here) return null
+  const tasks = toldAt(here, pulls)
+  const last = toldAt(here, before)
+  if (tasks.length === 0 || areSame(tasks, last.length > 0 ? last : (lead?.tasks ?? []))) return null
   return (
     <div className={styles.passage}>
-      <TaskNames tasks={tasks.map((workspaceId) => ({ workspaceId, name: here.tasks[workspaceId]?.title ?? '' }))} />
+      <TaskNames tasks={tasks} />
     </div>
   )
 }
