@@ -8,6 +8,7 @@ import type { ChatEvent, DeviceSigner, EngineInfo, Family } from '@vecdo/protoco
 import Database from 'better-sqlite3'
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { appSigner, makeKey } from '../src/device-key.ts'
+import { renameOver } from '../src/own-files.ts'
 import { realPath } from '../src/platform.ts'
 import type { Secrets } from '../src/secrets.ts'
 
@@ -46,6 +47,15 @@ export function temporaryFolder(): string {
   const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
   return folder
+}
+
+/**
+ * Writes a file that another program may read at any moment, like the plan of a pretended GitHub: it finds all of what
+ * was there or all of this. Written in its place, the file is empty for a moment, and who reads it then fails.
+ */
+export function writeWhole(file: string, text: string): void {
+  writeFileSync(`${file}.new`, text)
+  renameOver(`${file}.new`, file)
 }
 
 /** A git repository with one commit. `folder`: where, like outside the temporary folders, in which deleting is free. */
