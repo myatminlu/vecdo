@@ -5,6 +5,7 @@ import {
   type BotLeft,
   type Chat,
   GOES_ON_SOON,
+  goesOnWithAll,
   PULL_NAMES,
   STATE_NAMES,
   stateLine,
@@ -58,6 +59,10 @@ export const KINDS = {
   you: { column: 'needs', name: 'Only you can do it', mark: 'asks', rests: true },
   answer: { column: 'needs', name: 'Questions', mark: 'asks', rests: true },
   step: { column: 'needs', name: 'Steps for your yes', mark: 'asks', rests: true },
+  goes: {
+    ...{ column: 'needs', name: 'Goes on by itself', mark: 'later' },
+    tip: 'Each goes on with what its agent recommends when nobody answers. Open one to answer it, or to let it wait for you.',
+  },
   asked: {
     ...{ column: 'needs', name: 'Questions, their tasks go on', mark: 'asks', rests: true },
     tip: 'Their tasks went on with the rest. Answer in the chat of the task, or tell Vecdo Bot.',
@@ -170,9 +175,10 @@ function kindOf(chat: Chat): KindIs | null {
 
 /** The same for one that needs the user. */
 function kindOfNeed({ task, left }: BoxEntry): KindIs {
-  const { waitsFor } = stateOf(task.chat)
-  if (waitsFor === 'you' || waitsFor === 'step') return waitsFor
-  return left === undefined ? 'now' : 'answer'
+  const state = stateOf(task.chat)
+  if (state.waitsFor === 'you' || state.waitsFor === 'step') return state.waitsFor
+  if (left === undefined) return 'now'
+  return goesOnWithAll(state) ? 'goes' : 'answer'
 }
 
 /** Whether these words are about its pull request, whose mark on the card says the same by its shape and its colour. */
@@ -231,10 +237,12 @@ export function boardOf(
   }
   for (const entry of box) {
     const { task, need, named = need, updatedAt, left: asked } = entry
-    const asks = stateOf(task.chat).asks
-    putNeed(kindOfNeed(entry), {
+    const { asks, goesOn } = stateOf(task.chat)
+    const is = kindOfNeed(entry)
+    putNeed(is, {
       ...{ id: task.workspace.id, task, line: named || null, more: (asked ?? 1) - 1, at: updatedAt },
       ...(asked !== undefined && asks ? { asked: { chatId: task.chat.id, at: asks.at } } : {}),
+      ...(is === 'goes' && goesOn ? { until: goesOn.at } : {}),
     })
   }
   // Of a task that has ended both are what it needs, and stand with those.

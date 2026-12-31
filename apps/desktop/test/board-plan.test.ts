@@ -140,6 +140,26 @@ describe('whose turn it is', () => {
     ])
   })
 
+  test('what goes on by itself where nobody answers stands apart from what waits for them, the next one first', () => {
+    const goesOn = (id: string, at: number, { count = 1, since = NOW - HOUR } = {}) =>
+      task(id, { ...asking(`Which ${id}?`, since, count), goesOn: { at, turnId: `t-${id}`, asks: [1] } })
+    const made = board([
+      goesOn('late', NOW + 2 * HOUR),
+      goesOn('soon', NOW + HOUR, { since: NOW - 8 * DAY }),
+      // Only one of the two things that it asks does: the other waits for them.
+      goesOn('part', NOW + HOUR, { count: 2 }),
+      waits('asks', 'Which colour?'),
+    ])
+    expect(groupsOf(made, 'needs')).toEqual({ now: ['asks'], answer: ['part'], goes: ['soon', 'late'] })
+    // As the Decision Box counts and marks them. An old one of these is never folded away, because it goes on.
+    expect(columnOf(made, 'needs')).toMatchObject({ count: 4, older: [] })
+    expect(columnOf(made, 'needs').groups.map(({ mark }) => mark)).toEqual(['needs', 'asks', 'later'])
+    const [soon] = columnOf(made, 'needs').groups.at(-1)?.cards ?? []
+    expect(cardWords(soon as BoardCard, { project: 'shop', led: false, unread: false }, NOW)).toBe(
+      'Task soon. shop. Needs you, or goes on at 4:00 pm: Which soon? Since Dec 22 at 3:00 pm',
+    )
+  })
+
   test('what waits by itself is told apart by what it waits for', () => {
     const waiting = (id: string, waitsFor: TaskState['waitsFor'], what: string, more: About = {}) =>
       task(id, stands('watches', { waitsFor, what, at: NOW }), more)

@@ -7,7 +7,7 @@ import { DEFAULT_BOARD } from '../src/renderer/board/plan.ts'
 import { setBoardView } from '../src/renderer/board/view.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
-import { DAY, dataOf, goal, HOUR, leftOf, NOW, over, pull, task, waits, works } from './board-tasks.ts'
+import { DAY, dataOf, goal, goesOn, HOUR, leftOf, NOW, over, pull, task, waits, works } from './board-tasks.ts'
 import { asking, stands } from './states.ts'
 
 // The Board on the screen, as the owner chose on 2026-12-30: every task once by whose turn it is, a press on one opens its
@@ -15,7 +15,10 @@ import { asking, stands } from './states.ts'
 // Decision Box has the same tasks as its first column in box-and-board.test.ts. Nothing is laid out here: how it looks in
 // wide and narrow windows was tried in the window itself.
 
-const load = () => import('../src/renderer/board/BoardPage.tsx')
+const load = async () => ({
+  ...(await import('../src/renderer/board/BoardPage.tsx')),
+  ...(await import('../src/renderer/parts/TaskMark.tsx')),
+})
 let app: Awaited<ReturnType<typeof load>>
 
 beforeAll(async () => {
@@ -142,6 +145,26 @@ test('every task stands once under whose turn it is, and what a group has in com
   // Who hears the screen gets all of it in words.
   expect(card('Carts')?.getAttribute('aria-label')).toContain('Watching. Pull request #7 · Checks passed')
   expect(all('[data-card]')).toHaveLength(6)
+})
+
+test('what goes on by itself where nobody answers has its clock there too, and the pointer finds when', async () => {
+  const { shows, all, card, button } = await board([
+    waits('Colours', 'Which green?'),
+    task('Icons', asking('Merge #12?', NOW - HOUR)),
+    goesOn('Footer', 'Which link first?', NOW + HOUR),
+  ])
+  expect(shows().needs).toEqual([
+    ...['Needs you3', 'An agent waits: Colours', 'Questions: Icons', 'Goes on by itself: Footer'],
+  ])
+  // The mark of its group is the one that it has in every other list, and not the ring of what waits for them.
+  const markOf = (group: string) => all(`[data-is="${group}"] h3 [class*="mark"]`).map((one) => one.innerHTML)
+  const clock = await draw(createElement(app.TaskMark, { is: 'later', colour: '' }))
+  expect(markOf('goes')).toEqual([clock.firstElementChild?.innerHTML])
+  expect(markOf('answer')).not.toEqual(markOf('goes'))
+  expect(card('Footer')?.title).toMatch(/^Footer\nNeeds you, or goes on (?:at|on) .+: Which link first\?$/)
+  expect(card('Icons')?.title).toBe('Icons')
+  // It can be answered, opened and taken off like any other question.
+  expect(button('Take Footer out of “Needs you”')).toBeDefined()
 })
 
 test('a press on a card opens the chat of its task, and what an agent wrote on it stays words', async () => {

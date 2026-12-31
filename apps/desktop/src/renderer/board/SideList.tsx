@@ -146,7 +146,7 @@ function Needs({
 }
 
 function NeedsGroup({
-  group: { is, name, tip, cards },
+  group: { is, name, mark, tip, cards },
   first,
   pressed,
   draw,
@@ -167,15 +167,17 @@ function NeedsGroup({
   // One alone is its own line, without a second press. All that is asked while its task goes on stands only on its row,
   // so there it is a row always.
   const alone = cards.length === 1 && is !== 'asked'
+  // The marks that say more than that it needs them, which the part itself has.
+  const hasMark = is === 'problem' || is === 'goes'
   if (alone && !open)
     return (
       <div data-is={is}>
-        <CardList cards={cards} drawCard={(card) => draw(card, { of: name, marked: is === 'problem' })} />
+        <CardList cards={cards} drawCard={(card) => draw(card, { of: name, marked: hasMark })} />
       </div>
     )
   const head = (
     <>
-      {is === 'problem' && <TaskMark is="problem" colour="var(--status-danger)" says="" />}
+      {hasMark && <TaskMark is={mark} colour="var(--status-danger)" says="" />}
       <span className={styles.groupName}>{name}</span>
       {cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
     </>

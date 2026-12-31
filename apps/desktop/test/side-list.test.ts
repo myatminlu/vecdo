@@ -8,7 +8,7 @@ import { DEFAULT_SIDE, keptSide, type SidePart, setSideView } from '../src/rende
 import { boxOf } from '../src/renderer/shell/lead.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
-import { DAY, dataOf, HOUR, leftOf, NOW, over, pull, task, waits, works } from './board-tasks.ts'
+import { DAY, dataOf, goesOn, HOUR, leftOf, NOW, over, pull, task, waits, works } from './board-tasks.ts'
 import { asking, stands } from './states.ts'
 
 // The Board as a list beside the chat of Vecdo Bot, as the owner chose on 2026-12-30, so that nothing of it stands in that
@@ -166,6 +166,26 @@ test('what somebody waits for stands open and first, and every other group is a 
   expect(head('done').textContent).toBe('Done2')
   await press(head('done'))
   expect(titles(part('done'))).toEqual(['Done 0', 'Done 1'])
+})
+
+test('what goes on by itself where nobody answers is a line with its clock under what waits for them', async () => {
+  const at = NOW + HOUR
+  const { group, shows } = await list([waits('Colours', 'Which green?'), goesOn('Footer', 'Which link first?', at)])
+  const marks = (within: HTMLElement) => all('[role="img"]', within).map((one) => one.getAttribute('aria-label'))
+  // Closed and alone its line is the task, whose name for when it goes on is under the pointer.
+  expect(group('goes').textContent).toContain('Goes on by itselfFooter')
+  expect(marks(group('goes'))).toEqual(['Needs you, or goes on by itself'])
+  const row = group('goes').querySelector('[data-card]') as HTMLElement
+  expect(row.title).toMatch(/^Footer\nNeeds you, or goes on (?:at|on) .+: Which link first\?\nဆိုင် · Since /)
+  // Of several it is the name of the group, how many they are and the first of them.
+  await shows([
+    waits('Colours', 'Which green?'),
+    goesOn('Footer', 'Which link first?', at + HOUR),
+    goesOn('Icons', 'Which size?', at),
+  ])
+  expect(group('goes').textContent).toBe('Goes on by itself2Icons')
+  await press(group('goes').querySelector('button') as HTMLElement)
+  expect(titles(group('goes'))).toEqual(['Icons', 'Footer'])
 })
 
 test('what the user opened and folded stays so, also in the next window', async () => {

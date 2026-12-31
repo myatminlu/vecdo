@@ -40,6 +40,7 @@ export function TaskCard({
 }) {
   const { task, line, more, asks, at } = card
   const { chat } = task
+  const mark = markOf(chat)
   const unread = isUnreadChat(chat)
   const pulls = chat.pulls ?? []
   return (
@@ -50,8 +51,8 @@ export function TaskCard({
         data-card
         data-select={task.workspace.id}
         className={styles.open}
-        // The box stands in the place of the mark while the pointer is on the card.
-        title={marked ? `${chat.title}\n${standsWords(chat)}` : chat.title}
+        // The box stands in the place of the mark while the pointer is on the card. When one goes on stands nowhere else.
+        title={marked || mark === 'later' ? `${chat.title}\n${standsWords(chat)}` : chat.title}
         aria-label={cardWords(card, { project, led, unread })}
         onClick={onOpen}
         onContextMenu={(event) => {
@@ -62,7 +63,7 @@ export function TaskCard({
         <span className={`${styles.top} ${marked ? '' : styles.unmarked}`}>
           {marked && (
             <Lead>
-              <TaskMark is={markOf(chat)} colour={colourOf(chat)} />
+              <TaskMark is={mark} colour={colourOf(chat)} />
             </Lead>
           )}
           <span className={styles.project}>{project}</span>

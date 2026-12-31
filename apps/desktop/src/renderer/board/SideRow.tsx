@@ -2,7 +2,7 @@ import { ago } from '@vecdo/protocol'
 import { PullTag } from '../parts/Pull.tsx'
 import { Dot, HiddenMark } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import { markOf } from '../parts/task-marks.ts'
+import { markOf, standsWords } from '../parts/task-marks.ts'
 import { hiddenWords } from '../shell/hiding.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { type BoardCard, cardWords, sinceWords } from './plan.ts'
@@ -42,7 +42,10 @@ export function SideRow({
   const unread = isUnreadChat(chat)
   const pulls = chat.pulls ?? []
   const [pull] = pulls
-  const mark = marked && <TaskMark is={markOf(chat)} colour={colourOf(chat)} />
+  const is = markOf(chat)
+  const mark = marked && <TaskMark is={is} colour={colourOf(chat)} />
+  // When it goes on by itself stands nowhere else on the row.
+  const tells = is === 'later' ? standsWords(chat) : of && line
   // One that the user hid is here only because it needs them.
   const dot = (
     <>
@@ -62,7 +65,7 @@ export function SideRow({
         type="button"
         data-card
         className={styles.open}
-        title={[chat.title, of && line, `${project} · ${sinceWords(at)}`].filter(Boolean).join('\n')}
+        title={[chat.title, tells, `${project} · ${sinceWords(at)}`].filter(Boolean).join('\n')}
         aria-label={cardWords(card, { project, led, unread })}
         onClick={onOpen}
         onContextMenu={(event) => {

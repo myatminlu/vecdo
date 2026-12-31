@@ -3,7 +3,7 @@ import type { BotSide } from '../src/renderer/bot/plan.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { NO_DATA } from '../src/renderer/state/engine-state.ts'
 import type { SidebarData } from '../src/renderer/state/same.ts'
-import { stands } from './states.ts'
+import { asking, stands } from './states.ts'
 
 // Tasks as the engine gives them, for what shows the Board on the screen: its page and the list beside the chat of Vecdo Bot.
 
@@ -47,6 +47,9 @@ export const waits = (title: string, asks: string, more: About = {}) =>
     ...{ waitingFor: { decisionId: `d-${title}`, title: asks, category: 'question' } },
     ...more,
   })
+/** One that asks this at the end of its answer, and goes on at `until` with what its agent recommends. */
+export const goesOn = (title: string, asks: string, until: number, more: About = {}) =>
+  task(title, { ...asking(asks, NOW - HOUR), goesOn: { at: until, turnId: `t-${title}`, asks: [1] } }, more)
 export const works = (title: string, more: About = {}) =>
   task(title, stands('works', { at: NOW }), { status: 'running', ...more })
 export const over = (title: string, at = NOW, more: About = {}) => task(title, stands('done', { at }), more)
