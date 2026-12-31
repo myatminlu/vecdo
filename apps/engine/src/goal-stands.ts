@@ -15,7 +15,7 @@ import type { GoalsKnown } from './bot-goals.ts'
 import { LONGEST_MS, type Wait, type WaitFor } from './bot-waits.ts'
 import type { KnownPull, KnownStep, Store } from './store.ts'
 import { inLine, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
-import { isOver, nameOf } from './vecdo-bot-pulls.ts'
+import { endOf, isOver, nameOf } from './vecdo-bot-pulls.ts'
 import {
   botRules,
   closedFor,
@@ -279,9 +279,8 @@ export class StandsLook {
     const isMade = ({ workspaceId, branch = '' }: KnownPull) =>
       branch.startsWith('vecdo/') || this.#store.ownBranches(workspaceId).some((one) => one.branch === branch)
     const isIt = (one: KnownPull) => one.repo === repo && one.branch !== undefined && one.branch === base && isMade(one)
-    const endedAt = ({ endedAt: at, since }: KnownPull) => at ?? since
     const all = this.#pulls().filter(isIt)
-    return all.find((one) => !isOver(one)) ?? all.toSorted((a, b) => endedAt(b) - endedAt(a))[0]
+    return all.find((one) => !isOver(one)) ?? all.toSorted((a, b) => endOf(b) - endOf(a))[0]
   }
 
   /** Whether the task of a pull request was split off by that of another one, or by a task below that. */

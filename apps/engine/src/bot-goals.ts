@@ -97,7 +97,7 @@ const MOST_KNOWN = 200
 /** How far back a check is looked for that passed. */
 const TURNS_BACK = 30
 const TITLE = 200
-/** What was written down as farther ahead than this was so while the clock was wrong. That of GitHub may be a little ahead. */
+/** What was written down as farther ahead than this was so while the clock was wrong. */
 const AHEAD_MS = 10 * 60_000
 /** So many letters of a step name it, when it goes on after them. */
 export const STEP_LETTERS = 12
@@ -378,7 +378,9 @@ export class BotGoals {
         how.withStands(step, looked[index]?.all ?? [], one.steps[index]?.now.stands, one.gone !== null),
       )
       const times = [...looked.map(({ movedAt: at }) => at), ...steps.map((step) => how.cameAt(step))]
-      const goal = { ...one, steps, wentOn: Math.max(one.wentOn ?? 0, ...times.map((at) => asOf(at, now))) }
+      // Each counts once, when it is seen first, so that a clock that was wrong calls nobody twice for the same.
+      const fresh = times.filter((at) => !one.seen?.includes(at)).map((at) => Math.min(at, now))
+      const goal = { ...one, steps, seen: times, wentOn: Math.max(one.wentOn ?? 0, ...fresh) }
       const all = looked.map((step) => step.all)
       return { all, ...this.#standsNow(goal, all, known, now) }
     })
@@ -696,7 +698,7 @@ export class BotGoals {
     }
     if (still === null || !stands || now - still < known.tellStuckMs) return null
     if (!isUntold(goal, known.tellStuckMs, now, wroteAt)) return null
-    Object.assign(goal, { stuckAt: now, stuckOn: movedAt(goal) })
+    Object.assign(goal, { stuckAt: now, stuckOn: movedAt(goal), wrote: wroteAt() })
     const { line } = goalStandsWords(stands, () => null)
     const event = this.#event(goal, 'stuck', `Nothing has gone on here for ${lasted(now - still)}. ${line}.`)
     return stands.is === 'needs' ? { ...event, needs: true } : event
@@ -780,10 +782,11 @@ const asBefore = (step: KnownStep) => ({ step: { ...step }, all: [step.now], mov
  * to the bot and then nothing did for as long once more.
  */
 function isUntold(goal: KnownGoal, tellMs: number, now: number, wroteAt: () => number | null): boolean {
-  const { stuckAt, stuckOn } = goal
+  const { stuckAt, stuckOn, wrote: before } = goal
   if (stuckAt === null || movedAt(goal) > (stuckOn ?? stuckAt)) return true
   const wrote = wroteAt()
-  return wrote !== null && wrote > stuckAt && now - wrote >= tellMs
+  if (wrote === null || now - wrote < tellMs) return false
+  return before === undefined ? wrote > stuckAt : wrote !== before
 }
 
 /** Those that are on the list are the last ones that were taken off it. */

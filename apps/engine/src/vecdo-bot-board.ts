@@ -414,13 +414,14 @@ export function todoText(todo: string, tasks: BotTask[], goals: readonly BotGoal
       // Steps before the first goal are one without a name, see `readTodo`.
       if (goal < 0) goal = 0
       step++
-      const { done, now } = goals[goal]?.steps[step] ?? {}
+      const { done, now, task: known } = goals[goal]?.steps[step] ?? {}
       const { task: id, mark } = readStep(written)
       const but = done && now && !isStepOver(now.is) ? `. ${NOT_DONE}: ${now.what}` : ''
       const isCome = mark && !done && now?.stands?.is === 'next'
       const come = isCome ? `${now.stands?.what}, so go on with it and take "(waits: …)" out` : ''
       if (!id) return come ? `${line} — ENGINE: ${come}` : line
-      const task = tasks.find(({ chatId }) => chatId.startsWith(id))
+      // One that the owner stopped, or that was over yesterday, stands in no list of the board, but at its goal.
+      const task = [...tasks, ...(known ? [known] : [])].find(({ chatId }) => chatId.startsWith(id))
       const says = task ? statusOf(task) : 'there is no such task any more'
       return `${line} — ENGINE: ${says}${but}${come && `. ${come}`}`
     })

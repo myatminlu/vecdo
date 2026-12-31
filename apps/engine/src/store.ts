@@ -513,6 +513,8 @@ export interface KnownGoal {
   moved: number
   /** When something last went on in its tasks, also in one that was put away or deleted since. */
   wentOn?: number
+  /** The times by which the last look knew that, of which each counts once. */
+  seen?: number[]
   steps: KnownStep[]
   /** Steps that the bot took out before they were done. */
   left: string[]
@@ -521,6 +523,8 @@ export interface KnownGoal {
   stuckAt: number | null
   /** When something had last gone on there, as far as Vecdo knew as its chat said that. Not known of older ones. */
   stuckOn?: number
+  /** When the user had last written to the bot then. Not known of older ones. */
+  wrote?: number | null
   reportedAt: number | null
   /** The user wrote in the turn in which the bot wrote it first, or they wrote it. Not known of older ones. */
   theirs?: boolean

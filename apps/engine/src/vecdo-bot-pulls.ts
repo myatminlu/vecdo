@@ -49,13 +49,16 @@ export const nameOf = ({ number, beside }: Pick<KnownPull, 'number' | 'beside'>)
 const holdsUp = ({ state, conflicts }: BotPull): number =>
   state === 'red' ? 0 : conflicts ? 1 : state === 'running' ? 2 : 3
 
+/** When one ended: as GitHub says it, because Vecdo may see in the same look that two of them did. */
+export const endOf = ({ endedAt, since }: Pick<KnownPull, 'endedAt' | 'since'>): number => endedAt ?? since
+
 /**
  * Those of a task as they count for it: the open ones, first what holds it up most and then the oldest, so that one that is
  * green never hides one that failed, and then the others, the last one that ended first.
  */
 export function inOrder(pulls: readonly KnownPull[]): KnownPull[] {
   const open = pulls.filter((pull) => !isOver(pull)).toSorted((a, b) => holdsUp(a) - holdsUp(b) || a.number - b.number)
-  const over = pulls.filter(isOver).toSorted((a, b) => b.since - a.since || b.number - a.number)
+  const over = pulls.filter(isOver).toSorted((a, b) => endOf(b) - endOf(a) || b.number - a.number)
   return [...open, ...over]
 }
 

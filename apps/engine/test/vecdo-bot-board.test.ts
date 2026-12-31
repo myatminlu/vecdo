@@ -204,6 +204,8 @@ test('the todo list shows the true state of each task, whatever is ticked', () =
   expect(todoText(todo, [stopped])).toContain('ENGINE: stopped by the owner')
   expect(todoText(todo, [{ ...stopped, stoppedBy: 'bot' }])).toContain('ENGINE: stopped by you')
   expect(todoText(todo, [{ ...stopped, stoppedBy: 'task' }])).toContain('ENGINE: stopped by the agent of another task')
+  // Such a one stands in no list of the board, but it is not gone.
+  expect(todoText(todo, [], goalsOf(todo, [stopped]))).toContain(`(${id}) — ENGINE: stopped by the owner`)
   expect(hasOpenSteps(todo)).toBe(true)
   expect(hasOpenSteps('# Done\n- [x] All')).toBe(false)
   expect(hasOpenSteps('Just words')).toBe(false)
@@ -869,6 +871,20 @@ test('an older pull request that was merged never takes the place of the one tha
   expect(await look()).toEqual(['9 merged'])
   // What was merged before Vecdo looked at the task for the first time is no news.
   expect(heard).toEqual(['c sha-9 green', 'c sha-9 merged'])
+})
+
+test('of two that ended between two looks the last one that ended is shown, by when GitHub says that they did', async () => {
+  const { look, others, makes, pull, restart } = pullsOfOne(false)
+  pull(12, 'a')
+  pull(13, 'b')
+  makes('a', 'b')
+  expect(await look()).toEqual(['12 green'])
+  // The newer one was closed, and the other one was merged a minute later.
+  pull(13, 'b', { state: 'CLOSED', endedAt: 60_000 })
+  pull(12, 'a', { ...MERGED, endedAt: 120_000 })
+  expect([await look(), others()]).toEqual([['12 merged'], ['13 closed']])
+  restart()
+  expect([await look(), others()]).toEqual([['12 merged'], ['13 closed']])
 })
 
 test('a newer pull request that was merged before an older one is told once, also after a restart', async () => {

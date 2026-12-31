@@ -3,7 +3,18 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type ChatEvent, goalStandsLine } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { fails, HOUR, MINUTE, PATIENTLY, type Script, settled, setup, tool, type World } from './vecdo-bot-setup.ts'
+import {
+  fails,
+  HOUR,
+  MINUTE,
+  PATIENTLY,
+  type Script,
+  settled,
+  setup,
+  tool,
+  type World,
+  works,
+} from './vecdo-bot-setup.ts'
 
 // A goal of the user from their words to its report, through the whole engine: the bot writes its list, a task works, its
 // checks run, and the card and the chat say how it goes on. What each step may be told as is in bot-goals.test.ts.
@@ -301,6 +312,31 @@ test('a clock that was wrong when the engine began calls nobody at the moment th
   clock.ahead += 10 * MINUTE
   await vi.waitFor(() => expect(goalsIn(chat.events)).toHaveLength(1), PATIENTLY)
   expect(goalsIn(chat.events)[0]).toMatchObject({ did: 'stuck', needs: true })
+})
+
+test('after a sleep the user is not called for what could not go on, also when something changes right then', async () => {
+  // Nothing looks at the clock by itself here, as in the first half minute after a sleep.
+  const world = await setup({ delays: { ...delays, sleptMs: 90_000, tickMs: HOUR } })
+  const { tell, clock, chat, task } = world
+  await tell('Plan the sale.', todo('- [ ] Open it (waits: owner)'))
+  clock.ahead += 8 * HOUR
+  await task('Another one')
+  await settled()
+  expect(await lineOf(world)).toBe('Needs you: “Open it” · as Vecdo Bot wrote')
+  expect(goalsIn(chat.events)).toEqual([])
+})
+
+test('the bot reads at a step that the owner stopped its task, and never that there is no such task any more', async () => {
+  const { client, project, plan, tell, has, botInputs } = await setup({ delays })
+  plan.tasks.set('Write', works)
+  await tell('I want orders online.', tool('new_task', { project: project.name, name: 'Form', task: 'Write the form' }))
+  const { id, lastTurn } = await has('Form', 'running')
+  const step = `- [ ] The form (${id.slice(0, 8)})`
+  await tell('Go on.', todo(step))
+  await client().request('turn.stop', { id: lastTurn.id })
+  await has('Form', 'stopped')
+  await tell('And?')
+  expect(botInputs().at(-1)?.text).toContain(`${step} — ENGINE: stopped by the owner`)
 })
 
 test('a start of the engine is no reason to ask the bot once more why nothing goes on', async () => {

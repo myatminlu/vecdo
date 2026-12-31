@@ -201,6 +201,9 @@ export class TaskStates {
   tick(): void {
     const now = this.#now()
     if (now - this.#last > SLEPT_MS) this.#awakeSince = now
+    // What was written down of that while the clock was ahead counts from the first look after it was put right.
+    this.#awakeSince = Math.min(this.#awakeSince, now)
+    this.#beganAt = Math.min(this.#beganAt, now)
     this.#last = now
     this.look()
   }

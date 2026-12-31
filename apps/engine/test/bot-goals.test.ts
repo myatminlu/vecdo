@@ -446,6 +446,42 @@ test('a message of the user tells what needs a look once more at most, and only 
   expect(ahead.said(BEGAN + 9 * HOUR)).toEqual([])
 })
 
+test('a clock that was wrong and is put right calls nobody twice for the same', () => {
+  // The user wrote while it was some hours ahead, before they were called.
+  const ahead = setup()
+  ahead.write(`# Shop\n- [ ] First (${ahead.did('One', BEGAN, failed('invalid', 'It broke')).id})`)
+  ahead.known.awakeSince = BEGAN + 6 * HOUR
+  ahead.says(BEGAN + 6 * HOUR + MINUTE)
+  expect(ahead.said(BEGAN + 6 * HOUR + 2 * MINUTE)).toEqual([])
+  ahead.known.awakeSince = BEGAN + 5 * MINUTE
+  expect(ahead.said(BEGAN + 5 * MINUTE)).toEqual([])
+  expect(ahead.said(BEGAN + HOUR)).toHaveLength(1)
+  for (let hour = 2; hour < 12; hour++) expect(ahead.said(BEGAN + hour * HOUR)).toEqual([])
+  // What they write after that brings it once more, as always.
+  ahead.says(BEGAN + 12 * HOUR)
+  expect(ahead.said(BEGAN + 12 * HOUR + 49 * MINUTE)).toEqual([])
+  expect(ahead.said(BEGAN + 12 * HOUR + 50 * MINUTE)).toHaveLength(1)
+  expect(ahead.said(BEGAN + 20 * HOUR)).toEqual([])
+
+  // The computer starts a year behind each time, like with an empty battery, until its clock is put right.
+  const behind = setup()
+  const { id, chatId } = behind.did('One', BEGAN, failed('invalid', 'It broke'))
+  behind.write(`# Shop\n- [ ] First (${id})`)
+  behind.says(BEGAN - HOUR)
+  expect(behind.said(BEGAN + HOUR)).toHaveLength(1)
+  const [DAY, YEAR] = [24 * HOUR, 365 * 24 * HOUR]
+  for (let day = 1; day < 4; day++) {
+    behind.at(BEGAN + day * DAY - YEAR)
+    behind.restart()
+    expect(behind.said()).toEqual([])
+    expect(behind.said(BEGAN + day * DAY)).toEqual([])
+    expect(behind.said(BEGAN + day * DAY + 2 * HOUR)).toEqual([])
+  }
+  // What went on since is told all the same.
+  behind.turn(chatId, BEGAN + 4 * DAY, failed('invalid', 'It broke again'))
+  expect(behind.said(BEGAN + 4 * DAY + HOUR)).toHaveLength(1)
+})
+
 test('a goal that stands still again after something went on in it is told again, also one from before Vecdo knew goals', () => {
   const old = setup()
   const first = old.did('One', BEGAN, failed('invalid', 'It broke'))

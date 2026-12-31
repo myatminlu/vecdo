@@ -475,11 +475,12 @@ export class VecdoBot implements BotWakes {
   }
 
   /**
-   * Since when the computer is awake and the user lets it go on. What was written down of that while the clock was ahead
-   * counts from the first look after it was put right.
+   * Since when the computer is awake and the user lets it go on. Something may change right after a sleep, before the clock
+   * itself is looked at. What was written down of it while the clock was ahead counts from the first look after it was put
+   * right.
    */
   #awake(now: number): number {
-    this.#awakeSince = Math.min(this.#awakeSince, now)
+    this.#awakeSince = now - this.#last > this.#delays.sleptMs ? now : Math.min(this.#awakeSince, now)
     this.#heldAt = Math.min(this.#heldAt, now)
     return Math.max(this.#awakeSince, this.#heldAt)
   }
@@ -1582,7 +1583,8 @@ export class VecdoBot implements BotWakes {
     this.#cards?.tick()
     asksSinceBack(this.#store, now)
     this.#letDo?.tick()
-    if (now - this.#lookedAtPulls >= this.#delays.pullsMs) {
+    // Also at once after a clock that was ahead is put right.
+    if (Math.abs(now - this.#lookedAtPulls) >= this.#delays.pullsMs) {
       this.#lookedAtPulls = now
       this.#lookAtPulls(now).catch((error) => console.error('Vecdo could not look at GitHub', error))
     }
