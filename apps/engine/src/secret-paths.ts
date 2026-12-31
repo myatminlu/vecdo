@@ -350,7 +350,7 @@ const AS_A_WORD = new Set([
   ...['rsa', 'dsa', 'ecdsa', 'ssh', 'gpg', 'pgp', 'pem', 'cert', 'certs', 'certificate', 'certificates', 'ssl', 'tls'],
   ...['otp', 'totp', 'mfa', 'pin', 'dsn', 'sid', 'sa', 'salt', 'wallet', 'env', 'environ', 'environment'],
   ...['conf', 'confs', 'cfg', 'cnf', 'ini', 'prefs', 'preferences', 'private', 'wallets', 'gnupg'],
-  ...['kubeconf', 'gitrc', 'pypirc', 'yarnrc', 'tfvars'],
+  ...['kubeconf', 'kubeconfs', 'gitrc', 'pypirc', 'yarnrc', 'tfvars'],
 ])
 
 /**
@@ -363,21 +363,29 @@ export function saysSecret(name: string): boolean {
   const isCapital = (letter = '') => letter >= 'A' && letter <= 'Z'
   const isDigit = (letter: string) => letter >= '0' && letter <= '9'
   let together = ''
-  const words = ['']
+  // What signs like - and _ part, alone, and with a capital that begins a word: after a small letter, as in dbKeys and
+  // KEYs, and the last one of several too, as in RSAKey. Nobody can tell which of these it is, so each of them counts.
+  const [whole, parted, words]: [string[], string[], string[]] = [[''], [''], ['']]
   for (const [n, letter] of letters.entries()) {
     const [before, after] = [letters[n - 1], letters[n + 1]]
     const isLetter = isSmall(letter) || isCapital(letter)
-    // Signs like - and _ part words. So does a capital after a small letter, and the last one of several, as in RSAKey.
     if (isLetter || isDigit(letter) || letter > '~') together += letter.toLowerCase()
-    if (!isLetter || (isCapital(letter) && (isSmall(before) || (isCapital(before) && isSmall(after))))) words.push('')
-    if (isLetter) words.push(`${words.pop()}${letter.toLowerCase()}`)
+    const begins = !isLetter || (isCapital(letter) && isSmall(before))
+    const beginsLast = begins || (isCapital(letter) && isCapital(before) && isSmall(after))
+    for (const [all, isNew] of [[whole, !isLetter] as const, [parted, begins] as const, [words, beginsLast] as const]) {
+      if (isNew) all.push('')
+      if (isLetter) all.push(`${all.pop()}${letter.toLowerCase()}`)
+    }
   }
+  const oneOf = (word: string) => (word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word)
   const says = (word: string) => {
-    const one = word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word
+    const one = oneOf(word)
     const ends = AT_ITS_END.some((end) => one.endsWith(end)) && !ENDS_BY_CHANCE.has(one)
     return ends || AS_A_WORD.has(word) || IN_A_WORD.some((part) => word.includes(part))
   }
-  return SAYS_SECRET.some((part) => together.includes(part)) || words.some(says)
+  // Without its capitals two words may look like another one, as those of blogIndex do, so there only all of it counts.
+  const isOne = (word: string) => AS_A_WORD.has(word) || [...IN_A_WORD, ...AT_ITS_END].includes(oneOf(word))
+  return SAYS_SECRET.some((part) => together.includes(part)) || [...words, ...parted].some(says) || whole.some(isOne)
 }
 
 /** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
