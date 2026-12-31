@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconYou from '../assets/icon-you.svg'
 import { Icon } from '../parts/parts.tsx'
+import { useMeant } from '../parts/useMeant.ts'
 import styles from './GoesOn.module.css'
 import { type Goes, goesOnWords } from './goes-on.ts'
 import { VecdoLine } from './WakeLine.tsx'
@@ -41,6 +42,9 @@ export function GoesOnLine({
 }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  // Nobody can take back what goes on then, and where several cards stand, this one moves up when one before it goes. To
+  // hold it is no harm.
+  const meant = useMeant('go on')
   const alive = useRef(true)
   useEffect(() => {
     alive.current = true
@@ -79,15 +83,17 @@ export function GoesOnLine({
           >
             Wait for me
           </button>
-          <button
-            type="button"
-            className={styles.button}
-            title="It does not wait for that time. What waits for you keeps waiting."
-            disabled={busy}
-            onClick={does(onGoOn)}
-          >
-            Go on now
-          </button>
+          <span ref={meant} className={styles.now}>
+            <button
+              type="button"
+              className={styles.button}
+              title="It does not wait for that time. What waits for you keeps waiting."
+              disabled={busy}
+              onClick={does(onGoOn)}
+            >
+              Go on now
+            </button>
+          </span>
         </span>
       )}
       {problem && (

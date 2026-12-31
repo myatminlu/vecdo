@@ -107,7 +107,7 @@ const botOf = ({ workspace, chat }: Task): VecdoBot =>
     },
   }) as unknown as VecdoBot
 
-const SETTINGS = {
+export const SETTINGS = {
   ...{ autoSwitch: false, review: false, goOnAtReset: false, goOnAfterRestart: true, keepAwake: false },
   ...{ learnPreferences: true, skillsOff: [], reviewer: null, cliPaths: {}, answerAfter: null, lastUsed: {} },
   ...{ modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, cliSetupDone: true },

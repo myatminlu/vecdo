@@ -410,6 +410,7 @@ test('their answers go as words of the user, whoever wrote what they answer', as
   expect(starts.toSorted()).toEqual([
     "task/LimitCard.tsx: return state.client.request('turn.start', { ...turn, text: CONTINUE })",
     "task/TaskView.tsx: await client.request('turn.start', { id, ...toItself(wordsOnly(words)) })",
+    "task/card-answers.ts: await client.request('turn.start', { id, ...withAccount(chat, answersWith), text: CONTINUE })",
   ])
   const task = readFileSync(join(at, 'task/TaskView.tsx'), 'utf8').split('\n')
   const lines = task.map((line) => line.trim()).filter((line) => !/^(\/|\*)/.test(line))

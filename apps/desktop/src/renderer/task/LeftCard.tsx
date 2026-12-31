@@ -8,6 +8,7 @@ import iconPrevious from '../assets/icon-previous.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { bridge } from '../engine.ts'
 import { Icon, StateMark } from '../parts/parts.tsx'
+import { isSecondHalf } from '../parts/useMeant.ts'
 import { GoesOnLine, GoesOnMark, type WhatNext } from './GoesOn.tsx'
 import { goesOnWhen, type Unanswered, unanswered } from './goes-on.ts'
 import styles from './LeftCard.module.css'
@@ -24,6 +25,7 @@ import {
   choicesOf,
   dotsOf,
   isOpen,
+  isUnsent,
   linkLabel,
   matchThings,
   messageIdOf,
@@ -39,6 +41,7 @@ import { Linked } from './Markdown.tsx'
 import { PageRow } from './PageRow.tsx'
 import { DecideMark } from './StatusCard.tsx'
 import type { PageBeside, ShownPage } from './shown.ts'
+import { useReady } from './together.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -354,14 +357,18 @@ function Things({
     if (cardState(now.answers, count, now.sent) === 'ready') void send(now.answers)
   }, [])
 
+  // On a page with the cards of other tasks, one press sends these answers with theirs. Not while they give another answer
+  // here, or began to write one: what would go is the one before it, and that press is far from here.
+  const changes = changing !== null || kept?.drafts?.some((words) => words?.trim()) === true
+  const waitsForSend = open && !wentOut && !busy && !changes && !decisionId && onAnswers !== undefined
+  useReady(id, waitsForSend && cardState(answers, count, false) === 'ready' ? () => void send(answers) : null)
+
   const item = items[at] ?? items[0]
   asking.current = open && !wentOut
   shownNow.current = at
   if (!item) return null
-  // Everything was picked, then the user wrote a message instead of pressing Send. It says so and keeps its Send: left
-  // out, the user would think that the agent has their answers, and sent along, a click by mistake would go too.
-  const unsent = !open && !wentOut && !again && !decisionId && answeredCount(answers, count) > 0
-  if (unsent && cardState(answers, count, false) === 'ready' && onAnswers) {
+  // Everything was picked, then the user wrote a message instead of pressing Send.
+  if (onAnswers && isUnsent({ open, again, left, replyId }, kept)) {
     return (
       <Unsent
         items={items}
@@ -635,7 +642,7 @@ function Things({
             data-retry
             // It may come where the answer was just picked: the second click of a double click does not send it.
             onClick={(event) => {
-              if (!(event.detail > 1)) void send(answers)
+              if (!isSecondHalf(event)) void send(answers)
             }}
           >
             {problem || kept?.failed ? 'Try again' : count > 1 ? 'Send the answers' : 'Send the answer'}
@@ -886,7 +893,10 @@ function Choices({
               // Copied with more of the card, an option is one point as the card shows it, with what it means.
               data-copy-text={optionWords(option, item)}
               disabled={disabled}
-              onClick={() => onChoose(option.label, 'picked')}
+              // The next thing takes its place at once: the second half of a double click is no answer to that.
+              onClick={(event) => {
+                if (!isSecondHalf(event)) onChoose(option.label, 'picked')
+              }}
             >
               <span className={styles.optionTop}>
                 <span className={styles.optionLabel}>{option.label}</span>
@@ -942,7 +952,14 @@ function Choices({
           </button>
         </form>
         {onSkip && (
-          <button type="button" className={styles.skip} disabled={disabled} onClick={onSkip}>
+          <button
+            type="button"
+            className={styles.skip}
+            disabled={disabled}
+            onClick={(event) => {
+              if (!isSecondHalf(event)) onSkip()
+            }}
+          >
             Skip
           </button>
         )}
