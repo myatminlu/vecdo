@@ -228,6 +228,8 @@ export class PhoneLink {
     if (this.#ended) return
     if (message.type === 'removed') {
       this.#forget('Your computer does not know this phone any more.')
+      // At once, however long the network takes to end it: while there is a line, a try of the user calls nobody.
+      this.#line?.close()
       return
     }
     const screen = nextScreen(this.#now.screen, message)

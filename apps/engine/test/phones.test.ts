@@ -8,6 +8,7 @@ import {
   challengeText,
   type DeviceSigner,
   methods,
+  PHONE_QUIET_MS,
   PHONE_VERSION,
   PROTOCOL_VERSION,
   phoneMethods,
@@ -27,6 +28,7 @@ import { type PhoneDelays, Phones, type Wire } from '../src/phones.ts'
 import { Store } from '../src/store.ts'
 import { appOf, connect, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 import { addPhone, call, makePhone, type PhoneCall, type TestPhone } from './phone-setup.ts'
+import { PATIENTLY } from './vecdo-bot-setup.ts'
 
 // The door of the user's phones (`phones.ts`) as somebody sees it who wants more than a phone may have: whoever has no
 // phone, a phone that wants to be an app, one that was taken away, and a program that writes the database.
@@ -404,7 +406,7 @@ test('a phone that nobody used for thirty days is forgotten, also on a line that
 })
 
 test('the door takes only short messages that can be read, and only from pages that it knows', async () => {
-  const world = await start(undefined, { origins: ['http://localhost:5199'], proveMs: 150 })
+  const world = await start(undefined, { origins: ['http://localhost:5199'] })
   const url = world.engine.phoneUrl as string
   for (const sent of ['', 'hello', '[]', '{}', '{"id":1}', '{"id":1,"method":"phone.hello","params":{},"token":"x"}']) {
     const line = await call(url)
@@ -421,11 +423,6 @@ test('the door takes only short messages that can be read, and only from pages t
   await long.closed
   expect(long.frames).toEqual([])
 
-  // Nobody who takes too long, whatever they said before.
-  const slow = await call(url)
-  await slow.hello()
-  expect(await slow.closed).toBe('It took too long')
-
   // A page of another site that is open in a browser of this computer, and another place than the door.
   for (const [to, origin] of [
     [url, 'https://example.com'],
@@ -439,17 +436,6 @@ test('the door takes only short messages that can be read, and only from pages t
   expect(await page.hello()).toMatchObject({ version: PHONE_VERSION })
 })
 
-test('a phone that says nothing any more is cut off, and one that is there says so', async () => {
-  const world = await start(undefined, { quietMs: 300 })
-  const { line } = await withPhone(world)
-  const { line: gone } = await withPhone(world, 'In a tunnel')
-  const asks = setInterval(() => void line.ask('phone.ping', {}).catch(() => {}), 60)
-  onTestFinished(() => clearInterval(asks))
-  expect(await gone.closed).toBe('The phone is gone')
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  expect(line.hungUp()).toBeNull()
-})
-
 test('whoever calls again and again keeps no phone out that is proven, and takes the place of the one that waits longest', async () => {
   const world = await start()
   const { line } = await withPhone(world)
@@ -460,7 +446,10 @@ test('whoever calls again and again keeps no phone out that is proven, and takes
   expect(await line.ask('phone.watch', { chatId: null, afterSeq: 0 })).toEqual({})
 })
 
-/** The door alone, with a phone that the engine knows, and a wire that the test holds. */
+/**
+ * The door alone, with a phone that the engine knows, and a wire that the test holds: what is said on it is there at once,
+ * so that no slow machine is taken for a phone that is slow.
+ */
 async function doorAlone(bot: Partial<ConstructorParameters<typeof Phones>[0]['bot']> = {}) {
   const dataDir = temporaryFolder()
   const store = new Store(join(dataDir, 'data.db'))
@@ -482,7 +471,8 @@ async function doorAlone(bot: Partial<ConstructorParameters<typeof Phones>[0]['b
     { viewMs: 5 },
   )
   onTestFinished(() => phones.close())
-  const open = async (unsent = () => 0) => {
+  /** Somebody who has said hello and proved nothing yet. */
+  const greets = async (unsent = () => 0) => {
     const sent: string[] = []
     const cut: string[] = []
     const wire: Wire = {
@@ -494,22 +484,58 @@ async function doorAlone(bot: Partial<ConstructorParameters<typeof Phones>[0]['b
     const say = (id: number, method: string, given: unknown) =>
       line.receive(JSON.stringify({ id, method, params: given }))
     say(1, 'phone.hello', { version: PHONE_VERSION })
-    await vi.waitFor(() => expect(sent).toHaveLength(1))
-    const { challenge } = JSON.parse(sent[0] ?? '').result
-    say(2, 'phone.prove', { id: phone.id, signature: phone.sign(phoneText(phone.id, challenge)) })
+    await vi.waitFor(() => expect(sent).toHaveLength(1), PATIENTLY)
     return { sent, cut, say, line }
   }
-  return { store, devices, phone, phones, open }
+  const open = async (unsent?: () => number) => {
+    const one = await greets(unsent)
+    const { challenge } = JSON.parse(one.sent[0] ?? '').result
+    one.say(2, 'phone.prove', { id: phone.id, signature: phone.sign(phoneText(phone.id, challenge)) })
+    return one
+  }
+  return { store, devices, phone, phones, greets, open }
 }
+
+/** The time of the door goes on only when the test says so. */
+function holdTime() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  onTestFinished(() => void vi.useRealTimers())
+  return (ms: number) => vi.advanceTimersByTimeAsync(ms)
+}
+
+test('nobody may take long to prove a phone, whatever they said before', async () => {
+  const { greets, open } = await doorAlone()
+  const after = holdTime()
+  const [slow, quick] = [await greets(), await open()]
+  await after(9_000)
+  expect([slow.cut, quick.cut]).toEqual([[], []])
+  await after(1_000)
+  expect([slow.cut, quick.cut]).toEqual([['It took too long'], []])
+})
+
+test('a phone that says nothing any more is cut off, and one that is there says so', async () => {
+  const { open } = await doorAlone()
+  const after = holdTime()
+  const [here, gone] = [await open(), await open()]
+  // As often as a phone asks (`phone-link.ts`), for twice as long as it may say nothing.
+  for (let id = 3; id < 11; id++) {
+    expect(gone.cut).toEqual(id < 7 ? [] : ['The phone is gone'])
+    here.say(id, 'phone.ping', {})
+    await after(PHONE_QUIET_MS / 4)
+  }
+  expect(here.cut).toEqual([])
+  await after(PHONE_QUIET_MS)
+  expect(here.cut).toEqual(['The phone is gone'])
+})
 
 test('a phone that reads too slowly is cut off, instead of filling the memory of the engine', async () => {
   const { open } = await doorAlone()
   let unsent = 0
   const { sent, cut, say } = await open(() => unsent)
-  await vi.waitFor(() => expect(sent).toHaveLength(2))
+  await vi.waitFor(() => expect(sent).toHaveLength(2), PATIENTLY)
   unsent = 9 * 1024 * 1024
   say(3, 'phone.watch', { chatId: null, afterSeq: 0 })
-  await vi.waitFor(() => expect(cut).toEqual(['Too far behind']))
+  await vi.waitFor(() => expect(cut).toEqual(['Too far behind']), PATIENTLY)
   expect(sent).toHaveLength(2)
 })
 
@@ -529,13 +555,13 @@ test('a phone that only listens hears nothing any more once it is forgotten', as
     store.changeSettings({ review: on })
   }
   const last = () => JSON.parse(sent.at(-1) ?? '')
-  await vi.waitFor(() => expect(last()).toMatchObject({ type: 'result', id: 3 }))
+  await vi.waitFor(() => expect(last()).toMatchObject({ type: 'result', id: 3 }), PATIENTLY)
   ahead = 29 * DAY
   change()
-  await vi.waitFor(() => expect(last()).toMatchObject({ type: 'view', bot: { on: true } }))
+  await vi.waitFor(() => expect(last()).toMatchObject({ type: 'view', bot: { on: true } }), PATIENTLY)
   ahead = 31 * DAY
   change()
-  await vi.waitFor(() => expect(cut).toEqual(['This phone was removed']))
+  await vi.waitFor(() => expect(cut).toEqual(['This phone was removed']), PATIENTLY)
   expect(last()).toEqual({ type: 'removed' })
 })
 
@@ -554,10 +580,10 @@ test('what goes wrong for a phone ends its line, never the engine, and names not
   })
   const { sent, say, cut } = await open()
   say(3, 'phone.watch', { chatId: null, afterSeq: 0 })
-  await vi.waitFor(() => expect(sent.length).toBeGreaterThan(3))
+  await vi.waitFor(() => expect(sent.length).toBeGreaterThan(3), PATIENTLY)
   say(4, 'phone.say', { id: randomUUID(), text: 'Hi' })
   const failed = () => sent.map((text) => JSON.parse(text)).find(({ type }) => type === 'error')
-  await vi.waitFor(() => expect(failed()).toBeDefined())
+  await vi.waitFor(() => expect(failed()).toBeDefined(), PATIENTLY)
   expect(failed()).toEqual({
     ...{ type: 'error', id: 4, code: 'internal' },
     message: 'Vecdo cannot do this now. Look at it on your computer.',
@@ -565,7 +591,10 @@ test('what goes wrong for a phone ends its line, never the engine, and names not
   // The view cannot be made while something changes: whatever changed it goes on.
   broken = true
   expect(() => store.changeSettings({ review: false })).not.toThrow()
-  await vi.waitFor(() => expect(told).toHaveBeenCalledWith('What phones see could not be made', expect.any(Error)))
+  await vi.waitFor(
+    () => expect(told).toHaveBeenCalledWith('What phones see could not be made', expect.any(Error)),
+    PATIENTLY,
+  )
   expect(cut).toEqual([])
   expect(sent.join('\n')).not.toMatch(/example\.com|Users/)
 })

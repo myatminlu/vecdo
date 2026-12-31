@@ -1,16 +1,14 @@
-import { once } from 'node:events'
-import type { AddressInfo } from 'node:net'
 import { PhoneLink, type PhoneNow, type PhoneWaits } from '@vecdo/client'
 import { PHONE_LETTERS } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { WebSocketServer } from 'ws'
 import { addPhone, botWithPhone, makePhone } from './phone-setup.ts'
 import { PATIENTLY, settled, works } from './vecdo-bot-setup.ts'
 
 // How a phone keeps its line to the computer (`phone-link.ts`): against the real door, with an engine that goes away and
-// comes back, and against a computer that says nothing.
+// comes back, and against a computer that says nothing. How long the phone waits for something is tried only against the
+// second, where the test moves the clock: at the real door a slow machine is no computer that is gone.
 
-const QUICK: Partial<PhoneWaits> = { againMs: () => 20, answerMs: 2_000 }
+const QUICK: Partial<PhoneWaits> = { againMs: () => 20 }
 
 async function linked(waits: Partial<PhoneWaits> = {}) {
   const world = await botWithPhone()
@@ -114,17 +112,17 @@ test('what the computer refuses says why, and holds nothing else up', async () =
   expect(link.now.outbox.map(({ problem }) => problem?.slice(0, 16))).toEqual(['Vecdo Bot is off', 'This is too long'])
 })
 
-test('the stop button waits a moment for the line, presses once, and says when the line did not come', async () => {
-  const { link, at, becomes, plan, led, has, get, client, engine } = await linked({ stopMs: 700 })
+test('the stop button waits for the line, and presses once', async () => {
+  const { link, at, becomes, plan, led, has, get, client, engine } = await linked()
   plan.tasks.set('Build', works)
   await led('Build', 'Build')
   await has('Build', 'running')
   const line = at.url
   at.url = null
   await cut(link)
-  await expect(link.stop()).rejects.toThrow('so Vecdo Bot was not stopped')
-  expect((await get()).stopped).toBeNull()
   const stopping = link.stop()
+  await settled()
+  expect((await get()).stopped).toBeNull()
   at.url = line
   await stopping
   expect((await get()).stopped).toMatchObject({ by: 'user' })
@@ -152,34 +150,50 @@ test('a phone that was removed keeps nothing of the computer, stops calling, and
   await becomes(() => texts().includes('A secret plan.'))
 })
 
-/** A computer that takes the call and then does what `answers` says to each message, or nothing. */
-async function computer(answers: (method: string, id: number) => object | null) {
-  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
-  await once(wss, 'listening')
+/**
+ * A computer that takes the call and then does what `answers` says to each message, or nothing. No network is in between,
+ * and time goes on only when the test says so.
+ */
+function computer(answers: (method: string, id: number) => object | null) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  onTestFinished(() => void vi.useRealTimers())
   const calls = { count: 0 }
-  wss.on('connection', (socket) => {
-    calls.count++
-    socket.on('message', (data) => {
-      const { id, method } = JSON.parse(String(data))
+  class Line extends EventTarget {
+    static readonly OPEN = 1
+    readyState = 0
+    constructor() {
+      super()
+      calls.count++
+      queueMicrotask(() => {
+        this.readyState = Line.OPEN
+        this.dispatchEvent(new Event('open'))
+      })
+    }
+    send(data: string) {
+      const { id, method } = JSON.parse(data)
       const answer = answers(method, id)
-      if (answer) socket.send(JSON.stringify(answer))
-    })
-  })
-  onTestFinished(() => {
-    for (const socket of wss.clients) socket.terminate()
-    wss.close()
-  })
+      if (!answer) return
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(answer) })))
+    }
+    close() {
+      this.readyState = 3
+      queueMicrotask(() => this.dispatchEvent(new Event('close')))
+    }
+  }
+  const before = globalThis.WebSocket
+  vi.stubGlobal('WebSocket', Line)
+  onTestFinished(() => void vi.stubGlobal('WebSocket', before))
   const phone = makePhone()
-  const link = (waits: Partial<PhoneWaits>) => {
+  const link = (waits: Partial<PhoneWaits> = {}) => {
     const made = new PhoneLink({
-      url: () => `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+      url: () => 'ws://computer',
       signer: { id: phone.id, sign: async (text) => phone.sign(text) },
       waits: { ...QUICK, ...waits },
     })
     onTestFinished(() => made.close())
     return made
   }
-  return { link, calls }
+  return { link, calls, after: (ms: number) => vi.advanceTimersByTimeAsync(ms) }
 }
 
 const good = (method: string, id: number): object => {
@@ -190,43 +204,97 @@ const good = (method: string, id: number): object => {
   return { type: 'result', id, result: results[method] ?? {} }
 }
 
-test('a computer that says nothing any more is called again, and the phone says since when it is quiet', async () => {
-  const silent = await computer(() => null)
-  const never = silent.link({ answerMs: 40 })
-  await vi.waitFor(() => expect(silent.calls.count).toBeGreaterThan(2), PATIENTLY)
-  expect(never.now).toMatchObject({ state: 'calling', lostAt: expect.any(Number) })
+test('a computer that says nothing is called again and again, and the phone says since when it is quiet', async () => {
+  const { link, calls, after } = computer(() => null)
+  const began = Date.now()
+  const phone = link({ answerMs: 40 })
+  await after(39)
+  expect([phone.now.state, phone.now.lostAt, calls.count]).toEqual(['calling', null, 1])
+  // Each call ends after 40 ms, and the next one comes 20 ms later.
+  await after(1 + 20 + 40 + 20)
+  expect([phone.now.state, phone.now.lostAt, calls.count]).toEqual(['calling', began + 40, 3])
+})
 
-  // One that dies later without a word is found out by asking.
+test('a line on which the computer answers is kept, and one that dies later without a word is found out by asking', async () => {
   let dead = false
-  const dies = await computer((method, id) => (dead ? null : good(method, id)))
-  const link = dies.link({ answerMs: 40, pingMs: 30 })
-  await vi.waitFor(() => expect(link.now.state).toBe('open'), PATIENTLY)
-  await settled()
-  expect([link.now.state, dies.calls.count]).toEqual(['open', 1])
+  const { link, calls, after } = computer((method, id) => (dead ? null : good(method, id)))
+  const phone = link({ answerMs: 40, pingMs: 30 })
+  await after(400)
+  expect([phone.now.state, phone.now.lostAt, calls.count]).toEqual(['open', null, 1])
   dead = true
-  await vi.waitFor(() => expect(link.now.state).toBe('calling'), PATIENTLY)
+  // It asks at 420, and 40 ms later nothing came.
+  await after(59)
+  expect(phone.now.state).toBe('open')
+  await after(1)
+  expect(phone.now.state).toBe('calling')
+  await after(20)
+  expect(calls.count).toBe(2)
+})
+
+test('a press of the stop button that no line takes says so in time, and is not kept for later', async () => {
+  let there = false
+  const asked: string[] = []
+  const { link, after } = computer((method, id) => {
+    asked.push(method)
+    return there ? good(method, id) : null
+  })
+  const phone = link()
+  let said: string | null = null
+  phone.stop().then(
+    () => (said = 'stopped'),
+    (error: Error) => (said = error.message),
+  )
+  // As long as somebody looks at the button, and no longer.
+  await after(14_900)
+  expect(said).toBeNull()
+  await after(200)
+  expect(said).toBe('Your computer cannot be reached, so Vecdo Bot was not stopped.')
+  there = true
+  await after(60_000)
+  expect(phone.now.state).toBe('open')
+  expect(asked).toContain('phone.ping')
+  expect(asked).not.toContain('phone.stop')
+})
+
+test('a phone that hears that it was removed hangs up itself, so that the next try of the user calls at once', async () => {
+  // The computer says so, and then the line takes long to end.
+  const { link, calls, after } = computer((method, id) =>
+    method === 'phone.watch' ? { type: 'removed' } : good(method, id),
+  )
+  const phone = link()
+  await after(1)
+  expect([phone.now.state, calls.count]).toEqual(['unknown', 1])
+  phone.wake()
+  await after(60_000)
+  expect([phone.now.state, calls.count]).toEqual(['unknown', 2])
 })
 
 test('a stop that the computer took without a word is not said to have failed', async () => {
-  const { link } = await computer((method, id) => (method === 'phone.stop' ? null : good(method, id)))
+  const { link, after } = computer((method, id) => (method === 'phone.stop' ? null : good(method, id)))
   const phone = link({ answerMs: 40, stopMs: 60 })
-  await vi.waitFor(() => expect(phone.now.state).toBe('open'), PATIENTLY)
-  await expect(phone.stop()).rejects.toThrow('nobody knows whether Vecdo Bot stopped')
+  await after(1)
+  expect(phone.now.state).toBe('open')
+  const said = expect(phone.stop()).rejects.toThrow('nobody knows whether Vecdo Bot stopped')
+  await after(1_000)
+  await said
 })
 
-test('a phone and a computer of other versions say so and do not call for ever, and unknown words break nothing', async () => {
+test('a phone and a computer of other versions say so and do not call for ever', async () => {
   const message = 'Update the app on this phone: the two do not understand each other.'
-  const newer = await computer((_, id) => ({ type: 'error', id, code: 'protocol_mismatch', message }))
-  const old = newer.link({})
-  await vi.waitFor(() => expect(old.now).toMatchObject({ state: 'outdated', problem: message }), PATIENTLY)
-  await settled()
-  expect(newer.calls.count).toBe(1)
+  const { link, calls, after } = computer((_, id) => ({ type: 'error', id, code: 'protocol_mismatch', message }))
+  const phone = link()
+  await after(60_000)
+  expect(phone.now).toMatchObject({ state: 'outdated', problem: message })
+  expect(calls.count).toBe(1)
+})
 
-  const chatty = await computer((method, id) =>
+test('words that the phone does not know yet break nothing', async () => {
+  const { link, calls, after } = computer((method, id) =>
     method === 'phone.watch' ? { type: 'dance', steps: 3 } : good(method, id),
   )
-  const link = chatty.link({ answerMs: 300 })
-  await vi.waitFor(() => expect(link.now.state).toBe('open'), PATIENTLY)
+  const phone = link()
+  await after(5_000)
+  expect([phone.now.state, calls.count]).toEqual(['open', 1])
 })
 
 /** The line breaks, as it does when a phone goes into a tunnel. */
