@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BotAside, BotGoal, BotLeft } from '@vecdo/protocol'
+import { atTime, type BotAside, type BotGoal, type BotLeft } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
@@ -148,10 +148,11 @@ test('every task stands once under whose turn it is, and what a group has in com
 })
 
 test('what goes on by itself where nobody answers has its clock there too, and the pointer finds when', async () => {
+  const at = NOW + HOUR
   const { shows, all, card, button } = await board([
     waits('Colours', 'Which green?'),
     task('Icons', asking('Merge #12?', NOW - HOUR)),
-    goesOn('Footer', 'Which link first?', NOW + HOUR),
+    goesOn('Footer', 'Which link first?', at),
   ])
   expect(shows().needs).toEqual([
     ...['Needs you3', 'An agent waits: Colours', 'Questions: Icons', 'Goes on by itself: Footer'],
@@ -161,7 +162,8 @@ test('what goes on by itself where nobody answers has its clock there too, and t
   const clock = await draw(createElement(app.TaskMark, { is: 'later', colour: '' }))
   expect(markOf('goes')).toEqual([clock.firstElementChild?.innerHTML])
   expect(markOf('answer')).not.toEqual(markOf('goes'))
-  expect(card('Footer')?.title).toMatch(/^Footer\nNeeds you, or goes on (?:at|on) .+: Which link first\?$/)
+  // In the last hour of a day that is tomorrow.
+  expect(card('Footer')?.title).toBe(`Footer\nNeeds you, or goes on ${atTime(at)}: Which link first?`)
   expect(card('Icons')?.title).toBe('Icons')
   // It can be answered, opened and taken off like any other question.
   expect(button('Take Footer out of “Needs you”')).toBeDefined()
