@@ -194,6 +194,18 @@ function afterPrefixes(words: readonly string[]): readonly string[] {
   return at < 0 ? own : own.slice(at + 1)
 }
 
+/** Programs that read a file into the shell itself, like one that sets it up. */
+const READS_IN = new Set(['.', 'source'])
+
+/**
+ * Whether the words of a command show by themselves what it runs: code in them, a script by its name, or a value in the
+ * place of the program. What any other command starts stands in its settings. `shown`: the names of the files that are.
+ */
+export function showsWhatRuns(words: readonly string[], shown: ReadonlySet<string>): boolean {
+  const [program = '', ...rest] = afterPrefixes(words)
+  return READS_IN.has(program) ? rest.some((word) => shown.has(basename(word))) : runsByName([program])
+}
+
 const isValue = (word: string): boolean => {
   const at = word.indexOf('=')
   return at > 0 && [...word.slice(0, at)].every((letter) => letter === '_' || isLetter(letter) || isDigit(letter))

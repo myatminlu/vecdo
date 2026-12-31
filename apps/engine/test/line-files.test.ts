@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { lineFiles, MOST } from '../src/line-files.ts'
+import { NOT_READ, TOO_LONG } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What the reader of a line is given to read: the files that the line runs as they are on the disk, and whether that is
@@ -124,6 +125,75 @@ posix('a script that is nowhere makes it less than all, but where the line itsel
     'python3 -m http.server',
   ])
     expect({ line, whole: look(line, cwd).whole }).toEqual({ line, whole: true })
+})
+
+/** A repository with settings of its own. Its git folder has another name, because a guard keeps every .git/config closed. */
+function repository(settings: string, files: Record<string, string> = {}): string {
+  const cwd = folder({
+    ...files,
+    'meta/HEAD': 'ref: refs/heads/main\n',
+    'meta/config': `[core]\n\trepositoryformatversion = 0\n${settings}`,
+  })
+  writeFileSync(join(cwd, '.git'), `gitdir: ${join(cwd, 'meta')}\n`)
+  return cwd
+}
+
+posix('what the settings of a repository start, which no word of the line says, makes it less than all', () => {
+  const unseen = (line: string) => ({ whole: false, hidden: [`${line}: what its settings start`] })
+  for (const [settings, line] of [
+    ['\tfsmonitor = $TOOL/watch\n', 'git status'],
+    ['[credential]\n\thelper = other\n', 'git log --oneline -5'],
+    ['\thooksPath = ~other/hooks\n', 'git commit -m a'],
+    ['[alias]\n\tship = !$TOOL ship\n', 'git ship'],
+  ] as const) {
+    const cwd = repository(settings)
+    expect({ line, ...look(line, cwd) }).toMatchObject({ line, ...unseen(line) })
+    // Also beside code that is shown, in a script, and from another folder.
+    expect(look(`python3 -c 'print(1)'; ${line}`, cwd)).toMatchObject(unseen(line))
+    writeFileSync(join(cwd, 'go.sh'), `echo a\n${line}\n`)
+    expect(look('sh go.sh', cwd)).toMatchObject(unseen(line))
+    expect(look(`cd ${cwd} && ${line}`, folder({}))).toMatchObject(unseen(line))
+  }
+  // Settings that start nothing.
+  const plain = repository('[remote "origin"]\n\turl = https://example.com/shop.git\n')
+  for (const line of ['git status', 'git commit -m a', "python3 -c 'print(1)'; git log -5"])
+    expect({ line, whole: look(line, plain).whole }).toEqual({ line, whole: true })
+  // An alias that runs a script, which is shown while it is there.
+  const alias = repository('[alias]\n\tship = !sh ship.sh\n', { 'ship.sh': '$TOOL ship\n' })
+  expect(look('git ship', alias)).toMatchObject({ whole: true, files: [{ name: 'ship.sh' }] })
+  rmSync(join(alias, 'ship.sh'))
+  expect(look('git ship', alias)).toMatchObject({ whole: false, hidden: ['ship.sh: it is not there now'] })
+})
+
+posix('so does a shell that the settings of a package manager name', () => {
+  const list = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }) }
+  expect(look('npm test', folder(list)).whole).toBe(true)
+  for (const line of ['npm test', 'pnpm test'])
+    expect(look(line, folder({ ...list, '.npmrc': 'script-shell=./x.sh\n' }))).toMatchObject({
+      whole: false,
+      hidden: [`${line}: what its settings start`],
+    })
+})
+
+posix('a script without an ending is found too, and one that sets up the shell', () => {
+  const cwd = folder({ run: '$TOOL x\n', '.envrc': '$TOOL y\n' })
+  for (const line of ['sh run', 'source .envrc'])
+    expect({ line, ...look(line, cwd) }).toMatchObject({ hidden: [], whole: true, files: [{}] })
+  for (const line of ['bash ./none', 'source none'])
+    expect({ line, ...look(line, cwd) }).toMatchObject({ hidden: ['none: it is not there now'], whole: false })
+  expect(look("printf 'echo 1' > none; bash ./none", cwd).whole).toBe(true)
+})
+
+posix('a line at which the policy stops, or that cannot be taken apart, does not count as all of it', () => {
+  const cwd = folder({})
+  const place = { folder: cwd, folders: [cwd] }
+  expect(lineFiles('ls', { ...place, judged: { files: [], found: [] } }).whole).toBe(true)
+  for (const title of [NOT_READ, TOO_LONG])
+    expect(lineFiles('ls', { ...place, judged: { files: [], found: [{ category: 'tool', title }] } })).toMatchObject({
+      whole: false,
+      hidden: ['The line itself: Vecdo stopped before its end'],
+    })
+  expect(look(`echo ${'x'.repeat(70_000)}`, cwd).whole).toBe(false)
 })
 
 posix('a file that names more others than it looks for does not count as all of it', () => {

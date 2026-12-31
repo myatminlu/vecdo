@@ -73,7 +73,7 @@ test('an answer that is none is asked once more, and is never taken for a yes', 
   expect(await never.reads.read(LINE, asks)).toEqual({ reading: null, why: 'unclear' })
   expect(never.seen.times).toBe(2)
   // It is there and answers, so the next line is asked, and what is no answer is not kept.
-  expect(never.reads.isAway('a')).toBe(false)
+  expect(never.reads.isAway(by)).toBe(false)
   await never.reads.read(LINE, asks)
   expect(never.seen.times).toBe(4)
 })
@@ -83,26 +83,27 @@ test('a reader that is away is told at once, and one line in a while finds out w
   const { reads, seen } = reader(() => (there ? said() : null))
   expect(await reads.read(other(1), asks)).toEqual({ reading: null, why: 'away' })
   expect(await reads.read(other(2), asks)).toEqual({ reading: null, why: 'away' })
-  expect([seen.times, reads.isAway('a'), reads.isAway('b')]).toEqual([2, true, false])
+  expect([seen.times, reads.isAway(by), reads.isAway({ ...by, account: 'b' })]).toEqual([2, true, false])
   // Nobody is asked now, however many lines come.
   await Promise.all(Array.from({ length: 20 }, (_, n) => reads.read(other(n), asks)))
   expect(seen.times).toBe(2)
-  // Another login is not held back by it.
+  // Another login is not held back by it, nor is another model, which may have a limit of its own.
   await reads.read(other(3), { ...asks, by: { ...by, account: 'b' } })
-  expect(seen.times).toBe(3)
+  await reads.read(other(3), { ...asks, by: { ...by, model: 'sonnet' } })
+  expect(seen.times).toBe(4)
   seen.clock += 30_000
   // Of many at once only one finds out.
   await Promise.all(Array.from({ length: 20 }, (_, n) => reads.read(other(n), asks)))
-  expect(seen.times).toBe(4)
+  expect(seen.times).toBe(5)
   seen.clock += 30_000
   expect(await reads.read(other(1), asks)).toEqual({ reading: null, why: 'away' })
-  expect(seen.times).toBe(4)
+  expect(seen.times).toBe(5)
   seen.clock += 30_000
   there = true
   expect(await reads.read(other(1), asks)).toMatchObject({ reading: { does: [] } })
-  expect(reads.isAway('a')).toBe(false)
+  expect(reads.isAway(by)).toBe(false)
   await Promise.all(Array.from({ length: 5 }, (_, n) => reads.read(other(n + 40), asks)))
-  expect(seen.times).toBe(10)
+  expect(seen.times).toBe(11)
 })
 
 test('one that never answers, and one that fails, hold nothing up', async () => {
@@ -140,7 +141,7 @@ test('Stop ends the wait of who pressed it, and the question only when nobody el
   await new Promise((done) => setTimeout(done, 1))
   expect([seen.times, stops[1]?.aborted]).toEqual([2, true])
   // Who stops says nothing of the reader, so the next line is read.
-  expect(reads.isAway('a')).toBe(false)
+  expect(reads.isAway(by)).toBe(false)
   expect(await reads.read(other(2), { ...asks, stop: last.signal })).toEqual({ reading: null, why: 'stopped' })
 })
 

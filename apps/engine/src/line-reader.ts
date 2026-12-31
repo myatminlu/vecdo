@@ -15,8 +15,8 @@ import {
 // This module only sees to it that a line is read once, soon, and never for nothing: the same text is not read twice,
 // the same question at the same time is one, few are read at once, and when the reader is away, like at a limit or
 // without the internet, a line hears so at once. What becomes of it then is what became of it without a reader. So a
-// reader that is away never lets through more, and never makes a queue of questions either: for each login one line in a
-// while finds out whether it is back.
+// reader that is away never lets through more, and never makes a queue of questions either: for each model of a login one
+// line in a while finds out whether it is back.
 
 /** How long one try may take, and how often a line is tried: once more after an answer that is none, or too late. */
 const TRY_MS = 20_000
@@ -25,7 +25,7 @@ const TRIES = 2
 const WAIT_MS = 30_000
 /** How many are read at the same time. Each is a program of its own on this computer. */
 const AT_ONCE = 6
-/** After that many that could not be read in a row, the reader of a login is away: for so long, then twice as long. */
+/** After that many that could not be read in a row, a model of a login is away: for so long, then twice as long. */
 const FAILS = 2
 const AWAY_MS = { first: 30_000, most: 10 * 60_000 } as const
 /** How many answers are kept, in memory alone. The oldest that nobody asked for again goes first. */
@@ -67,7 +67,7 @@ export class LineReader<By extends ReadsWith = ReadsWith> {
   readonly #questions = new Map<string, Question>()
   readonly #line: (() => void)[] = []
   #reads = 0
-  /** Of each login: how many failed in a row, until when it is away, and whether a line finds out now if it is back. */
+  /** Of each model of a login: how many failed in a row, until when it is away, and whether a line looks for it now. */
   readonly #away = new Map<string, { fails: number; until: number; looks: boolean }>()
 
   constructor(hands: ReaderHands<By>) {
@@ -75,9 +75,9 @@ export class LineReader<By extends ReadsWith = ReadsWith> {
     this.#now = hands.now ?? Date.now
   }
 
-  /** Whether a line would hear at once that nobody reads it with this login. */
-  isAway(account: string): boolean {
-    const away = this.#away.get(account)
+  /** Whether a line would hear at once that this one does not read it: a limit may be that of one model alone. */
+  isAway(by: By): boolean {
+    const away = this.#away.get(nameOf(by))
     return away !== undefined && away.fails >= FAILS && (away.looks || this.#now() < away.until)
   }
 
@@ -134,9 +134,9 @@ export class LineReader<By extends ReadsWith = ReadsWith> {
 
   async #tries(by: By, given: { instructions: string; text: string }, stop: AbortSignal): Promise<Read> {
     const none = (why: NotRead): Read => ({ reading: null, why })
-    if (this.isAway(by.account)) return none('away')
+    if (this.isAway(by)) return none('away')
     // The first line after such a time finds out for the others.
-    const away = this.#away.get(by.account)
+    const away = this.#away.get(nameOf(by))
     if (away && away.fails >= FAILS) away.looks = true
     try {
       if (!(await this.#turn(stop))) return none(stop.aborted ? 'stopped' : 'late')
@@ -147,20 +147,20 @@ export class LineReader<By extends ReadsWith = ReadsWith> {
           const said = await this.#once(by, given, stop)
           if (stop.aborted) return none('stopped')
           if (typeof said === 'string') {
-            this.#away.delete(by.account) // It answers, whatever it says.
+            this.#away.delete(nameOf(by)) // It answers, whatever it says.
             const reading = readingIn(said, given.text)
             if (reading) return { reading, again: false }
           }
           why = typeof said === 'string' ? 'unclear' : (said?.why ?? 'away')
         }
-        if (why !== 'unclear') this.#failed(by.account)
+        if (why !== 'unclear') this.#failed(nameOf(by))
         return none(why)
       } finally {
         this.#reads--
         this.#line.shift()?.()
       }
     } finally {
-      const now = this.#away.get(by.account)
+      const now = this.#away.get(nameOf(by))
       if (now) now.looks = false
     }
   }
@@ -215,9 +215,11 @@ export class LineReader<By extends ReadsWith = ReadsWith> {
     return promise
   }
 
-  #failed(account: string): void {
-    const fails = (this.#away.get(account)?.fails ?? 0) + 1
+  #failed(name: string): void {
+    const fails = (this.#away.get(name)?.fails ?? 0) + 1
     const lasts = fails < FAILS ? 0 : Math.min(AWAY_MS.first * 2 ** (fails - FAILS), AWAY_MS.most)
-    this.#away.set(account, { fails, until: this.#now() + lasts, looks: false })
+    this.#away.set(name, { fails, until: this.#now() + lasts, looks: false })
   }
 }
+
+const nameOf = ({ account, model }: ReadsWith): string => `${account} ${model}`

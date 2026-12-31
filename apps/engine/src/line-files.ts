@@ -4,12 +4,22 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
-import { namedByCalls, namedIn, placesOf, statOf } from './line-names.ts'
+import { namedByCalls, namedIn, placesOf, showsWhatRuns, statOf } from './line-names.ts'
 import type { LineToRead } from './line-reader-words.ts'
 import { withoutSecrets } from './masking.ts'
-import { readItself } from './own-files.ts'
+import { readItself, refusingLinks } from './own-files.ts'
 import { isInside, realPath } from './platform.ts'
-import { concernsOf, forgetProjects, isInstalled, isTemporary, withFilesNow } from './policy.ts'
+import {
+  type Concern,
+  concernsOf,
+  forgetProjects,
+  isInstalled,
+  isTemporary,
+  NOT_READ,
+  TOO_LONG,
+  UNREADABLE,
+  withFilesNow,
+} from './policy.ts'
 import { type Call, callsIn, type Dialect, programOf } from './shell.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
@@ -19,11 +29,12 @@ import { inLine } from './vecdo-bot-lines.ts'
 //
 // Whether all of it is there the engine tells here and never the reader: a file that is too long, that is no text or that
 // keeps secrets is only named, and then nothing that the reader says lets the line do more than it may without a reader
-// (line-fates.ts). Of an env file, which many lines load, it gets the names and never a value. The mark tells one text
-// from every other: an answer counts only while it is the same.
+// (line-fates.ts). So is what the policy cannot read for a reason that stands neither in the line nor in a file of it,
+// like a program that the settings of a repository start at each git status. Of an env file, which many lines load, it
+// gets the names and never a value. The mark tells one text from every other: an answer counts only while it is the same.
 
 /** How much of it the reader gets: that many files, and that many letters of all of them, and of the line itself. */
-export const MOST = { files: 14, letters: 90_000, line: 48_000 } as const
+export const MOST = { files: 14, letters: 60_000, line: 48_000 } as const
 /** A file that is longer is only named, and so is one that would take too long to look through. */
 const LONGEST_FILE = 400_000
 /** How far it follows what a file names: the file that the line runs, its modules, and what those load. */
@@ -47,8 +58,8 @@ export interface LinePlace {
   temporary?: string
   /** What else has to be hidden, like the secrets that the task keeps (`Store.hides`). */
   hides?: (text: string) => string
-  /** The files that the policy finds, for whoever has judged the line already. */
-  runs?: (line: string) => string[]
+  /** What the policy says of the line, for whoever has judged it already. */
+  judged?: Judged
   /**
    * When the task began, by the database of the engine. A program that was on the computer before, outside the folders
    * where agents work, is only named: no agent of this task can have put it there. Without a time none counts as that.
@@ -56,9 +67,16 @@ export interface LinePlace {
   since?: number
 }
 
+/** What the policy says of a line: the files that it runs (`withFilesNow`), and what it finds in it. */
+export interface Judged {
+  files: readonly string[]
+  found: readonly Concern[]
+}
+
 /** The line and what it runs, as it is now. It reads files, and it runs and changes nothing. */
 export function lineFiles(line: string, place: LinePlace): LineFiles {
-  const { folder, folders, shell = 'sh', temporary, hides = (text) => text, runs = runsOf(place), since } = place
+  const { folder, folders, shell = 'sh', temporary, hides = (text) => text, since } = place
+  const judged = place.judged ?? judgedNow(line, place)
   const mark = createHash('sha256').update(JSON.stringify([line, folder, folders, shell, temporary ?? null]))
   const shown = (text: string) => hides(withoutSecrets(text))
   const command = shown(line)
@@ -72,17 +90,21 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   }
   let letters = 0
   const seen = new Set<string>()
-  const calls = callsOf(line, shell)
+  const calls = callsOf(line, shell) ?? []
+  if (calls.length === 0 && line.trim() !== '') lacks('The line itself: Vecdo cannot take it apart')
   const places = [...new Set([folder, ...folders, ...(temporary === undefined ? [] : [temporary])])]
-  const called = namedByCalls(calls, line, placesOf(calls, places))
+  const named = placesOf(calls, places)
+  const called = namedByCalls(calls, line, named)
   if (!called.all) lacks('The line names too many files to look for all of them')
   for (const name of called.missing) {
     const path = name.includes('$') ? null : resolve(folder, name)
     lacks(`${path ? nameOf(path, folders, temporary) : inLine(name, 200)}: it is not there now`)
   }
-  let next = [...runs(line), ...calls.flatMap(({ words }) => usualFiles(words, folder)), ...called.files]
+  /** Files that the policy looked for and that are not there. */
+  const missing: string[] = []
+  let next = [...judged.files, ...calls.flatMap(({ words }) => usualFiles(words, folder)), ...called.files]
   for (let depth = 0; depth <= DEPTH && next.length > 0; depth++) {
-    const named: string[] = []
+    const further: string[] = []
     for (const path of next) {
       if (seen.has(path)) continue
       seen.add(path)
@@ -92,6 +114,7 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
         // Not there yet: the line itself may write it, which its reader sees, or it does nothing at all.
         mark.update(JSON.stringify([path, null]))
         const what = `${name}: it is not there now`
+        if (depth === 0) missing.push(what)
         if (depth === 0 && !hidden.includes(what)) hidden.push(what)
         continue
       }
@@ -108,9 +131,13 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
         only('it may keep passwords or keys')
         continue
       }
-      const bytes = stat.size > LONGEST_FILE ? null : readItself(path, { limit: LONGEST_FILE, follow: true })
-      if (!bytes) {
+      if (stat.size > LONGEST_FILE) {
         only('it is too long', true)
+        continue
+      }
+      const bytes = bytesOf(path)
+      if (!bytes) {
+        only('it cannot be read')
         continue
       }
       const text = bytes.toString('utf8')
@@ -133,16 +160,17 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
       if (hidesMore(own.text, seenText)) whole = false
       files.push({ ...own, name, text: seenText })
       const names = namedIn(text, path, places)
-      named.push(...names.files)
+      further.push(...names.files)
       if (!names.all) lacks(`${name}: it names too many files to look for all of them`)
     }
-    next = named
+    next = further
   }
-  const further = next.filter((path) => !seen.has(path) && !isInstalled(path))
-  if (further.length > 0) {
-    const all = further.map((path) => nameOf(path, folders, temporary)).join(', ')
+  const rest = next.filter((path) => !seen.has(path) && !isInstalled(path))
+  if (rest.length > 0) {
+    const all = rest.map((path) => nameOf(path, folders, temporary)).join(', ')
     lacks(`${inLine(all, 300)}: loaded further down`)
   }
+  for (const what of unseenIn(judged.found, { files, missing, line, places: named })) lacks(what)
   // What it shows is as it is now, and not as it may be when the line comes to it.
   const brings = calls.find(({ words }) => bringsOthers(words))
   if (brings && (files.length > 0 || hidden.length > 0))
@@ -168,25 +196,69 @@ function wasBefore(path: string, folders: readonly string[], since?: number): bo
   }
 }
 
-/** The files that the policy finds when it follows the line, as they are now. */
-const runsOf =
-  ({ folder, folders, shell = 'sh' }: LinePlace) =>
-  (line: string): string[] => {
-    // By the packages of a workspace as they are now, and none of this look is for the next line.
+/** What the policy says of the line, by the files as they are now. */
+function judgedNow(line: string, { folder, folders, shell = 'sh' }: LinePlace): Judged {
+  const judge = () => concernsOf(line, folders, folder, 0, false, shell)
+  // By the packages of a workspace as they are now, and none of this look is for the next line.
+  forgetProjects()
+  try {
+    return { files: withFilesNow(judge).files, found: judge() }
+  } finally {
     forgetProjects()
-    try {
-      return withFilesNow(() => concernsOf(line, folders, folder, 0, false, shell)).files
-    } finally {
-      forgetProjects()
+  }
+}
+
+/**
+ * What the policy cannot read, and nothing that is shown says why: it stopped before the end of the line, a script of it
+ * is nowhere, or a command cannot be read also where it stands alone, like git in a repository whose settings start
+ * something, an alias of it, or a package manager with a shell of its own.
+ */
+function unseenIn(
+  found: readonly Concern[],
+  given: { files: LineFiles['files']; missing: readonly string[]; line: string; places: readonly string[] },
+): string[] {
+  const { files, missing, line, places } = given
+  const unseen = found.some(({ title }) => title === NOT_READ || title === TOO_LONG)
+    ? ['The line itself: Vecdo stopped before its end']
+    : []
+  const unread = (all: readonly Concern[]) =>
+    all.flatMap(({ title, rule = '' }) => (title === UNREADABLE ? [rule] : []))
+  const nowhere = missing.map((what) => ({ what, name: basename(what.slice(0, what.lastIndexOf(':'))) }))
+  const known = new Set([...files, ...nowhere].map(({ name }) => basename(name)))
+  for (const rule of new Set(unread(found))) {
+    if (!showsWhatRuns(callsOf(rule, 'sh')?.[0]?.words ?? [], known)) {
+      const isAlone = places.some((folder) => unread(concernsOf(rule, places, folder)).length > 0)
+      if (isAlone) unseen.push(`${inLine(rule, 100)}: what its settings start`)
+      continue
+    }
+    // What writes the script stands there too, or nobody knows what is in it.
+    for (const { what, name } of nowhere) {
+      const times = [line, ...files.map(({ text }) => text)].reduce((sum, text) => sum + timesIn(text, name), 0)
+      if (rule.includes(name) && times <= 1) unseen.push(what)
     }
   }
+  return unseen
+}
 
-/** The commands of a line, or none where it cannot be taken apart. */
-function callsOf(line: string, shell: Dialect): Call[] {
+/**
+ * What is in a file where its links end, or `null` when it is no file or too long. A link that comes to stand on the way
+ * after the look at it leads nowhere else: then it is not read.
+ */
+function bytesOf(path: string): Buffer | null {
+  try {
+    const real = realPath(path)
+    return isSecretFile(real) ? null : readItself(real, { limit: LONGEST_FILE, flags: refusingLinks(0) })
+  } catch {
+    return null // it is gone
+  }
+}
+
+/** The commands of a line, or `null` where it cannot be taken apart. */
+function callsOf(line: string, shell: Dialect): Call[] | null {
   try {
     return callsIn(line, shell)
   } catch {
-    return []
+    return null
   }
 }
 
