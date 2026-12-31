@@ -5,7 +5,11 @@ export default defineConfig({
     include: ['{apps,packages}/*/test/**/*.test.ts', 'scripts/*.test.ts'],
     // The probes of the re-reviews of the freedom fixes say what they found in the paths of macOS and Linux, which
     // Windows writes otherwise; its own tests judge its commands.
-    exclude: [...configDefaults.exclude, ...(process.platform === 'win32' ? ['apps/engine/test/probes/**'] : [])],
+    // The app for phones is installed on its own, so its tests run on their own: `vitest run --root apps/phone`.
+    exclude: [
+      ...[...configDefaults.exclude, 'apps/phone/**'],
+      ...(process.platform === 'win32' ? ['apps/engine/test/probes/**'] : []),
+    ],
     setupFiles: ['apps/engine/test/setup.ts'],
     // The Macs of GitHub are sometimes four times slower than usual, and Windows starts the many git commands of a test
     // two or three times slower than they do.

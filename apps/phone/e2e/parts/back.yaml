@@ -1,0 +1,25 @@
+# Away from a page, as each system does it.
+appId: dev.vecdo.phone
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      # A page is swiped away and a sheet has a button. In this order, because behind a sheet there is no button any more.
+      - runFlow:
+          when:
+            notVisible: ${CLOSE || 'Close'}
+          commands:
+            - swipe:
+                start: 0%, 50%
+                end: 90%, 50%
+      - runFlow:
+          when:
+            visible: ${CLOSE || 'Close'}
+          commands:
+            - tapOn: ${CLOSE || 'Close'}

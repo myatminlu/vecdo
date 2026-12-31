@@ -1,0 +1,22 @@
+appId: dev.vecdo.phone
+name: The bot answers, and everything can be stopped
+---
+- runFlow: parts/demo.yaml
+- tapOn: Bot
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 10000
+- tapOn: What got done today\?
+- waitForAnimationToEnd:
+    timeout: 6000
+- takeScreenshot: 5-bot
+- tapOn: Home
+- tapOn: Stop everything
+- extendedWaitUntil:
+    visible: Vecdo Bot and .*
+    timeout: 5000
+- takeScreenshot: 5-stop-asks
+- tapOn: Cancel
+- assertVisible:
+    id: sentence

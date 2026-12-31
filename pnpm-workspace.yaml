@@ -1,5 +1,7 @@
 packages:
   - apps/*
+  # Installed on its own, see its pnpm-workspace.yaml.
+  - "!apps/phone"
   - packages/*
 allowBuilds:
   # Ships ready-made binaries for macOS, Linux and Windows.

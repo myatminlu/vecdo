@@ -437,8 +437,11 @@ pnpm check      # lint, types, tests
 pnpm check:all  # the same here and in a slow Linux container, like the computers of GitHub, needs Docker
 pnpm dev        # the engine, with its data in .data/
 pnpm app        # the desktop app, which downloads its Electron the first time
+pnpm phone:check # types and tests of the app for phones, after `pnpm --dir apps/phone install`
 pnpm dmg        # Vecdo.dmg in apps/desktop/dist, for Apple silicon; VECDO_ARCH=x64 makes Vecdo-Intel.dmg
 ```
+
+`apps/phone` is the app for iPhone and Android, made with [Expo](https://expo.dev), and no release has it yet. It cannot be connected to a computer so far: **Try it without a Mac** shows all of it with projects, tasks and ideas that are made up, marked "Demo", and nothing leaves the phone. It has packages and a lockfile of its own, so that nobody has to install them for the rest: `pnpm --dir apps/phone install`, then `pnpm --dir apps/phone exec expo run:android` or `expo run:ios`. [Maestro](https://maestro.dev) presses its way through the app with the flows in `apps/phone/e2e`. The workflow Phone, which runs only when something in `apps/phone` changed, does that on an iPhone of GitHub, with pictures, and looks at what the APK asks of Android (`apps/phone/scripts/apk.mts`).
 
 The Linux container of `pnpm check:slow` and `pnpm check:linux` is named after its worktree and run, like `vecdo-check-ankara-4242`, with the label `vecdo.check.worktree`, and only the worktree that started it stops it: the script does, when the checks end, also after Ctrl+C or when it is stopped.
 
@@ -459,6 +462,7 @@ The desktop app is a client of the engine, like `vecdo`, and both use the same o
 | `apps/engine` | Runs the agents and stores everything. Plain Node, no Electron. |
 | `apps/cli` | The `vecdo` command and the interactive screen. Starts the engine when it is not running. |
 | `apps/desktop` | The desktop app: Electron and React. Its window talks to the engine only through `packages/client`. |
+| `apps/phone` | The app for iPhone and Android: Expo and React Native. On its own, outside the workspace. No release has it yet. |
 | `packages/protocol` | Messages between the engine and its clients, as Zod schemas. |
 | `packages/client` | Connects to an engine. Web APIs only, for desktop and mobile. |
 | `npm/vecdo` | The small package `vecdo` for npm, which opens the app or shows where to download it. On its own, outside the workspace. [More](docs/npm.md) |

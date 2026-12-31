@@ -1,0 +1,85 @@
+{
+  "expo": {
+    "name": "Vecdo",
+    "slug": "vecdo",
+    "version": "0.1.0",
+    "scheme": "vecdo",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#000000",
+    "icon": "./assets/icon.png",
+    "platforms": ["ios", "android"],
+    "locales": {
+      "my": {
+        "ios": {
+          "NSFaceIDUsageDescription": "Vecdo ကို Face ID နဲ့ ဖွင့်တယ်။ တခြားသူတွေ သင့် task တွေကို မဖတ်နိုင်အောင်ပါ။"
+        }
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "dev.vecdo.phone",
+      "icon": "./assets/vecdo.icon",
+      "supportsTablet": false,
+      "config": {
+        "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "UIPrefersShowingLanguageSettings": true
+      }
+    },
+    "android": {
+      "package": "dev.vecdo.phone",
+      "allowBackup": false,
+      "predictiveBackGestureEnabled": true,
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/android-front.png",
+        "backgroundColor": "#14110F",
+        "monochromeImage": "./assets/android-one-colour.png"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "./plugins/android-look",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "imageWidth": 96,
+          "backgroundColor": "#ffffff",
+          "dark": {
+            "image": "./assets/splash.png",
+            "backgroundColor": "#000000"
+          }
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Vecdo opens with Face ID, so that nobody else reads your tasks."
+        }
+      ],
+      [
+        "expo-localization",
+        {
+          "supportedLocales": {
+            "ios": ["en", "my"],
+            "android": ["en", "my"]
+          }
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": false,
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ]
+    ]
+  }
+}

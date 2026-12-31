@@ -1,0 +1,41 @@
+import { View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useLook } from '@/look/look'
+import { Sign } from './sign'
+import { Tap } from './tap'
+
+const IOS = process.env.EXPO_OS === 'ios'
+const RING = 5
+/** On the iPhone a circle that stands out of the glass of its bar, on Android a shape of Material 3 that fits into it. */
+const SHAPE = IOS ? { width: 70, height: 70, borderRadius: 35 } : { width: 64, height: 56, borderRadius: 28 }
+
+/**
+ * The big button in the middle of the bar of the tabs, from everywhere to the bot. No system has room for one in its bar, so
+ * this is drawn over a tab that opens nothing. Whoever hears the screen finds that one, which says and does the same.
+ */
+export function VoiceButton({ end, onPress }: { end: number | null; onPress: () => void }) {
+  const look = useLook()
+  const { bottom } = useSafeAreaInsets()
+  // The bar of the iPhone floats at one height over the end of the screen. On Android it begins where the pages end.
+  const place = IOS
+    ? { bottom: Math.max(bottom - 13, 4) - RING }
+    : end !== null && { top: end, bottom, justifyContent: 'center' as const }
+  if (!place) return null
+  return (
+    <View
+      pointerEvents="box-none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={{ position: 'absolute', left: 0, right: 0, alignItems: 'center', ...place }}
+    >
+      <View style={IOS && { padding: RING, borderRadius: SHAPE.borderRadius + RING, backgroundColor: look.ground }}>
+        <Tap
+          onPress={onPress}
+          style={{ ...SHAPE, alignItems: 'center', justifyContent: 'center', backgroundColor: look.ember }}
+        >
+          <Sign name="mic" size={IOS ? 29 : 26} colour={look.onEmber} />
+        </Tap>
+      </View>
+    </View>
+  )
+}

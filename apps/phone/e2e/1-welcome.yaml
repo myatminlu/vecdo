@@ -1,0 +1,29 @@
+appId: dev.vecdo.phone
+name: The first page speaks both languages, and says what cannot be done yet
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: Connect my Mac
+    timeout: 90000
+- takeScreenshot: 1-welcome
+- tapOn: မြန်မာ
+- extendedWaitUntil:
+    notVisible: Connect my Mac
+    timeout: 5000
+- takeScreenshot: 1-welcome-my
+- tapOn: English
+- assertVisible: Connect my Mac
+- tapOn:
+    id: connect
+- extendedWaitUntil:
+    visible:
+      id: not-yet
+    timeout: 10000
+- takeScreenshot: 1-connect
+- tapOn:
+    id: try
+- extendedWaitUntil:
+    visible:
+      id: sentence
+    timeout: 30000

@@ -1,0 +1,39 @@
+appId: dev.vecdo.phone
+name: An answer can be taken back before it goes
+---
+- runFlow: parts/demo.yaml
+- tapOn:
+    id: first-ask
+- extendedWaitUntil:
+    visible:
+      id: option
+    timeout: 10000
+- takeScreenshot: 4-ask
+# A card that just came takes no press for half a second.
+- waitForAnimationToEnd:
+    timeout: 1500
+# The answer waits four seconds. Pressed once more meanwhile, it is taken back. Both presses are one step here, because
+# a slow computer needs longer than that for two.
+- tapOn:
+    id: option
+    index: 0
+    repeat: 2
+    delay: 1000
+    retryTapIfNoChange: false
+    waitToSettleTimeoutMs: 200
+- extendedWaitUntil:
+    notVisible:
+      id: undo
+    timeout: 3000
+- assertVisible:
+    id: option
+# Pressed once, it goes: the next question comes.
+- tapOn:
+    id: option
+    index: 0
+    retryTapIfNoChange: false
+    waitToSettleTimeoutMs: 200
+- takeScreenshot: 4-ask-goes
+- extendedWaitUntil:
+    visible: 1 of 2
+    timeout: 15000

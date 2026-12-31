@@ -19,6 +19,7 @@
     "check:slow": "CPUS=0.25 scripts/check-linux.sh",
     "check:all": "pnpm check && pnpm check:slow",
     "app": "pnpm --filter @vecdo/desktop dev",
+    "phone:check": "pnpm --dir apps/phone typecheck && tsc -p apps/phone/tsconfig.node.json && vitest run --root apps/phone",
     "dmg": "pnpm --filter @vecdo/desktop dmg",
     "win": "pnpm --filter @vecdo/desktop win"
   },

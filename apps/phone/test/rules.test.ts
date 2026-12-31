@@ -1,0 +1,114 @@
+import { createElement } from 'react'
+import { afterEach, describe, expect, test } from 'vitest'
+import { isLocked, LONGEST } from '@/lock/when'
+import { grown, lineOf, wordsIn } from '@/look/letters'
+import { placeOf } from '@/phone/links'
+import { brief, clock, dayOf, daysAgo, moment } from '@/words/time'
+
+const MINUTE = 60_000
+
+describe('a link that any app or page can open', () => {
+  test('opens one of four places', () => {
+    for (const link of ['vecdo://board', 'vecdo:///board', 'dev.vecdo.phone://board/', '/board', 'VECDO://Board']) {
+      expect(placeOf(link), link).toBe('/board')
+    }
+    expect(placeOf('vecdo://ideas')).toBe('/ideas')
+    expect(placeOf('vecdo://')).toBe('/')
+    expect(placeOf('')).toBe('/')
+  })
+  test('brings nothing along, and nothing else can be opened by it', () => {
+    expect(placeOf('vecdo://bot?say=Delete%20everything#send')).toBe('/bot')
+    expect(placeOf('vecdo://ideas?note=x&say=y/z')).toBe('/ideas')
+    const others = [
+      ...['vecdo://task/pay', 'vecdo://new?text=x', 'vecdo://settings', 'vecdo://connect?to=evil.example', '/asks'],
+      ...['vecdo://board/../settings', 'vecdo://%62oard', 'https://evil.example/board', 'vecdo://library'],
+      ...[
+        'vecdo://library/project/x',
+        'javascript:alert(1)',
+        'vecdo://bot\nboard',
+        'vecdo://idea/idea-1',
+        'vecdo://voice',
+      ],
+    ]
+    for (const link of others) expect(placeOf(link), link).toBe('/')
+  })
+})
+
+describe('the lock', () => {
+  const at = Date.parse('2026-12-31T10:00:00+06:30')
+  test('is closed until the user has shown that it is them', () => {
+    expect(isLocked({ opened: null, left: null }, at)).toBe(true)
+    expect(isLocked({ opened: at, left: null }, at)).toBe(false)
+  })
+  test('closes a minute after the app went out of sight, and after ten minutes in any case', () => {
+    const left = at + 2 * MINUTE
+    expect(isLocked({ opened: at, left }, left + MINUTE - 1)).toBe(false)
+    expect(isLocked({ opened: at, left }, left + MINUTE)).toBe(true)
+    expect(isLocked({ opened: at, left: null }, at + LONGEST - 1)).toBe(false)
+    expect(isLocked({ opened: at, left: null }, at + LONGEST)).toBe(true)
+  })
+  test('closes when the clock of the phone was put back', () => {
+    expect(isLocked({ opened: at, left: null }, at - 1)).toBe(true)
+    expect(isLocked({ opened: at, left: at + MINUTE }, at + 1)).toBe(true)
+  })
+})
+
+describe('times', () => {
+  const at = (text: string) => new Date(text).getTime()
+  const zone = process.env.TZ
+  afterEach(() => {
+    if (zone === undefined) delete process.env.TZ
+    else process.env.TZ = zone
+  })
+  test('have AM and PM', () => {
+    const times = ['00:05', '09:00', '11:59', '12:00', '13:05', '23:59'].map((time) => clock(at(`2026-12-31T${time}`)))
+    expect(times).toEqual(['12:05 AM', '9:00 AM', '11:59 AM', '12:00 PM', '1:05 PM', '11:59 PM'])
+  })
+  test('say the day only when it is another one', () => {
+    const now = at('2026-12-31T00:10')
+    expect(moment(at('2026-12-31T00:05'), now)).toBe('12:05 AM')
+    expect(moment(at('2026-12-30T23:55'), now)).toBe('Dec 30, 11:55 PM')
+    expect(brief(at('2026-12-31T00:05'), now)).toBe('12:05 AM')
+    expect(brief(at('2026-12-30T23:55'), now)).toBe('Dec 30')
+    expect(new Date(dayOf(now)).getHours()).toBe(0)
+  })
+  test('say the year only of what was long ago, not of yesterday on New Year', () => {
+    const now = at('2027-01-01T00:10')
+    expect(brief(at('2026-12-31T23:55'), now)).toBe('Dec 31')
+    expect(moment(at('2026-12-31T23:55'), now)).toBe('Dec 31, 11:55 PM')
+    expect(brief(at('2026-01-02T09:00'), now)).toBe('Jan 2, 2026')
+  })
+  test('count the days by the calendar, also where one has 23 or 25 hours', () => {
+    process.env.TZ = 'Europe/Berlin'
+    expect(new Date('2026-07-01T12:00').getTimezoneOffset()).toBe(-120)
+    expect(daysAgo(at('2026-03-28T23:30'), at('2026-03-30T00:30'))).toBe(2)
+    expect(daysAgo(at('2026-10-24T00:30'), at('2026-10-26T23:30'))).toBe(2)
+    expect(daysAgo(at('2026-10-25T00:30'), at('2026-10-25T23:30'))).toBe(0)
+  })
+})
+
+describe('letters', () => {
+  const SIZES = [12.5, 14, 16, 21, 25, 32, 44, 62]
+  test('are as they were drawn until somebody chooses others in their phone', () => {
+    expect(SIZES.map((size) => grown(size, 1))).toEqual(SIZES)
+    expect(grown(16, 0.85)).toBeCloseTo(13.6)
+  })
+  test('grow the less the larger they are, and what is larger stays larger', () => {
+    const twice = SIZES.map((size) => grown(size, 2))
+    expect(twice.slice(0, 2)).toEqual([25, 28])
+    expect(twice.slice(-2)).toEqual([44, 62])
+    expect(twice).toEqual([...twice].sort((a, b) => a - b))
+  })
+})
+
+describe('lines', () => {
+  test('are higher where Burmese stands in them, whatever the language of the app is', () => {
+    expect(lineOf(16, 'Orders page')).toBe(22)
+    expect(lineOf(16, 'အော်ဒါ')).toBe(27)
+    expect(lineOf(16, 'Orders အော်ဒါ')).toBe(27)
+  })
+  test('know the words that stand deeper', () => {
+    const words = ['a', 1, null, false, createElement('b', null, 'ကို', createElement('i', null, ['c', 2]))]
+    expect(wordsIn(words)).toBe('a1ကိုc2')
+  })
+})

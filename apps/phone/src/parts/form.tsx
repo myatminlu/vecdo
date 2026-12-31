@@ -1,0 +1,134 @@
+import { FieldGroup, Icon, ListItem, RNHostView, Switch, Text } from '@expo/ui'
+import type { ReactElement, ReactNode } from 'react'
+import type { StyleProp, ViewStyle } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { BAR, type BarIcon } from '@/look/bar-icons'
+import { lineOf } from '@/look/letters'
+import { type Look, useLook } from '@/look/look'
+import { Host } from './host'
+import { named, picked } from './named'
+import { switched } from './switched'
+
+const ANDROID = process.env.EXPO_OS === 'android'
+
+/**
+ * A page of settings, as each system draws it: a grouped list of SwiftUI, or a connected one of Material 3. What stands
+ * in it has to be a `FieldGroup.Section` with what the functions below make, because the system looks at its rows
+ * themselves and not at a part around them.
+ */
+export function Form({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const look = useLook()
+  const { bottom } = useSafeAreaInsets()
+  return (
+    <Host style={[{ flex: 1 }, style]}>
+      <FieldGroup style={ANDROID ? { backgroundColor: look.ground } : undefined}>
+        {children}
+        {/* The iPhone keeps the end of the screen free itself. */}
+        {ANDROID && <FieldGroup.Section style={{ height: bottom }}>{null}</FieldGroup.Section>}
+      </FieldGroup>
+    </Host>
+  )
+}
+
+/** Words in a form. The iPhone gives them the room that they need by itself; Android does not do so for Burmese. */
+function words(
+  text: string,
+  look: Look,
+  { size = 16, colour }: { size?: number; colour?: string } = {},
+): ReactElement | string {
+  if (!ANDROID) return colour ? <Text textStyle={{ color: colour }}>{text}</Text> : text
+  return <Text textStyle={{ fontSize: size, lineHeight: lineOf(size, text), color: colour ?? look.text }}>{text}</Text>
+}
+
+interface Row {
+  key?: string
+  label: string
+  /** Smaller, below it. */
+  under?: string
+  /** At the end of the row. */
+  side?: string
+  icon?: BarIcon
+  /** What stands before it in the place of an icon, drawn by the app. */
+  drawn?: ReactElement
+  /** Whether it is chosen, for a row of which one or more are. */
+  chosen?: boolean
+  /** More than one may be. */
+  many?: boolean
+  /** What takes something away. */
+  severe?: boolean
+  onPress?: () => void
+}
+
+export function row(
+  { key, label, under, side, icon, drawn, chosen, many = false, severe, onPress }: Row,
+  look: Look,
+): ReactElement {
+  const leading = drawn ? (
+    ANDROID ? (
+      <RNHostView matchContents>{drawn}</RNHostView>
+    ) : (
+      drawn
+    )
+  ) : icon ? (
+    <Icon name={BAR[icon]} size={ANDROID ? 22 : 17} color={severe ? look.bad : look.soft} />
+  ) : undefined
+  return (
+    <ListItem
+      key={key ?? label}
+      {...(chosen !== undefined && onPress ? picked(chosen, onPress, many) : { onPress })}
+      leading={leading}
+      supportingText={under === undefined ? undefined : words(under, look, { size: 14, colour: look.soft })}
+      trailing={
+        // Android draws nothing that comes into a row later, so the sign is always there, and is only not seen.
+        chosen !== undefined ? (
+          <Icon name={BAR.done} size={ANDROID ? 22 : 16} color={chosen ? look.text : 'transparent'} />
+        ) : side === undefined ? undefined : (
+          words(side, look, { size: 14, colour: look.soft })
+        )
+      }
+    >
+      {words(label, look, { colour: severe ? look.bad : undefined })}
+    </ListItem>
+  )
+}
+
+/** A row that is on or off. */
+export function toggle(
+  label: string,
+  on: boolean,
+  onTurn: (on: boolean) => void,
+  look: Look,
+  off = false,
+): ReactElement {
+  return switched({ label, words: words(label, look), on, onTurn, off })
+}
+
+/** What stands below a section, in small letters. */
+export function note(text: string, look: Look): ReactElement {
+  return (
+    <FieldGroup.SectionFooter key="note">
+      {ANDROID ? words(text, look, { size: 13, colour: look.soft }) : <Text>{text}</Text>}
+    </FieldGroup.SectionFooter>
+  )
+}
+
+/** A switch alone, beside what it turns on. */
+export function Turn({
+  on,
+  onTurn,
+  label,
+  off = false,
+}: {
+  on: boolean
+  onTurn: (on: boolean) => void
+  label: string
+  off?: boolean
+}) {
+  return (
+    <Host matchContents>
+      <Switch value={on} onValueChange={onTurn} disabled={off} modifiers={named(label)} />
+    </Host>
+  )
+}
+
+export const { Section } = FieldGroup

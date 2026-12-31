@@ -1,0 +1,15 @@
+# From nothing to the demo, in English.
+appId: dev.vecdo.phone
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: try
+    timeout: 90000
+- tapOn:
+    id: try
+- extendedWaitUntil:
+    visible:
+      id: sentence
+    timeout: 30000

@@ -1,0 +1,47 @@
+appId: dev.vecdo.phone
+name: The big button leads to the bot from every page, and its answer comes where the user is
+---
+- runFlow: parts/demo.yaml
+- tapOn: Board
+- tapOn: Tell the Bot
+- extendedWaitUntil:
+    visible:
+      id: voice-words
+    timeout: 10000
+# Voice is not built, and nothing here looks as if it listened.
+- assertVisible:
+    id: no-voice
+- inputText: Add gift cards to the shop
+- takeScreenshot: 7-voice
+- tapOn:
+    id: send-to-bot
+- extendedWaitUntil:
+    visible:
+      id: bot-says
+    timeout: 15000
+- waitForAnimationToEnd:
+    timeout: 4000
+- takeScreenshot: 7-voice-answer
+- tapOn:
+    id: close
+- extendedWaitUntil:
+    visible:
+      id: column-done
+    timeout: 5000
+# What came to the user's mind only to be kept goes to the ideas from there too.
+- tapOn: Tell the Bot
+- extendedWaitUntil:
+    visible:
+      id: voice-words
+    timeout: 10000
+- inputText: A scarf in the colour of the bag
+- tapOn:
+    id: keep-idea
+- extendedWaitUntil:
+    visible:
+      id: column-done
+    timeout: 10000
+- tapOn: Ideas
+- extendedWaitUntil:
+    visible: A scarf in the colour of the bag.*
+    timeout: 5000
