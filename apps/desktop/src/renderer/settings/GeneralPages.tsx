@@ -515,7 +515,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Deleting or changing a database elsewhere, like staging or production.',
       'Pushing to main, other shared branches or another server, and merging, as the switches below say. So is changing to which server git pushes.',
       'Force pushing, rewriting git history and deleting branches on the server, unless Vecdo kept what goes first and the switch below is off.',
-      'Running a script from the internet, like curl … | sh, and with Full access, once for each task, one that Vecdo cannot read first.',
+      'Running a script from the internet, like curl … | sh, and with Full access, once for each task, one that neither Vecdo nor an AI can read to its end.',
       'In the data guard, changing or deleting your files outside the task, and a container that reaches more than the folders of the task, which then runs outside it.',
       'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
       'Spending money, like AI credits or an API key without a monthly budget, and sites in the browser where you are signed in.',
@@ -573,7 +573,7 @@ function AskMeFirst({ ask, change }: { ask: Settings['askBefore']; change: (chan
       <p className={page.note}>
         A project with Full access has no data guard: like in your own terminal, only deleting data, rewriting git
         history that Vecdo could not keep first, spending money, showing passwords, keys or tokens, and once for each
-        task a script that Vecdo cannot read first are asked.
+        task a script that neither Vecdo nor an AI can read to its end are asked.
       </p>
       <SettingsHeading title="Ask before" />
       <SettingsList>
@@ -624,7 +624,7 @@ function AskMeFirst({ ask, change }: { ask: Settings['askBefore']; change: (chan
         />
         <SettingsRow
           name="Scripts that Vecdo cannot read first"
-          detail="Like a script that a variable names. Off: in the data guard they run without asking, and the chat lists them when the work is done. With Full access Vecdo asks once for each task. A push or a change of a database elsewhere that such a script hides shows only in that list. Always asked: what the command itself shows, like a push to main, and scripts from the internet, like curl … | sh."
+          detail="Like a script that a variable names. Off: in the data guard they run without asking, and the chat lists them when the work is done. With Full access an AI reads them first, and Vecdo asks once for each task about what that leaves. A push or a change of a database elsewhere that such a script hides shows only in that list. Always asked: what the command itself shows, like a push to main, and scripts from the internet, like curl … | sh."
           wrap
           control={
             <Toggle
