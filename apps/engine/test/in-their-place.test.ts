@@ -472,7 +472,7 @@ test('a login and an account are the same for the check, which hears whose it is
   const login = await told('Call my Work login Main')
   for (const words of ['Call my Work account Main', 'Work login ကို Main လို့ ပြောင်းပေး', 'Work အကောင့်ကို Main လို့ ပြောင်းပေး'])
     expect(await told(words), words).toEqual(login)
-  expect(login.what).toBe('Rename an account: the account “Work (Claude)”')
+  expect(login.what).toBe('Rename an account or an API key: the account “Work (Claude)”')
   // With whose it is, so that nobody takes an account on GitHub that is called the same for it.
   expect(login.facts).toContain(`${LOGIN} is the account called "Work (Claude)"`)
   const key = await told('Call my Work key Main', 'key')

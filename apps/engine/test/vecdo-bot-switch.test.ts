@@ -324,7 +324,7 @@ test('they may call it a login or an account, and their account on GitHub is non
   expect(done()).toHaveLength(asked.length)
   expect(await goesOn('Resting')).toEqual(OLD)
   expect(last()?.text).toContain(`${tech} is the account called "YEC Technology (Claude)"`)
-  expect(last()?.instructions).toContain('Their account somewhere else, like on GitHub, is another thing')
+  expect(last()?.instructions).toContain('and so is their account somewhere else, like on GitHub: words about')
 })
 
 test('logins with the same name are told apart by their family, else the bot asks', async () => {

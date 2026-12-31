@@ -12,8 +12,8 @@ import { parseAst } from 'vitest/node'
 
 const ROOT = join(import.meta.dirname, '..')
 
-/** "login", "logins", "log in", "logged in", "log out" and the like, also over the end of a line. */
-const OLD_WORD = /\blog(?:s|ged|ging)?[\s-]*(?:in|out|off)s?\b/gi
+/** "login", "logins", "logged in", "log out", "log into", "logs you in" and the like, also over the end of a line. */
+const OLD_WORD = /\blog(?:s|ged|ging)?[\s-]*(?:(?:back|you|them)\s+)?(?:into|(?:in|out|off)s?)\b/gi
 /** A command is called what its program calls it. Those of Vecdo stay, because people and their scripts use them. */
 const COMMANDS = /\b(?:gh auth|codex|npm|vecdo accounts|vecdo mcp|vecdo nonstop) login\b/g
 
@@ -26,6 +26,7 @@ const ALLOWED: { why: string; in: Record<string, string[]> }[] = [
       'apps/desktop/src/renderer/settings/AppearancePage.tsx': ['the error on the login page clearer'],
       'apps/engine/src/browser.ts': ['"The new login page, after the fix"'],
       'apps/engine/src/task-tools.ts': ['"The new login page, after the fix"'],
+      'apps/engine/skills/show-ui-first/SKILL.md': ['"Login page — 3 designs"'],
     },
   },
   {
@@ -40,8 +41,14 @@ const ALLOWED: { why: string; in: Record<string, string[]> }[] = [
   {
     why: 'Tells the bot, and who checks its steps, what the user means who still says it',
     in: {
-      'apps/engine/src/vecdo-bot-board.ts': ['When the owner says login, they mean'],
-      'apps/engine/src/vecdo-bot-words.ts': ['People also call it a login, which means the same.'],
+      'apps/engine/src/vecdo-bot-board.ts': [
+        'call one of these accounts a login',
+        'The login of a product that a task',
+      ],
+      'apps/engine/src/vecdo-bot-words.ts': [
+        'People also call it a login, which means the same.',
+        'The login or an account of a product that a task',
+      ],
     },
   },
   {
@@ -54,6 +61,10 @@ const ALLOWED: { why: string; in: Record<string, string[]> }[] = [
   {
     why: 'The words of a provider, quoted',
     in: { 'docs/faq.md': ['to offer Claude.ai login into their own applications'] },
+  },
+  {
+    why: 'It is about writing into a log',
+    in: { 'apps/engine/skills/code-quality-check/references/quality-dimensions.md': ['per-iteration logging in hot'] },
   },
   {
     why: 'Nobody reads it: a file, a field, a query or a word of a command of another program, which the engine looks for',
@@ -96,7 +107,7 @@ const CODE = [
 ].flatMap((folder) => filesIn(folder, /\.(tsx?|js)$/))
 const PAGES = [
   ...readdirSync(ROOT).filter((name) => name.endsWith('.md')),
-  ...['docs', 'npm'].flatMap((folder) => filesIn(folder, /\.md$/)),
+  ...['docs', 'npm', 'apps/engine/skills'].flatMap((folder) => filesIn(folder, /\.md$/)),
 ].filter((page) => !NOT_FOR_USERS.includes(page))
 
 /** A text as it stands in a file, and where it begins there. */
@@ -118,31 +129,46 @@ const isNode = (value: unknown): value is Node => typeof (value as Node | null)?
 const SAID = /^(?:aria-label|title|alt|label|placeholder)$/
 /** Whether somebody reads it. A single small word is a value of the code, like the kind of an account or a request. */
 const isRead = (text: string) => /\s/.test(text.trim()) || /^[A-Z]/.test(text)
-const isReadNode = (node: unknown) => isNode(node) && typeof node.value === 'string' && isRead(node.value)
+const partsOf = (template: Node) => template.quasis as Part[]
+const isReadNode = (node: unknown) =>
+  isNode(node) &&
+  (node.type === 'TemplateLiteral'
+    ? isRead(
+        partsOf(node)
+          .map((part) => part.value.raw)
+          .join('…'),
+      )
+    : typeof node.value === 'string' && isRead(node.value))
+
+/** Whether a small word in this field of a node is read all the same, because it goes into a text or onto the screen. */
+function isShown(node: Node, field: string, around: Node | null, shown: boolean): boolean {
+  if (node.type === 'TemplateLiteral') return field === 'expressions' && (shown || isReadNode(node))
+  if (node.type === 'BinaryExpression')
+    return node.operator === '+' && (shown || isReadNode(node.left) || isReadNode(node.right))
+  // One of two texts to choose from is a text too, like in `isKey ? 'API key' : 'login'`.
+  if (node.type === 'ConditionalExpression')
+    return field !== 'test' && (shown || isReadNode(node.consequent) || isReadNode(node.alternate))
+  if (node.type === 'JSXAttribute') return SAID.test((node.name as { name?: string }).name ?? '')
+  if (node.type === 'JSXExpressionContainer') return shown || around?.type !== 'JSXAttribute'
+  return shown && /^(?:Logical|Parenthesized|TSAs|TSNonNull|TSSatisfies)Expression$/.test(node.type)
+}
 
 /** The texts in code that somebody reads, without comments and names. */
 function textsOf(code: string, lang: 'ts' | 'tsx' | 'js'): Text[] {
   const texts: Text[] = []
   const add = (raw: string, from: number) => texts.push({ at: code.indexOf(raw, from), text: raw })
-  const walk = (value: unknown, around: Node | null) => {
-    if (Array.isArray(value)) for (const one of value) walk(one, around)
+  const walk = (value: unknown, around: Node | null, shown: boolean) => {
+    if (Array.isArray(value)) for (const one of value) walk(one, around, shown)
     if (!isNode(value)) return
     if (value.type === 'JSXText') add(code.slice(value.start, value.end), value.start)
-    if (value.type === 'Literal' && typeof value.value === 'string') {
-      const said = around?.type === 'JSXAttribute' && SAID.test((around.name as { name?: string }).name ?? '')
-      // One of two texts to choose from is a text too, like in `isKey ? 'API key' : 'login'`.
-      const chosen =
-        around?.type === 'ConditionalExpression' && [around.consequent, around.alternate].some((one) => isReadNode(one))
-      if (said || chosen || isRead(value.value)) add(code.slice(value.start + 1, value.end - 1), value.start)
-    }
-    if (value.type === 'TemplateLiteral') {
-      const parts = value.quasis as Part[]
-      if (isRead(parts.map((part) => part.value.raw).join('…')))
-        for (const part of parts) add(part.value.raw, part.start)
-    }
-    for (const field of Object.values(value)) if (typeof field === 'object') walk(field, value)
+    if (value.type === 'Literal' && typeof value.value === 'string' && (shown || isRead(value.value)))
+      add(code.slice(value.start + 1, value.end - 1), value.start)
+    if (value.type === 'TemplateLiteral' && (shown || isReadNode(value)))
+      for (const part of partsOf(value)) add(part.value.raw, part.start)
+    for (const [name, field] of Object.entries(value))
+      if (typeof field === 'object') walk(field, value, isShown(value, name, around, shown))
   }
-  walk(parseAst(code, { lang }), null)
+  walk(parseAst(code, { lang }), null, false)
   return texts
 }
 
@@ -205,6 +231,14 @@ test('it finds the word in each place where somebody reads it, and nowhere else'
     'const page = <p>You are logged\n  in as Ana</p>',
     'const button = <button aria-label="login" />',
     "const help = 'Log out, or log in again'",
+    "const help = 'Log into GitHub'",
+    "const help = 'Vecdo logs you in'",
+    // A small word alone, where it goes into a text or onto the screen.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: it is code
+    "const said = `${count} ${count === 1 ? 'login' : 'logins'}`",
+    "const said = 'Remove the ' + (isKey ? 'key' : 'login')",
+    "const page = <p>Use this {isKey ? 'key' : 'login'}</p>",
+    "const button = <button aria-label={isKey ? 'key' : 'login'} />",
   ]
   for (const code of read) expect(oldWordsIn('a.tsx', code), code).not.toEqual([])
   const own = [
@@ -212,6 +246,7 @@ test('it finds the word in each place where somebody reads it, and nowhere else'
     "import { login } from './login.ts'",
     "if (account.kind === 'login') await client.request('account.login', { id: login.id })",
     "const problem = isRefused ? 'login' : 'offline'",
+    "const page = <Page kind={isKey ? 'key' : 'login'}>{kind === 'login' && <Login />}</Page>",
     // biome-ignore lint/suspicious/noTemplateCurlyInString: it is code
     'const said = `${login.label} is an account`',
     'const help = \'Sign in again: vecdo accounts login "Work", or gh auth login\'',

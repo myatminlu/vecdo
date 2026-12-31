@@ -91,8 +91,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts add claude "Key" --key --budget 20
                                           an API key, with its budget in US dollars a month. Used only where you choose
                                           it. As far as its budget nobody is asked, and at the end of it its tasks stop
-  vecdo accounts budget <account> 30      change the monthly budget of a key
-  vecdo accounts key <account>            replace the key
+  vecdo accounts budget <account> 30      change the monthly budget of an API key
+  vecdo accounts key <account>            replace the API key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
   vecdo accounts pause <account>          Vecdo does not choose it by itself any more. You can still choose it yourself.
@@ -1334,7 +1334,8 @@ async function addKey(client: EngineClient, family: Family, label: string): Prom
 
 function readBudget(text = ''): number {
   const budget = Number(text.replace(/^\$/, ''))
-  if (!(budget > 0)) throw new Error('Say how many US dollars may be spent with the key in a month, like: --budget 20')
+  if (!(budget > 0))
+    throw new Error('Say how many US dollars may be spent with the API key in a month, like: --budget 20')
   return budget
 }
 

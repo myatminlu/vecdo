@@ -120,13 +120,13 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   // A key is typed by nobody but them, and what it may spend is money.
   'account.change': person('Change an API key, or its budget of the month', 'Settings › Accounts'),
   'account.list': looks('List the accounts and API keys, with what is left of each'),
-  'account.rename': asked('Rename an account', 'the name from before'),
-  'account.remove': askedNow('Remove an account'),
-  'account.check': itself('Ask what is left of an account'),
+  'account.rename': asked('Rename an account or an API key', 'the name from before'),
+  'account.remove': askedNow('Remove an account or an API key'),
+  'account.check': itself('Ask what is left of an account or an API key'),
   // Words from before would let one be used again that they paused since.
   'account.pause': {
     place: ({ pause }) => (pause === null ? 'askedNow' : 'asked'),
-    does: 'Pause an account, or let it be used again',
+    does: 'Pause an account or an API key, or let it be used again',
     back: 'the same switch',
   },
   'account.login': person('Sign in to an account', 'Settings › Accounts'),
@@ -294,7 +294,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
 
   // For one task or for many at once. Only now: words from before would do it again after they took it back.
   'turn.switch': {
-    ...askedNow('Move tasks to another account, model or effort', 'Undo in the chat, which gives each what it had'),
+    ...askedNow(
+      'Move tasks to another account, API key, model or effort',
+      'Undo in the chat, which gives each what it had',
+    ),
     own: true,
   },
   'turn.undo': kept('Undo what a turn changed'),

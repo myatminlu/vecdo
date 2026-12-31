@@ -606,7 +606,7 @@ const KEYS_BY_ITSELF = `Vecdo takes one by itself while no account may start any
 
 /** What people call these accounts, and what they do not mean by them. The bot says it to them as the app does. */
 const CALLED =
-  'When the owner says login, they mean one of these accounts. You say account yourself. Their account on GitHub or in another service is none of these.'
+  'People also call one of these accounts a login. You say account yourself. The login of a product that a task works on is none of these, nor is their account on GitHub or in another service.'
 
 /** The brakes and the logins in words, for the bot. */
 export function authorityText(

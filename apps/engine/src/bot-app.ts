@@ -169,7 +169,12 @@ export class BotApp {
   list(find: string): string {
     const words = alike(find).split(/\s+/).filter(Boolean)
     const all = this.#place.list().map((one) => ({ ...one, needs: needs(one.does) }))
-    const fits = all.filter(({ does, what }) => words.every((word) => alike(`${does} ${what}`).includes(word)))
+    const fits = all.filter(({ does, what }) => {
+      const text = alike(`${does} ${what}`)
+      // Who says login means an account, so both words find the same.
+      const both = `${text} ${text.replaceAll('account', 'login')}`
+      return words.every((word) => both.includes(word))
+    })
     if (words.length > 0 && fits.length === 0)
       return `Nothing in Vecdo is called "${inLine(find, 80)}". Try fewer or other English words, or none for the whole list.`
     const line = ({ does, what, place }: (typeof all)[number]) => {

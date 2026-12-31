@@ -688,7 +688,7 @@ test('an API key is shown with its budget and is never used without being chosen
   await sees('Claude Company: $1.50 of $3.00 left this month.')
   await send('once more')
   await sees('Failed: The budget of "Company" for this month is used up: $1.50 of $3 is spent')
-  await sees('Give the key a larger budget with /budget, or choose another account or agent')
+  await sees('Give the API key a larger budget with /budget, or choose another account or agent')
   await sees('API key, $1.50 left')
   await send('/budget 20')
   await send('/continue')

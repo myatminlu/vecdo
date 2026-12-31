@@ -1090,7 +1090,7 @@ function describeEnd(
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {
     const larger = key
-      ? `\nGive the key a larger budget, and go on: vecdo accounts budget "${key}" <dollars>, then vecdo continue <task>`
+      ? `\nGive the API key a larger budget, and go on: vecdo accounts budget "${key}" <dollars>, then vecdo continue <task>`
       : ''
     const hint = dim(
       `${larger}\nGo on now with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on`,

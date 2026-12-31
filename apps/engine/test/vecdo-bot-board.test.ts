@@ -223,11 +223,13 @@ test('the rules of the bot are short, the same each time, and have those of the 
   )
 })
 
-test('the bot takes a login for one of their accounts, never for the one on GitHub, and says account itself', () => {
+test('the bot hears that a login is one of their accounts, but not that of a product or on GitHub, and says account', () => {
   const text = authorityText(board(), null)
   expect(text).toContain('Accounts for your tasks: ')
-  expect(text).toContain('When the owner says login, they mean one of these accounts. You say account yourself.')
-  expect(text).toContain('Their account on GitHub or in another service is none of these.')
+  expect(text).toContain('People also call one of these accounts a login. You say account yourself.')
+  expect(text).toContain(
+    'The login of a product that a task works on is none of these, nor is their account on GitHub or in another service.',
+  )
 })
 
 test('while the owner is not asked, the bot reads which merges of its tasks stay theirs however green they are', () => {
