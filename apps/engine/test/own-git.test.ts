@@ -308,9 +308,11 @@ test('the git of a Mac without the tools of Apple is only an offer, which nothin
   expect(isOffer('/usr/bin/git', () => tools)).toBe(false)
   // One that the user installed elsewhere is always a git.
   expect(isOffer('/opt/homebrew/bin/git', () => null)).toBe(false)
-  // And where there is none, the engine never starts what macOS has under that name.
+  // And where there is none, the engine never starts what macOS has under that name, nor one that it did not find, like
+  // that of Homebrew.
   withoutGit()
-  expect(gitProgram()).toBe(isMac ? '/usr/local/bin/git' : 'git')
+  expect(gitProgram()).toBe(isMac ? '/usr/bin/none/git' : 'git')
+  expect(existsSync(gitProgram())).toBe(false)
 })
 
 // What stands in for the file has the same folders as the real one, whose git finds its parts only when it is told.

@@ -226,10 +226,11 @@ export function foundProgram(name: (typeof PROGRAMS)[number]): string | null {
 }
 
 /**
- * The git of a Mac that has none: where one that the user installs often is, so that it fails as a missing program does.
- * By its name it would be the offer of macOS, which opens a window.
+ * The git of a Mac that has none, which fails as a missing program does: by its name it would be the offer of macOS,
+ * which opens a window. It is in a folder of macOS in which nobody can make anything, so that no git is there that
+ * `findPrograms` did not find, like that of Homebrew on a Mac with an Intel chip, or one that an agent made.
  */
-const GIT_TO_COME = '/usr/local/bin/git'
+const GIT_TO_COME = '/usr/bin/none/git'
 
 /**
  * A program that the engine runs itself, outside the guard: by the whole path that `findPrograms` found, never by its
