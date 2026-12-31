@@ -5,19 +5,15 @@ import { afterAll, afterEach, beforeAll, expect, onTestFinished, test, vi } from
 import { canEnd, END_HERE, goesOnHow, inRounds, lastEnough } from '../src/renderer/task/enough.ts'
 import { activityLine, checkWords, transcript } from '../src/renderer/task/transcript.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
-import { account, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
+import { account, engineOf, fillPage, openWindow, settle, stopsClock, taskOf } from './chat-window.ts'
 import { stands, stood } from './states.ts'
 
 // What the app shows of work that the user stopped, as the owner asked on 2026-12-31: a small button that ends it for good,
 // one quiet line in the chat with what stays as it is, and the one question whether it goes on, when something happens for
 // which it would have to. That nothing goes on without them is the engine's (apps/engine/test/enough.test.ts).
 
-/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
-let later = 0
 beforeAll(async () => {
   fillPage()
-  const now = performance.now.bind(performance)
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
   await import('../src/renderer/shell/Shell.tsx')
 }, 60_000)
 afterEach(() => localStorage.clear())
@@ -157,10 +153,6 @@ async function shown(
         return false
       }
     },
-    /** After the user had the time to read what stands there. */
-    reads: () => {
-      later += MEANT_MS + 1
-    },
   }
 }
 
@@ -253,12 +245,13 @@ const asksOn = (goOn: Partial<GoOn> = {}, more: Partial<Chat> = {}): Partial<Cha
 })
 
 test('the question says why in one line, and "Leave it as it is" answers exactly this one', async () => {
-  const { sent, press, reads, text, has, engine, button } = await shown(asksOn(), stopped)
+  const later = stopsClock()
+  const { sent, press, text, has, engine, button } = await shown(asksOn(), stopped)
   expect(text()).toContain(WHY)
   // A press that was meant for what stood there before reaches nothing.
   await press('Leave it as it is')
   expect(sent('chat.enough')).toEqual([])
-  reads()
+  later(MEANT_MS + 1)
   expect(button('Leave it as it is').title).toBe('Nobody asks this again')
   await press('Leave it as it is')
   expect(sent('chat.enough')).toEqual([{ id: 'shop', on: true, asked: 77 }])
@@ -270,8 +263,7 @@ test('the question says why in one line, and "Leave it as it is" answers exactly
 
 test('"Go on" lets the stopped work go on as with Continue, resumes a paused one by its name, or starts what was planned', async () => {
   const goesOn = async (chat: Partial<Chat>, events = stopped) => {
-    const { press, reads, engine, sent } = await shown(chat, events)
-    reads()
+    const { press, engine, sent } = await shown(chat, events)
     await press('Go on')
     await settle()
     return { turns: engine.turns().map(({ text }) => text), sent }

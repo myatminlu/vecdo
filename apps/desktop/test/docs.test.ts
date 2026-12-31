@@ -14,19 +14,15 @@ import { changesOf, DEFAULT_PREFS, type Seen } from '../src/renderer/notify/plan
 import { DocsRow } from '../src/renderer/settings/DocsRow.tsx'
 import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
-import { account, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
+import { account, engineOf, fillPage, openWindow, settle, stopsClock, taskOf } from './chat-window.ts'
 import { stands } from './states.ts'
 
 // The documents that finished work leaves behind, as the owner asked on 2026-12-31: one calm line under the last answer
 // asks once whether they are brought up to date. It is no decision, so nothing else of the app calls the user to it. What
 // is offered, and what an answer does, is the engine's (apps/engine/test/docs-offer.test.ts).
 
-/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
-let later = 0
 beforeAll(async () => {
   fillPage()
-  const now = performance.now.bind(performance)
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
   await import('../src/renderer/shell/Shell.tsx')
 }, 60_000)
 afterEach(() => localStorage.clear())
@@ -53,6 +49,7 @@ async function shown(chat: Partial<Chat>, answers: Parameters<typeof engineOf>[0
 }
 
 test('one line under the last answer asks once, and each answer is sent for exactly this offer', async () => {
+  const later = stopsClock()
   for (const answer of ['no', 'always', 'yes'] as const) {
     const { line, said, press, engine, close } = await shown({ docs })
     expect(line()?.textContent).toContain(QUESTION)
@@ -60,7 +57,7 @@ test('one line under the last answer asks once, and each answer is sent for exac
     // A press that was meant for what stood there before reaches nothing.
     await press(DOCS_ANSWERS[answer].name)
     expect(said()).toEqual([])
-    later += MEANT_MS + 1
+    later(MEANT_MS + 1)
     await press(DOCS_ANSWERS[answer].name)
     expect(said()).toEqual([{ id: 'shop', answer, asked: 77 }])
     // It wrote nothing for them, and the line goes with the offer.
@@ -80,7 +77,6 @@ test('its buttons say what they do, and why one did nothing is said beside them'
   const names = [...(line()?.querySelectorAll('button') ?? [])].map((one) => one.textContent)
   expect(names).toEqual(['No', 'Always here', 'Yes'])
   expect(button('Yes').title).toContain('No checks and no review')
-  later += MEANT_MS + 1
   await press('Yes')
   await settle()
   expect(line()?.querySelector('[role="alert"]')?.textContent).toBe('These documents are not offered any more')
