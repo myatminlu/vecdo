@@ -176,7 +176,7 @@ test.runIf(guarded && existsSync(agy))(
     expect(said).not.toContain('Failed to load stored token from keyring')
     // And the diagnostics say so too, without what is in the file.
     const diagnosed = adapter.diagnose(one).join('\n')
-    expect(diagnosed).toContain(`login file ${LOGIN_FILE} is there, ${STAND_IN.length} bytes`)
+    expect(diagnosed).toContain(`file of the sign-in ${LOGIN_FILE} is there, ${STAND_IN.length} bytes`)
     expect(diagnosed).toContain('failed to unmarshal token')
     expect(diagnosed).not.toContain(STAND_IN)
 

@@ -558,7 +558,12 @@ test('what the user set for a key each month is spent without a question', async
   await has('Paid', 'finished')
   expect(await askedOf(world, paid.id)).toEqual([])
   const [spent] = await logOf(world, paid.id)
-  expect(spent).toMatchObject({ category: 'spend', title: 'Work with the key "Key"?', by: 'budget', accountId: key })
+  expect(spent).toMatchObject({
+    category: 'spend',
+    title: 'Work with the API key "Key"?',
+    by: 'budget',
+    accountId: key,
+  })
   expect(spent?.detail).toContain('$5 of $5 is left for this month')
   expect(ofType(await eventsOf(paid.id), 'passed')).toHaveLength(1)
   // It is written down once in a month for each task, not again with each message.

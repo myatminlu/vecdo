@@ -16,7 +16,7 @@ Written on 30 December 2026 from the code on `main` and from the pages that are 
 
 ## What is Vecdo?
 
-A desktop app for Mac, with a beta for Windows, from which you lead coding agents. It has no model of its own. It starts the official programs of Claude Code, Codex and Antigravity on your computer, with your own logins. In a git repository each task gets a worktree and a branch of its own, and on a Mac a sandbox. The [README](../README.md) says the rest.
+A desktop app for Mac, with a beta for Windows, from which you lead coding agents. It has no model of its own. It starts the official programs of Claude Code, Codex and Antigravity on your computer, with your own accounts. In a git repository each task gets a worktree and a branch of its own, and on a Mac a sandbox. The [README](../README.md) says the rest.
 
 ## How is it different from Orca, T3 Code or Conductor?
 
@@ -91,7 +91,7 @@ Than the same agent alone, most likely yes, because Vecdo adds work of its own. 
 
 Many tasks at once also reach a limit sooner than one.
 
-**To use less:** turn off **Review what a task changed** in Settings › General, or choose another login and model under **Who reviews**. `vecdo checks off` turns the checks off in a project. **Settings › Usage** shows the time of the agents and of the reviews, and the tokens where the agent says them. The [table of these runs](privacy.md#when-vecdo-starts-a-model-by-itself) says which login each uses.
+**To use less:** turn off **Review what a task changed** in Settings › General, or choose another account and model under **Who reviews**. `vecdo checks off` turns the checks off in a project. **Settings › Usage** shows the time of the agents and of the reviews, and the tokens where the agent says them. The [table of these runs](privacy.md#when-vecdo-starts-a-model-by-itself) says which account each uses.
 
 ## Do the providers allow it, and may I use several accounts?
 
@@ -110,15 +110,15 @@ Only they can answer that, for your plan and your country. Vecdo cannot tell you
 
 **Google**
 
-- Its logins may not be used "directly within third-party software". To run Antigravity unmodified is permitted, "such as wrapping it with a third-party user interface". Forbidden is "sharing, pooling, or reselling individual entitlements across multiple users". ([Terms](https://antigravity.google/terms))
+- Its sign-in may not be used "directly within third-party software". To run Antigravity unmodified is permitted, "such as wrapping it with a third-party user interface". Forbidden is "sharing, pooling, or reselling individual entitlements across multiple users". ([Terms](https://antigravity.google/terms))
 
 No sentence was found on these pages that says how many plans one person may have. If you are not sure, ask the company, because it can block an account.
 
 What Vecdo does:
 
-- It starts the official programs, unchanged. You sign in with them, and they keep the logins of Claude, ChatGPT and Google, not Vecdo.
-- You can add several logins of Claude Code and Codex, like one for work and one of your own. They have to be yours.
-- When a login reaches its limit, its tasks wait for the reset. Going on with another login is off at first, and so is Vecdo Bot, which chooses among the logins that you tick for it, and among the API keys that you tick, as far as the budget that you set for each. Read the terms of your provider before you turn one of these on: to get around a limit with a second account can be just what they forbid.
+- It starts the official programs, unchanged. You sign in with them, and they keep the sign-ins of Claude, ChatGPT and Google, not Vecdo.
+- You can add several accounts of Claude Code and Codex, like one for work and one of your own. They have to be yours.
+- When an account reaches its limit, its tasks wait for the reset. Going on with another account is off at first, and so is Vecdo Bot, which chooses among the accounts that you tick for it, and among the API keys that you tick, as far as the budget that you set for each. Read the terms of your provider before you turn one of these on: to get around a limit with a second account can be just what they forbid.
 
 ## Why does Windows warn me about the installer?
 
