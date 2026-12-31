@@ -259,10 +259,14 @@ test('a login, a key, money or a folder in a question of the engine is told on t
     await says(...told)
     await has('Boss', 'finished')
   }
-  const login = 'Your computer says with which login.'
+  const login = 'Your computer says with which account.'
 
   await client().request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
-  const signIn = { kind: 'signIn', title: 'A login has to sign in to Figma', rest: 'Your computer says which login.' }
+  const signIn = {
+    kind: 'signIn',
+    title: 'An account has to sign in to Figma',
+    rest: 'Your computer says which account.',
+  }
   await asks(
     tool('sign_in', { server: 'figma' }),
     ['the account Saya'],

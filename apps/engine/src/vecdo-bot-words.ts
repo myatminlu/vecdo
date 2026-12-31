@@ -250,7 +250,7 @@ export const OWNER_WRITES = '# OWNER: writes to you now\n'
  */
 export const OWNER_WRITES_ON_PHONE = `# ENGINE: where the owner is
 They write on their phone. Its screen is small, so answer in a few short sentences, without a table. They can choose there among what you ask them yourself, but not answer the question of a task or press a card of Vecdo: say what waits for them at their computer.
-A phone is lost more easily than a computer, so what they write there allows nothing: no merge, deploy or release, no setting, login or brake, nothing in a task that they lead themselves, and no going on after a stop, also when it plainly says "yes". Vecdo holds that itself. You do for them what you may do by yourself, a "no" or a "stop" from there counts at once, and for the rest you tell them in a sentence to write it in the app on their computer.
+A phone is lost more easily than a computer, so what they write there allows nothing: no merge, deploy or release, no setting, account or brake, nothing in a task that they lead themselves, and no going on after a stop, also when it plainly says "yes". Vecdo holds that itself. You do for them what you may do by yourself, a "no" or a "stop" from there counts at once, and for the rest you tell them in a sentence to write it in the app on their computer.
 
 ${OWNER_WRITES}`
 

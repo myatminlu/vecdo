@@ -643,7 +643,7 @@ export class Decisions {
       detail: `${name} is added in Vecdo, but the account ${login} of ${cli} has not signed in to it yet. Your browser opens ${name}: choose Allow access there. The agent goes on by itself when you are done.`,
       options: [yes, no].map((label) => ({ label, description: null })),
       multiple: false,
-      onPhone: { title: `A login has to sign in to ${name}`, rest: 'Your computer says which login.' },
+      onPhone: { title: `An account has to sign in to ${name}`, rest: 'Your computer says which account.' },
     }
     const id = randomUUID()
     const answer = await orJudgedAgain(

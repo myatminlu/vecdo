@@ -107,7 +107,7 @@ const ARTIFACT_NAMES = {
 }
 
 /** What a phone of the user is told of a question in place of the login and the model. */
-const WHICH_LOGIN = 'Your computer says with which login.'
+const WHICH_LOGIN = 'Your computer says with which account.'
 /** And in place of `handedArtifacts`, which says in which folder they are: the names that the agent gave. */
 const reads = (artifacts: readonly string[]) =>
   artifacts.length > 0 ? `\n\nIt reads these artifacts first: ${artifacts.join(', ')}` : ''

@@ -64,7 +64,7 @@ const UNSAID: Record<Decision['category'], OnPhone> = {
   ...{ question: 'same', push: 'same', publish: 'same', deploy: 'same', data: 'same', history: 'same' },
   ...{ secret: 'same', guard: 'same' },
   tool: { title: 'An agent wants to use a tool', rest: 'Your computer says which and for what.' },
-  signIn: { title: 'A login has to sign in', rest: 'Your computer says which login and where.' },
+  signIn: { title: 'An account has to sign in', rest: 'Your computer says which account and where.' },
   spend: { title: 'A task wants to spend money with an API key', rest: 'Your computer says which key and how much.' },
 }
 

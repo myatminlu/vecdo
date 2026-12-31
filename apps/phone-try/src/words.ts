@@ -21,7 +21,7 @@ const STEPS: Record<string, [does: string, did: string]> = {
   answer_task: ['Answers a task', 'Answered a task'],
   suggest_answer: ['Suggests an answer', 'Suggested an answer'],
   ask_to_lead: ['Asks to lead tasks', 'Asked to lead tasks'],
-  ask_to_borrow: ['Asks for a login', 'Asked for a login'],
+  ask_to_borrow: ['Asks to use more of an account', 'Asked to use more of an account'],
   write_memory: ['Writes a note', 'Wrote a note'],
   write_todo: ['Writes its list', 'Wrote its list'],
   write_plan: ['Writes a plan', 'Wrote a plan'],
@@ -35,7 +35,7 @@ const STEPS: Record<string, [does: string, did: string]> = {
     'Looks whether you ordered to finish everything',
     'Looked whether you ordered to finish everything',
   ],
-  switch_tasks: ['Switches tasks to another login or model', 'Switched tasks to another login or model'],
+  switch_tasks: ['Switches tasks to another account or model', 'Switched tasks to another account or model'],
   what_vecdo_can: ['Looks at what Vecdo can do', 'Looked at what Vecdo can do'],
   look_in_vecdo: ['Looks something up in Vecdo', 'Looked something up in Vecdo'],
   do_in_vecdo: ['Does something in Vecdo', 'Did something in Vecdo'],
@@ -73,10 +73,10 @@ export const TAKEN = {
 /** What stands in the chat of the computer that a phone only points to. */
 const ELSEWHERE: Record<string, string> = {
   lead: 'Vecdo Bot asks to lead tasks or projects of yours. You see and answer it on your computer.',
-  lend: 'Vecdo Bot asks for a login of yours. You see and answer it on your computer.',
+  lend: 'Vecdo Bot asks to use what is kept for you on an account. You see and answer it on your computer.',
   learned: 'Vecdo Bot offers to do something by itself from now on. You see and answer it on your computer.',
   card: 'Vecdo Bot prepared a change for you. You see and press it on your computer.',
-  switched: 'Tasks go on with another login or model. Your computer says which, and has Undo.',
+  switched: 'Tasks go on with another account or model. Your computer says which, and has Undo.',
   app: 'Vecdo Bot asked the app on your computer for something. You see it there.',
   day: 'What happened while you were not asked is summed up here. You read it on your computer.',
   left: 'Steps that waited for you were left out. Your computer says which.',
@@ -87,7 +87,7 @@ export const elsewhereWords = (what: string): string =>
 
 /** Why a turn broke off, as far as a phone is told. */
 const WHY: Record<string, string> = {
-  ...{ limit: 'its login reached its limit', auth: 'its login is signed out', network: 'there was no connection' },
+  ...{ limit: 'its account reached its limit', auth: 'its account is signed out', network: 'there was no connection' },
   ...{ model_unavailable: 'its model is not there now', overloaded: 'its provider is overloaded' },
   rate: 'its provider had too many requests',
 }
@@ -124,7 +124,7 @@ export function headWords({ state, lostAt, screen }: Pick<PhoneNow, 'state' | 'l
     const parts = [still > 0 && `${still} still working`, paused > 0 && `${count(paused, 'task')} paused`]
     return ['Stopped', ...parts.filter(Boolean)].join(' · ')
   }
-  if (bot.stuck) return 'None of its logins can work now'
+  if (bot.stuck) return 'None of its accounts can work now'
   const works = tasks.filter(({ status }) => status === 'running').length
   const waits = waitingOf(screen)
   const parts = [works > 0 && `${works} working`, waits > 0 && `${waits} waiting`].filter(Boolean)

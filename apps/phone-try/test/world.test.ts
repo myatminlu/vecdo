@@ -41,7 +41,7 @@ test('the pretended phone is added, writes, starts a task, stops all, loses its 
   expect(kinds.toSorted()).toEqual(['publish', 'push', 'question', 'question', 'question', 'tool'])
   // With which login a task would work, only the computer says.
   expect(link.now.screen.cards.find(({ kind }) => kind === 'tool')).toMatchObject({
-    ...{ title: 'Start a new task', rest: 'Your computer says with which login.' },
+    ...{ title: 'Start a new task', rest: 'Your computer says with which account.' },
   })
   expect(JSON.stringify(link.now.screen.cards)).not.toContain('Pretended')
   for (const waits of [5, 4, 3, 2, 1, 0]) expect((await world.act({ do: 'answer' })).waiting).toBe(waits)
