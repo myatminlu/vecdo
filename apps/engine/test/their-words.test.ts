@@ -146,7 +146,7 @@ function setup({
     outsideOf: () => outside,
     listChats: (workspaceId: string) => [{ id: workspaceId.slice('of '.length) }],
     stoppedByUser: (id: string) => stops[id] ?? 0,
-    listDecisions: ({ chatId }: { chatId: string }) => answered[chatId] ?? [],
+    listDecisions: ({ chatId }: { chatId: string }) => (answered[chatId] ?? []).map((one) => ({ chatId, ...one })),
     findTurn: (id: string) => ({ id, status: over.includes(id) ? 'failed' : 'running' }),
     didSince: () => did,
     quoteAt: (chatId: string, seq: number) => quotes[`${chatId} ${seq}`] ?? quotes[chatId] ?? null,
