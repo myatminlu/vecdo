@@ -24,16 +24,17 @@ export function inRounds(blocks: readonly Block[]): boolean {
 
 /**
  * Whether the button is there: only where the work would go on without the user, so that it always does something. Not
- * while its agent works, where Stop is. `rounds`: Vecdo checks its work or has it reviewed (`inRounds`). `led`: Vecdo Bot
- * leads the task, so that one that is done goes on too.
+ * while its agent works, where Stop is, nor while they are asked whether it goes on, where "Leave it as it is" is.
+ * `rounds`: Vecdo checks its work or has it reviewed (`inRounds`). `led`: Vecdo Bot leads the task, so that one that is
+ * done goes on too.
  */
 export function canEnd(
-  chat: Stood & Pick<Chat, 'enough'>,
+  chat: Stood & Pick<Chat, 'enough' | 'goOn'>,
   { rounds, led }: { rounds: boolean; led: boolean },
 ): boolean {
-  if (!chat.lastTurn || (chat.enough && !chat.enough.now)) return false
+  if (!chat.lastTurn || chat.goOn || (chat.enough && !chat.enough.now)) return false
   // Its agent has ended its answer, and only what it runs in the background goes on.
-  if (chat.status === 'running') return rounds || chat.rests !== undefined
+  if (chat.status === 'running') return rounds || Boolean(chat.rests)
   const { is } = stateOf(chat)
   return led || (is !== 'done' && is !== 'new')
 }

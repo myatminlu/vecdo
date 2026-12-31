@@ -1226,6 +1226,8 @@ export function TaskView({
                       onStop={stop}
                       permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
                       enough={
+                        // Who writes what they want does not end it: Send comes beside Stop then, and takes its place.
+                        !(running && text.trim()) &&
                         canEnd(chat, { rounds, led: onOpenBot !== undefined }) && (
                           <EnoughButton
                             onEnd={() =>

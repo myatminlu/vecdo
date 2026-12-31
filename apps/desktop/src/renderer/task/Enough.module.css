@@ -44,8 +44,15 @@
   align-self: flex-start;
   display: grid;
   place-items: center;
+  width: 16px;
   height: 20px;
   margin-top: 4px;
+  color: var(--status-decide);
+}
+
+.mark svg {
+  width: 16px;
+  height: 16px;
 }
 
 .why {

@@ -35,6 +35,7 @@ import {
 } from './enough-words.ts'
 import type { FollowUps } from './follow-ups.ts'
 import type { GoingOn } from './going-on.ts'
+import { unreadIn } from './instructions.ts'
 import type { LetDo } from './let-do.ts'
 import { isOpen, membersOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -44,7 +45,7 @@ import type { VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { count, inLine } from './vecdo-bot-lines.ts'
 import { type BotPulls, isOver, nameOf } from './vecdo-bot-pulls.ts'
-import type { Wakes } from './wakes.ts'
+import { isOfAgent, type Wakes } from './wakes.ts'
 import {
   answersTo,
   isOwners,
@@ -201,6 +202,8 @@ export class SaidEnough {
   /** What is read now of a turn that runs, which waits for it before it ends. */
   readonly #reading = new Map<string, Promise<void>>()
   readonly #base = new Map<string, Since>()
+  /** Which message was read of a chat that waits for a limit, which says so again when that is otherwise. */
+  readonly #waited = new Map<string, string>()
   /** What another agent may do in a chat although the user stopped the work there, until it has written there. */
   readonly #let = new Map<string, Lets>()
   #closed = false
@@ -371,8 +374,11 @@ export class SaidEnough {
     })
   }
 
-  /** What the newest words of the user in a turn say of a chat. `null`: they said nothing in it. */
-  async #read(turn: Turn, chatId: string): Promise<Read | null> {
+  /**
+   * What the newest words of the user in a turn say of a chat. `null`: they said nothing in it. `waits`: the chat waits
+   * until its login may be used again, so that one cannot read them.
+   */
+  async #read(turn: Turn, chatId: string, waits = false): Promise<Read | null> {
     for (;;) {
       const words = this.#written(turn, chatId)
       const newest = words.at(-1)
@@ -380,7 +386,7 @@ export class SaidEnough {
       const key = keyOf(turn.id, chatId)
       let known = this.#known.get(key)
       if (known?.id !== newest.id) {
-        known = { id: newest.id, check: this.#check(turn, chatId, words) }
+        known = { id: newest.id, check: this.#check(turn, chatId, words, waits) }
         this.#known.set(key, known)
       }
       const check = await known.check
@@ -389,11 +395,11 @@ export class SaidEnough {
     }
   }
 
-  async #check(turn: Turn, chatId: string, words: Word[]): Promise<EndsCheck> {
+  async #check(turn: Turn, chatId: string, words: Word[], waits: boolean): Promise<EndsCheck> {
     const { lastTurn } = this.#store.getChat(chatId)
     const { accountId, model } = this.#store.goesOnAs(lastTurn ?? turn)
     const told = this.#told(turn, chatId, words)
-    return this.#parts.checker.ends(turn, { ...told, words: words.map(wordOf) }, { accountId, model })
+    return this.#parts.checker.ends(turn, { ...told, words: words.map(wordOf) }, waits ? null : { accountId, model })
   }
 
   /** What an agent wrote before the newest words, which they may answer. `ofTask`: the chat that they may mean. */
@@ -583,7 +589,9 @@ export class SaidEnough {
     if (runs && message && how === 'now' && !more) runner.took(runs.id, message)
     if (runs && (itself || more)) runner.enough(runs.id, { itself, more, here, rests: true })
     else if (runs) {
-      const ended = isCut ? runner.stop(runs.id, 'user', toBot ? 'bot' : 'task') : runner.pause(runs.id)
+      // It counts as their Stop everywhere, unless only the agent takes it for one.
+      const by = how === 'unsure' ? (toBot ? 'bot' : 'task') : null
+      const ended = isCut ? runner.stop(runs.id, 'user', by) : runner.pause(runs.id)
       ended.catch((error) => console.error(`Turn ${runs.id} could not be ${did}`, error))
     } else {
       // One that waits for a limit is paused like any other, and what the Decider still thinks about is no use.
@@ -896,6 +904,11 @@ export class SaidEnough {
     return 'pause'
   }
 
+  /** The first words in a chat are what they want there, so they stop nothing. */
+  #isFirst(chatId: string, newest: { added: boolean }): boolean {
+    return !newest.added && this.#store.lastTurns(chatId, 2).length < 2
+  }
+
   /**
    * Whether the user said something in this turn that nobody has read as a stop, its agent only answered, and somebody
    * would go on there after it: Vecdo Bot, the Decider, its main chat, its own tasks, which wake it, or what is planned.
@@ -906,6 +919,7 @@ export class SaidEnough {
     const { bot, followUps } = this.#parts
     const newest = this.#newest(turn)
     if (!newest || bot.is(chatId) || this.#known.get(keyOf(turn.id, chatId))?.id === newest.id) return false
+    if (this.#isFirst(chatId, newest)) return false
     const goOn = membersOf(this.#store, chatId).some(({ chat }) => !this.#store.stopOf(chat.id))
     if (this.#store.stopOf(chatId)) {
       if (!goOn) return false
@@ -923,9 +937,35 @@ export class SaidEnough {
   heard({ chatId, turnId, event }: ChatEvent): void {
     if (this.#closed) return
     if (event.type === 'turn.started' || event.type === 'message.added') this.#wrote(chatId, turnId, event)
-    if (!ENDS.has(event.type)) return
+    if (event.type !== 'turn.waits' && !ENDS.has(event.type)) return
     const turn = this.#store.findTurn(turnId)
-    if (turn) void this.#settles(turn).finally(() => this.#forgets(turnId))
+    if (!turn) return
+    const seen = event.type === 'turn.waits' ? this.#waits(turn) : this.#settles(turn)
+    void seen.finally(() => this.#forgets(turnId))
+  }
+
+  /**
+   * A chat waits until a limit resets, and no agent has read what the user wrote there last, like "hold on". Where they say
+   * with it that the work is to stop, it does not go on then. So it is read now, with the login of Vecdo Bot where that may
+   * be used, because its own cannot. Else its agent reads it before anything else once it goes on, and so it does where
+   * they want one more thing first.
+   */
+  async #waits(turn: Turn): Promise<void> {
+    const { id, chatId } = turn
+    const newest = this.#newest(turn)
+    if (!newest || this.#waited.get(chatId) === newest.id || this.#isFirst(chatId, newest)) return
+    const events = this.#store.readTurn(id)
+    const isRead = newest.added ? unreadIn(events).every((one) => one.id !== newest.id) : events.some(isOfAgent)
+    if (isRead) return
+    this.#waited.set(chatId, newest.id)
+    try {
+      const read = await this.#read(turn, chatId, true)
+      // There may be a login that can read it when the chat says anew until when it waits.
+      if (read?.check.failed) this.#waited.delete(chatId)
+      if (read && !read.check.more && meant(read.check, read.newest, false)) await this.#takes(turn, 'beside')
+    } catch (error) {
+      console.error(`What the user wrote in turn ${id}, which waits for a limit, could not be read`, error)
+    }
   }
 
   /** Somebody wrote in a chat in which the user had stopped the work, or let it go on. */

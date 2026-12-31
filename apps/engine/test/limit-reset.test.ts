@@ -17,6 +17,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import type { Awake } from '../src/going-on.ts'
 import { UNDONE } from '../src/instructions.ts'
 import type { LineTimes } from '../src/start-line.ts'
@@ -716,6 +717,61 @@ test('what the user paused, stopped or put away while it waited never starts by 
   clock.ahead = 12 * HOUR + MINUTE
   await settled()
   expect(plan.told).toHaveLength(2)
+})
+
+test('what the user stopped while it waited, with a button or in their own words, does not go on at the reset', async () => {
+  const now = Date.now()
+  const waits = { windows: [session(100, now + 3 * HOUR)] }
+  const { task, client, plan, clock, idOf, ran } = await world({
+    logins: { Saya: waits, Reads: { windows: [] } },
+    bot: {},
+  })
+  // The login of Vecdo Bot reads what they write, because that of the task cannot. No list of words does.
+  const read: string[] = []
+  const answers = (input: TurnInput): string => {
+    if (input.instructions !== ENOUGH_INSTRUCTIONS) return 'Done.'
+    read.push(input.text)
+    const words = ['ခဏနေဦး', 'ဒီလောက်ဆို ရပြီ'].find((one) => input.text.includes(one)) ?? ''
+    const how = words === 'ခဏနေဦး' ? 'now' : 'good'
+    return JSON.stringify({ says: words ? 'yes' : 'no', for: how, words, more: false, all: false, why: 'They say so.' })
+  }
+  plan.works = async function* (input) {
+    yield { type: 'text.delta', text: answers(input) }
+    yield { type: 'turn.finished' }
+  }
+  const pressed = await task('Pressed')
+  const rests = await task('Rests')
+  const over = await task('Over')
+  const goesOn = await task('Goes on')
+  const all = [pressed, rests, over, goesOn]
+  for (const { say, stands } of all) {
+    await say()
+    await stands()
+  }
+  await client().request('chat.enough', { id: pressed.id, on: true })
+  // Each message meets the limit as well, so its agent reads it only after the reset, if it began then.
+  await rests.say('ခဏနေဦး၊ ငါ အရင်ကြည့်ဦးမယ်')
+  await over.say('ဒီလောက်ဆို ရပြီ၊ ကြိုက်တယ်')
+  await goesOn.say('ကောင်းတယ်၊ footer လည်း ထည့်ပေး')
+  await vi.waitFor(() => expect(rests.types().at(-1)).toBe('turn.paused'), PATIENTLY)
+  const chatOf = async (id: string) => (await client().request('chat.list', {})).find((chat) => chat.id === id)
+  await vi.waitFor(async () => expect((await chatOf(over.id))?.enough).toBeDefined(), PATIENTLY)
+  await vi.waitFor(() => expect(read).toHaveLength(3), PATIENTLY)
+  await goesOn.stands()
+  const before = ran().length
+
+  clock.ahead = 3 * HOUR + MINUTE
+  await goesOn.done()
+  await settled()
+  expect(ran()).toHaveLength(before + 1)
+  for (const { id } of [pressed, over]) expect(await chatOf(id)).toMatchObject({ status: 'failed', enough: {} })
+  expect((await chatOf(rests.id))?.status).toBe('paused')
+  // They let it go on themselves, by its name.
+  await client().request('pause.resume', { id: randomUUID(), chatIds: [rests.id] })
+  await rests.done()
+  expect(ran()).toHaveLength(before + 2)
+  expect(ran().at(-1)).toBe('Saya')
+  expect(idOf('Reads')).not.toBe('')
 })
 
 test('what the user took back or paused before it was known until when it waits never starts by itself either', async () => {

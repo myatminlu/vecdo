@@ -14,9 +14,11 @@ import {
 import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
 import { holdersOf, windowsHelper } from '../src/windows-helper.ts'
 import {
@@ -43,7 +45,15 @@ const patiently = timeLeft()
  * of the engine, none unless a test is about it.
  */
 async function setup(guard: Guard = (command: string[]) => command) {
-  const echo = echoAdapter({ delayMs: 0 })
+  const echoes = echoAdapter({ delayMs: 0 })
+  /** What Vecdo reads in the words of the user when a task is stopped after them, one after the other. Else nothing. */
+  const reads: string[] = []
+  const read = () => reads.shift() ?? JSON.stringify({ says: 'no', why: 'They say nothing of that.' })
+  const echo = {
+    ...echoes,
+    run: (input: TurnInput) =>
+      echoes.run(input.instructions === ENOUGH_INSTRUCTIONS ? { ...input, text: read() } : input),
+  }
   const data = join(temporaryFolder(), 'data')
   const engine = await startEngine(
     data,
@@ -86,7 +96,7 @@ async function setup(guard: Guard = (command: string[]) => command) {
     await client.request('decision.answer', { id: asked.id, answer })
     return asked
   }
-  return { client, accountId, project, task, answerIn, data }
+  return { client, accountId, project, task, answerIn, data, reads }
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
@@ -263,7 +273,26 @@ test('an agent tells another task something, and stops it, after the user says y
   expect(await stopped).toBe('Stopped "Busy".')
   await ended(busy.events)
   expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user', byTask: true })
-  expect(await here.say(tool('stop_task', { task: 'busy' }))).toBe('"Busy" does not work now (stopped).')
+  expect(await here.say(tool('stop_task', { task: 'busy' }))).toContain('"Busy" does not work now (stopped).')
+})
+
+test('a task that the user has an agent stop is stopped without a question, and only they let it go on', async () => {
+  const { client, task, reads } = await setup()
+  const busy = await task('Busy')
+  await busy.start('ask Which way? | Left | Right')
+  await vi.waitFor(() => expect(busy.events.some(isType('decision.asked'))).toBe(true), { timeout: 10_000 })
+  const here = await task('Boss')
+  reads.push(JSON.stringify({ says: 'yes', for: 'now', words: 'stop_task', why: 'They want it to wait.' }))
+  expect(await here.say(tool('stop_task', { task: 'busy' }))).toContain(
+    'Yes, the user wants the work in "Busy" to rest for now',
+  )
+  await ended(busy.events)
+  // It is their Stop, and not one of the agent.
+  expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  const go = tool('message_task', { task: 'busy', message: 'Take the left one' })
+  expect(await here.say(go)).toContain('The user stopped the work in "Busy" at')
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+  expect(busy.events.filter(isType('turn.started'))).toHaveLength(1)
 })
 
 test('an agent switches the folder of the project to another branch, after the user has read what that does', async () => {

@@ -75,6 +75,7 @@ test('the button is there only where the work would go on without the user, and 
   // While its agent works, Stop is there. It is while Vecdo checks its work, and while only a command of it still runs.
   const works = stood('running', { lastTurn: turn, state: stands('works') })
   expect([has(works), has(works, { led: true }), has(works, { rounds: true })]).toEqual([false, false, true])
+  expect(has({ ...works, rests: null })).toBe(false)
   expect(has({ ...works, rests: { since: 1, seq: 2 } } as Parameters<typeof canEnd>[0])).toBe(true)
   // A chat in which nothing was asked for yet has nothing to end.
   expect(canEnd({ ...stood('new'), lastTurn: null }, { rounds: false, led: true })).toBe(false)
@@ -82,6 +83,9 @@ test('the button is there only where the work would go on without the user, and 
   const enough = { at: 1, left: [] }
   expect(has({ ...done, enough }, { led: true })).toBe(false)
   expect(has({ ...done, enough: { ...enough, now: true } }, { led: true })).toBe(true)
+  // While they are asked whether it goes on, "Leave it as it is" is what ends it.
+  const stopped = stood('stopped', { lastTurn: turn, state: stands('needs', { waitsFor: 'answer' }) })
+  expect([has(stopped), has({ ...stopped, goOn: { why: 'Red', at: 1 } })]).toEqual([true, false])
 })
 
 test('what "Go on" does says the button itself, for each way to go on', () => {
@@ -199,6 +203,20 @@ test('one press ends the work here, once, and the line in the chat has Undo', as
   // What was taken back stays in the chat, and nothing is left to take back.
   expect([has('Undo'), has(END_HERE)]).toEqual([false, true])
   expect(text()).toContain('You opened the work here again.')
+})
+
+test('while its work is reviewed the button gives way to Send as soon as the user writes what they want', async () => {
+  const reviewed = eventsOf(started(), says('It is built.'), ...checks(true), review)
+  const lastTurn = { ...taskOf('shop', 'Shop').chat.lastTurn, status: 'running' } as Chat['lastTurn']
+  const works = { status: 'running', state: stands('works'), lastTurn } as const
+  const { has, types } = await shown(works, reviewed)
+  expect([has(END_HERE), has('Stop'), has('Send')]).toEqual([true, true, false])
+  types('Now also by price')
+  await settle()
+  expect([has(END_HERE), has('Stop'), has('Send')]).toEqual([false, true, true])
+  types('')
+  await settle()
+  expect([has(END_HERE), has('Stop'), has('Send')]).toEqual([true, true, false])
 })
 
 test('why the button did not end it is said, and it can be pressed again', async () => {

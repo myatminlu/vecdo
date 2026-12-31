@@ -6,7 +6,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { ENDS_AFTER, ENDS_NOW, ENOUGH_INSTRUCTIONS, FINISH_HERE } from '../src/enough-words.ts'
+import { ENDS_AFTER, ENDS_NOW, ENOUGH_INSTRUCTIONS, FINISH_HERE, seriousLeft } from '../src/enough-words.ts'
 import { ASKED_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
 import { does, endsWith, gate, PATIENTLY, restsWith, says, settled, tool } from './vecdo-bot-setup.ts'
@@ -251,6 +251,35 @@ test.each([
   expect(leftIn(events)).toEqual([
     ['nobody looked again at what its review found', 'its changes are only in its branch'],
   ])
+})
+
+test('something serious that its review found is told to them once when they end it, and nobody repairs it before they say so', async () => {
+  const problem = 'orders.txt:1 loses every order'
+  const { told, roles, runs, events, writes, now } = await world(
+    {
+      works: ({ text }) => (text.includes('Write') ? { files: { 'orders.txt': 'x' } } : {}),
+      reviews: { say: `VERDICT: CHANGES\n- [serious] ${problem}\n- orders.txt:2 could be nicer` },
+      fixes: { until: NEVER },
+    },
+    { reads: [STOPS] },
+  )
+  await writes('Write it')
+  await runs('fixes')
+  // The mark is for Vecdo: neither its agent nor the chat reads it.
+  expect(told.at(-1)?.text).toContain(`- ${problem}`)
+  expect(told.at(-1)?.text).not.toContain('[serious]')
+  await writes(LIKES)
+  await ended(events)
+  const why = seriousLeft(problem)
+  expect(await now()).toMatchObject({ goOn: { why }, state: { is: 'needs', detail: why } })
+  const before = roles()
+  await settled()
+  expect(roles()).toEqual(before)
+  // With "Go on" its agent hears what it is about.
+  await writes(CONTINUE)
+  await ended(events, 2)
+  expect(told[before.length]?.text).toContain(problem)
+  expect(await now()).not.toHaveProperty('goOn')
 })
 
 test('one more thing that they want with the same words is still done, and nothing after it', async () => {

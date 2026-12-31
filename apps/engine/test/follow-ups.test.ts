@@ -5,6 +5,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { isDue, WAITS_FOR_THEM } from '../src/enough-words.ts'
 import { timeOf } from '../src/follow-ups.ts'
 import {
   addAccount,
@@ -143,6 +144,41 @@ test('one that may change something asks first, and nothing is planned without a
   expect(await list()).toEqual([])
   await asks(PERMISSION.once, 2)
   expect(await list()).toMatchObject([{ chatId: chat.id, onlyReads: false, status: 'waiting' }])
+})
+
+test('one of a task that the user stopped starts nothing at its time: they are asked once, and only they let it go on', async () => {
+  const { client, clock, inputs, chat, events, list, followUp } = await setup()
+  await followUp()
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+  const stands = async () => {
+    const found = (await client.request('chat.list', {})).find(({ id }) => id === chat.id)
+    if (!found) throw new Error('The chat is gone')
+    return found
+  }
+  const looked = () => new Promise((resolve) => setTimeout(resolve, 200))
+  const [planned] = await list()
+  const before = inputs.length
+
+  clock.now += 6 * DAY + 60_000
+  await vi.waitFor(async () => expect((await stands()).goOn).toBeDefined(), PATIENTLY)
+  const { goOn } = await stands()
+  expect([goOn?.why, goOn?.followUp]).toEqual([isDue('Check the logs'), planned?.id])
+  expect(await list()).toMatchObject([{ status: 'waiting', reason: WAITS_FOR_THEM }])
+  // They leave it as it is: nobody asks them the same again, also days later.
+  await client.request('chat.enough', { id: chat.id, on: true, asked: goOn?.at ?? 0 })
+  clock.now += 3 * DAY
+  await looked()
+  expect((await stands()).goOn).toBeUndefined()
+  expect(inputs).toHaveLength(before)
+
+  // It waits for them all the same, and what they start themselves goes on, once.
+  await client.request('followup.start', { id: planned?.id ?? '' })
+  await vi.waitFor(async () => expect(await list()).toMatchObject([{ status: 'started' }]), PATIENTLY)
+  await ended(events, 2)
+  await looked()
+  expect(inputs).toHaveLength(before + 1)
+  expect(await stands()).toMatchObject({ status: 'finished' })
+  expect((await stands()).enough).toBeUndefined()
 })
 
 test('it waits while its chat works, comes back from the archive, and can be changed, started now and cancelled', async () => {

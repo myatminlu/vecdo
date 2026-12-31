@@ -1162,7 +1162,9 @@ export function Composer({
             type="button"
             className={`${styles.usage} ${low ? styles.low : ''} ${bounces > 0 ? styles.bounce : ''}`}
             aria-label={money ? `API key: ${money}` : `${Math.round(left ?? 0)}% left`}
-            title={money ? 'What is left of the budget of this API key for this month' : undefined}
+            title={
+              money ? 'What is left of the budget of this API key for this month' : `${Math.round(left ?? 0)}% left`
+            }
             aria-expanded={usage !== null}
             onClick={() => limits && setUsage(usage ? null : 'limits')}
           >

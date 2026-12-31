@@ -32,11 +32,13 @@ export async function didSomething({ store, workspaces }: DidParts, turn: Turn, 
   const isWork = ({ at, turnId, category }: { at: number; turnId: string | null; category: string }) =>
     turnId === id && at >= since && category !== 'spend' && category !== 'question'
   if (store.listPassed({ chatId, limit: 50 }).passed.some(isWork)) return true
-  const allowed = store.listDecisions({ status: 'answered', chatId }).some((decision) => {
-    const { answer, answeredAt } = decision
-    return isWork({ ...decision, at: answeredAt ?? 0 }) && answer !== null && allows(decision, answer)
+  const wanted = store.listDecisions({ chatId }).some((decision) => {
+    const { status, answer, answeredAt, createdAt, aside } = decision
+    // Also what it did not get: an agent that only answers them wants no step.
+    if (aside) return isWork({ ...decision, at: createdAt })
+    return status === 'answered' && isWork({ ...decision, at: answeredAt ?? 0 }) && allows(decision, answer ?? '')
   })
-  if (allowed) return true
+  if (wanted) return true
   // It gave work to a task of its own.
   if (membersOf(store, chatId).some(({ chat }) => (chat.lastTurn?.createdAt ?? 0) >= since)) return true
   // On this computer itself a command may change anything, and no tree shows it.

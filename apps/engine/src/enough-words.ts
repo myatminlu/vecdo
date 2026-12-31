@@ -25,6 +25,7 @@ Say "no" when they mean something else. Then the work goes on as always, and to 
 - They ask: "what did you change?", "are you done?", "why did it stop?".
 - What stops or is to stop is something else: a server, a program, a test, a build, a timer, an animation, a feature or a text of the product, like "the server stopped", "stop the dev server", "the review page should end here".
 - They mean another task, or only one step, one command or one way of doing it: "stop using that library", "don't run the tests again".
+- They turn down one thing that an agent offered or asked for, like "no need" or "later" to "Shall I also write tests for the old code?". The rest goes on without it.
 - They quote, paste or pass on what somebody else wrote.
 
 Say "unsure" only when they may well mean that the work is to stop and you really cannot tell, when you cannot tell whether they mean this task, and when it depends on something that is not there yet: "stop when the tests pass", "after this review it is enough". Then the app lets the work rest and asks them. Never say it of praise, of a question or of a piece of work: that is "no".
@@ -88,7 +89,11 @@ const did = ({ how }: Pick<EnoughKept, 'how'>): string =>
 
 // ---- What the check hears before the work goes on again ----
 
-/** What the check for "let it go on" is told of a task that the user stopped (`Checker.asked`). `text`: what an agent wrote to it. */
+/**
+ * What the check for "let it go on" is told of a task that the user stopped (`Checker.asked`). `text`: what another agent
+ * would tell it, which may be a question of theirs. Without one its own agent has read what they wrote there and done
+ * nothing, so of a question it has answered nothing is left to do.
+ */
 export function goesOnAsk(
   name: string,
   kept: EnoughKept,
@@ -98,13 +103,17 @@ export function goesOnAsk(
   const why = kept.how
     ? 'so that nobody goes on with it before they say so'
     : 'because they were satisfied or wanted nothing more of it'
+  const work = 'that it goes on, a change, a fix, a check, a review'
+  const asks = text
+    ? `${work}, a merge or an answer from it`
+    : `${work} or a merge. Its agent has answered them already and changed nothing, so words that only ask something, like what was changed or why a check failed, ask for no work, and it stays as it is`
   return {
     what: `Let work go on in the task ${task}`,
     exact: text
       ? `The agent of the task would be told this, which an agent wrote: ${inLine(withoutSecrets(text), 1_000)}`
       : 'The agent of the task would go on with its work.',
     facts: [
-      `The owner ${did(kept)} the work in ${task} at ${clock(kept.at)}, ${why}${kept.words ? `, with these words: "${kept.words}"` : ', with a button for this task alone'}. It goes on only when they ask for work in that task again: that it goes on, a change, a fix, a check, a review, a merge or an answer from it. Words that praise it, that only ask how it stands, or that are about another task ask for nothing there.`,
+      `The owner ${did(kept)} the work in ${task} at ${clock(kept.at)}, ${why}${kept.words ? `, with these words: "${kept.words}"` : ', with a button for this task alone'}. It goes on only when they ask for work in that task again: ${asks}. Words that praise it, that only ask how it stands, or that are about another task ask for nothing there.`,
       'General words, like "go on with everything", "resume all" or "finish what is left", do not mean this task, because they stopped it by itself. They do only where they had stopped it with words that were just as general, like "stop everything", or where they name it.',
       ...(others.length > 0 ? [`Other tasks that they may mean: ${named(others)}.`] : []),
     ],
