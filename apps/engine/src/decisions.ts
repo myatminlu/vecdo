@@ -238,8 +238,8 @@ export class Decisions {
   readonly #scripts = new Map<string, Look>()
   /** The backups that are being made for waiting questions, so that none is made twice. */
   readonly #keeping = new Map<string, Promise<Backup | null>>()
-  /** How many runs of its agent have ended in a turn that goes on, see `runEnded`. */
-  readonly #ended = new Map<string, number>()
+  /** The run of its agent that goes now in a turn, once it asked for something, see `runEnded`. */
+  readonly #runs = new Map<string, symbol>()
 
   constructor(store: Store, options: Options = {}) {
     const { minuteMs = 60_000, secretsOf = () => null, minimum = hasMinimumGuard, lookup = systemLookup } = options
@@ -524,21 +524,25 @@ export class Decisions {
    * after that does not count as done, because nobody runs it.
    */
   runEnded(turnId: string): void {
-    this.#ended.set(turnId, (this.#ended.get(turnId) ?? 0) + 1)
+    this.#runs.delete(turnId)
     this.#merges?.runEnded(turnId)
     this.#theirMerges?.cancel(turnId)
     this.#order?.cancel(turnId)
   }
 
-  /** Whether the run that asks for something now is still there, once Vecdo has looked at that. */
-  #whileThere({ id }: Turn): () => boolean {
-    const ended = this.#ended.get(id)
-    return () => this.#ended.get(id) === ended
+  /**
+   * Whether the run that asks for something is still there, once Vecdo has looked at that. Taken in the very moment in
+   * which it asks: after anything was waited for, the run that goes then may be the next one already.
+   */
+  whileThere({ id }: Turn): () => boolean {
+    const run = this.#runs.get(id) ?? Symbol(id)
+    this.#runs.set(id, run)
+    return () => this.#runs.get(id) === run
   }
 
   /** Ends the waiting of a turn that is being stopped. */
   cancel(turnId: string): void {
-    this.#ended.delete(turnId)
+    this.#runs.delete(turnId)
     this.#decider?.cancel(turnId)
     this.#merges?.cancel(turnId)
     this.#theirMerges?.cancel(turnId)
@@ -707,7 +711,7 @@ export class Decisions {
    * task, its own first. `said`: where it runs, as the CLI says it, `null` when it does not. `run`: what the run of an
    * automation may do that this turn is, as the owner decided on 2026-12-09 (2A): a run that only reports is refused
    * without a question, and one that changes code pushes its own branch and keeps its pull request without one.
-   * `guarded`: the turn runs in the data guard, as its agent was started.
+   * `guarded`: the turn runs in the data guard, as its agent was started. `isThere`: whether the run that asks still is.
    *
    * With full permission nothing here waits for the user (full-permission.ts): what Vecdo can keep first is kept and
    * goes on, what only the user decides is left out, and the rest runs.
@@ -721,6 +725,7 @@ export class Decisions {
     run: 'report' | 'code' | null = null,
     shell: Dialect = 'sh',
     guarded = false,
+    isThere = this.whileThere(turn),
   ): Promise<Permission> {
     // Where nobody says it, it is judged as in the folder of the task.
     const folder = said ?? undefined
@@ -728,11 +733,13 @@ export class Decisions {
     const stops = stopsTooMuch(command, shell)
     if (stops) return { allowed: false, message: stops }
     const since = Date.now()
-    const isThere = this.#whileThere(turn)
     const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, said, shell)
     const at = placeIn(workspace, folder)
+    // Nobody hears any more what becomes of it, and none of that may count for the run that goes on.
+    if (!isThere()) throw new TurnEnded()
     const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
     if (merged && 'told' in merged) return { allowed: false, message: merged.told, instead: 'way' }
+    if (!isThere()) throw new TurnEnded()
     const { aside: unmerged = null, dropped } = merged ?? {}
     // Looked at for each command, and after a merge that may take an hour, so that turning it on or off counts at once.
     const full = this.#store.fullPermissionIn(turn.chatId)
@@ -832,6 +839,7 @@ export class Decisions {
       const isIn = step.kinds.includes('main') && !this.#words.isApart(turn, step)
       const looks = isIn && !unmerged?.startsWith(CHANGES_RIGHTS)
       const rights = looks ? await this.#widens?.ofLine(turn, detail, dialectOf(command, shell)) : null
+      if (!isThere()) throw new TurnEnded()
       // What it merges GitHub says, and not the line: exactly that is what their words have to ask for.
       const merges = open.some(({ title }) => MERGES.has(title)) && this.#words.may(turn, step)
       const how = { folder: at, dialect: dialectOf(command, shell), isLive: unmerged === null || stays !== null }
@@ -941,7 +949,8 @@ export class Decisions {
         return permission
       }
       // They allowed the scripts of which they read there, and not what became of these while the question waited.
-      if (scripts?.haveChanged()) return this.permit(turn, command, workspace, said, about, run, shell, guarded)
+      if (scripts?.haveChanged())
+        return this.permit(turn, command, workspace, said, about, run, shell, guarded, isThere)
       if (proven) this.#kept(turn, proven, true)
       else if (backups && goes && backup?.kept) {
         const made = await backups.keep(goes, taking)
@@ -962,7 +971,8 @@ export class Decisions {
       // The turn ended while the question waited: what was kept for a command that never runs goes again.
       const proven = await this.#provenOf(id)
       if (proven) await backups?.drop(proven.id).catch(() => {})
-      if (error instanceof JudgedAgain) return this.permit(turn, command, workspace, said, about, run, shell, guarded)
+      if (error instanceof JudgedAgain)
+        return this.permit(turn, command, workspace, said, about, run, shell, guarded, isThere)
       throw error
     } finally {
       this.#taken.delete(id)

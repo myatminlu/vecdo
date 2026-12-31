@@ -145,8 +145,8 @@ test('what its agent can do something about it is told, once for the same commit
   expect(await listOf(world)).toEqual([])
 })
 
-/** An agent that asks for this line and is cut off while Vecdo looks at it, and what came of that in the end. */
-function cutOff(line: () => string) {
+/** An agent that asks for this line and is cut off, once this is over, and what came of its question in the end. */
+function cutOff(line: () => string, until: () => unknown) {
   const asked = { heard: Promise.resolve('Nothing was asked yet.') }
   const script: Script = async function* (input) {
     yield { type: 'tool.started', id: 'cut', kind: 'command', title: line() }
@@ -154,33 +154,43 @@ function cutOff(line: () => string) {
       (answer) => (answer.allowed ? 'It may run.' : answer.message),
       (error: Error) => error.message,
     )
+    await until()
     yield { type: 'turn.failed', reason: 'crashed', message: 'It lost its connection' }
   }
   return { asked, script }
 }
 /** The first words that the next run of the same turn is told. */
 const GOES_ON = 'You were cut off because'
+/** When a run ends that asked for something. */
+const ENDS = [
+  { ends: 'while Vecdo looks at what it asked', atOnce: false },
+  { ends: 'in the moment in which it asked', atOnce: true },
+]
 
-test('what Vecdo says to a run that has ended by then, the run that goes on in the same turn is told as well', async () => {
-  const world = await shop()
-  const { plan, does, github, push, whole, why, merged } = world
-  push({})
-  github({ checks: [ran('CANCELLED')], rollup: 'FAILURE' })
-  const { asked, script } = cutOff(whole)
-  plan.tasks.set('Merge it', script)
-  plan.tasks.set(GOES_ON, async function* (input, stopped) {
-    // Asked for while Vecdo still looks, it would only wait for the same answer.
-    await asked.heard
-    yield* uses(`run ${whole()}`, `run ${whole()}`)(input, stopped)
-  })
-  const said = await does('Merge it')
-  const what = 'check did not pass on GitHub. Look at why'
-  expect(await asked.heard).toContain(what)
-  // Once in that run too, and then it is the user's.
-  expect([times(said, what), times(said, FIRST), times(said, SET_ASIDE)]).toEqual([1, 1, 1])
-  expect(await why()).toBe('check did not pass on GitHub.')
-  expect(merged()).toEqual([])
-})
+test.each(ENDS)(
+  'what Vecdo says to a run that ended $ends, the run that goes on in the same turn is told as well',
+  async ({ atOnce }) => {
+    const world = await shop()
+    const { plan, does, github, push, whole, why, merged, calls } = world
+    push({})
+    github({ checks: [ran('CANCELLED')], rollup: 'FAILURE' })
+    const before = calls().length
+    const { asked, script } = cutOff(whole, () => atOnce || vi.waitUntil(() => calls().length > before, PATIENTLY))
+    plan.tasks.set('Merge it', script)
+    plan.tasks.set(GOES_ON, async function* (input, stopped) {
+      // Asked for while Vecdo still looks, it would only wait for the same answer.
+      await asked.heard
+      yield* uses(`run ${whole()}`, `run ${whole()}`)(input, stopped)
+    })
+    const said = await does('Merge it')
+    const what = 'check did not pass on GitHub. Look at why'
+    if (!atOnce) expect(await asked.heard).toContain(what)
+    // Once in that run too, and then it is the user's.
+    expect([times(said, what), times(said, FIRST), times(said, SET_ASIDE)]).toEqual([1, 1, 1])
+    expect(await why()).toBe('check did not pass on GitHub.')
+    expect(merged()).toEqual([])
+  },
+)
 
 test('a line that merges and does more, or names something else, never runs, whatever was allowed before', async () => {
   const settings = { review: true, askBefore: { push: false, publish: false, branch: false, backedUp: false } }
@@ -1029,35 +1039,37 @@ async function ledByThem() {
 }
 const ONCE_GREEN = 'Merge #12 into main once its CI passed.'
 
-test('a merge that was let go on for a run that had ended is not used up, and one that went in is not done again', async () => {
-  const { own, plan, checks, whole, github, writes, ...world } = await ledByThem()
-  const { asked, script } = cutOff(whole)
-  let begins = () => {}
-  const begun = new Promise<void>((resolve) => (begins = resolve))
-  plan.tasks.set(GOES_ON, async function* (input, stopped) {
-    begins()
-    yield* uses(`run ${whole()}`)(input, stopped)
-  })
-  // The first yes comes only once the next run asks for the same.
-  plan.checks.push(
-    answers(agreed(ONCE_GREEN), () => begun),
-    answers(agreed(ONCE_GREEN)),
-  )
-  expect(await writes(ONCE_GREEN, script)).toContain(RAN)
-  expect(await asked.heard).toContain('The turn has ended')
-  const [first, second] = checks().slice(-2)
-  // Neither the check nor the log takes it for done.
-  expect(second?.text).toContain(`pull request #12 of ${REPO}`)
-  expect(second?.text).not.toMatch(/went on already|let go on by what they wrote/)
-  expect(second?.text.length).toBe(first?.text.length)
-  expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: ONCE_GREEN }])
+test.each(ENDS)(
+  'a merge that was let go on for a run that ended $ends is not used up, and one that went in is not done again',
+  async ({ atOnce }) => {
+    const { own, plan, checks, whole, github, writes, ...world } = await ledByThem()
+    const [reads, begins] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const { asked, script } = cutOff(whole, () => atOnce || reads.promise)
+    plan.tasks.set(GOES_ON, async function* (input, stopped) {
+      begins.resolve()
+      yield* uses(`run ${whole()}`)(input, stopped)
+    })
+    // What the first run asked for gets its yes only once the next one goes.
+    const late = () => {
+      reads.resolve()
+      return begins.promise
+    }
+    plan.checks.push(answers(agreed(ONCE_GREEN), late), answers(agreed(ONCE_GREEN)))
+    expect(await writes(ONCE_GREEN, script)).toContain(RAN)
+    expect(await asked.heard).toContain('The turn has ended')
+    // Neither the check nor the log takes it for done.
+    const heard = checks().at(-1)?.text ?? ''
+    expect(heard).toContain(`pull request #12 of ${REPO}`)
+    expect(heard).not.toMatch(/went on already|let go on by what they wrote/)
+    expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: ONCE_GREEN }])
 
-  github({ pr: { state: 'MERGED' } })
-  const before = checks().length
-  expect(await writes('What is left?', `run ${whole()}`)).toContain('is merged into main already')
-  expect(checks()).toHaveLength(before)
-  expect(await logOf(world, own.id)).toHaveLength(1)
-})
+    github({ pr: { state: 'MERGED' } })
+    const before = checks().length
+    expect(await writes('What is left?', `run ${whole()}`)).toContain('is merged into main already')
+    expect(checks()).toHaveLength(before)
+    expect(await logOf(world, own.id)).toHaveLength(1)
+  },
+)
 
 test('words that tie a merge to its checks count once GitHub says that these passed, and only for that merge', async () => {
   const { own, plan, checks, whole, github, writes, ...world } = await ledByThem()
