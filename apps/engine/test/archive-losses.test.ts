@@ -70,6 +70,26 @@ test('a task that would lose files stays until exactly these may go, and one tha
   expect(await workspaces.losses([workspace.id])).toEqual([{ workspaceId: workspace.id, names: [], known: true }])
 })
 
+test('a file that comes while the folder is kept does not go without a word either', async () => {
+  const { workspaces, addProject, make, gone, there } = setup()
+  const { workspace } = await make((await addProject()).id, 'Shop')
+  // What ends its terminals comes after the first look, and here it writes a file, like a program outside of Vecdo.
+  let late: string | null = '.env'
+  workspaces.useLeaving(
+    async ({ path }) => {
+      if (late) write(join(path, late), 'OWN=1\n')
+    },
+    () => {},
+    () => () => {},
+  )
+  await expect(workspaces.archive(workspace.id)).rejects.toThrow('has a file or folder that git ignores')
+  expect(there(workspace)).toBe(true)
+  expect(readFileSync(join(workspace.path, '.env'), 'utf8')).toBe('OWN=1\n')
+  late = null
+  await workspaces.archive(workspace.id, { losing: ['.env'] })
+  expect(gone(workspace)).toBe(true)
+})
+
 test('each repository of a task is looked at, and a name says in which one it is', async () => {
   const { workspaces, addProject, make, gone, there } = setup()
   const { id: projectId } = await addProject()

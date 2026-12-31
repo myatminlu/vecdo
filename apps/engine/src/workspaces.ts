@@ -1526,6 +1526,8 @@ export class Workspaces {
         throw new RequestError('busy', `Files in the folder of "${workspace.name}" are not as git says`)
       saved.push({ part, kept, tree })
     }
+    // Once more, because to keep a large folder takes a while, in which something can write there.
+    if (losing !== null && !untouched) await this.#losesOnly(workspace, new Set(losing))
     const refused = { what: `"${workspace.name}" cannot be archived now`, nothing: 'Nothing was archived.' }
     let aside = await this.#setAside(this.#goingOf(workspace), refused, {
       still: () => {
