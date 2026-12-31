@@ -63,7 +63,7 @@ test('two that ask the same at once wait for one answer, and few are read at the
   expect(seen.times).toBe(1)
   const many = await Promise.all(Array.from({ length: 30 }, (_, n) => reads.read(other(n), asks)))
   expect(many.every(({ reading }) => reading !== null)).toBe(true)
-  expect({ times: seen.times, most: seen.most }).toEqual({ times: 31, most: 6 })
+  expect({ times: seen.times, most: seen.most }).toEqual({ times: 31, most: 4 })
 })
 
 test('an answer that is none is asked once more, and is never taken for a yes', async () => {
@@ -116,7 +116,7 @@ test('one that never answers, and one that fails, hold nothing up', async () => 
   const full = reader(() => new Promise((done) => setTimeout(() => done(said()), 60)), { waitMs: 10 })
   const all = await Promise.all(Array.from({ length: 8 }, (_, n) => full.reads.read(other(n), asks)))
   expect(all.map((read) => (read.reading ? 'read' : read.why)).toSorted()).toEqual([
-    ...['late', 'late', 'read', 'read', 'read', 'read', 'read', 'read'],
+    ...['late', 'late', 'late', 'late', 'read', 'read', 'read', 'read'],
   ])
 })
 

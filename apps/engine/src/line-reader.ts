@@ -23,8 +23,8 @@ const TRY_MS = 20_000
 const TRIES = 2
 /** How long a line waits for its turn before nobody reads it. */
 const WAIT_MS = 30_000
-/** How many are read at the same time. Each is a program of its own on this computer. */
-const AT_ONCE = 6
+/** How many are read at the same time. Each is a program of its own on this computer, and takes its memory. */
+const AT_ONCE = 4
 /** After that many that could not be read in a row, a model of a login is away: for so long, then twice as long. */
 const FAILS = 2
 const AWAY_MS = { first: 30_000, most: 10 * 60_000 } as const

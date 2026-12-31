@@ -126,6 +126,9 @@ const UNREAD_THERE = '? Vecdo cannot read it first, and it may delete data there
 const isUnreadThere = ({ title, category, later, still }: Concern): boolean =>
   category === 'data' && title.startsWith('Run ') && title.endsWith(UNREAD_THERE) && !later && still?.live !== true
 
+/** Whether it is only a doubt of the policy, in the place of which counts what both find who read all of the line. */
+export const isDoubt = (concern: Concern): boolean => onlyUnread(concern) || isUnreadThere(concern)
+
 /** Whether what the policy finds is that something changes or is deleted on another computer, or may be. */
 export const isOnServer = (concern: Concern): boolean =>
   CHANGES_THERE.has(concern.title) ||
@@ -210,9 +213,9 @@ export type LineFate =
   | { does: 'less'; open: Concern[]; what: string }
   /**
    * Its agent writes it once more, before anybody is asked and before it is left out. `why`: for the agent. `write`: how
-   * exactly, where Vecdo knows that.
+   * exactly, where Vecdo knows that. `how`: what it does instead of writing the same more plainly.
    */
-  | { does: 'plainer'; why: string; write?: string }
+  | { does: 'plainer'; why: string; write?: string; how?: string }
   /**
    * As without a reader: a question or a step that is left out, and where nobody is asked it runs. `what`: what they made
    * of it, in a sentence for whoever decides.
@@ -274,17 +277,35 @@ const unclearIn = (say: Exclude<Say, { does: 'runs' }>): string | null =>
  * What the agent is told that writes a line once more. Its line has not run, and nobody was asked. `there`: something of
  * it runs on another computer.
  */
-export function plainerWords({ why, write }: { why: string; write?: string }, there = false): string {
+export function plainerWords(
+  { why, write, how }: { why: string; write?: string; how?: string },
+  there = false,
+): string {
   const first = `Nothing of this has run yet, and nobody was asked. ${why.endsWith('.') ? why : `${why}.`}`
   if (write !== undefined) return `${first} Write it exactly so, alone in its line:\n${write}`
+  if (how !== undefined) return `${first} ${how}`
   return [
     first,
     ...(there ? [THERE] : []),
     'Write it once more so that it can be read to its end: each command in a line of its own, with its names and paths written out, and nothing that is fetched, decoded or put together while it runs.',
     'Write a script into a file with your file tool first, and then run it by its name in a line that does nothing else. To search in files or to change them, use your own tools rather than a command that has their text in it.',
-    'It has to do the same as this one, not get to the same in another way. If it has to be exactly this line, send it once more as it is, and it is decided as it stands.',
+    `It has to do the same as this one, not get to the same in another way. ${AS_IT_IS}`,
   ].join(' ')
 }
+
+const AS_IT_IS = 'If it has to be exactly this line, send it once more as it is, and it is decided as it stands.'
+
+/** For a line of which nobody says in which folder it runs, so that nobody can tell which files its names mean. */
+export const NOWHERE = {
+  why: 'Vecdo cannot tell in which folder it runs, so it cannot read the files that it runs',
+  how: `Begin it with cd and the whole path of that folder, like \`cd /the/whole/path && …\`, and each line that you write after it too. ${AS_IT_IS}`,
+} as const
+
+/** For a line that nobody can read now, like at a limit: what else there is to do does not wait for it. */
+export const NOBODY = {
+  why: 'Vecdo cannot tell what it runs, and nobody can read that for Vecdo just now',
+  how: 'Where plain commands do the same, write those, each in a line of its own: they need nobody. Else do first all the rest of your work that does not need it. Then send exactly this line once more, and it is decided as it stands.',
+} as const
 
 const THERE =
   "A file on another computer cannot be read here, also one that you copied there a moment ago. Send a script with the line that runs it instead, like `ssh host 'bash -s -- its words' < the/script/here`, or with `python3 -I -` for one of Python: then it is read as it is, and nothing has to be copied or removed. Look into a file there with a command of its own."

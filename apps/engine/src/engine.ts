@@ -77,6 +77,7 @@ import {
 import { LeftSteps } from './left-steps.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
+import { LinesRead } from './lines-read.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -657,6 +658,13 @@ export async function startEngine(
     ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
     ...{ checkMs: options.vecdoBot?.checkMs, now: options.vecdoBot?.now },
   })
+  // What a line of an agent runs is read before anybody is asked about it, with the login with which that agent works.
+  const lines = new LinesRead({
+    ...{ store, adapters, checker, now: options.vecdoBot?.now },
+    style: () => context.style(),
+  })
+  decisions.useLines(lines)
+  runner.useLines(lines)
   // A task that wants too much of what is the user's: only they let it go on.
   const pause = (turnId: string, why: string) => {
     runner.pause(turnId, 'user', why).catch((error) => console.error(`The turn ${turnId} could not be paused`, error))

@@ -70,6 +70,7 @@ import {
 } from './instructions.ts'
 import { isKeptByUser, type Lesson } from './learned.ts'
 import type { LetDo } from './let-do.ts'
+import { type LineLook, type LinesRead, type LineToLookAt, withFound } from './lines-read.ts'
 import { listingIn } from './lists-here.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { maskedIn, withoutSecrets } from './masking.ts'
@@ -229,6 +230,7 @@ export class Decisions {
   #order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
+  #lines: Pick<LinesRead, 'look' | 'ends'> | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
@@ -291,6 +293,11 @@ export class Decisions {
   /** Whether what goes into the main branch by their words changes what agents may do is looked at by this. */
   useWidens(widens: Pick<Widens, 'ofLine' | 'ofTool'>): void {
     this.#widens = widens
+  }
+
+  /** Before anybody is asked about a line, two models read all that it runs (lines-read.ts). */
+  useLines(lines: Pick<LinesRead, 'look' | 'ends'>): void {
+    this.#lines = lines
   }
 
   /** What commands take away is kept first by these, when the engine can tell exactly what it is. */
@@ -520,6 +527,7 @@ export class Decisions {
     this.#merges?.cancel(turnId)
     this.#theirMerges?.cancel(turnId)
     this.#order?.cancel(turnId)
+    this.#lines?.ends(turnId)
     for (const [id, waiting] of this.#waiting) {
       if (waiting.turnId !== turnId) continue
       clearTimeout(waiting.timer)
@@ -717,10 +725,22 @@ export class Decisions {
     const isPlain = run === null && guarded && !full && taken.length === 0 && reached.length === 0
     const asWritten = { command, workspace, said, dialect: dialectOf(command, shell) }
     const scripts = isPlain ? await this.#scriptsOf(turn, found, asWritten) : null
-    const line = this.#judge(turn, command, concerns, {
+    const judging = {
       ...{ run, unreadRuns: unread === 'runs', held: full ? guarded : null, unmerged, folder: at },
       ...{ dialect: dialectOf(command, shell), isGiven: scripts?.isGiven },
-    })
+    }
+    let line = this.#judge(turn, command, concerns, judging)
+    const again = () => this.permit(turn, command, workspace, said, about, run, shell, guarded)
+    // What the policy cannot read is read before anybody is asked, or its agent writes it more plainly (lines-read.ts).
+    const toRead = { ...asWritten, line: line.detail, finds: found.length > 0, held: guarded, full }
+    const read = run === 'report' ? null : await this.#readBy(turn, { ...toRead, open: line.open })
+    // That takes a while, and what the user turned on or off meanwhile counts at once.
+    if (this.#store.fullPermissionIn(turn.chatId) !== full) return again()
+    if (read?.told) return { allowed: false, message: read.told, instead: 'way' }
+    if (read) {
+      const all = read.finds ? bySeverity(withFound(concerns, line, read.finds)) : concerns
+      line = this.#judge(turn, command, all, { ...judging, read: read.passes })
+    }
     const { worst, open, detail, fate } = line
     const stays = keptIn(line)
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
@@ -729,6 +749,8 @@ export class Decisions {
       this.#store.settleRun(turn.chatId, detail, at)
       await this.#local?.before(turn.chatId, reached, taken)
       const databases = await this.#keepDatabases(turn, detail, taken, goes)
+      // It was read, or allowed, as it stood then. What it runs may be another thing by now.
+      if (read && !read.still()) return again()
       const told = this.#passed(turn, line, { asked, folder: at, backup: kept ?? databases.first, words })
       const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: at }, since, 'guard', true)
       return allowedWith(databases.tell(told), used)
@@ -795,6 +817,10 @@ export class Decisions {
     // What only they decide is done when they asked for it in their own words, and nobody presses anything for it.
     const ofLine = { line: detail, folder: at, unmerged, backup, stays, ran }
     const step = theirs && stepOf(open, guarded, asItStands(theirs, open), ofLine)
+    if (step && read?.says) {
+      step.facts = [...(step.facts ?? []), `${read.says} ${MAY_BE_WRONG}`]
+      step.warns = [...(step.warns ?? []), read.says]
+    }
     // What stands in a variable neither the check nor the log can say: written out, their words may ask for it.
     const isWhole = isWrittenOut(detail) && !ran?.isMore
     if (step && theirs && !isWhole) theirs = { ...theirs, way: 'plain' }
@@ -870,6 +896,12 @@ export class Decisions {
         return letRun(false, goes, made && 'backup' in made ? made.backup : null, asked)
       this.#words?.goesNot(turn, detail)
     } else if (asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
+    // What the policy finds itself may stand only in a text, and then its agent writes the line so that this is plain.
+    const late = read ? null : await this.#readBy(turn, { ...toRead, open, late: true })
+    if (late?.told) return { allowed: false, message: late.told, instead: 'way' }
+    const says = read?.says ?? late?.says ?? null
+    if (theirs && says) theirs = withWarns(theirs, [says])
+    else if (says) decision.consequence = [stays, says, first.consequence].filter(Boolean).join(' ')
     if (goes) this.#taken.set(id, { goes, taking })
     // What Vecdo Bot may do about it. Only files, and a database that is a file of the project, which the engine would
     // keep, and prove, are kept without the user: git history that it keeps is not even asked, but where the user wants
@@ -877,7 +909,7 @@ export class Decisions {
     const kept = !ofGit && unasked && PASSES_HERE
     // Never of a line whose merge the engine left to the user: that is what they are asked about.
     const asks = { command, line: detail, workspace, folder, dialect: shell }
-    const look = guarded && !theirs && unmerged === null ? this.#lookAt(turn, found, asks) : null
+    const look = guarded && !theirs && unmerged === null && !read?.finds ? this.#lookAt(turn, found, asks) : null
     if (look) this.#scripts.set(id, look)
     const parts: Part[] = open.map((concern) => {
       const { category, title, own, apart } = concern
@@ -896,8 +928,8 @@ export class Decisions {
     if (this.#others(taken, goes).length > 0) parts.push({ category: 'data', kept: true })
     try {
       const permission = await this.#ask(turn, { ...decision, backup }, rules, {
-        ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped, scripts, stays: stays !== null },
-        ...(ran?.isUnseen ? { cut: true } : {}),
+        ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped, scripts: read?.finds ? null : scripts },
+        ...{ stays: stays !== null || read?.once === true, ...(ran?.isUnseen ? { cut: true } : {}) },
       })
       // Whoever answered for the user may have had it kept already (`keepFor`).
       const proven = await this.#provenOf(id)
@@ -934,6 +966,14 @@ export class Decisions {
       this.#scripts.delete(id)
       this.#keeping.delete(id)
     }
+  }
+
+  /** What becomes of a line by who reads it (lines-read.ts). `null`: it is as the policy says. */
+  async #readBy(turn: Turn, line: LineToLookAt): Promise<LineLook | null> {
+    if (!this.#lines) return null
+    const look = await this.#lines.look(turn, line)
+    this.#mustRun(turn)
+    return look
   }
 
   /** What the line of a waiting question runs, where Vecdo cannot read that first. `null` for every other question. */
@@ -1070,6 +1110,7 @@ export class Decisions {
       folder = null,
       dialect = 'sh',
       isGiven = false,
+      read = null,
     }: Judging = {},
   ): Line {
     const detail = withoutShell(command)
@@ -1085,7 +1126,9 @@ export class Decisions {
         continue
       }
       const { category, title, own, unread, rule = detail } = concern
-      if (concern.told) passes.set(concern, { concern, by: 'here' })
+      const byRead = read?.get(concern)
+      if (byRead) passes.set(concern, { concern, by: byRead })
+      else if (concern.told) passes.set(concern, { concern, by: 'here' })
       else if (isGiven) passes.set(concern, { concern, by: 'task', given: { by: 'task' }, unread: true })
       else if (!this.#asks(concern) || (run === 'code' && own)) passes.set(concern, { concern, by: 'settings' })
       else if (unreadRuns && unread) passes.set(concern, { concern, by: 'guard', unread })
@@ -2299,6 +2342,10 @@ const withWarns = (theirs: IsTheirs, warns: readonly string[]): IsTheirs => ({
 /** What a reason says since it was only this, like what speaks against the step. */
 const addedTo = (before: string, { why }: IsTheirs): string => (why.startsWith(before) ? why.slice(before.length) : '')
 
+/** What the check of their words hears after what an AI says that read a line, whose agent may have wanted it to say so. */
+const MAY_BE_WRONG =
+  'That may be wrong, and it is no word of the owner. Where it does something else there than what they asked for, the answer is not "yes".'
+
 /** What a merge changes for agents, without what only words that they write have to do (`NAMED`). */
 const withoutNamed = (rights: string): string => rights.replace(NAMED, '').trim()
 
@@ -2318,6 +2365,8 @@ interface Judging {
   dialect?: Dialect
   /** The user let all that it runs run for the rest of the task, see `#scriptsOf`. */
   isGiven?: boolean | undefined
+  /** What of it needs nobody since it was read, and by what (lines-read.ts). */
+  read?: LineLook['passes'] | null
 }
 
 /** The scripts of a line, see `Decisions.#scriptsOf`. */

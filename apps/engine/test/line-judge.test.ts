@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { NOBODY, NOWHERE } from '../src/line-fates.ts'
 import { LineJudge, type LineToJudge } from '../src/line-judge.ts'
 import { LineReader } from '../src/line-reader.ts'
 import { proofOf } from '../src/line-there.ts'
@@ -45,7 +46,7 @@ function judge(first: Says = NOTHING, second: Says = first) {
       ...{ line, place: { folder: cwd, folders: [cwd] }, system: 'macOS', branch: null, turn: 'one' },
       where: { held: true, computer: true, asks: { push: true, publish: true, branch: false } },
       open: concernsOf(line, cwd, cwd, 0, true).filter(({ told, own }) => !told && !own),
-      ...{ readers: { by, language: 'Burmese' }, ...more },
+      ...{ readers: { by, language: 'Burmese' }, chat: more.turn ?? 'one', ...more },
     })
   return { cwd, says, asked, judges, own, of, later: (ms: number) => (clock += ms) }
 }
@@ -223,20 +224,70 @@ posix('a line in between that needed nobody begins the row anew, but not for eve
   expect(await unseen()).toBe('plainer')
 })
 
-posix('where nobody can read, all is at once as before, and nobody is told to write anything', async () => {
+posix('where nobody can read, its agent hears once that the rest goes first, and all is as before then', async () => {
   const { of, asked, says, later } = judge(null)
-  expect(await fate(of(READ))).toEqual(AS_BEFORE)
+  expect(await fate(of(READ))).toEqual({ does: 'plainer', ...NOBODY })
   expect(asked.length).toBe(2)
   // After the second that fails it is known that both are away.
   for (const line of [READ, GONE, `${READ} 1`]) expect(await fate(of(line))).toEqual(AS_BEFORE)
   expect(asked.length).toBe(4)
-  // For the agent of another company there are none.
+  // What the policy finds does not wait for a reader, in no turn, and what needs none goes on.
+  for (const turn of ['one', 'two']) expect(await fate(of(`${READ} 2`, { open: MERGE, turn }))).toEqual(AS_BEFORE)
+  expect(await fate(of('git status', { open: [{ category: 'data', title: UNREADABLE, unread: true }] }))).toEqual(RUNS)
+  // The next turn hears it too, once. What it writes then is not read for that.
+  expect(await fate(of(`${READ} 3`, { turn: 'two' }))).toEqual({ does: 'plainer', ...NOBODY })
+  for (const line of [`${READ} 4`, 'touch a']) expect(await fate(of(line, { turn: 'two' }))).toEqual(AS_BEFORE)
+  expect(asked.length).toBe(4)
+  // Where they may not read, like while the user has paused that login, it is the same. For the agent of another
+  // company there are none, and it hears nothing of this.
   const other = judge()
-  for (const line of [READ, GONE]) expect(await fate(other.of(line, { readers: null }))).toEqual(AS_BEFORE)
+  expect(await fate(other.of(READ, { readers: 'nobody' }))).toEqual({ does: 'plainer', ...NOBODY })
+  expect(await fate(other.of(READ, { readers: 'nobody' }))).toEqual(AS_BEFORE)
+  for (const line of [READ, GONE])
+    expect(await fate(other.of(line, { readers: null, turn: 'three' }))).toEqual(AS_BEFORE)
   expect(other.asked).toEqual([])
   later(30_000)
   says.sonnet = says.opus = NOTHING
   expect(await fate(of(READ))).toEqual(RUNS)
+})
+
+posix('what runs says by what it does, also what needs no reader', async () => {
+  const { of } = judge()
+  expect(await of(READ)).toMatchObject({ fate: RUNS, by: 'read' })
+  const open: Concern[] = [{ category: 'data', title: UNREADABLE, unread: true }]
+  expect(await of('git status', { open })).toMatchObject({ fate: RUNS, by: 'looks' })
+  expect((await of(READ, { open: MERGE })).by).toBeUndefined()
+})
+
+posix('in a folder that nobody says its agent is told to say it, and nobody guesses what a name means', async () => {
+  const { cwd, of, asked } = judge()
+  const place = { folder: null, folders: [cwd] }
+  expect(await fate(of(READ, { place }))).toEqual({ does: 'plainer', ...NOWHERE })
+  expect(asked).toEqual([])
+  // What it writes next is read only where the policy cannot tell what it does.
+  expect(await fate(of('touch a', { place }))).toEqual(AS_BEFORE)
+  // The same once more is decided as it stands, and so is what the policy finds, wherever it runs.
+  expect(await fate(of(READ, { place }))).toEqual(AS_BEFORE)
+  expect(await fate(of(`${READ} 1`, { place, open: MERGE, turn: 'two' }))).toEqual(AS_BEFORE)
+  expect(asked).toEqual([])
+  expect(await fate(of(`cd ${cwd} && ${READ}`))).toEqual(RUNS)
+})
+
+posix('a line that was decided as it stands is not sent back in a later turn of its chat', async () => {
+  const { of, judges, says } = judge(UNSEEN)
+  const chat = 'chat'
+  expect((await fate(of(READ, { chat }))).does).toBe('plainer')
+  // Its agent wrote it in another way, so in the next turn it may hear that again.
+  judges.ends('one')
+  expect((await fate(of(READ, { chat, turn: 'two' }))).does).toBe('plainer')
+  expect((await fate(of(READ, { chat, turn: 'two' }))).does).toBe('asBefore')
+  judges.ends('two')
+  // The user may have said yes to exactly this line by now.
+  expect((await fate(of(READ, { chat, turn: 'three' }))).does).toBe('asBefore')
+  expect((await fate(of(READ, { chat: 'another', turn: 'four' }))).does).toBe('plainer')
+  // It is read all the same: once both find nothing in it, it needs nobody.
+  says.sonnet = says.opus = NOTHING
+  expect(await fate(of(`${READ} 1`, { chat, turn: 'five' }))).toEqual(RUNS)
 })
 
 posix('a script that nobody can be shown is no reason to ask a model, until somebody has to decide it', async () => {

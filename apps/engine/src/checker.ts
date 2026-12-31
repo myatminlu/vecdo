@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs'
-import { type BotCheck, type Decision, type Family, type Turn, writerOf } from '@vecdo/protocol'
+import { type Account, type BotCheck, type Decision, type Family, type Turn, writerOf } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
 import { filesText, type Script } from './bot-scripts.ts'
 import { run } from './decider.ts'
@@ -232,6 +232,37 @@ export class Checker {
   }
 
   /**
+   * What a model of a login says of a text, in the same kind of session as every check: clean, without any tool and
+   * without a word of the chat. For who reads command lines (line-reader.ts), who takes no answer for one that is not
+   * exactly in its form. `null` when it could not be had, like at a limit. Its program ends soon after `stop`.
+   */
+  async reads(
+    { turnId, account, model }: { turnId: string; account: Account; model: string },
+    { instructions, text, stop }: { instructions: string; text: string; stop: AbortSignal },
+  ): Promise<string | null> {
+    const { family } = account
+    if (this.#closed || stop.aborted) return null
+    if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family)) return null
+    // It answers in a few words and an agent waits for it.
+    const { efforts = [] } = account.info?.models.find(({ id }) => id === model) ?? {}
+    const effort = efforts.includes('low') ? ('low' as const) : null
+    const job: Job = { family, run: null }
+    const input = { ...this.#input({ account, model }, instructions, text), effort, once: true }
+    const running = run(this.#adapters[family], input, job, (used) =>
+      this.#store.recordUsage({ turnId, accountId: account.id, model, kind: 'check', ...used }),
+    )
+    this.#jobs.set(job, running)
+    const ends = () => job.run?.stop()
+    stop.addEventListener('abort', ends)
+    try {
+      return await running
+    } finally {
+      stop.removeEventListener('abort', ends)
+      this.#jobs.delete(job)
+    }
+  }
+
+  /**
    * Whether a change of files that decide what agents may do lets none of them do more than before (widens.ts). It sees
    * only that change, and not what the task or its pull request says of it. Never fails: what goes wrong is unsure.
    */
@@ -387,7 +418,7 @@ export class Checker {
     })
   }
 
-  #input({ account, model }: Works, instructions: string, text: string): TurnInput {
+  #input({ account, model }: Pick<Works, 'account' | 'model'>, instructions: string, text: string): TurnInput {
     mkdirSync(this.#folder, { recursive: true, mode: 0o700 })
     const no = { allowed: false as const, message: 'You have no tools. Answer from what you were given.' }
     return {

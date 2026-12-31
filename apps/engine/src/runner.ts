@@ -172,6 +172,7 @@ import {
 } from './instructions.ts'
 import { KeyBudget, leavesKey, type Over, type Spender, type Wants } from './key-budget.ts'
 import { type LeftSteps, stepsForAgent, stepsRepliedTo } from './left-steps.ts'
+import type { LinesRead } from './lines-read.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
@@ -580,6 +581,7 @@ export class Runner {
   #openHere: OpenHere | null = null
   /** Opens Docker and starts the containers of a project when its checks need them. */
   #services: Pick<ProjectServices, 'lacking' | 'bringUp'> | null = null
+  #lines: Pick<LinesRead, 'starts' | 'begins' | 'ended'> | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /**
@@ -939,6 +941,16 @@ export class Runner {
   /** What shows in Vecdo what a command of an agent would open in another app. */
   useOpenHere(openHere: OpenHere): void {
     this.#openHere = openHere
+  }
+
+  /** Who reads the lines of agents before anybody is asked about them has to know with which login one works, and what ran. */
+  useLines(lines: Pick<LinesRead, 'starts' | 'begins' | 'ended'>): void {
+    this.#lines = lines
+  }
+
+  /** A command of a turn is about to run outside the guard of its task, where it may change another computer. */
+  beginsOutside({ id }: Turn, command: string): void {
+    this.#lines?.begins(id, randomUUID(), { line: withoutShell(command), folder: null })
   }
 
   /** What a project has on this computer already is told to its tasks, and sees what their commands reach. */
@@ -4138,6 +4150,7 @@ export class Runner {
     }
     try {
       if (spender) this.#logSpending(turn, input.account)
+      this.#lines?.starts(turn.id, id)
       running.run = this.#adapters[input.account.family].run({
         ...input,
         key: spender && { command: this.#secrets.command(id), left: spender.left },
@@ -4149,6 +4162,7 @@ export class Runner {
           // Shown to the user when they are asked, so without what is secret in it, of which nothing is kept here.
           const hide = (line: string) => hideInChat(line, { fence: null }, () => null, 0, known())
           const state = this.#tried.ended(turn.chatId, tool, ok, printed, hide)
+          this.#lines?.ended(turn.id, tool, ok, printed)
           const step = letRun.get(tool)
           letRun.delete(tool)
           if (step) this.#store.endAside(step.used, endOf(step.command, ok, state === 'blocked'))
@@ -4187,7 +4201,10 @@ export class Runner {
           if (tool && !input.readOnly && !this.isUnguarded(turn.id))
             this.#tried.begins(turn.chatId, tool, command, at, shell, refused)
           const used = permission.allowed ? (permission.used ?? []) : []
-          if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at, used })
+          if (tool && !input.readOnly && !refused) {
+            letRun.set(tool, { command, folder: at, used })
+            this.#lines?.begins(turn.id, tool, { line: withoutShell(command), folder: at })
+          }
           // Stopped or paused while it was asked: it must not start now, also when nothing had to be asked.
           if (running.stoppedBy) return { allowed: false, message: 'The turn was stopped, so this did not run.' }
           if (!permission.allowed && permission.instead && tool) notRun.set(tool, permission.instead)
