@@ -17,7 +17,9 @@ import {
 } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { vi } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // The whole window over an engine that a test plays, with chats as long as it likes: the shell, the data of the window
 // and how it reads chats are the real ones. For what no single part of it shows, like what a letter in the composer of a
@@ -30,7 +32,10 @@ export function partOf(stored: readonly ChatEvent[], until: number, wanted: Want
   return wanted.lines ? { ...part, events: onlyLines(part.events) } : part
 }
 
-/** What jsdom has not, for the window to be drawn in it. */
+/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
+let later = 0
+
+/** What jsdom has not, for the window to be drawn in it, and a clock for which the user reads before they press. */
 export function fillPage(): void {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   globalThis.ResizeObserver ??= class {
@@ -47,6 +52,8 @@ export function fillPage(): void {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   Element.prototype.scrollIntoView = () => {}
   HTMLElement.prototype.scrollTo ??= () => {}
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
 }
 
 export const project: Project = {
@@ -279,7 +286,9 @@ export async function openWindow(engine: PlayedEngine) {
         box.textContent = words
         box.dispatchEvent(new InputEvent('input', { bubbles: true }))
       }),
+    /** What the user presses after they had the time to read it. */
     press: async (words: string, within?: ParentNode) => {
+      later += MEANT_MS + 1
       act(() => button(words, within).click())
       await act(async () => {})
     },

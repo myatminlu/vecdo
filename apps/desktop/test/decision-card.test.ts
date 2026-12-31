@@ -24,15 +24,17 @@ beforeAll(() => {
   loadCss('task/LeftCard.module.css', left as unknown as Record<string, string>)
   loadCss('task/StatusCard.module.css', statusCard as unknown as Record<string, string>)
   loadCss('task/ShownFiles.module.css', shownFiles as unknown as Record<string, string>)
-  const now = performance.now.bind(performance)
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
 })
 afterAll(() => void vi.restoreAllMocks())
 
-/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
-let later = 0
+/**
+ * The clock of the window, which goes on only when a test says so: none waits for the user to read, and on a slow computer
+ * a quick press is quick all the same.
+ */
+let clock = performance.now()
 const settle = () => {
-  later += MEANT_MS + 1
+  clock += MEANT_MS + 1
 }
 /** A press of the pointer, at once. `count`: which one of quick presses at one place it is, as the system counts them. */
 const pointer = (on: Element, count = 1) =>
