@@ -447,6 +447,23 @@ test('a yes to a step on a server is one for that line there, and for no other s
   expect(await writes(text, gone, ...others)).toMatchObject([{ detail: gone, by: 'words', words: text }])
 })
 
+test('that its agent looks at the server once more after their yes takes nothing from that yes', async () => {
+  const { gone, looks, writes, checks } = await onServer()
+  const text = 'yes to this step'
+  const byWords = [{ detail: gone, by: 'words', words: text }]
+  expect(await writes(text, looks, `timeout 20 ${looks} | head -3`, gone)).toMatchObject(byWords)
+  expect(checks()).toEqual([])
+})
+
+test('what its agent did after their yes besides looking at the server the check reads first', async () => {
+  const { gone, looks, writes, checks } = await onServer()
+  const link = 'vercel link --project customer-b --yes'
+  await writes('yes to this step', looks, link, gone)
+  expect(checks()).toHaveLength(1)
+  expect(checks()[0]?.text).toContain(link)
+  expect(checks()[0]?.text).not.toContain('ls -la /srv/app')
+})
+
 test('what they write after a yes to a step on a server, like to wait, is read before it goes', async () => {
   const { gone, looks, writes, plan, checks } = await onServer()
   await writes('yes to this step')
