@@ -117,8 +117,8 @@ export function OptionPicture({ name, height = 52 }: { name: 'button' | 'words' 
 
 const isPhoto = ({ name, uri }: Attached) => uri !== null && /\.(png|jpe?g|heic|webp|gif)$/i.test(name)
 
-/** A picture or a file that goes along with words. */
-export function File({ file, size }: { file: Attached; size: number }) {
+/** A picture or a file that goes along with words. `wide`: a small one that has its name beside it, unless it is a picture. */
+export function File({ file, size, wide = false }: { file: Attached; size: number; wide?: boolean }) {
   const look = useLook()
   const shape = { width: size, height: size, borderRadius: size * 0.18, borderCurve: 'continuous' } as const
   if (file.picture) return <Picture name={file.picture} style={shape} />
@@ -129,12 +129,14 @@ export function File({ file, size }: { file: Attached; size: number }) {
     <View
       style={[
         shape,
-        { backgroundColor: look.control, alignItems: 'center', justifyContent: 'center', gap: 2, padding: 6 },
+        { borderWidth: 1, borderColor: look.line, backgroundColor: look.control },
+        { alignItems: 'center', justifyContent: 'center' },
+        wide ? { flexDirection: 'row', width: size * 2.5, gap: 8, paddingHorizontal: 10 } : { gap: 2, padding: 6 },
       ]}
     >
       <Sign name="file" size={Math.min(26, size * 0.4)} colour={look.soft} />
-      {size > 80 && (
-        <Say size="small" soft centred numberOfLines={2}>
+      {(wide || size > 80) && (
+        <Say size="small" soft centred={!wide} most={1.5} numberOfLines={2} style={{ flexShrink: 1 }}>
           {file.name}
         </Say>
       )}

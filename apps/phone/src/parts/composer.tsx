@@ -72,7 +72,7 @@ export function Files({ files, onFiles }: FilesProps) {
     >
       {files.map((file) => (
         <View key={file.id}>
-          <File file={file} size={64} />
+          <File wide file={file} size={64} />
           <Tap
             onPress={() => onFiles((before) => before.filter(({ id }) => id !== file.id))}
             hitSlop={12}
