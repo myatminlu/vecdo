@@ -44,6 +44,17 @@ async function world() {
     await has(name, 'finished')
     return one
   }
+  /** The agent that begins this task does this, and whoever goes on with it works until it is stopped. */
+  const begins = (name: string, script: Script) => {
+    let first = true
+    plan.tasks.set(name, (input, stopped) => {
+      // It is told to go on, and not the name of the task again: that it works on in its folder says that it is this one.
+      working.add(input.cwd)
+      const which = first ? script : works
+      first = false
+      return which(input, stopped)
+    })
+  }
   /** A task whose agent runs a command until `end` is called, and then works on. */
   const runs = async (name: string) => {
     const command = gate()
@@ -53,14 +64,7 @@ async function world() {
       yield { type: 'tool.finished', id: 'build', ok: true }
       await stopped
     }
-    let first = true
-    plan.tasks.set(name, (input, stopped) => {
-      // Whoever goes on with it is told to go on, and not the name of the task again: they work on in its folder too.
-      working.add(input.cwd)
-      const which = first ? script : works
-      first = false
-      return which(input, stopped)
-    })
+    begins(name, script)
     const one = await task(name, `${name} now`)
     const types = async () => (await eventsOf(one.id)).map(({ event }) => event.type)
     await vi.waitFor(async () => expect(await types()).toContain('tool.started'), PATIENTLY)
@@ -68,16 +72,17 @@ async function world() {
   }
   const lastUsed = async () => (await client().request('settings.get', {})).lastUsed
   const SAYA = { accountId: idOf('Saya'), model: 'sonnet', effort: null }
-  return { ...made, now, goesOn, switchThem, rests, runs, lastUsed, SAYA }
+  return { ...made, now, goesOn, switchThem, rests, begins, runs, lastUsed, SAYA }
 }
 const turnsIn = async ({ eventsOf }: World, id: string) =>
   (await eventsOf(id)).filter(({ event }) => event.type === 'turn.started').length
 
 test('tasks that rest take it with what they do next, one that works after its step, and nothing starts', async () => {
   const made = await world()
-  const { client, idOf, login, rests, runs, task, has, now, goesOn, switchThem, eventsOf, lastUsed, plan, SAYA } = made
+  const { client, idOf, login, rests, begins, runs, task, has, now, goesOn, switchThem, eventsOf, lastUsed } = made
+  const { plan, SAYA } = made
   const team = await login('Team')
-  plan.tasks.set('Limited', atLimit)
+  begins('Limited', atLimit)
   plan.used.set('YEC', 100)
   await client().request('account.check', { id: idOf('YEC') })
   const [resting, working, limited, paused] = [
@@ -91,7 +96,6 @@ test('tasks that rest take it with what they do next, one that works after its s
   }, PATIENTLY)
   await client().request('pause.start', { id: randomUUID(), chatIds: [paused.id] })
   const before = await lastUsed()
-  plan.tasks.set('Limited', works)
 
   const all = ['Resting', 'Working', 'Limited', 'Paused']
   const to = { accountId: team, model: 'opus', effort: 'high' as const }
