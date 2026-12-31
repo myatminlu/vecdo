@@ -434,8 +434,11 @@ test('the board finds, sorts and counts each task once', () => {
   expect(onlyColumn({ ...NO_FILTER, states: ['bad'] })).toBeNull()
   expect(onlyColumn(NO_FILTER)).toBeNull()
   for (const by of ['state', 'project', 'day'] as const) {
-    const groups = grouped(tasks, by, now())
-    expect(names(groups.flatMap((group) => group.tasks)).toSorted()).toEqual(names(tasks).toSorted())
+    // Also on a phone whose clock is behind that of the computer, which wrote the times.
+    for (const at of [now(), dayOf(now()) - MINUTE]) {
+      const groups = grouped(tasks, by, at)
+      expect(names(groups.flatMap((group) => group.tasks)).toSorted()).toEqual(names(tasks).toSorted())
+    }
   }
   const [mine] = grouped(tasks, 'state', now())
   // What asks comes before what has a problem, and both are the user's turn.

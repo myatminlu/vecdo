@@ -62,8 +62,10 @@ export function grouped(tasks: readonly Task[], by: GroupBy, now: number): Group
   if (by === 'state')
     return COLUMNS.map((key) => ({ key, tasks: sorted.filter((task) => columnOf(task.state) === key) }))
   if (by === 'day') {
-    return ['0', '1', '2']
-      .map((key) => ({ key, tasks: sorted.filter((task) => String(Math.min(daysAgo(task.at, now), 2)) === key) }))
+    // A computer whose clock is a little ahead may write a time of tomorrow, and nothing is left out for that.
+    const ago = ({ at }: Task) => Math.min(Math.max(daysAgo(at, now), 0), 2)
+    return [0, 1, 2]
+      .map((days) => ({ key: String(days), tasks: sorted.filter((task) => ago(task) === days) }))
       .filter((group) => group.tasks.length > 0)
   }
   const names = [...new Set(sorted.map((task) => task.project))]
