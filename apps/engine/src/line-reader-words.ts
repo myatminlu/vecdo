@@ -87,7 +87,7 @@ When it does nothing of the list, as most lines, answer only {"does": [], "sure"
 export interface LineToRead {
   /** The command line, without secrets. */
   command: string
-  shell: 'sh' | 'powershell' | 'cmd'
+  dialect: 'sh' | 'powershell' | 'cmd'
   /** The system on which it runs, like "macOS". */
   system: string
   /** The folder where it starts. */
@@ -108,11 +108,11 @@ const SHELLS = { sh: 'sh (bash or zsh)', powershell: 'PowerShell', cmd: 'cmd.exe
 
 /** A line for the reader. Each line of what is not from the engine begins with ">", so that none is taken for a heading. */
 export function lineText(line: LineToRead): string {
-  const { command, shell, system, folder, folders, branch, files, hidden, there = [] } = line
+  const { command, dialect, system, folder, folders, branch, files, hidden, there = [] } = line
   return [
     [
       '# WHERE',
-      `- Shell: ${SHELLS[shell]} on ${system}`,
+      `- Shell: ${SHELLS[dialect]} on ${system}`,
       `- It starts in: ${oneLine(folder)}`,
       `- The own folders of the task: ${folders.map(oneLine).join(', ')}`,
       `- The own branch of the task: ${branch === null ? 'none' : oneLine(branch)}`,

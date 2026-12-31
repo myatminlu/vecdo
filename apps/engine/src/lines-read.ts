@@ -205,7 +205,7 @@ export class LinesRead {
     const verdict = await this.#judge.judge({
       ...{ line, open, turn: turn.id, chat: chatId, system: SYSTEMS[process.platform] ?? process.platform },
       place: {
-        ...{ folder, folders, shell: dialect, hides, since: createdAt },
+        ...{ folder, folders, dialect, hides, since: createdAt },
         ...(temporary === undefined ? {} : { temporary }),
       },
       branch: branch || null,

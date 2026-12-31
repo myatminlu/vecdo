@@ -362,8 +362,8 @@ test('what PowerShell and cmd start is not followed, so nothing of these counts 
       line,
     ]),
   ]
-  for (const [shell, line] of lines) {
-    const { whole, hidden } = lineFiles(line, { folder: cwd, folders: [cwd], shell })
+  for (const [dialect, line] of lines) {
+    const { whole, hidden } = lineFiles(line, { folder: cwd, folders: [cwd], dialect })
     const why = hidden.filter((what) => what.includes('does not follow all that PowerShell or cmd starts there'))
     expect([line, whole, why.length > 0]).toEqual([line, false, true])
   }

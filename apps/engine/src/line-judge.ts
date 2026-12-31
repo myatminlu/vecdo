@@ -158,7 +158,7 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
   ): Promise<LineVerdict> {
     const { line, open, turn, readers, where } = given
     const need = needOf(open)
-    const looks = onlyLooks(line, given.place.shell)
+    const looks = onlyLooks(line, given.place.dialect)
     if (need === 'watches' && looks) return AS_BEFORE
     const itsOwn = this.ofOwn(given)
     if (itsOwn) return itsOwn
@@ -210,11 +210,11 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
   /** What two readers make of it, who read it at the same time and hear nothing of each other. */
   async #both(
     { system, branch, where, readers, stop }: LineToJudge<By>,
-    { folder, folders, shell = 'sh' }: LinePlace,
+    { folder, folders, dialect = 'sh' }: LinePlace,
     seen: LineFiles,
   ): Promise<{ say: Say; readings: (Reading | null)[] }> {
     if (readers === null || readers === 'nobody') return { say: sayOf(null, seen, where), readings: [] }
-    const text = { ...seen, shell, system, folder, folders, branch }
+    const text = { ...seen, dialect, system, folder, folders, branch }
     const { by, language } = readers
     const reads = (one: By) => this.#reader.read(text, { by: one, language, ...(stop ? { stop } : {}) })
     const [first, second] = await Promise.all([reads(by[0]), reads(by[1])])

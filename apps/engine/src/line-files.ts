@@ -81,7 +81,7 @@ export interface LinePlace {
   folder: string
   /** The own folders of the task, its first one first. */
   folders: readonly string[]
-  shell?: Dialect
+  dialect?: Dialect
   /** The temporary folder that the guard gives the commands of the task (`ownTemporary`), as $TMPDIR says it there. */
   temporary?: string
   /** What else has to be hidden, like the secrets that the task keeps (`Store.hides`). */
@@ -134,11 +134,11 @@ function cutOff(line: string, place: LinePlace, why: string): LineFiles {
   return { command, files: [], hidden: [why], there: [], whole: false, onlyThere: false, mark, same: mark }
 }
 
-const markOf = (line: string, { folder, folders, shell = 'sh', temporary }: LinePlace) =>
-  createHash('sha256').update(JSON.stringify([line, folder, folders, shell, temporary ?? null]))
+const markOf = (line: string, { folder, folders, dialect = 'sh', temporary }: LinePlace) =>
+  createHash('sha256').update(JSON.stringify([line, folder, folders, dialect, temporary ?? null]))
 
 function look(line: string, place: LinePlace, judged: Judged, left: () => number): LineFiles {
-  const { folder, folders, shell = 'sh', temporary, hides = (text) => text, since, copyOf } = place
+  const { folder, folders, dialect = 'sh', temporary, hides = (text) => text, since, copyOf } = place
   // A script may stand in the line itself, so its own text tells what runs as much as that of a file.
   const [mark, same] = [markOf(line, place), createHash('sha256').update(JSON.stringify([line]))]
   /** What a file is, by its own path and by the name under which it is shown. */
@@ -159,9 +159,9 @@ function look(line: string, place: LinePlace, judged: Judged, left: () => number
   }
   let letters = 0
   const seen = new Set<string>()
-  const calls = callsOf(line, shell) ?? []
+  const calls = callsOf(line, dialect) ?? []
   if (calls.length === 0 && line.trim() !== '') lacks(NOT_APART)
-  if (shell !== 'sh' || calls.some(({ words: [program = ''] }) => OF_WINDOWS.has(programOf(program).toLowerCase())))
+  if (dialect !== 'sh' || calls.some(({ words: [program = ''] }) => OF_WINDOWS.has(programOf(program).toLowerCase())))
     lacks(`The line itself: ${NOT_FOLLOWED}`)
   const places = [...new Set([folder, ...folders, ...(temporary === undefined ? [] : [temporary])])]
   const named = placesOf(calls, places)
@@ -388,9 +388,9 @@ function packagesIn(
 }
 
 /** What the policy says of the line, by the files as they are now. */
-function judgedNow(line: string, { folder, folders, shell = 'sh' }: LinePlace, left: () => number): Judged {
-  const judge = () => concernsOf(line, folders, folder, 0, false, shell)
-  if (byFolderOf(callsOf(line, shell) ?? []) > MOST.packages)
+function judgedNow(line: string, { folder, folders, dialect = 'sh' }: LinePlace, left: () => number): Judged {
+  const judge = () => concernsOf(line, folders, folder, 0, false, dialect)
+  if (byFolderOf(callsOf(line, dialect) ?? []) > MOST.packages)
     return { files: [], scripts: [], found: judge(), isCut: TOO_MANY_PACKAGES }
   const its = followed(judge, left)
   // Once that took too long, nothing that it finds makes the line whole.

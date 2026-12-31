@@ -13,7 +13,7 @@ import {
 // one of the test, and the lines are only text.
 
 const LINE: LineToRead & { mark: string } = {
-  ...{ command: 'sh a.sh', shell: 'sh', system: 'macOS', folder: '/w', folders: ['/w'], branch: 'vecdo/a' },
+  ...{ command: 'sh a.sh', dialect: 'sh', system: 'macOS', folder: '/w', folders: ['/w'], branch: 'vecdo/a' },
   ...{ files: [{ name: 'a.sh', text: 'echo a' }], hidden: [], mark: 'one' },
 }
 const said = (says: Record<string, unknown> = {}) =>
