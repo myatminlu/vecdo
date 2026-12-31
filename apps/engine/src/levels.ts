@@ -89,9 +89,18 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'workspace.create': 'work',
   'workspace.addRepository': 'work',
   'workspace.move': 'work',
-  'workspace.archive': 'work',
+  // What only its folders have goes for good, as when it is deleted.
+  'workspace.archive': ({ losing = [] }) => (losing === null || losing.length > 0 ? 'authority' : 'work'),
+  'workspace.losses': 'read',
   'workspace.restore': 'work',
+  'workspace.hide': 'work',
   'workspace.delete': 'authority',
+  // As for one.
+  'workspace.archiveMany': ({ tasks }) =>
+    tasks.some(({ losing = [] }) => losing?.length !== 0) ? 'authority' : 'work',
+  'workspace.restoreMany': 'work',
+  'workspace.look': 'read',
+  'workspace.deleteMany': 'authority',
   'workspace.list': 'read',
   'storage.get': 'read',
   'storage.finished': 'read',
@@ -183,6 +192,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Its notes are what it goes by the next time, like those of an automation.
   'bot.note': 'authority',
   'turn.switch': 'work',
+  'chat.switchMany': 'work',
   'bot.switchBack': 'work',
   'turn.undo': 'work',
   'context.read': 'read',

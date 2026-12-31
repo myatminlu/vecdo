@@ -13,6 +13,7 @@ import { Button, Icon } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile } from '../parts/viewer.ts'
+import { isAway, isHidden } from '../shell/hiding.ts'
 import type { Task } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { ChipWords, usePicture } from '../task/ChipWords.tsx'
@@ -122,7 +123,8 @@ export function IdeasPage({
 
   const chats = tasks
     .filter(({ workspace }) => workspace.archivedAt === null)
-    .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+    // Those that the user hid are last: they are no less a place for an idea, and only not in the way.
+    .toSorted((a, b) => Number(isAway(a)) - Number(isAway(b)) || b.chat.updatedAt - a.chat.updatedAt)
   return (
     <section
       className={dropping ? styles.pageDropping : styles.page}
@@ -212,15 +214,19 @@ export function IdeasPage({
               key: 'tasks',
               searched: true,
               ...(chats.length === 0 ? { note: 'No tasks yet' } : {}),
-              rows: chats.map(({ workspace, chat }) => ({
-                key: chat.id,
-                name: chat.title,
-                detail: data.projects.find(({ id }) => id === workspace.projectId)?.name ?? '',
-                onPick: () => {
-                  setAdding(null)
-                  void act(use(adding, `chat:${chat.id}`, () => onOpenTask(workspace.id)))
-                },
-              })),
+              rows: chats.map((task) => {
+                const { workspace, chat } = task
+                const project = data.projects.find(({ id }) => id === workspace.projectId)?.name
+                return {
+                  key: chat.id,
+                  name: chat.title,
+                  detail: [project, isHidden(task) && 'hidden'].filter(Boolean).join(' · '),
+                  onPick: () => {
+                    setAdding(null)
+                    void act(use(adding, `chat:${chat.id}`, () => onOpenTask(workspace.id)))
+                  },
+                }
+              }),
             },
           ]}
           onClose={() => setAdding(null)}

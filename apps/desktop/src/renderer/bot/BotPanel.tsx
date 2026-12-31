@@ -17,10 +17,12 @@ import { ViewTab } from '../parts/ViewTab.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import { ArtifactView } from '../task/ArtifactView.tsx'
 import styles from './BotPanel.module.css'
-import { BOARD, type BotPages, type BotTab, closeTabs } from './panel.ts'
+import { type BotPages, type BotTab, closeTabs, TASKS } from './panel.ts'
 
 /** What closing a tab does, at the end of its menu. */
-const CLOSING_NOTE = 'They open again from the question or the board.'
+const CLOSING_NOTE = 'They open again from the question or from “Vecdo Bot” in Tasks.'
+
+const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
 
 const iconOf = ({ kind }: BotTab) => (kind === 'computer' ? iconComputer : iconFile)
 
@@ -32,7 +34,8 @@ interface TabsProps {
   onPages: (change: (pages: BotPages) => BotPages) => void
   /** Whether it stands beside the chat. In a narrow window it lies over it, and a button goes back to the chat. */
   beside: boolean
-  onBack: () => void
+  /** Puts it away, so that the chat has all of the page. */
+  onClose: () => void
   /** It lies over the whole window, the chat under it. */
   whole: boolean
   onWhole: (whole: boolean) => void
@@ -40,28 +43,38 @@ interface TabsProps {
 }
 
 /**
- * What stands beside the chat of Vecdo Bot: its board, and what was opened there as tabs after it, like the page that a
- * task made for its question, as the owner chose on 2026-12-23 (A1), so that a question is looked at here like in the
- * chat of its task. While nothing is opened it is the board alone, as before.
+ * What stands beside the chat of Vecdo Bot: all tasks with what is about the bot itself below them, and what was opened there
+ * as tabs after them, like the page that a task made for its question, as the owner chose on 2026-12-23 (A1), so that a
+ * question is looked at here like in the chat of its task. While nothing is opened there are no tabs, only its name.
  */
 export function BotPanel({
   state,
-  board,
+  list,
   computer,
+  onOpenBoard,
   ...tabs
 }: TabsProps & {
   state: EngineState
-  board: ReactNode
+  /** The tasks, the goals and the bot itself (SideList.tsx, GoalCards.tsx, Board.tsx). */
+  list: ReactNode
   /** What the tab Computer shows. */
   computer: ReactNode
+  /** Shows the same tasks as a page of its own. */
+  onOpenBoard: () => void
 }) {
   const { pages, onPages } = tabs
   const shown = pages.list.find(({ name }) => name === pages.shown) ?? null
   return (
     <div className={styles.panel} data-whole={tabs.whole || undefined}>
-      {pages.list.length > 0 && <Tabs {...tabs} />}
+      {pages.list.length > 0 ? (
+        <Tabs {...tabs} />
+      ) : (
+        <Head beside={tabs.beside} onOpenBoard={onOpenBoard} onClose={tabs.onClose} />
+      )}
       {/* It stays while a tab is before it, with its lines as they were opened. */}
-      <div className={shown ? styles.behind : styles.board}>{board}</div>
+      <aside className={shown ? styles.behind : styles.scroll} aria-label="Tasks and Vecdo Bot">
+        <div className={styles.list}>{list}</div>
+      </aside>
       {shown && (
         <div
           key={shown.name}
@@ -91,10 +104,42 @@ export function BotPanel({
   )
 }
 
-/** The board and what was opened, as tabs like those of the panel of a task: they scroll, and a menu closes several. */
-function Tabs({ pages, onPages, beside, onBack, whole, onWhole, news }: TabsProps) {
+function Head({
+  beside,
+  onOpenBoard,
+  onClose,
+}: Pick<TabsProps, 'beside' | 'onClose'> & {
+  onOpenBoard: () => void
+}) {
+  return (
+    <div className={styles.head}>
+      <h2 className={styles.name}>Tasks</h2>
+      <button
+        type="button"
+        className={styles.end}
+        aria-label="Open the Board"
+        title="Open the Board"
+        onClick={onOpenBoard}
+      >
+        <Icon src={iconExpand} size={14} />
+      </button>
+      <button
+        type="button"
+        className={styles.end}
+        aria-label={beside ? 'Close Tasks' : 'Back to the chat'}
+        title={beside ? 'Close' : 'Back to the chat (Esc)'}
+        onClick={onClose}
+      >
+        <Icon src={iconClose} size={14} />
+      </button>
+    </div>
+  )
+}
+
+/** All tasks and what was opened, as tabs like those of the panel of a task: they scroll, and a menu closes several. */
+function Tabs({ pages, onPages, beside, onClose, whole, onWhole, news }: TabsProps) {
   const names = pages.list.map(({ name }) => name)
-  const shown = pages.shown ?? BOARD
+  const shown = pages.shown ?? TASKS
   const strip = useRef<HTMLDivElement>(null)
   const overflows = useTabStrip(strip, shown, names.length)
   /** The tab whose menu is open, and the list of all tabs. */
@@ -117,12 +162,12 @@ function Tabs({ pages, onPages, beside, onBack, whole, onWhole, news }: TabsProp
       const open = now.list.map(({ name }) => name)
       return closeTabs(now, tabsToClose(open, what, at, now.shown), at)
     })
-  const show = (name: string) => onPages((now) => showPage(now, name === BOARD ? null : name))
-  const wholeKeys = (bridge?.platform ?? 'darwin') === 'darwin' ? '⇧⌘↩' : 'Ctrl+Shift+Enter'
+  const show = (name: string) => onPages((now) => showPage(now, name === TASKS ? null : name))
+  const wholeKeys = MAC ? '⇧⌘↩' : 'Ctrl+Shift+Enter'
   return (
     <div className={styles.tabs}>
       <div ref={strip} className={styles.strip} role="tablist">
-        <ViewTab icon={iconBoard} name="Board" selected={shown === BOARD} scrolls onSelect={() => show(BOARD)} />
+        <ViewTab icon={iconBoard} name="Tasks" selected={shown === TASKS} scrolls onSelect={() => show(TASKS)} />
         {pages.list.map((tab) => (
           <ViewTab
             key={tab.name}
@@ -192,8 +237,8 @@ function Tabs({ pages, onPages, beside, onBack, whole, onWhole, news }: TabsProp
           className={styles.end}
           data-whole-toggle
           aria-label="Back to the chat"
-          title="Back to the chat"
-          onClick={onBack}
+          title="Back to the chat (Esc)"
+          onClick={onClose}
         >
           <Icon src={iconClose} size={14} />
         </button>
@@ -215,7 +260,7 @@ function Tabs({ pages, onPages, beside, onBack, whole, onWhole, news }: TabsProp
         <AllTabs
           anchor={listAnchor}
           tabs={[
-            { key: BOARD, name: 'Board', lead: <Icon src={iconBoard} size={14} /> },
+            { key: TASKS, name: 'Tasks', lead: <Icon src={iconBoard} size={14} /> },
             ...pages.list.map((tab) => ({
               ...{ key: tab.name, name: tab.title },
               lead: <Icon src={iconOf(tab)} size={14} />,

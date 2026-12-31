@@ -24,14 +24,16 @@ type Tab = 'needs' | 'aside' | 'decided' | 'done' | 'decider' | 'bot' | 'allowed
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * Screen "3 Decision Box": what needs the user, as in the sidebar, what is set aside for them, what was decided, by day,
- * what was done without asking, and the commands that are always allowed. What waits is answered in its chat.
+ * Screen "3 Decision Box": what needs the user, as in the sidebar and on the Board, what is set aside for them, what was
+ * decided, by day, what was done without asking, and the commands that are always allowed. What waits is answered in its
+ * chat.
  */
 export function DecisionsPage({
   state,
   data,
   box = [],
   first,
+  step = null,
   chatId = null,
   part = null,
   onOpen,
@@ -39,13 +41,15 @@ export function DecisionsPage({
 }: {
   state: EngineState
   data: EngineData
-  /** What the Decision Box of the sidebar has (`decisionBoxOf`). */
+  /** What the Decision Box of the sidebar has (`boxOf`). */
   box?: readonly BoxEntry[]
   /**
    * What it opens with. When not given, what Vecdo Bot did for a `part` of that, else what needs the user, what is set
    * aside for them, or what was decided when nothing is.
    */
   first?: Tab | undefined
+  /** The one that is open among what is set aside, by its decision. */
+  step?: string | null | undefined
   /** The chat whose log it shows at first. */
   chatId?: string | null | undefined
   /** Opens with this part of what Vecdo Bot did. */
@@ -116,7 +120,7 @@ export function DecisionsPage({
       <div className={styles.content}>
         <h1 className={styles.title}>Decision Box</h1>
         <p className={styles.intro}>
-          What needs you stands first, here and in the sidebar, and you answer it in its chat.{' '}
+          What needs you stands first, here, in the sidebar and on the Board, and you answer it in its chat.{' '}
           {data.settings?.fullPermission
             ? 'Agents work until they are done. What nobody was asked about is written down here, and so is what they left out, with why.'
             : 'Agents work without asking, and stop only when something could lose data, go public or cost money.'}
@@ -140,6 +144,7 @@ export function DecisionsPage({
         {tab === 'needs' && <NeedsYou box={box} projects={data.projects} onOpen={onOpen} onPutAway={onPutAway} />}
         {tab === 'aside' && (
           <AsideList
+            step={step}
             none={
               <p className={styles.empty}>
                 Nothing is set aside for you. What only you can let an agent do, like a release, waits here while its

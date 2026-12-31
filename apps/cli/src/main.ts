@@ -10,6 +10,7 @@ import {
   type Account,
   AT_ONCE,
   type Automation,
+  atTime,
   type Chat,
   CONTINUE,
   type DeciderSettings,
@@ -19,6 +20,7 @@ import {
   type FoundProject,
   FULL_PERMISSION,
   hasFullPermission,
+  isOutOfSight,
   linedWords,
   newTaskModel,
   type Passed,
@@ -68,6 +70,7 @@ import {
   cutOffTasks,
   defaultModel,
   findTask,
+  inSight,
   listTasks,
   needsOf,
   pauseTasks,
@@ -125,7 +128,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo branches                          the branches of the repository, newest first, who has them, and how far
                                           each is from origin, like GitHub: ↓ behind, ↑ not pushed
   vecdo branches sync                     get what is new on origin, and bring forward the branches that are only behind
-  vecdo tasks                             all tasks
+  vecdo tasks                             all tasks but what you hid or archived in the app. With --hidden or
+                                          --archived only those. A message to a hidden one shows it again
   vecdo say <task> "message"              continue a task
   vecdo continue                          go on with everything that was cut off
   vecdo continue <task>
@@ -244,6 +248,7 @@ Options
       --branch <name>    for "new": go on with this branch, instead of making a new one
       --also <folder>    for "new": another repository of the project that the task may change too (more than once for several)
       --all              for "edit rules": all projects. For "import": all repositories. For "log": from the beginning
+      --hidden           for "tasks": those that you hid. --archived: those that were archived, with when
       --json             for "log": one line of JSON for each, for programs like jq
       --url <address>    for "mcp add": the address of the server
       --header <header>  for "mcp add": like "Authorization: Bearer ..." (more than once for several)
@@ -277,6 +282,8 @@ const OPTIONS = {
   anyway: { type: 'boolean' },
   local: { type: 'boolean' },
   copy: { type: 'boolean' },
+  hidden: { type: 'boolean' },
+  archived: { type: 'boolean' },
   container: { type: 'string', multiple: true },
   image: { type: 'string' },
   stop: { type: 'boolean' },
@@ -942,13 +949,18 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async decisions(client) {
-    const [waiting, chats, workspaces, tasks] = await Promise.all([
+    const [all, chats, workspaces, tasks] = await Promise.all([
       client.request('decision.list', { status: 'waiting' }),
       client.request('chat.list', {}),
       client.request('workspace.list', {}),
       listTasks(client),
     ])
-    const needs = needsOf(tasks)
+    const seen = inSight(tasks)
+    const needs = needsOf(seen)
+    // What they hid while it waited for them already, so that they did not have it before their eyes.
+    const away = new Set(tasks.filter((task) => !seen.includes(task)).map(({ chat }) => chat.id))
+    const waiting = all.filter(({ chatId }) => !away.has(chatId))
+    const inHidden = all.length - waiting.length + needsOf(tasks).length - needs.length
     const { aside, leftOut } = await listAside(client).catch(() => ({ aside: [], leftOut: [] }))
     if (waiting.length + needs.length === 0) console.log('Nobody waits for you.')
     for (const decision of waiting) {
@@ -964,6 +976,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
     if (needs.some(({ task: { chat } }) => chat.status === 'finished'))
       console.log(dim('\nAnswer what a task asked at the end of its answer with: vecdo say <task> "..."'))
+    if (inHidden > 0) console.log(dim(`\n${inHidden} more in tasks that you hid. See them: vecdo tasks --hidden`))
     if (aside.length > 0) console.log(dim(asideNote(aside.length)))
     if (leftOut.length > 0) console.log(dim(leftOutNote(leftOut.length)))
   },
@@ -1111,21 +1124,40 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async tasks(client) {
-    const [projects, workspaces, chats, accounts] = await Promise.all([
+    const [projects, all, chats, accounts] = await Promise.all([
       client.request('project.list', {}),
       client.request('workspace.list', {}),
       client.request('chat.list', {}),
       client.request('account.list', {}),
     ])
     if (chats.length === 0) return console.log('No tasks yet. Start one: vecdo new "Fix the login"')
+    const chatOf = ({ id }: Workspace) => chats.findLast((c) => c.workspaceId === id)
+    const archived = all.filter(({ archivedAt }) => archivedAt !== null)
+    const hidden = all.filter(({ archivedAt, hiddenAt }) => archivedAt === null && hiddenAt)
+    const isAway = (workspace: Workspace) => {
+      const chat = chatOf(workspace)
+      return chat ? isOutOfSight(workspace, chat) : Boolean(workspace.hiddenAt)
+    }
+    const workspaces = options.archived
+      ? archived
+      : options.hidden
+        ? hidden
+        : all.filter((workspace) => workspace.archivedAt === null && !isAway(workspace))
+    if (workspaces.length === 0 && options.archived) return console.log('Nothing is archived.')
+    if (workspaces.length === 0 && options.hidden) return console.log('Nothing is hidden.')
     for (const project of projects) {
       const inProject = workspaces.filter((w) => w.projectId === project.id)
       if (inProject.length)
         console.log(`\n${bold(project.name)} ${dim(`${project.path}${project.git ? '' : ', no git'}`)}`)
       const rows = inProject.map((workspace) => {
-        const chat = chats.findLast((c) => c.workspaceId === workspace.id)
+        const chat = chatOf(workspace)
         const account = accounts.find((a) => a.id === chat?.lastTurn?.accountId)
-        const { is, left } = chat ? standsNow(chat) : { is: STATE_NAMES.new.toLowerCase(), left: null }
+        const now = chat ? standsNow(chat) : { is: STATE_NAMES.new.toLowerCase(), left: null }
+        const { archivedAt, hiddenAt } = workspace
+        const is = archivedAt === null ? now.is : 'archived'
+        // One that they hid is in the list of all tasks once it needs them for something new.
+        const hidden = hiddenAt && !options.hidden ? 'hidden' : ''
+        const left = archivedAt === null ? [hidden, now.left].filter(Boolean).join(' · ') : atTime(archivedAt)
         return { name: taskName(workspace), is, who: account ? `${account.family} ${account.label}` : '', left }
       })
       const width = (of: 'name' | 'is' | 'who') => Math.max(...rows.map((row) => row[of].length))
@@ -1135,17 +1167,25 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
           `  ${name.padEnd(names)}  ${is.padEnd(states)}  ${dim(left ? `${who.padEnd(accountsWide)}  ${left}` : who)}`,
         )
     }
-    const soon = chats.filter(({ lined }) => lined).length
+    if (options.archived)
+      return console.log(dim('\nRead one: vecdo watch <task>. The app restores it: Hidden and archived.'))
+    if (options.hidden) console.log(dim('\nA message shows one again: vecdo say <task> "..."'))
+    const shown = workspaces.flatMap((workspace) => chatOf(workspace) ?? [])
+    const soon = shown.filter(({ lined }) => lined).length
     if (soon > 0)
       console.log(
         dim(
           `\n${soon} ${soon === 1 ? 'goes' : 'go'} on by ${soon === 1 ? 'itself' : 'themselves'}, one after the other.`,
         ),
       )
-    if (chats.some((chat) => chat.lastTurn?.status === 'interrupted' && !chat.lined)) {
+    if (shown.some((chat) => chat.lastTurn?.status === 'interrupted' && !chat.lined)) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
-    if (chats.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))
+    if (shown.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))
+    if (options.hidden) return
+    const away = hidden.filter(isAway).length
+    if (away > 0) console.log(dim(`\n${away} more that you hid: vecdo tasks --hidden`))
+    if (archived.length > 0) console.log(dim(`\n${archived.length} archived: vecdo tasks --archived`))
   },
 }
 

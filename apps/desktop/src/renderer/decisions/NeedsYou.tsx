@@ -1,5 +1,8 @@
 import { ago, atTime, type Project, stateOf } from '@vecdo/protocol'
+import { HiddenMark } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { isSecondHalf } from '../parts/useMeant.ts'
+import { hiddenWords } from '../shell/hiding.ts'
 import type { BoxEntry } from '../shell/lead.ts'
 import styles from './DecisionsPage.module.css'
 
@@ -29,7 +32,7 @@ export function NeedsYou({
   return (
     <section className={styles.group} aria-label="Needs you">
       <div className={styles.gap} />
-      {box.map(({ task: { workspace, chat }, need, updatedAt, left }) => {
+      {box.map(({ task, task: { workspace, chat }, need, updatedAt, left }) => {
         const asked = left === undefined ? undefined : stateOf(chat).asks
         const project = projects.find(({ id }) => id === workspace.projectId)
         const since = atTime(updatedAt).replace(/^(?:at|on) /, '')
@@ -50,6 +53,8 @@ export function NeedsYou({
                 </span>
               </span>
               {project && <span className={`${styles.result} ${styles.whereNeeds}`}>{project.name}</span>}
+              {/* One that the user hid is here only because it needs them. */}
+              <HiddenMark words={hiddenWords(task)} />
               <span className={styles.time}>{ago(updatedAt)}</span>
             </button>
             {onPutAway &&
@@ -59,7 +64,9 @@ export function NeedsYou({
                   className={styles.remove}
                   title="Take it out of the Decision Box. It stays in the chat."
                   aria-label={`Put away what ${chat.title} asks`}
-                  onClick={() => onPutAway(chat.id, asked.at)}
+                  onClick={(event) => {
+                    if (!isSecondHalf(event)) onPutAway(chat.id, asked.at)
+                  }}
                 >
                   Put away
                 </button>

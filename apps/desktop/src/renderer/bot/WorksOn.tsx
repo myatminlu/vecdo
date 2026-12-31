@@ -8,8 +8,8 @@ import { choiceWords } from './choice.ts'
 import styles from './WorksOn.module.css'
 
 /**
- * The default account, model and effort of Vecdo Bot itself, which opens the menu to change them, on its board and in its
- * settings. Both, and the composer, show the one setting that the engine keeps.
+ * The default account, model and effort of Vecdo Bot itself, which opens the menu to change them, beside its chat and in
+ * its settings. Both, and the composer, show the one setting that the engine keeps.
  */
 export function WorksOn({
   own,

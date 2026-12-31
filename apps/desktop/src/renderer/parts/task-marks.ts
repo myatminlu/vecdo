@@ -5,6 +5,7 @@ import {
   type Stood,
   stateOf,
   type TaskIs,
+  type TaskState,
   type WhatIsLeft,
   whatIsLeft,
 } from '@vecdo/protocol'
@@ -38,17 +39,19 @@ export function toneOfMark(is: MarkIs): MarkTone {
   return is === 'done' ? 'done' : 'quiet'
 }
 
+const isHeldUp = ({ is, waitsFor, asks }: TaskState, { status }: Pick<Stood, 'status'>): boolean =>
+  is === 'needs' && waitsFor !== 'step' && (asks === undefined || status === 'running')
+
 /** Whether an agent waits for the user, or a task cannot go on without them: not for what an ended answer asks. */
-export function holdsUp(chat: Stood): boolean {
-  const { is, waitsFor, asks } = stateOf(chat)
-  return is === 'needs' && waitsFor !== 'step' && (asks === undefined || chat.status === 'running')
+export const holdsUp = (chat: Stood): boolean => isHeldUp(stateOf(chat), chat)
+
+/** The mark of a state as the engine says it, also of a task of which only the board of Vecdo Bot tells here. */
+export function markOfState(state: TaskState, task: Pick<Stood, 'status' | 'lined'>): MarkIs {
+  if (state.is === 'needs') return isHeldUp(state, task) ? 'needs' : 'asks'
+  return state.is === 'works' && task.lined ? 'next' : state.is
 }
 
-export function markOf(chat: Stood): MarkIs {
-  const { is } = stateOf(chat)
-  if (is === 'needs') return holdsUp(chat) ? 'needs' : 'asks'
-  return is === 'works' && chat.lined ? 'next' : is
-}
+export const markOf = (chat: Stood): MarkIs => markOfState(stateOf(chat), chat)
 
 /** Whether nothing is open in a task, so that it may be put away with others. Also one in which nobody wrote yet. */
 export function hasNothingOpen(chat: Stood): boolean {

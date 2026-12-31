@@ -3,9 +3,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test, vi } from 'vitest'
+import { EngineClient } from '@vecdo/client'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { terminalSigner } from '../../engine/src/device-key.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { parseAnswer } from '../src/answer.ts'
+import { taskName } from '../src/tasks.ts'
 import { NOTES, SLOW_MS, setup } from './cli-setup.ts'
 
 test('a task from the first command to the last', async () => {
@@ -38,6 +41,49 @@ test('a task from the first command to the last', async () => {
   expect((await vecdo('quit')).output).toContain('was not running')
   expect((await vecdo('tasks')).output).toContain('fix-the-login') // starts the engine again
   expect(readFileSync(join(home, 'engine.log'), 'utf8')).toContain('is listening')
+}, 150_000)
+
+test('what the user hid or archived in the app has a list of its own, and a message shows a hidden task again', async () => {
+  const { home, vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  await vecdo('new', 'Fix the login')
+  await vecdo('new', 'Tidy the docs')
+  const asks = vecdo('new', 'ask Which colour? | Red | Blue')
+  const waits = async () => expect((await vecdo('decisions')).output).toContain('Which colour?\n  1  Red')
+  await vi.waitFor(waits, { timeout: SLOW_MS, interval: 300 })
+  expect((await vecdo('tasks', '--hidden')).output).toBe('Nothing is hidden.\n')
+  expect((await vecdo('tasks', '--archived')).output).toBe('Nothing is archived.\n')
+
+  // As in the app, for which the key of the terminal stands in where there is none.
+  const found = JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8'))
+  const client = await EngineClient.connect({ ...found, device: terminalSigner(home) })
+  onTestFinished(() => client.close())
+  const idOf = async (name: string) =>
+    (await client.request('workspace.list', {})).find((workspace) => taskName(workspace) === name)?.id ?? ''
+  const login = await idOf('fix-the-login')
+  await client.request('workspace.hide', { workspaceIds: [login, await idOf('ask-which-colour-red')], hidden: true })
+  await client.request('workspace.archive', { id: await idOf('tidy-the-docs') })
+  const all = (await vecdo('tasks')).output
+  expect(all).not.toMatch(/fix-the-login|ask-which|tidy-the-docs/)
+  expect(all).toContain('2 more that you hid: vecdo tasks --hidden')
+  expect(all).toContain('1 archived: vecdo tasks --archived')
+  const hidden = (await vecdo('tasks', '--hidden')).output
+  expect(hidden).toMatch(/fix-the-login +done +echo Parrot\n/)
+  expect(hidden).toMatch(/ask-which-colour-red +needs you +echo Parrot +Which colour\?\n/)
+  expect((await vecdo('tasks', '--archived')).output).toMatch(
+    /tidy-the-docs +archived +echo Parrot +at \d+:\d\d [ap]m\n/,
+  )
+  // What waited there when they hid it is no news, and it is said that there is more.
+  const nobody = (await vecdo('decisions')).output
+  expect(nobody).toContain('Nobody waits for you.\n\n1 more in tasks that you hid. See them: vecdo tasks --hidden')
+
+  // It is found by its name as before, and what the user says to it shows it again. An answer does not.
+  expect((await vecdo('answer', 'ask-which-colour-red', '2')).output).toContain('Which colour? Blue')
+  await asks
+  await vecdo('say', 'fix-the-login', 'and', 'logout')
+  const after = (await vecdo('tasks')).output
+  expect(after).toMatch(/fix-the-login +done/)
+  expect(after).toContain('1 more that you hid')
 }, 150_000)
 
 test('a task waits for the user and goes on after the answer', async () => {
@@ -136,12 +182,15 @@ test('everything that works is paused with one command, and goes on with another
   expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
   expect((await vecdo('tasks')).output).toMatch(/ask-one-yes +paused.*Go on with what is paused: vecdo resume/s)
 
-  // One of them by its name: everything else stays held, until all of it is resumed.
+  // One of them by its name: everything else stays held, until all of it is resumed. It is asked again what it had asked
+  // before, so it does not work yet, and the answer says so.
   const first = (await vecdo('resume', 'ask-one-yes')).output
-  expect(first).toContain('Going on: ask-one-yes.')
+  expect(first).toContain('ask-one-yes goes on later: It waits for your answer.')
+  expect(first).not.toContain('Going on:')
   expect(first).toContain('Everything else is still held, like follow-ups and automations. End that: vecdo resume')
   const rest = (await vecdo('resume')).output
-  expect(rest).toContain('Going on: ask-two-yes.')
+  expect(rest).toContain('ask-two-yes goes on later: It waits for your answer.')
+  expect(rest).not.toContain('ask-one-yes')
   expect(rest).not.toContain('still held')
   // The questions are back, and the tasks go on with the answers.
   await vi.waitFor(bothWait, { timeout: SLOW_MS, interval: 300 })
@@ -156,7 +205,8 @@ test('everything that works is paused with one command, and goes on with another
   await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
   expect((await vecdo('pause', 'ask-one-yes')).output).toMatch(/^Paused: ask-one-yes\. One question is kept\.\n/)
   await one
-  expect((await vecdo('continue', 'ask-one-yes')).output).toContain('Going on: ask-one-yes.')
+  const again = (await vecdo('continue', 'ask-one-yes')).output
+  expect(again).toContain('ask-one-yes goes on later: It waits for your answer.')
   await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
 }, 150_000)
 

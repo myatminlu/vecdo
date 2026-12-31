@@ -1,0 +1,139 @@
+/* A task in the list beside the chat of Vecdo Bot (SideRow.tsx). `--inset`: where its words begin. */
+.row {
+  position: relative;
+}
+
+.open {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 4px 8px 4px var(--inset, 8px);
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+}
+
+.menuOpen .open,
+.open:hover {
+  background: var(--bg-control);
+}
+
+.open:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.top {
+  composes: meta from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 20px;
+}
+
+/* One line. Burmese letters reach above and below it, which what is cut at its end must not cut. */
+.title {
+  composes: ui main cut from "../type.module.css";
+  flex: 1 1 0;
+  margin-block: -4px;
+  padding-block: 4px;
+}
+
+/* What it is of its group, where it stands for that. */
+.of {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  font-weight: 500;
+}
+
+/* What it asks or waits for. */
+.says {
+  composes: meta soft from "../type.module.css";
+  display: -webkit-box;
+  margin-bottom: -2px;
+  padding-bottom: 2px;
+  overflow: hidden;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.more {
+  composes: quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.below {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.whose {
+  composes: meta quiet cut from "../type.module.css";
+  flex: 1 1 auto;
+  margin-block: -3px;
+  padding-block: 3px;
+}
+
+/* As wide as the two buttons that take its place, so that nothing beside it moves. */
+.time {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  min-width: 42px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* At the end of the first line, while the pointer or the keyboard is on the row. */
+.actions {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  visibility: hidden;
+}
+
+.menuOpen .actions,
+.row:hover .actions,
+.row:focus-within .actions {
+  visibility: visible;
+}
+
+.menuOpen .time,
+.row:hover .time,
+.row:focus-within .time {
+  visibility: hidden;
+}
+
+/* Where no time stands there, the title makes room. */
+:is(.menuOpen, .row:hover, .row:focus-within) .title:last-child {
+  padding-right: 44px;
+}
+
+.action {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+}
+
+.action:hover,
+.action[aria-expanded="true"] {
+  background: var(--line-card);
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -1px;
+}

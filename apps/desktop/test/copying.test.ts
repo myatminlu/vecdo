@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, test } from 'vitest'
 import { CLIP_TYPE, partsOfClip } from '../src/renderer/composer/chips.ts'
+import { KnownPulls, Pulls } from '../src/renderer/state/pulls.ts'
 import { blocksOfElement, copiedOf, copiedOfBlocks, copySelection, markdownOf } from '../src/renderer/task/copying.ts'
 import { Markdown } from '../src/renderer/task/Markdown.tsx'
 
@@ -13,9 +14,10 @@ afterEach(() => {
   document.getSelection()?.removeAllRanges()
 })
 
-/** An answer of an agent as the chat draws it. */
-function drawn(markdown: string): HTMLElement {
-  document.body.innerHTML = renderToStaticMarkup(createElement(Markdown, { text: markdown, onRun: () => {} }))
+/** An answer of an agent as the chat draws it. `pulls`: the pull requests that Vecdo knows. */
+function drawn(markdown: string, pulls: KnownPulls | null = null): HTMLElement {
+  const answer = createElement(Markdown, { text: markdown, onRun: () => {} })
+  document.body.innerHTML = renderToStaticMarkup(createElement(Pulls, { value: pulls }, answer))
   const root = document.body.firstElementChild as HTMLElement
   // The spaces of Markdown.module.css: paragraphs keep their lines, lists and quotes do not.
   for (const element of root.querySelectorAll<HTMLElement>('p')) element.style.whiteSpace = 'pre-wrap'
@@ -231,6 +233,20 @@ test('chips copy as their words for other apps and as chips for the composers of
     ', please.',
   ])
   expect(whole(root).plain).toBe('Look at receipt.png and /Users/me/shop, please.\n\ninvoice.pdf')
+})
+
+test('a pull request that the chat shows as its number is copied with its address, as it was written', () => {
+  const url = 'https://github.com/acme/shop/pull/12'
+  const pulls = new KnownPulls()
+  pulls.take([{ pulls: [{ number: 12, url, title: 'Refunds', is: 'green', at: 1 }] }] as never)
+  const root = drawn(`See ${url}, [#12](${url}) and [the refunds](${url}).`, pulls)
+  expect(root.querySelectorAll('svg')).toHaveLength(3)
+  expect(whole(root).plain).toBe(`See ${url}, #12 (${url}) and the refunds (${url}).`)
+  const link = (words: string) => `<a href="${url}">${words}</a>`
+  expect(whole(root).html).toContain(`See ${link(url)}, ${link('#12')} and ${link('the refunds')}.`)
+  // Also of a part of the sentence, and what stands before the number says nothing in a copy.
+  expect(plainOf(selected(root, '#12', ', '))).toBe(`${url}, `)
+  expect(plainOf(selected(root, 'the', 'refunds'))).toBe('the refunds')
 })
 
 test('parts that are no words of a message are left out of a selection, and copied by the browser on their own', () => {

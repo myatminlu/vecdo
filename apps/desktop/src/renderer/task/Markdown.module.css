@@ -87,6 +87,15 @@
 }
 
 /*
+ * The mark of a pull request before the words of its link. With the letter after it, a word joiner, the end of a line
+ * never parts it from the first of them, which Chromium does with a picture and a letter alone.
+ */
+.mark {
+  font-size: 0.88em;
+  white-space: nowrap;
+}
+
+/*
  * A file or folder that the answer names, which opens a menu: in the letters of code, with a dotted line under it, so
  * that it reads as a path and not as a page of the web.
  */

@@ -17,6 +17,7 @@ export function Confirm({
   onConfirm,
   onClose,
   look = 'danger',
+  wide = false,
   enter = true,
   cancel = 'Cancel',
   onCancel,
@@ -34,6 +35,8 @@ export function Confirm({
   onClose: () => void
   /** Red for what deletes, the main look for what only asks, like a message to the agent. */
   look?: 'danger' | 'primary'
+  /** With room for a list of which each row says more than a name. */
+  wide?: boolean
   /**
    * Whether the keys start on the button, so that Enter answers. Not in a dialog with a field, which has them. `cancel`:
    * they start on the one that closes it, where an Enter that was meant for something else must not answer.
@@ -83,7 +86,13 @@ export function Confirm({
   }
   return createPortal(
     <div className={styles.dim} data-dim>
-      <div className={styles.dialog} role="alertdialog" aria-modal aria-label={title} aria-describedby={text}>
+      <div
+        className={`${styles.dialog} ${wide ? styles.wide : ''}`}
+        role="alertdialog"
+        aria-modal
+        aria-label={title}
+        aria-describedby={text}
+      >
         <h2 className={styles.title}>{title}</h2>
         <div className={styles.text} id={text}>
           {typeof children === 'function' ? children(confirm) : children}

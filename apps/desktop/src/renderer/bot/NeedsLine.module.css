@@ -1,0 +1,49 @@
+/* How many tasks need the user, above the message box (NeedsLine.tsx). While none does, it takes no room there. */
+.needs:empty {
+  margin-bottom: -8px;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  text-align: left;
+}
+
+.line:hover {
+  background: var(--bg-control);
+}
+
+.line:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+.count {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its end must not cut. */
+.first {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1 1 0;
+  margin-block: -5px;
+  padding-block: 5px;
+}
+
+.see {
+  composes: uiMedium soft from "../type.module.css";
+  flex: none;
+}
+
+.line:hover .see {
+  color: var(--text-main);
+}

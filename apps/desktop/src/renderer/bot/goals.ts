@@ -20,20 +20,16 @@ import { lookedAfter, untilWord } from './plan.ts'
 // line until it is opened, as the owner asked). How it stands is what the engine says (`BotGoal.now`), never a tick of the
 // bot, and nothing here guesses how much of it is done or when it ends.
 
-/** A goal as the engine knows it. An older one does not say how its goals stand, and those show only on the board. */
-export type KnownBotGoal = BotGoal & { now: NonNullable<BotGoal['now']> }
-
-/** The goals that have a card in the chat: one whose report is there already has none any more. */
-export const goalsOnCards = (goals: readonly BotGoal[]): KnownBotGoal[] =>
-  goals.filter((goal): goal is KnownBotGoal => goal.now !== undefined && !goal.now.reported)
+/** Whether all of a goal is over, so that the chat has its report. The bot takes it off its list some time after that. */
+export const isGoalOver = ({ now }: Pick<BotGoal, 'now'>): boolean => now?.reported === true
 
 /**
  * The chats that Vecdo Bot looks after for a goal that still goes on: the tasks of its steps, and what those split off.
- * That one of them failed or was answered is told on the card of the goal, which calls the user only when all of it is
- * done or nothing goes on any more. Of an engine that does not say how its goals stand there are none.
+ * That one of them failed or was answered stands at the goal, which calls the user only when all of it is done or nothing
+ * goes on any more. Of an engine that does not say how its goals stand there are none.
  */
 export function inGoals(data: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats'>): Set<string> {
-  const goals = goalsOnCards(data.bot?.board.goals ?? [])
+  const goals = (data.bot?.board.goals ?? []).filter((goal) => goal.now && !isGoalOver(goal))
   const found = new Set(goals.flatMap(({ steps }) => steps.flatMap(({ task }) => task?.chatId ?? [])))
   if (found.size === 0) return found
   const leadOf = new Map(data.workspaces.map(({ id, leadChatId }) => [id, leadChatId]))
@@ -46,8 +42,16 @@ export function inGoals(data: Pick<EngineData, 'bot' | 'projects' | 'workspaces'
   return new Set([...found].filter((id) => looked.has(id)))
 }
 
-/** Of more goals than this one line says how many there are, so that what the user and the bot say stays in sight. */
-export const ONE_BY_ONE = 2
+/** Of more goals that got stuck than this one line says how many, so that what the user and the bot say stays in sight. */
+const ONE_BY_ONE = 2
+
+interface AnyStep {
+  now?: Pick<StepNow, 'is'> | undefined
+  done?: boolean
+}
+
+/** How a step stands, by the engine. An older one says nothing of it, and there is only the tick of the bot. */
+export const stepIs = ({ now, done }: AnyStep): StepIs => now?.is ?? (done ? 'done' : 'open')
 
 /** How a step stands in a few words, for its mark and for who does not see it. */
 export const STEP_WORDS: Record<StepIs, string> = {
@@ -72,8 +76,8 @@ export interface Piece {
   of: number
 }
 
-export function pieces(steps: readonly { now?: Pick<StepNow, 'is'> | undefined }[]): Piece[] {
-  const all = steps.map(({ now }) => now?.is ?? 'open')
+export function pieces(steps: readonly AnyStep[]): Piece[] {
+  const all = steps.map(stepIs)
   if (all.length <= PIECES) return all.map((is, index) => ({ key: String(index), is, of: 1 }))
   return ORDER.flatMap((is) => {
     const of = all.filter((one) => one === is).length
@@ -99,7 +103,8 @@ export interface GoalRow {
 }
 
 /** What stands on the card below its count: what happens now, what comes next, and what holds it up. */
-export function goalRows({ steps, now: stands }: KnownBotGoal, now: number): GoalRow[] {
+export function goalRows({ steps, now: stands }: BotGoal, now: number): GoalRow[] {
+  if (!stands) return []
   const going = stepsNow(steps)
   const [first] = going
   const next = stepNext(steps)
@@ -123,36 +128,42 @@ export type GoalIs = 'done' | 'untested' | 'look' | 'dropped' | 'stuck' | 'waits
 type ToSee = 'stuck' | 'look' | 'waits'
 
 /**
- * How a goal that is not over stands, for its line, which is all of it that shows until the user opens it. The engine says
+ * How a goal of its list stands, for its line, which is all of it that shows until the user opens it. The engine says
  * `stuck` only once nothing goes on in it any more. A step that failed or needs a look beside one that works shows here at
  * once, because nothing else calls the user for the task of a goal (`inGoals`).
  */
-export function goalTone({ now: { stuck }, steps }: KnownBotGoal): ToSee | null {
-  if (stuck) return 'stuck'
-  if (steps.some(({ now }) => now?.is === 'stuck' || now?.is === 'look')) return 'look'
-  return steps.some(({ now }) => now?.is === 'waits') ? 'waits' : null
+export function goalTone({ now, steps }: BotGoal): GoalIs {
+  const has = (is: StepIs) => steps.some((step) => stepIs(step) === is)
+  if (isGoalOver({ now })) return has('untested') ? 'untested' : 'done'
+  if (now?.stuck) return 'stuck'
+  return has('stuck') || has('look') ? 'look' : has('waits') ? 'waits' : null
 }
 
-/** What the one line for many goals says besides how many there are: those that the user should look at. */
-export function toLookAt(goals: readonly KnownBotGoal[]): { is: ToSee; text: string }[] {
+const FIRST: readonly GoalIs[] = ['stuck', 'look', 'waits', null, 'untested']
+
+/** The same for all of them together: first what the user should look at, and "done" only where each of them is. */
+export function goalsTone(goals: readonly BotGoal[]): GoalIs {
+  const all = new Set(goals.map(goalTone))
+  const first = FIRST.find((is) => all.has(is))
+  return first === undefined ? 'done' : first
+}
+
+/** What stands beside how many there are: those that the user should look at, `text` for the mark of these. */
+export function toLookAt(goals: readonly BotGoal[]): { is: ToSee; count: number; text: string }[] {
   const number = (is: ToSee) => goals.filter((goal) => goalTone(goal) === is).length
   const [stuck, look, waits] = [number('stuck'), number('look'), number('waits')]
   return [
-    ...(stuck > 0 ? [{ is: 'stuck' as const, text: `${stuck} stuck` }] : []),
-    ...(look > 0 ? [{ is: 'look' as const, text: look === 1 ? '1 needs a look' : `${look} need a look` }] : []),
-    ...(waits > 0 ? [{ is: 'waits' as const, text: waits === 1 ? '1 waits' : `${waits} wait` }] : []),
+    ...(stuck > 0 ? [{ is: 'stuck' as const, count: stuck, text: `${stuck} stuck` }] : []),
+    ...(look > 0
+      ? [{ is: 'look' as const, count: look, text: look === 1 ? '1 needs a look' : `${look} need a look` }]
+      : []),
+    ...(waits > 0 ? [{ is: 'waits' as const, count: waits, text: waits === 1 ? '1 waits' : `${waits} wait` }] : []),
   ]
 }
 
 /** How far it is. */
-export const goalCount = ({ steps }: Pick<BotGoal, 'steps'>): string => goalWords(goalCounts(steps))
-
-/** How many steps are over and how many there are, for the board. An older engine only has the ticks of the bot. */
-export function overOf({ steps }: Pick<BotGoal, 'steps'>): string {
-  if (steps.length === 0) return ''
-  const over = steps.filter(({ now, done }) => (now ? isStepOver(now.is) : done)).length
-  return `${over}/${steps.length}`
-}
+export const goalCount = ({ steps }: Pick<BotGoal, 'steps'>): string =>
+  goalWords(goalCounts(steps.map((step) => ({ now: { is: stepIs(step) } }))))
 
 // ---- What the chat says of a goal ----
 
@@ -165,7 +176,7 @@ const isStuck = (block: Shown): block is StuckBlock => block.type === 'goal' && 
 
 /**
  * Many goals can stand still at once, like after a night. Of more than two that the chat tells one after the other it has
- * one line, as of those at its end, and of one that it told twice in a row what it said last.
+ * one line, and of one that it told twice in a row what it said last.
  */
 export function withStuckTogether(blocks: readonly Shown[]): Shown[] {
   const shown: Shown[] = []

@@ -1,10 +1,11 @@
 import type { FoundMessage } from '@vecdo/protocol'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import iconArchive from '../assets/icon-archive.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search.svg'
-import { Icon, projectIcon } from '../parts/parts.tsx'
+import { ArchivedMark, HiddenMark, Icon, projectIcon } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { marked, type SearchRow, searchSections, searchWords } from './plan.ts'
@@ -23,6 +24,7 @@ export function SearchBox({
   tasks,
   onOpenTask,
   onNewTask,
+  onOpenPutAway,
   onClose,
 }: {
   state: EngineState
@@ -30,6 +32,8 @@ export function SearchBox({
   tasks: Task[]
   onOpenTask: (workspaceId: string) => void
   onNewTask: (projectId: string) => void
+  /** Opens all that is hidden and archived. */
+  onOpenPutAway: () => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -71,7 +75,8 @@ export function SearchBox({
 
   const open = (row: SearchRow | undefined) => {
     if (!row) return
-    if (row.workspaceId) onOpenTask(row.workspaceId)
+    if (row.kind === 'putAway') onOpenPutAway()
+    else if (row.workspaceId) onOpenTask(row.workspaceId)
     else if (row.projectId) onNewTask(row.projectId)
     onClose()
   }
@@ -90,6 +95,7 @@ export function SearchBox({
   }
 
   const iconOf = (row: SearchRow) => {
+    if (row.kind === 'putAway') return iconArchive
     if (row.kind === 'project') {
       const project = data.projects.find(({ id }) => id === row.projectId)
       return project ? projectIcon(project) : iconRepository
@@ -136,6 +142,8 @@ export function SearchBox({
                     <span className={styles.text}>
                       <span className={styles.top}>
                         <span className={styles.name}>{row.name}</span>
+                        {row.away === 'archived' && <ArchivedMark />}
+                        {row.away && row.away !== 'archived' && <HiddenMark words={row.away.hidden} />}
                         <span className={styles.detail}>{row.detail}</span>
                       </span>
                       {row.line && (

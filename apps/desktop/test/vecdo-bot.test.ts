@@ -3,11 +3,13 @@ import {
   type Backup,
   type BotAnswer,
   type BotAside,
-  type BotTask,
+  type BotFamily,
+  type BotLeft,
   type Chat,
   type Decision,
   PERMISSION,
   type Project,
+  type TaskState,
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
@@ -17,13 +19,13 @@ import {
   answeredWords,
   asideMeanwhile,
   awayLines,
-  boardRows,
   botLogins,
   botQuestions,
   botRoute,
   botSaid,
   checkWords,
   daySummary,
+  familyWord,
   haltedWords,
   headWords,
   lasted,
@@ -36,15 +38,18 @@ import {
   noteName,
   problemHere,
   pullHint,
-  pullWord,
+  pullPlace,
   sideOf,
   stoppedWords,
   taskWord,
   typedNumber,
+  waitingLeft,
   whileBotLooks,
   withoutBot,
 } from '../src/renderer/bot/plan.ts'
+import { markOf } from '../src/renderer/parts/task-marks.ts'
 import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
+import type { Task } from '../src/renderer/shell/plan.ts'
 import { applyChange, applyDecision, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { listsOf } from '../src/renderer/state/same.ts'
 import { stands } from './states.ts'
@@ -358,12 +363,22 @@ test('the row counts the questions and agents of its tasks, and tells of what it
 
   // What is set aside in a task that goes on meanwhile. One that has ended and only waits for their yes is in the Decision
   // Box itself, so it does not count twice.
-  const step = (chat: Chat) => ({ chatId: chat.id }) as BotAside
-  const listed = { ...main, board: { ...board, aside: [step(started.chat), step(mine.chat), step(mine.chat)] } }
-  expect(asideMeanwhile(listed, data.chats)).toBe(3)
-  const waits = { ...mine.chat, state: stands('needs', { waitsFor: 'step', detail: 'Publish the page' }) }
-  expect(asideMeanwhile(listed, [own.chat, started.chat, waits])).toBe(1)
-  expect(asideMeanwhile(null, data.chats)).toBe(0)
+  const step = ({ workspace }: Task) => ({ workspaceId: workspace.id }) as BotAside
+  const listed = { ...main, board: { ...board, aside: [step(started), step(mine), step(mine)] } }
+  expect(asideMeanwhile(listed, [])).toBe(3)
+  expect(asideMeanwhile(listed, [{ task: mine, need: 'Publish the page', updatedAt: AT }])).toBe(1)
+  expect(asideMeanwhile(null, [])).toBe(0)
+
+  // With full permission what tasks asked is only told, and the row says nothing of it. Else it says how many there are.
+  const asks = { workspaceId: 'w', name: 'Checkout', project: 'Shop', asks: [], at: AT }
+  const left: BotLeft[] = [
+    { ...asks, chatId: 'a', told: true },
+    { ...asks, chatId: 'b' },
+  ]
+  expect(waitingLeft(left).map(({ chatId }) => chatId)).toEqual(['b'])
+  const none = { ...data, chats: [own.chat] }
+  expect(sideOf(none, false, waitingLeft(left.slice(0, 1)).length)?.words).toBe('Nothing to do now')
+  expect(sideOf(none, false, waitingLeft(left).length)).toMatchObject({ aside: 1, words: '1 set aside for you' })
 
   // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.
   expect(sideOf(data, false)?.hides).toBe(computer.id)
@@ -418,45 +433,54 @@ test('a task whose turn ended is told on the board by what is still open in it, 
   const ended = (is: 'done' | 'watches' | 'needs' | 'problem') =>
     taskWord({ status: 'finished', state: { is, what: null, detail: null, at: AT } })
   expect([ended('done'), ended('watches'), ended('needs'), ended('problem')]).toEqual([
-    { text: 'Done', tone: 'done' },
-    { text: 'Watching', tone: 'watching' },
-    { text: 'Waits for you', tone: 'waiting' },
-    { text: 'Failed', tone: 'failed' },
+    { is: 'done', text: 'Done' },
+    { is: 'watches', text: 'Watching' },
+    { is: 'needs', text: 'Needs you now' },
+    { is: 'problem', text: 'Stopped by a problem' },
   ])
+  // What an answer that ended asks holds no agent up, so it has the other mark for that, as in every list.
+  const asks = { is: 'needs' as const, what: null, detail: null, at: AT, asks: { count: 1, at: AT } }
+  expect(taskWord({ status: 'finished', state: asks })).toEqual({ is: 'asks', text: 'Needs you' })
+  expect(taskWord({ status: 'finished', state: asks, asksBot: true }).is).toBe('works')
+  // The mark is the one that the same task has in every other list, also of one that only waits for a yes to a step.
+  const states: TaskState[] = [
+    ...(['new', 'works', 'needs', 'watches', 'problem', 'paused', 'stopped', 'done'] as const).map((is) => stands(is)),
+    ...(['answer', 'you', 'step'] as const).map((waitsFor) => stands('needs', { waitsFor })),
+    stands('needs', { waitsFor: 'answer', asks: { count: 2, at: AT } }),
+  ]
+  const { chat } = task(project('Shop'), 'Checkout')
+  for (const status of ['finished', 'running', 'waiting'] as const) {
+    const here = states.map((state) => taskWord({ status, state }).is)
+    expect(here).toEqual(states.map((state) => markOf({ ...chat, status, state })))
+  }
+  const step = { status: 'finished' as const, state: stands('needs', { waitsFor: 'step' }) }
+  expect(taskWord(step)).toEqual({ is: 'asks', text: 'Needs you' })
+  // So its main chat does not look as if an agent waited either.
+  const over = { status: 'finished' as const, state: stands('done') }
+  expect(familyWord({ main: over, tasks: [over, step], done: 1, of: 2 } as unknown as BotFamily).is).toBe('asks')
   // An older engine says only how its turn is.
   expect(taskWord({ status: 'finished' }).text).toBe('Done')
-  expect(taskWord({ status: 'interrupted' })).toEqual({ text: 'Cut off', tone: 'failed' })
+  expect(taskWord({ status: 'interrupted' })).toEqual({ is: 'problem', text: 'Cut off' })
 })
 
-test('the board has a row for what is paused only while something is, or while the user stopped the bot', () => {
-  const names = (bot: VecdoBot) => boardRows(bot).map(({ name }) => name)
-  const { main } = world()
-  expect(names(main)).toEqual(['Working', 'Waiting for you', 'Finished today', 'Failed'])
-  const one = { name: 'x' } as BotTask
-  expect(names({ ...main, board: { ...board, paused: [one] } })).toContain('Paused')
-  expect(names({ ...main, board: { ...board, lined: [one] } })).toEqual([
-    ...['Working', 'Goes on soon', 'Waiting for you', 'Finished today', 'Failed'],
-  ])
-  // Those that only wait for their checks are on it too, and in no other row.
-  expect(names({ ...main, board: { ...board, watching: [one] } })).toEqual([
-    ...['Working', 'Watching', 'Waiting for you', 'Finished today', 'Failed'],
-  ])
+test('a task of a main chat that goes on soon says so, whatever its last turn became', () => {
   const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
-  expect(taskWord({ status: 'interrupted', lined })).toEqual({ text: 'Goes on soon', tone: 'next' })
-  const stopped = { at: AT, tasks: 0, kept: 0, events: 0 }
-  expect(names({ ...main, stopped: { ...stopped, by: 'user' } })).toContain('Paused')
-  expect(names({ ...main, stopped: { ...stopped, by: 'vecdo' } })).not.toContain('Paused')
-  expect(
-    (['green', 'red', 'running', 'none', 'merged', 'closed'] as const).map((state) => pullWord({ state }).text),
-  ).toEqual(['green', 'red', 'checks run', 'no checks', 'merged', 'closed'])
-  // One that cannot go in says that first, and the others which goes next.
+  expect(taskWord({ status: 'interrupted', lined })).toEqual({ is: 'next', text: 'Goes on soon' })
+})
+
+test('a pull request says in words only when it goes in, and never one that cannot', () => {
   const line = { place: 1, after: null, shares: [{ number: 9, files: 2 }] }
-  expect(pullWord({ state: 'green', conflicts: true, line }).text).toBe('conflicts')
-  expect(pullWord({ state: 'green', line }).text).toBe('green · next')
-  expect(pullWord({ state: 'green', line: { ...line, place: 2 } }).text).toBe('green')
-  expect(pullWord({ state: 'green', line: { ...line, place: null, after: 7 } }).text).toBe('green · after #7')
-  expect(pullHint({ title: 'Shop', base: 'main', line })).toBe(
-    'Shop\nThe best one to go into main next. This is advice: Vecdo merges nothing because of it.\nChanges some of the same files as #9 (2).',
+  expect(pullPlace({ state: 'green', line })).toBe('next')
+  expect(pullPlace({ state: 'green', line: { ...line, place: 2 } })).toBeNull()
+  expect(pullPlace({ state: 'green', line: { ...line, place: null, after: 7 } })).toBe('after #7')
+  // How it stands says its mark, and by it none of these goes in next.
+  expect(pullPlace({ state: 'green' })).toBeNull()
+  expect(pullPlace({ state: 'green', conflicts: true, line })).toBeNull()
+  expect(pullPlace({ state: 'green', draft: true, line })).toBeNull()
+  for (const state of ['red', 'running', 'none', 'merged', 'closed'] as const)
+    expect(pullPlace({ state, line })).toBeNull()
+  expect(pullHint({ project: 'Shop', title: 'Pay by card', base: 'main', line })).toBe(
+    'Shop · Pay by card\nThe best one to go into main next. This is advice: Vecdo merges nothing because of it.\nChanges some of the same files as #9 (2).',
   )
 })
 

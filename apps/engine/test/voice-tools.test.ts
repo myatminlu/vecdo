@@ -286,6 +286,11 @@ test('a task is done for the voice only when nothing in it is open, and what an 
       ...['"Red"', 'was stopped by a problem (Its last checks did not pass), just now.'],
     ]),
   )
+  // One that they put out of sight is said to be that, so that nobody wonders where it is.
+  const fine = store.listWorkspaces().find(({ name }) => name === 'Fine')
+  await client.request('workspace.hide', { workspaceIds: [fine?.id ?? ''], hidden: true })
+  expect(await listed()).toContain('is done, just now, hidden from their lists. Said last: All is there.')
+  await client.request('workspace.hide', { workspaceIds: [fine?.id ?? ''], hidden: false })
   // There is no question in the middle of its work, and a message is the user's answer to it.
   const { told } = await use('answer_question', { task: 'Tests', answer: 'Vitest' })
   expect(told).toContain('asked that at the end of its answer')

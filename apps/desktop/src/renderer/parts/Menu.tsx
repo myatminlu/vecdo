@@ -107,6 +107,7 @@ export function Menu({
   search,
   sections,
   width,
+  fits = false,
   searchEnd,
   status,
   pinLast = false,
@@ -121,6 +122,8 @@ export function Menu({
   sections: MenuSection[]
   /** 300 when not given, like the menus of folders and branches. */
   width?: number
+  /** At least `width`, and wider where the name of a row needs it, like "Change account of 24 tasks…". */
+  fits?: boolean
   /** At the end of the search field, like Sync in the menu of branches. */
   searchEnd?: ReactNode
   /** Between the search field and the rows, like the line of Sync in the menu of branches. */
@@ -129,7 +132,10 @@ export function Menu({
   pinLast?: boolean
   /** Its button is in a dialog, over which it opens. */
   overDialog?: boolean
-  /** `keys`: with Escape, after which the keys belong to the button that opened it again. */
+  /**
+   * `keys`: with a key, Escape or the one that chose a row, unless what that row did took the keyboard elsewhere. The
+   * keys then belong to the button that opened it again.
+   */
   onClose: (by?: 'keys') => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -182,6 +188,7 @@ export function Menu({
         box={menu}
         place={overDialog ? { ...placement, style: { ...placement.style, zIndex: 21 } } : placement}
         width={width}
+        fits={fits}
         search={search}
         searchEnd={searchEnd}
         status={status}
@@ -236,7 +243,7 @@ function Side({
   keys: boolean
   onEnter: () => void
   onBack: () => void
-  onClose: () => void
+  onClose: (by?: 'keys') => void
 }) {
   const place = useSidePlacement(beside, opener, box)
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when it opens
@@ -265,6 +272,7 @@ function Panel({
   box,
   place,
   width,
+  fits = false,
   search,
   searchEnd,
   status,
@@ -284,6 +292,7 @@ function Panel({
   box: RefObject<HTMLDivElement | null>
   place: { style: CSSProperties; 'data-popup'?: string }
   width?: number
+  fits?: boolean
   search?: string
   searchEnd?: ReactNode
   status?: ReactNode
@@ -302,7 +311,7 @@ function Panel({
   /** Back to the menu it is beside, with the left arrow. */
   onBack?: () => void
   onEscape: () => void
-  onClose: () => void
+  onClose: (by?: 'keys') => void
 }) {
   const [words, setWords] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -344,7 +353,8 @@ function Panel({
     if (!row || row.disabled) return
     if (row.opens) return onOpen?.(row.key, keys)
     row.onPick?.()
-    if (!row.toggles && !row.stays) return onClose()
+    if (!row.toggles && !row.stays)
+      return onClose(!pointed && box.current?.contains(document.activeElement) ? 'keys' : undefined)
     if (!row.toggles) return
     // What is typed next is a new search, so that several things are found one after the other. A row that was reached
     // with Tab keeps the keys: in Chromium, "select" would take them too.
@@ -470,9 +480,9 @@ function Panel({
   return (
     <div
       ref={box}
-      className={styles.menu}
+      className={`${styles.menu} ${fits ? styles.fits : ''}`}
       {...place}
-      style={{ ...place.style, width }}
+      style={{ ...place.style, [fits ? 'minWidth' : 'width']: width }}
       role="menu"
       aria-activedescendant={search === undefined && at >= 0 ? rowId(at) : undefined}
       tabIndex={-1}

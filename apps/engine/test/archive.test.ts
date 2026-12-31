@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Change } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -123,6 +123,132 @@ test('a branch that was deleted while the task was archived starts again where i
   await client.request('workspace.restore', { id: moved.workspace.id })
   expect(git(moved.workspace.path, 'rev-parse', 'HEAD')).toBe(newer)
   expect(readFileSync(join(moved.workspace.path, 'README.md'), 'utf8')).toBe('# Test\n')
+})
+
+/** Tasks that were archived while their folder was on another branch than their own, because their agent went there. */
+async function setupElsewhere() {
+  const made = await setup()
+  const { client, repository, task } = made
+  const commit = (folder: string) =>
+    git(folder, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'Work')
+  /** Goes to another branch in the folder of a task, as `git switch` does it. */
+  const to =
+    (...where: string[]) =>
+    (path: string) => {
+      git(path, 'switch', '--quiet', ...where)
+    }
+  /** What its agent left there: a commit, a changed file, a new one and one that is gone. */
+  const wentTo = async (name: string, go: (path: string) => void) => {
+    const { id, path } = (await task(name)).workspace
+    go(path)
+    writeFileSync(join(path, 'work.ts'), 'export const work = 1\n')
+    git(path, 'add', 'work.ts')
+    commit(path)
+    writeFileSync(join(path, 'work.ts'), 'export const work = 2\n')
+    writeFileSync(join(path, 'notes.txt'), 'later\n')
+    rmSync(join(path, 'README.md'))
+    const stands = () => ({
+      head: git(path, 'rev-parse', 'HEAD'),
+      open: git(path, 'status', '--porcelain'),
+      files: ['work.ts', 'notes.txt'].map((file) => readFileSync(join(path, file), 'utf8')),
+      branch: git(path, 'branch', '--show-current'),
+    })
+    const before = stands()
+    const refs = () => git(repository, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')
+    await client.request('workspace.archive', { id })
+    return { id, before, refs, stands, restore: () => client.request('workspace.restore', { id }) }
+  }
+  return { ...made, commit, to, wentTo }
+}
+
+test('a folder that an agent had on another branch, or on a commit without one, comes back there as it was', async () => {
+  const { dataDir, repository, commit, to, wentTo } = await setupElsewhere()
+  const alone = await wentTo('Alone', to('--detach'))
+  expect(alone.before).toMatchObject({ branch: '', open: 'D README.md\n M work.ts\n?? notes.txt' })
+  // Git cleans up a commit that nothing names, and only the backups have it then.
+  git(repository, 'gc', '--quiet', '--prune=now')
+  expect(() => git(repository, 'cat-file', '-e', alone.before.head)).toThrow()
+  const other = await wentTo('Other', to('-c', 'fix/other'))
+  const refs = other.refs()
+  for (const { before, stands, restore } of [alone, other]) {
+    await restore()
+    expect(stands()).toEqual(before)
+  }
+  expect(other.stands().branch).toBe('fix/other')
+
+  // Its branch is gone by then, has newer work, or is in the folder of the user: nothing of that is changed.
+  const gone = await wentTo('Gone', to('-c', 'fix/gone'))
+  git(repository, 'branch', '-D', 'fix/gone')
+  const moved = await wentTo('Moved', to('-c', 'fix/moved'))
+  git(repository, 'switch', '--quiet', 'fix/moved')
+  writeFileSync(join(repository, 'later.txt'), 'newer\n')
+  git(repository, 'add', 'later.txt')
+  commit(repository)
+  git(repository, 'switch', '--quiet', 'main')
+  const used = await wentTo('Used', to('-c', 'fix/used'))
+  git(repository, 'switch', '--quiet', 'fix/used')
+  const then = used.refs()
+  for (const { before, stands, restore } of [gone, moved, used]) {
+    await restore()
+    expect(stands()).toEqual({ ...before, branch: '' })
+  }
+  expect(used.refs()).toBe(then)
+  expect(then.split('\n')).toEqual(expect.arrayContaining(refs.split('\n')))
+
+  // Of one that an older Vecdo archived nobody knows it, so it comes back on its own branch.
+  git(repository, 'switch', '--quiet', 'main')
+  const older = await wentTo('Older', to('--detach'))
+  const [backup = ''] = readdirSync(join(dataDir, 'backups')).filter((name) => name.endsWith('.git'))
+  const copies = join(dataDir, 'backups', backup)
+  const kept = `refs/vecdo/${older.id}/archived`
+  const as = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+  const without = git(copies, ...as, 'commit-tree', `${kept}^{tree}`, '-p', `${kept}^`, '-m', 'Before archived')
+  git(copies, 'update-ref', kept, without)
+  await older.restore()
+  expect(git(repository, 'worktree', 'list')).toMatch(/older +\w+ \[vecdo\/older\]/)
+})
+
+test('its own branch, deleted while its folder was archived on another one, is made again where it was', async () => {
+  const { repository, commit, to, wentTo } = await setupElsewhere()
+  /** First with a commit on its own branch, which the other one does not have. */
+  const later = (branch: string) => (path: string) => {
+    writeFileSync(join(path, 'first.ts'), 'export const first = 1\n')
+    git(path, 'add', 'first.ts')
+    commit(path)
+    to('-c', branch, 'main')(path)
+  }
+  const own = await wentTo('Own', later('fix/own'))
+  const refs = own.refs()
+  expect(refs).toContain('refs/heads/vecdo/own ')
+  git(repository, 'branch', '-D', 'vecdo/own')
+  // Only the backups have its commit then.
+  git(repository, 'gc', '--quiet', '--prune=now')
+  await own.restore()
+  expect(own.stands()).toEqual(own.before)
+  expect(own.refs()).toBe(refs)
+
+  // Another branch has its name in the way by then. That one stays, and holds up nothing.
+  const beside = await wentTo('Beside', later('fix/beside'))
+  git(repository, 'branch', '-D', 'vecdo/beside')
+  git(repository, 'branch', 'vecdo/beside/later', 'main')
+  const then = beside.refs()
+  await beside.restore()
+  expect(beside.stands()).toEqual(beside.before)
+  expect(beside.refs()).toBe(then)
+})
+
+test('a branch whose name reads like an option of git is no order: its folder comes back on the commit alone', async () => {
+  const { wentTo } = await setupElsewhere()
+  const odd = await wentTo('Odd', (path) => {
+    // `git branch` makes none with such a name, but whoever writes a ref can.
+    git(path, 'update-ref', 'refs/heads/--create=probe', 'HEAD')
+    git(path, 'symbolic-ref', 'HEAD', 'refs/heads/--create=probe')
+  })
+  const refs = odd.refs()
+  expect(refs).toContain('refs/heads/--create=probe ')
+  await odd.restore()
+  expect(odd.stands()).toEqual({ ...odd.before, branch: '' })
+  expect(odd.refs()).toBe(refs)
 })
 
 test('a deleted task is gone with its chat and files; a branch with work of its own stays and is named', async () => {

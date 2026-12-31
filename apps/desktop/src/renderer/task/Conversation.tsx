@@ -84,6 +84,7 @@ import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { AccountTile, Button, Icon } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import type { AnswerLead } from '../parts/TaskNames.tsx'
 import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
@@ -160,8 +161,12 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
+import { AboutAnswer, QuietWakes, toldOf } from './WakeFold.tsx'
 import { VecdoLine, WakeLine } from './WakeLine.tsx'
+import { type Folded, type Lead, type Wake, withWakesFolded } from './wakes.ts'
 
+/** The same while a chat folds no wake-ups. */
+const NO_LEADS: ReadonlyMap<string, Lead> = new Map()
 /** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
 const NO_DECISIONS: Decision[] = []
 /** The same while nothing was answered in a chat, or its decisions have not come yet. */
@@ -218,6 +223,7 @@ export const Conversation = memo(function Conversation({
   onAnswers,
   onAnswerQuestion,
   onSignIn,
+  foldsWakes = false,
   secrets = null,
   skills = null,
   onOpenSkill,
@@ -292,6 +298,8 @@ export const Conversation = memo(function Conversation({
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
   onSignIn?: SignsIn | undefined
+  /** The times that Vecdo woke the chat and there was nothing to tell the user stand behind one line. */
+  foldsWakes?: boolean
   /** What the chat does with the secrets of its task: shows or copies one for a moment. */
   secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
@@ -325,6 +333,22 @@ export const Conversation = memo(function Conversation({
     if (!next.delete(key)) next.add(key)
     setOpenedIn({ ...openedIn, [chatId]: next })
   }
+  /** Kept by the wake-ups in it, because more of them can come into the same line, also from before. */
+  const openWakes = (wakes: readonly Wake[], open: boolean) => {
+    const next = new Set(opened)
+    for (const { key } of wakes) next.delete(key)
+    if (open && wakes[0]) next.add(wakes[0].key)
+    setOpenedIn({ ...openedIn, [chatId]: next })
+  }
+  /** What stands above an answer: the tasks that it is about, where Vecdo woke the chat for it. */
+  const leadOf = (answer: string, draw: (step: Block) => ReactNode): AnswerLead | null | undefined => {
+    if (!foldsWakes) return undefined
+    const lead = leads.get(answer)
+    if (!lead) return null
+    const { key, woke } = lead.wake
+    const around = { lead, draw, open: opened.has(key), onOpen: () => toggle(key) }
+    return { tasks: toldOf(woke), line: (names) => <AboutAnswer {...around} names={names} /> }
+  }
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
   const lastKey = blocks.findLast(
@@ -338,7 +362,10 @@ export const Conversation = memo(function Conversation({
     block.byBot === true ||
     block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
-  const shown = withStuckTogether(withAnswersTogether(blocks, notOfUser))
+  const together = withStuckTogether(withAnswersTogether(blocks, notOfUser))
+  const folded = foldsWakes ? withWakesFolded(together) : null
+  const shown: readonly Folded[] = folded?.shown ?? together
+  const leads = folded?.leads ?? NO_LEADS
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
@@ -426,8 +453,20 @@ export const Conversation = memo(function Conversation({
         data-copy-area
         onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget, CHIP_PLACES)}
       >
-        {shown.map((block) => {
+        {shown.map(function draw(block): ReactNode {
           switch (block.type) {
+            case 'quiet': {
+              const { key, wakes, tasks } = block
+              const isOpen = wakes.some((wake) => opened.has(wake.key))
+              return (
+                <QuietWakes
+                  key={key}
+                  {...{ wakes, tasks, draw }}
+                  open={isOpen}
+                  onOpen={() => openWakes(wakes, !isOpen)}
+                />
+              )
+            }
             case 'answers':
               return (
                 <AnswersCard
@@ -494,6 +533,7 @@ export const Conversation = memo(function Conversation({
                   {block.card ? (
                     <Report
                       text={block.text}
+                      lead={leadOf(block.key, draw)}
                       card={block.card.id}
                       apart={block.card.apart}
                       replyId={block.card.replyId ?? null}
@@ -505,6 +545,7 @@ export const Conversation = memo(function Conversation({
                   ) : (
                     <Markdown
                       text={block.text}
+                      lead={leadOf(block.key, draw)}
                       onRun={onRun}
                       onReply={onReply}
                       links={links}
@@ -680,7 +721,6 @@ export const Conversation = memo(function Conversation({
                     <AgentFile file={file} title={title} from={null} read={readAttachment} />
                   )}
                   onOpenTask={onOpenTask}
-                  onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                 />
               )
             case 'followup':
@@ -1711,6 +1751,7 @@ function AnswersCard({
  */
 function Report({
   text,
+  lead,
   card,
   apart,
   replyId,
@@ -1720,6 +1761,7 @@ function Report({
   handedOver,
 }: {
   text: string
+  lead: AnswerLead | null | undefined
   card: string
   apart: boolean
   /** The message that closed its card, which is the card's own when its answers went. */
@@ -1734,6 +1776,7 @@ function Report({
   return (
     <Markdown
       text={text}
+      lead={lead}
       onRun={onRun}
       onReply={onReply}
       links={links}

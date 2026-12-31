@@ -185,7 +185,8 @@ export class VoiceTools {
     const why = isOpen && state.what && !quiet ? ` (${own(state.what)})` : ''
     const now = wants ? NOW.waiting : chat.lined ? GOES_ON_ITSELF : nowOf(chat, state)
     const since = agoOf(sinceOf(chat), this.#now())
-    return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${now}${why}, ${since}.${quiet ? kept : words}`
+    const hidden = workspace.hiddenAt ? ', hidden from their lists' : ''
+    return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${now}${why}, ${since}${hidden}.${quiet ? kept : words}`
   }
 
   /**

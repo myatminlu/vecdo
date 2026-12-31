@@ -1,0 +1,113 @@
+import { ago } from '@vecdo/protocol'
+import { PullTag } from '../parts/Pull.tsx'
+import { Dot, HiddenMark } from '../parts/parts.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { markOf } from '../parts/task-marks.ts'
+import { hiddenWords } from '../shell/hiding.ts'
+import { isUnreadChat } from '../shell/plan.ts'
+import { type BoardCard, cardWords, sinceWords } from './plan.ts'
+import styles from './SideRow.module.css'
+import { Asks, CardButtons, Pulls } from './TaskCard.tsx'
+import type { CardFacts } from './useCards.tsx'
+
+/** How a row is drawn, besides what is on it. */
+export interface RowLook {
+  /** It needs the user: with what it asks, whose it is and all of its pull requests. Else it is one line. */
+  full?: boolean
+  /** The name of its group, where it is the only one of that and stands for it. */
+  of?: string | null
+  /** It stands where nothing else says how it is, like among the older ones. */
+  marked?: boolean
+}
+
+/**
+ * A card of the Board as a row of the list beside the chat of Vecdo Bot. It shows less, because the list is narrow, and says
+ * and does the same: a press opens the chat, and what an agent wrote on it is only words.
+ */
+export function SideRow({
+  card,
+  full = false,
+  of = null,
+  marked = false,
+  project,
+  colourOf,
+  led,
+  menuOpen,
+  onOpen,
+  onMenu,
+  onPutAway,
+}: CardFacts & RowLook & { card: BoardCard }) {
+  const { task, line, more, asks, at } = card
+  const { chat } = task
+  const unread = isUnreadChat(chat)
+  const pulls = chat.pulls ?? []
+  const [pull] = pulls
+  const mark = marked && <TaskMark is={markOf(chat)} colour={colourOf(chat)} />
+  // One that the user hid is here only because it needs them.
+  const dot = (
+    <>
+      <HiddenMark words={hiddenWords(task)} />
+      {unread && <Dot colour="var(--status-running)" size={7} />}
+    </>
+  )
+  const says = line && (
+    <span className={styles.says}>
+      {line}
+      {more > 0 && <span className={styles.more}> +{more}</span>}
+    </span>
+  )
+  return (
+    <div className={`${styles.row} ${menuOpen ? styles.menuOpen : ''}`}>
+      <button
+        type="button"
+        data-card
+        className={styles.open}
+        title={[chat.title, of && line, `${project} · ${sinceWords(at)}`].filter(Boolean).join('\n')}
+        aria-label={cardWords(card, { project, led, unread })}
+        onClick={onOpen}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          onMenu(event.currentTarget)
+        }}
+      >
+        {full ? (
+          <>
+            <span className={styles.top}>
+              {mark}
+              <span className={styles.title}>{chat.title}</span>
+            </span>
+            {asks ? <Asks asks={asks} /> : says}
+            <span className={styles.below}>
+              <span className={styles.whose}>
+                {project} · {ago(at)}
+              </span>
+              {dot}
+              <Pulls pulls={pulls} />
+            </span>
+          </>
+        ) : (
+          <>
+            <span className={styles.top}>
+              {mark}
+              {of && <span className={styles.of}>{of}</span>}
+              <span className={styles.title}>{chat.title}</span>
+              {pull && <PullTag pull={pull} />}
+              {dot}
+              <span className={styles.time}>{ago(at)}</span>
+            </span>
+            {!of && says}
+          </>
+        )}
+      </button>
+      <span className={styles.actions}>
+        <CardButtons
+          title={chat.title}
+          menuOpen={menuOpen}
+          onMenu={onMenu}
+          onPutAway={onPutAway}
+          className={styles.action}
+        />
+      </span>
+    </div>
+  )
+}

@@ -39,6 +39,7 @@ import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
 import { putAllBack } from './doubles.ts'
+import { EndedPulls } from './ended-pulls.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
@@ -79,6 +80,7 @@ import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
+import { Many } from './many.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { Moves } from './moves.ts'
@@ -112,6 +114,7 @@ import { StandingOrder } from './standing-order.ts'
 import { type LineTimes, roomIn } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
+import { Switching } from './switching.ts'
 import { TaskSecrets } from './task-secrets.ts'
 import { TaskStates } from './task-states.ts'
 import { TaskTools } from './task-tools.ts'
@@ -606,18 +609,27 @@ export async function startEngine(
   const settledAsks = new SettledAsks({
     ...{ store, github, repositoriesOf: (id) => pulls.repositories(id), pullsOf: (id) => pulls.of(id) },
   })
+  // What became of those that ended, for good, for the chats that still link to them.
+  const endedPulls = new EndedPulls({
+    ...{ store, github, pulls, origin: (id) => pulls.read(() => workspaces.originOfProject(id)) },
+  })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
-    ...{ pulls, looked: (now) => settledAsks.look(now), stateOf: (chat) => states.of(chat) },
+    ...{ pulls, stateOf: (chat) => states.of(chat) },
+    looked: async (now) => {
+      await settledAsks.look(now)
+      await endedPulls.look(now)
+    },
     github,
     goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // How each task stands, for all that shows it (task-states.ts).
   const states: TaskStates = new TaskStates({
-    ...{ store, pulls, stands: (turnId) => vecdoBot.stands(turnId), goesOn: (chatId) => goingOn.goesOn(chatId) },
+    ...{ store, pulls, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
+    goesOn: (chatId) => goingOn.goesOn(chatId),
     ...{ delays: options.states, now: options.vecdoBot?.now },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
@@ -682,10 +694,17 @@ export async function startEngine(
     tell: (text) => vecdoBot.saysLeftOut(text),
   })
   decisions.useSetAside(setAside)
-  const switches = new BotSwitches({
-    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, now: options.vecdoBot?.now },
+  // Tasks that go on with another account, model or effort, as the user chose it in the app or wrote it to Vecdo Bot.
+  const switching = new Switching({
+    ...{ store, runner, now: options.vecdoBot?.now },
     goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
   })
+  const switches = new BotSwitches({
+    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, switching, now: options.vecdoBot?.now },
+    goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId) },
+  })
+  // What the user does to many tasks with one request.
+  const many = new Many({ store, workspaces, open: (workspaceId) => states.openIn(workspaceId) })
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
@@ -1198,6 +1217,8 @@ export async function startEngine(
       cards,
       letDo,
       switches,
+      switching,
+      many,
       inTheirPlace,
       computer,
       pauses,
@@ -1380,6 +1401,7 @@ export async function startEngine(
       vecdoBot.close()
       states.close()
       settledAsks.close()
+      endedPulls.close()
       const reading = pulls.close()
       wakes.close()
       moves.close()

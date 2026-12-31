@@ -1,8 +1,8 @@
 import { type Chat, type Storage, type StorageLeft, stayedText, type Workspace } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  cleanedNote,
   compactDetail,
-  compactNote,
   formatBytes,
   projectBytes,
   storageLines,
@@ -69,10 +69,10 @@ test('Compact says after what it freed, and of each project that stays why and w
   const left = (why: StorageLeft['why'], workspaceIds: string[] = [], projectId: string | null = 'shop') => ({
     ...{ projectId, why, workspaceIds },
   })
-  const note = (freed: number, ...stays: StorageLeft[]) => compactNote({ freed, left: stays }, name, name)
+  const note = (freed: number, ...stays: StorageLeft[]) => cleanedNote({ freed, left: stays }, name, name)
   expect(note(54_200_000_000)).toBe('54 GB freed.')
   expect(note(0)).toBe('Nothing was left to free.')
-  expect(compactNote({ freed: 1_200 }, name, name)).toBe('1.2 KB freed.')
+  expect(cleanedNote({ freed: 1_200 }, name, name)).toBe('1.2 KB freed.')
   expect(note(0, left('works', ['film']))).toBe(
     'Shop stays as it is: “Cut the film” works or waits for you. Press Compact again when it has ended.',
   )
@@ -104,14 +104,17 @@ test('a task nobody wrote in for 30 days is unused, unless it works now', () => 
   expect(unused(['old'], chat('old', old), chat('old', old, stands('problem')))).toEqual({ go: [], open: 1 })
 })
 
-test('archiving what nobody uses says how many go, and how many stay because they are not done', () => {
+test('archiving what nobody uses says how many go, and how many stay because they are not done or hidden', () => {
   const [task] = storage().projects[0]?.tasks ?? []
   if (!task) throw new Error('No task')
   const go = 'archived: their folders go, their chats, branches and changes stay, and Restore brings them back.'
-  expect(unusedDetail({ tasks: [], open: 0 })).toBe('None. Archived tasks have no folders.')
-  expect(unusedDetail({ tasks: [task], open: 0 })).toBe(`1 task is ${go}`)
-  expect(unusedDetail({ tasks: [task, task], open: 1 })).toBe(`2 tasks are ${go} 1 more is not done, so it stays.`)
-  expect(unusedDetail({ tasks: [], open: 3 })).toContain('3 more are not done, so they stay.')
+  const says = (tasks: (typeof task)[], open: number, hidden: number) => unusedDetail({ tasks, open, hidden })
+  expect(says([], 0, 0)).toBe('None. Archived tasks have no folders.')
+  expect(says([task], 0, 0)).toBe(`1 task is ${go}`)
+  expect(says([task, task], 1, 0)).toBe(`2 tasks are ${go} 1 more is not done, so it stays.`)
+  expect(says([], 3, 0)).toContain('3 more are not done, so they stay.')
+  expect(says([task], 0, 1)).toBe(`1 task is ${go} 1 more is hidden, so it stays.`)
+  expect(says([task], 1, 2)).toBe(`1 task is ${go} 1 more is not done and 2 more are hidden, so they stay.`)
 })
 
 test('what did not go by itself is named with why, and the rest of many is counted', () => {

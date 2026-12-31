@@ -113,6 +113,10 @@
   color: var(--text-main);
 }
 
+.choice:disabled {
+  opacity: 0.4;
+}
+
 .fixed {
   composes: ui quiet from "../type.module.css";
   flex: none;

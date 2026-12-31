@@ -118,7 +118,10 @@ test('the questions of the tasks wait in the main chat, the first asked first, a
   ])
   // One question says itself, with the number of its task.
   const one = decisionBoxOf(tasks, chats, [push, footer])
-  expect(one.find(({ task: t }) => t.workspace.id === main.workspace.id)?.need).toBe('3 · Push the branch to GitHub?')
+  const entry = one.find(({ task: t }) => t.workspace.id === main.workspace.id)
+  expect(entry?.need).toBe('3 · Push the branch to GitHub?')
+  // And with its name on the Board, where no task has a number.
+  expect(entry?.named).toBe('Login screen: Push the branch to GitHub?')
 })
 
 /** The same task after its turn, as the engine says that it stands (`TaskState`). */

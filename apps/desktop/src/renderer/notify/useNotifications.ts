@@ -102,7 +102,7 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     return bridge.onNote((response) => {
       const { data: now, prefs: wanted, go: open } = latest.current
       const place = placeOf(response.id, now.chats)
-      // What it is about is on the card, which opens again for that. That of a goal stands at the end of the chat.
+      // What it is about is on the card, which opens again for that. What came out of a goal the chat has.
       if (place?.kind === 'bot' && !response.id.startsWith('bot:goals:')) openAway()
       const show = () => place && open(place.kind === 'accounts' ? { kind: 'accounts', adding: false } : place)
       const answer = answerOf(response, now.waiting, wanted)

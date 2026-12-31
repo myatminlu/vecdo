@@ -3,9 +3,9 @@ import type { EngineClient } from '@vecdo/client'
 import type { Account, Change, Chat, Project, Workspace } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
-import { type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { keepSame, listsOf, sameDeep, sameInLists } from '../src/renderer/state/same.ts'
 
 // While agents work, the engine says several times a second that a chat or an account changed. Before, each of them
@@ -275,4 +275,56 @@ test('the lists of the window stay the same for what no list shows, and the task
   const fourth = listsOf(third, { ...data([done, two.chat]), settings }, tasksOf([done, two.chat]))
   expect(fourth.sidebar).toBe(third.sidebar)
   expect(fourth.start).not.toBe(third.start)
+})
+
+test('what is done to hundreds of tasks at once is drawn a few times, however long that takes, and one change at once', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
+  onTestFinished(() => void vi.useRealTimers())
+  let change: (change: Change) => void = () => {}
+  const tasks = Array.from({ length: 300 }, (_, n) => task(`Task ${n}`, 'finished'))
+  const lists: Record<string, unknown> = { 'workspace.list': tasks.map(({ workspace }) => workspace) }
+  const client = {
+    ...{ onTerminal: () => {}, onDecision: () => {}, onBrowser: () => {} },
+    watchEngine: async (listener: (change: Change) => void) => {
+      change = listener
+    },
+    request: async (method: string) => lists[method] ?? [],
+  } as unknown as EngineClient
+  const state = new EngineState(client)
+  await state.start()
+  onTestFinished(() => state.stop())
+  /** How many tasks each drawing showed as hidden. */
+  const drawings: number[] = []
+  /** Like React, which draws once the listeners were called. A window with many tasks takes long for it. */
+  let takes = 0
+  state.subscribe(() =>
+    queueMicrotask(() => {
+      drawings.push(state.get().workspaces.filter(({ hiddenAt }) => hiddenAt).length)
+      vi.advanceTimersByTime(takes)
+    }),
+  )
+  const hide = async (some: Task[], hiddenAt: number | null) => {
+    const from = performance.now()
+    for (const [n, { workspace }] of some.entries()) {
+      // The engine says one each millisecond, also while the window draws: then they wait until it has.
+      await vi.advanceTimersByTimeAsync(Math.max(0, from + n - performance.now()))
+      change({ kind: 'workspace', workspace: { ...workspace, hiddenAt } })
+      await Promise.resolve()
+    }
+  }
+  for (takes of [0, 12, 200]) {
+    vi.advanceTimersByTime(1_000)
+    drawings.length = 0
+    await hide(tasks, 5)
+    // Whoever asks has all of it at once.
+    expect(state.get().workspaces.every(({ hiddenAt }) => hiddenAt === 5)).toBe(true)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(drawings.at(-1), `${takes}`).toBe(300)
+    expect(drawings.length, `${takes}`).toBeLessThan(20)
+    // After a moment one is drawn at once, and so are a few.
+    vi.advanceTimersByTime(1_000)
+    drawings.length = 0
+    await hide(tasks.slice(0, 3), null)
+    expect(drawings).toEqual([299, 298, 297])
+  }
 })

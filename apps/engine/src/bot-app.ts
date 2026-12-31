@@ -28,7 +28,7 @@ import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
 import { timeOf } from './follow-ups.ts'
 import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
-import { APP, type AppThing, type Does, REQUESTS } from './in-their-place-table.ts'
+import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
@@ -62,6 +62,8 @@ import { quoted } from './whose-words.ts'
 const READ_LETTERS = 12_000
 const TEXT_LETTERS = 6_000
 const DID_LETTERS = 1_500
+/** So many hidden tasks are named to the check, for words like "show all that I hid". */
+const HIDDEN_NAMED = 40
 /** So much of what was there before stands in the log, so that it can be put back. */
 const BEFORE_LETTERS = 4_000
 /** Whole texts that these write over stand there whole, as their way back. */
@@ -80,6 +82,7 @@ export const INSTEAD: Partial<Record<Does, readonly string[]>> = {
   'chat.create': ['new_task'],
   'turn.stop': ['stop_task'],
   'turn.switch': ['switch_tasks'],
+  'chat.switchMany': ['switch_tasks'],
   'bot.switchBack': ['switch_tasks'],
   'bot.manage': ['manage_tasks'],
   'decision.answer': [ANSWER_TOOL],
@@ -226,16 +229,16 @@ export class BotApp {
     const work = this.#works[does] as ((turn: Turn, params: unknown, because: Because) => unknown) | undefined
     const before = await this.#before(turn, does, given)
     const access = isAccess(does, given) ? await this.#access(given as Params<'settings.set'>) : null
-    const known = access?.known ?? drops?.known
+    const known = access?.known ?? drops?.known ?? this.#known(does, given)
     const { result, because } = await this.#refusing(() =>
       this.#place.do(turn, does, given as never, {
+        known,
         ...(work ? { work: (because) => work(turn, given, because) } : {}),
         ...(before ? { before } : {}),
-        ...(known ? { known } : {}),
       }),
     )
     const told = access ? await this.#tellsAccess(turn, access.was) : ''
-    const said = safeJson(result ?? {}, cut)
+    const said = safeJson(heard(does, result) ?? {}, cut)
     const why = because.by === 'words' ? ' It is done because the owner asked for it.' : ''
     const what = said === '{}' ? '' : `\nWhat Vecdo has now:\n${untrusted(inLine(said, DID_LETTERS))}`
     return `Done.${why}${told}${before ? ` Before it was: ${inLine(before, 400)}.` : ''}${what}`
@@ -433,6 +436,11 @@ export class BotApp {
         const { label, pause } = (store.listAccounts().find(({ id }) => id === params.id) ?? {}) as Args
         return { label, pause }
       }
+      if (does === 'workspace.hide')
+        return (given as Params<'workspace.hide'>).workspaceIds.flatMap((id) => {
+          const { name, hiddenAt } = store.findWorkspace(id) ?? {}
+          return name ? [{ name, hidden: Boolean(hiddenAt) }] : []
+        })
       if (does === 'chat.rename') return { title: store.findChat(params.id)?.title }
       if (does === 'chat.renameMany')
         return (params as unknown as Params<'chat.renameMany'>).chats.map(({ id }) => store.findChat(id)?.title)
@@ -468,6 +476,38 @@ export class BotApp {
         `What stands there now is too long for the log (${said.length} letters), so it could not be given back. The owner changes it in the app: open the place for them.`,
       )
     return inLine(said, GIVEN_BACK.has(does) ? WHOLE_LETTERS : BEFORE_LETTERS)
+  }
+
+  /** What the check has to know besides, where neither the request nor how it was before says it. */
+  #known(does: Does, given: unknown): string[] {
+    if (does === 'workspace.archive' || does === 'workspace.archiveMany') {
+      const tasks =
+        does === 'workspace.archive'
+          ? [given as Params<'workspace.archive'>]
+          : (given as Params<'workspace.archiveMany'>).tasks
+      const unread = tasks.some(({ losing }) => losing === null)
+      const lost = tasks.some(({ losing }) => (losing?.length ?? 0) > 0)
+      return [
+        ...(unread ? ['Vecdo cannot read its folder, so it cannot say which files go for good with it.'] : []),
+        ...(lost ? ['The files in "losing" go for good: nothing brings them back.'] : []),
+        ...(does === 'workspace.archiveMany' &&
+        (given as Params<'workspace.archiveMany'>).tasks.some(({ open }) => open)
+          ? ['Those with "open" are not done: something in them still waits, runs or did not pass.']
+          : []),
+      ]
+    }
+    if (does !== 'workspace.hide') return []
+    const { workspaceIds } = given as Params<'workspace.hide'>
+    const others = this.#store
+      .listWorkspaces()
+      .filter(({ id, hiddenAt, archivedAt }) => hiddenAt && archivedAt === null && !workspaceIds.includes(id))
+      .map(({ name }) => JSON.stringify(inLine(name, 80)))
+    const more = others.length > HIDDEN_NAMED ? ` and ${others.length - HIDDEN_NAMED} more` : ''
+    return [
+      others.length > 0
+        ? `Other tasks that are hidden now, which it leaves so: ${others.slice(0, HIDDEN_NAMED).join(', ')}${more}`
+        : 'No other task is hidden now.',
+    ]
   }
 
   /** What a file of rules or notes says now. */
@@ -533,6 +573,13 @@ export class BotApp {
       throw error
     }
   }
+}
+
+/** What it hears of what was done: how many files keep a task, which `why` says, and never what an agent called them. */
+function heard(does: Does, result: unknown): unknown {
+  if (does !== 'workspace.archiveMany') return result
+  const { done, left } = result as Result<'workspace.archiveMany'>
+  return { done, left: left.map(({ losses: _, ...one }) => one) }
 }
 
 /** Whether it says how freely agents work in the projects, which Vecdo tells the user itself, before and after. */
@@ -605,7 +652,12 @@ const APP_PARAMS = {
 
 /** The params of a request in short, like `{ id: id, on: boolean, until?: time | null }`. */
 function needs(does: Does): string {
-  if (Object.hasOwn(methods, does)) return short(schemaOf(does as Method), '')
+  if (Object.hasOwn(methods, does)) {
+    const { ofApp = [] } = REQUESTS[does as Method] as Row<never>
+    const { properties = {}, ...schema } = schemaOf(does as Method)
+    const its = Object.entries(properties).filter(([name]) => !ofApp.includes(name))
+    return short({ ...schema, properties: Object.fromEntries(its) }, '')
+  }
   return short(z.toJSONSchema(APP_PARAMS[does as AppThing], { unrepresentable: 'any', io: 'input' }) as Json, '')
 }
 
@@ -719,7 +771,8 @@ const APP_SETTINGS: Record<string, string> = {
 export const PLACES = [...APP_PLACES, 'task', 'project', 'automation', 'settings'] as const
 
 const PLACE_NAMES: Record<(typeof APP_PLACES)[number], string> = {
-  ...{ new: 'a new conversation', accounts: 'Accounts', decisions: 'the Decision Box', aside: 'what was set aside' },
+  ...{ new: 'a new conversation', board: 'the Board', accounts: 'Accounts', decisions: 'the Decision Box' },
+  ...{ aside: 'what was set aside' },
   ...{ done: 'what was done without asking', automations: 'Automations', ideas: 'Ideas' },
 }
 

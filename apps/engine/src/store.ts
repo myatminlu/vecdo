@@ -111,6 +111,7 @@ import {
   unaskedTasks,
   type VecdoBot,
   VOICE_DEFAULTS,
+  type WasHidden,
   type Way,
   WORDS,
   type Woke,
@@ -151,6 +152,7 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
+import type { EndedPull } from './ended-pulls.ts'
 import { deciderLeaves, isLeftToAgent } from './instructions.ts'
 import { isKept } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
@@ -274,6 +276,8 @@ const BOT = 'vecdoBotState'
 /** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
 const AWAY = 'vecdoBotAway'
 const PULLS = 'vecdoBotPulls'
+/** The key of what became of the pull requests that ended, for whatever still links to them (ended-pulls.ts). */
+const ENDED_PULLS = 'endedPulls'
 /** The key of what the engine knows of the goals of Vecdo Bot and has told of them. */
 const GOALS = 'vecdoBotGoals'
 /** What the bot was told of what was left open, what the engine looks at after merges and releases, and what it waits for. */
@@ -637,6 +641,9 @@ export type StoppedByAgent = NonNullable<BotTask['stoppedBy']>
  */
 export type AnsweredBy = 'user' | 'vecdo' | 'decider' | 'bot'
 
+/** Who writes a message, when that is the user themselves, by whatever way. */
+const BY_THEM: ReadonlySet<TurnBy> = new Set<TurnBy>(['user', 'voice', 'correction'])
+
 /** Who writes a message: see `start` of the runner. */
 export type TurnBy =
   | 'user'
@@ -661,10 +668,41 @@ function monthStart(): number {
   return new Date(now.getFullYear(), now.getMonth()).getTime()
 }
 
+/**
+ * What is read of each chat for how it is now (`#withActivity`), prepared once: lists of hundreds of chats are read often,
+ * like each time that a task is hidden, and to build these anew for each chat took most of that time.
+ */
+function readsOfChat(db: ReturnType<typeof drizzle>) {
+  const chatId = sql.placeholder('chatId')
+  const { id: decisionId, title, category } = decisions
+  const isWaiting = and(eq(decisions.chatId, chatId), eq(decisions.status, 'waiting'))
+  return {
+    lastTurn: db.select().from(turns).where(eq(turns.chatId, chatId)).orderBy(desc(turns.createdAt)).limit(1).prepare(),
+    lastSeq: db
+      .select({ seq: max(events.seq) })
+      .from(events)
+      .where(eq(events.chatId, chatId))
+      .prepare(),
+    waiting: db
+      .select({ decisionId, title, category })
+      .from(decisions)
+      .where(isWaiting)
+      .orderBy(asc(decisions.createdAt))
+      .limit(1)
+      .prepare(),
+    asked: db
+      .select({ at: max(decisions.createdAt), answeredAt: max(decisions.answeredAt) })
+      .from(decisions)
+      .where(eq(decisions.chatId, chatId))
+      .prepare(),
+  }
+}
+
 /** All engine data. An event is on disk before anyone hears about it. */
 export class Store {
   readonly #sqlite: Database.Database
   readonly #db: ReturnType<typeof drizzle>
+  readonly #reads: ReturnType<typeof readsOfChat>
   readonly #listeners = new Set<(event: ChatEvent) => void>()
   /** What is kept for some chats, by the key of its row (`#ofChats`), read once: every list of chats asks for it. */
   readonly #kept = new Map<string, Record<string, unknown>>()
@@ -718,6 +756,7 @@ export class Store {
     this.#sqlite.pragma('foreign_keys = OFF')
     migrate(this.#db, { migrationsFolder: MIGRATIONS })
     this.#sqlite.pragma('foreign_keys = ON')
+    this.#reads = readsOfChat(this.#db)
     // No turn can be running yet, so these belong to an engine that died. One that the user had asked to pause is
     // paused, with what it waited for kept: after a restart, nothing goes on with it by itself.
     const { all, pausing } = this.getPause()
@@ -951,6 +990,16 @@ export class Store {
 
   setPulls(pulls: KnownPulls): void {
     this.#keep(PULLS, pulls)
+  }
+
+  /** The pull requests that were merged or closed, by the task that made them. */
+  getEndedPulls(): Record<string, EndedPull[]> {
+    const value = this.#db.select().from(settings).where(eq(settings.key, ENDED_PULLS)).get()?.value
+    return (value as Record<string, EndedPull[]> | undefined) ?? {}
+  }
+
+  setEndedPulls(pulls: Record<string, readonly EndedPull[]>): void {
+    this.#keep(ENDED_PULLS, pulls)
   }
 
   /** The goals of Vecdo Bot as the engine knows them. `null`: it never looked at them yet. */
@@ -2562,13 +2611,19 @@ export class Store {
       | 'manager'
       | 'automationId'
       | 'archivedAt'
+      | 'hiddenAt'
+      | 'hiddenNeeds'
     > & {
       leadChatId?: string | null
     },
   ): Workspace {
+    const main = workspace.leadChatId ? this.taskOf(workspace.leadChatId) : undefined
     const row = {
       ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, automationId: null },
       ...{ handedAt: null, handedUntil: null, keptAt: null, manager: null, createdAt: Date.now(), archivedAt: null },
+      // What a hidden main chat splits off would else come up by itself, without what it belongs to.
+      hiddenAt: main ? (this.findWorkspace(main)?.hiddenAt ?? null) : null,
+      hiddenNeeds: false,
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
@@ -2852,6 +2907,81 @@ export class Store {
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
+  }
+
+  /**
+   * Leaves tasks out of the lists, or shows them there again, see `workspace.hide`. The tasks of a main chat have the same
+   * time as it, by which they come back with it: one that the user hid by itself before stays hidden then. So no two
+   * requests have the same time, however soon one comes after the other, as when an Undo hides them again. `needs`: which
+   * of them need the user now, or were stopped by a problem (`TaskStates.heldUp`), which is kept with the time.
+   */
+  hideWorkspaces(
+    ids: readonly string[],
+    hidden: boolean,
+    needs = (_: readonly string[]): readonly string[] => [],
+  ): Workspace[] {
+    const { workspaceId: botId } = this.getBot()
+    if (hidden && botId && ids.includes(botId))
+      throw new RequestError('invalid', 'This is the chat of Vecdo Bot, which is no task.')
+    // One that was deleted meanwhile is in no list, and keeps none of the others.
+    const given = [...new Set(ids)].flatMap((id) => this.findWorkspace(id) ?? [])
+    const all = this.listWorkspaces()
+    const places = this.#places()
+    const below = Map.groupBy(all, ({ leadChatId }) => leadChatId && places.get(leadChatId))
+    const times = new Set(all.map(({ hiddenAt }) => hiddenAt))
+    let at = Date.now()
+    while (times.has(at)) at++
+    const changing = new Set<string>()
+    const change = ({ id, hiddenAt = null, archivedAt }: Workspace): void => {
+      if (changing.has(id) || archivedAt !== null || (!hidden && hiddenAt === null)) return
+      changing.add(id)
+      for (const one of below.get(id) ?? [])
+        if (one.hiddenAt === hiddenAt || (hidden && one.hiddenAt === null)) change(one)
+    }
+    given.forEach(change)
+    const held = hidden ? needs([...changing]) : []
+    this.#db
+      .update(workspaces)
+      .set({ hiddenAt: hidden ? at : null, hiddenNeeds: inArray(workspaces.id, held) })
+      .where(inArray(workspaces.id, [...changing]))
+      .run()
+    return [...changing].map((id) => {
+      const workspace = this.getWorkspace(id)
+      this.#changed({ kind: 'workspace', workspace })
+      return workspace
+    })
+  }
+
+  /**
+   * Gives tasks back how they were hidden, as an Undo does: each since when it was, by which it comes back with its main
+   * chat or stays by itself, and with what the user knew of it then. Nothing goes along with them.
+   */
+  hideAsBefore(was: readonly WasHidden[]): Workspace[] {
+    const { workspaceId: botId } = this.getBot()
+    const now = Date.now()
+    const changed: string[] = []
+    this.#db.transaction((tx) => {
+      for (const { workspaceId: id, hiddenAt: at, hiddenNeeds = false } of was) {
+        const task = this.findWorkspace(id)
+        if (!task || task.archivedAt !== null || id === botId) continue
+        // Never later than now: what comes to need the user from now on is always newer.
+        const hiddenAt = at && Math.min(at, now)
+        const how = { hiddenAt, hiddenNeeds: hiddenAt !== null && hiddenNeeds }
+        if ((task.hiddenAt ?? null) === how.hiddenAt && (task.hiddenNeeds ?? false) === how.hiddenNeeds) continue
+        tx.update(workspaces).set(how).where(eq(workspaces.id, id)).run()
+        changed.push(id)
+      }
+    })
+    return changed.map((id) => {
+      const workspace = this.getWorkspace(id)
+      this.#changed({ kind: 'workspace', workspace })
+      return workspace
+    })
+  }
+
+  /** The user writes in a task themselves, so it is not what they want out of sight any more. */
+  #inUse(id: string): void {
+    if (this.getWorkspace(id).hiddenAt) this.hideWorkspaces([id], false)
   }
 
   /** Adds what the programs of a task did with hosts since the last time (network.ts). */
@@ -3314,32 +3444,19 @@ export class Store {
       .run()
   }
 
+  /** `isLed` and `botId`: which chats Vecdo Bot leads, and its own one, where many are asked. */
   #withActivity(
     { continues, titledAt: _, context: own, outside: _o, outsideByBot: _b, ...chat }: typeof chats.$inferSelect,
     isLed?: (chatId: string) => boolean,
+    botId = this.getBot().chatId,
   ): Chat {
     const context = own && { usedTokens: own.usedTokens, windowTokens: own.windowTokens, at: own.at }
-    const ofChat = eq(turns.chatId, chat.id)
-    const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get() ?? null
-    const last = this.#db
-      .select({ seq: max(events.seq) })
-      .from(events)
-      .where(eq(events.chatId, chat.id))
-      .get()
+    const chatId = chat.id
+    const lastTurn = this.#reads.lastTurn.get({ chatId }) ?? null
+    const last = this.#reads.lastSeq.get({ chatId })
     // Only the running turn can wait. A turn that ends drops what it waited for.
-    const { id: decisionId, title, category } = decisions
-    const waiting = this.#db
-      .select({ decisionId, title, category })
-      .from(decisions)
-      .where(and(eq(decisions.chatId, chat.id), eq(decisions.status, 'waiting')))
-      .orderBy(asc(decisions.createdAt))
-      .limit(1)
-      .get()
-    const asked = this.#db
-      .select({ at: max(decisions.createdAt), answeredAt: max(decisions.answeredAt) })
-      .from(decisions)
-      .where(eq(decisions.chatId, chat.id))
-      .get()
+    const waiting = this.#reads.waiting.get({ chatId })
+    const asked = this.#reads.asked.get({ chatId })
     const status: ChatStatus = !lastTurn
       ? 'new'
       : lastTurn.status === 'running' && waiting
@@ -3351,7 +3468,7 @@ export class Store {
       ...{ path: continues.path, updatedAt: continues.updatedAt },
     }
     // Only for the one chat that needs it, because it reads the events of the turn.
-    const isBot = lastTurn !== null && chat.id === this.getBot().chatId
+    const isBot = lastTurn !== null && chatId === botId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
     const lined = this.#lined.get(chat.id)
     const chosen = lastTurn && this.#chosenStill(lastTurn, isLed)
@@ -3380,6 +3497,7 @@ export class Store {
       led ??= this.ledChats()
       return led.has(chatId)
     }
+    const { chatId: botId } = this.getBot()
     return this.#db
       .select()
       .from(chats)
@@ -3388,7 +3506,7 @@ export class Store {
       )
       .orderBy(asc(chats.createdAt))
       .all()
-      .map((chat) => this.#withActivity(chat, isLed))
+      .map((chat) => this.#withActivity(chat, isLed, botId))
   }
 
   /** The tasks with a chat whose id begins so: one, when it is enough of an id. Without reading how each chat is. */
@@ -3605,12 +3723,13 @@ export class Store {
     })
     // Whoever started it said with what, so what was chosen for it is used up.
     this.#keepChosen(chatId, null)
-    if (by === 'user' || by === 'voice' || by === 'correction') this.#byHand(chatId, accountId, goesOn !== accountId)
+    if (BY_THEM.has(by)) this.#byHand(chatId, accountId, goesOn !== accountId)
     // Nobody chose this key for it. Of a new task whoever makes it says how it came to its key.
     else if (before && goesOn !== accountId && this.getAccount(accountId).kind === 'key')
       this.setKeyCame(chatId, accountId, 'itself')
     this.#publish(record)
     this.#chatChanged(chatId)
+    if (BY_THEM.has(by)) this.#inUse(workspaceId)
     if (by !== 'bot' && chatId !== this.getBot().chatId) this.#projectUsed(this.getWorkspace(workspaceId).projectId)
     return turn
   }
@@ -3670,6 +3789,7 @@ export class Store {
     const rests = this.#restsAfter({ id: turnId, chatId: record.chatId }, record.event, record.seq)
     this.#publish(record)
     if (rests) this.#chatChanged(record.chatId)
+    if (BY_THEM.has(by)) this.#inUse(this.getChat(record.chatId).workspaceId)
     return this.findTurn(turnId) ?? null
   }
 

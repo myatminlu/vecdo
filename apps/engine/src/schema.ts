@@ -202,6 +202,10 @@ export const workspaces = sqliteTable(
     createdAt: integer('created_at').notNull(),
     /** Since when it is archived: out of the sidebar, its folder removed, what it had kept in the backups. */
     archivedAt: integer('archived_at'),
+    /** Since when the lists leave it out, as the user asked. Nothing of it stops, moves or goes. */
+    hiddenAt: integer('hidden_at'),
+    /** Whether it needed the user then, or a problem had stopped it: they knew, so only what is newer comes up. */
+    hiddenNeeds: integer('hidden_needs', { mode: 'boolean' }).notNull().default(false),
     /** Since when it is deleted, with its chats. The rows stay for what its turns cost, their events go. */
     deletedAt: integer('deleted_at'),
   },

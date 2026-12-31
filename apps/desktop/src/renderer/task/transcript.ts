@@ -233,7 +233,7 @@ export type Block =
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
   /**
    * In the chat of Vecdo Bot: that nothing goes on in a goal any more, and what came out of one. How each stands now, with
-   * its steps, is at the end of the chat (GoalCards.tsx).
+   * its steps, is beside the chat (GoalCards.tsx).
    */
   | ({ type: 'goal'; key: string } & Omit<GoalSaid, 'type'>)
   /** In the chat of Vecdo Bot: what it asks of the app itself, because the user wrote so. */

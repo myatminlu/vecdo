@@ -35,7 +35,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.count[data-tone="done"] {
+.count[data-done] {
   color: var(--status-done);
 }
 
@@ -50,10 +50,6 @@
 /* The name of the main chat takes only its own room, so that the mark of the bot stands right after it. */
 .main .name {
   flex: 0 1 auto;
-}
-
-.dot {
-  composes: dot from "./Board.module.css";
 }
 
 .tasks {
