@@ -383,14 +383,14 @@ test('what needs the user stands first, then what works, and what they put off i
   ]
   const { holder, again } = draw(cards(goals))
   expect(titles(holder)).toEqual(['Needs', 'Waits'])
-  const off = button('2 put off by you', holder)
+  const off = button('2 put off', holder)
   expect(off.getAttribute('aria-expanded')).toBe('false')
   click(off)
   expect(titles(holder)).toEqual(['Needs', 'Waits', 'Later', 'Much later'])
   // As they left it, also when what they put off goes on again.
   again(cards([...goals.slice(2), stands('works', 'Works on it', {}, 'Later')]))
   expect(titles(holder)).toEqual(['Needs', 'Later', 'Much later'])
-  click(button('1 put off by you', holder))
+  click(button('1 put off', holder))
   expect(titles(holder)).toEqual(['Needs', 'Later'])
 })
 
@@ -442,7 +442,7 @@ test('many goals are one line together, which counts how they stand, and what th
   const off = stands('off', 'Put off by you', {}, 'Five')
   localStorage.clear()
   expect(draw(cards([...goals.slice(0, 2), off])).holder.querySelectorAll('button')).toHaveLength(3)
-  expect(marks(draw(cards([...goals, off])).holder).at(-1)).toBe('Put off by you: 1')
+  expect(marks(draw(cards([...goals, off])).holder).at(-1)).toBe('Put off: 1')
 })
 
 test('the keys go to the line for all goals with the goal that goes under it, and are never taken from elsewhere', () => {

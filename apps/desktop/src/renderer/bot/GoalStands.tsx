@@ -96,7 +96,7 @@ export function StandsLine({
   )
 }
 
-/** The goals that the user put off, behind one line: nothing of them needs anybody now. */
+/** The goals that were put off, behind one line: nothing of them needs anybody now. That the user did it, the bot says. */
 export function PutOff({
   count,
   open,
@@ -112,7 +112,7 @@ export function PutOff({
     <>
       <button type="button" className={styles.off} aria-expanded={open} data-shows onClick={() => onOpen(!open)}>
         <StandsMark is="off" says="" />
-        {count} put off by you
+        {count} put off
         <span className={styles.chevron}>
           <Icon src={iconChevronRight} size={12} />
         </span>

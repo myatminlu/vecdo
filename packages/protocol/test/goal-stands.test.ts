@@ -111,6 +111,10 @@ test('what goes on meanwhile, what else needs somebody and what comes next stand
     '“The tests” needs a look too · meanwhile “The page” goes on',
   )
   expect(rest('look', 'Failed', { also: { step: 'The tests', of: 2 } })).toBe('“The tests” and 1 more need you too')
+  // Of a step in which something works all the same, only a part of it failed.
+  expect(rest('works', 'Works on it', { also: { step: 'The tests', of: 1 }, works, next: 'The footer' })).toBe(
+    'Something in “The tests” needs a look · then “The footer”',
+  )
 })
 
 test('what needs the user comes first, then what works, and what was put off comes last', () => {

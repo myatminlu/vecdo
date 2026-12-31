@@ -470,11 +470,12 @@ export class VecdoBot implements BotWakes {
 
   /**
    * Its goals for the bot itself. While it looks at them nobody else is told that nothing goes on there, but it has to hear
-   * that, so that it goes on or says why before the user is called.
+   * that, so that it goes on or says why before the user is called. Nor does it begin anew with each sleep of the computer
+   * and each start of the engine, or it would be woken for the same thing after every one of them.
    */
   #goalsForBot(tasks: BotTask[] = []): BotGoal[] {
     const now = this.#now()
-    return this.#goals.board(this.notes.todo, tasks, { ...this.#goalsKnown(now), busy: false }, now)
+    return this.#goals.board(this.notes.todo, tasks, { ...this.#goalsKnown(now), busy: false, awakeSince: 0 }, now)
   }
 
   /** When the first limit of its own logins resets. `null`: nobody knows. */

@@ -174,6 +174,11 @@ test('what a step waits for stands on its card and calls nobody, and what has co
   expect(heard).toContain('so go on with them: "Print the posters" (Its time has come)')
   expect(heard).toContain('No task here has #41, so Vecdo looks for it only with wake_me_when')
   expect(await lineOf(world)).toBe('Needs you: “Choose the prices” · as Vecdo Bot wrote')
+  // Of two steps with the same words nobody can tell which one waits.
+  const noon = { at: localTime(Date.now() + 3 * HOUR), why: 'Open it.', step: 'Open the sale' }
+  await tell('Twice.', todo('- [ ] Open the sale', '- [ ] Open the sale'))
+  expect(await tell('At noon.', tool('wake_me_when', noon))).toContain('Several open steps of your todo list have')
+  expect((await get()).board.waits).toEqual([])
 
   expect(await tell('The prices are fine.', todo('- [ ] Open the sale', '- [ ] Close it (put off)'))).toMatch(
     /with how each step really stands\.$/,
@@ -276,4 +281,21 @@ test('the bot hears that nobody knows why nothing goes on, and says it before th
   await pass(60)
   expect([goalsIn(chat.events).length, wakesOf().length]).toEqual([1, 2])
   expect((await get()).goalNews?.title).toBe('Vecdo Bot: 1 goal needs a look')
+})
+
+test('a start of the engine is no reason to ask the bot once more why nothing goes on', async () => {
+  const { tell, clock, botInputs, wakesOf, restart } = await setup({ delays })
+  await tell('Plan the sale.', todo('- [ ] Open it when the prices are in'))
+  const heard = () => botInputs().filter(({ text }) => text.includes(NOT_SAID)).length
+  clock.ahead += 35 * MINUTE
+  await vi.waitFor(() => expect(heard()).toBe(1), PATIENTLY)
+  await settled()
+  for (let n = 0; n < 3; n++) {
+    clock.ahead += 35 * MINUTE
+    await restart()
+    await settled()
+    clock.ahead += 25 * MINUTE
+    await settled()
+  }
+  expect([wakesOf().length, heard()]).toEqual([1, 1])
 })

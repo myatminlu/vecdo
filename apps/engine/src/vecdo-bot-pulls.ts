@@ -189,9 +189,17 @@ export class BotPulls {
       })
   }
 
-  /** The one that is shown for each task, also of those that were put away since, each with since when it is so. */
+  /**
+   * The one that is shown for each task, and in `others` all else that is known of it, also of those that were put away
+   * since, each with since when it is so.
+   */
   known(): KnownPulls {
-    return { list: [...this.#known.values()].flatMap((pulls) => shownOf(pulls) ?? []), silent: this.#silent }
+    const all = [...this.#known.values()].map(inOrder)
+    return {
+      list: all.flatMap(([shown]) => shown ?? []),
+      others: all.flatMap(([, ...others]) => others),
+      silent: this.#silent,
+    }
   }
 
   /** All that is known of one task, the one that is shown for it first. */
@@ -329,9 +337,7 @@ export class BotPulls {
 
   /** Writes down what is known. */
   #keep(): void {
-    const shown = this.known()
-    const rest = [...this.#known.values()].flat().filter((pull) => !shown.list.includes(pull))
-    this.#store.setPulls({ ...shown, others: rest })
+    this.#store.setPulls(this.known())
   }
 
   /**

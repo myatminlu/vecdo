@@ -646,6 +646,10 @@ export class BotTools {
       throw new BotRefused(
         `No open step of your todo list has the words "${inLine(words, 80)}". Write it there first, or leave step out.`,
       )
+    if (step === 'several')
+      throw new BotRefused(
+        `Several open steps of your todo list have the words "${inLine(words, 80)}". Name the one with the id of its task behind it, or write them so that each says something else.`,
+      )
     const asked = await this.#waitFor(args, text)
     const added = await waits.add(asked, why, this.#now(), step?.id).catch((error: unknown) => {
       throw new BotRefused(

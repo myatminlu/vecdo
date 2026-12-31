@@ -1,4 +1,5 @@
-import { type AccountInfo, type GoalStands, goalStandsLine, stepStandsLine } from '@vecdo/protocol'
+import { randomUUID } from 'node:crypto'
+import { type AccountInfo, type GoalStands, goalStandsLine, stepStandsLine, type TurnEvent } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { BotGoals, type GoalsKnown } from '../src/bot-goals.ts'
 import type { Wait } from '../src/bot-waits.ts'
@@ -11,6 +12,8 @@ import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, NOW, REPO, says, setu
 
 const PASSED = [check('test', true), FINISHED]
 const FAILED = [check('test', false), FINISHED]
+/** Its agent waits for a command in the background. */
+const RESTS: TurnEvent = { type: 'jobs', jobs: [{ id: 'ci', title: 'CI', since: 1 }], waiting: true }
 
 function world(parts: Partial<GoalsKnown> = {}) {
   const base = setup()
@@ -32,8 +35,11 @@ function world(parts: Partial<GoalsKnown> = {}) {
   store.changeSettings({ vecdoBot: { logins: [accountId], keep: 0 } } as never)
   const all = states({ stands: (id) => known.stands(id) })
   const known: GoalsKnown = {
+    // One for each task is shown, an open one before those that ended (vecdo-bot-pulls.ts).
     get pulls() {
-      return { list: github.list, silent: github.silent }
+      const inOrder = github.list.toSorted((a, b) => Number('endedAt' in a) - Number('endedAt' in b))
+      const list = inOrder.filter((pull, n) => inOrder.findIndex((one) => one.workspaceId === pull.workspaceId) === n)
+      return { list, others: github.list.filter((pull) => !list.includes(pull)), silent: github.silent }
     },
     askedAt: () => clock.now,
     stands: () => null,
@@ -67,6 +73,7 @@ function world(parts: Partial<GoalsKnown> = {}) {
       look()[0]?.steps.map(({ now }) => (now?.stands ? stepStandsLine(now.stands, clock.now) : (now?.what ?? ''))),
     /** The same for who does not know that. */
     stepsAre: () => look()[0]?.steps.map(({ now }) => now?.is),
+    whats: () => look()[0]?.steps.map(({ now }) => now?.what),
     opens: () => look()[0]?.now?.stands?.opens ?? null,
     /** Whether the bot is asked why nothing goes on there, before the user is called. */
     asksTheBot: () => look().map(lacksReason)[0],
@@ -80,8 +87,9 @@ function world(parts: Partial<GoalsKnown> = {}) {
     },
     news: () => store.getGoals()?.news ?? null,
     waits: (wait: Omit<Wait, 'id' | 'since' | 'why'>, step: string) => {
-      const id = goals.stepOf(step)?.id
-      if (!id) throw new Error(`There is no step ${step}`)
+      const found = goals.stepOf(step)
+      if (!found || found === 'several') throw new Error(`There is no such step: ${step}`)
+      const { id } = found
       store.setWaits([{ id: 'a1b2c3d4', since: clock.now, why: 'Look at it', ...wait, steps: [id] }])
       return id
     },
@@ -168,7 +176,10 @@ test('a mark never hides what the engine sees of the task: that it failed, works
 
     // Nor does it keep quiet that another step failed.
     write('# Shop', `- [ ] The tests (${id(red)})`, `- [ ] The rest (${mark})`)
-    expect(line()?.[0]).toBe('Needs a look: “The tests” · finished, but its last checks did not pass')
+    expect([told(), line()?.[0]]).toEqual([
+      [],
+      'Needs a look: “The tests” · finished, but its last checks did not pass',
+    ])
     pass(HOUR)
     expect(asksTheBot()).toBe(false)
     expect([mark, told()]).toEqual([
@@ -597,8 +608,8 @@ test('a main chat says what the first of its tasks needs, and its own trouble be
   write('# Shop', `- [ ] All of it (${id(main)})`)
   const broke = turn(a.chatId, failed('invalid', 'No such model'))
   const works = turn(b.chatId)
-  // One that failed is its main chat's to see to while another one works.
-  expect(line()).toEqual(['Works on “All of it”'])
+  // One that failed is its main chat's to see to while another one works, and is told all the same.
+  expect(line()).toEqual(['Works on “All of it”', 'Something in “All of it” needs a look'])
   pass(HOUR)
   expect(told()).toEqual([])
   store.append(works, FINISHED)
@@ -607,7 +618,7 @@ test('a main chat says what the first of its tasks needs, and its own trouble be
   // What needs the user stands before that, and opens where they answer it.
   turn(c.chatId, ...PASSED)
   pull(c.workspaceId, 14, 'green')
-  expect([line(), steps()]).toEqual([['Needs you: merge #14'], ['Merge #14']])
+  expect([line(), steps()]).toEqual([['Needs you: merge #14', '“All of it” needs a look too'], ['Merge #14']])
   turn(a.chatId, ...PASSED)
   turn(b.chatId, ...PASSED)
   expect(line()).toEqual(['Needs you: merge #14'])
@@ -718,4 +729,262 @@ test('who does not know the line yet still sees what failed, what waits and what
   pass(HOUR)
   expect(goal()?.stands).toMatchObject({ is: 'needs', what: 'Failed, and asks you', detail: 'Which model?' })
   expect(stepsAre()).toEqual(['stuck'])
+})
+
+test('what waits for a pull request that failed needs a look too, and never just waits', () => {
+  const { did, turn, pull, write, line, steps, opens, told, id, pass, store } = world()
+  const [one, two] = [did('Header', ...PASSED), did('Footer', ...PASSED)]
+  const first = pull(one.workspaceId, 12, 'red', { branch: 'vecdo/header' })
+  pull(two.workspaceId, 13, 'green', { base: 'vecdo/header' })
+  const both = ['# Shop', `- [ ] The header (${id(one)})`, `- [ ] The footer (${id(two)})`]
+  write(...both)
+  const header = 'Needs a look: “The header” · finished, but the checks of its pull request #12 failed'
+  expect(line()).toEqual([header])
+  expect(steps()?.[1]).toBe('#13 goes in after #12: checks failed on #12')
+  pass(HOUR)
+  expect(told()).toEqual([`stuck: Nothing has gone on here for 1 h. ${header}.`])
+
+  // Also where the first one is of no step of this goal, and whoever waits for that one alone.
+  const footer = () => {
+    write('# Shop', `- [ ] The footer (${id(two)})`)
+    return line()?.[0]
+  }
+  expect(footer()).toBe('Needs a look: “The footer” · #13 goes in after #12: checks failed on #12')
+  expect(opens()).toEqual({ kind: 'task', workspaceId: one.workspaceId })
+  Object.assign(first, { state: 'green', conflicts: true })
+  expect(footer()).toBe('Needs a look: “The footer” · #13 goes in after #12: #12 has conflicts')
+  Object.assign(first, { conflicts: undefined })
+  expect(footer()).toBe('Needs you: merge #12')
+  // Nobody finishes the first one, so that this one waits for it says nothing.
+  Object.assign(first, { draft: true })
+  expect(footer()).toBe('Next: “The footer” · #13 goes in after #12: #12 is a draft')
+  pass(MINUTE)
+  write('# Shop', '- [ ] Write them (waits: #12)')
+  expect(line()).toEqual(['Next: “Write them” · waits for #12: #12 is a draft'])
+  pass(HOUR)
+  const draft = 'Needs a look: “Write them” · waits for #12: #12 is a draft, and nothing has gone on since'
+  expect(told()).toEqual([`stuck: Nothing has gone on here for 1 h. ${draft}.`])
+  // Its agent works on it again, or it waits for the user there.
+  const works = turn(one.chatId)
+  expect([footer(), told()]).toEqual(['“The footer” waits · #13 goes in after #12', []])
+  pass(DAY)
+  expect(told()).toEqual([])
+  store.append(works, { type: 'turn.stopped', by: 'user' })
+  expect(footer()).toBe('“The footer” waits · #13 goes in after #12')
+})
+
+test('what goes on by itself at a time hides nothing that failed or needs the user beside it', () => {
+  const failure = 'Needs a look: “It” · finished, but its last checks did not pass'
+  for (const [does, words] of [
+    [FAILED, `stuck: Nothing has gone on here for 51 min. ${failure}.`],
+    [PASSED, 'needs: Nothing has gone on here for 51 min. Needs you: merge #12.'],
+  ] as const) {
+    const { store, accountId, did, pull, write, line, told, pass, id, clock } = world()
+    const limit = did('Search', failed('limit', 'You have hit your limit'))
+    store.append(limit.turn, { type: 'turn.waits', accountId, until: NOW + 6 * DAY })
+    const it = did('It', ...does)
+    if (does === PASSED) pull(it.workspaceId, 12, 'green')
+    write('# Shop', `- [ ] The search (${id(limit)})`, `- [ ] It (${id(it)})`)
+    pass(49 * MINUTE)
+    expect(told()).toEqual([])
+    pass(2 * MINUTE)
+    expect([told(), line()?.[0]]).toEqual([[words], words.replace(/^.*? min\. (.*)\.$/, '$1')])
+    pass(5 * DAY)
+    expect(told()).toEqual([])
+    expect(clock.now).toBeLessThan(NOW + 6 * DAY)
+  }
+  // What the task itself has asked them calls them no second time, also not for what failed beside it.
+  const { did, write, line, told, pass, id, handOver, clock, store } = world()
+  const asked = did('Asks', says([asks('Which runner?', 'Vitest', 'Jest')]), FINISHED)
+  const red = did('Red', ...FAILED)
+  write('# Shop', `- [ ] The runner (${id(asked)})`, `- [ ] The tests (${id(red)})`)
+  pass(DAY)
+  expect([told(), line()]).toEqual([[], ['Needs you: answer “Which runner?”', '“The tests” needs a look too']])
+  // While nobody asks them, it has called nobody.
+  handOver()
+  pass(HOUR)
+  expect(told()).toEqual([expect.stringMatching(/^needs: .* Needs you: answer “Which runner\?”\.$/)])
+  expect(store.unaskedChats(clock.now).has(asked.chatId)).toBe(true)
+})
+
+test('a task that has two pull requests is known by both, and one that was put away is not asked about any more', () => {
+  const { store, did, pull, write, line, steps, id, clock, pass, told } = world()
+  const one = did('Header', ...PASSED)
+  pull(one.workspaceId, 12, 'merged')
+  pull(one.workspaceId, 14, 'green')
+  write('# Docs', '- [ ] Write them (waits: #12)', `- [ ] The header (${id(one)})`)
+  expect(steps()).toEqual(['#12 was merged', 'Merge #14'])
+  // Its task is put away while #14 is open: what GitHub said last of that stays so for ever.
+  store.archiveWorkspace(one.workspaceId, clock.now)
+  write('# Docs', '- [ ] Write them (waits: #14)')
+  expect(line()).toEqual(['“Write them” waits for #14 · as Vecdo Bot wrote'])
+  const two = did('Footer', ...PASSED)
+  pull(one.workspaceId, 14, 'red', { branch: 'vecdo/header' })
+  pull(two.workspaceId, 15, 'green', { base: 'vecdo/header' })
+  write('# Docs', `- [ ] The footer (${id(two)})`)
+  expect(line()).toEqual(['Needs you: merge #15'])
+  write('# Docs', '- [ ] Write them (waits: #14)')
+  pass(31 * DAY)
+  expect(line()).toEqual(['Needs a look: “Write them” · has waited a month for #14'])
+  expect(told()).toHaveLength(1)
+  pull(one.workspaceId, 14, 'merged')
+  expect(line()).toEqual(['Next: “Write them” · #14 was merged'])
+})
+
+test('what is over, and when the bot looks again, hide nothing that the engine sees of the task', () => {
+  const { store, did, turn, pull, write, waits, came, line, id, opens, clock, pass } = world()
+  const [old, one] = [did('Old', ...PASSED), did('Header', ...PASSED)]
+  pull(old.workspaceId, 11, 'merged')
+  const url = `https://github.com/${REPO}/pull/13`
+  pull(one.workspaceId, 13, 'green')
+  const step = (mark: string) => `- [ ] The header (${id(one)})${mark}`
+  const lineOf = (mark: string) => {
+    write('# Shop', step(mark))
+    return line()?.[0]
+  }
+  // What it waited for came, and it was the bot's to go on: the work was done, and now it waits for its merge.
+  expect(lineOf(' (waits: #11)')).toBe('Needs you: merge #13')
+  expect(lineOf(' (waits: 2026-12-01)')).toBe('Needs you: merge #13')
+  expect(lineOf(' (waits: account)')).toBe('Needs you: merge #13')
+  expect(lineOf(' (waits: owner)')).toBe('Needs you: merge #13')
+  expect(opens()).toEqual({ kind: 'pull', number: 13, url })
+  // What holds the step up itself, the bot may say.
+  expect(lineOf(' (waits: 2027-01-05)')).toBe('“The header” waits until Tuesday · as Vecdo Bot wrote')
+  expect(lineOf(' (put off)')).toBe('Put off by you · as Vecdo Bot wrote')
+  lineOf('')
+  const reminder = waits({ for: { at: NOW + 8 * HOUR } }, 'The header')
+  expect(line()?.[0]).toBe('Needs you: merge #13')
+  came(reminder, 'Its time has come')
+  expect(line()?.[0]).toBe('Needs you: merge #13')
+
+  // A task without one: the reminder says when it goes on, but where the bot says that it waits for the user.
+  const docs = did('Docs', ...PASSED)
+  const written = (mark: string) => {
+    write('# Docs', `- [ ] Write them (${id(docs)})${mark}`)
+    return line()?.[0]
+  }
+  written('')
+  const at = waits({ for: { at: NOW + 8 * HOUR } }, 'Write them')
+  expect(written('')).toBe('“Write them” goes on by itself at 4:00 pm · as planned')
+  expect(written(' (waits: owner)')).toBe('Needs you: “Write them” · as Vecdo Bot wrote')
+  expect(written(' (put off)')).toBe('Put off by you · as Vecdo Bot wrote')
+  expect(written(' (waits: #11)')).toBe('“Write them” goes on by itself at 4:00 pm · as planned')
+  written('')
+  clock.now += MINUTE
+  came(at, 'Its time has come')
+  expect(line()?.[0]).toBe('Next: “Write them” · its time has come')
+  // Its task did something after that, so what stands there is how that ended.
+  turn(docs.chatId, ...PASSED)
+  expect(line()?.[0]).toBe('Next: “Write them” · its task ended')
+  expect(written(' (waits: #11)')).toBe('Next: “Write them” · its task ended')
+  expect(store.getWaits()).toEqual([])
+  // What it still waits for is not over, whatever its task did since, and whether nobody goes on there or not.
+  const draft = pull(old.workspaceId, 16, 'green', { draft: true })
+  pass(HOUR)
+  turn(docs.chatId, ...PASSED)
+  expect(written(' (waits: #16)')).toBe('Next: “Write them” · waits for #16: #16 is a draft')
+  expect(lineOf(' (waits: #16)')).toBe('Next: “The header” · waits for #16: #16 is a draft')
+  Object.assign(draft, { draft: undefined, state: 'running' })
+  expect(lineOf(' (waits: #16)')).toBe('“The header” waits for #16')
+})
+
+test('a step that only stands in the place of another one does not wait for what that one waited for', () => {
+  const { write, waits, came, line, steps } = world()
+  write('# Sale', '- [ ] Turn the prices back', '- [ ] Tell them')
+  const step = waits({ for: { at: NOW + 8 * HOUR } }, 'Turn the prices back')
+  // The same one in other words.
+  write('# Sale', '- [ ] Turn the prices back, all of them', '- [ ] Tell them')
+  expect(line()?.[0]).toBe('“Turn the prices back, all of them” goes on by itself at 4:00 pm · as planned')
+  write('# Sale', '- [ ] Put up a banner', '- [ ] Tell them')
+  expect([line()?.[0], steps()]).toEqual(['Next: “Put up a banner”', ['Not started', 'Not started']])
+  came(step, 'Its time has come')
+  expect(line()?.[0]).toBe('Next: “Put up a banner”')
+})
+
+test('a command that says nothing any more holds back no word of what failed beside it', () => {
+  const { did, task, turn, write, line, told, pass, id, clock, quiet } = quietWorld()
+  const red = did('Red', ...FAILED)
+  const waits = task('Waits')
+  const { id: rests } = turn(waits.chatId, RESTS)
+  write('# Shop', `- [ ] The deploy (${id(waits)})`, `- [ ] The tests (${id(red)})`)
+  const look = 'Needs a look: “The tests” · finished, but its last checks did not pass'
+  pass(HOUR)
+  expect([line(), told()]).toEqual([[look, 'Meanwhile “The deploy” goes on'], []])
+  quiet.set(rests, clock.now)
+  pass(51 * MINUTE)
+  expect(line()).toEqual([look, 'Meanwhile “The deploy” works, but nothing moved in it for a while'])
+  expect(told()).toEqual([`stuck: Nothing has gone on here for 51 min. ${look}.`])
+})
+
+test('what the user paused calls nobody: an account that a step waits for, and a limit that resets meanwhile', () => {
+  const { store, accountId, did, write, line, opens, told, pass, id, clock, news } = world()
+  const wait = () => {
+    write('# Docs', '- [ ] Write them (waits: account Saya)')
+    return line()?.[0]
+  }
+  store.pauseAccount(accountId, { from: clock.now, until: null })
+  expect([wait(), opens()]).toEqual(['Paused: “Write them” · you paused “Saya”', { kind: 'accounts' }])
+  pass(DAY)
+  expect([told(), news()]).toEqual([[], null])
+  store.pauseAccount(accountId, { from: clock.now, until: clock.now + 6 * HOUR })
+  expect([wait(), opens()]).toEqual(['“Write them” goes on by itself at 2:00 pm · the pause of “Saya” ends', null])
+  store.pauseAccount(accountId, null)
+
+  // Everything is paused, and the limit of a task resets meanwhile: that is not late.
+  const one = did('Search', failed('limit', 'You have hit your limit'))
+  store.append(one.turn, { type: 'turn.waits', accountId, until: clock.now + HOUR })
+  write('# Docs', `- [ ] The search (${id(one)})`)
+  store.setPause({ all: clock.now, pausing: {} })
+  pass(DAY)
+  expect([line(), told()]).toEqual([['Paused: “The search” · you paused everything, until you resume it'], []])
+  store.setPause({ all: null, pausing: {} })
+  expect(line()).toEqual(['Needs you: “The search” · still waits at a limit that should have reset'])
+})
+
+test('that an account can be used again moves its goal once, and a goal that stands still after that is told again', () => {
+  const { accountId, account, write, line, told, pass, asksTheBot } = world()
+  account(accountId, { signedIn: false })
+  write('# Docs', '- [ ] Write them (waits: account Saya)')
+  pass(51 * MINUTE)
+  expect(told()).toEqual(['needs: Nothing has gone on here for 51 min. Needs you: “Saya” is not signed in.'])
+  pass(DAY)
+  account(accountId, { signedIn: true })
+  expect([told(), line()]).toEqual([[], ['Next: “Write them” · “Saya” can be used again']])
+  for (let n = 0; n < 9; n++) {
+    pass(5 * MINUTE)
+    expect(told()).toEqual([])
+  }
+  expect(asksTheBot()).toBe(true)
+  pass(6 * MINUTE)
+  const look = 'Needs a look: “Write them” · “Saya” can be used again, and nothing has gone on since'
+  expect(told()).toEqual([`stuck: Nothing has gone on here for 51 min. ${look}.`])
+  pass(DAY)
+  expect(told()).toEqual([])
+})
+
+test('who does not know the line reads what the user has to do as a whole phrase', () => {
+  const { did, write, whats, id } = world()
+  const asked = did('Asks', says([asks('Which runner?', 'Vitest', 'Jest')]), FINISHED)
+  const hands = did('Hands', says([{ text: 'Buy the domain', waits: true }]), FINISHED)
+  const red = did('Red', failed('invalid', 'No such model'))
+  write(
+    ...['# Shop', `- [ ] The runner (${id(asked)})`, `- [ ] The domain (${id(hands)})`],
+    ...[`- [ ] The model (${id(red)})`, '- [ ] The colours (waits: owner)'],
+  )
+  expect(whats()).toEqual(['Answer “Which runner?”', 'Do “Buy the domain”', 'Failed', 'Waits for you'])
+})
+
+test('a step that the bot names is one alone, by its words or with the id of its task', () => {
+  const { store, did, write, id } = world()
+  const [one, two] = [did('A', ...PASSED), did('B', ...PASSED)]
+  write('# Shop', `- [ ] Test it well (${id(one)})`, `- [ ] Test it well (${id(two)})`, '- [ ] Send it to the shops')
+  const goals = new BotGoals(store)
+  expect([goals.stepOf('Test it well'), goals.stepOf('Test it'), goals.stepOf(randomUUID())]).toEqual([
+    ...['several', null, null],
+  ])
+  const found = goals.stepOf(`Test it well (${id(two)})`)
+  expect(found).toEqual({ id: expect.any(String), text: 'Test it well' })
+  expect(goals.stepOf('send it to the')).toMatchObject({ text: 'Send it to the shops' })
+  const [goal] = store.getGoals()?.list ?? []
+  expect(goal?.steps.map((step) => step.id !== undefined)).toEqual([false, true, true])
 })

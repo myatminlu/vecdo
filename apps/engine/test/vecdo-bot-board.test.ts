@@ -685,6 +685,8 @@ function pullsOfOne(hasFirst: boolean) {
       await pulls.look(['c'], at++)
       return pulls.known().list.map(({ number, state }) => `${number} ${state}`)
     },
+    /** What else is known of it, as it stands after that look. */
+    others: () => pulls.known().others?.map(({ number, state }) => `${number} ${state}`),
     /** The engine saw that the task made these, the oldest first. */
     makes: (...branches: string[]) => {
       made.splice(0, made.length, ...branches.map((branch, index) => ({ path: '/w', branch, since: index + 1 })))
@@ -781,12 +783,12 @@ test('a newer pull request that was merged before an older one is told once, als
 })
 
 test('of pull requests that are open at once each is told, and none hides behind one that ended', async () => {
-  const { github, heard, look, makes, pull } = pullsOfOne(false)
+  const { github, heard, look, others, makes, pull, restart } = pullsOfOne(false)
   pull(8, 'a')
   pull(9, 'b', MERGED)
   makes('a', 'b')
-  // A newer one that was merged does not hide the one that is open.
-  expect(await look()).toEqual(['8 green'])
+  // A newer one that was merged does not hide the one that is open, and is known all the same.
+  expect([await look(), others()]).toEqual([['8 green'], ['9 merged']])
   expect(heard.splice(0)).toEqual(['c sha-8 green'])
   pull(10, 'c')
   // Opened and merged between two looks.
@@ -797,6 +799,8 @@ test('of pull requests that are open at once each is told, and none hides behind
   expect(heard.splice(0)).toEqual(['c sha-10 green', 'c sha-11 merged'])
   // GitHub is asked once for each branch, and for none of these by its number too.
   expect(github.asked - asked).toBe(5)
+  restart()
+  expect(others()?.toSorted()).toEqual(['10 green', '11 merged', '9 merged'])
   pull(8, 'a', MERGED)
   expect(await look()).toEqual(['10 green'])
   pull(10, 'c', { state: 'CLOSED' })

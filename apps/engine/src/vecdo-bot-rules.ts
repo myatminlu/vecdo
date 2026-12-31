@@ -53,12 +53,15 @@ export const botRules = (store: Store, now = Date.now()): BotSettings & LoginRul
 const keptOf = ({ id }: Account, { keep, lent }: LoginRules, now: number): number =>
   (lent?.get(id) ?? 0) > now ? 0 : keep
 
+/** Why an account that the user paused is not used now, after its name. */
+export const PAUSED = 'is paused'
+
 /** Why Vecdo starts nothing new on a login by itself now, whoever wants it, after its name. `null`: it may. */
 export function brokenLogin(account: Account, now = Date.now()): string | null {
   if (account.removedAt !== null) return 'was removed'
   if (!account.info?.signedIn) return 'is not signed in'
   if (loginChanged(account)) return 'is signed in as someone else now'
-  if (isPaused(account, now)) return 'is paused'
+  if (isPaused(account, now)) return PAUSED
   return null
 }
 
@@ -84,7 +87,7 @@ export function closedFor(account: Account, model: string | null, rules: LoginRu
 /** The same of an API key. Its budget says how much of it may be used, so nothing more of it is kept for the user. */
 function closedKey(account: Account, { keys = [] }: LoginRules, now: number): string | null {
   if (!keys.includes(account.id)) return 'is an API key that is not ticked in Settings › Vecdo Bot'
-  if (isPaused(account, now)) return 'is paused'
+  if (isPaused(account, now)) return PAUSED
   if (account.budget === null) return 'is an API key without a budget for a month'
   return isPaidFor(account) ? null : 'has used up its budget for this month'
 }

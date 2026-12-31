@@ -29,7 +29,7 @@ export const STANDS_NAMES: Record<StandsIs, string> = {
   later: 'Goes on by itself',
   waits: 'Waits',
   paused: 'Paused by you',
-  off: 'Put off by you',
+  off: 'Put off',
 }
 
 /** What the one button of a line opens. A client that does not know one of them shows no button. */
@@ -80,7 +80,10 @@ export const GoalStands = StepStands.extend({
   step: z.string().nullable(),
   /** The steps that an agent works on now: those in which something moves, and only without such a one the others. */
   works: SomeSteps.nullable(),
-  /** Those that need somebody too: a look, where this one needs the user, and the other way round. */
+  /**
+   * Those that need somebody too: the user, where this one needs a look, and else a look, also where only one of the tasks
+   * of a step needs it while more counts first there.
+   */
   also: SomeSteps.nullable().catch(null),
   /** The first step that comes after that. */
   next: z.string().nullable(),
@@ -118,7 +121,7 @@ export function goalStandsWords(stands: GoalStands, says: SaysWhen): { line: str
   const { is, works, also, next } = stands
   const isFirst = is === 'next' || is === 'off'
   const rest = [
-    also && `${named(also)} ${also.of > 1 ? 'need' : 'needs'} ${is === 'needs' ? 'a look' : 'you'} too`,
+    also && alsoWords(is, also),
     works && is !== 'works' && `meanwhile ${goesOn(works)}`,
     next !== null && !isFirst && (is === 'works' || !works) && `then ${quoted(next)}`,
   ].filter((words) => typeof words === 'string')
@@ -127,6 +130,10 @@ export function goalStandsWords(stands: GoalStands, says: SaysWhen): { line: str
 }
 
 const named = ({ step, of }: SomeSteps) => `${quoted(step)}${of > 1 ? ` and ${of - 1} more` : ''}`
+const alsoWords = (is: StandsIs, also: SomeSteps) =>
+  is === 'works'
+    ? `something in ${named(also)} needs a look`
+    : `${named(also)} ${also.of > 1 ? 'need' : 'needs'} ${is === 'needs' ? 'a look' : 'you'} too`
 /** That nothing moves in what works is never said as if it went on. */
 const notMoving = ({ of }: SomeSteps) => `nothing moved in ${of > 1 ? 'them' : 'it'} for a while`
 const goesOn = (works: SomeSteps) => {

@@ -111,6 +111,8 @@ const SHOWS: readonly StepNow['is'][] = ['works', 'checks', 'waits', 'stuck', 'l
 
 /** The same text whatever its spaces and capitals are. */
 const same = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase()
+/** By which a step is still known when the bot writes it in other words. */
+const begins = (text: string) => same(text).slice(0, STEP_LETTERS)
 
 /** How a task stands with all those below it. */
 interface Stood {
@@ -313,15 +315,22 @@ export class BotGoals {
     return goal?.theirs !== false
   }
 
-  /** The open step of the list that some words name, by an id that it keeps. `null`: there is none. */
-  stepOf(words: string): { id: string; text: string } | null {
+  /**
+   * The open step of the list that some words name, with the id of its task or without, by an id that it keeps. `null`:
+   * there is none. `several`: nobody can tell which one is meant.
+   */
+  stepOf(words: string): { id: string; text: string } | 'several' | null {
     const state = this.#store.getGoals()
-    const wanted = same(readStep(words).plain)
+    const { plain: name, task } = readStep(words)
+    const wanted = same(name)
     const open = state?.list.flatMap(({ gone, steps }) => (gone ? [] : steps.filter(({ ticked }) => !ticked))) ?? []
-    const step =
-      open.find(({ text }) => same(text) === wanted) ??
-      (wanted.length >= STEP_LETTERS ? open.find(({ text }) => same(text).startsWith(wanted)) : undefined)
+    const exact = open.filter(({ text }) => same(text) === wanted)
+    const isLong = exact.length === 0 && wanted.length >= STEP_LETTERS
+    const found = isLong ? open.filter(({ text }) => same(text).startsWith(wanted)) : exact
+    const ofTask = task === null ? [] : found.filter(({ chatId }) => chatId?.startsWith(task))
+    const [step, ...others] = ofTask.length > 0 ? ofTask : found
     if (!state || !step) return null
+    if (others.length > 0) return 'several'
     step.id ??= randomUUID().slice(0, 8)
     this.#store.setGoals(state)
     return { id: step.id, text: step.text }
@@ -358,24 +367,21 @@ export class BotGoals {
         const isBefore = step.ticked && isStepOver(step.now.is) && step.chatId && next.has(step.chatId)
         return isTold || isBefore ? asBefore(step) : this.#step(step, one.gone !== null, pulls, known, now)
       })
-      const steps = looked.map(({ step }) => how.withStands(step, one.gone !== null))
+      const steps = looked.map(({ step }, index) =>
+        how.withStands(step, one.steps[index]?.now.stands, one.gone !== null),
+      )
       const cameAt = steps.map((step) => Math.min(how.cameAt(step), now))
       const wentOn = Math.max(one.wentOn ?? 0, ...looked.map(({ movedAt: at }) => at), ...cameAt)
       const goal = { ...one, steps, wentOn }
       const all = looked.map((step) => step.all)
-      const stillSince = this.#stillSince(goal, all.flat(), known, now)
-      return { all, ...this.#standsNow(goal, all.flat(), known, now, stillSince) }
+      return { all, ...this.#standsNow(goal, all, known, now) }
     })
   }
 
   /** The line of a goal, and whether nothing goes on in it any more. */
-  #standsNow(
-    goal: KnownGoal,
-    states: readonly StepNow[],
-    known: GoalsKnown,
-    now: number,
-    stillSince: number,
-  ): Omit<Looked, 'all'> {
+  #standsNow(goal: KnownGoal, tasks: StepNow[][], known: GoalsKnown, now: number): Omit<Looked, 'all'> {
+    const states = tasks.flat()
+    const stillSince = this.#stillSince(goal, states, known, now)
     const { why, stuck, ...all } = goalNow(goal, states, known, now, stillSince)
     const isOver = goal.steps.every((step) => isStepOver(step.now.is))
     const how = this.#how
@@ -383,7 +389,7 @@ export class BotGoals {
     const isStill = stuck !== null && how.isStill(goal.steps)
     const steps = isStill ? how.whenStill(goal.steps) : goal.steps
     const { full } = movesOf(states, known)
-    const stands = how.ofGoal(steps, ({ chatId, text }) => this.#quoted(chatId, text), isStill, full)
+    const stands = how.ofGoal(steps, tasks, ({ chatId, text }) => this.#quoted(chatId, text), isStill, full)
     const isLook = isStill && stands.is === 'look'
     return {
       goal: { ...goal, steps },
@@ -514,7 +520,9 @@ export class BotGoals {
     }
     const events = this.#store.endsOf([turn.id]).get(turn.id) ?? []
     if (status !== 'finished') {
-      const ended = endedAs(turn, events, at, now)
+      // What the user holds is never late.
+      const isHeld = this.#store.held(chat.id)
+      const ended = endedAs(turn, events, at, isHeld ? 0 : now, isHeld)
       if (!ended) return step('stuck', 'It ended before it was done')
       // Paused by the user or with its login, and not by Vecdo, which says why.
       const theirs = status === 'paused' && !ended.detail
@@ -802,7 +810,10 @@ function withSteps(
     // That it waits for something else now is nothing that went on.
     const isAsBefore = mark && isDeepStrictEqual({ ...mark, since: before.mark?.since }, before.mark)
     const isWritten = { text, ticked, chatId, moved, mark: isAsBefore ? before.mark : mark }
-    return { ...before, ...isWritten, ...(isNew ? { told: false, turnId: null } : {}) }
+    const { id, came, ...was } = before
+    // One that only stands in its place now does not wait for what that one waited for.
+    const isSame = (chatId !== null && before.chatId === chatId) || begins(before.text) === begins(text)
+    return { ...was, ...(isSame ? { id, came } : {}), ...isWritten, ...(isNew ? { told: false, turnId: null } : {}) }
   })
   const words = new Set(steps.map(({ text }) => same(text)))
   const dropped = 'user' in by ? [] : [...old].filter(({ now: { is } }) => !isStepOver(is)).map(({ text }) => text)
@@ -827,7 +838,10 @@ function movesOf(states: readonly StepNow[], { held, problem, brakes }: GoalsKno
       ? `Vecdo Bot has started as many tasks today as you allow, which is ${brakes.tasks.of}`
       : null
   const isLater = full !== null || (problem !== null && problem.until !== null)
-  return { goesOn, waits, full, isHeld: goesOn || held !== null || waits.length > 0 || isLater }
+  // They stopped or paused it, or it asked them itself. What waits for a time or for something else hides nothing that
+  // failed or needs them beside it, so that counts only where nothing does (`StandsLook.isHeld`).
+  const isTheirs = waits.some(({ stands }) => !stands || stands.is === 'needs' || stands.is === 'paused')
+  return { goesOn, waits, full, isHeld: goesOn || held !== null || isTheirs || isLater }
 }
 
 /**
