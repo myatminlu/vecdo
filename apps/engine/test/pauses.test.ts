@@ -724,6 +724,24 @@ test('what the user pauses while a resume is at work stays paused, and a newer P
   expect(await client.request('pause.get', {})).toMatchObject({ pausing: [] })
 })
 
+test('Resume all names what the user paused by itself, but nothing that they ended for good since', async () => {
+  const { client, task, pause, resume } = await setup()
+  const [rests, done] = [await task('Rests'), await task('Done')]
+  for (const { start, status } of [rests, done]) {
+    await start('ask Which one? | Red')
+    await vi.waitFor(async () => expect(await status()).toBe('waiting'), PATIENTLY)
+  }
+  await pause([rests.chat.id, done.chat.id])
+  await Promise.all([rests, done].map(({ events }) => ended(events)))
+  const named = async () => (await resume()).failed.map(({ title, reason }) => `${title}: ${reason}`)
+  expect((await named()).toSorted()).toEqual(['Done: own', 'Rests: own'])
+  await client.request('chat.enough', { id: done.chat.id, on: true })
+  expect(await named()).toEqual(['Rests: own'])
+  expect(await done.status()).toBe('paused')
+  // By its name it goes on all the same.
+  expect(await resume([done.chat.id])).toMatchObject({ resumed: [done.chat.id], failed: [] })
+})
+
 test.each(['Pause all', 'Pause'])(
   '%s while a resume looks for the internet counts for a task that still ends its step too',
   async (press) => {

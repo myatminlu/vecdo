@@ -53,7 +53,7 @@ async function world(
   {
     checks = [] as string[],
     reads = [] as (string | Does | ((input: TurnInput) => Does))[],
-    wants = [] as string[],
+    wants = [] as (string | Does)[],
     /** Whether the computer is too busy for checks. */
     crowded = (): boolean => false,
   } = {},
@@ -421,8 +421,57 @@ test('neither Stop nor what they write next waits until Vecdo has read what they
   await client().request('turn.stop', { id: (await now()).lastTurn?.id ?? '' })
   await ended(events, 3)
   expect(Date.now() - began).toBeLessThan(10_000)
-  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.stopped', by: 'user' })
+  // Its agent had answered, so that is done, and nobody goes on there but they themselves.
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.finished' })
+  expect(await now()).toMatchObject({ status: 'finished', enough: { now: true } })
   expect(events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))).toEqual([])
+})
+
+test('a switch to another model ends no turn before Vecdo has read what they said in it', async () => {
+  const when = new Date(Date.now() + 48 * 60 * 60_000).toISOString().slice(0, 10)
+  const { opened, open } = gate()
+  const { runs, events, writes, now, client, accountId } = await world(
+    {
+      works: ({ text }) =>
+        text === 'Plan it' ? { uses: tool('follow_up', { when, title: 'Look', task: 'cat README.md' }) } : {},
+    },
+    { reads: [{ until: opened, say: STOPS }] },
+  )
+  await writes('Plan it')
+  await ended(events)
+  await writes(LIKES)
+  await runs('reads')
+  const id = (await now()).lastTurn?.id ?? ''
+  await client().request('turn.switch', { id, accountId, model: 'w2', effort: null })
+  await settled()
+  expect((await now()).status).toBe('running')
+  open()
+  await ended(events, 2)
+  expect(kinds(events)).toEqual(['turn.finished', 'ENDED', 'turn.finished'])
+})
+
+test('what they write while Vecdo still reads whether they want more there goes to its agent at once', async () => {
+  const { opened, open } = gate()
+  const { told, roles, runs, events, writes, press, now } = await world(
+    { works: ({ text }) => (/Write|footer/.test(text) ? { files: { [`${randomUUID()}.txt`]: 'x' } } : {}) },
+    {
+      ...{ checks: ['true'], reads: [says('no', 'They want a footer.')] },
+      wants: [{ until: opened, say: says('no', 'They only ask.') }, agreed('add a footer')],
+    },
+  )
+  await writes('Write it')
+  await ended(events)
+  await press(true)
+  await writes('What did you change?')
+  await runs('wants')
+  await writes('Then add a footer')
+  await runs('works', 3)
+  expect(told.at(-1)?.text).toContain('Then add a footer')
+  open()
+  await ended(events, 2)
+  // It is checked and reviewed once that is done, and not for the question before it.
+  expect(roles()).toEqual(['works', 'reviews', 'works', 'wants', 'works', 'wants', 'reads', 'reviews'])
+  expect(await now()).not.toHaveProperty('enough')
 })
 
 test('"hold on" ends also what an agent only waits for, once it has answered them', async () => {

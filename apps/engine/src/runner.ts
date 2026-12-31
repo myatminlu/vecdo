@@ -1630,12 +1630,21 @@ export class Runner {
     this.#enough?.hears(turn)
   }
 
-  /** Until the engine has read what the user wrote meanwhile: nothing begins, or ends, that this may change. */
-  async #untilRead(turnId: string, running: Running): Promise<void> {
-    for (let reads = this.#enough?.read(turnId); reads && !running.stoppedBy; reads = this.#enough?.read(turnId)) {
+  /**
+   * Until the engine has read what the user wrote meanwhile: nothing begins, or ends, that this may change. `orWrites`: or
+   * until they write more, where the agent gets that next.
+   */
+  async #untilRead(turnId: string, running: Running, orWrites = false): Promise<void> {
+    const isUnread = () => orWrites && running.messages.some(({ read }) => !read)
+    for (;;) {
+      const reads = this.#enough?.read(turnId)
+      if (!reads || running.stoppedBy || isUnread()) return
+      // Others may wake it too, like a switch to another model, and then it waits on.
       const { promise: woken, resolve } = Promise.withResolvers<void>()
       running.wake = resolve
+      running.closing = orWrites ? resolve : null
       await Promise.race([reads, woken])
+      running.closing = null
       if (running.wake === resolve) running.wake = null
     }
   }
@@ -1645,12 +1654,8 @@ export class Runner {
    * minutes, so neither a stop or a pause of theirs waits for it, nor what they write meanwhile.
    */
   async #untilClosed(turn: Turn, running: Running): Promise<void> {
-    const { promise: woken, resolve } = Promise.withResolvers<void>()
-    running.wake = resolve
-    running.closing = resolve
-    await Promise.race([this.#enough?.closes(turn), woken])
-    running.closing = null
-    if (running.wake === resolve) running.wake = null
+    void this.#enough?.closes(turn)
+    await this.#untilRead(turn.id, running, true)
   }
 
   /**
@@ -2416,6 +2421,8 @@ export class Runner {
     const isUnread = () => running.messages.some(({ read }) => !read)
     /** The user stopped the work in this chat, for good or for now (enough.ts), so nothing follows what its agent did. */
     const isEnough = () => running.stoppedBy === 'enough' || this.#store.stopOf(turn.chatId) !== null
+    /** Or they wrote there again since, and nobody knows yet whether that asks for work. */
+    const isHeld = () => isEnough() || this.#store.enoughKept(turn.chatId)?.is === 'asked'
     /** What they ended there ends as finished, also where something of it was cut off. */
     const settles = () => {
       if (running.stoppedBy !== 'enough') return
@@ -2431,10 +2438,10 @@ export class Runner {
     for (;;) {
       // What they wrote then opens it again, or not: only then the checks and the review begin, after that is done. Nor do
       // they for what its agent did besides an answer, when what they wrote to work that they had stopped only asks something.
-      const wasEnough = isEnough()
+      const wasHeld = isHeld()
       if (goesOn()) this.#enough?.weighs(turn)
-      await this.#untilRead(turn.id, running)
-      let isChecked = finished() && !isEnough() && !(wasEnough && isUnread())
+      await this.#untilRead(turn.id, running, wasHeld)
+      let isChecked = finished() && !isEnough() && !(wasHeld && isUnread())
       if (isChecked) {
         const due = hasDue ? null : await this.#docs?.due(turn, changed, ready.readOnly)
         if (due && !running.stoppedBy) {

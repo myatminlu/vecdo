@@ -137,6 +137,10 @@ test('going on with everything that was cut off leaves out what goes on by itsel
     ...{ cutOff: [mine], soon: 1, stopped: [] },
   })
   expect(cutOffTasks([])).toEqual({ cutOff: [], soon: 0, stopped: [] })
+  // Also one that they ended but for one more thing, which nobody has to let go on by its name.
+  const more = task('interrupted', waits)
+  const last = { ...more, chat: { ...more.chat, enough: { at: 1, left: [] } } }
+  expect(cutOffTasks([mine, last])).toEqual({ cutOff: [mine], soon: 1, stopped: [] })
 })
 
 test('nor does it go on with one that the user stopped or ended, but says how that goes on', () => {
@@ -267,6 +271,11 @@ test('"vecdo enough" ends the work of one task, says what stays as it is, and ta
   expect(await says(false, { status: 'stopped' })).toMatchObject({ asked: [{ id: 'login', on: false }] })
   // Where nothing was ended, nothing is taken back.
   expect(await says(false, {})).toEqual({ said: 'The work of login is open already.', asked: [] })
+  // While its agent ends the step after which it would rest, the engine is asked, because no chat says that yet.
+  expect(await says(false, { status: 'running' })).toEqual({
+    said: 'The work of login is open.',
+    asked: [{ id: 'login', on: false }],
+  })
   // To the question whether it goes on it is the other answer, which the terminal recommends there.
   expect(await says(true, { enough, goOn: { why: 'The checks of #12 failed.', at: 7 } })).toEqual({
     said: 'login stays as it is. It goes on only when you write there what you want.',

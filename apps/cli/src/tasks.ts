@@ -126,10 +126,10 @@ export async function accountWithMostLeft(client: EngineClient, accounts: Accoun
  */
 export function cutOffTasks(tasks: Task[]): { cutOff: Task[]; soon: number; stopped: Task[] } {
   const all = tasks.filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
-  const stopped = all.filter(({ chat }) => chat.enough)
-  const rest = all.filter(({ chat }) => !chat.enough)
-  const cutOff = rest.filter(({ chat }) => !chat.lined)
-  return { cutOff, soon: rest.length - cutOff.length, stopped }
+  // Also one that they ended but for one more thing: that goes on by itself, like any other.
+  const rest = all.filter(({ chat }) => !chat.lined)
+  const stopped = rest.filter(({ chat }) => chat.enough)
+  return { cutOff: rest.filter(({ chat }) => !chat.enough), soon: all.length - rest.length, stopped }
 }
 
 /** How those go on that a general "go on" left, because the user stopped them. `null`: there are none. */
@@ -264,11 +264,14 @@ export async function endTask(
   // As it is now: an open one may have changed since it was opened.
   const now =
     (await client.request('chat.list', { workspaceId: workspace.id })).find(({ id }) => id === chat.id) ?? chat
-  if (!on && !now.enough && !now.goOn && !['stopped', 'paused'].includes(now.status))
+  // While its agent still ends a step, only the engine knows whether they stopped it.
+  const isEnding = now.status === 'running'
+  if (!on && !isEnding && !now.enough && !now.goOn && !['stopped', 'paused'].includes(now.status))
     return `The work of ${name} is open already.`
   // To the question whether it goes on that is the other answer, as "Leave it as it is" in the app.
   const asked = on ? now.goOn?.at : undefined
   const { enough } = await client.request('chat.enough', { id: chat.id, on, ...(asked === undefined ? {} : { asked }) })
+  if (!on && isEnding) return `The work of ${name} is open.`
   if (!on) return `The work of ${name} is open again. What was cut off does not start by itself.`
   if (asked !== undefined) return `${name} stays as it is. It goes on only when you write there what you want.`
   const left = enough?.left.length ? ` Left as it is: ${enough.left.join('; ')}.` : ''

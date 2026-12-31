@@ -589,6 +589,81 @@ test('what its agent did besides an answer is said as left, and words that come 
   expect(mayBegin(chatId)).toEqual(ALL)
 })
 
+/** The user writes into a turn that runs, as the runner hears it. */
+function writesInto({ store, clock, enough }: World, turn: Turn, text: string) {
+  clock.now += MINUTE
+  store.addMessage(turn.id, { id: randomUUID(), text, about: null, attachments: [] })
+  if (store.stopOf(turn.chatId)) enough().hears(turn)
+}
+
+test('work that they ask for while a turn closes opens what they had stopped, but not once they stop it after that', async () => {
+  const made = world()
+  const { worked, wrote, enough, says, ends, settled, mayBegin } = made
+  /** They write into a main chat that they had ended, while it is read whether they mean its tasks now. */
+  const closes = async (name: string) => {
+    const main = await worked(name)
+    await worked(`A part of ${name}`, main.chatId)
+    enough().press(main.chatId, true)
+    const turn = wrote(main.chatId, 'How far is it?')
+    enough().weighs(turn)
+    await enough().read(turn.id)
+    const { promise: until, resolve: open } = Promise.withResolvers<void>()
+    says.ends.push({ says: 'no', until }, { says: 'no' })
+    void enough().closes(turn)
+    await settled()
+    writesInto(made, turn, 'OK, now also fix the header')
+    return { chatId: main.chatId, turn, open }
+  }
+  const first = await closes('Shop')
+  first.open()
+  await enough().read(first.turn.id)
+  // Its agent gets that next.
+  says.asked.push({ says: 'yes' })
+  await ends(first.turn, { does: true })
+  expect(mayBegin(first.chatId)).toEqual(ALL)
+
+  const second = await closes('Mail')
+  enough().stopped(second.turn.id)
+  second.open()
+  await enough().read(second.turn.id)
+  await ends(second.turn)
+  expect(mayBegin(second.chatId)).toEqual([])
+
+  // So does what they write right after the words that ended it, while Vecdo looks what is left there.
+  const { chatId } = await worked('Blog')
+  const turn = wrote(chatId, 'ရပြီ၊ ဒီမှာပဲ ရပ်တော့')
+  says.ends.push(good, { says: 'no' })
+  await enough().itself(turn)
+  void enough().closes(turn)
+  writesInto(made, turn, 'Now also fix the footer')
+  await enough().read(turn.id)
+  says.asked.push({ says: 'yes' })
+  await ends(turn, { does: true })
+  expect(mayBegin(chatId)).toEqual(ALL)
+})
+
+test('one more thing that they want first is still open when they write it while a turn closes, and only then it is ended', async () => {
+  const made = world()
+  const { worked, wrote, enough, says, ends, settled, lines, mayBegin, handOver } = made
+  const { chatId } = await worked()
+  // Somebody would go on there, so a "thanks" is read too.
+  handOver()
+  const turn = wrote(chatId, 'Thanks')
+  const { promise: until, resolve: open } = Promise.withResolvers<void>()
+  says.ends.push({ says: 'no', until }, { ...good, more: true })
+  void enough().closes(turn)
+  await settled()
+  writesInto(made, turn, 'Good, push it, and then stop')
+  open()
+  await enough().read(turn.id)
+  // Its agent begins with it now, and goes on with it also after a limit or a restart.
+  expect(lines(chatId)).toEqual([])
+  expect(mayBegin(chatId)).toEqual(['vecdo', 'resume', 'moved'])
+  await ends(turn)
+  expect(lines(chatId)).toHaveLength(1)
+  expect(mayBegin(chatId)).toEqual([])
+})
+
 test('words that nobody could read are read anew by whoever comes to them next, and beside the rounds only twice', async () => {
   const { worked, wrote, enough, says, read, ends, store, rounds, mayBegin } = world()
   const inRounds = async () => {

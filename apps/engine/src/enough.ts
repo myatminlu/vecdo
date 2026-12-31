@@ -348,22 +348,25 @@ export class SaidEnough {
 
   /**
    * The user wrote into a turn while Vecdo checks its work, has it reviewed or fixed, or while it ends: nobody reads that
-   * before all of it is over, so the engine does, beside it. An `answer` an agent reads at once as well.
+   * before all of it is over, so the engine does, beside it. An `answer` an agent reads at once as well. What is read of
+   * the turn already comes first, because that may be about what they wrote before this.
    */
   hears(turn: Turn, who: 'beside' | 'answer' = 'beside'): void {
     const newest = this.#newest(turn)
-    if (this.#closed || !newest?.added || this.#reading.has(turn.id)) return
-    if (this.#isDone(turn, turn.chatId, newest)) return
+    if (this.#closed || !newest?.added || this.#isDone(turn, turn.chatId, newest)) return
     if ((this.#failed.get(`${keyOf(turn.id, turn.chatId)} ${newest.seq}`) ?? 0) >= TRIES) return
+    // What was done before they wrote is no answer to it.
+    if (this.#store.stopOf(turn.chatId)) this.#begins(turn)
     this.#reads(turn, () => this.#takes(turn, who))
   }
 
   /**
    * The agent of a turn has done what it does. Whether that goes on as in any chat, with checks and a review, where the
    * user had stopped the work and wrote there again, is known before any of it begins: a question of theirs asks for none.
+   * Also where only what is read right now will show that they wrote there again.
    */
   weighs(turn: Turn): void {
-    if (this.#closed || this.#store.enoughKept(turn.chatId)?.is !== 'asked') return
+    if (this.#closed || !holdsStill(this.#store.enoughKept(turn.chatId))) return
     this.#reads(turn, () => this.#weighs(turn, true))
   }
 
@@ -443,6 +446,11 @@ export class SaidEnough {
       return { id: added ? event.id : id, seq, added, answers: false }
     }
     return this.#cutOff(chatId, turn).findLast(({ added, answers }) => added || !answers) ?? null
+  }
+
+  /** Up to where the user wrote in a turn. */
+  #newestAt(turn: Turn): number {
+    return this.#newest(turn)?.seq ?? -1
   }
 
   /** Words could not be read, so nothing was done for them: whoever comes to them next has them read anew. */
@@ -655,10 +663,15 @@ export class SaidEnough {
   /**
    * What the newest words of the user in a chat say of it is done once, whoever asks first: its own agent, which says that
    * they stopped it, the end of its turn, or whoever reads `beside` it, before anybody has begun with these words. With an
-   * `answer` somebody begins now, so where they want one more thing first, it ends once that is done. `null`: they said
-   * nothing in that turn.
+   * `answer` somebody begins now, so where they want one more thing first, it ends once that is done. `upTo`: the last
+   * words that its agent had when it said so or had ended. What they wrote after that nobody has answered yet. `null`:
+   * they said nothing in that turn.
    */
-  async #takes(turn: Turn, who: 'agent' | 'end' | 'beside' | 'answer'): Promise<Found | null> {
+  async #takes(
+    turn: Turn,
+    who: 'agent' | 'end' | 'beside' | 'answer',
+    upTo = this.#newestAt(turn),
+  ): Promise<Found | null> {
     const { chatId } = turn
     const read = await this.#read(turn, chatId)
     if (!read) return null
@@ -671,6 +684,7 @@ export class SaidEnough {
     const isLater = who === 'answer' && how !== null && more
     if (!this.#closed && isLast && !isLater && !this.#isDone(turn, chatId, newest)) {
       const itself = who === 'agent' || who === 'end'
+      const isNewer = newest.seq > upTo
       if (how || !check.failed) this.#done.set(keyOf(turn.id, chatId), newest.seq)
       else this.#fails(turn, newest)
       if (how) {
@@ -684,7 +698,7 @@ export class SaidEnough {
           all,
           itself,
         })
-      } else if (!itself) this.#opens(turn)
+      } else if ((!itself || isNewer) && newest.at >= (this.#store.stopOf(chatId)?.at ?? 0)) this.#opens(turn)
     }
     return { how, more, why, below: this.#working(chatId).length }
   }
@@ -978,16 +992,18 @@ export class SaidEnough {
    */
   #opens({ id, chatId }: Turn, from: string | null = id): void {
     const kept = this.#store.stopOf(chatId)
-    if (!kept) return
+    if (kept) this.#asked(chatId, kept, from)
+  }
+
+  /** How the task is now that somebody writes into a turn that runs, to see what its agent does for that (`#did`). */
+  #begins({ id, chatId }: Turn): void {
     const { workspaces } = this.#parts
     const { workspaceId } = this.#store.getChat(chatId)
-    // What was done before they wrote is no answer to it.
     this.#base.set(id, {
       at: this.#clock(),
       trees: workspaces.trees(workspaceId).catch(() => null),
       head: workspaces.head(workspaceId).catch(() => null),
     })
-    this.#asked(chatId, kept, from)
   }
 
   #asked(chatId: string, { more, from = [], ...kept }: EnoughKept, turnId: string | null): void {
@@ -1093,24 +1109,26 @@ export class SaidEnough {
    * write more, it is read all the same, and who would begin there waits for it (`read`).
    */
   closes(turn: Turn): Promise<void> {
+    const upTo = this.#newestAt(turn)
     this.#reads(turn, async () => {
       await this.#weighs(turn, true)
-      if (await this.#isMissed(turn)) await this.#takes(turn, 'end')
-      await this.#tells(turn.chatId)
+      const found = (await this.#isMissed(turn)) ? await this.#takes(turn, 'end', upTo) : null
+      // They wrote meanwhile that they want something first, which its agent begins only now: the line comes after that.
+      if (!found?.more || this.#newestAt(turn) <= upTo) await this.#tells(turn.chatId)
     })
     return this.read(turn.id) ?? Promise.resolve()
   }
 
   /**
-   * How a turn ends that finished where the user stopped the work for now: as stopped or paused, because it stays so, also
-   * where it only answered them. `null`: as it did.
+   * How a turn ends that finished where the user stopped the work for now: as paused, because it stays so, also where it
+   * only answered them. `null`: as it did. So does one in which they pressed Stop or Pause when nothing was left to do or
+   * to read: it is done, and Resume has nothing to begin again. Nobody else goes on there either, because the press stands.
    */
-  endsAs(turn: Turn): 'user' | 'pause' | null {
+  endsAs(turn: Turn): 'pause' | null {
     const kept = this.#store.stopOf(turn.chatId)
     if (!kept?.how) return null
     const isBefore = kept.at < turn.createdAt
-    // They pressed Stop when its agent had just ended.
-    if (kept.how === 'stop' && !isBefore) return 'user'
+    if (!isBefore && !kept.words) return null
     this.#store.setEnough(turn.chatId, { ...kept, more: undefined, answered: isBefore ? turn.id : undefined })
     return 'pause'
   }
@@ -1246,7 +1264,9 @@ export class SaidEnough {
     }
     const turn = this.#store.findTurn(turnId)
     // What the user says into a turn that ends is read first (`hears`).
-    if (turn && !isSaid(event)) this.#opens(turn, from)
+    if (!turn || isSaid(event)) return
+    this.#begins(turn)
+    this.#opens(turn, from)
   }
 
   /** A turn is over, or the engine began anew after one. `isLeft`: it failed, and somebody may begin there after it. */

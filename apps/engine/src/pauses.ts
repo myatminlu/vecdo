@@ -414,14 +414,14 @@ export class Pauses {
 
   /**
    * Names those that the user paused or stopped by themselves, which only their names let go on (enough.ts), also while
-   * the agent of one still ends its step.
+   * the agent of one still ends its step. After "Resume all" nothing is said of what they are done with for good since.
    */
   #leaveToThem(chatIds: readonly string[] | null, failed: Failed[]): void {
     const { chatId: botId } = this.#store.getBot()
     const { pausing } = this.#store.getPause()
     for (const { id: chatId, title, status } of this.#store.listChats()) {
       const rests = status === 'paused' || chatId in pausing
-      if (chatId === botId || !rests || (chatIds && !chatIds.includes(chatId))) continue
+      if (chatId === botId || !rests || (chatIds ? !chatIds.includes(chatId) : this.#store.isAtRest(chatId))) continue
       // Of what waits for Vecdo Bot too, that is said.
       if (this.#store.isStopped(chatId) && !failed.some((one) => one.chatId === chatId))
         failed.push({ chatId, title, reason: 'own', why: PAUSED_BY_ITSELF })
