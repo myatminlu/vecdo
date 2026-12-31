@@ -247,7 +247,10 @@ test('a sign-in is theirs alone: the bot begins none, and neither asks for a cod
   expect(fieldsOf(methods['account.signInCode'].params)).toEqual(['id', 'code'])
   const signsIn = Object.entries(methods).flatMap(([method, { params, result }]) => {
     if (WITHOUT.includes(method)) return []
-    const byName = /^account\.(?!list|rename|remove|check|pause)|login$|signIn|device(?:Code|Page)/i.test(method)
+    const byName =
+      /^account\.(?!list|rename|remove|check|pause)|^github\.(?!repos|state|stop)|login$|signIn|device(?:Code|Page)/i.test(
+        method,
+      )
     const takesCode = [params, result].some((type) =>
       fieldsOf(type).some((field) => /^(?:code|userCode)$/i.test(field)),
     )

@@ -4,6 +4,7 @@ import styles from './App.module.css'
 import { bridge, connectEngine, EngineNotStartedError, OtherVersionError } from './engine.ts'
 import { FirstLaunch } from './first-launch/FirstLaunch.tsx'
 import { needsSetup } from './first-launch/plan.ts'
+import { readSetup } from './first-launch/steps.ts'
 import { Button, WindowBar } from './parts/parts.tsx'
 import { Shell } from './shell/Shell.tsx'
 
@@ -15,7 +16,8 @@ type View =
   | { kind: 'other-version'; running: number | null }
   /** `reconnecting`: the connection was lost, and the app connects again by itself, with what is open kept. */
   | { kind: 'first-launch'; client: EngineClient; reconnecting?: boolean }
-  | { kind: 'ready'; client: EngineClient; reconnecting?: boolean }
+  /** `unfinished`: the user looks around before they have an account, and the setup is not over. */
+  | { kind: 'ready'; client: EngineClient; reconnecting?: boolean; unfinished?: boolean }
 
 /** Without what Electron writes before an error of the app itself. */
 const messageOf = (error: unknown) =>
@@ -52,12 +54,13 @@ export function App() {
             timer = setTimeout(() => connect(1), RETRY_MS[0])
           })
           const accounts = await connected.request('account.list', {})
-          const setup = needsSetup(accounts, await connected.request('settings.get', {}))
+          const settings = await connected.request('settings.get', {})
+          const setup = needsSetup(accounts, settings, readSetup() !== null)
           if (gone) return
           // Connected again: what was open stays open.
           setView((now) =>
             now.kind === 'ready' || now.kind === 'first-launch'
-              ? { kind: now.kind, client: connected }
+              ? { ...now, client: connected, reconnecting: false }
               : { kind: setup ? 'first-launch' : 'ready', client: connected },
           )
         })
@@ -88,7 +91,10 @@ export function App() {
   if (view.kind === 'ready') {
     return (
       <>
-        <Shell client={view.client} />
+        <Shell
+          client={view.client}
+          {...(view.unfinished && { onSetUp: () => setView({ kind: 'first-launch', client: view.client }) })}
+        />
         {view.reconnecting && <Reconnecting />}
       </>
     )
@@ -98,7 +104,11 @@ export function App() {
       <WindowBar macOS={(bridge?.platform ?? 'darwin') === 'darwin'} />
       <main className={styles.panel}>
         {view.kind === 'first-launch' && (
-          <FirstLaunch client={view.client} onDone={() => setView({ kind: 'ready', client: view.client })} />
+          <FirstLaunch
+            client={view.client}
+            onDone={() => setView({ kind: 'ready', client: view.client })}
+            onLook={() => setView({ kind: 'ready', client: view.client, unfinished: true })}
+          />
         )}
         {view.kind === 'first-launch' && view.reconnecting && <Reconnecting />}
         {view.kind === 'connecting' && <Message title="Connecting to the engine…" />}

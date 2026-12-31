@@ -1,10 +1,13 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Account, Project } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useState } from 'react'
 import { keptFile, type Outgoing } from '../composer/chips.ts'
 import type { Choice } from '../composer/choice.ts'
+import { bridge } from '../engine.ts'
+import { useGit } from '../git/useGit.ts'
 import type { Place } from '../new-conversation/plan.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
+import { thisComputer } from '../where.ts'
 import { Conversation } from './Conversation.tsx'
 import { shownWith } from './on-its-way.ts'
 import styles from './TaskView.module.css'
@@ -136,28 +139,7 @@ export function StartingTaskView({
             </div>
             <div className={styles.dockUnderChat}>
               {pending.stage === 'failed' ? (
-                <div className={styles.startingError} role="alert">
-                  <p className={styles.startingErrorText}>
-                    {pending.error || 'The task could not be started. Please try again.'}
-                  </p>
-                  <div className={styles.startingActions}>
-                    <Button look="ember" onClick={onRetry}>
-                      Try again
-                    </Button>
-                    {pending.createdChatId ? (
-                      <Button look="secondary" onClick={onOpenCreated}>
-                        Open task
-                      </Button>
-                    ) : (
-                      <Button look="secondary" onClick={onEdit}>
-                        Back to edit
-                      </Button>
-                    )}
-                    <Button look="ghost" onClick={onDismiss}>
-                      Dismiss
-                    </Button>
-                  </div>
-                </div>
+                <NotStarted {...{ client, pending, onRetry, onEdit, onOpenCreated, onDismiss }} />
               ) : (
                 <div className={styles.waits}>
                   <span>
@@ -170,6 +152,75 @@ export function StartingTaskView({
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Why the task did not start, and what one can do about it. On a Mac without git that is a press that gets it, after which
+ * the task starts by itself, so nobody has to know a command of the terminal. On Windows each try gets it.
+ */
+function NotStarted({
+  client,
+  pending,
+  onRetry,
+  onEdit,
+  onOpenCreated,
+  onDismiss,
+}: Omit<Parameters<typeof StartingTaskView>[0], 'project' | 'allAccounts' | 'tabBar'>) {
+  const git = useGit(bridge?.platform === 'win32' ? null : client)
+  /** The user pressed "Install git" here, for this task. */
+  const [waits, setWaits] = useState(false)
+  const lacksGit = git.there === false && (git.offer ?? git.comes) !== null
+  const start = useEffectEvent(onRetry)
+  useEffect(() => {
+    if (!waits || !git.there) return
+    setWaits(false)
+    start()
+  }, [waits, git.there])
+  const { comes } = git
+  return (
+    <div className={styles.startingError} data-look={lacksGit ? 'asks' : undefined} role={comes ? 'status' : 'alert'}>
+      <p className={styles.startingErrorText}>
+        {!lacksGit
+          ? pending.error || 'The task could not be started. Please try again.'
+          : comes
+            ? `Installing git${comes.part === null ? '…' : `, ${Math.floor(comes.part * 100)}%.`} ${waits ? 'Your task then starts by itself.' : ''}`
+            : git.problem
+              ? `Git could not be installed. ${git.problem}`
+              : `Every task needs git, and it is not on ${thisComputer()} yet. Your task starts by itself once it is here.`}
+      </p>
+      <div className={styles.startingActions}>
+        {lacksGit ? (
+          !comes && (
+            <Button
+              look="ember"
+              onClick={() => {
+                setWaits(true)
+                git.get()
+              }}
+            >
+              {git.problem ? 'Try again' : 'Install git'}
+            </Button>
+          )
+        ) : (
+          <Button look="ember" onClick={onRetry}>
+            Try again
+          </Button>
+        )}
+        {pending.createdChatId ? (
+          <Button look="secondary" onClick={onOpenCreated}>
+            Open task
+          </Button>
+        ) : (
+          <Button look="secondary" onClick={onEdit}>
+            Back to edit
+          </Button>
+        )}
+        <Button look="ghost" onClick={onDismiss}>
+          Dismiss
+        </Button>
       </div>
     </div>
   )

@@ -1,0 +1,99 @@
+/* What connecting GitHub is for and what it lets agents do, read before the press. */
+.why {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  list-style: none;
+}
+
+.why li {
+  display: flex;
+  gap: 12px;
+}
+
+.why li > :first-child {
+  margin-top: 2px;
+}
+
+.why b {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+/* The code that the user enters on the page of GitHub: large, because they may have to type it. */
+.code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 14px 18px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.letters {
+  font: 600 26px / 36px var(--font-code);
+  letter-spacing: 3px;
+  color: var(--text-main);
+  user-select: all;
+}
+
+.left {
+  composes: meta quiet from "../type.module.css";
+}
+
+/* While its tool comes, or the sign-in begins. */
+.gets {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  padding: 14px 18px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.getsText {
+  flex: 1;
+  min-width: 0;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+}
+
+.problem {
+  composes: ui from "../type.module.css";
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* How far a download is. */
+.bar {
+  height: 4px;
+  margin-top: 8px;
+  border-radius: 2px;
+  background: var(--line-card);
+  overflow: hidden;
+}
+
+.done {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--text-main);
+  transition: width 1s linear;
+}
+
+:root[data-motion="less"] .done {
+  transition: none;
+}

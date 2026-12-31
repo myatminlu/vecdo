@@ -64,13 +64,13 @@ export function Risk({
   )
 }
 
-/** Full permission or Ask me first, as two rows of which one is chosen. */
+/** Full permission or Ask me first, as two rows of which one is chosen, or none before the user has said it. */
 export function Ways({
   value,
   recommended = false,
   onChange,
 }: {
-  value: 'full' | 'ask'
+  value: 'full' | 'ask' | null
   /** Says which one Vecdo recommends, where the user chooses for the first time. */
   recommended?: boolean
   onChange: (value: 'full' | 'ask') => void

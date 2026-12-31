@@ -2,7 +2,7 @@ import type { EngineClient } from '@vecdo/client'
 import { type Account, AGENT_NAMES, FAMILY_NAMES, type Family } from '@vecdo/protocol'
 import { useWindowList, WindowList } from '../state/window-list.ts'
 import { connectLogin } from './connect.ts'
-import { cancelSignIn, runSignIn } from './sign-ins.ts'
+import { asSentence, cancelSignIn, runSignIn } from './sign-ins.ts'
 
 // An account that a message box connects, as the owner asked on 2026-12-28, so that nobody has to leave what they write
 // for it. One at a time in a window, and the same in each of its boxes: it goes on when another screen is opened, and
@@ -180,8 +180,11 @@ async function run(
       if (!still()) return
       if (cancelled) return drop() // on another screen, like Accounts: there is nothing to say of it here
       // The last line of its installer, and what the user can do then.
-      const last = output.split('\n').filter(Boolean).at(-1)
-      if (!ok) return fail([`${AGENT_NAMES[family]} did not install.`, last, help].filter(Boolean).join(' '))
+      const last = output.trim().split('\n').at(-1)?.trim()
+      if (!ok)
+        return fail(
+          [`${AGENT_NAMES[family]} did not install.`, last && asSentence(last), help].filter(Boolean).join(' '),
+        )
       set({ step: 'looks', since: Date.now(), missing: false, installs: false })
     }
     const account = await runSignIn(client, id, 'account.login', (signal) =>

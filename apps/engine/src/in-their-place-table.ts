@@ -82,6 +82,9 @@ const WITH_KEYS = {
 const SPENDS = ({ vecdoBot }: Params<'settings.set'>): boolean =>
   vecdoBot?.keys !== undefined || vecdoBot?.keysAtLimit !== undefined
 
+/** Where the app connects GitHub, once the first launch is over. */
+const CLONES = '“Clone a repository” in the folder menu of a new conversation'
+
 /** Every request of a client. */
 export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   hello: inside('Connect'),
@@ -146,6 +149,12 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'project.clone': asked('Clone a repository as a project', 'Remove from Vecdo'),
   'project.list': looks('List the projects'),
   'github.repos': looks('List the repositories on GitHub'),
+  'github.state': looks('Say whether GitHub is connected, and as whom'),
+  // A sign-in, and whoever sees its code can sign Vecdo in with an account of their own.
+  'github.connect': person('Connect GitHub', CLONES),
+  'github.code': person('See the code with which GitHub is connected', CLONES),
+  'github.openPage': person('Open the page of GitHub on which that code is entered', CLONES),
+  'github.stop': asked('Stop connecting GitHub', 'connect it again, which only they do'),
   'project.rename': itself('Rename a project', 'the name from before'),
   'project.repositories': asked('Choose the repositories of a project', 'the list from before, which the log has'),
   'project.branches': looks('List the branches that a task can begin from'),
@@ -192,6 +201,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'usage.get': looks('Say what was used'),
   'limits.history': looks('Say how the limits of an account were'),
   'workspace.changes': reads('List what a task changed'),
+  'workspace.leftToApply': reads("List what a task changed that is not in the owner's own folder yet"),
   'workspace.update': itself('Bring the newest of main into a task'),
   'workspace.diff': reads('Read what a task changed in a file'),
   'workspace.files': reads('List the files of a task'),
@@ -233,6 +243,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'chat.unwatch': inside('Stop following a chat'),
   'turn.start': { ...itself('Write to a task', 'Stop it'), own: true },
   'folder.describe': reads('Say what is in a folder'),
+  'folder.look': reads('Say whether a folder may be a project, and which folders are in it'),
   'attachment.read': reads('Read a file that was added to a message'),
   'turn.stop': { ...itself('Stop a task', 'Write to it again'), says: PAUSE, against: RESUME, stops: true, own: true },
   'pause.get': looks('Say what is paused'),

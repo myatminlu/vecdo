@@ -2901,7 +2901,7 @@ export const Settings = z.object({
   cliPaths: z.partialRecord(Family, z.string().min(1)),
   /** Whether Vecdo updates supported native CLIs while they are idle. */
   cliAutoUpdate: z.boolean().optional(),
-  /** The desktop setup was completed, even when the user continued without an account. */
+  /** The desktop setup was finished, with Start, which needs an account. Before 0.1.11 it ended without one too. */
   cliSetupDone: z.boolean().optional(),
   /**
    * Whether agents ask before `push`ing to other branches, merging or deploying, before they `publish` something, and
@@ -3021,6 +3021,77 @@ export const Project = z.object({
   handedUntil: z.int().nullable().optional(),
 })
 export type Project = z.infer<typeof Project>
+
+/** The name and the address of the user that git writes beside each version. */
+export const GitAuthor = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .regex(/^[^<>\p{Cc}]+$/u),
+  email: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(/^[^\s<>@]+@[^\s<>@]+$/),
+})
+export type GitAuthor = z.infer<typeof GitAuthor>
+
+/** A folder in one that `folder.look` looked at. */
+export const FolderInside = z.object({
+  name: z.string(),
+  path: z.string(),
+  /** It has git. */
+  git: z.boolean(),
+  /** There is code in it, or it is a page. */
+  hasCode: z.boolean(),
+  /** When something at its top last changed. */
+  changedAt: z.int(),
+})
+export type FolderInside = z.infer<typeof FolderInside>
+
+/** What a folder is that the user chose for their work, before it is a project. */
+export const LookedFolder = z.object({
+  /** Its whole path as the disk has it. Of a folder in a repository, that of the repository, which is the project then. */
+  path: z.string(),
+  name: z.string(),
+  /** Why Vecdo takes it for no project, as the end of a sentence. `null` when it may be one. */
+  closed: z.string().nullable(),
+  /**
+   * It is no folder of one project: `all`, like the home folder, which is never taken as a whole, or `many`, a place for
+   * many things like Downloads, where one of the folders in it is meant most of the time.
+   */
+  holds: z.enum(['all', 'many']).nullable(),
+  git: z.boolean(),
+  hasCode: z.boolean(),
+  empty: z.boolean(),
+  /** The folders in it, those with git or code first, then the last changed, and how many more there are. */
+  folders: z.array(FolderInside),
+  more: z.int(),
+})
+export type LookedFolder = z.infer<typeof LookedFolder>
+
+/**
+ * Whether GitHub is connected, with the sign-in of the GitHub CLI, `gh`, which keeps it: Vecdo never sees it. And how far
+ * connecting it is, which one window begins and every window sees.
+ */
+export const GithubState = z.object({
+  /** Who is signed in there, `null` when nobody is. */
+  name: z.string().nullable(),
+  /** The GitHub CLI: `there`, it `comes` once the user connects GitHub, or it is `missing` and Vecdo has none for this system. */
+  tool: z.enum(['there', 'comes', 'missing']),
+  /**
+   * Vecdo `gets` the GitHub CLI (`part`, from 0 to 1), it `begins` the sign-in, or it `waits` for the user, who enters the
+   * code of `github.code`. For how many milliseconds.
+   */
+  connecting: z
+    .object({ step: z.enum(['gets', 'begins', 'waits']), ms: z.number(), part: z.number().nullable() })
+    .nullable(),
+  /** Why nobody knows who is signed in, like without the internet. */
+  problem: z.string().nullable(),
+})
+export type GithubState = z.infer<typeof GithubState>
 
 /** A repository that the user's GitHub account can reach, to clone. */
 export const GithubRepo = z.object({
@@ -5019,15 +5090,17 @@ export const methods = {
   'project.computer': { params: z.object({ id: Id }), result: Project },
   /**
    * Clones a repository from its address, like `https://github.com/me/shop.git` or `git@github.com:me/shop.git`, into a
-   * new folder `path`, and adds it as a project. It takes as long as the download. The same `id` again returns the
-   * project, when the first try has made it. With `repositoryOf` it becomes another repository of that project instead,
-   * like the backend of an app, and the result is that project; the same `path` again returns it as well.
+   * new folder `path`, and adds it as a project. It takes as long as the download. The same `id` again waits for the one
+   * that runs, or returns the project, when the first try has made it. With `create` the folder that it goes into is made
+   * where it is missing. With `repositoryOf` it becomes another repository of that project instead, like the backend of
+   * an app, and the result is that project; the same `path` again returns it as well.
    */
   'project.clone': {
     params: z.object({
       id: Id,
       url: z.string().trim().min(1).max(2_000),
       path: z.string().min(1),
+      create: z.boolean().optional(),
       repositoryOf: Id.optional(),
     }),
     result: Project,
@@ -5039,6 +5112,23 @@ export const methods = {
    * \`unauthorized\` when gh is not signed in, \`not_found\` when it is not installed.
    */
   'github.repos': { params: z.object({ refresh: z.boolean().optional() }), result: z.array(GithubRepo) },
+  /** Whether GitHub is connected, and how far connecting it is. Asks GitHub who is signed in, so it takes a moment. */
+  'github.state': { params: z.object({}), result: GithubState },
+  /**
+   * Connects GitHub: the user pressed the button and signs in themselves, in their own browser. Vecdo gets the GitHub CLI
+   * first where there is none. Ends with who is signed in, or with `null` when it was cancelled (`github.stop`). Another
+   * request joins one that runs, and one for somebody who is signed in already ends at once.
+   */
+  'github.connect': { params: z.object({}), result: z.object({ name: z.string().nullable() }) },
+  /**
+   * The code that the user enters on the page of GitHub while it waits, `null` when none does. Whoever has it can sign the
+   * GitHub CLI in with an account of their own, so only an app gets it.
+   */
+  'github.code': { params: z.object({}), result: DeviceCode.nullable() },
+  /** Opens that page in the browser of the user. */
+  'github.openPage': { params: z.object({}), result: z.object({}) },
+  /** Ends connecting GitHub, like when the user cancels it. Nothing happens when none runs. */
+  'github.stop': { params: z.object({}), result: z.object({}) },
   /**
    * Gives a project another name, like the name of its product when it has several repositories. Its folder, its notes
    * and its tasks stay as they are.
@@ -5088,13 +5178,15 @@ export const methods = {
    * name, without packages like `node_modules`. New tasks then get branches; those of before stay copies, which
    * `workspace.apply` can still put into the folder. Nothing happens while a task of the folder runs. Nothing happens
    * either while tasks have changes that are not in the folder yet: `left` names them and their files, so that a client can
-   * ask to put them in first, or to connect `anyway`.
+   * ask to put them in first, or to connect `anyway`. Nor while git does not know whom its versions are by
+   * (`needsAuthor`): then a client asks for the `author`, which only this folder gets.
    */
   'project.connectGit': {
-    params: z.object({ id: Id, anyway: z.boolean().optional() }),
+    params: z.object({ id: Id, anyway: z.boolean().optional(), author: GitAuthor.optional() }),
     result: z.object({
       project: Project,
       left: z.array(z.object({ workspaceId: Id, files: z.array(z.string()) })),
+      needsAuthor: z.literal(true).optional(),
     }),
   },
   /**
@@ -5383,6 +5475,11 @@ export const methods = {
     result: Applied,
   },
   /**
+   * The files that such a task changed and that the folder does not have yet, so that a client can offer to put them in.
+   * Not what was put in before and changed there since, which is the user's own.
+   */
+  'workspace.leftToApply': { params: z.object({ id: Id }), result: z.object({ files: z.array(z.string()) }) },
+  /**
    * Takes the last `workspace.apply` of a task out of the folder again: the files it wrote or removed get back what they
    * were before. A file that was changed in the folder after it was put in is a conflict, and nothing is written while one
    * is open: `keep` says for each which version stays, the one in the folder or the one from `before`.
@@ -5485,6 +5582,11 @@ export const methods = {
   },
   /** What is in a folder that the user adds to a message, or how large a file is that goes by its place, before Send. */
   'folder.describe': { params: z.object({ path: z.string().min(1).max(4096) }), result: SharedFolder },
+  /**
+   * What a folder is that the user chose for their work, before it is added as a project: whether it may be one, and the
+   * folders in it when it is a place for many things. `null` when it is not there. It only looks.
+   */
+  'folder.look': { params: z.object({ path: z.string().min(1).max(4096) }), result: LookedFolder.nullable() },
   /** The content of a file that came with a message, like for a picture in the chat. */
   'attachment.read': {
     params: z.object({ id: Id }),
@@ -5691,8 +5793,8 @@ export const methods = {
   /** The CLIs on this computer, with the login each one has in its own folder. Asks each CLI, so it takes a moment. */
   'agent.list': { params: z.object({ programsOnly: z.boolean().optional() }), result: z.array(Agent) },
   /**
-   * Installs a CLI, or git on Windows, which has none of its own, with the installer of its maker, as the owner chose on
-   * 2026-12-10 for the first launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
+   * Installs a CLI, or git where the computer has none, from its maker, as the owner chose on 2026-12-10 for the first
+   * launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
    * what the installer printed when it did not work, and in `help` what the user can do then, like the maker's command
    * to run in PowerShell themselves. An update (`update`) begins only while nothing runs that CLI: while its agents work,
    * it waits for them (`waiting`), and new turns of the CLI wait while it runs.
@@ -5717,12 +5819,20 @@ export const methods = {
     result: z.object({}),
   },
   /**
-   * Where git is. `null` when this computer has none, like a new Windows. `getting`: how far Vecdo is with getting one
-   * by itself, from 0 to 1, where 1 is the unpacking, and `null` when none comes.
+   * Where git is. `null` when this computer has none, like a new Windows. `getting`: how far Vecdo is with getting one,
+   * from 0 to 1, where 1 is the unpacking, and `null` when none comes. `offer`: the one that Vecdo gets once the user
+   * says so (`agent.install`), with who it is from and how large the download is. Without it, one comes by itself, as on
+   * Windows, or Vecdo has none for this system. `author`: also whose name git writes beside each version, as the user set
+   * it or GitHub has it, `null` when nobody said it.
    */
   'git.find': {
-    params: z.object({}),
-    result: z.object({ path: z.string().nullable(), getting: z.number().nullable().optional() }),
+    params: z.object({ author: z.boolean().optional() }),
+    result: z.object({
+      path: z.string().nullable(),
+      getting: z.number().nullable().optional(),
+      offer: z.object({ from: z.string(), bytes: z.int() }).optional(),
+      author: z.string().nullable().optional(),
+    }),
   },
   /** The git repositories that have chats of Claude Code or Codex, the most recent first. */
   'import.scan': { params: z.object({}), result: z.array(FoundProject) },

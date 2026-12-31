@@ -4,7 +4,7 @@ import { promisify } from 'node:util'
 import type { CallToolResult } from '@modelcontextprotocol/server'
 import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import { INSTALL_GH } from './github.ts'
+import { NO_GITHUB_CLI, NOT_SIGNED_IN } from './github.ts'
 import { gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
 import type { McpServers } from './mcp-servers.ts'
 import { execFile } from './processes.ts'
@@ -93,7 +93,8 @@ type GithubTrigger = Extract<AutomationTrigger, { kind: 'github' }>
 export class GithubWatcher {
   readonly #command: string[]
 
-  constructor(command: string[] = [program('gh')]) {
+  /** `command`: the fake of a test. Else gh as it is at each look, since Vecdo may get it only later (own-gh.ts). */
+  constructor(command: string[] = []) {
     this.#command = command
   }
 
@@ -129,14 +130,11 @@ export class GithubWatcher {
     const output = await exec(cli, args, options).then(
       ({ stdout }) => stdout,
       (error: { code?: string; stdout?: string; stderr?: string }) => {
-        if (error.code === 'ENOENT') {
-          throw new RequestError('not_found', `The GitHub CLI is not installed. Install it, like with "${INSTALL_GH}".`)
-        }
+        if (error.code === 'ENOENT') throw new RequestError('not_found', NO_GITHUB_CLI)
         if (/^HTTP\/[\d.]+ 304/.test(error.stdout ?? '')) return error.stdout ?? ''
         const said = (error.stderr ?? '').trim()
-        if (/auth login|not logged|authentication|HTTP 401/i.test(said)) {
-          throw new RequestError('unauthorized', 'Sign in to GitHub in the terminal with "gh auth login".')
-        }
+        if (/auth login|not logged|authentication|HTTP 401/i.test(said))
+          throw new RequestError('unauthorized', NOT_SIGNED_IN)
         throw new Error(`GitHub did not answer: ${said.split('\n')[0] || 'no reason'}`)
       },
     )
