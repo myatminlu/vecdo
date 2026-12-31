@@ -1,7 +1,9 @@
 # A picture of each main page. NAME begins the names of the pictures, and the others are the names of the tabs.
 appId: dev.vecdo.phone
 ---
-- tapOn: ${HOME}
+- tapOn:
+    text: ${HOME}
+    leftOf: ${BOARD}
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-home

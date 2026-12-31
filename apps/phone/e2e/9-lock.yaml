@@ -4,7 +4,8 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
 # On Android the phone needs a code for it: adb shell locksettings set-pin 1234
 - runFlow: parts/demo.yaml
 - tapOn: Library
-- tapOn: Settings.*
+- tapOn:
+    id: settings
 - scrollUntilVisible:
     element: Open with .*
     timeout: 20000

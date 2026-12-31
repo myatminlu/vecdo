@@ -3,7 +3,8 @@ name: Every main page in both languages, dark and light
 ---
 - runFlow: parts/demo.yaml
 - tapOn: Library
-- tapOn: Settings.*
+- tapOn:
+    id: settings
 - tapOn: Dark
 - takeScreenshot: 6-settings
 - runFlow: parts/back.yaml
@@ -11,9 +12,12 @@ name: Every main page in both languages, dark and light
 - runFlow:
     file: parts/pages.yaml
     env: { NAME: 6-dark-en, HOME: Home, BOARD: Board, IDEAS: Ideas, LIBRARY: Library, BOT: Bot }
-- tapOn: Home
+- tapOn:
+    text: Home
+    leftOf: Board
 - tapOn: Library
-- tapOn: Settings.*
+- tapOn:
+    id: settings
 - tapOn: Light
 - tapOn: မြန်မာ
 - takeScreenshot: 6-settings-my

@@ -35,7 +35,10 @@ function useWritesFromTab(input: RefObject<ComponentRef<typeof TextInput> | null
     const write = async () => {
       if (!wants.current || !navigation.isFocused()) return
       wants.current = false
-      if (!(await AccessibilityInfo.isScreenReaderEnabled())) input.current?.focus()
+      if (await AccessibilityInfo.isScreenReaderEnabled()) return
+      // Before Android 9 the phone puts the cursor there as soon as it shows the page, but without the keyboard.
+      if (!Keyboard.isVisible()) input.current?.blur()
+      input.current?.focus()
     }
     // `tabPress` is of the bar of the tabs, which `getParent` does not know.
     const tabs = navigation.getParent() as { addListener(event: 'tabPress', then: () => void): () => void } | undefined
