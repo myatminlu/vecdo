@@ -68,7 +68,10 @@ const en: DemoWords = {
       name: 'Orders page',
       now: 'Waits to be merged into main',
       parts: ['Easy to read on a small phone', 'A search field'],
-      said: ['Add a search field', 'It is there. You can search by name, phone number or order number.'],
+      said: [
+        'Add a search field',
+        'It is there. You can search by name, phone number or order number. Try it here:\n\nhttps://example.com',
+      ],
     },
     report: {
       name: 'Report API',
@@ -183,7 +186,7 @@ const my: DemoWords = {
       name: 'အော်ဒါစာမျက်နှာ',
       now: 'main ထဲ ပေါင်းခွင့် စောင့်နေတယ်',
       parts: ['ဖုန်းသေးသေးနဲ့ ဖတ်လို့ကောင်းအောင်', 'ရှာတဲ့အကွက် ထည့်တာ'],
-      said: ['ရှာတဲ့အကွက် ထည့်ပေး', 'ထည့်ပြီးပါပြီ။ နာမည်၊ ဖုန်းနံပါတ်၊ အော်ဒါနံပါတ် သုံးမျိုးနဲ့ ရှာလို့ရတယ်။'],
+      said: ['ရှာတဲ့အကွက် ထည့်ပေး', 'ထည့်ပြီးပါပြီ။ နာမည်၊ ဖုန်းနံပါတ်၊ အော်ဒါနံပါတ် သုံးမျိုးနဲ့ ရှာလို့ရတယ်။ ဒီမှာ စမ်းကြည့်ပါ။\n\nhttps://example.com'],
     },
     report: {
       name: 'Report API',
