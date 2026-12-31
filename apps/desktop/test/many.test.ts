@@ -159,7 +159,8 @@ class Engine {
         this.#put(those, { archivedAt: NOW })
         return { done: those, left }
       case 'workspace.restoreMany':
-        this.#put(those, { archivedAt: null })
+        // Restoring shows a task, as the engine does it.
+        this.#put(those, { archivedAt: null, hiddenAt: null })
         return { done: those, left }
       case 'workspace.look':
         return ids.flatMap((workspaceId) => {
@@ -468,6 +469,27 @@ describe('Archive', () => {
       ['w-B'],
       ['w-A', 'w-E'],
     ])
+  })
+
+  test('of hidden tasks is taken back to how they were: hidden again, and the others in the lists', async () => {
+    const hidden = (title: string): Task => {
+      const one = done(title)
+      return { ...one, workspace: { ...one.workspace, hiddenAt: NOW } }
+    }
+    const window = await windowOf([hidden('A'), done('B'), hidden('C')], {
+      shows: ({ workspace }) => workspace.archivedAt === null,
+    })
+    await window.tick('A', 'B', 'C')
+    await window.press('Archive')
+    await window.onNote('Undo')
+    expect(window.engine.asked.map(([method]) => method)).toEqual([
+      'workspace.archiveMany',
+      'workspace.restoreMany',
+      'workspace.hide',
+    ])
+    const hiddenNow = window.engine.tasks.filter(({ workspace }) => workspace.hiddenAt).map(({ chat }) => chat.title)
+    expect(hiddenNow).toEqual(['A', 'C'])
+    expect(window.note()).toBe('All of it is as it was before. OK')
   })
 
   test('of many goes in parts, which can be stopped between two of them', async () => {
