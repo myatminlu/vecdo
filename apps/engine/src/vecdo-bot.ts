@@ -34,7 +34,6 @@ import {
   type TaskState,
   type Turn,
   type TurnEvent,
-  tightestLimit,
   troubleCount,
   troubleWords,
   type VecdoBot as VecdoBotState,
@@ -99,12 +98,11 @@ import { addedShort } from './vecdo-bot-files.ts'
 import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import type { BotPulls } from './vecdo-bot-pulls.ts'
 import {
-  BOT_FAMILY,
+  botOpensAgainAt,
   botRules,
   botSettings,
   botWorker,
   lendable,
-  opusOf,
   taskModelOf,
   workerName,
   workingForBot,
@@ -460,7 +458,10 @@ export class VecdoBot implements BotWakes {
     return {
       ...{ pulls: this.#pulls.known(), askedAt: (id) => this.#pulls.askedAt(id), brakes, held, stateOf: this.#stateOf },
       ...{ stands: (turnId) => this.#stands(turnId, now), waitsToCheck: (id) => this.#runner.waitsToCheck(id) },
-      problem: problem === null ? null : { what: 'Vecdo Bot has no account to work on', until: this.#nextReset(now) },
+      problem:
+        problem === null
+          ? null
+          : { what: 'Vecdo Bot has no account to work on', until: botOpensAgainAt(this.#store, now) },
       // Without a login it stays woken and does nothing.
       busy: status === 'running' || status === 'waiting' || (problem === null && isWoken()),
       awakeSince: Math.max(this.#awakeSince, this.#heldAt),
@@ -476,17 +477,6 @@ export class VecdoBot implements BotWakes {
   #goalsForBot(tasks: BotTask[] = []): BotGoal[] {
     const now = this.#now()
     return this.#goals.board(this.notes.todo, tasks, { ...this.#goalsKnown(now), busy: false, awakeSince: 0 }, now)
-  }
-
-  /** When the first limit of its own logins resets. `null`: nobody knows. */
-  #nextReset(now: number): number | null {
-    const { logins } = botSettings(this.#store.getSettings())
-    const resets = this.#store
-      .listAccounts()
-      .filter(({ id, family }) => logins.includes(id) && family === BOT_FAMILY)
-      .flatMap((account) => tightestLimit(account.info?.limits ?? [], opusOf(account), now)?.resetsAt ?? [])
-      .filter((at) => at > now)
-    return resets.length > 0 ? Math.min(...resets) : null
   }
 
   /**

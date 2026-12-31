@@ -442,11 +442,15 @@ export function marksText(written: readonly WrittenGoal[], goals: readonly BotGo
   const unseen = open.flatMap(({ mark, stands }) =>
     mark?.is === 'pull' && stands?.by === 'bot' ? [`${mark.repo ?? ''}#${mark.number}`] : [],
   )
+  const nobodys = open.flatMap(({ mark, stands }) =>
+    mark?.is === 'account' && mark.name !== null && stands?.by === 'bot' ? [`"${inLine(mark.name, 60)}"`] : [],
+  )
   const few = (some: string[]) => inLine(some.slice(0, MOST_MARKS).join(', '), 1_000)
   return [
     unknown.length > 0 && `Vecdo cannot read ${few(unknown)}: it knows only ${MARKS}.`,
     come.length > 0 && `These wait for nothing any more, so go on with them: ${few(come)}.`,
     unseen.length > 0 && `No task here has ${few(unseen)}, so Vecdo looks for it only with wake_me_when.`,
+    nobodys.length > 0 && `Vecdo knows no account ${few(nobodys)}: write its name as your board has it.`,
   ]
     .filter(Boolean)
     .join(' ')

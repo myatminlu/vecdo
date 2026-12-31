@@ -32,7 +32,7 @@ import {
 } from '../src/vecdo-bot-board.ts'
 import { inLine } from '../src/vecdo-bot-lines.ts'
 import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
-import { closedFor, opusOf } from '../src/vecdo-bot-rules.ts'
+import { botOpensAgainAt, closedFor, opensAgainAt, opusOf } from '../src/vecdo-bot-rules.ts'
 import { BOT_TOOLS, botInstructions, heldNote, pausedNote, untrusted } from '../src/vecdo-bot-words.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { gate } from './vecdo-bot-setup.ts'
@@ -280,6 +280,17 @@ test('the bot reads what a step waits for no more, and where it never said why n
   expect(
     marksText(readTodo('# Shop\n- [ ] Pay'), standing('# Shop\n- [ ] Pay', [{ is: 'next', what: 'Not started' }])),
   ).toBe('')
+  // An account that Vecdo knows says itself how it stands, and any of them always is one.
+  const accounts =
+    '# Shop\n- [ ] Pay (waits: account Nobody)\n- [ ] Send (waits: account Main)\n- [ ] Tell (waits: account)'
+  const known = standing(accounts, [
+    { is: 'waits', what: 'Waits for the account “Nobody”', by: 'bot' },
+    { is: 'later', what: 'The limit of “Main” resets' },
+    { is: 'needs', what: 'Give Vecdo Bot an account to work on' },
+  ])
+  expect(marksText(readTodo(accounts), known)).toBe(
+    'Vecdo knows no account "Nobody": write its name as your board has it.',
+  )
 })
 
 test('texts are cut to their tokens, and counted rather too long than too short', () => {
@@ -423,6 +434,64 @@ test('a login is closed for the bot for each reason, and open only without one',
   expect(opusOf(account({}, { models }))).toBe('opus')
   expect(opusOf(account({}, { models: models.slice(0, 2) }))).toBe('opus-4')
   expect(opusOf(account({}, { models: models.slice(0, 1) }))).toBeNull()
+})
+
+test('an account that is closed says when it opens again by itself, and never where somebody has to see to it', () => {
+  const now = Date.now()
+  const [first, then] = [now + 1e8, now + 2e8]
+  const week = (usedPercent: number, resetsAt: number | null = first) => ({
+    limits: [{ period: 'week', model: null, usedPercent, resetsAt, minutes: 10_080 }],
+  })
+  const rules = { ...BOT_DEFAULTS, logins: ['a', 'b'], keys: ['a'], keep: 20 }
+  const at = (more: object, info: object = {}, set: object = {}) =>
+    opensAgainAt(account(more, info), 'opus', { ...rules, ...set }, now)
+  expect(at({}, week(100))).toBe(first)
+  // What is kept for the user is a limit too, and one with more than that is open now.
+  expect(at({}, week(90))).toBe(first)
+  expect(at({}, week(50))).toBeNull()
+  expect(at({}, week(100, null))).toBeNull()
+  expect(at({}, { ...week(100), signedIn: false })).toBeNull()
+  expect(at({ removedAt: 1 }, week(100))).toBeNull()
+  expect(at({}, week(100), { logins: [] })).toBeNull()
+  // All of its limits count, and not only the one that resets first: the other one leaves too little after that.
+  const both = (session: number, all: number, more: object = {}) => ({
+    limits: [
+      { period: 'session', model: null, usedPercent: session, resetsAt: first, minutes: 300 },
+      { period: 'week', model: null, usedPercent: all, resetsAt: then, minutes: 10_080 },
+    ],
+    ...more,
+  })
+  expect(at({}, both(100, 100))).toBe(then)
+  expect(at({}, both(95, 85))).toBe(then)
+  expect(at({}, both(100, 50))).toBe(first)
+  expect(at({}, both(95, 85), { lent: new Map([['a', then]]) })).toBeNull()
+  expect(at({}, both(100, 85), { lent: new Map([['a', then]]) })).toBe(first)
+  // It has reset, and its CLI was not asked since. When its week starts again says nothing of that.
+  const before = { ...both(100, 40), limitsAt: first - 1 }
+  expect(opensAgainAt(account({}, before), 'opus', rules, first - 1)).toBe(first)
+  expect(closedFor(account({}, before), 'opus', rules, first + 1)).toBe('has nothing left now')
+  expect(opensAgainAt(account({}, before), 'opus', rules, first + 1)).toBeNull()
+  // The pause of the user, whatever its limit says.
+  expect(at({ pause: { from: 0, until: then } }, week(100))).toBe(then)
+  expect(at({ pause: { from: 0, until: null } }, week(100))).toBeNull()
+  const key = { kind: 'key', budget: 20, spent: 20, budgetTold: null }
+  expect(at(key, week(100))).toBeNull()
+  expect(at({ ...key, pause: { from: 0, until: then } })).toBe(then)
+
+  // Those of the bot itself: the first one that comes back, of the logins that it may work on.
+  const of = (...accounts: Account[]) => {
+    const store = {
+      ...{ listAccounts: () => accounts, lentLogins: () => new Map() },
+      getSettings: () => ({ vecdoBot: rules }),
+    }
+    return botOpensAgainAt(store as unknown as Store, now)
+  }
+  const paused = account({ pause: { from: 0, until: null } }, week(100))
+  expect(of(paused)).toBeNull()
+  expect(of(account({}, { ...week(100), signedIn: false }))).toBeNull()
+  expect(of(paused, account({ id: 'b' }, week(100, then)))).toBe(then)
+  expect(of(account({}, week(100)), account({ id: 'b' }, week(100, then)))).toBe(first)
+  expect(of(account({ id: 'c' }, week(100)), account({ family: 'codex' }, week(100)))).toBeNull()
 })
 
 test('what the checks of a commit come to', () => {

@@ -9,14 +9,23 @@ import {
   type StepStands,
   stateOf,
   type TaskState,
-  tightestLimit,
 } from '@vecdo/protocol'
 import type { GoalsKnown } from './bot-goals.ts'
 import { LONGEST_MS, type Wait, type WaitFor } from './bot-waits.ts'
 import type { KnownPull, KnownStep, Store } from './store.ts'
 import { inLine, lowerFirst } from './vecdo-bot-lines.ts'
 import { isOver, nameOf } from './vecdo-bot-pulls.ts'
-import { botRules, brokenLogin, closedFor, type LoginRules, PAUSED, taskModelOf } from './vecdo-bot-rules.ts'
+import {
+  botRules,
+  closedFor,
+  isAtLimit,
+  type LoginRules,
+  opensAgainAt,
+  opusOf,
+  ownLogins,
+  PAUSED,
+  taskModelOf,
+} from './vecdo-bot-rules.ts'
 
 // The line of each goal of Vecdo Bot, and who has to do something next in each of its steps, as the owner asked on
 // 2026-12-31 (goal-stands.ts in the protocol). bot-goals.ts says what became of the work of a step, by its proofs, and
@@ -31,7 +40,10 @@ import { botRules, brokenLogin, closedFor, type LoginRules, PAUSED, taskModelOf 
 // - One step waits, and another one failed. The line says that one failed, and nothing that only waits keeps the goal from
 //   being told as one that stands still (`isHeld`).
 // - It waits for a pull request, or for a task that it split off, and that is what failed. Then this needs a look too, with
-//   what is wrong there (`#after`), or its line says that something in it does.
+//   what is wrong there (`#after`), or its line says that something in it does. Two that wait for each other wait for the
+//   user: the one that goes into the branch of the other goes in first.
+// - It waits for an account that the user paused, or that nobody signs in to any more. Then it says that (`#closed`), and
+//   nothing that only waits for its next word counts as work (`#unheard`).
 // - The words of a step or of an agent look like a button or a link. A button opens only an id of the engine or an address
 //   that GitHub gave, and these words are never read for it.
 
@@ -41,7 +53,6 @@ const TIME_HAS_COME = 'Its time has come'
 const NO_ACCOUNT = 'Give Vecdo Bot an account to work on'
 const BOT_SETTINGS = { kind: 'settings' as const }
 const ACCOUNTS = { kind: 'accounts' as const }
-const OWN_LIMIT = 'The limit of its account resets'
 const NOBODY_BEGAN = 'Not begun yet, and Vecdo Bot has not said why'
 const NO_REASON = 'Nothing goes on here now, and Vecdo Bot has not said why'
 /** Names and questions are cut where they stand in a sentence, which stays short. The list of the steps has all of them. */
@@ -58,19 +69,27 @@ interface Written {
 }
 const written = (stands: StepStands): Written => ({ stands, isOver: stands.is === 'next' })
 
+/** How the task of a pull request stands with all below it, by the same rule as that of a step. `undefined`: it is gone. */
+type StandsOfTask = (chat: Chat, pull: KnownPull) => StepStands | undefined
+
 /** One look at the goals. What more than one step needs is read once. */
 export class StandsLook {
   readonly #store: Store
   readonly #known: GoalsKnown
   readonly #now: number
+  readonly #ofAnother: StandsOfTask
+  /** How each pull request stands for which something else waits, by its address. `null`: it is being looked at. */
+  readonly #waitedFor = new Map<string, StepStands | null>()
   #unasked: ReadonlySet<string> | null = null
   #logins: LoginRules | null = null
   #seen: readonly KnownPull[] | null = null
+  #own: { stands: StepStands | null } | null = null
 
-  constructor(store: Store, known: GoalsKnown, now: number) {
+  constructor(store: Store, known: GoalsKnown, now: number, ofAnother: StandsOfTask) {
     this.#store = store
     this.#known = known
     this.#now = now
+    this.#ofAnother = ofAnother
   }
 
   // ---- A task ----
@@ -92,17 +111,20 @@ export class StandsLook {
     if (isDone && !isPart) return own
     const state = this.#known.stateOf?.(chat) ?? stateOf(chat)
     if (isDone) return state.is === 'done' ? own : { ...own, stands: this.#standsOf(chat, state, own, pull) }
-    const found = this.#standsOf(chat, state, own, pull)
+    // That it still has to hear how its tasks went is work only where it can hear that.
+    const isWoken = own.is === 'works' && state.waitsFor === 'tasks' && !parts.some(isMoving)
+    const unheard = isWoken ? this.#unheard(chat) : null
+    const found = unheard ?? this.#standsOf(chat, state, own, pull)
     const isTheirs = !isWrong(own) && state.is === 'problem' && parts.some(({ stands }) => stands?.is === 'look')
     const stands: StepStands = isTheirs ? { ...found, is: 'waits', detail: null } : found
     // While nobody asks the user, what it asks has called nobody.
     const isUncalled = stands.is === 'needs' && this.#isUnasked(chat.id)
-    if (own.is === 'checks' || (own.is === 'waits' && !isUncalled)) return { ...own, stands }
+    if ((own.is === 'checks' && stands.is !== 'look') || (own.is === 'waits' && !isUncalled)) return { ...own, stands }
     // A turn in which nothing moves counts as one that works for long, but nothing has gone on there since.
     if (stands.is === 'works') return isWrong(own) ? { ...own, stands } : { ...own, is: 'works', stands }
     if (stands.is === 'look') return { ...own, is: own.is === 'stuck' ? 'stuck' : 'look', what: stands.what, stands }
     const hasCalled = state.is === 'needs' && (state.asks !== undefined || state.waitsFor === 'answer')
-    const isBelow = isTheirs || state.waitsFor === 'tasks'
+    const isBelow = isTheirs || (state.waitsFor === 'tasks' && !unheard)
     const waits = !isBelow && (stands.is === 'later' || stands.is === 'waits' || stands.is === 'paused')
     if (waits || (hasCalled && !isUncalled))
       return { ...own, is: 'waits', what: inWords(stands), until: stands.until, stands }
@@ -110,33 +132,27 @@ export class StandsLook {
     return isWrong(own) ? { ...own, stands } : { ...own, is: 'open', stands }
   }
 
-  /** `above`: the pull requests that wait for this one. */
-  #standsOf(
-    chat: Chat,
-    state: TaskState,
-    own: StepNow,
-    pull: KnownPull | undefined,
-    above: readonly KnownPull[] = [],
-  ): StepStands {
+  #standsOf(chat: Chat, state: TaskState, own: StepNow, pull: KnownPull | undefined): StepStands {
     const { is, waitsFor, what, detail } = state
     const as = (now: StandsIs, words: string, more: Partial<StepStands> = {}): StepStands => {
-      const opens = { kind: 'task' as const, workspaceId: chat.workspaceId }
-      return { ...{ is: now, what: words, detail: null, at: state.at, until: null, opens }, ...more }
+      return { ...{ is: now, what: words, detail: null, at: state.at, until: null, opens: opensTask(chat) }, ...more }
     }
     const wrong = isWrong(own)
     // What goes on at a time also without an answer holds nothing up.
     if (is === 'needs' && state.until === undefined) return as('needs', ...asksOf(state, wrong ? own.what : null))
-    if (own.is === 'checks') return as('waits', (waitsFor === 'checks' && what) || own.what, { at: own.at })
+    // One with conflicts does not go in, whatever its checks still come to.
+    if (own.is === 'checks' && is !== 'problem')
+      return as('waits', (waitsFor === 'checks' && what) || own.what, { at: own.at })
     if (is === 'works' || waitsFor === 'command' || (own.is === 'works' && is !== 'problem')) {
       const still = this.#stillSince(chat, state)
       return as('works', what ?? (wrong ? 'Works on it' : own.what), still === null ? {} : { at: still, still: true })
     }
-    // At a limit it goes on by itself, also while nobody knows yet when that resets.
-    if (wrong && waitsFor !== 'limit')
-      return as('look', own.what, { at: own.at, detail: is === 'problem' ? detail : null })
+    // At a limit it goes on by itself, also while nobody knows yet when that resets, and once the user lets it.
+    const isLimit = waitsFor === 'limit' || (is === 'paused' && chat.lastTurn?.failure?.reason === 'limit')
+    if (wrong && !isLimit) return as('look', own.what, { at: own.at, detail: is === 'problem' ? detail : null })
     if (is === 'stopped') return as('paused', own.what)
     if (is === 'paused') return as('paused', what ?? own.what)
-    if (waitsFor === 'pull' && pull) return this.#goesIn(pull, !this.#isUnasked(chat.id), above)
+    if (waitsFor === 'pull' && pull) return this.#goesIn(pull, !this.#isUnasked(chat.id))
     if (is === 'watches' || is === 'needs' || own.is === 'waits') {
       const until = state.until ?? own.until
       if (until === null || until <= this.#now) return as('waits', what ?? own.what)
@@ -155,6 +171,25 @@ export class StandsLook {
     return isAtIt && status === 'running' && !lined && lastTurn ? this.#known.stands(lastTurn.id) : null
   }
 
+  /**
+   * Why a main chat for which news of its tasks waits does not hear them yet: Vecdo tells it with the account that worked
+   * there last, and only once that can be used (wakes.ts). `null`: it hears them in a moment.
+   */
+  #unheard(chat: Chat): StepStands | null {
+    const last = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
+    if (!last) return null
+    const [wake] = this.#store.listWakes({ chatId: chat.id, status: ['waiting'] })
+    const at = wake?.createdAt ?? null
+    if (this.#store.held(chat.id)) {
+      const what = this.#known.held?.what ?? 'Paused by you, until you resume it'
+      return { ...{ is: 'paused', what, detail: null, at, until: null }, opens: opensTask(chat) }
+    }
+    // What is kept for the user holds back what the bot begins, and not a chat that hears of its own tasks.
+    const rules = { logins: [last.accountId], keys: [last.accountId], keep: 0 }
+    const closed = this.#closed([this.#store.getAccount(last.accountId)], () => last.model, rules)
+    return closed && { ...closed, at }
+  }
+
   /** Whether nobody asks the user now about the task of a chat, because they handed it over. */
   #isUnasked(chatId: string): boolean {
     this.#unasked ??= this.#store.unaskedChats(this.#now)
@@ -167,38 +202,70 @@ export class StandsLook {
    * What an open pull request still needs to go in. `isAsked`: the user is asked there, so its merge is theirs. Else the
    * bot has a while for it.
    */
-  #goesIn(pull: KnownPull, isAsked: boolean, above: readonly KnownPull[] = []): StepStands {
+  #goesIn(pull: KnownPull, isAsked: boolean): StepStands {
     const { state, conflicts, draft, since: at } = pull
     const name = nameOf(pull)
-    const as = (is: StandsIs, what: string): StepStands => ({
-      ...{ is, what, detail: null, at, until: null, opens: opensPull(pull) },
+    const as = (is: StandsIs, what: string, since = at): StepStands => ({
+      ...{ is, what, detail: null, at: since, until: null, opens: opensPull(pull) },
     })
     if (state === 'red') return as('look', `Checks failed on ${name}`)
     if (conflicts) return as('look', `${name} has conflicts`)
     if (state === 'running') return as('waits', `Checks run on ${name}`)
     if (draft) return as('next', `${name} is a draft`)
-    const first = this.#pulls().find(
-      (one) => !isOver(one) && one.repo === pull.repo && one.branch !== undefined && one.branch === pull.base,
-    )
-    if (first && !above.includes(first))
-      return this.#after(first, `${name} goes in after ${nameOf(first)}`, [...above, pull])
+    const under = this.#under(pull)
+    if (under && isOver(under)) {
+      const since = Math.max(at, under.endedAt ?? under.since)
+      // GitHub may still change by itself where it goes, and what goes into that branch now nobody gets.
+      const is = this.#now - since < this.#known.stuckMs ? 'next' : 'look'
+      return as(is, `${name} still goes into the branch of ${nameOf(under)}, which was ${under.state}`, since)
+    }
+    const isWaitedFor = under !== undefined && this.#waitedFor.get(under.url) === null
+    if (under && !isWaitedFor) return this.#after(under, `${name} goes in after ${nameOf(under)}`)
     const stood = this.#now - Math.max(at, this.#known.awakeSince)
-    if (isAsked || stood >= this.#known.stuckMs) return as('needs', `Merge ${name}`)
+    // Where that one waits for this one too, like a main chat for its tasks, this one goes in first.
+    if (isAsked || stood >= this.#known.stuckMs)
+      return as('needs', `Merge ${name}${under ? ` into ${nameOf(under)}` : ''}`)
     return as('next', state === 'green' ? `${name} is green, not merged yet` : `${name} is open, without checks`)
+  }
+
+  /**
+   * The pull request into whose branch another one goes. Of those that ended, the last one whose branch was made for it:
+   * into one that stays, like `develop`, others still go.
+   */
+  #under({ repo, base }: KnownPull): KnownPull | undefined {
+    const all = this.#pulls().filter((one) => one.repo === repo && one.branch !== undefined && one.branch === base)
+    const isMade = ({ workspaceId, branch = '' }: KnownPull) =>
+      branch.startsWith('vecdo/') || this.#store.ownBranches(workspaceId).some((one) => one.branch === branch)
+    const endedAt = ({ endedAt: at, since }: KnownPull) => at ?? since
+    return all.find((one) => !isOver(one)) ?? all.filter(isMade).toSorted((a, b) => endedAt(b) - endedAt(a))[0]
   }
 
   /**
    * How something stands that goes on only after a pull request, by how the task of that stands: whoever has to do
    * something there has it here too, and nothing just waits for what failed or does not go on. `words`: that it waits.
    */
-  #after(pull: KnownPull, words: string, above: readonly KnownPull[] = []): StepStands {
-    const chat = this.#store.listChats(pull.workspaceId).at(-1)
-    const state = chat && this.#known.stateOf?.(chat)
-    const open: StepNow = { is: 'open', what: nameOf(pull), at: null, until: null, pull: null }
-    const stands = chat && state ? this.#standsOf(chat, state, open, pull, above) : this.#goesIn(pull, true, above)
+  #after(pull: KnownPull, words: string): StepStands {
+    const stands = this.#standsFor(pull)
     if (stands.is === 'needs') return stands
     if (stands.is === 'look' || stands.is === 'next') return { ...stands, what: `${words}: ${lowerFirst(stands.what)}` }
     return { is: 'waits', what: words, detail: null, at: pull.since, until: null, opens: opensPull(pull) }
+  }
+
+  /** How an open pull request stands with its task, looked at once for all that wait for it. */
+  #standsFor(pull: KnownPull): StepStands {
+    const known = this.#waitedFor.get(pull.url)
+    if (known) return known
+    this.#waitedFor.set(pull.url, null)
+    const chat = this.#store.listChats(pull.workspaceId).at(-1)
+    let stands = chat && this.#known.stateOf?.(chat) ? this.#ofAnother(chat, pull) : undefined
+    if (!stands) stands = this.#goesIn(pull, true)
+    else if (stands.is === 'look') {
+      // What is wrong with the pull request itself it says in fewer words.
+      const { is, what } = this.#goesIn(pull, true)
+      if (is === 'look') stands = { ...stands, what, detail: null }
+    }
+    this.#waitedFor.set(pull.url, stands)
+    return stands
   }
 
   /** Those that ended, and those that GitHub is still asked about: of a task that was put away nobody asks any more. */
@@ -235,8 +302,9 @@ export class StandsLook {
     if (pull.state === 'closed') return as('look', `${name} was closed and not merged`, { at: ended, opens })
     const words = `Waits for ${green ? 'the checks of ' : ''}${name}`
     const stands = this.#after(pull, words)
-    // That somebody has to merge it is nothing of what waits for its checks alone.
-    const isChecked = green && (stands.is === 'next' || (stands.is === 'needs' && stands.opens?.kind === 'pull'))
+    // That somebody has to merge it is nothing of what waits for its checks alone. One that has none has none after a while.
+    const hasChecks = pull.state !== 'none' || this.#now - pull.since < this.#known.stuckMs
+    const isChecked = green && hasChecks && (stands.is === 'next' || isMerge(stands))
     return stands.is === 'waits' || isChecked ? as('waits', words, { opens }) : { stands, isOver: false }
   }
 
@@ -244,72 +312,97 @@ export class StandsLook {
 
   /** How a step stands that waits for an account. `before`: how it stood at the last look. */
   #afterAccount(name: string | null, at: number, before: StepStands | undefined): Written {
-    this.#logins ??= botRules(this.#store, this.#now)
-    const rules = this.#logins
-    const now = this.#now
+    const rules = this.#rules()
     const as = (is: StandsIs, what: string, more: Partial<StepStands> = {}): Written =>
       written({ ...{ is, what, detail: null, at, until: null, opens: null }, ...more })
-    const nameOfIt = ({ label }: Pick<Account, 'label'>) => `“${inLine(label, NAME)}”`
     const accounts = this.#store
       .listAccounts()
       .filter(({ id, label, removedAt }) =>
         name === null ? rules.logins.includes(id) : removedAt === null && same(label) === same(name),
       )
-    if (accounts.length === 0)
-      return name === null
-        ? as('needs', NO_ACCOUNT, { opens: BOT_SETTINGS })
-        : as('waits', `Waits for the account ${nameOfIt({ label: name })}`, { by: 'bot' })
-    const model = (account: Account) => taskModelOf(this.#store, account)
+    if (accounts.length === 0) {
+      if (name === null) return as('needs', NO_ACCOUNT, { opens: BOT_SETTINGS })
+      const who = `the account ${labelOf({ label: name })}`
+      // One that Vecdo does not know may never come.
+      if (this.#now - at > LONGEST_MS) return as('look', `Has waited a month for ${who}`)
+      return as('waits', `Waits for ${who}`, { by: 'bot' })
+    }
+    const closed = this.#closed(accounts, (account) => taskModelOf(this.#store, account), rules)
+    if (closed) return written({ ...closed, at })
+    const [first] = accounts
+    const what = `${name === null || !first ? 'An account' : labelOf({ label: name })} can be used again`
+    // Nobody wrote down when that came, so it counts from the first look that sees it.
+    return as('next', what, { at: (before?.what.startsWith(what) && before.at) || this.#now })
+  }
+
+  #rules(): LoginRules {
+    this.#logins ??= botRules(this.#store, this.#now)
+    return this.#logins
+  }
+
+  /** How it stands until one of some accounts can be used, by these rules. `null`: one of them can be now. */
+  #closed(
+    accounts: readonly Account[],
+    modelOf: (account: Account) => string | null,
+    rules: LoginRules,
+  ): StepStands | null {
+    const now = this.#now
+    const as = (is: StandsIs, what: string, more: Partial<StepStands> = {}): StepStands => ({
+      ...{ is, what, detail: null, at: null, until: null, opens: null },
+      ...more,
+    })
     const closed = accounts.flatMap((account) => {
-      const why = closedFor(account, model(account), rules, now)
+      const why = closedFor(account, modelOf(account), rules, now)
       return why === null ? [] : [{ account, why }]
     })
-    if (closed.length < accounts.length) {
-      const what = `${name === null ? 'An account' : nameOfIt({ label: name })} can be used again`
-      // Nobody wrote down when that came, so it counts from the first look that sees it.
-      return as('next', what, { at: (before?.what.startsWith(what) && before.at) || now })
-    }
+    if (closed.length < accounts.length) return null
     // They paused it, or it has a limit, which resets by itself. All else the user has to do something about.
-    const paused = closed.filter(({ why }) => why === PAUSED)
-    const limited = closed.filter(
-      ({ account }) => rules.logins.includes(account.id) && brokenLogin(account, now) === null,
-    )
-    const ends = [
-      ...paused.map(({ account }) => ({ until: account.pause?.until, what: `The pause of ${nameOfIt(account)} ends` })),
-      ...limited.map(({ account }) => ({
-        until: tightestLimit(account.info?.limits ?? [], model(account), now)?.resetsAt,
-        what: `The limit of ${nameOfIt(account)} resets`,
-      })),
-    ].flatMap(({ until, what }) => (until && until > now ? [{ until, what }] : []))
+    const ends = closed.flatMap(({ account, why }) => {
+      const until = opensAgainAt(account, modelOf(account), rules, now)
+      const it = why === PAUSED ? `The pause of ${labelOf(account)} ends` : `The limit of ${labelOf(account)} resets`
+      return until === null ? [] : [{ until, what: it }]
+    })
     const [first] = ends.toSorted((a, b) => a.until - b.until)
     if (first) return as('later', first.what, { until: first.until })
-    const [one] = limited
-    if (one) return as('waits', `${nameOfIt(one.account)} ${one.why.replace('kept for the owner', 'kept for you')}`)
-    const broken = closed.find((other) => !paused.includes(other))
+    const limited = closed.find(({ account }) => isAtLimit(account, rules, now))
+    if (limited)
+      return as('waits', `${labelOf(limited.account)} ${limited.why.replace('kept for the owner', 'kept for you')}`)
+    const broken = closed.find(({ why }) => why !== PAUSED)
     if (!broken) {
-      const names = paused.map(({ account }) => nameOfIt(account)).join(' and ')
+      const names = closed.map(({ account }) => labelOf(account)).join(' and ')
       return as('paused', `You paused ${names}`, { opens: ACCOUNTS })
     }
     const { account, why } = broken
     const ticked = account.kind === 'key' ? (rules.keys ?? []) : rules.logins
-    const opens = ticked.includes(account.id) ? ACCOUNTS : BOT_SETTINGS
-    return as('needs', `${nameOfIt(account)} ${why}`, { opens })
+    return as('needs', `${labelOf(account)} ${why}`, { opens: ticked.includes(account.id) ? ACCOUNTS : BOT_SETTINGS })
+  }
+
+  /** What Vecdo Bot itself waits for, while it has no account to work on. `null`: it has one. */
+  #ofBot(): StepStands | null {
+    if (this.#known.problem === null) return null
+    if (this.#own) return this.#own.stands
+    const rules = this.#rules()
+    const accounts = ownLogins(this.#store, rules)
+    const closed = accounts.length > 0 ? this.#closed(accounts, opusOf, rules) : null
+    const none = { is: 'needs' as const, what: NO_ACCOUNT, detail: null, at: null, until: null, opens: BOT_SETTINGS }
+    this.#own = { stands: closed ?? none }
+    return this.#own.stands
   }
 
   // ---- A step ----
 
   /**
-   * A step with how it stands. `before`: how it stood at the last look. `isGone`: its goal was taken off the list, and with
-   * it what the bot wrote of the step.
+   * A step with how it stands. `all`: how each of its tasks does. `before`: how it stood at the last look. `isGone`: its
+   * goal was taken off the list, and with it what the bot wrote of the step.
    */
-  withStands(step: KnownStep, before: StepStands | undefined, isGone: boolean): KnownStep {
+  withStands(step: KnownStep, all: readonly StepNow[], before: StepStands | undefined, isGone: boolean): KnownStep {
     const { now } = step
     // What the bot ticked and its proofs say is over waits for nothing more, whatever its tasks still show.
     if (isStepOver(now.is)) return now.stands ? { ...step, now: { ...now, stands: undefined } } : step
     const none = { detail: null, at: now.at, until: null, opens: null }
     // Without a task, or of one that was deleted.
     const task: StepStands = now.stands ?? { ...none, is: now.is === 'open' ? 'next' : 'look', what: now.what }
-    const stands = isGone ? task : this.#ofWritten(step, task, before)
+    const stands = isGone ? task : this.#ofWritten(step, task, all, before)
     if (now.is !== 'open' || stands.is === 'next') return { ...step, now: { ...now, stands } }
     // For who does not know `stands`.
     return { ...step, now: { ...now, is: 'waits', what: inWords(stands), until: stands.until, stands } }
@@ -319,13 +412,16 @@ export class StandsLook {
    * A step with what the bot wrote of it, where its task has ended well, only waits for a merge, or is not there at all.
    * That what it waited for has come counts only while the engine knows of nothing that came after that.
    */
-  #ofWritten(step: KnownStep, task: StepStands, before: StepStands | undefined): StepStands {
-    const isMerge = task.is === 'needs' && task.opens?.kind === 'pull'
-    if (task.is !== 'next' && !isMerge) return task
-    const said = this.#written(step, task, isMerge, before)
+  #ofWritten(step: KnownStep, task: StepStands, all: readonly StepNow[], before: StepStands | undefined): StepStands {
+    const merges = isMerge(task)
+    if (task.is !== 'next' && !merges) return task
+    const said = this.#written(step, task, merges, before)
     const { stands, isOver } = said.find((one) => !one.isOver) ?? said[0] ?? written(task)
     const isBefore = step.chatId !== null && (stands.at ?? 0) < (task.at ?? 0)
-    return isOver && (isMerge || isBefore) ? task : stands
+    if (stands === task || (isOver && (merges || isBefore))) return task
+    // It holds up what waits for its merge, and hides nothing of the other tasks below the same step.
+    const other = firstOf(all.map((one) => (isMerge(one.stands) ? { ...one, stands: undefined } : one)))
+    return other && COUNTS.includes(other.is) ? other : stands
   }
 
   /**
@@ -364,9 +460,18 @@ export class StandsLook {
     return all
   }
 
-  /** When something came for which a step waited, 0 for none. */
-  cameAt({ mark, came, now: { stands } }: KnownStep): number {
-    return (mark || came) && stands?.is === 'next' ? (stands.at ?? 0) : 0
+  /**
+   * When something last went on for a step that its own task says nothing of, 0 for nothing: what it waited for came, or
+   * what it waits for elsewhere, like the pull request below its own, stands in another way since then.
+   */
+  cameAt({ mark, came, chatId, now: { pull, stands } }: KnownStep): number {
+    // What only the bot says of it is nothing that went on.
+    if (!stands || stands.by === 'bot') return 0
+    const { is, at, opens } = stands
+    const own = chatId === null ? undefined : this.#store.findChat(chatId)?.workspaceId
+    const isElsewhere =
+      opens?.kind === 'pull' ? opens.url !== pull?.url : opens?.kind === 'task' && opens.workspaceId !== own
+    return isElsewhere || ((mark || came) && is === 'next') ? (at ?? 0) : 0
   }
 
   /** What Vecdo itself looks for at GitHub, and then wakes the bot. */
@@ -391,7 +496,7 @@ export class StandsLook {
     isStill: boolean,
     full: string | null,
   ): GoalStands {
-    const { held, problem } = this.#known
+    const { held } = this.#known
     const open = steps.flatMap((step, index) => {
       const { stands } = step.now
       const isWrongIn = stands?.is === 'look' || states[index]?.some((one) => one.stands?.is === 'look') === true
@@ -406,8 +511,13 @@ export class StandsLook {
       ...{ step: null, stands: { ...{ is, what, detail: null, at: null, until: null, opens: null }, ...more } },
     })
     // Its own account counts only for what the bot itself goes on with.
-    const resets = next.length > 0 && problem?.until ? [all('later', OWN_LIMIT, { until: problem.until })] : []
-    const [soonest] = [...of('later'), ...resets].toSorted((a, b) => (a.stands.until ?? 0) - (b.stands.until ?? 0))
+    const bot = this.#ofBot()
+    const ofBot = (is: StandsIs) => (next.length > 0 && bot?.is === is ? [all(is, bot.what, bot)] : [])
+    // Where nobody knows when its limit resets, only the user can go on.
+    const lacks = bot?.is === 'needs' ? all('needs', bot.what, bot) : all('needs', NO_ACCOUNT, { opens: BOT_SETTINGS })
+    const [soonest] = [...of('later'), ...ofBot('later')].toSorted(
+      (a, b) => (a.stands.until ?? 0) - (b.stands.until ?? 0),
+    )
     const { step, stands }: { step: KnownStep | null; stands: StepStands } =
       // What the engine sees counts before what the bot wrote.
       asks.find((one) => !one.stands.by) ??
@@ -415,10 +525,10 @@ export class StandsLook {
       asks[0] ??
       works[0] ??
       (held && all('paused', held.what, { at: held.at })) ??
-      (problem && isStill ? all('needs', NO_ACCOUNT, { opens: BOT_SETTINGS }) : null) ??
+      (bot && isStill ? lacks : null) ??
       soonest ??
       of('waits')[0] ??
-      of('paused')[0] ??
+      [...of('paused'), ...ofBot('paused')][0] ??
       (full === null ? null : all('waits', full)) ??
       next[0] ??
       of('off')[0] ??
@@ -445,6 +555,8 @@ export class StandsLook {
   isHeld(steps: readonly KnownStep[]): boolean {
     const is = steps.flatMap(({ now: { stands } }) => stands?.is ?? [])
     if (is.includes('look') || is.includes('needs')) return false
+    // They paused the account with which the bot would go on.
+    if (is.includes('next') && this.#ofBot()?.is === 'paused') return true
     return is.some((one) => WAITS.includes(one)) || (is.length > 0 && is.every((one) => one === 'off'))
   }
 
@@ -493,10 +605,19 @@ const inWords = ({ is, what, detail }: StepStands): string =>
 
 /** Whether the engine knows something against the work of a task. */
 const isWrong = ({ is }: StepNow) => is === 'stuck' || is === 'look'
+/** Whether something goes on there by itself now. */
+export const isMoving = ({ is }: StepNow): boolean => is === 'works' || is === 'checks'
+/** Whether all that is left is that somebody merges it. */
+const isMerge = (stands: StepStands | undefined) => stands?.is === 'needs' && stands.opens?.kind === 'pull'
+/** What counts more than what the bot wrote of a step. */
+const COUNTS: readonly StandsIs[] = ['needs', 'look', 'works']
+
+const labelOf = ({ label }: Pick<Account, 'label'>) => `“${inLine(label, NAME)}”`
+const opensTask = ({ workspaceId }: Pick<Chat, 'workspaceId'>) => ({ kind: 'task' as const, workspaceId })
 
 /** Its page, by the address that GitHub gave. */
 const opensPull = ({ workspaceId, number, url }: KnownPull): StepStands['opens'] =>
-  url.startsWith('https://') ? { kind: 'pull', number, url } : { kind: 'task', workspaceId }
+  url.startsWith('https://') ? { kind: 'pull', number, url } : opensTask({ workspaceId })
 
 /** What a task needs from the user, as something to do, with what it asks. `wrong`: what the engine knows against it. */
 function asksOf(

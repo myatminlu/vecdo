@@ -20,7 +20,7 @@ import {
 } from '@vecdo/protocol'
 import { openAsks, stillOpen } from './asks.ts'
 import { plain, reportOf, wordsOf } from './goal-report.ts'
-import { firstOf, StandsLook } from './goal-stands.ts'
+import { firstOf, isMoving, StandsLook } from './goal-stands.ts'
 import { isUnderWay, type Member, membersOf } from './managing.ts'
 import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } from './store.ts'
 import { type Mark, readStep } from './todo-marks.ts'
@@ -350,7 +350,10 @@ export class BotGoals {
 
   #look(known: GoalsKnown, now: number): Looked[] {
     this.#readTasks()
-    const how = new StandsLook(this.#store, known, now)
+    const how = new StandsLook(this.#store, known, now, (chat, pull) => {
+      const workspace = this.#store.findWorkspace(chat.workspaceId)
+      return workspace && this.#stands(chat, workspace, false, pull, known, now).now.stands
+    })
     this.#how = how
     const list = this.#store.getGoals()?.list ?? []
     const pulls = new Map(known.pulls.list.map((pull) => [pull.workspaceId, pull]))
@@ -368,7 +371,7 @@ export class BotGoals {
         return isTold || isBefore ? asBefore(step) : this.#step(step, one.gone !== null, pulls, known, now)
       })
       const steps = looked.map(({ step }, index) =>
-        how.withStands(step, one.steps[index]?.now.stands, one.gone !== null),
+        how.withStands(step, looked[index]?.all ?? [], one.steps[index]?.now.stands, one.gone !== null),
       )
       const cameAt = steps.map((step) => Math.min(how.cameAt(step), now))
       const wentOn = Math.max(one.wentOn ?? 0, ...looked.map(({ movedAt: at }) => at), ...cameAt)
@@ -388,7 +391,7 @@ export class BotGoals {
     if (isOver || !how) return { goal, now: { ...all, why, stands: null, stuck: null }, still: null }
     const isStill = stuck !== null && how.isStill(goal.steps)
     const steps = isStill ? how.whenStill(goal.steps) : goal.steps
-    const { full } = movesOf(states, known)
+    const { full } = movesOf(goal, states, known)
     const stands = how.ofGoal(steps, tasks, ({ chatId, text }) => this.#quoted(chatId, text), isStill, full)
     const isLook = isStill && stands.is === 'look'
     return {
@@ -400,7 +403,7 @@ export class BotGoals {
 
   /** Since when a goal could stand still: nothing went on in it since, and nothing that is known held it up. */
   #stillSince(goal: KnownGoal, states: readonly StepNow[], known: GoalsKnown, now: number): number {
-    if (movesOf(states, known).isHeld || this.#how?.isHeld(goal.steps)) this.#heldAt.set(goal.id, now)
+    if (movesOf(goal, states, known).isHeld || this.#how?.isHeld(goal.steps)) this.#heldAt.set(goal.id, now)
     const heldAt = this.#heldAt.get(goal.id) ?? 0
     // Of a clock that was set back since, it says nothing.
     return Math.max(movedAt(goal), heldAt <= now ? heldAt : 0, known.awakeSince)
@@ -742,9 +745,6 @@ const isWithin = (turns: string | null, before: string) =>
 /** When something last went on in a goal. That the computer slept, or that the bot looked at it, is nothing of it. */
 const movedAt = ({ moved, saidAt, wentOn }: KnownGoal) => Math.max(moved, saidAt ?? 0, wentOn ?? 0)
 
-/** Whether something goes on there by itself now. */
-const isMoving = ({ is }: StepNow) => is === 'works' || is === 'checks'
-
 /** How a task that another one split off stands, in the words for that one. */
 const ofTask = (now: StepNow): StepNow => {
   const what = (words: string) => `One of its tasks: ${words}`
@@ -825,7 +825,7 @@ function withSteps(
 }
 
 /** What goes on in a goal by all of its tasks, and what holds it up that ends by itself or that the user knows of. */
-function movesOf(states: readonly StepNow[], { held, problem, brakes }: GoalsKnown) {
+function movesOf({ steps }: KnownGoal, states: readonly StepNow[], { held, problem, brakes }: GoalsKnown) {
   const goesOn = states.some(isMoving)
   // Those that wait for the user first, who can do something about it.
   const waits = states.filter(({ is }) => is === 'waits').toSorted((a, b) => (a.until ?? 0) - (b.until ?? 0))
@@ -837,7 +837,9 @@ function movesOf(states: readonly StepNow[], { held, problem, brakes }: GoalsKno
     : isUsedUp
       ? `Vecdo Bot has started as many tasks today as you allow, which is ${brakes.tasks.of}`
       : null
-  const isLater = full !== null || (problem !== null && problem.until !== null)
+  // The bot sees to what failed once it can. What needs the user does not wait for that.
+  const needsThem = steps.some(({ now: { stands } }) => stands?.is === 'needs')
+  const isLater = !needsThem && (full !== null || (problem !== null && problem.until !== null))
   // They stopped or paused it, or it asked them itself. What waits for a time or for something else hides nothing that
   // failed or needs them beside it, so that counts only where nothing does (`StandsLook.isHeld`).
   const isTheirs = waits.some(({ stands }) => !stands || stands.is === 'needs' || stands.is === 'paused')
@@ -849,17 +851,18 @@ function movesOf(states: readonly StepNow[], { held, problem, brakes }: GoalsKno
  * `stillSince`: since when it could stand still.
  */
 function goalNow(
-  { id, since, steps, reportedAt }: KnownGoal,
+  goal: KnownGoal,
   states: readonly StepNow[],
   known: GoalsKnown,
   now: number,
   stillSince: number,
 ): GoalNow {
+  const { id, since, steps, reportedAt } = goal
   const isOver = steps.length > 0 && steps.every((step) => isStepOver(step.now.is))
   const all = { id, since, why: null, stuck: null, reported: isOver && reportedAt !== null }
   if (isOver || steps.length === 0) return all
   const { held, problem } = known
-  const { goesOn, waits, full, isHeld } = movesOf(states, known)
+  const { goesOn, waits, full, isHeld } = movesOf(goal, states, known)
   const wrong = states.find(({ is }) => is === 'stuck' || is === 'look')
   const slow = states.find(
     ({ is, at, pull }) => is === 'checks' && (pull?.state !== 'running' || (at !== null && now - at >= SLOW_MS)),

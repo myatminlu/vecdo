@@ -17,6 +17,7 @@ import {
   newTaskModel,
   nextAccounts,
   type ProjectAccess,
+  percentLeft,
   type Settings,
   tightestLimit,
 } from '@vecdo/protocol'
@@ -82,6 +83,35 @@ export function closedFor(account: Account, model: string | null, rules: LoginRu
   if (left <= 0) return 'has nothing left now'
   if (left < keptOf(account, rules, now)) return `has ${Math.floor(left)}% left, and ${keep}% are kept for the owner`
   return null
+}
+
+/** Whether nothing but a limit closes a login now, or what is kept of it for the user. */
+export const isAtLimit = (account: Account, { logins }: LoginRules, now = Date.now()): boolean =>
+  account.kind === 'login' && logins.includes(account.id) && brokenLogin(account, now) === null
+
+/**
+ * When an account that `closedFor` closes now opens again by itself: the pause of the user ends, or enough is left again
+ * by all of its limits, which may be later than the first of them resets. `null`: nobody knows, or somebody has to do
+ * something about it.
+ */
+export function opensAgainAt(
+  account: Account,
+  model: string | null,
+  rules: LoginRules,
+  now = Date.now(),
+): number | null {
+  const why = closedFor(account, model, rules, now)
+  if (why === PAUSED) return account.pause?.until ?? null
+  if (why === null || !isAtLimit(account, rules, now)) return null
+  const { limits = [] } = account.info ?? {}
+  const isOpen = (at: number) => {
+    const left = percentLeft(limits, model, at)
+    return left > 0 && left >= keptOf(account, rules, at)
+  }
+  // Its limit has reset, and its CLI was not asked since. When another one resets says nothing of that.
+  if (isOpen(now)) return null
+  const resets = limits.flatMap(({ resetsAt }) => (resetsAt !== null && resetsAt > now ? [resetsAt] : []))
+  return resets.toSorted((a, b) => a - b).find(isOpen) ?? null
 }
 
 /** The same of an API key. Its budget says how much of it may be used, so nothing more of it is kept for the user. */
@@ -280,7 +310,7 @@ export function botWorker(
 ): Worker | { problem: string } {
   const settings = botRules(store, now)
   const rules = { ...settings, keep: byUser ? 0 : settings.keep }
-  const ticked = store.listAccounts().filter((a) => a.family === BOT_FAMILY && settings.logins.includes(a.id))
+  const ticked = ownLogins(store, settings)
   if (ticked.length === 0) return { problem: 'No Claude account is ticked in Settings › Vecdo Bot.' }
   const looked = ticked.map((account) => {
     const wanted = settings.worksOn?.accountId === account.id ? settings.worksOn : null
@@ -316,6 +346,17 @@ export function botWorker(
   const why = looked.map(({ account, closed }) => `${account.label} ${closed ?? 'was tried already'}`)
   return { problem: `It has no account to work on now: ${why.join('; ')}.` }
 }
+
+/** When the first login of Vecdo Bot itself opens again (`opensAgainAt`), while it has none to work on. */
+export function botOpensAgainAt(store: Store, now = Date.now()): number | null {
+  const rules = botRules(store, now)
+  const all = ownLogins(store, rules).flatMap((account) => opensAgainAt(account, opusOf(account), rules, now) ?? [])
+  return all.length > 0 ? Math.min(...all) : null
+}
+
+/** The logins that Vecdo Bot itself may work on, as far as the user ticked them for it. */
+export const ownLogins = (store: Store, { logins }: LoginRules): Account[] =>
+  store.listAccounts().filter(({ id, family }) => family === BOT_FAMILY && logins.includes(id))
 
 /** The model and effort with which a task of Vecdo Bot starts on an account, as the user set it for split-off tasks. */
 export function taskModelOf(store: Store, account: Account): string | null {
