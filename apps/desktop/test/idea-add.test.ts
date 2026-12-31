@@ -852,6 +852,31 @@ test('when the picture cannot be read, the box stays and says so, and the next R
   expect([did, played.texts()]).toEqual([['closed'], ['Bigger cards', 'Round']])
 })
 
+test('so it does for one that is added while the words are on their way, and they are there once', async () => {
+  const becomes = {
+    ...{ new: ['Bigger cards', 'Round'], older: ['Bigger cards\n\nRound'] },
+    changed: ['Bigger cards Round'],
+  }
+  for (const [which, says] of Object.entries(becomes))
+    for (const isFirst of [true, false]) {
+      const played = engine('Bigger cards')
+      const { write, key, did, problem, pasteSlowly } = which === 'changed' ? change(played) : open(played)
+      if (which === 'older') await toCards(hands)
+      await write(' Round')
+      const answer = holds(played)
+      await key('Enter')
+      const picture = await pasteSlowly('cards.png')
+      if (isFirst) await picture.fails()
+      await answer()
+      if (!isFirst) await picture.fails()
+      const way = `${which}, ${isFirst}`
+      expect([did, problem()], way).toEqual([[], expect.stringMatching(/^Vecdo cannot read cards\.png\./)])
+      await key('Enter')
+      expect([did, played.texts(), readDraft(NEW_IDEA)], way).toEqual([['closed'], says, ''])
+      away()
+    }
+})
+
 test('what the engine does not take holds up nothing that is written after it', async () => {
   const played = engine('Bigger cards')
   const { write, writeOver, key, problem, did } = change(played)
@@ -1364,6 +1389,27 @@ test('what is written in a task while the picture of an idea is read for it stay
   await answer()
   expect(readDraft('new')).toMatch(/^Round and blue\n\nBigger cards .+cards\.png/)
   changeDraft('new', { text: '' })
+})
+
+test('an idea whose button is pressed twice goes into the new conversation once', async () => {
+  const file = { id: 'a1', name: 'cards.png', mediaType: 'image/png', data: btoa('png') }
+  const withPicture = { attachments: [file], chips: [{ at: 13, length: 9, attachment: 'a1' }] }
+  for (const [says, more] of [['Bigger cards'], ['Bigger cards cards.png', withPicture]] as const) {
+    const played = engine()
+    played.save('i1', says, more)
+    const { went } = openPage(played)
+    const answer = holds(played)
+    await hands.click('New task')
+    await hands.click('New task')
+    await answer()
+    expect(readDraft('new').match(/Bigger cards/g), says).toHaveLength(1)
+    expect(went, says).toEqual(['new'])
+    // The next time it goes there again.
+    await hands.click('New task')
+    expect(readDraft('new').match(/Bigger cards/g), says).toHaveLength(2)
+    changeDraft('new', { text: '' })
+    away()
+  }
 })
 
 test('a window that has not read the ideas yet does not say that one was deleted', async () => {

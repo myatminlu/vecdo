@@ -69,10 +69,14 @@ export function useIdeaDraft(
   const words = useRef(text)
   words.current = text
   const newest = () => words.current
-  /** What is still read, like a picture that was pasted right before Return, and whether all of it comes. */
-  const reading = useRef<Promise<boolean> | null>(null)
+  /** What is still read, like a picture that was pasted right before Return. */
+  const reading = useRef<Promise<void> | null>(null)
+  /** Something could not be read since the words were to be kept. The box says it, and stays. */
+  const missed = useRef(false)
   const onReading = (done: Promise<boolean>) => {
-    const all = Promise.all([reading.current ?? true, done]).then((came) => !came.includes(false))
+    const all = Promise.all([reading.current, done]).then(([, came]) => {
+      if (!came) missed.current = true
+    })
     const ends = () => {
       if (reading.current === all) reading.current = null
     }
@@ -99,11 +103,14 @@ export function useIdeaDraft(
   const save = async () => {
     if (saving.current || !(hasIdea(newest()) || reading.current)) return null
     saving.current = true
+    missed.current = false
     setBusy(true)
     setProblem(null)
     try {
-      // What cannot be read is said in the box, which stays with the words.
-      if (reading.current && !((await reading.current) && hasIdea(newest()))) return null
+      if (reading.current) {
+        await reading.current
+        if (missed.current || !hasIdea(newest())) return null
+      }
       // A kept one has an id of its own already: this is what may have to stand beside it.
       const id = idea && own.current ? own.current.id : idOfWords(key, own.current?.id ?? null)
       if (own.current?.id !== id) {
@@ -124,6 +131,8 @@ export function useIdeaDraft(
         return kept
       }
       const kept = await keepIdea(newest, andWhatComes, isElsewhere)
+      // The words are kept already: when they go again, as the same, that changes nothing.
+      if (missed.current) return null
       own.current = null
       // Not what was written in another box meanwhile, like over the other apps while the engine is slow.
       if (kept && readDraft(key) === kept.text && !isElsewhere()) saveDraft(key, '')

@@ -76,11 +76,19 @@ export function IdeasPage({
       (error: unknown) => setProblem(messageOf(error)),
     )
 
+  /** The ideas that are on their way into a composer: one whose button is pressed twice is there once. */
+  const going = useRef(new Set<string>())
   /** Puts an idea into a composer, after what it has already, and marks it used. */
   const use = async (idea: Idea, draft: string, then: () => void) => {
-    const words = await composerOf(idea, reads, true)
-    saveDraft(draft, after(readDraft(draft), words))
-    await client.request('idea.use', { id: idea.id, used: true })
+    if (going.current.has(idea.id)) return
+    going.current.add(idea.id)
+    try {
+      const words = await composerOf(idea, reads, true)
+      saveDraft(draft, after(readDraft(draft), words))
+      await client.request('idea.use', { id: idea.id, used: true })
+    } finally {
+      going.current.delete(idea.id)
+    }
     then()
   }
   const edit = async (idea: Idea) => setEditing({ idea, text: await composerOf(idea, reads, false) })
