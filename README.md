@@ -155,6 +155,18 @@ vecdo review by same                  # the agent that did the work
 vecdo review off                      # no reviews; on again with: vecdo review on
 ```
 
+## Documents
+
+When work is finished and changed something that a document of the project tells, like the README, the docs or a changelog, you are asked once, in one line under the last answer: which documents, and what would go in. With **Yes** the agent writes it on the branch of that task, and for text alone neither checks nor a review begin. **No** counts for that task, where nobody asks again. **Always here** is a yes and stops the asking in this project, which its page in the settings changes: **Ask once**, **Always** or **Never**.
+
+Nothing waits for that line: it sends no notification, is not counted among what needs you, and goes when you write the next message. Nobody asks when nothing was changed, when the documents say it already, or when the rules of the project want it in any case, because then it is simply part of the work. So it is while you handed over everything or Vecdo Bot leads the task: the agent writes it on the branch of the task and says so. Vecdo offers only documents inside the project, and what looks like a password or a key in them goes back to the agent.
+
+```bash
+vecdo docs                            # the setting of the repository you are in, and which tasks ask
+vecdo docs always                     # or: ask, never
+vecdo docs <task> yes                 # or: no, always
+```
+
 ## The Decider
 
 The Decider answers the questions of agents the way you would, so that work goes on without you. Like a reviewer, it works in a clean session and may only look, with the account and model of the task or those you choose in Settings › Decider (`vecdo decider by codex/Work`). It reads the code and the notes itself, takes what agents say as claims until it has seen them, weighs at least three options, and says how sure it is and what would show that it was wrong. Vecdo checks the files and lines it names, and keeps what it thought, and what you answered, for the Decision Box.
@@ -235,11 +247,25 @@ When you leave, or turn the internet off, **Pause all** at the bottom of the sid
 - Nothing is lost: a question that waits is kept and comes back, and so do the messages you sent meanwhile. A permission that waited is asked again when the agent gets to that step. A command that an agent runs in the background ends with a pause, so Vecdo names those tasks first: leave them out, or pause anyway.
 - Until Resume all nothing starts by itself: no follow-ups, no going on after a limit or a restart, no runs of automations, no chat is woken about the tasks it started, and the Decider goes on with nothing: all of it comes after Resume all. What you send yourself still starts. The banner at the top of the window says since when, and what is held. **Select** pauses only the tasks you check; then only they and their follow-ups are held.
 - Resume all looks first whether the internet is there, and says so when it is not. Each task goes on with the account, model and effort it had, and its agent gets what it had not read yet and is told which commands may not have ended. Tasks with an API key go on as far as its budget; before those whose key has none, it asks once. One task goes on with Continue in its chat, or Resume in its menu; after Pause all everything else stays held until Resume all, as the banner says.
-- In the terminal: `vecdo pause`, `vecdo pause <task> ...` and `vecdo resume`, with `--key` for tasks with an API key that has no budget and `--anyway` without the internet.
+- A task that you had paused by itself, or stopped, stays so with Resume all, see [What you stop stays stopped](#what-you-stop-stays-stopped).
+- In the terminal: `vecdo pause`, `vecdo pause <task> ...`, `vecdo resume` and `vecdo resume <task> ...`, with `--key` for tasks with an API key that has no budget and `--anyway` without the internet.
 
 Pausing is always by hand: Vecdo never pauses by itself when the internet is lost.
 
 Going on after a limit, going on after a restart and staying awake are on at first, and in Settings › General or with `vecdo nonstop reset off`, `restart off` and `awake off`. So is opening Docker when work needs it, see [Checks](#checks). With the Decider turned on, it answers questions in your place meanwhile.
+
+## What you stop stays stopped
+
+You decide when work is over, also when something is left. Say it in the chat of the task or to Vecdo Bot, in your own words and in any language: a check in a clean session reads what you mean, and no list of words does. It ends in one of two ways.
+
+- **For good**, like "good, I like it, stop here", "no more review" or "not needed any more". Its checks, its review and the fixes for it end, also those that run, its follow-ups are cancelled, and nobody is woken for what is left. Code, branch and pull request stay as they are, and a line of the chat says what was not checked, reviewed or merged, with **Undo**. A goal of Vecdo Bot shows that you ended it, not that it failed. The small button with the check mark beside the message box does the same, wherever something would go on there without you.
+- **For now**, with Stop, **Pause**, "hold on" or "leave it till tomorrow". The step that runs ends first, and the rest waits.
+
+Nobody goes on with either but you: not Vecdo Bot, not another task, no follow-up, no red check on GitHub, no limit that resets and no restart. It goes on when you ask for work in that task, press **Continue** or **Resume** there, or tell Vecdo Bot to go on with this one. **Resume all** and words like "go on with everything" leave it as it is, and a question of yours there is only answered. With an end or a Stop, what you had allowed before counts no more, like to merge it once it is green.
+
+When it would have to go on, like because the checks of its pull request failed or a follow-up is due, its chat asks you once and says why: **Go on** or **Leave it as it is**. Until you answer nothing starts, and the same is not asked again. You are asked the same way when Vecdo cannot tell whether you wanted it to stop. While you handed over everything, that is one line on the list of Vecdo Bot.
+
+In the terminal: `vecdo enough <task>`, `vecdo enough <task> undo` and `vecdo resume <task>`.
 
 ## Accounts and limits
 
@@ -418,6 +444,8 @@ Write what should be done and press enter. What the screen shows of a task while
 | `/status`, `/diff` | where the task is, and what it has changed, also what is not committed |
 | `/stop`, `/retry`, `/continue`, `/undo` | stop the agent, send the last message again, go on after an interruption, put the files back |
 | `/pause`, `/unpause` | hold the task once the step that runs has ended, or everything that works with `/pause all`, and go on with all that is paused |
+| `/enough` | it is good as it is: end the work here, or take that back with `/enough undo` |
+| `/docs` | answer whether documents are brought up to date with finished work: `/docs yes`, `no` or `always` |
 | `/decisions` | what needs you, in all tasks |
 | `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |
 | `/rules`, `/style`, `/memory`, `/notes` | what agents follow and know |
@@ -428,7 +456,7 @@ Write what should be done and press enter. What the screen shows of a task while
 
 ↑ brings back earlier messages, tab completes names.
 
-The same works without the screen, for scripts: `vecdo new "Fix the login error" -e high`, `vecdo tasks`, `vecdo answer <task> <answer>`, `vecdo diff <task>`, `vecdo continue`, `vecdo pause`, `vecdo resume`. `vecdo --help` shows all.
+The same works without the screen, for scripts: `vecdo new "Fix the login error" -e high`, `vecdo tasks`, `vecdo answer <task> <answer>`, `vecdo diff <task>`, `vecdo continue`, `vecdo pause`, `vecdo resume`, `vecdo enough <task>`. `vecdo --help` shows all.
 
 ## Development
 
