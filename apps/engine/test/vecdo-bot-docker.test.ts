@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { ChatEvent } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
+import { textOf } from './helpers.ts'
+import { DOOR, withPhone } from './phone-setup.ts'
 import { container, PretendDocker } from './pretend-docker.ts'
-import { setup, tool, uses } from './vecdo-bot-setup.ts'
+import { setup, takesIn, tool, uses } from './vecdo-bot-setup.ts'
 
 // Vecdo Bot and Docker, as the owner asked on 2026-12-29: it can have Vecdo open it and start the containers of a project
 // for a task that needs them (open-docker.ts). The Docker is a made up one.
@@ -15,7 +17,7 @@ const noticesIn = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.
 /** A bot in a project whose database is stopped, in a Docker that is closed, beside the one of another project. */
 async function withDocker() {
   const docker = new PretendDocker()
-  const world = await setup({ services: { hands: docker, now: () => docker.now, wait: docker.wait } })
+  const world = await setup({ ...DOOR, services: { hands: docker, now: () => docker.now, wait: docker.wait } })
   docker.containersNow = [
     container('shop-postgres', { ports: [55_432], folder: join(world.project.path, 'infra') }),
     container('bakery-postgres', {
@@ -71,6 +73,32 @@ test('for a task of the owner, a project or Docker alone it needs a word of thei
   expect(docker.done).toEqual(['open', 'start shop-postgres', 'open'])
   expect(docker.of('bakery-postgres').status).toBe('exited')
   expect(botInputs().at(-1)?.instructions).toContain('no fault of the code: call open_docker')
+})
+
+test('what they write on a phone opens no app on their computer, but for a task that the bot leads', async () => {
+  const { comes, led, tell, docker, project, ...world } = await withPhone(await withDocker())
+  await led('The API')
+  const line = await comes()
+  const text = 'Open Docker for the shop'
+  const onPhone = async (...does: string[]) => {
+    const id = randomUUID()
+    return textOf(await takesIn(world, id, () => line.ask('phone.say', { id, text }), uses(...does)))
+  }
+  const any = [opens({ project: project.name }), opens()]
+  expect((await onPhone(...any)).match(/wrote nothing in an app in this turn/g)).toHaveLength(2)
+  expect(docker.done).toEqual([])
+  // For a task that it leads it needs nobody, as ever. What they closed twice stays closed then, for hours.
+  const opened = ['open', 'start shop-postgres']
+  for (const times of [1, 2]) {
+    expect(await onPhone(opens({ task: 'The API' }))).toContain('shop-postgres')
+    expect(docker.done).toEqual(Array(times).fill(opened).flat())
+    docker.closes()
+  }
+  await onPhone(opens({ task: 'The API' }))
+  expect(docker.done).toHaveLength(4)
+  // Only the same words in the app open it once more.
+  expect(await tell(text, opens({ project: project.name }))).toContain('shop-postgres')
+  expect(docker.done).toHaveLength(6)
 })
 
 test('while the owner has stopped it, it opens nothing', async () => {

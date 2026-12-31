@@ -1,0 +1,111 @@
+/* The quiet wake-ups of Vecdo Bot as one line, and what led to an answer behind the names above it. */
+.fold {
+  composes: wake from "./WakeLine.module.css";
+}
+
+.line {
+  composes: line from "./WakeLine.module.css";
+}
+
+.words {
+  composes: words from "./WakeLine.module.css";
+}
+
+.time {
+  composes: time from "./WakeLine.module.css";
+}
+
+.chevron {
+  composes: chevron from "./WakeLine.module.css";
+}
+
+.chevronOpen {
+  composes: chevronOpen from "./WakeLine.module.css";
+}
+
+/* Right above the words of its answer. */
+.about {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: -7px;
+  user-select: none;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.why {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.why:hover .time {
+  color: var(--text-soft);
+}
+
+.why:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Also in the words of an answer, whose own lists look otherwise. */
+.rows.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 4px 6px;
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--line-card);
+  list-style: none;
+  animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+.row {
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+}
+
+.at {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  min-width: 62px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.told {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* The name, and after it what was so then. Without room for both, below it. */
+.task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  max-width: 100%;
+}
+
+.what {
+  composes: meta soft from "../type.module.css";
+  min-width: 0;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}

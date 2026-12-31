@@ -130,6 +130,13 @@ export function useMembers(leadId: string, tasks: Task[], chats: Chat[]): Member
   return last.current
 }
 
+/** What says the same as before, however deep, stays the same object, for a part of the window behind a `memo`. */
+export function useSame<T>(now: T): T {
+  const last = useRef(now)
+  if (!sameDeep(last.current, now)) last.current = now
+  return last.current
+}
+
 /**
  * A function that stays the same one and does what the newest one does, for a part of the window that is not drawn
  * again for a new function. Only for what is called after drawing, like a click: what is called while drawing would not

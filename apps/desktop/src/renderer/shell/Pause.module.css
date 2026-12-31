@@ -56,37 +56,6 @@
   color: var(--action-text);
 }
 
-/* The check box of a task while tasks are selected, where its mark is otherwise: the same 12 square. */
-.check {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 12px;
-  height: 12px;
-  border: 1px solid var(--line-focus);
-  border-radius: 3px;
-}
-
-.checked {
-  border-color: var(--text-main);
-  background: var(--text-main);
-}
-
-.checked::after {
-  content: "";
-  width: 6px;
-  height: 3px;
-  margin-top: -1px;
-  border-left: 1.5px solid var(--bg-window);
-  border-bottom: 1.5px solid var(--bg-window);
-  transform: rotate(-45deg);
-}
-
-/* A task that does not work cannot be paused. */
-.noCheck {
-  opacity: 0.35;
-}
-
 /* The banner at the top of the window while tasks are paused. */
 .banner {
   composes: meta from "../type.module.css";

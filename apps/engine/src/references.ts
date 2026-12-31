@@ -156,7 +156,8 @@ function lineOf(named: Named, short: boolean): string {
     if (short) return `${is}.`
     const state =
       workspace.archivedAt !== null ? 'it is archived' : chat.lined ? `it ${GOES_ON_ITSELF}` : STATUS[chat.status]
-    return `${is}: ${state}. ${led ? 'You lead it.' : "It is the owner's own: you only see it."}`
+    const hidden = workspace.archivedAt === null && workspace.hiddenAt ? ', and hidden from their lists' : ''
+    return `${is}: ${state}${hidden}. ${led ? 'You lead it.' : "It is the owner's own: you only see it."}`
   }
   const { skill, project, off } = named
   const is = `${words} is the skill "${inLine(skill.name, 80)}"${project ? ` of the project "${inLine(project.name, 80)}"` : ''}`

@@ -29,6 +29,8 @@ export interface Row<P = unknown> {
   has?: string
   /** How it is taken back, for the log and the report. */
   back?: string
+  /** What that does not bring back, where it is asked with these params: words that go on after it, or none. */
+  butNot?: (params: P) => string
   /** Where in the app only the user does it. */
   where?: string
   /** What it reads has words of tasks, files or pages in it, which the turn of the bot carries from then on. */
@@ -57,6 +59,8 @@ export interface Row<P = unknown> {
   to?: (params: P) => unknown
   /** Whether `says` is enough for it. Not when it has something besides that the user has to have said too. */
   plain?: (params: P) => boolean
+  /** What only an app says in it, like for its Undo: no words of theirs ask for that, so the bot leaves it out. */
+  ofApp?: readonly (keyof P & string)[]
 }
 
 const looks = (does: string): Row => ({ place: 'looks', does })
@@ -81,6 +85,10 @@ const WITH_KEYS = {
 /** Which API keys the tasks of the bot may spend, and when. No words of theirs let it change that itself: they tick them. */
 const SPENDS = ({ vecdoBot }: Params<'settings.set'>): boolean =>
   vecdoBot?.keys !== undefined || vecdoBot?.keysAtLimit !== undefined
+
+/** Whether files go for good with a task that is archived. */
+const LOSES = ({ losing = [] }: Pick<Params<'workspace.archive'>, 'losing'>): boolean =>
+  losing === null || losing.length > 0
 
 /** Every request of a client. */
 export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
@@ -175,10 +183,41 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'workspace.addRepository': itself('Add a repository to a task'),
   // Another project may let its agent do more, and other people may answer it there (moves.ts), so only they say so.
   'workspace.move': askedNow('Move a task to another project', 'Move it back'),
-  'workspace.archive': { ...itself('Archive a task', 'Restore it'), says: ARCHIVE, against: RESTORE },
+  'workspace.archive': {
+    ...itself('Archive a task', 'Restore it'),
+    // With files that only its folder has: Restore brings the task back, and never those.
+    place: (params) => (LOSES(params) ? 'askedNow' : 'itself'),
+    butNot: (params) => (LOSES(params) ? ', but not the files in losing' : ''),
+    ...{ says: ARCHIVE, against: RESTORE, plain: (params) => !LOSES(params) },
+  },
+  // Agents choose what files are called.
+  'workspace.losses': reads(
+    'List the files that go for good when tasks are archived, which archiving takes in losing once the owner lets them go',
+  ),
   'workspace.restore': { ...itself('Restore an archived task', 'Archive it'), says: RESTORE, against: ARCHIVE },
+  // What they see is theirs to choose: nobody looks at a task that goes on out of sight.
+  'workspace.hide': {
+    ...asked('Hide tasks from the lists, or show them there again', 'the same switch'),
+    // With it a request that says "show" could hide a task, also what that needs from the user.
+    ofApp: ['was'],
+  },
   // "Remove the dark toggle" may mean the toggle and not the task that is called so, so the check always looks at it.
   'workspace.delete': askedNow('Delete a task for good'),
+  // Many at once by the same rules as each of them. That one is not done the owner was told, or asked for it all the same.
+  'workspace.archiveMany': {
+    ...itself('Archive many tasks at once', 'Restore them'),
+    place: ({ tasks }) => (tasks.some(LOSES) ? 'askedNow' : tasks.some(({ open }) => open) ? 'asked' : 'itself'),
+    butNot: ({ tasks }) => (tasks.some(LOSES) ? ', but not the files in losing' : ''),
+    ...{ says: ARCHIVE, against: RESTORE, plain: ({ tasks }) => !tasks.some((task) => LOSES(task) || task.open) },
+  },
+  'workspace.restoreMany': {
+    ...itself('Restore many archived tasks at once', 'Archive them'),
+    ...{ says: RESTORE, against: ARCHIVE },
+  },
+  'workspace.look': reads(
+    'Say what goes for good when tasks are deleted, with the mark of each that deleting many takes',
+  ),
+  'workspace.deleteMany': askedNow('Delete many tasks for good'),
   'workspace.list': looks('List the tasks'),
   'storage.get': looks('Say what takes room'),
   'storage.finished': looks('List the finished tasks that could be archived'),
@@ -280,6 +319,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'bot.takeBack': asked('Take back what Vecdo Bot learned to do by itself'),
   // What a task asked them is lost for them once it is dropped.
   'bot.dropLeft': askedNow('Drop what a task left for the owner to decide'),
+  'asks.wait': asked('Let what a task asks wait until the owner answers it'),
+  'asks.goOn': asked('Let a task go on now with what it recommends of what it asks'),
   'bot.switchBack': askedNow('Give tasks back the account, model and effort from before a switch'),
   // What a card says is between Vecdo and the owner: the bot only hears what became of it.
   'bot.cards': inside('Read the cards that wait for the owner'),
@@ -298,6 +339,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
       'Move tasks to another account, API key, model or effort',
       'Undo in the chat, which gives each what it had',
     ),
+    own: true,
+  },
+  'chat.switchMany': {
+    ...askedNow('Move many tasks to another account, API key, model or effort', 'The same request the other way round'),
     own: true,
   },
   'turn.undo': kept('Undo what a turn changed'),
@@ -367,6 +412,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'idea.list': looks('List the ideas'),
   // One that is there already is the user's, and what they wrote (`#thing` in in-their-place.ts).
   'idea.save': itself('Keep an idea', 'Remove it, or write what it said before, which the log has'),
+  'idea.append': itself('Add to the end of an idea', 'take it out again, or write what the idea said before'),
+  'idea.undoAppend': itself('Take out again what was added to an idea', 'add it again, which the log has'),
   'idea.use': itself('Mark an idea as used, or not', 'the same again, the other way'),
   'idea.remove': asked('Remove an idea'),
   'preference.list': looks('List how the owner likes to work'),

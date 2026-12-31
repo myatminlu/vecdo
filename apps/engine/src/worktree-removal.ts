@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { isInside, realPath } from './platform.ts'
@@ -72,11 +72,16 @@ export async function worktreeRemoval(
   const found = listed && find(listed, removal.target, removal.folder)
   if (!found) return unknown
   const shown = isAbsolute(removal.target) ? removal.target : found.path
+  // Where the folder is stands only on the computer: a phone of the user hears its name.
+  const named = (consequence: string): Concern => ({
+    ...asked(consequence),
+    onPhone: consequence.replace(shown, () => basename(found.path)),
+  })
   // The folder of a task or of a project itself, or one that holds it; not a worktree that an agent made inside its own.
   const always = kept.some((folder) => isInside(real(found.path), real(folder)))
   // A folder that is gone loses nothing: git only forgets it, like prune.
   if (!existsSync(found.path)) {
-    return always ? asked(`Forgets the worktree ${shown}, whose folder is gone.`) : null
+    return always ? named(`Forgets the worktree ${shown}, whose folder is gone.`) : null
   }
   const facts = await factsOf(found)
   if (!facts) return unknown
@@ -112,7 +117,7 @@ export async function worktreeRemoval(
     lost.length === 0 && facts.changed === 0
       ? ` ${holds[0]?.toUpperCase()}${holds.slice(1)}, and its commit ${facts.commit} ${where}.`
       : ''
-  return asked(`Deletes the folder ${folder}.${lost.length > 0 ? ` ${lost.join(' ')}` : ''}${nothing}${whose}`)
+  return named(`Deletes the folder ${folder}.${lost.length > 0 ? ` ${lost.join(' ')}` : ''}${nothing}${whose}`)
 }
 
 /** Whether what git ignores, as `ls-files --directory` names it, is made again by the project, like node_modules/. */

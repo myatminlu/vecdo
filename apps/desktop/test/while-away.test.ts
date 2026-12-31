@@ -1,21 +1,10 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type {
-  AwayTrouble,
-  BotAction,
-  BotAside,
-  BotAway,
-  Chat,
-  ChatEvent,
-  Project,
-  VecdoBot,
-  Workspace,
-} from '@vecdo/protocol'
+import type { AwayTrouble, BotAction, BotAway, Chat, ChatEvent, Project, VecdoBot, Workspace } from '@vecdo/protocol'
 import { awayWords } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
-import { SetAside } from '../src/renderer/bot/aside.ts'
 import {
   awayRows,
   awaySpan,
@@ -522,38 +511,6 @@ const press = async (one: HTMLElement, half = 1) => {
 const reads = () => {
   later += MEANT_MS + 1
 }
-
-test('what is set aside stands right under the card, and the second half of a double click there reaches nothing in it', async () => {
-  const row: BotAside = {
-    ...{ decisionId: 'd1', workspaceId: 'w1', chatId: 'c1', name: 'Checkout', project: 'ဆိုင်', category: 'deploy' },
-    ...{ title: 'Deploy?', detail: 'vercel deploy --prod', why: 'It goes live.', times: 1, at: NOW - HOUR },
-  }
-  const did: string[] = []
-  const does = async (id: string) => void did.push(id)
-  const value = {
-    ...{ list: [row], decisionOf: () => null, folderOf: () => null, letDo: does, drop: does, openTask: () => {} },
-  }
-  const { client } = engine({ 'bot.away': () => GOOD })
-  // Under a card stands what is set aside lower than under a line.
-  const places = vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect')
-  places.mockImplementation(() => new DOMRect(700, card(document.body) ? 900 : 640, 60, 28))
-  try {
-    const holder = await draw(createElement(SetAside, { value }, pageOf(world(), client)))
-    // What is set aside is one line, and each of it another one.
-    await press(button('Set aside', holder))
-    await press(button('Deploy', holder))
-    reads()
-    // The card is only a line, and what stood under it comes up to the pointer.
-    await press(button('Fold to a line', holder))
-    for (const half of [2, 1]) await press(button('Do it', holder), half)
-    expect(did).toEqual([])
-    reads()
-    await press(button('Do it', holder))
-    expect(did).toEqual(['d1'])
-  } finally {
-    places.mockRestore()
-  }
-})
 
 test('a double click on its line opens the card, and nothing that comes there with it', async () => {
   const opened: string[] = []

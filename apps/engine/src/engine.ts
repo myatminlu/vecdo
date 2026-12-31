@@ -6,6 +6,7 @@ import {
   type EngineInfo,
   FAMILY_NAMES,
   Family,
+  isOutOfSight,
   type Params,
   RequestError,
   type Result,
@@ -39,6 +40,7 @@ import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
 import { putAllBack } from './doubles.ts'
+import { EndedPulls } from './ended-pulls.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
@@ -74,11 +76,13 @@ import {
   needGit,
   wasCancelled,
 } from './install.ts'
+import { LateAsks } from './late-asks.ts'
 import { LeftSteps } from './left-steps.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
+import { Many } from './many.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { Moves } from './moves.ts'
@@ -90,6 +94,7 @@ import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { isOldGit, tidyOwnGits } from './own-git.ts'
 import { OwnMerges } from './own-merges.ts'
 import { Pauses } from './pauses.ts'
+import { openPhoneDoor, type PhoneDelays, Phones } from './phones.ts'
 import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
@@ -112,6 +117,7 @@ import { StandingOrder } from './standing-order.ts'
 import { type LineTimes, roomIn } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
+import { Switching } from './switching.ts'
 import { TaskSecrets } from './task-secrets.ts'
 import { TaskStates } from './task-states.ts'
 import { TaskTools } from './task-tools.ts'
@@ -136,6 +142,8 @@ import { isMadeAgain, Workspaces } from './workspaces.ts'
 export interface Engine extends EngineInfo {
   /** Where it keeps everything, with the key of the terminal among its own files. */
   dataDir: string
+  /** Where the user's phones call. `null` when it opened no door for them. */
+  phoneUrl: string | null
   close(): Promise<void>
   /** What its end waits for now, for the log of one that does not end. `null` before it closes. */
   closingAt(): string | null
@@ -208,6 +216,8 @@ interface Options {
   startLine?: LineTimes
   /** For how long what agents start waits at most until this computer has room for it. Shorter in tests. */
   roomMs?: number
+  /** How often it is looked for what goes on without an answer of the user (late-asks.ts), and the clock. In tests. */
+  lateAsks?: { tickMs?: number; now?: () => number }
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -288,6 +298,11 @@ interface Options {
     /** The kinds of cards that it can prepare (cards/kinds.ts). */
     cards?: readonly AnyCardKind[]
   }
+  /**
+   * Opens a door for the user's phones on this computer (`phones.ts`): on which port, for which pages, and how long it
+   * waits for what. Only in tests and for the pretended phone of `pnpm phone:try`. The released engine has none yet.
+   */
+  phones?: { port?: number; origins?: readonly string[] } & Partial<PhoneDelays>
   /**
    * Another Google, and other times, for the voice in tests. Never from the environment: the key of the user goes there.
    */
@@ -606,19 +621,34 @@ export async function startEngine(
   const settledAsks = new SettledAsks({
     ...{ store, github, repositoriesOf: (id) => pulls.repositories(id), pullsOf: (id) => pulls.of(id) },
   })
+  // What became of those that ended, for good, for the chats that still link to them.
+  const endedPulls = new EndedPulls({
+    ...{ store, github, pulls, origin: (id) => pulls.read(() => workspaces.originOfProject(id)) },
+  })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
-    ...{ pulls, looked: (now) => settledAsks.look(now), stateOf: (chat) => states.of(chat) },
+    ...{ pulls, stateOf: (chat) => states.of(chat) },
+    looked: async (now) => {
+      await settledAsks.look(now)
+      await endedPulls.look(now)
+    },
     github,
     goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // How each task stands, for all that shows it (task-states.ts).
   const states: TaskStates = new TaskStates({
-    ...{ store, pulls, stands: (turnId) => vecdoBot.stands(turnId), goesOn: (chatId) => goingOn.goesOn(chatId) },
-    ...{ delays: options.states, now: options.vecdoBot?.now },
+    ...{ store, pulls, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
+    goesOn: (chatId) => goingOn.goesOn(chatId),
+    ...{ late: (chat, log) => lateAsks.stands(chat, log), delays: options.states, now: options.vecdoBot?.now },
+  })
+  // What tasks ask at the end of an answer and nobody answers goes on with what their agents recommend (late-asks.ts).
+  const lateAsks: LateAsks = new LateAsks({
+    ...{ store, stateOf: (chat) => states.of(chat), changed: () => states.lookSoon() },
+    goOn: (ended, text, wentOn) => runner.goOnBy(ended, text, 'vecdo', wentOn),
+    ...{ minuteMs: options.minuteMs, now: options.vecdoBot?.now, ...options.lateAsks },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
   // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
@@ -682,10 +712,17 @@ export async function startEngine(
     tell: (text) => vecdoBot.saysLeftOut(text),
   })
   decisions.useSetAside(setAside)
-  const switches = new BotSwitches({
-    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, now: options.vecdoBot?.now },
+  // Tasks that go on with another account, model or effort, as the user chose it in the app or wrote it to Vecdo Bot.
+  const switching = new Switching({
+    ...{ store, runner, now: options.vecdoBot?.now },
     goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
   })
+  const switches = new BotSwitches({
+    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, switching, now: options.vecdoBot?.now },
+    goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId) },
+  })
+  // What the user does to many tasks with one request.
+  const many = new Many({ store, workspaces, open: (workspaceId) => states.openIn(workspaceId) })
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
@@ -1194,10 +1231,13 @@ export async function startEngine(
       storage,
       automations,
       followUps,
+      lateAsks,
       vecdoBot,
       cards,
       letDo,
       switches,
+      switching,
+      many,
       inTheirPlace,
       computer,
       pauses,
@@ -1245,6 +1285,7 @@ export async function startEngine(
   store.onEvent((event) => letDo.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onEvent((event) => moves.heard(event))
+  store.onEvent((event) => lateAsks.heard(event))
   store.onEvent((event) => states.heard(event))
   // The last, because it writes into the chat of the turn that ended.
   store.onEvent((event) => leftSteps.heard(event))
@@ -1265,6 +1306,15 @@ export async function startEngine(
   // After all that says which task goes on by itself.
   states.onChange(() => vecdoBot.changed())
   states.begin()
+  lateAsks.begin()
+  const isAway = (chatId: string): boolean => {
+    const chat = store.findChat(chatId)
+    const task = chat && store.findWorkspace(chat.workspaceId)
+    return chat && task?.hiddenAt ? isOutOfSight(task, { ...chat, state: states.of(chat) }) : false
+  }
+  // Last, so that a phone is told what everything else has heard already.
+  const phones = options.phones ? new Phones({ store, devices, bot: vecdoBot, isAway }, options.phones) : null
+  const phoneDoor = phones && (await openPhoneDoor(phones, options.phones))
 
   // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
   // failed download can be retried immediately from Accounts.
@@ -1355,6 +1405,7 @@ export async function startEngine(
   engine = {
     ...info,
     dataDir,
+    phoneUrl: phoneDoor?.url ?? null,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     closingAt: () => closingAt,
     async close() {
@@ -1371,15 +1422,19 @@ export async function startEngine(
       clearInterval(sweeping)
       stopInstalls.abort()
       rmSync(file, { force: true })
+      phones?.close()
+      await phoneDoor?.close()
       const shells = terminals.closeAll()
       voice.close()
       goingOn.rest()
       accountPauses.close()
       automations.close()
       followUps.close()
+      lateAsks.close()
       vecdoBot.close()
       states.close()
       settledAsks.close()
+      endedPulls.close()
       const reading = pulls.close()
       wakes.close()
       moves.close()

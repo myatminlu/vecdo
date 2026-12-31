@@ -3,10 +3,11 @@ import { BotAway, BotTold } from './away.ts'
 import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
-import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
+import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
 import { FullAccess } from './full-access.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
+import { WentOn } from './goes-on.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DidStep, DoneBy, LeftStep } from './left-out.ts'
@@ -753,8 +754,11 @@ export const SETTINGS_PLACES = [
 ] as const
 export type SettingsPlace = (typeof SETTINGS_PLACES)[number]
 
-/** The places of an app that need nothing named. `aside`: the list of what was set aside, `done`: the log. */
-export const APP_PLACES = ['new', 'accounts', 'decisions', 'aside', 'done', 'automations', 'ideas'] as const
+/**
+ * The places of an app that need nothing named. `board`: all tasks by whose turn it is, `aside`: the list of what was set
+ * aside, `done`: the log.
+ */
+export const APP_PLACES = ['new', 'board', 'accounts', 'decisions', 'aside', 'done', 'automations', 'ideas'] as const
 
 /** A place of an app. */
 export const AppPlace = z.discriminatedUnion('kind', [
@@ -847,6 +851,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
     woke: Woke.optional().catch(undefined),
     /** Vecdo tells the task that the user lets it do a step of their list. The turn is `byVecdo` too. */
     letDo: LetDo.optional().catch(undefined),
+    /**
+     * Nobody had answered what the turn before it asked, so Vecdo lets the task go on with what its agent recommended. The
+     * turn is `byVecdo` too, and its `text` is what the agent was told: clients show this instead.
+     */
+    wentOn: WentOn.optional().catch(undefined),
     /** Written by the agent of another task, like the one that split this task off. */
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
@@ -860,6 +869,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVoice: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
+    /** The user wrote it on this phone of theirs, by the name that it had then (`phone.ts`). Only to Vecdo Bot. */
+    fromPhone: z.string().optional(),
+    /** Which of their phones that is, by which the engine knows whether it is still theirs: two can have one name. */
+    phoneId: Id.optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
     /** The follow-up that an agent planned in this chat, which Vecdo sent at its time. */
@@ -1064,6 +1077,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     letDo: LetDo.optional().catch(undefined),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
+    /** Written on this phone of the user, see `turn.started`. */
+    fromPhone: z.string().optional(),
+    phoneId: Id.optional(),
     about: About.nullable().optional(),
     quote: Quote.optional().catch(undefined),
     attachments: z.array(Attachment).optional(),
@@ -2613,6 +2629,11 @@ export const DeciderItem = z.object({
   evidence: DeciderTrace.shape.evidence,
   /** Why the user answers this one. `null` when the Decider may. */
   leftToUser: z.string().nullable(),
+  /**
+   * It is left to them only because the Decider was not sure enough, and not because it is theirs, so that it does not hold
+   * its task up for good (apps/engine/src/late-asks.ts). Older engines do not say it.
+   */
+  unsure: z.literal(true).optional().catch(undefined),
   /** What the user answered to it, and whether that is the same. `null` when they did not answer it. */
   user: z.string().nullable(),
   agreed: z.boolean().nullable(),
@@ -3224,8 +3245,24 @@ export const Workspace = z.object({
    * branches and what was not committed kept, until `workspace.restore`. `null` while it is in use.
    */
   archivedAt: z.int().nullable(),
+  /**
+   * Since when the lists leave it out, as the user asked (`workspace.hide`): nothing of it stops, moves or goes, and what
+   * needs them in it after that still comes up (`isOutOfSight`). `null` while they show it. Nothing from an engine that
+   * does not know it.
+   */
+  hiddenAt: z.int().nullable().optional(),
+  /** Whether it needed the user when they hid it, or a problem had stopped it: they knew, so only what is newer comes up. */
+  hiddenNeeds: z.boolean().optional(),
 })
 export type Workspace = z.infer<typeof Workspace>
+
+/** How a task was hidden, for an Undo to give back: since when, `null` not at all, and what the user knew of it then. */
+export const WasHidden = z.object({
+  workspaceId: Id,
+  hiddenAt: Workspace.shape.hiddenAt.unwrap(),
+  hiddenNeeds: Workspace.shape.hiddenNeeds,
+})
+export type WasHidden = z.infer<typeof WasHidden>
 
 /**
  * When an automation runs: days of the week, 0 = Sunday to 6 = Saturday, and times of the day, "HH:MM" in 24 hours, in the
@@ -3441,7 +3478,7 @@ export const FinishedTask = z.object({
   commits: z.int(),
   /** The files it changed without a commit, which are kept too and come back with it. */
   files: z.int(),
-  /** What only its folders have and what goes for good, like `.env` or `data/`: what git ignores and no build makes. */
+  /** What only its folders have and what goes for good, like `.env` or `data/`, see `TaskLosses.names`. */
   onlyHere: z.array(z.string()),
   /** A program runs in one of its terminals, which would end. */
   terminal: z.boolean(),
@@ -3455,6 +3492,66 @@ export const FinishedTask = z.object({
   usedAt: z.int(),
 })
 export type FinishedTask = z.infer<typeof FinishedTask>
+
+/** What goes for good when a task is archived, because only its folders have it (`workspace.losses`). */
+export const TaskLosses = z.object({
+  workspaceId: Id,
+  /**
+   * What git ignores there and nothing makes again, like `.env` or `data/`, and each repository of its own in them, like
+   * one that an agent cloned or a submodule: names, and never what is in them.
+   */
+  names: z.array(z.string()),
+  /** `false` when one of its folders could not be read, so that nobody takes no names for no files. */
+  known: z.boolean(),
+})
+export type TaskLosses = z.infer<typeof TaskLosses>
+
+/** So many tasks fit into one request that takes folders away, makes them again or reads all of them. */
+export const MANY_FOLDERS = 100
+
+/** A task that a request for many left as it is, like `workspace.archiveMany`. The others went on without it. */
+export const LeftAsItIs = z.object({
+  workspaceId: Id,
+  /** Why, as sentences without the name of the task, so that the same reason is the same for each. */
+  why: z.string(),
+  /**
+   * What the user can say about it. `open`: something in it is not done. `loses`: files would go for good, which `losses`
+   * names. `changed`: it is not as they saw it any more. Without it only something else helps, like to stop it first.
+   */
+  for: z.enum(['open', 'loses', 'changed']).optional(),
+  losses: TaskLosses.optional(),
+})
+export type LeftAsItIs = z.infer<typeof LeftAsItIs>
+
+/** What a request for many tasks did: those that are now as it asked, also when they were before, and the others. */
+export const DoneToMany = z.object({ done: z.array(Id), left: z.array(LeftAsItIs) })
+export type DoneToMany = z.infer<typeof DoneToMany>
+
+/** What goes for good when a task is deleted now, and what becomes of its branches (`workspace.look`). */
+export const TaskLook = z.object({
+  workspaceId: Id,
+  /** Its files that no commit has, or in a copy of a folder without git, those that the folder does not have like it. */
+  files: z.int(),
+  /** What of its folders has no copy anywhere, see `TaskLosses.names`. */
+  onlyHere: z.array(z.string()),
+  /** Its commits that no branch, no tag and no server has, and whose work is not in the main branch either. */
+  commits: z.int(),
+  /**
+   * What becomes of its branches. `stays`: with commits that are merged nowhere, or because it is the user's own.
+   * `pushed`: it goes here, and its server has all of its commits. `goes`: nothing is lost by it. `commits`: how many of
+   * its commits have work that is not in the main branch.
+   */
+  branches: z.array(z.object({ name: z.string(), becomes: z.enum(['stays', 'pushed', 'goes']), commits: z.int() })),
+  /** `false` when not all of it could be read, so that nobody takes what was found for all that there is. */
+  known: z.boolean(),
+  /**
+   * How it was found, which `workspace.deleteMany` takes, so that nothing goes but what was looked at: which files and
+   * commits, and the last turn. Not what is in each file, because a program that writes its log there would keep the task
+   * for ever.
+   */
+  mark: z.string(),
+})
+export type TaskLook = z.infer<typeof TaskLook>
 
 /** Who did the work in the usage: the logins of an agent, or the API keys, which cost money. */
 export const UsageGroup = z.enum(['claude', 'codex', 'antigravity', 'echo', 'key'])
@@ -3753,6 +3850,13 @@ export const Chat = z.object({
   rests: Rests.nullable().optional(),
   /** While it waits for its turn to go on by itself. Older engines do not say it. */
   lined: Lined.optional(),
+  /**
+   * While the agent of its last turn works that began with Full access, so without the data guard. What holds an agent is
+   * chosen when its turn begins: it goes on that way until its answer ends, also where Full access is off by now, and one
+   * that began in the guard stays in it. Also after the turn was stopped, as long as its agent has not ended. Older
+   * engines do not say it.
+   */
+  unguarded: z.literal(true).optional(),
   /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
   updatedAt: z.int(),
   /**
@@ -3818,6 +3922,18 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
   }
   if (status === 'interrupted') return is('problem', 'Cut off when Vecdo ended')
   return is(IS_OF[status], null, { detail: status === 'failed' ? (lastTurn?.failure?.message ?? null) : null })
+}
+
+/**
+ * Whether the lists leave a task out, the same in every client: the user hid it. One that came to need them after that, or
+ * that a problem stopped since, is there all the same, because hiding it neither answers nor mends anything. When it came
+ * to that is not always known, like of a turn in which nothing moves any more, so what counts is how it stood when it was
+ * hidden: only of one that needed them then already the time says whether this is something new.
+ */
+export function isOutOfSight({ hiddenAt, hiddenNeeds }: Pick<Workspace, 'hiddenAt' | 'hiddenNeeds'>, chat: Stood) {
+  if (!hiddenAt) return false
+  const { is, at } = stateOf(chat)
+  return (is !== 'needs' && is !== 'problem') || (hiddenNeeds === true && at <= hiddenAt)
 }
 
 /** What a task is called that asks something at the end of its answer. */
@@ -4302,6 +4418,14 @@ export const Idea = z.object({
 })
 export type Idea = z.infer<typeof Idea>
 
+/** The words of an idea, with its files, which travel once, and its folders, each in its place. */
+const IdeaWords = z.object({
+  text: z.string().min(1).max(100_000),
+  chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_PLACES),
+  attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
+  folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES),
+})
+
 /** How many follow-ups of one chat may wait at once. */
 export const MOST_FOLLOW_UPS = 5
 
@@ -4426,6 +4550,8 @@ export const BotTask = z.object({
   stoppedBy: z.enum(['task', 'bot']).optional(),
   /** While it waits for its turn to go on by itself, see `Lined`. */
   lined: Lined.optional(),
+  /** The user took it out of their lists (`workspace.hide`). It goes on, and is led, as before. */
+  hidden: z.literal(true).optional(),
   /** When something of it last changed. */
   at: z.int(),
 })
@@ -4811,12 +4937,12 @@ export const methods = {
    * Without it a connection only reads. An app that the engine does not know comes in with `introduction`, the signature
    * of the key of the terminal over `introductionText`: accepted when it is the first app, else `pending` until an
    * accepted app says it is the user's. `level`: what this connection may do now. `standsIn`: the terminal where the
-   * engine knows no app, like on a server, which may do what an app may.
+   * engine knows no app, like on a server, which may do what an app may. Never for a phone, which has a door of its own.
    */
   'device.prove': {
     params: z.object({
       id: Id,
-      kind: DeviceKind,
+      kind: ClientKind,
       name: Name,
       publicKey: z.string().min(1).max(1_000),
       tied: z.boolean(),
@@ -4829,9 +4955,18 @@ export const methods = {
   'device.list': { params: z.object({}), result: z.array(Device) },
   /** Says that a pending app is the user's, from an accepted app, which signs it with the key it saw. */
   'device.accept': { params: z.object({ id: Id, publicKey: z.string().min(1).max(1_000) }), result: Device },
-  /** Adds an app that proved nothing to the engine yet, like a phone, from an accepted app, which signs it. */
+  /**
+   * Adds a phone of the user, from an accepted app, which signs it with the key that it saw, a P-256 one. The phone then
+   * comes in by its own door and may do only what `phone.ts` has. `tied`: its key is kept in the hardware of the phone.
+   */
   'device.add': {
-    params: z.object({ id: Id, name: Name, publicKey: z.string().min(1).max(1_000), tied: z.boolean() }),
+    params: z.object({
+      id: Id,
+      kind: z.literal('phone'),
+      name: Name,
+      publicKey: z.string().min(1).max(1_000),
+      tied: z.boolean(),
+    }),
     result: Device,
   },
   /** Forgets a device, and with it everything that only it had granted. Never the device that asks. */
@@ -5153,16 +5288,93 @@ export const methods = {
   /**
    * Archives a task: it leaves the sidebar and its folders are removed, which frees the disk. Its chats, its branches and
    * what was not committed are kept, and `workspace.restore` brings them back. Refused while it works or waits for the user.
+   *
+   * Refused as `invalid` where files would go for good with it (`workspace.losses`), so that nobody loses one without a
+   * word. `losing`: the names of those that the user was shown and let go, or `null` where they were told that Vecdo cannot
+   * see which there are, and archived it all the same. Any other file keeps the task.
    */
-  'workspace.archive': { params: z.object({ id: Id }), result: Workspace },
-  /** Brings an archived task back: its folders on their branches again, with what was not committed when it was archived. */
+  'workspace.archive': {
+    params: z.object({ id: Id, losing: z.array(z.string()).nullable().optional() }),
+    result: Workspace,
+  },
+  /** What would go for good if these tasks were archived now. It only looks. */
+  'workspace.losses': { params: z.object({ workspaceIds: z.array(Id).min(1).max(200) }), result: z.array(TaskLosses) },
+  /**
+   * Brings an archived task back: its folders on their branches again, with what was not committed when it was archived.
+   * One that was hidden before that is in the lists again too.
+   */
   'workspace.restore': { params: z.object({ id: Id }), result: Workspace },
+  /**
+   * Leaves tasks out of the lists, or shows them there again. Nothing else changes: what works goes on, and their folders,
+   * branches and chats stay. The tasks that a main chat split off go with it, and come back with it. One that is hidden
+   * already is hidden anew, for what came up in it meanwhile. An archived one is in no list and stays as it is, and one
+   * that is gone is left out. Returns all tasks that it was done to, as they are now. When the user writes in a hidden
+   * task themselves, it shows again.
+   *
+   * `was`: for an Undo. Each of these tasks gets back exactly how it was hidden, by which it comes back with its main chat
+   * or stays by itself, and nothing goes along with it. An engine that does not know it only hides or shows them.
+   */
+  'workspace.hide': {
+    params: z.object({
+      workspaceIds: z.array(Id).min(1).max(1_000),
+      hidden: z.boolean(),
+      was: z.array(WasHidden).max(1_000).optional(),
+    }),
+    result: z.array(Workspace),
+  },
   /**
    * Deletes a task for good: its chats, its folders and Vecdo's copies of them. A branch that Vecdo made for it goes too,
    * unless it has commits that are merged nowhere: then it stays, and `kept` names it. What its turns cost stays in the
    * usage. Refused while it works or waits for the user.
    */
   'workspace.delete': { params: z.object({ id: Id }), result: z.object({ kept: z.array(z.string()) }) },
+  /**
+   * Archives many tasks, each as `workspace.archive` does. Each is looked at anew when its turn comes: one that began to
+   * work, in which something is open or that would lose a file stays, with why, and the others go on. One that is archived
+   * already counts as done, so the same request again does nothing twice.
+   *
+   * `open`: the user was told that this task is not done, and archives it all the same. `losing`: as of
+   * `workspace.archive`.
+   */
+  'workspace.archiveMany': {
+    params: z.object({
+      tasks: z
+        .array(
+          z.object({
+            workspaceId: Id,
+            open: z.boolean().optional(),
+            losing: z.array(z.string()).nullable().optional(),
+          }),
+        )
+        .min(1)
+        .max(MANY_FOLDERS),
+    }),
+    result: DoneToMany,
+  },
+  /** Brings many archived tasks back, each as `workspace.restore` does. One that is there already counts as done. */
+  'workspace.restoreMany': {
+    params: z.object({ workspaceIds: z.array(Id).min(1).max(MANY_FOLDERS) }),
+    result: DoneToMany,
+  },
+  /** What would go for good if these tasks were deleted now, also archived ones. It only looks. Without those that are gone. */
+  'workspace.look': {
+    params: z.object({ workspaceIds: z.array(Id).min(1).max(MANY_FOLDERS) }),
+    result: z.array(TaskLook),
+  },
+  /**
+   * Deletes many tasks for good, each as `workspace.delete` does. `mark`: how the task was when it was looked at
+   * (`workspace.look`), which is what the user agreed to. One that is not like that any more stays, with why, and so does
+   * one that works or waits for the user. One that is gone already counts as done. `kept`: the branches that stay.
+   */
+  'workspace.deleteMany': {
+    params: z.object({
+      tasks: z
+        .array(z.object({ workspaceId: Id, mark: z.string() }))
+        .min(1)
+        .max(MANY_FOLDERS),
+    }),
+    result: DoneToMany.extend({ kept: z.array(z.string()) }),
+  },
   /**
    * Moves a task to another project, like a chat that was started in the wrong one: it gets a new folder there on a new
    * branch, and its chats, its notes and the pages that it showed go along. Only a task without work of its own in its
@@ -5210,12 +5422,17 @@ export const methods = {
    * of tasks that do not work or wait now, all or those of `workspaceIds`. `copies`: copies of the database that Vecdo
    * does not read. `logs`: logs older than a week. `backups`: what the backups and the histories of folders without git
    * keep a second time, and never the only copy of anything, also not of what no branch names. `unused`: archives the
-   * tasks that nobody has used for 30 days and in which nothing is open, all or those of `workspaceIds`. Returns how much
-   * was freed, and for `backups` also what was left as it was, with why. Older engines do not say that.
+   * tasks that nobody has used for 30 days and in which nothing is open, all or those of `workspaceIds`, but none that is
+   * hidden. Returns how much was freed, and what was left as it was, with why: `left` for `backups`, and `stayed` for
+   * `unused`, like a task with files that would go for good. Older engines do not say that.
    */
   'storage.clean': {
     params: z.object({ what: StorageClean, workspaceIds: z.array(Id).optional() }),
-    result: z.object({ freed: z.int(), left: z.array(StorageLeft).optional() }),
+    result: z.object({
+      freed: z.int(),
+      left: z.array(StorageLeft).optional(),
+      stayed: z.array(z.object({ workspaceId: Id, why: z.string() })).optional(),
+    }),
   },
   /**
    * What agents did between the edges, which the client makes in its own time zone, like the days of a month: column i
@@ -5649,6 +5866,16 @@ export const methods = {
    * so that nothing goes that came there since. Not listed again until they write in that chat.
    */
   'bot.dropLeft': { params: z.object({ chatId: Id, at: z.int() }), result: VecdoBot },
+  /**
+   * What the last answer of a chat asks waits for the user until they answer it: nothing of it goes on with what its agent
+   * recommends (`TaskState.goesOn`). `turnId`: of the answer that they saw. It only holds back, so nothing asks for more.
+   */
+  'asks.wait': { params: z.object({ chatId: Id, turnId: Id }), result: Chat },
+  /**
+   * The same goes on now, and not only at its time: as if that had come, so it answers nothing and allows nothing. What
+   * waits for the user keeps waiting. Asked again, or once that answer is not the last any more, it does nothing.
+   */
+  'asks.goOn': { params: z.object({ chatId: Id, turnId: Id }), result: Chat },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
   'bot.notes': { params: z.object({}), result: z.array(BotNote) },
   /** Changes a note. An empty `text` deletes it. */
@@ -5663,6 +5890,28 @@ export const methods = {
   'turn.switch': {
     params: z.object({ id: Id, accountId: Id, model: z.string().min(1), effort: Effort.nullable() }),
     result: Turn,
+  },
+  /**
+   * The same for many tasks at once, also for those that rest, as their user chose it: a task that works goes on with it
+   * once the step that runs there is done, and one that rests with its next message. It starts none. `from`: what the task
+   * goes on with now, as the user saw it. One that has something else by then stays, and so does one whose account does
+   * not have the model. With `from` and `to` the other way round it is taken back. What new tasks start with stays.
+   *
+   * `when`: as in `tasks.switched`. `same`: had it already. `warning`: what it means for the accounts, as far as known.
+   */
+  'chat.switchMany': {
+    params: z.object({
+      chats: z
+        .array(z.object({ chatId: Id, from: WorksWith, to: WorksWith }))
+        .min(1)
+        .max(1_000),
+    }),
+    result: z.object({
+      switched: z.array(z.object({ chatId: Id, when: z.enum(['step', 'kept', 'soon', 'next']) })),
+      same: z.array(Id),
+      left: z.array(z.object({ chatId: Id, why: z.string() })),
+      warning: z.string().nullable(),
+    }),
   },
   /** "Undo" of `tasks.switched`: each task gets back what it had, but those that were changed again since. */
   'bot.switchBack': { params: z.object({ id: Id, switchId: Id }), result: z.object({}) },
@@ -5957,18 +6206,27 @@ export const methods = {
   },
   /** What the user keeps for later, the newest first. */
   'idea.list': { params: z.object({}), result: z.array(Idea) },
-  /** Keeps an idea, or changes the one with this id, with the files and folders that it has now. */
+  /**
+   * Keeps an idea, or changes the one with this id, with the files and folders that it has now. `since`: its `changedAt`
+   * as whoever changes it read it, or 0 from who makes it, for when that comes once more because the answer was lost. What
+   * was only added at its end since then stays there. When anything else was changed in it, nothing is written and the
+   * error is `conflict`, so that nobody writes over the words of somebody else.
+   */
   'idea.save': {
-    params: z.object({
-      id: Id,
-      text: z.string().min(1).max(100_000),
-      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_PLACES),
-      attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
-      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES),
-      projectId: Id.nullable(),
-    }),
+    params: IdeaWords.extend({ id: Id, projectId: Id.nullable(), since: z.int().optional() }),
     result: Idea,
   },
+  /**
+   * Adds to the end of an idea as it is at that moment, so that nothing of it is lost, whoever changes it meanwhile.
+   * `id`: of what is added, made by the client: the same request adds it once, and once more after it was taken out. An
+   * idea that had gone into a message waits again, because there is something new in it.
+   */
+  'idea.append': { params: IdeaWords.extend({ id: Id, ideaId: Id }), result: Idea },
+  /**
+   * Takes out again what was added, with the files and folders that came with it, and nothing else. Once its words were
+   * changed there it stays, and the error is `conflict`.
+   */
+  'idea.undoAppend': { params: z.object({ id: Id, ideaId: Id }), result: Idea },
   /** It went into a message, or waits again. */
   'idea.use': { params: z.object({ id: Id, used: z.boolean() }), result: Idea },
   /** Deletes an idea with its files. */
@@ -6064,15 +6322,31 @@ export type Result<M extends Method> = z.infer<(typeof methods)[M]['result']>
 
 // ---- Wire format: one JSON object per WebSocket message ----
 
-export const ErrorCode = z.enum(['invalid', 'unauthorized', 'protocol_mismatch', 'not_found', 'busy', 'internal'])
+/** `conflict`: somebody else changed the same thing meanwhile, so nothing was written over it. */
+export const ErrorCode = z.enum([
+  'invalid',
+  'unauthorized',
+  'protocol_mismatch',
+  'not_found',
+  'busy',
+  'conflict',
+  'internal',
+])
 export type ErrorCode = z.infer<typeof ErrorCode>
 
-/** `proof`: the signature of the device of this connection over `requestText`, with a request that grants something. */
+/**
+ * `proof`: the signature of the device of this connection over `requestText`, with a request that grants something.
+ *
+ * `once`: what makes it the same request when a client asks again, because its connection ended before the answer came. It
+ * is done once, and the same answer comes again. An engine that does not know it does it once more, so it is only for what
+ * does nothing twice.
+ */
 export const ClientMessage = z.object({
   id: z.int(),
   method: z.string(),
   params: z.unknown(),
   proof: Proof.optional(),
+  once: Id.optional(),
 })
 export type ClientMessage = z.infer<typeof ClientMessage>
 
@@ -6117,6 +6391,7 @@ export * from './devices.ts'
 export * from './docker.ts'
 export * from './full-access.ts'
 export * from './goals.ts'
+export * from './goes-on.ts'
 export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
@@ -6124,6 +6399,7 @@ export * from './left-out.ts'
 export * from './memory.ts'
 export * from './part.ts'
 export * from './permission.ts'
+export * from './phone.ts'
 export * from './replies.ts'
 export * from './review.ts'
 export * from './schedule.ts'

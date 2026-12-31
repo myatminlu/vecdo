@@ -15,8 +15,8 @@ export interface Kept {
   sent: boolean
   /** Sending it failed, as the app heard: it goes again only with a click, never by itself. */
   failed?: boolean
-  /** What the user started to write for each thing, by its place, kept like a draft. */
-  drafts?: string[]
+  /** What the user started to write for each thing, by its place, kept like a draft. Nothing where they wrote none. */
+  drafts?: (string | undefined)[]
   at: number
 }
 
@@ -25,6 +25,8 @@ const KEY = 'vecdo.left-answers'
 const MOST = 200
 const listeners = new Set<() => void>()
 let kept: Record<string, Kept> = read()
+/** The same for who reads all of them, like the window: not a new one for each letter that is typed in a card. */
+let all = kept
 
 function read(): Record<string, Kept> {
   try {
@@ -38,12 +40,12 @@ function read(): Record<string, Kept> {
 /** Keeps a change of the answers of a card, and tells the cards. */
 export function keep(id: string, change: Partial<Omit<Kept, 'at'>>): void {
   const before = kept[id] ?? { answers: [], message: null, sent: false, at: 0 }
-  const all = { ...kept, [id]: { ...before, ...change, at: Date.now() } }
   kept = Object.fromEntries(
-    Object.entries(all)
+    Object.entries({ ...kept, [id]: { ...before, ...change, at: Date.now() } })
       .sort(([, a], [, b]) => b.at - a.at)
       .slice(0, MOST),
   )
+  if (Object.keys(change).some((what) => what !== 'drafts')) all = kept
   try {
     localStorage.setItem(KEY, JSON.stringify(kept))
   } catch {
@@ -65,8 +67,8 @@ export const useKept = (id: string): Kept | null => useSyncExternalStore(subscri
 /** What a card keeps now, also before it is drawn again, like for two clicks in the same moment. */
 export const keptOf = (id: string): Kept | null => kept[id] ?? null
 
-/** Every card that something was kept for, the same object until one changes. */
-export const useAllKept = (): Readonly<Record<string, Kept>> => useSyncExternalStore(subscribe, () => kept)
+/** Every card that something was kept for, the same object until an answer changes: words that are still written do not. */
+export const useAllKept = (): Readonly<Record<string, Kept>> => useSyncExternalStore(subscribe, () => all)
 
 /**
  * Whether the user dealt with what the last answer of a chat left to them: its answers went, or every thing was skipped,

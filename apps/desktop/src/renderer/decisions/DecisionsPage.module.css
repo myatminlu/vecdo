@@ -7,6 +7,11 @@
   overflow-y: auto;
 }
 
+/* What the keys go to is not left under the bar that sends several answers at once, which stands above the 40 px below. */
+.page:has([data-together]) {
+  scroll-padding-bottom: 100px;
+}
+
 .content {
   display: flex;
   flex-direction: column;
@@ -143,25 +148,6 @@
   min-width: 0;
 }
 
-/* A task that needs the user, in the list of all of them. Burmese letters reach above and below the line, which what is
- * cut at its sides must not cut. */
-.whatNeeds {
-  composes: ui main cut from "../type.module.css";
-  margin-block: -4px;
-  padding-block: 4px;
-}
-
-/* What it asks, in two lines at most, also in Burmese: its chat has the rest. */
-.whatAsks {
-  composes: meta quiet from "../type.module.css";
-  display: -webkit-box;
-  overflow: hidden;
-  line-height: 20px;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
 /* With room below, so that what hangs under the line in Burmese is not cut. */
 .whatMore {
   composes: meta quiet cut from "../type.module.css";
@@ -250,20 +236,6 @@
     white-space: normal;
     overflow-wrap: anywhere;
   }
-
-  /* The words of what needs the user have the room, two lines at most: the tooltip says the project too. */
-  .whatNeeds {
-    display: -webkit-box;
-    margin-block: 0;
-    padding-block: 0;
-    line-height: 22px;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
-
-  .whereNeeds {
-    display: none;
-  }
 }
 
 /* A command that is always allowed, like a History row, with Remove instead of the time. */
@@ -288,12 +260,6 @@
   border: none;
   border-radius: var(--radius-small);
   background: transparent;
-}
-
-/* The room of that button in a row without it, so that the times of all rows line up. */
-.noRemove {
-  composes: remove;
-  visibility: hidden;
 }
 
 .remove:hover {

@@ -2,10 +2,10 @@ import {
   type Account,
   CONTINUE,
   EFFORT_NAMES,
-  mayContinue,
   type PassedOn,
   type Quote,
   type ReplyTo,
+  stateOf,
   todoOf,
   workOf,
 } from '@vecdo/protocol'
@@ -31,6 +31,7 @@ import { Composer } from '../composer/Composer.tsx'
 import { keptFile, type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
 import { activeChoice, type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
+import { useKeysBack, writesOn } from '../composer/cursor.ts'
 import { readPick, savePick, useDraft, useDraftAbout, useDraftPick, useDraftReply } from '../composer/drafts.ts'
 import { spentWithKeys } from '../composer/limits.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
@@ -75,15 +76,17 @@ import { addressedIn, withTasks } from './addressed.ts'
 import { useAllThere } from './all-there.ts'
 import { useProblemOf } from './answering.ts'
 import { useStaysAtEnd } from './at-end.ts'
+import { keepsBox, useBoxStays } from './box-stays.ts'
 import { Conversation } from './Conversation.tsx'
+import { holdsAsks, isCutOff, sendAnswer, signsIn } from './card-answers.ts'
 import { DecisionCard } from './DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
 import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
 import { LatestTab } from './LatestTab.tsx'
+import type { HoldsAsks } from './LeftCard.tsx'
 import { LimitCard } from './LimitCard.tsx'
-import { signInProblem } from './left.ts'
 import { Moving } from './MovedLine.tsx'
 import { differs, limitMove, saysOfKey } from './moving.ts'
 import { useNames } from './names.ts'
@@ -381,15 +384,24 @@ export function TaskView({
   const folds = useFolds()
   const waitingIds = decisions.map(({ id }) => id)
   const waitingKey = waitingIds.join()
-  const folded = decision !== null && isFolded(folds, chat.id, waitingIds)
-  const fold = (next: boolean) => setFolds(withFold(foldsNow(), chat.id, waitingIds, next))
+  /** The box stays under the folded card, because the user wrote in it when the decision came. */
+  const boxStays = useBoxStays(chat.id, waitingIds, chatView)
+  /** The decision that the user answers in place of the box. */
+  const asks = boxStays ? null : decision
+  const folded = decision !== null && (boxStays || isFolded(folds, chat.id, waitingIds))
+  const fold = (next: boolean) => {
+    setFolds(withFold(foldsNow(), chat.id, waitingIds, next))
+    if (next && keepsBox(chat.id)) requestAnimationFrame(() => focusComposer(false))
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: the decisions that wait are in their key
   useEffect(() => setFolds(settled(foldsNow(), chat.id, waitingIds)), [chat.id, waitingKey])
   // What the user picked in the menu of the composer for this task, else what its last turn used.
   const [picked, setPicked] = useDraftPick(draftKey)
   const next = taskChoice(task, data, picked)
   const left = next ? usageLeft(next.account, next.model) : null
-  const running = chat.status === 'running'
+  const works = chat.status === 'running'
+  /** Also while a question waits over the box that stayed: what is sent goes to the turn that asked it. */
+  const running = works || (boxStays && chat.lastTurn?.status === 'running')
   // Who works on the running turn now, beside what the user has picked meanwhile.
   const working = nextTurnOf(task, data)
   const pickKey = picked ? JSON.stringify([chat.lastTurn?.id, picked]) : ''
@@ -513,7 +525,7 @@ export function TaskView({
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
     const message = outgoing(text)
-    const words = decision ? text.trim() : message.words
+    const words = asks ? text.trim() : message.words
     if (!words) return
     const command = ownCommand(words)
     if (command) {
@@ -522,8 +534,8 @@ export function TaskView({
     }
     setProblem(null)
     // "@2 …" in a main chat goes to its task 2, like choosing it in To.
-    const direct = decision ? null : addressedIn(words, members)
-    const to = decision ? null : (direct?.member ?? targetMember)
+    const direct = asks ? null : addressedIn(words, members)
+    const to = asks ? null : (direct?.member ?? targetMember)
     if (direct && !direct.rest) return setProblem(`Write what task ${direct.member.number} should do.`)
     const [strange] = secretsOfOthers(text, to?.task.chat.id ?? chat.id)
     if (strange) {
@@ -532,12 +544,12 @@ export function TaskView({
       )
     }
     // While the agent works, the message goes to it, with the account that works.
-    if (!decision && !to && !running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
+    if (!asks && !to && !running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
     try {
       following.current = true
       // While the agent waits for a decision, what the user writes answers it, in their own words.
-      if (decision) {
-        await client.request('decision.answer', { id: decision.id, answer: words })
+      if (asks) {
+        await client.request('decision.answer', { id: asks.id, answer: words })
         return setText('')
       }
       // Without "@2 " in front, and its chips where they are then.
@@ -570,6 +582,8 @@ export function TaskView({
   const answer = async (words: string): Promise<boolean> => {
     if (!decision) return false
     setProblem(null)
+    // Once it is answered, they write on where they were.
+    writesOn(draftKey)
     try {
       await client.request('decision.answer', { id: decision.id, answer: words })
       return true
@@ -760,51 +774,27 @@ export function TaskView({
     onOpenBot?.()
   })
 
-  /**
-   * Sends the answers that the user gave in a card, of the Decider or of the agent, as one message of theirs, with the
-   * account and model of the composer. The card gives the id, the same when it sends again, so that it goes once.
-   */
+  /** Sends the answers that the user gave in a card, as one message of theirs, with the choice of the composer. */
   const answerLeft = useSteady(async (words: string, id: string, to?: ReplyTo) => {
-    if (!next) throw new Error('Sign in to an account first.')
-    // At 0% they do not go, like a message of the composer, so that no turn starts only to stop at the limit. The card
-    // keeps them for Try again, with the account chosen in the composer then. Not the Limits menu of the composer: what
-    // it sends with another account is the composer's own words. While a turn runs, also when it waits for a question,
-    // they go to it, and no turn starts.
-    if (chat.lastTurn?.status !== 'running' && left !== null && left <= 0)
-      throw new Error(`Nothing is left on ${next.account.label} now. Choose another account below, then Try again.`)
-    await client.write({
-      ...{ id, chatId: chat.id, accountId: next.account.id },
-      ...{ model: next.model, effort: next.effort, text: words },
-      ...(to ? { replyTo: to } : {}),
-    })
+    await sendAnswer(client, chat, { next, where: 'below' }, { id, words, to })
     following.current = true
   })
 
   /** Sends the yes of the user to what Vecdo showed as left out, as a reply to exactly that. */
   const sayYes: SendsYes = useSteady(({ words, to }: SaysYes, id: string) => answerLeft(words, id, to))
 
+  /** What the last answer asks waits for the user, or goes on now with what its agent recommends. */
+  const holdAsks: HoldsAsks = useSteady((what, turnId) => holdsAsks(client, chat.id)(what, turnId))
+
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   const answerQuestion = useSteady(async (decisionId: string, answer: string) => {
     await client.request('decision.answer', { id: decisionId, answer })
   })
 
-  /**
-   * Signs the login of the task in to an MCP server, by the name an agent gave it in its status, like Settings › MCP and
-   * skills does: the sign-in page opens in the browser, and this answers when the user is done, or has cancelled it.
-   */
-  const signIn = useSteady(async (name: string, signal: AbortSignal) => {
-    const server = data.servers.find((one) => one.name.toLowerCase() === name.toLowerCase())
-    if (!server) throw new Error(`${name} is not among the MCP servers of Settings › MCP and skills.`)
-    const accountId = chat.lastTurn?.accountId ?? next?.account.id
-    const stop = () => void client.request('mcp.stopLogin', { id: server.id, all: true }).catch(() => {})
-    signal.addEventListener('abort', stop, { once: true })
-    const after = await client
-      .request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
-      .finally(() => signal.removeEventListener('abort', stop))
-    // Done in the browser is not yet signed in: only what the engine says now counts, like when an account is added.
-    const problem = signInProblem(after, accountId ?? null)
-    if (problem) throw new Error(problem)
-  })
+  /** Signs the account of the task in to an MCP server, by the name an agent gave it in its status. */
+  const signIn = useSteady((name: string, signal: AbortSignal) =>
+    signsIn(client, data.servers, chat.lastTurn?.accountId ?? next?.account.id ?? null)(name, signal),
+  )
 
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = useSteady((command: string) => {
@@ -905,16 +895,10 @@ export function TaskView({
       .catch((error: unknown) => setProblem(messageOf(error)))
   }
 
-  // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does. Also where it goes on by
-  // itself in a while, for whoever wants that now.
-  const isCutOff =
-    Boolean(chat.lined) ||
-    chat.status === 'interrupted' ||
-    (chat.lastTurn?.failure ? mayContinue(chat.lastTurn.failure.reason) : false)
-  const canGoOn = isCutOff || (chat.status === 'paused' && onResume !== undefined)
+  const canGoOn = isCutOff(chat) || (chat.status === 'paused' && onResume !== undefined)
   const goOn = useSteady(() => {
     // A paused task goes on with what it waited for, which a message of the user would not bring back.
-    if (!isCutOff) return onResume?.(chat.id)
+    if (!isCutOff(chat)) return onResume?.(chat.id)
     setProblem(null)
     say(CONTINUE).catch((error: unknown) => setProblem(messageOf(error)))
   })
@@ -932,6 +916,11 @@ export function TaskView({
 
   // An archived task has no folder to look into until it is restored.
   const panelOpen = panel.open && task.workspace.archivedAt === null
+  useKeysBack({ on: panelOpen && (panel.shown === 'terminal' || panel.shown === 'browser'), beside: true })
+  /** The task of this page, and whether the panel was open already when it came: then nobody opened it here. */
+  const came = useRef({ task: task.workspace.id, withPanel: panel.open })
+  if (came.current.task !== task.workspace.id) came.current = { task: task.workspace.id, withPanel: panel.open }
+  else if (!panel.open) came.current.withPanel = false
   const width = panelWidth(chosenWidth, pageBeside !== null || panel.shown === 'browser', room, windowWidth)
   const chooseWidth = (chosen: number | null) => {
     setChosenWidth(chosen)
@@ -1075,11 +1064,14 @@ export function TaskView({
                     limitCard={limitCard !== null && saysOfKey(limitCard, chat.id)}
                     chatId={chat.id}
                     // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
-                    onReplyTo={decision || task.workspace.archivedAt !== null ? undefined : beginReply}
+                    onReplyTo={asks || task.workspace.archivedAt !== null ? undefined : beginReply}
                     onQuote={openQuote}
                     onPassed={onOpenBot ? openPassed : undefined}
                     onYes={task.workspace.archivedAt === null ? sayYes : undefined}
                     onJump={followNoMore}
+                    goesOn={stateOf(chat).goesOn ?? null}
+                    stays={stateOf(chat).stays ?? null}
+                    onHold={task.workspace.archivedAt === null ? holdAsks : undefined}
                   />
                 </KeepsPlace>
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
@@ -1113,7 +1105,7 @@ export function TaskView({
                     folded={folded}
                     onFold={fold}
                     // The Stop of the bar under the open card, which the folded line stands in for.
-                    onStop={chat.lastTurn?.status === 'running' ? stop : null}
+                    onStop={!boxStays && chat.lastTurn?.status === 'running' ? stop : null}
                     shown={showedFor.files}
                     page={askedPage}
                     onPage={(page) => {
@@ -1137,7 +1129,7 @@ export function TaskView({
                       )
                     }
                   />
-                ) : decision ? (
+                ) : asks ? (
                   // While a decision waits, it is answered in its card, also in the user's own words. Folded, the card
                   // is one line, with Stop the task in it, and nothing else stands here.
                   folded ? null : (
@@ -1162,7 +1154,7 @@ export function TaskView({
                         onClose={() => setMovedAway(moveKey)}
                       />
                     )}
-                    {running && next && chat.lastTurn && picked && later !== pickKey && differs(picked, working) && (
+                    {works && next && chat.lastTurn && picked && later !== pickKey && differs(picked, working) && (
                       <SwitchBar
                         key={pickKey}
                         choice={next}
@@ -1200,7 +1192,7 @@ export function TaskView({
                       permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
                       mentions={mentions}
                       to={
-                        members.length > 0 && !decision
+                        members.length > 0
                           ? {
                               label: toMember ? toMember.task.chat.title : 'Main chat',
                               number: toMember?.number ?? null,
@@ -1319,6 +1311,7 @@ export function TaskView({
             projectId={task.workspace.projectId}
             chatId={task.chat.id}
             {...{ folders, others, version, panel, onPanel, pages, onPages, mac }}
+            byUser={!came.current.withPanel}
             revealed={revealed}
             checks={lastChecks(told)}
             opened={shownFile}

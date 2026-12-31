@@ -20,7 +20,7 @@ import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
 import { BeginOrCancel } from '../parts/BeginOrCancel.tsx'
 import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, StateMark, Tile } from '../parts/parts.tsx'
-import { Risk, Ways } from '../permission/FullPermission.tsx'
+import { Risk, StillYours, Ways } from '../permission/FullPermission.tsx'
 import { knowsFullPermission } from '../permission/plan.ts'
 import { UpdateCard } from '../shell/UpdateCard.tsx'
 import styles from './FirstLaunch.module.css'
@@ -424,12 +424,13 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       {knows && (
         <>
           <Heading title="Permissions" note="Change it at any time in Settings › When to ask" />
-          <Ways value={way} recommended onChange={setWay} />
+          <Ways among={['ask', 'full']} value={way} recommended onChange={setWay} />
         </>
       )}
       {knows && way === 'full' && (
         <div className={styles.risk}>
           <Risk projects={[]} />
+          {settings && <StillYours settings={{ answerAfter: settings.answerAfter, askBefore }} />}
         </div>
       )}
       {/* Nothing of it before the engine said what it knows, so that nothing changes under the hand of the user. */}

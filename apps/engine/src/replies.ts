@@ -152,7 +152,7 @@ function messageAt(
 ): Pick<Quote, 'seq' | 'at' | 'who' | 'text'> | null {
   if (event.type === 'turn.started') {
     // What Vecdo wrote to begin a turn with words of its own is a line there, no message.
-    if (event.woke || event.letDo) return null
+    if (event.woke || event.letDo || event.wentOn) return null
     return { seq, at, who: writerOf(event), text: writtenWords(event.text, event.chips) }
   }
   if (event.type === 'message.added' && event.letDo) return null

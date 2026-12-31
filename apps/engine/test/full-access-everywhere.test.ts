@@ -1,13 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Change, type FullAccess, fullAccessWords, getsFullAccess, whoHasFullAccess } from '@vecdo/protocol'
+import {
+  type Change,
+  type ChatStatus,
+  type FullAccess,
+  fullAccessWords,
+  getsFullAccess,
+  whoHasFullAccess,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { terminalSigner } from '../src/device-key.ts'
 import { type Engine, startEngine } from '../src/engine.ts'
 import { DEPLOY, logOf } from './full-permission-setup.ts'
-import { connect, memorySecrets, newChat, temporaryFolder, temporaryRepository, writeDatabase } from './helpers.ts'
+import {
+  addAccount,
+  connect,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+  temporaryRepository,
+  writeDatabase,
+} from './helpers.ts'
 import { agreed, says, setup, tool, uses, type World, windowOf, write } from './vecdo-bot-setup.ts'
 
 // Full access for every project with one switch or one sentence, as the owner asked on 2026-12-29, also for those that
@@ -48,21 +63,22 @@ test('one switch gives it to every project, also to those added later, but not t
   const app = await connect(engine)
   await named(app, 'Shop')
   const left = await named(app, 'Bank')
+  const own = await named(app, 'Atlas')
   const computer = await app.request('project.computer', { id: randomUUID() })
   expect((await app.request('settings.get', {})).fullAccess).toEqual({
     ...{ all: false, merge: 'nowhere', deploy: 'nowhere', publish: 'nowhere' },
   })
 
-  // Told before, by their names: also one that they kept in the guard by themselves.
+  // Told before, by their names: also one that they kept in the guard by themselves, beside one that has it already.
   await app.request('project.access', { id: left.id, access: 'guarded' })
-  const before = await app.request('project.list', {})
-  expect(getsFullAccess(before)).toBe(
-    'Shop gets it too, and so does each project that you add later. You left out Bank.',
-  )
+  const gets = 'and so does each project that you add later. You left out Bank.'
+  expect(getsFullAccess(await app.request('project.list', {}))).toBe(`Shop and Atlas get it, ${gets}`)
+  await app.request('project.access', { id: own.id, access: 'full' })
+  expect(getsFullAccess(await app.request('project.list', {}))).toBe(`Shop gets it too, ${gets}`)
   const heard: Change[] = []
   await app.watchEngine((change) => heard.push(change))
   await setTo(app, { all: true, merge: 'web' })
-  expect(await accesses(app)).toEqual({ Shop: 'full', Bank: 'guarded', [computer.name]: 'guarded' })
+  expect(await accesses(app)).toEqual({ Shop: 'full', Bank: 'guarded', Atlas: 'full', [computer.name]: 'guarded' })
   // Clients hear of each project, because nothing in its own row changed.
   await vi.waitFor(() =>
     expect(heard).toContainEqual(
@@ -79,15 +95,21 @@ test('one switch gives it to every project, also to those added later, but not t
   expect(words).toContain('Every project has it, also each that you add later, but Bank')
   expect(words).toContain('merging into the main branch in web frontends (Shop)')
 
-  // What they take out of it is out, and in again when they say so.
+  // What they take out of it is out, and in again when they say so, also when that is the second press of a double click.
   await app.request('project.access', { id: left.id, access: 'full' })
-  expect((await accesses(app)).Bank).toBe('full')
+  await app.request('project.access', { id: computer.id, access: 'full' })
+  expect(await accesses(app)).toMatchObject({ Bank: 'full', [computer.name]: 'full' })
   await setTo(app, { all: false })
-  // Each is as its own row says then: what they gave one by one stays.
-  expect(await accesses(app)).toEqual({ Shop: 'guarded', Bank: 'full', Later: 'guarded', [computer.name]: 'guarded' })
+  // Each is as its own row says then: what they gave one by one before stays, and what was only in with all goes with it.
+  const [guarded, full] = ['guarded', 'full']
+  const then = { Shop: guarded, Bank: guarded, Atlas: full, Later: guarded, [computer.name]: full }
+  expect(await accesses(app)).toEqual(then)
   expect(whoHasFullAccess(await app.request('project.list', {}), false)).toBe(
-    '1 of 3 projects has it: Bank. In the others agents work in the data guard.',
+    '1 of 4 projects has it: Atlas. In the others agents work in the data guard.',
   )
+  // One by one it is given and taken as before, once nothing gives it to all.
+  await app.request('project.access', { id: left.id, access: 'full' })
+  expect(await accesses(app)).toEqual({ ...then, Bank: full })
   // One part leaves the others as they are.
   expect((await app.request('settings.get', {})).fullAccess).toMatchObject({ all: false, merge: 'web' })
 })
@@ -107,6 +129,59 @@ test('what was left out stays out, also when it comes back as a project', async 
   expect(await accesses(app)).toEqual({ [project.name]: 'guarded' })
 })
 
+test('a chat says while its turn runs that it began without the data guard, whatever is set meanwhile', async () => {
+  const { engine } = await start()
+  const app = await connect(engine)
+  const accountId = await addAccount(app, 'echo')
+  const { chat, project } = await newChat(app)
+  const chatOf = async (id: string) => (await app.request('chat.list', {})).find((one) => one.id === id)
+  const has = (id: string, status: ChatStatus) =>
+    vi.waitFor(async () => expect((await chatOf(id))?.status).toBe(status), { timeout: 15_000 })
+  /** Starts a turn that asks something, and so runs until it has an answer. */
+  const asks = async () => {
+    await app.request('turn.start', {
+      ...{ id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'ask Which one? | Red | Blue' },
+    })
+    await has(chat.id, 'waiting')
+  }
+  const answer = async () => {
+    const decisionId = (await chatOf(chat.id))?.waitingFor?.decisionId ?? ''
+    await app.request('decision.answer', { id: decisionId, answer: 'Red' })
+    await has(chat.id, 'finished')
+  }
+  const says = async (id = chat.id) => (await chatOf(id))?.unguarded
+
+  // One that began in the guard stays in it, also when every project gets Full access while it works.
+  await asks()
+  await setTo(app, { all: true })
+  expect(await says()).toBeUndefined()
+  await answer()
+  // One that began without it has none until it ends, also when that is taken back, and every client hears so.
+  const heard: Change[] = []
+  await app.watchEngine((change) => heard.push(change))
+  await asks()
+  expect(await says()).toBe(true)
+  // At once, and not only when it asks something or ends.
+  const working = expect.objectContaining({ id: chat.id, status: 'running', unguarded: true })
+  expect(heard).toContainEqual({ kind: 'chat', chat: working })
+  await setTo(app, { all: false })
+  expect(await says()).toBe(true)
+  await answer()
+  expect(await says()).toBeUndefined()
+  await asks()
+  expect(await says()).toBeUndefined()
+
+  // A run that only reports has the guard in every project.
+  await setTo(app, { all: true })
+  const { id } = await app.request('automation.save', {
+    ...{ id: randomUUID(), projectId: project.id, name: 'Report', mode: 'report', accountId, model: 'echo' },
+    ...{ prompt: 'ask Which one? | Red | Blue', schedule: { days: [1], times: ['09:00'] } },
+  })
+  const run = (await app.request('automation.run', { id, runId: randomUUID() })).chatId ?? ''
+  await has(run, 'waiting')
+  expect(await says(run)).toBeUndefined()
+}, 60_000)
+
 test('a terminal takes it back alone, but gives it only after a yes in the app that says what it means', async () => {
   const { engine } = await start()
   const app = await connect(engine)
@@ -119,7 +194,7 @@ test('a terminal takes it back alone, but gives it only after a yes in the app t
     return waiting
   })
   expect(asked?.title).toBe('give every project Full access, also those that you add later')
-  expect(asked?.detail).toContain(`${project.name} gets it too`)
+  expect(asked?.detail).toContain(`${project.name} gets it, and so does each project that you add later.`)
   expect(asked?.detail).toContain('With it no data guard holds agents')
   expect(await accesses(app)).toEqual({ [project.name]: 'guarded' })
   const proof = await app.signFor('settings.set', asked?.params)
@@ -193,7 +268,7 @@ test('one sentence to Vecdo Bot gives it, and the chat says how it was and what 
   expect(cards.map(({ method, asked }) => [method, asked?.words])).toEqual([['settings.set', words]])
   expect(await accesses(client())).toMatchObject({ Shop: 'full' })
   // The check read what it brings, by the names of the projects.
-  expect(checks().at(-1)?.text).toContain('Shop gets it too, and so does each project that you add later.')
+  expect(checks().at(-1)?.text).toContain('Shop gets it, and so does each project that you add later.')
   expect(checks().at(-1)?.text).toContain('merging into the main branch in web frontends (Shop)')
   const [told] = noticesOf(world)
   expect(told).toMatch(

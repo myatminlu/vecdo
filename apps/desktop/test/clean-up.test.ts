@@ -15,11 +15,12 @@ import {
   workingText,
 } from '../src/renderer/shell/clean-up-plan.ts'
 import { type CleanUpSort, inOrder, sortedIds } from '../src/renderer/shell/clean-up-sort.ts'
+import type { Task } from '../src/renderer/shell/plan.ts'
 import { NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { asking, stands } from './states.ts'
 
 // Cleaning up finished tasks: what is ticked by itself, what the user is told before something goes for good, and that
-// nothing goes before they press the button.
+// nothing goes before they press the button. A task that they hid is never ticked, and what is ticked can be hidden.
 
 let CleanUpTasks: typeof import('../src/renderer/shell/CleanUpTasks.tsx').CleanUpTasks
 beforeAll(async () => {
@@ -75,6 +76,7 @@ interface Engine {
 async function show(tasks: ReturnType<typeof task>[], refuse: string[] = [], engine: Engine = {}) {
   const asked: [string, unknown][] = []
   const gone = vi.fn()
+  const hid = vi.fn()
   const closed = vi.fn()
   const client = {
     request: async (method: string, params: { id?: string; quick?: boolean; workspaceIds?: string[] }) => {
@@ -114,7 +116,9 @@ async function show(tasks: ReturnType<typeof task>[], refuse: string[] = [], eng
   const root = createRoot(container)
   unmounts.push(() => act(() => root.unmount()))
   await act(async () =>
-    root.render(createElement(CleanUpTasks, { client, data, projectId: null, onTaskGone: gone, onClose: closed })),
+    root.render(
+      createElement(CleanUpTasks, { client, data, projectId: null, onHide: hid, onTaskGone: gone, onClose: closed }),
+    ),
   )
   const button = (words: string) => {
     const found = [...document.querySelectorAll('button')].find(({ textContent }) => textContent?.startsWith(words))
@@ -135,7 +139,7 @@ async function show(tasks: ReturnType<typeof task>[], refuse: string[] = [], eng
   /** The words of a group, like "Finished". */
   const group = (name: string) => document.querySelector(`section[aria-label="${name}"]`)?.textContent ?? ''
   const text = () => document.body.textContent ?? ''
-  return { asked, gone, closed, button, press, box, archived, settle, group, text }
+  return { asked, gone, hid, closed, button, press, box, archived, settle, group, text }
 }
 
 test('only finished tasks are ticked, and nothing goes before the button', async () => {
@@ -326,6 +330,59 @@ test('a task that was cleaned up, works again or asks something leaves the count
   const workspaces = all.map(({ workspace }) => workspace)
   const chats = all.map(({ chat }) => chat)
   expect(stillFinished(ids, workspaces, chats)).toEqual([stays.workspace.id])
+  // Nor is one that the user hid: they keep it.
+  const hidden = workspaces.map((workspace) =>
+    workspace.id === stays.workspace.id ? { ...workspace, hiddenAt: 1 } : workspace,
+  )
+  expect(stillFinished(ids, hidden, chats)).toEqual([])
+})
+
+test('a task that the user hid is never ticked, however finished it is, and says that they hid it', async () => {
+  const [done, hidden] = [task('Done'), task('Kept')]
+  hidden.workspace.hiddenAt = 5
+  const sheet = await show([done, hidden])
+  expect([listed('Finished'), listed('Look first')]).toEqual([['Done'], ['Kept']])
+  expect([sheet.box('Done').checked, sheet.box('Kept').checked]).toEqual([true, false])
+  expect(sheet.group('Look first')).toContain('You hid it · Merged into the main branch')
+  await sheet.press(sheet.button('Clean up 1 task'))
+  expect(sheet.archived()).toEqual([{ id: done.workspace.id }])
+  expect(sheet.gone).toHaveBeenCalledExactlyOnceWith(done.workspace.id)
+})
+
+test('what is ticked can be hidden instead, and then nothing is archived', async () => {
+  const [done, data, hidden] = [task('Done'), task('Data', { finished: false, onlyHere: ['.env'] }), task('Kept')]
+  hidden.workspace.hiddenAt = 5
+  const sheet = await show([done, data, hidden])
+  await sheet.press(sheet.box('Data'))
+  // One that is hidden already does not need it again.
+  await sheet.press(sheet.box('Kept'))
+  await sheet.press(sheet.button('Hide instead'))
+  expect(sheet.closed).toHaveBeenCalledOnce()
+  expect(sheet.hid.mock.calls.map(([picked]) => (picked as Task[]).map(({ chat }) => chat.title))).toEqual([
+    ['Done', 'Data'],
+  ])
+  expect(sheet.archived()).toEqual([])
+})
+
+test('nothing offers to hide while nothing is ticked, or only what is hidden', async () => {
+  const hidden = task('Kept')
+  hidden.workspace.hiddenAt = 5
+  const sheet = await show([hidden])
+  expect(() => sheet.button('Hide instead')).toThrow()
+  await sheet.press(sheet.box('Kept'))
+  expect(() => sheet.button('Hide instead')).toThrow()
+  // The user may still have it go, in their own words.
+  await sheet.press(sheet.button('Clean up 1 task'))
+  expect(sheet.archived()).toEqual([{ id: hidden.workspace.id }])
+})
+
+test('one whose folder Vecdo cannot read goes only when the user ticks it, with whatever is in it', async () => {
+  const unknown = task('Unread', { finished: false, unknown: true })
+  const sheet = await show([unknown])
+  expect(sheet.box('Unread').checked).toBe(false)
+  await sheet.press(sheet.box('Unread'))
+  await sheet.press(sheet.button('Clean up 1 task'))
+  expect(sheet.archived()).toEqual([{ id: unknown.workspace.id, losing: null }])
 })
 
 const MENU: Record<CleanUpSort, string> = {
@@ -406,7 +463,8 @@ test('sorting moves rows inside their group only, and changes nothing of what is
   }
   expect(sheet.archived()).toEqual([])
   await sheet.press(sheet.button('Clean up 2 tasks'))
-  expect(sheet.archived()).toEqual([{ id: large.workspace.id }, { id: env.workspace.id }])
+  // With the names that stood in its row, so nothing else goes for good with it.
+  expect(sheet.archived()).toEqual([{ id: large.workspace.id }, { id: env.workspace.id, losing: ['.env'] }])
 })
 
 test('the sort is kept for the next time, and sizes sort once all of them are known', async () => {

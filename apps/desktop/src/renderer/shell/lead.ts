@@ -1,6 +1,7 @@
 import { type Chat, type Decision, stateOf } from '@vecdo/protocol'
 import { holdsUp, leftLine } from '../parts/task-marks.ts'
 import type { SidebarData } from '../state/same.ts'
+import { isAway } from './hiding.ts'
 import type { Task } from './plan.ts'
 
 // A main chat and the tasks it split off, which the user manages from it: they sit under it in the sidebar, numbered in
@@ -68,6 +69,8 @@ export interface BoxEntry {
   task: Task
   /** What it needs: the question when there is one, else how many. */
   need: string
+  /** The one question of a task of a main chat with the name of that task, for the Board, which does not number them. */
+  named?: string
   /** Since when, for the order of the Decision Box. */
   updatedAt: number
   /**
@@ -80,7 +83,9 @@ export interface BoxEntry {
 /**
  * The Decision Box: every task that needs the user, by what the engine says of it (`stateOf`), so that its number is how
  * many there are, also while Vecdo Bot leads them and while everything is handed over to it. What holds an agent up is
- * first, and of each the newest. It only shows: an answer counts where it is given, in the chat of the task.
+ * first, and of each the newest. It only shows: they are answered in the chat of the task, or all of them on the page of
+ * the Decision Box (decisions/NeedsYou.tsx). The column "Needs you" of the Board has this same list (board/plan.ts), so
+ * that the two never say something else.
  *
  * A task of a main chat that waits for an answer is not there by itself: its main chat stands there once for all of them,
  * so that they are answered there, in the order they were asked. What else such a task needs its main chat cannot do for the
@@ -117,8 +122,10 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
         : questions.every(({ member }) => member)
           ? `${count} questions from its tasks`
           : `${count} questions`
+    const by = count === 1 ? first?.member : null
+    const named = by && first ? { named: `${by.task.chat.title}: ${first.decision.title}` } : {}
     const updatedAt = Math.max(main.chat.updatedAt, ...waits.map(({ chat }) => chat.updatedAt))
-    entries.push({ task: main, need, updatedAt })
+    entries.push({ task: main, need, ...named, updatedAt })
   }
   const there = new Set(entries.map(({ task }) => task.workspace.id))
   const left: BoxEntry[] = []
@@ -135,10 +142,18 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
   return [...entries.toSorted(newestFirst), ...left.toSorted(newestFirst)]
 }
 
-/** The same from what the sidebar reads, for each place that shows it: without the chat of Vecdo Bot, which is no task. */
-export const boxOf = ({ chats, waiting, bot }: Pick<SidebarData, 'chats' | 'waiting' | 'bot'>, tasks: Task[]) =>
+/**
+ * The same from what the sidebar reads, for each place that shows it: without the chat of Vecdo Bot, which is no task, and
+ * without what the user hid while it needed them already. `withHidden`: with that too, for the Board while its filter
+ * shows the hidden tasks.
+ */
+export const boxOf = (
+  { chats, waiting, bot }: Pick<SidebarData, 'chats' | 'waiting' | 'bot'>,
+  tasks: Task[],
+  withHidden = false,
+) =>
   decisionBoxOf(
-    tasks.filter(({ workspace }) => workspace.projectId !== bot?.hides),
+    tasks.filter((task) => task.workspace.projectId !== bot?.hides && (withHidden || !isAway(task))),
     chats,
     waiting,
   )

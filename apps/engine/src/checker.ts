@@ -7,7 +7,7 @@ import { cliMaintenance } from './install.ts'
 import { withoutSecrets } from './masking.ts'
 import { outsideTold } from './outside-mark.ts'
 import { taskGoesBy } from './references.ts'
-import type { Store } from './store.ts'
+import type { OwnerWords, Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { typedBy } from './vecdo-bot-owner.ts'
@@ -25,7 +25,7 @@ import {
   WIDENS_INSTRUCTIONS,
   widensText,
 } from './vecdo-bot-words.ts'
-import { isToAnother, TO_ANOTHER, whoseWords } from './whose-words.ts'
+import { asOnPhone, isToAnother, TO_ANOTHER, whoseWords } from './whose-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
@@ -72,6 +72,9 @@ interface Written {
   at: number
   text: string
 }
+
+/** What they said, or wrote on a phone, which it is told of each: it may say no, and proves nothing that they asked for. */
+export type Heard = Written & { onPhone: boolean }
 
 /** What the check says of something that the user may have asked for, and which message of theirs asks for it. */
 export type AskedCheck = BotCheck & { from: string | null }
@@ -162,7 +165,7 @@ export class Checker {
     turn: Turn,
     told: Omit<AskedTold, 'words' | 'heard' | 'beside'> & {
       words: (Written & { id: string; own?: string; mayAsk?: boolean; beside?: boolean })[]
-      heard: Written[]
+      heard: Heard[]
       from?: number | null
     },
     own: { accountId: string; model: string } | null = null,
@@ -174,7 +177,9 @@ export class Checker {
       wholeOf(words.map((one) => this.#store.quoted(turn.chatId, one)))
     const asking = read(told.words.filter(({ mayAsk }) => mayAsk !== false))
     const others = read(told.words.filter(({ mayAsk }) => mayAsk === false))
-    const heard = read(told.heard)
+    // What they wrote on a phone, which may be in other hands, leaves out nothing that they said.
+    const spoken = read(told.heard.filter(({ onPhone }) => !onPhone))
+    const onPhone = read(told.heard.filter((one) => one.onPhone))
     const all = [...asking.parts, ...others.parts]
     const words = all.filter(({ beside }) => !beside)
     const newest = Math.max(...words.map(({ at }) => at))
@@ -184,12 +189,13 @@ export class Checker {
         : [],
     )
     // Nobody knows what stands in what did not fit, like "wait": only what they wrote after that can ask for it.
-    const unread = Math.max(asking.unread, others.unread, heard.unread)
+    const unread = Math.max(...[asking, others, spoken, onPhone].map((one) => one.unread))
     const isAfter = ({ at, mayAsk }: { at: number; mayAsk?: boolean }) => mayAsk !== false && at > unread
     const tooMuch = { ...unsure(TOO_MUCH), from: null }
     if (told.words.length === 0) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
     if (unread >= (told.from ?? Number.POSITIVE_INFINITY) || !told.words.some(isAfter)) return tooMuch
-    const given = askedText({ ...told, words: inOrder(words), beside: inOrder(besides), heard: inOrder(heard.parts) })
+    const heard = inOrder([...spoken.parts, ...onPhone.parts])
+    const given = askedText({ ...told, words: inOrder(words), beside: inOrder(besides), heard })
     const check = await this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words)
     const asks = told.words.find(({ id }) => id === check.from)
     return asks && asks.at <= unread ? tooMuch : check
@@ -201,14 +207,16 @@ export class Checker {
    */
   async orders(
     turn: Turn,
-    told: { words: (Written & { id: string; own: string })[]; answered: string | null },
+    told: { words: (Written & { id: string; own: string })[]; heard: Heard[]; answered: string | null },
   ): Promise<AskedCheck> {
     const worker = this.#worker(new AbortController().signal)
     if ('says' in worker) return { ...worker, from: null }
-    const quoted = told.words.map((one) => this.#store.quoted(turn.chatId, one))
-    const words = wordsIn(quoted, Math.min(...told.words.map((one) => one.at)))
-    if (!words) return { ...unsure(TOO_MUCH), from: null }
-    return this.#names(turn, worker, ORDER_INSTRUCTIONS, orderText({ words, answered: told.answered }), told.words)
+    const quoted = <T extends Written>(words: T[]) => words.map((one) => this.#store.quoted(turn.chatId, one))
+    const from = Math.min(...told.words.map((one) => one.at))
+    const [words, heard] = [wordsIn(quoted(told.words), from), heardIn(quoted(told.heard), from)]
+    if (!words || heard === null) return { ...unsure(TOO_MUCH), from: null }
+    const given = orderText({ words, heard, answered: told.answered })
+    return this.#names(turn, worker, ORDER_INSTRUCTIONS, given, told.words)
   }
 
   /** Asks it, and which of the `words` it names for a yes, which has to stand in what the user wrote themselves. */
@@ -307,25 +315,23 @@ export class Checker {
 
   /**
    * What the user wrote themselves in these chats, to the bot and in the task, the oldest first, as much as fits, and
-   * apart from it what they said to Talk: a model wrote that down, so it is no proof of what they asked for. What they
-   * replied to another task than `ofTask` says so. With an `order` of theirs all since then, in each chat: `null` when
-   * that is more than it reads.
+   * apart from it what they said to Talk, which a model wrote down, and what they wrote on a phone, which may be in other
+   * hands: neither proves what they asked for. What is from a phone has a room of its own, and takes none of the rest.
+   * What they replied to another task than `ofTask` says so. With an `order` of theirs all since then, in each chat:
+   * `null` when that is more than it reads.
    */
   #words(chatIds: string[], ofTask: string, order: { at: number } | null): { written: string; heard: string } | null {
     const said = [...new Set(chatIds)].flatMap((id) =>
       this.#store.ownerWords(id, WORDS, order?.at).map((word) => {
         const { shown } = whoseWords(typedBy(word), this.#store.wroteBefore(id, word.seq))
         const to = isToAnother(this.#store, { chatId: id, seq: word.seq }, ofTask) ? TO_ANOTHER : ''
-        return { ...word, text: `${to}${this.#store.quoted(id, shown)}` }
+        return { ...word, text: to + this.#store.quoted(id, shown) }
       }),
     )
-    const parts = fitting(said, order?.at ?? null)
-    if (!parts) return null
-    const those = (voice: boolean) => parts.flatMap(({ byVoice, part }) => (byVoice === voice ? [part] : []))
-    return {
-      written: those(false).toReversed().join('\n\n'),
-      heard: those(true).toReversed().join('\n\n'),
-    }
+    const parts = apart(said, order?.at ?? null)
+    return (
+      parts && { written: inOrder(parts.filter(isWritten)), heard: inOrder(parts.filter((one) => !isWritten(one))) }
+    )
   }
 
   /**
@@ -426,7 +432,28 @@ export function fitting<T extends Written>(words: readonly T[], from: number | n
   return parts
 }
 
-const partOf = ({ at, text }: Written): string => `(${clock(at)}) ${withoutSecrets(text).trim()}`
+/**
+ * The same of what was written on a phone and of the rest, each as much as fits by itself: a long message on a phone,
+ * which may be in other hands, leaves out no "not yet" that they wrote in an app or said.
+ */
+function apart<T extends Heard>(words: readonly T[], from: number | null): (T & { part: string })[] | null {
+  const [onPhone, rest] = [true, false].map((phone) =>
+    fitting(
+      words.filter((one) => one.onPhone === phone),
+      from,
+    ),
+  )
+  return onPhone && rest ? [...onPhone, ...rest] : null
+}
+
+/** Whether they wrote it in an app of theirs, where they may ask for something. */
+const isWritten = ({ byVoice, onPhone }: Pick<OwnerWords, 'byVoice' | 'onPhone'>) => !byVoice && !onPhone
+
+/** One message as a check reads it. */
+const partOf = ({ at, text, onPhone = false }: Written & { onPhone?: boolean }): string => {
+  const said = withoutSecrets(text).trim()
+  return `(${clock(at)}) ${onPhone ? asOnPhone(said) : said}`
+}
 
 /** The newest messages that fit, each whole, and when they wrote the newest of those that do not. */
 function wholeOf<T extends Written>(words: readonly T[]): { parts: (T & { part: string })[]; unread: number } {
@@ -441,6 +468,7 @@ function wholeOf<T extends Written>(words: readonly T[]): { parts: (T & { part: 
   return { parts, unread: Number.NEGATIVE_INFINITY }
 }
 
+/** The parts that fit, the oldest first. */
 const inOrder = (parts: readonly { at: number; part: string }[]): string =>
   parts
     .toSorted((a, b) => a.at - b.at)
@@ -448,11 +476,16 @@ const inOrder = (parts: readonly { at: number; part: string }[]): string =>
     .join('\n\n')
 
 /** What they wrote, the oldest first, as much as fits (`fitting`). */
-const wordsIn = (words: readonly Written[], from: number | null = null): string | null =>
-  fitting(words, from)
-    ?.map(({ part }) => part)
-    .toReversed()
-    .join('\n\n') ?? null
+const wordsIn = (words: readonly Written[], from: number | null): string | null => {
+  const parts = fitting(words, from)
+  return parts && inOrder(parts)
+}
+
+/** What they said or wrote on a phone, in the same way. */
+const heardIn = (words: readonly Heard[], from: number | null): string | null => {
+  const parts = apart(words, from)
+  return parts && inOrder(parts)
+}
 
 /** Letters and digits alone, so that a quote is found also with other spaces, quotation marks or capitals. */
 const plainly = (text: string) => text.toLowerCase().replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, '')

@@ -106,4 +106,6 @@ test('⌘/ opens all the keyboard shortcuts, and "Hold ⌘" is "Hold Ctrl" outsi
   expect(keysOf('Hold ⌘', false)).toBe('Hold Ctrl')
   expect(keysOf('⇧⌘D', false)).toBe('Ctrl+Shift+D')
   expect(keysOf('⌘1', true)).toBe('⌘1')
+  expect(keysOf('⌘Click or ⌘Return', false)).toBe('Ctrl+Click or Ctrl+Return')
+  expect(keysOf('⇧Click, or ⇧↑ and ⇧↓', false)).toBe('Shift+Click, or Shift+↑ and Shift+↓')
 })

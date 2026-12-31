@@ -6,6 +6,7 @@ import {
   type DeciderRun,
   type Decision,
   EFFORT_NAMES,
+  type GoesOn,
   type Job,
   type Lined,
   letDoLine,
@@ -20,6 +21,7 @@ import {
   type SharedFolder,
   stoppedBy,
   type TextChip,
+  type WaitsYours,
   type Worked,
   waitsWords,
   workedUntil,
@@ -84,6 +86,7 @@ import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { AccountTile, Button, Icon } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import type { AnswerLead } from '../parts/TaskNames.tsx'
 import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
@@ -110,7 +113,8 @@ import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
-import { LeftCard, type SignsIn } from './LeftCard.tsx'
+import { WentOnLine } from './GoesOn.tsx'
+import { type HoldsAsks, LeftCard, type SignsIn } from './LeftCard.tsx'
 import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
@@ -160,8 +164,12 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
+import { AboutAnswer, QuietWakes, toldOf } from './WakeFold.tsx'
 import { VecdoLine, WakeLine } from './WakeLine.tsx'
+import { type Folded, type Lead, type Wake, withWakesFolded } from './wakes.ts'
 
+/** The same while a chat folds no wake-ups. */
+const NO_LEADS: ReadonlyMap<string, Lead> = new Map()
 /** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
 const NO_DECISIONS: Decision[] = []
 /** The same while nothing was answered in a chat, or its decisions have not come yet. */
@@ -218,6 +226,7 @@ export const Conversation = memo(function Conversation({
   onAnswers,
   onAnswerQuestion,
   onSignIn,
+  foldsWakes = false,
   secrets = null,
   skills = null,
   onOpenSkill,
@@ -230,6 +239,9 @@ export const Conversation = memo(function Conversation({
   onPassed,
   onYes,
   onJump,
+  goesOn = null,
+  stays = null,
+  onHold,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -292,6 +304,8 @@ export const Conversation = memo(function Conversation({
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
   onSignIn?: SignsIn | undefined
+  /** The times that Vecdo woke the chat and there was nothing to tell the user stand behind one line. */
+  foldsWakes?: boolean
   /** What the chat does with the secrets of its task: shows or copies one for a moment. */
   secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
@@ -316,6 +330,11 @@ export const Conversation = memo(function Conversation({
   onYes?: SendsYes | undefined
   /** The chat is about to show a message further up, so that it follows its end no longer. */
   onJump?: () => void
+  /** When the task goes on without the user, with what its last answer asks (`TaskState.goesOn`), and what holds that. */
+  goesOn?: GoesOn | null
+  /** What of it waits for them all the same, with why (`TaskState.stays`). */
+  stays?: WaitsYours | null
+  onHold?: HoldsAsks | undefined
 }) {
   // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
   const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
@@ -324,6 +343,22 @@ export const Conversation = memo(function Conversation({
     const next = new Set(opened)
     if (!next.delete(key)) next.add(key)
     setOpenedIn({ ...openedIn, [chatId]: next })
+  }
+  /** Kept by the wake-ups in it, because more of them can come into the same line, also from before. */
+  const openWakes = (wakes: readonly Wake[], open: boolean) => {
+    const next = new Set(opened)
+    for (const { key } of wakes) next.delete(key)
+    if (open && wakes[0]) next.add(wakes[0].key)
+    setOpenedIn({ ...openedIn, [chatId]: next })
+  }
+  /** What stands above an answer: the tasks that it is about, where Vecdo woke the chat for it. */
+  const leadOf = (answer: string, draw: (step: Block) => ReactNode): AnswerLead | null | undefined => {
+    if (!foldsWakes) return undefined
+    const lead = leads.get(answer)
+    if (!lead) return null
+    const { key, woke } = lead.wake
+    const around = { lead, draw, open: opened.has(key), onOpen: () => toggle(key) }
+    return { tasks: toldOf(woke), line: (names) => <AboutAnswer {...around} names={names} /> }
   }
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
@@ -338,7 +373,10 @@ export const Conversation = memo(function Conversation({
     block.byBot === true ||
     block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
-  const shown = withStuckTogether(withAnswersTogether(blocks, notOfUser))
+  const together = withStuckTogether(withAnswersTogether(blocks, notOfUser))
+  const folded = foldsWakes ? withWakesFolded(together) : null
+  const shown: readonly Folded[] = folded?.shown ?? together
+  const leads = folded?.leads ?? NO_LEADS
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
@@ -426,8 +464,20 @@ export const Conversation = memo(function Conversation({
         data-copy-area
         onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget, CHIP_PLACES)}
       >
-        {shown.map((block) => {
+        {shown.map(function draw(block): ReactNode {
           switch (block.type) {
+            case 'quiet': {
+              const { key, wakes, tasks } = block
+              const isOpen = wakes.some((wake) => opened.has(wake.key))
+              return (
+                <QuietWakes
+                  key={key}
+                  {...{ wakes, tasks, draw }}
+                  open={isOpen}
+                  onOpen={() => openWakes(wakes, !isOpen)}
+                />
+              )
+            }
             case 'answers':
               return (
                 <AnswersCard
@@ -453,6 +503,16 @@ export const Conversation = memo(function Conversation({
                 )
               // What the user let the task do, as Vecdo told it: they pressed a button and wrote nothing.
               if (block.letDo) return <VecdoLine key={block.key} words={letDoLine(block.letDo)} at={block.at} />
+              if (block.wentOn)
+                return (
+                  <WentOnLine
+                    key={block.key}
+                    went={block.wentOn}
+                    at={block.at}
+                    shows={block.onlyHere ?? false}
+                    onReply={onReply}
+                  />
+                )
               const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
               return (
                 <div key={block.key} data-message={block.key}>
@@ -473,6 +533,7 @@ export const Conversation = memo(function Conversation({
                     byBot={block.byBot ?? false}
                     byVoice={block.byVoice ?? false}
                     byVecdo={block.byVecdo ?? false}
+                    fromPhone={block.fromPhone ?? null}
                     followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
                     news={block.news}
@@ -494,6 +555,7 @@ export const Conversation = memo(function Conversation({
                   {block.card ? (
                     <Report
                       text={block.text}
+                      lead={leadOf(block.key, draw)}
                       card={block.card.id}
                       apart={block.card.apart}
                       replyId={block.card.replyId ?? null}
@@ -505,6 +567,7 @@ export const Conversation = memo(function Conversation({
                   ) : (
                     <Markdown
                       text={block.text}
+                      lead={leadOf(block.key, draw)}
                       onRun={onRun}
                       onReply={onReply}
                       links={links}
@@ -680,7 +743,6 @@ export const Conversation = memo(function Conversation({
                     <AgentFile file={file} title={title} from={null} read={readAttachment} />
                   )}
                   onOpenTask={onOpenTask}
-                  onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                 />
               )
             case 'followup':
@@ -774,6 +836,9 @@ export const Conversation = memo(function Conversation({
                   onSignIn={onSignIn}
                   page={block.page ?? null}
                   onPage={openArtifact}
+                  goesOn={block.open && goesOn?.turnId === block.turnId ? goesOn : null}
+                  stays={block.open && stays?.turnId === block.turnId ? stays : null}
+                  onHold={onHold}
                 />
               )
             case 'steps':
@@ -1389,6 +1454,7 @@ const UserMessage = memo(function UserMessage({
   byVoice = false,
   byVecdo = false,
   fromTerminal = false,
+  fromPhone = null,
   followUp = null,
   byAutomation = false,
   news = [],
@@ -1423,6 +1489,8 @@ const UserMessage = memo(function UserMessage({
   byVecdo?: boolean
   /** An answer given with `vecdo` in a terminal. */
   fromTerminal?: boolean
+  /** The phone of the user that they wrote it on, by its name. */
+  fromPhone?: string | null
   followUp?: string | null
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
@@ -1515,6 +1583,11 @@ const UserMessage = memo(function UserMessage({
           )}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
           {fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
+          {fromPhone && (
+            <span className={styles.fromPhone} title={`You wrote this on ${fromPhone}`}>
+              from your phone
+            </span>
+          )}
           {followUp && <span className={styles.byDecider}>Follow-up · {followUp}</span>}
           {byAutomation && (
             <span
@@ -1711,6 +1784,7 @@ function AnswersCard({
  */
 function Report({
   text,
+  lead,
   card,
   apart,
   replyId,
@@ -1720,6 +1794,7 @@ function Report({
   handedOver,
 }: {
   text: string
+  lead: AnswerLead | null | undefined
   card: string
   apart: boolean
   /** The message that closed its card, which is the card's own when its answers went. */
@@ -1734,6 +1809,7 @@ function Report({
   return (
     <Markdown
       text={text}
+      lead={lead}
       onRun={onRun}
       onReply={onReply}
       links={links}

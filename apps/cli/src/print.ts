@@ -80,6 +80,7 @@ import {
   type Workspace,
   waitingFor,
   waitsWords,
+  wentOnText,
   wholeCents,
   wokeLine,
   wokeTasks,
@@ -411,6 +412,9 @@ export function describeFoundChats(chats: FoundChat[]): string[] {
   )
 }
 
+/** What stands above a message that the user wrote on a phone of theirs, to Vecdo Bot. */
+export const FROM_PHONE = 'From your phone:'
+
 /** The lines of a file that a message is about, like "src/page.tsx 5–8". */
 export const describeAbout = ({ path, from, to }: About) => `${path} ${from === to ? from : `${from}–${to}`}`
 
@@ -571,6 +575,14 @@ export function describeAsking(settings: Settings, projects: readonly Project[])
       ? `They ask before ${what}. ${dim(`Turn it off: vecdo ask ${key} off`)}`
       : `They do not ask before ${what}. ${dim(`Turn it on: vecdo ask ${key} on`)}`
   const minutes = answerAfter === 1 ? '1 minute' : `${answerAfter} minutes`
+  // What it asks at the end of an answer goes on by itself only where nothing waits for the user.
+  const [orDecides, atEnd] =
+    settings.fullPermission === true
+      ? [
+          ', or decides it itself',
+          'goes on only with what it recommends, and what only you decide waits for you, like money, a merge or a release',
+        ]
+      : ['', 'waits until you answer']
   return [
     ...describePermission(settings, projects),
     'Agents always ask before they delete files or data, or git history that Vecdo could not keep first, spend money,',
@@ -586,7 +598,7 @@ export function describeAsking(settings: Settings, projects: readonly Project[])
     line(askBefore.publish, 'publishing', 'publish'),
     line(askBefore.branch, 'pushing their own branch or opening its pull request', 'branch'),
     answerAfter
-      ? `A question waits ${minutes}, then the agent goes on with what it recommends${settings.fullPermission === true ? ', or decides it itself' : ''}. ${dim('Never: vecdo ask after never')}`
+      ? `A question waits ${minutes}, then the agent goes on with what it recommends${orDecides}. One at the end of an answer ${atEnd}. ${dim('Never: vecdo ask after never')}`
       : `A question waits until you answer. ${dim('To go on with what the agent recommends after a while: vecdo ask after 15')}`,
   ].join('\n')
 }
@@ -836,8 +848,13 @@ export class Transcript {
           this.#line(`\n${dim(letDoLine(event.letDo))}\n`)
           break
         }
+        // Nobody answered what it asked, so it goes on: the words beside it are for its agent too.
+        if (event.wentOn) {
+          this.#line(`\n${dim(wentOnText(event.wentOn))}\n`)
+          break
+        }
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
       case 'text.delta':
@@ -871,7 +888,7 @@ export class Transcript {
           break
         }
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
         )
         break
       case 'account.switched':

@@ -225,6 +225,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The mark of a thing that waits for the user while others of its card go on, in front of its words. */
+.waits {
+  margin-right: 6px;
+}
+
 .why {
   composes: meta quiet from "../type.module.css";
   margin: -4px 0 0;

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { type DeciderRun, type Decision, PERMISSION, trashOnly } from '@vecdo/protocol'
-import { act, createElement } from 'react'
+import { act, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import conversation from '../src/renderer/task/Conversation.module.css'
 import { Conversation } from '../src/renderer/task/Conversation.tsx'
 import { blocksOfElement, copiedOfBlocks } from '../src/renderer/task/copying.ts'
@@ -14,6 +14,7 @@ import markdown from '../src/renderer/task/Markdown.module.css'
 import shownFiles from '../src/renderer/task/ShownFiles.module.css'
 import statusCard from '../src/renderer/task/StatusCard.module.css'
 import type { Block } from '../src/renderer/task/transcript.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { loadCss } from './css.ts'
 
 beforeAll(() => {
@@ -23,7 +24,24 @@ beforeAll(() => {
   loadCss('task/LeftCard.module.css', left as unknown as Record<string, string>)
   loadCss('task/StatusCard.module.css', statusCard as unknown as Record<string, string>)
   loadCss('task/ShownFiles.module.css', shownFiles as unknown as Record<string, string>)
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
 })
+afterAll(() => void vi.restoreAllMocks())
+
+/**
+ * The clock of the window, which goes on only when a test says so: none waits for the user to read, and on a slow computer
+ * a quick press is quick all the same.
+ */
+let clock = performance.now()
+const settle = () => {
+  clock += MEANT_MS + 1
+}
+/** A press of the pointer, at once. `count`: which one of quick presses at one place it is, as the system counts them. */
+const pointer = (on: Element, count = 1) =>
+  act(async () => {
+    on.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    on.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: count }))
+  })
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -178,7 +196,11 @@ function liveCard(fields: Partial<Decision> = {}, goes: () => Promise<boolean> =
     return found
   }
   const field = () => container.querySelector('textarea') as HTMLTextAreaElement
-  const click = (name: string) => act(async () => named(name).click())
+  /** What the user presses after they had the time to read it. */
+  const click = (name: string) => {
+    settle()
+    return act(async () => named(name).click())
+  }
   const write = (words: string) =>
     act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field(), words)
@@ -257,6 +279,7 @@ test('a press on Allow shows at once that it is on its way, counts once, and giv
   const card = liveCard(PUSH, () => new Promise((resolve) => waits.push(resolve)))
   const allow = card.named('Allow once')
   allow.focus()
+  settle()
   // Two clicks before anything is drawn again are one press, and so is every other one while the first is on its way.
   await act(async () => {
     allow.click()
@@ -289,6 +312,90 @@ test('a press on Allow shows at once that it is on its way, counts once, and giv
   await card.click('Allow once')
   expect(card.sent).toHaveLength(2)
   card.done()
+})
+
+/** One at a time in the same place, as the chat has them: the next one once the last has its answer. */
+function InTurn({
+  waiting,
+  onSent,
+}: {
+  waiting: readonly Decision[]
+  onSent: (decision: Decision, answer: string) => void
+}) {
+  const [at, setAt] = useState(0)
+  const decision = waiting[at]
+  return (
+    decision &&
+    createElement(DecisionCard, {
+      ...{ key: decision.id, decision, account: 'Claude A', task: 'Shop', position: at + 1, count: waiting.length },
+      onMove: () => {},
+      onAnswer: async (answer: string) => {
+        onSent(decision, answer)
+        setAt(at + 1)
+        return true
+      },
+    })
+  )
+}
+
+test('a double click on Allow is for the decision that was there: the next one, which comes into its place, waits', async () => {
+  const waiting = [1, 2, 3].map((n) => ({
+    ...{ ...DECISION, ...PUSH, id: crypto.randomUUID() },
+    ...{ title: `Publish part ${n}?`, detail: `npm publish part-${n}` },
+  }))
+  const sent: string[] = []
+  const onSent = ({ detail }: Decision, answer: string) =>
+    void sent.push(`${detail}${answer === PERMISSION.once ? '' : answer}`)
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  await act(async () => root.render(createElement(InTurn, { waiting, onSent })))
+  const allow = () => [...holder.querySelectorAll('button')].find((one) => one.textContent === 'Allow once') as Element
+  settle()
+  await pointer(allow())
+  expect(holder.textContent).toContain('npm publish part-2')
+  for (const count of [2, 3]) await pointer(allow(), count)
+  // The system may count a double click for longer than the moment in which no press counts.
+  settle()
+  await pointer(allow(), 4)
+  expect(sent).toEqual(['npm publish part-1'])
+  // A press by itself, once the user could read what it is for.
+  await pointer(allow())
+  expect(sent).toEqual(['npm publish part-1', 'npm publish part-2'])
+  // The keys go there as well, and no quicker.
+  const byKeys = () => act(async () => (allow() as HTMLButtonElement).click())
+  await byKeys()
+  expect(sent).toHaveLength(2)
+  settle()
+  await byKeys()
+  expect(sent.slice(2)).toEqual(['npm publish part-3'])
+  act(() => root.unmount())
+})
+
+test('a press in the moment in which a card comes was for what stood there: it answers, hands over and picks nothing', async () => {
+  const handed: string[] = []
+  const handOver = { key: 'bot', name: 'Hand to Vecdo Bot', title: 'It leads it.', onPick: () => handed.push('it') }
+  const permission = liveCard({ ...PUSH, about: 'Puts the shop on the server' }, undefined, { handOver })
+  for (const name of ['Allow once', 'Don’t allow', 'Hand to Vecdo Bot']) await pointer(permission.named(name))
+  expect([permission.sent, handed]).toEqual([[], []])
+  // What only shows something is there for it at once.
+  await pointer(permission.named('Command'))
+  expect(permission.container.querySelector('pre')?.textContent).toBe('git push')
+  settle()
+  await pointer(permission.named('Allow once'))
+  expect(permission.sent).toEqual([PERMISSION.once])
+  permission.done()
+
+  const question = liveCard({}, undefined, { handOver })
+  await pointer(question.named('Blue'))
+  // Nothing in it looks as if somebody had chosen it for the user.
+  expect(question.named('Blue').getAttribute('aria-checked')).toBe('false')
+  await pointer(question.named('Preview'))
+  expect(question.pages).toEqual(['a-21'])
+  settle()
+  await pointer(question.named('Blue'))
+  expect(question.named('Blue').getAttribute('aria-checked')).toBe('true')
+  question.done()
 })
 
 test('the user looks at another card while an answer is on its way: it still is when they come back', async () => {
@@ -337,6 +444,7 @@ test('what goes to the Trash is what was ticked at the press', async () => {
   const goes = () => new Promise<boolean>((resolve) => waits.push(resolve))
   const card = liveCard({ category: 'data', title: 'Move to the Trash?', trash, options: [] }, goes)
   const boxes = () => [...card.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+  settle()
   await act(async () => boxes()[1]?.click())
   await card.click('Move')
   expect(card.sent).toEqual([trashOnly(['/tmp/old'])])

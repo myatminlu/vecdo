@@ -55,6 +55,7 @@ import {
   updateStatus,
 } from './updates.ts'
 import { closeMicrophone, guardMicrophone, serveVoice } from './voice.ts'
+import { windowPreferences } from './window-preferences.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -157,14 +158,7 @@ function createWindow({ hidden = false } = {}): void {
     // The window bar of the design, with the buttons of macOS in it, or those of Windows over its right end.
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 } } : {}),
     ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: windowButtons() } : {}),
-    webPreferences: {
-      preload: join(import.meta.dirname, '../preload/index.cjs'),
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      // The viewer of PDFs of Chromium, for the PDFs of a chat.
-      plugins: true,
-    },
+    webPreferences: windowPreferences(join(import.meta.dirname, '../preload/index.cjs')),
   })
   if (CAPTURE) capture(window, CAPTURE)
   // A build for the test of updates works without coming onto the screen of the user.
@@ -381,6 +375,9 @@ ipcMain.on('vecdo:browser-go', (_, tab: unknown, url: unknown) => {
 })
 ipcMain.on('vecdo:browser-act', (_, tab: unknown, action: unknown) => {
   if (isBrowserTab(tab) && isBrowserAction(action)) browsers?.act(tab, action)
+})
+ipcMain.on('vecdo:browser-focus', (_, tab: unknown) => {
+  if (isBrowserTab(tab)) browsers?.focus(tab)
 })
 ipcMain.on('vecdo:browser-place', (_, tab: unknown, bounds: unknown) => {
   browsers?.place(isBrowserTab(tab) ? tab : null, boundsOf(bounds))

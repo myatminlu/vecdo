@@ -216,6 +216,15 @@ export class Browsers {
       .catch(() => {})
   }
 
+  /**
+   * Gives the keys to the page of a task, like after the user opened an address in it: only while the panel shows it and
+   * the window has them. A page never takes them by itself (`focusOnNavigation`).
+   */
+  focus(tab: string): void {
+    const view = this.#pages.get(tab)
+    if (view?.getVisible() && this.#window.isFocused()) view.webContents.focus()
+  }
+
   act(tab: string, action: BrowserAction): void {
     const contents = this.#pages.get(tab)?.webContents
     if (!contents) return
@@ -470,6 +479,9 @@ export class Browsers {
         safeDialogs: true,
         navigateOnDragDrop: false,
         spellcheck: true,
+        // Else Electron gives the keys of the window to each page that opens, also to a hidden one of an agent, while
+        // the user writes a message: the cursor is gone, and what they type goes into that page.
+        focusOnNavigation: false,
       },
     })
     view.setBackgroundColor('#ffffff')

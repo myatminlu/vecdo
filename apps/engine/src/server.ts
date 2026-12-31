@@ -29,6 +29,7 @@ import {
   WORDS,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
+import { AskedTwice } from './asked-twice.ts'
 import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
@@ -48,9 +49,11 @@ import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import type { Because, InTheirPlace } from './in-their-place.ts'
+import type { LateAsks } from './late-asks.ts'
 import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
+import type { Many } from './many.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Moves } from './moves.ts'
 import type { Pauses } from './pauses.ts'
@@ -64,6 +67,7 @@ import type { Skills } from './skills.ts'
 import { webProjects } from './stays-yours.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
+import type { Switching } from './switching.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
 import type { TaskStates } from './task-states.ts'
 import type { Terminals, Viewer } from './terminals.ts'
@@ -105,10 +109,13 @@ interface Parts {
   storage: StorageOfData
   automations: Automations
   followUps: FollowUps
+  lateAsks: LateAsks
   vecdoBot: VecdoBot
   cards: Cards
   letDo: LetDo
   switches: BotSwitches
+  switching: Switching
+  many: Many
   inTheirPlace: InTheirPlace
   computer: Computer
   pauses: Pauses
@@ -180,10 +187,11 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
     for (const connection of connections) connection.publishOwn({ kind: 'confirmations', confirmations })
   })
   // What Vecdo Bot does in the place of the user goes the same way as what an app asks, without a connection.
-  const own = new Connection(NO_SOCKET, engine, token)
+  const askedTwice = new AskedTwice()
+  const own = new Connection(NO_SOCKET, engine, token, askedTwice)
   engine.inTheirPlace.useRequests((...request) => own.inTheirPlace(...request))
   wss.on('connection', (socket) => {
-    const connection = new Connection(socket, engine, token)
+    const connection = new Connection(socket, engine, token, askedTwice)
     connections.add(connection)
     socket.on('close', () => {
       connections.delete(connection)
@@ -222,6 +230,7 @@ class Connection implements Viewer, Speaker {
   readonly #confirmations: Confirmations
   readonly #letDo: LetDo
   readonly #vecdoBot: VecdoBot
+  readonly #askedTwice: AskedTwice
   /** What the device of this connection signs to prove itself, which no other connection gets. */
   readonly #challenge: string
   /**
@@ -237,7 +246,8 @@ class Connection implements Viewer, Speaker {
   /** Whether the client knows of devices at all, and so of the changes about them. */
   #proves = false
 
-  constructor(socket: WebSocket, engine: Parts, token: string) {
+  /** `askedTwice`: the same for all connections, because a request comes again over another one. */
+  constructor(socket: WebSocket, engine: Parts, token: string, askedTwice: AskedTwice) {
     const {
       store,
       context,
@@ -256,10 +266,13 @@ class Connection implements Viewer, Speaker {
       storage,
       automations,
       followUps,
+      lateAsks,
       vecdoBot,
       cards,
       letDo,
       switches,
+      switching,
+      many,
       computer,
       pauses,
       ideas,
@@ -293,6 +306,7 @@ class Connection implements Viewer, Speaker {
     this.#confirmations = confirmations
     this.#letDo = letDo
     this.#vecdoBot = vecdoBot
+    this.#askedTwice = askedTwice
     this.#challenge = devices.challenge()
     /** The device of this connection, for what only a device asks. */
     const own = (): string => {
@@ -430,9 +444,18 @@ class Connection implements Viewer, Speaker {
         return changed
       },
       'project.remove': ({ id }) => workspaces.removeProject(id),
-      'workspace.archive': ({ id }) => workspaces.archive(id),
+      'workspace.archive': ({ id, losing }) => workspaces.archive(id, { losing }),
+      'workspace.losses': ({ workspaceIds }) => workspaces.losses(workspaceIds),
       'workspace.restore': ({ id }) => workspaces.restore(id),
+      'workspace.hide': ({ workspaceIds, hidden, was }) =>
+        was
+          ? store.hideAsBefore(was.filter(({ workspaceId }) => workspaceIds.includes(workspaceId)))
+          : store.hideWorkspaces(workspaceIds, hidden, (ids) => states.heldUp(ids)),
       'workspace.delete': ({ id }) => workspaces.delete(id),
+      'workspace.archiveMany': (params) => many.archive(params),
+      'workspace.restoreMany': (params) => many.restore(params),
+      'workspace.look': (params) => many.look(params),
+      'workspace.deleteMany': (params) => many.delete(params),
       'storage.get': () => storage.measure(),
       'storage.finished': ({ projectId, quick, workspaceIds, sizes }) =>
         storage.finished(projectId, { quick, workspaceIds, ...(sizes === undefined ? {} : { sizes }) }),
@@ -559,11 +582,23 @@ class Connection implements Viewer, Speaker {
       'bot.away': () => vecdoBot.away(),
       'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
       'bot.dropLeft': (params) => vecdoBot.dropLeft(params),
+      'asks.wait': (params) => {
+        const chat = lateAsks.wait(params)
+        // Whoever else watches hears it first: of a chat that only one client got nobody is told again.
+        states.look()
+        return states.withState(chat)
+      },
+      'asks.goOn': (params) => {
+        const chat = lateAsks.goOn(params)
+        states.look()
+        return states.withState(chat)
+      },
       'bot.handOver': (params) => vecdoBot.handOver(params),
       'bot.takeBack': (params) => vecdoBot.takeBack(params),
       'bot.notes': () => vecdoBot.notes.list(),
       'bot.note': (params) => vecdoBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
+      'chat.switchMany': (params) => switching.many(params),
       'bot.switchBack': (params) => switches.undo(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
@@ -652,6 +687,8 @@ class Connection implements Viewer, Speaker {
       },
       'idea.list': () => store.listIdeas(),
       'idea.save': (params) => ideas.save(params),
+      'idea.append': (params) => ideas.append(params),
+      'idea.undoAppend': (params) => ideas.undoAppend(params),
       'idea.use': (params) => ideas.use(params),
       'idea.remove': ({ id }) => ideas.remove(id),
       'preference.list': () => store.listPreferences(),
@@ -797,7 +834,8 @@ class Connection implements Viewer, Speaker {
         if (this.#deviceId === null) return handler(parsed.data)
         return this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
       }
-      const result = await run()
+      const which = { deviceId: this.#deviceId, method: method as Method, once: message.once }
+      const result = await this.#askedTwice.answer(which, run)
       this.#send({ type: 'result', id, result })
     } catch (error) {
       const known = error instanceof RequestError

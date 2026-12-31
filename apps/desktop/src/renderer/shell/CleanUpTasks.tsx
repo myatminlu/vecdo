@@ -10,11 +10,13 @@ import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf } from '../parts/task-marks.ts'
 import { formatBytes } from '../settings/storage.ts'
 import type { EngineData } from '../state/engine-state.ts'
+import { archiveParams } from './archiving.tsx'
 import styles from './CleanUpTasks.module.css'
 import {
   cleanUpScope,
   finishedText,
   goesForGood,
+  isKept,
   mayBeMerged,
   reasonOf,
   sizeText,
@@ -32,7 +34,7 @@ import {
   type SortedRow,
   sortedIds,
 } from './clean-up-sort.ts'
-import { tasksOf } from './plan.ts'
+import { type Task, tasksOf } from './plan.ts'
 import { agoText } from './update-plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -69,11 +71,15 @@ const MEASURING = 3
  * The user sorts it, as the owner chose on 2026-12-23, inside each group only: ticks and what goes belong to the id of
  * a task, never to its place. No row moves by a sort while the pointer or the keys are in the list or while it cleans up,
  * and sizes that are still measured move nothing until all of them are known. Picking a sort sorts at once.
+ *
+ * One that the user hid is never ticked by itself, however finished it is: they keep it. What is ticked can be hidden
+ * instead, for whoever wants it out of the way and not off the disk.
  */
 export function CleanUpTasks({
   client,
   data,
   projectId,
+  onHide,
   onTaskGone,
   onClose,
 }: {
@@ -81,6 +87,8 @@ export function CleanUpTasks({
   data: EngineData
   /** Only the tasks of this project. `null`: of all. */
   projectId: string | null
+  /** Only takes tasks out of the lists, with everything of them. */
+  onHide: (tasks: Task[]) => void
   /** A task left the sidebar. Its tab closes. */
   onTaskGone: (workspaceId: string) => void
   onClose: () => void
@@ -132,7 +140,9 @@ export function CleanUpTasks({
         for (const task of tasks) next.set(task.workspaceId, { task, asking: asking(task) })
         return next
       })
-      const ticked = tasks.filter((task) => task.finished && !asking(task)).map(({ workspaceId }) => workspaceId)
+      const ticked = tasks
+        .filter((task) => task.finished && !asking(task) && !isKept(now.current.workspaces, task.workspaceId))
+        .map(({ workspaceId }) => workspaceId)
       if (ticked.length > 0) setChosen((before) => new Set([...before, ...ticked]))
     }
     const heard = (ids: readonly string[]) => setWaiting((before) => before.filter((id) => !ids.includes(id)))
@@ -189,9 +199,9 @@ export function CleanUpTasks({
     return () => document.removeEventListener('keydown', key)
   }, [cleaning, onClose])
 
-  const known = new Map(tasksOf(data.workspaces, data.chats).map(({ workspace, chat }) => [workspace.id, chat]))
+  const known = new Map(tasksOf(data.workspaces, data.chats).map((task) => [task.workspace.id, task]))
   const workspaceOf = (id: string) => data.workspaces.find((workspace) => workspace.id === id)
-  const titleOf = (id: string) => known.get(id)?.title ?? workspaceOf(id)?.name ?? 'A task'
+  const titleOf = (id: string) => known.get(id)?.chat.title ?? workspaceOf(id)?.name ?? 'A task'
   const projectOf = (id: string) => data.projects.find((project) => project.id === workspaceOf(id)?.projectId)?.name
   const scope = cleanUpScope(data.projects, data.workspaces, data.chats, projectId)
   const all = [...looked.values()]
@@ -238,11 +248,16 @@ export function CleanUpTasks({
   const shown = (tasks: readonly FinishedTask[]) =>
     sort === 'found' ? tasks : inOrder(tasks, ({ workspaceId }) => workspaceId, order)
 
-  const finished = all.filter(({ task, asking }) => task.finished && !asking).map(({ task }) => task)
-  const others = all.filter(({ task, asking }) => !task.finished && !asking).map(({ task }) => task)
+  const mayGo = ({ finished, workspaceId }: FinishedTask) => finished && !isKept(data.workspaces, workspaceId)
+  const finished = all.filter(({ task, asking }) => mayGo(task) && !asking).map(({ task }) => task)
+  const others = all.filter(({ task, asking }) => !mayGo(task) && !asking).map(({ task }) => task)
   const asking = all.filter((row) => row.asking).map(({ task }) => task)
   const settled = [...finished, ...others]
   const going = settled.filter(({ workspaceId }) => chosen.has(workspaceId))
+  /** Those of them that can be hidden instead. */
+  const toHide = going
+    .filter(({ workspaceId }) => !isKept(data.workspaces, workspaceId))
+    .flatMap(({ workspaceId }) => known.get(workspaceId) ?? [])
   const sizeOf = (id: string) => sizes.get(id) ?? null
   const sizesOf = (tasks: readonly FinishedTask[]) => {
     const measured = tasks.map(({ workspaceId }) => sizeOf(workspaceId)).filter((size) => size !== null)
@@ -295,7 +310,8 @@ export function CleanUpTasks({
       if (stop.current) break
       setStep({ at: 'cleaning', done: index, of: going.length, stopping: false })
       try {
-        await client.request('workspace.archive', { id: task.workspaceId })
+        // What goes for good with it stood in its row, so only that may.
+        await client.request('workspace.archive', archiveParams(task.workspaceId, task.unknown ? null : task.onlyHere))
         gone.push(task)
         onTaskGone(task.workspaceId)
       } catch (error) {
@@ -329,7 +345,8 @@ export function CleanUpTasks({
     const project = manyProjects ? projectOf(task.workspaceId) : undefined
     const forGood = goesForGood(task)
     const size = sizeOf(task.workspaceId)
-    const chat = known.get(task.workspaceId)
+    const chat = known.get(task.workspaceId)?.chat
+    const hidden = isKept(data.workspaces, task.workspaceId)
     return (
       <label key={task.workspaceId} htmlFor={id} className={styles.task}>
         <CheckBox
@@ -342,7 +359,9 @@ export function CleanUpTasks({
         <span className={styles.words}>
           <span className={styles.name}>{titleOf(task.workspaceId)}</span>
           <span className={styles.detail}>
-            {[project, about, `used ${agoText(task.usedAt, Date.now())}`].filter(Boolean).join(' · ')}
+            {[project, hidden && 'You hid it', about, `used ${agoText(task.usedAt, Date.now())}`]
+              .filter(Boolean)
+              .join(' · ')}
           </span>
           {forGood && (
             <span className={styles.forGood} title={task.onlyHere.join('\n')}>
@@ -504,7 +523,7 @@ export function CleanUpTasks({
             {!step.back && step.gone.length > 0 && (
               <p>
                 {tasksText(step.gone.length)} {step.gone.length === 1 ? 'is' : 'are'} archived. Their chats, branches
-                and changes stay. You find them on the page of their project, under Archived.
+                and changes stay. You find them under “Hidden and archived”, below the tasks of the sidebar.
               </p>
             )}
             {step.back && (
@@ -557,6 +576,18 @@ export function CleanUpTasks({
               <Button look="ghost" onClick={onClose}>
                 Cancel
               </Button>
+              {toHide.length > 0 && (
+                <Button
+                  look="ghost"
+                  title="Only out of the lists. Their folders stay, and with them everything in them."
+                  onClick={() => {
+                    onClose()
+                    onHide(toHide)
+                  }}
+                >
+                  Hide instead
+                </Button>
+              )}
               {problem && listed.length === 0 ? (
                 <Button onClick={look}>Look again</Button>
               ) : (

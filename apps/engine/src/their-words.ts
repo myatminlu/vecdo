@@ -23,7 +23,7 @@ import {
   setsPlace,
   speaksOf,
 } from './step-names.ts'
-import type { ShownStep, Store } from './store.ts'
+import type { OwnerWords, ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
@@ -90,6 +90,8 @@ import {
 //   here, whatever the bot says.
 // - One sentence for everything lets something go on that they never thought of. Their order to finish everything counts
 //   only for what the engine found itself (standing-order.ts), and for nothing else that does not stand in it by name.
+// - Somebody else has their phone, and answers "yes" there. No phone signs what is written on it, so that asks for nothing.
+//   The check hears it apart, like what they only said: a no counts, wherever they are.
 //
 // Never by words: passwords, sign-ins and money, which only a person does, what would run where nothing holds it, what
 // Vecdo cannot read, and what would answer as them.
@@ -173,7 +175,13 @@ interface Said extends Whose {
   at: number
   text: string
   chips?: TextChip[] | undefined
-  byVoice: boolean
+  /**
+   * Of what they said, as a program heard it, or wrote on a phone, what the check reads apart: it may say no, and asks for
+   * nothing. `null`: they wrote it in an app of theirs.
+   */
+  heard: string | null
+  /** They wrote it on a phone. */
+  onPhone: boolean
   chatId: string
   /** Where it stands in its chat, of a message. */
   seq?: number
@@ -264,7 +272,7 @@ export class TheirWords {
     if (!mayGo(step) || !this.#counts(chatId)) return false
     const counts = this.#from(chatId, step)
     // The same that may ask for it once the check looks, or a merge would go on that nobody asked GitHub about.
-    const written = this.#said(chatId, step).filter(({ byVoice, onlyBack }) => !byVoice && !onlyBack)
+    const written = this.#said(chatId, step).filter(({ heard, onlyBack }) => heard === null && !onlyBack)
     const newest = written.at(-1)
     if (newest) newest.answers = this.#answered(newest).text
     return written.some((one) => whyItCounts(one, counts) === null)
@@ -346,7 +354,7 @@ export class TheirWords {
   async #look(turn: Turn, step: TheirStep, said: Said[], isAgain = false): Promise<TheyAsked | { why: string } | null> {
     const { chatId } = turn
     // What the bot did not pass on, or no app of theirs signed, asks for nothing here, but may take back what does.
-    const read = said.filter(({ byVoice }) => !byVoice)
+    const read = said.filter(({ heard }) => heard === null)
     const written = read.filter(({ onlyBack }) => !onlyBack)
     const newest = written.at(-1)
     if (!newest) return null
@@ -368,8 +376,11 @@ export class TheirWords {
     }
     const { outside } = counts
     // Looked at anew once the check would be given anything else: what they wrote, what the bot passed on of it in whatever
-    // order, or what the step goes by, like the checks of a merge that they tied to these.
-    const given = said.map((one) => [one.id, one.onlyBack ?? null, !one.byVoice && whyNot(one) === null])
+    // order, or what the step goes by, like the checks of a merge that they tied to these. What they write on a phone lets
+    // nothing go on, so it is no reason to look at the same anew.
+    const given = said
+      .filter(({ onPhone }) => !onPhone)
+      .map((one) => [one.id, one.onlyBack ?? null, one.heard === null && whyNot(one) === null])
     const goesBy = [step.line, step.folder ?? null, step.facts ?? [], outside?.last ?? 0, done.length]
     const key = JSON.stringify([chatId, given, goesBy])
     const of = written.map(({ id, isHere }) => `${id} ${isHere}`).join()
@@ -394,7 +405,7 @@ export class TheirWords {
             own,
           }
         }),
-        heard: said.flatMap(({ byVoice, at, own }) => (byVoice ? [{ at, text: own }] : [])),
+        heard: said.flatMap(({ heard, at, onPhone }) => (heard === null ? [] : [{ at, text: heard, onPhone }])),
         answered: answered.text,
         what: `A step of a task: ${step.titles.map((title) => title.replace(/\?$/, '')).join(', ')}`,
         exact,
@@ -627,9 +638,10 @@ export class TheirWords {
 
   /**
    * What the user wrote themselves, and what they said, where this task hears of it, the oldest first, with what they
-   * answered to questions of its agents. What no app of theirs signed may only take back (`onlyBack`). Of an `order` that covers
-   * the step, all that they wrote to the bot since then, however long ago that was. Else the newest of each chat, and `from`:
-   * all that they wrote since then as well.
+   * answered to questions of its agents. What no app of theirs signed may only take back (`onlyBack`), and so may what
+   * they wrote on a phone, which stands apart (`heard`). Of an `order` that covers the step, all that they wrote to the
+   * bot since then, however long ago that was. Else the newest of each chat, and `from`: all that they wrote since then
+   * as well.
    */
   #said(
     chatId: string,
@@ -652,8 +664,10 @@ export class TheirWords {
       one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text))
     const wordsIn = (id: string) => {
       const rows = (most: number) => this.#store.ownerWords(id, most, Number.isFinite(since) ? since : null)
-      const some = rows(WORDS)
-      const newest = some.every(signs) ? some : newestOf(rows(ROWS), signs, since)
+      // What they wrote on a phone, which signs none of it, comes beside the rest and takes the place of nothing.
+      const [some, onPhone] = byPhone(rows(WORDS))
+      const inApp = some.every(signs) ? some : newestOf(byPhone(rows(ROWS))[0], signs, since)
+      const newest = [...inApp, ...onPhone]
       const known = new Set(newest.map(({ seq }) => seq))
       const older = id === bot ? [...passed.keys()].filter((seq) => !known.has(seq)) : []
       return [...older.flatMap((seq) => this.#store.ownerWordAt(id, seq) ?? []), ...newest]
@@ -664,24 +678,28 @@ export class TheirWords {
           .filter((one) => isNow(one) && isHeard(id, one))
           .map((one) => ({ one, isSigned: signs(one) }))
           // That it goes on says nothing of what: the app writes it at a press of a button.
-          .filter(({ one, isSigned }) => isSigned || one.text !== CONTINUE)
+          .filter(({ one, isSigned }) => isSigned || one.onPhone || one.text !== CONTINUE)
           .map(({ one, isSigned }) => ({
             one,
             isSigned,
-            whose: isSigned && !isBeside(id, one.seq) ? this.#whose(id, one) : bare(one.text),
+            whose: (isSigned || one.onPhone) && !isBeside(id, one.seq) ? this.#whose(id, one) : bare(one.text),
           }))
           .map(({ one, isSigned, whose }) => ({
             ...one,
             ...whose,
+            heard: one.onPhone ? whose.shown : one.byVoice ? whose.own : null,
             wrote: without(one.text, whose.about),
             chatId: id,
             isToAnother: isToAnother(this.#store, { chatId: id, seq: one.seq }, chatId),
             isHere: id === chatId || (id === bot && passed.get(one.seq) === true),
-            ...(isBeside(id, one.seq)
-              ? { onlyBack: 'notPassedOn' as const }
-              : isSigned
-                ? this.#afterShown({ ...one, chatId: id }, shown)
-                : { onlyBack: 'notSigned' as const }),
+            // A yes on a phone is none to what Vecdo had shown there.
+            ...(one.onPhone
+              ? {}
+              : isBeside(id, one.seq)
+                ? { onlyBack: 'notPassedOn' as const }
+                : isSigned
+                  ? this.#afterShown({ ...one, chatId: id }, shown)
+                  : { onlyBack: 'notSigned' as const }),
           })),
         ...this.#answersIn(id, from)
           .filter(isNow)
@@ -797,7 +815,9 @@ export class TheirWords {
           ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
         }
         const only = isSigned ? {} : { onlyBack: 'notSigned' as const }
-        return [{ id, at, text: `${title} — ${answer}`, ...whose, ...only, byVoice: false, chatId, isToAnother: false }]
+        // No phone answers a question of an agent.
+        const inApp = { heard: null, onPhone: false }
+        return [{ id, at, text: `${title} — ${answer}`, ...whose, ...only, ...inApp, chatId, isToAnother: false }]
       })
       .toSorted((a, b) => a.at - b.at)
     return newestOf(all, ({ onlyBack }) => !onlyBack, from)
@@ -1085,6 +1105,12 @@ function newestOf<T extends { at: number }>(all: readonly T[], mayAsk: (one: T) 
   const kept = new Set([true, false].flatMap((kind) => all.filter((one) => mayAsk(one) === kind).slice(-WORDS)))
   return all.filter((one) => kept.has(one) || one.at >= since)
 }
+
+/** What they wrote in their apps or said, and apart from it what they wrote on a phone. */
+const byPhone = (words: readonly OwnerWords[]): [inApp: OwnerWords[], onPhone: OwnerWords[]] => [
+  words.filter(({ onPhone }) => !onPhone),
+  words.filter(({ onPhone }) => onPhone),
+]
 
 /** What asks for nothing here and may only take back: how the check reads it, and what they hear of it. */
 const ASKS_NOT = {

@@ -1,0 +1,33 @@
+/* Cards of the Board below each other (CardList.tsx), and the line that shows or hides those over the first few. */
+.cards {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A line between two cards, where these stand in a frame. */
+.cards > li + li {
+  border-top: 1px solid var(--between, transparent);
+}
+
+.rest {
+  composes: meta quiet from "../type.module.css";
+  display: block;
+  width: 100%;
+  padding: 4px 8px 4px var(--inset, 8px);
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+}
+
+.rest:hover {
+  color: var(--text-main);
+}
+
+.rest:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}

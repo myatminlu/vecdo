@@ -7,6 +7,7 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import { sizeOf } from '../composer/attachments.ts'
+import { useKeysBack } from '../composer/cursor.ts'
 import { bridge } from '../engine.ts'
 import { DocumentPreview } from './DocumentPreview.tsx'
 import { Icon } from './parts.tsx'
@@ -70,6 +71,7 @@ export function Viewer({
   originOf?: (file: ViewedFile) => Origin | null
   onClose: () => void
 }) {
+  useKeysBack({ on: !inline, over: true })
   const [code, setCode] = useState(false)
   const [at, setAt] = useState(start)
   const [zoom, setZoom] = useState<number | 'fit'>('fit')

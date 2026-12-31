@@ -31,12 +31,14 @@ export const write = (path: string, text: string | Buffer) => {
 /**
  * Cleaning up with the real store, git and folders, and with what the computer says made up. `real`: it says itself which
  * programs run where, and the terminals of Vecdo are real shells. `lookMs`: how long a look at one task may take, and `finishedMs`: after how long one that nobody used goes by itself.
+ * `unusedMs`: after how long one that is not finished counts as unused.
  */
 export function setup({
   running: first = [] as Running[],
   real = false,
   lookMs = 60_000,
   finishedMs = 86_400_000,
+  unusedMs = 86_400_000,
 } = {}) {
   const dataDir = join(temporaryFolder(), 'data')
   mkdirSync(dataDir)
@@ -69,7 +71,7 @@ export function setup({
     terminalRuns: async (id) => (real ? terminals.busyTask(id) : here.busy),
     open: () => here.open,
     removed: (id): ReturnType<CleanUp['goes']> => cleanUp.goes(id),
-    ...{ finishedMs, lookMs },
+    ...{ finishedMs, unusedMs, lookMs },
   })
   const pretended: ComputerEyes = pretendEyes({
     system: 'linux',

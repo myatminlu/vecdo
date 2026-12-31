@@ -22,6 +22,7 @@ import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } f
 import { readTodo, type WrittenGoal } from './vecdo-bot-board.ts'
 import { count, upperFirst } from './vecdo-bot-lines.ts'
 import { endedAs, hasPassed, notFine, type Stands, standsNow } from './while-away.ts'
+import { type By, keptOf, type Rewritten, same, type WithPhones, withPhones } from './whose-goals.ts'
 
 // How the goals of the user go on that Vecdo Bot works at, as the owner asked on 2026-12-26: they say once what they want,
 // go away, see at a glance where it is, and get what came out of it. The bot writes the steps (its todo list), and the
@@ -88,9 +89,6 @@ const MOST_KNOWN = 200
 const TURNS_BACK = 30
 const TITLE = 200
 
-/** Who wrote the list. */
-type By = { user: true } | { asked: boolean }
-
 const NOTHING = { done: 0, untested: 0, out: 0, stuck: 0, dropped: 0 }
 const OPEN: StepNow = { is: 'open', what: 'Not started', at: null, until: null, pull: null }
 /**
@@ -98,9 +96,6 @@ const OPEN: StepNow = { is: 'open', what: 'Not started', at: null, until: null, 
  * nothing up. What is not shown there is still why the goal takes long.
  */
 const SHOWS: readonly StepNow['is'][] = ['works', 'checks', 'waits', 'stuck', 'look', 'open']
-
-/** The same text whatever its spaces and capitals are. */
-const same = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase()
 
 /** How a task stands with all those below it. */
 interface Stood {
@@ -252,7 +247,7 @@ export class BotGoals {
           list.flatMap(({ steps }) => steps).find(({ chatId }) => chatId?.startsWith(id))?.chatId ??
           null)
     const goals = written.map(({ title, steps }) => ({
-      title: title.slice(0, 4 * TITLE),
+      title: keptOf(title),
       steps: steps.slice(0, MOST_STEPS).map(({ text, plain: words, ticked, task }) => {
         const chatId = chatOf(task)
         return { text: chatId ? words : text, ticked, chatId }
@@ -286,16 +281,8 @@ export class BotGoals {
       if ('user' in by || goal.steps.length === 0) return []
       return [{ ...goal, gone: { at: now, asked: by.asked } }]
     })
-    return [...gone, ...goals.map(({ title, steps }, index) => withSteps(found.get(index), title, steps, now, by))]
-  }
-
-  /**
-   * Whether the goal with this title is one of the user, as far as Vecdo can tell: it stood on the list in a turn in which
-   * they wrote, or they wrote the list themselves. One that the bot wrote while they said nothing is an idea of its own.
-   */
-  isTheirs(title: string): boolean {
-    const goal = this.#store.getGoals()?.list.find((one) => !one.gone && same(one.title) === same(title))
-    return goal?.theirs !== false
+    const rewritten = goals.map(({ title, steps }, index) => rewrittenAs(found.get(index), title, steps))
+    return [...gone, ...withPhones(list, rewritten, by).map((goal) => withSteps(goal, now, by))]
   }
 
   // ---- How it stands ----
@@ -692,21 +679,15 @@ function taken(goal: KnownGoal, now: number): KnownGoal {
   return { ...goal, steps, stuckAt: now, reportedAt: isOver ? now : null }
 }
 
-/** A goal with its steps as they are written now, each of which stays the one that it was. */
-function withSteps(
-  goal: KnownGoal | undefined,
-  title: string,
-  written: { text: string; ticked: boolean; chatId: string | null }[],
-  now: number,
-  by: By,
-): KnownGoal {
+/** Which of its steps those of a goal were that are written now, as each stays the one that it was. */
+function rewrittenAs(goal: KnownGoal | undefined, title: string, steps: Rewritten['steps']): Rewritten {
   const old = new Set(goal?.steps)
-  const found = new Map<number, KnownStep>()
-  const find = (is: (step: KnownStep, wanted: (typeof written)[number]) => boolean) => {
-    for (const [index, wanted] of written.entries()) {
-      const one = found.has(index) ? undefined : [...old].find((step) => is(step, wanted))
+  const were = new Map<number, KnownStep>()
+  const find = (is: (step: KnownStep, wanted: Rewritten['steps'][number]) => boolean) => {
+    for (const [index, wanted] of steps.entries()) {
+      const one = were.has(index) ? undefined : [...old].find((step) => is(step, wanted))
       if (!one) continue
-      found.set(index, one)
+      were.set(index, one)
       old.delete(one)
     }
   }
@@ -715,21 +696,27 @@ function withSteps(
   find((step, wanted) => step.chatId !== null && step.chatId === wanted.chatId)
   // What is left was written in other words, in the same order.
   find((step, wanted) => step.chatId === null || wanted.chatId === null)
-  const steps = written.map(({ text, ticked, chatId }, index): KnownStep => {
-    const before = found.get(index)
-    if (!before) return { text, chatId, ticked, moved: now, now: { ...OPEN, at: now }, turnId: null, told: false }
+  return { title, steps, goal, were, out: [...old] }
+}
+
+/** A goal with its steps as they are written now. */
+function withSteps({ title, goal, were, out, phones, steps: written }: WithPhones, now: number, by: By): KnownGoal {
+  const steps = written.map(({ text, ticked, chatId, phones }, index): KnownStep => {
+    const before = were.get(index)
+    if (!before)
+      return { text, chatId, ticked, moved: now, now: { ...OPEN, at: now }, turnId: null, told: false, phones }
     const moved = before.ticked === ticked && before.chatId === chatId ? before.moved : now
     // Other words for something that is still to be done are something else, which is told when it is done.
     const isNew = !ticked && same(before.text) !== same(text)
-    return { ...before, text, ticked, chatId, moved, ...(isNew ? { told: false, turnId: null } : {}) }
+    return { ...before, text, ticked, chatId, moved, phones, ...(isNew ? { told: false, turnId: null } : {}) }
   })
   const words = new Set(steps.map(({ text }) => same(text)))
-  const dropped = 'user' in by ? [] : [...old].filter(({ now: { is } }) => !isStepOver(is)).map(({ text }) => text)
+  const dropped = 'user' in by ? [] : out.filter(({ now: { is } }) => !isStepOver(is)).map(({ text }) => text)
   const left = [...(goal?.left ?? []), ...dropped].filter((text) => !words.has(same(text))).slice(-MOST_LEFT)
-  const isSame = goal && !goal.gone && old.size === 0 && steps.every(({ moved }) => moved !== now)
+  const isSame = goal && !goal.gone && out.length === 0 && steps.every(({ moved }) => moved !== now)
   const known = goal ?? { id: randomUUID(), since: now, saidAt: null, stuckAt: null, reportedAt: null }
   const theirs = 'user' in by || (goal ? goal.theirs !== false : by.asked)
-  return { ...known, title, steps, left, moved: isSame ? goal.moved : now, gone: null, theirs }
+  return { ...known, title, steps, left, moved: isSame ? goal.moved : now, gone: null, theirs, phones }
 }
 
 /** What goes on in a goal by all of its tasks, and what holds it up that ends by itself or that the user knows of. */

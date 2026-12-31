@@ -430,9 +430,14 @@ class Reader {
   /** An element among words: a mark, a link, a chip, a picture, a tick box, or more words. */
   #inline(element: Element, words: Words): void {
     const tag = element.tagName
+    const href = tag === 'A' ? element.getAttribute('href') : null
     const said = element.getAttribute('data-copy-text')
     if (said !== null) {
-      if (this.#hasSelectedWords(element)) words.text(said, 'pre')
+      if (!this.#hasSelectedWords(element)) return
+      // A link that shows less than was written, like the number of a pull request, stays one.
+      if (href) words.open({ kind: 'link', href, whole: true, children: [] })
+      words.text(said, 'pre')
+      if (href) words.close()
       return
     }
     const chip = element.getAttribute('data-chip')
@@ -457,7 +462,6 @@ class Reader {
     const block = this.#isBlock(element)
     if (block) words.break()
     const mark = MARKS[tag]
-    const href = tag === 'A' ? element.getAttribute('href') : null
     if (mark) words.open({ kind: 'mark', tag: mark, children: [] })
     else if (href) words.open({ kind: 'link', href, whole: this.#isWhole(element), children: [] })
     this.#inlineChildren(element, words)

@@ -22,7 +22,7 @@ const LINES: ReadonlySet<Decision['category']> = new Set<Decision['category']>([
 
 /** Whether the user wrote in a chat themselves since something was set aside, which may change what they want of it. */
 const wroteSince = (store: Store, chatId: string, aside: Aside | null | undefined, from = 0) =>
-  (store.ownerWords(chatId, 1)[0]?.at ?? 0) > Math.max(aside?.at ?? 0, from)
+  store.lastWordAt(chatId) > Math.max(aside?.at ?? 0, from)
 
 /**
  * Whether something is still the user's to decide: on their list, or left out in a task that asks first of its own, while

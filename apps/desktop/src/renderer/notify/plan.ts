@@ -1,10 +1,13 @@
 import {
   type Account,
   type Automation,
+  atTime,
   type Chat,
   type Decision,
   dollars,
   type FollowUp,
+  goesOnPart,
+  goesOnWithAll,
   PERMISSION,
   stateOf,
   todoOf,
@@ -69,9 +72,9 @@ const QUICK = new Set<Decision['category']>(['push', 'publish', 'deploy', 'tool'
 const BUTTONS = 5
 const BODY = 180
 
-const short = (text: string) => {
+const short = (text: string, most = BODY) => {
   const line = text.replace(/\s+/g, ' ').trim()
-  return line.length <= BODY ? line : `${line.slice(0, BODY - 1)}…`
+  return line.length <= most ? line : `${line.slice(0, most - 1)}…`
 }
 
 const taskOf = (chats: Chat[], chatId: string) => chats.find(({ id }) => id === chatId)?.title ?? 'A task'
@@ -138,6 +141,23 @@ function leftBy(chat: Chat): { id: string; text: string; more: number } | null {
 }
 
 /**
+ * The notification for it. Whether something stands still until they answer is what they want to know when they are away:
+ * only where all of it goes on by itself it does not say that they are needed.
+ */
+function leftNote(chat: Chat, { id, text, more }: NonNullable<ReturnType<typeof leftBy>>, now: number) {
+  const state = stateOf(chat)
+  const { goesOn, asks } = state
+  const said = more > 0 ? `${text} (and ${more} more)` : text
+  const needs = { id, title: `${chat.title} needs you` }
+  if (!goesOn || goesOn.at <= now) return { ...needs, body: short(said) }
+  const when = atTime(goesOn.at, now)
+  const withIt = (alone: string) => `${short(said, BODY - alone.length - 1)} ${alone}`
+  if (goesOnWithAll(state)) return { id, title: `${chat.title} asks you`, body: withIt(`Goes on by itself ${when}.`) }
+  const part = goesOnPart(goesOn.asks.length, asks?.count ?? 0)
+  return { ...needs, body: withIt(`${part} ${when}, the rest waits for you.`) }
+}
+
+/**
  * Whether it is not known yet how a task stands whose turn has ended: GitHub is asked what became of its pull request, or
  * somebody looks at what it asks before the user does. It is told once that is known.
  */
@@ -171,7 +191,12 @@ const toldAsGoals = (goals: ReadonlySet<string> | undefined, { kinds }: NotePref
  * they hear once, by how its task stands then (`stateOf`): that it needs them, is done, or has only answered while
  * something in it is still open. That a task stands otherwise later calls nobody, nor how those from before an update do.
  */
-export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: Note[]; close: string[] } {
+export function changesOf(
+  before: Seen,
+  after: Seen,
+  prefs: NotePrefs,
+  now = Date.now(),
+): { show: Note[]; close: string[] } {
   const show: Note[] = []
   const still = new Set(after.waiting.map(({ id }) => id))
   const close = before.waiting.filter(({ id }) => !still.has(id)).map((d) => `decision:${d.chatId}:${d.id}`)
@@ -201,12 +226,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     const worked = was.status === 'running' || was.status === 'waiting'
     const silent = { sound: false, actions: [], reply: false, group: chat.id }
     const ended = chat.status === 'finished' && (worked || isLooked(was)) && !isLooked(chat)
-    if (ended && left && prefs.kinds.needs)
-      show.push({
-        ...{ id: left.id, title: `${chat.title} needs you` },
-        body: short(left.more > 0 ? `${left.text} (and ${left.more} more)` : left.text),
-        ...{ ...silent, sound: prefs.sound },
-      })
+    if (ended && left && prefs.kinds.needs) show.push({ ...leftNote(chat, left, now), ...silent, sound: prefs.sound })
     if (goals.has(chat.id)) continue
     if (ended && !left && prefs.kinds.done && !after.looked?.has(chat.id)) {
       const said = turn.result?.split('\n').find((line) => line.trim())

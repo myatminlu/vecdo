@@ -192,3 +192,21 @@ test('a full storage loses no words in the window, and the next change writes th
   expect(inStorage('new')).toBe('words')
   expect(inStorage('chat:a')).toBe('more')
 })
+
+test('which idea the words are of is kept with them, also when the app ends, and goes with the last of them', async () => {
+  const first = await started({
+    odd: { text: 'x', at: 1, idea: { into: 5, since: 'then' } },
+    'idea:i2': { text: 'From before this was kept', at: 1 },
+  })
+  for (const key of ['odd', 'idea:i2', 'nothing']) expect(first.readIdea(key)).toEqual({})
+  first.changeDraft('idea:new', { text: 'Round', idea: { into: 'i1' } })
+  first.changeDraft('idea:i2', { idea: { since: 7 } })
+  first.keepTyped('idea:new', 'Round and blue')
+  first.flushDrafts()
+  const { readDraft, readIdea, saveDraft } = await started(JSON.parse(first.kept.get('vecdo.drafts') ?? '{}'))
+  expect([readDraft('idea:new'), readIdea('idea:new')]).toEqual(['Round and blue', { into: 'i1' }])
+  expect(readIdea('idea:i2')).toEqual({ since: 7 })
+  saveDraft('idea:new', '')
+  saveDraft('idea:new', 'Something new')
+  expect(readIdea('idea:new')).toEqual({})
+})

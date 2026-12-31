@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Idea, Params } from '@vecdo/protocol'
+import { type Idea, type Params, RequestError } from '@vecdo/protocol'
 import { type Added, partsOfAdded, partsOfCopied, type Reads } from '../composer/adding.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import {
@@ -9,6 +9,7 @@ import {
   keepFile,
   keepFolder,
   keptWords,
+  nameOf,
   type Part,
   partsOf,
   partsOfClip,
@@ -22,11 +23,14 @@ import {
 /** Where the words of an idea that is not kept yet stay, like those of a composer. */
 export const NEW_IDEA = 'idea:new'
 
+/** What an idea needs of the engine: the box over the other apps connects only once it asks for something. */
+export type IdeaClient = Pick<EngineClient, 'request'>
+
 /**
  * A client that connects with its first request, and again after the connection was lost or could not be made: for the
  * box over the other apps, which is there before the engine is.
  */
-export function lazyClient(connect: () => Promise<EngineClient>): Pick<EngineClient, 'request'> {
+export function lazyClient(connect: () => Promise<EngineClient>): IdeaClient {
   let connected: Promise<EngineClient> | null = null
   const client = () => {
     connected ??= connect().then(
@@ -46,11 +50,17 @@ export function lazyClient(connect: () => Promise<EngineClient>): Pick<EngineCli
   return { request: async (method, params) => (await client()).request(method, params) }
 }
 
-/** What keeps the text of a composer as an idea, `null` when there is nothing in it. */
-export function savedIdea(id: string, text: string, projectId: string | null): Params<'idea.save'> | null {
+/** What an idea has of the text of a composer, `null` when there is nothing in it. */
+export function wordsOfIdea(text: string): Omit<Params<'idea.append'>, 'id' | 'ideaId'> | null {
   // A secret is of one task alone, and an idea of none: it keeps its name.
   const { words, chips, files, folders } = keptWords(textOf(forChat(partsOf(text), null)))
-  return words ? { id, text: words, chips, attachments: uploadsOf(files), folders, projectId } : null
+  return words ? { text: words, chips, attachments: uploadsOf(files), folders } : null
+}
+
+/** What keeps the text of a composer as an idea, `null` when there is nothing in it. */
+export function savedIdea(id: string, text: string, projectId: string | null): Params<'idea.save'> | null {
+  const words = wordsOfIdea(text)
+  return words && { id, ...words, projectId }
 }
 
 /** The parts of an idea as a composer has them: its words, with its files and folders in their places. */
@@ -72,14 +82,26 @@ export function partsOfIdea({ text, chips, attachments, folders }: Idea): Part[]
 
 /**
  * The text of an idea for a composer, with its files read from the engine. To use it, its files are copies with ids of
- * their own (`copies`), so that the message keeps them when the idea is deleted; to change it, they stay the same.
+ * their own (`copies`), so that the message keeps them when the idea is deleted; to change it, they stay the same. A file
+ * that is gone is only its name. One that could not be read now, like without a connection, is no such file: the idea
+ * would lose it with the next change, so then this fails.
  */
 export async function composerOf(idea: Idea, reads: Pick<Reads, 'readSent'>, copies: boolean): Promise<string> {
   for (const folder of idea.folders) keepFolder(folder)
+  let problem: unknown = null
+  const read = async (id: string) => {
+    try {
+      return await reads.readSent(id)
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'not_found') problem = error
+      throw error
+    }
+  }
   const ids = new Map<string, string>()
   for (const { id } of idea.attachments) {
     const as = copies ? crypto.randomUUID() : id
-    const file = await fileOfEngine(reads.readSent, id, as)
+    const file = await fileOfEngine(read, id, as)
+    if (problem) throw problem
     if (!file) continue
     keepFile(file)
     ids.set(id, as)
@@ -91,6 +113,24 @@ export async function composerOf(idea: Idea, reads: Pick<Reads, 'readSent'>, cop
       return id ? { ...part, id } : part.name
     }),
   )
+}
+
+/** So many letters of a long line say which idea it is. */
+const NAME_LETTERS = 90
+/** A letter of Burmese has more than one sign, and is never cut in the middle. */
+const letters = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/** What an idea is called where it is chosen: the first line of its words, a chip by its name. */
+export function ideaName(idea: Idea): string {
+  const words = partsOfIdea(idea).map((part) => (typeof part === 'string' ? part : nameOf(part)))
+  const line = words.join('').trim().split('\n', 1)[0]?.trimEnd() ?? ''
+  if (line.length <= NAME_LETTERS) return line
+  let end = 0
+  for (const { index, segment } of letters.segment(line)) {
+    if (index + segment.length > NAME_LETTERS) break
+    end = index + segment.length
+  }
+  return `${line.slice(0, end).trimEnd()}…`
 }
 
 /** Words after those that a composer has already. */

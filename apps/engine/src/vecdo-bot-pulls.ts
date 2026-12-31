@@ -149,7 +149,8 @@ export class BotPulls {
     return this.#repositories.get(workspaceId) ?? (await this.#placesOf(workspace)).map(({ repo }) => repo)
   }
 
-  async #read<T>(read: () => Promise<T>): Promise<T | null> {
+  /** What git reads in a folder, for which the end of the engine waits. `null`: it ends already, and nothing began. */
+  async read<T>(read: () => Promise<T>): Promise<T | null> {
     if (this.#closed) return null
     const reading = read()
     this.#reading.add(reading)
@@ -246,7 +247,7 @@ export class BotPulls {
     const others = repositories.map((other) => ({ repository: other.repository, branches: [other.branch] }))
     const places = new Map<string, Place>()
     for (const { repository, branches } of copy ? others : [own, ...others]) {
-      const origin = await this.#read(() => this.#origin(id, repository))
+      const origin = await this.read(() => this.#origin(id, repository))
       const repo = origin && repositoryOf(origin)
       if (!repo) continue
       const beside = repository === null ? {} : { beside: repo.slice(repo.indexOf('/') + 1) }
@@ -351,7 +352,7 @@ export class BotPulls {
     if (!turnId || (before?.covers === turnId && before.sha === sha)) return turnId
     const of = `${turnId} ${sha}`
     if (this.#more.get(url) === of) return undefined
-    const isAll = await this.#read(() => this.#isAllIn(workspaceId, sha)).catch(() => null)
+    const isAll = await this.read(() => this.#isAllIn(workspaceId, sha)).catch(() => null)
     if (isAll === false) this.#more.set(url, of)
     // It may have begun to work again while its files were read.
     return isAll === true && ended() === turnId ? turnId : undefined

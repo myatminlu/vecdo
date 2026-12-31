@@ -188,7 +188,12 @@ test('the line opens to each whole command, with Undo, and to the log of its cha
   const holder = await draw(
     createElement(
       app.PermissionHere,
-      { value: { settings, isOn: () => true, change: async () => {}, openSettings: () => {}, openLog } },
+      {
+        value: {
+          ...{ settings, isOn: () => true, openLog },
+          ...{ change: async () => {}, askFirst: async () => {}, openSettings: () => {} },
+        },
+      },
       kept([backup], chatOf),
     ),
   )
