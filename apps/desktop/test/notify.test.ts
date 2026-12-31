@@ -141,6 +141,13 @@ test('a task that is done or stops says so, but not one that the user stopped', 
     body: limit.message,
   })
   expect(changesOf(running, seen({ chats: [chat({ status: 'stopped' })] }), prefs()).show).toEqual([])
+  // Nor one in which they ended the work themselves, or let it rest. But one that answered them there meanwhile does.
+  const ended = { ...finished, enough: { at: 5, left: [] }, state: stands('done') }
+  expect(changesOf(running, seen({ chats: [ended] }), prefs()).show).toEqual([])
+  const rests = chat({ status: 'paused', lastTurn: turn({ status: 'paused', result: 'Three files.' }) })
+  expect(changesOf(running, seen({ chats: [rests] }), prefs()).show).toEqual([])
+  const answered = changesOf(running, seen({ chats: [{ ...rests, answered: true, state: stands('paused') }] }), prefs())
+  expect(answered.show).toMatchObject([{ title: 'Login page has answered', body: 'Three files.', sound: false }])
   // Another turn of the chat is not this one finishing.
   const next = chat({ status: 'finished', lastTurn: turn({ id: 'turn-2', status: 'finished' }) })
   expect(changesOf(running, seen({ chats: [next] }), prefs()).show).toEqual([])

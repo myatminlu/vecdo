@@ -49,6 +49,11 @@ test('what a limit stopped moves together, and what finished or failed in anothe
   expect(move?.stopped.map(({ name }) => name)).toEqual(['This chat', '2 · Write the tests'])
   expect(move?.stopped.map(({ account: by }) => by?.label)).toEqual(['Saya', 'Saya'])
   expect(move?.to.map(({ account: to, model }) => [to.label, model])).toEqual([['Codex Work', 'codex-model']])
+  // Nobody asks the user to go on with what they stopped since then.
+  const ended = { ...main, chat: { ...main.chat, enough: { at: NOW, left: [] } } }
+  expect(limitMove(ended, members(...others), [saya, codex], settings)?.stopped.map(({ name }) => name)).toEqual([
+    '2 · Write the tests',
+  ])
 })
 
 test('the same agent comes first, then who has the most left; used up, unknown, paused and keys are not offered', () => {

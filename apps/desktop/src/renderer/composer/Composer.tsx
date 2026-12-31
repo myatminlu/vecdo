@@ -287,6 +287,8 @@ export interface ComposerProps {
   instead?: ReactNode
   /** Beside the account: whether the agents here stop for a permission, like "Full permission". */
   permission?: ReactNode
+  /** Beside Stop: ends the work of the chat, for who is satisfied with it (Enough.tsx). */
+  enough?: ReactNode
 }
 
 /** The row of buttons under the message. How wide it is decides what it says, and `paid` that an API key pays. */
@@ -331,6 +333,7 @@ export function Composer({
   to,
   instead,
   permission,
+  enough,
 }: ComposerProps) {
   const editor = useRef<EditorHandle>(null)
   const section = useRef<HTMLElement>(null)
@@ -1150,6 +1153,7 @@ export function Composer({
         <span className={styles.space} />
         {dictate?.button}
         {talk?.button}
+        {enough}
         {instead}
         {(left !== null || money !== null) && (
           <button

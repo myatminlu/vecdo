@@ -1,10 +1,11 @@
-import type { Chat, PauseState } from '@vecdo/protocol'
+import { type Chat, type PauseState, RESUME_ALL } from '@vecdo/protocol'
 import { timeOfDay } from '../task/transcript.ts'
 import type { Task } from './plan.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18 (design B1): what the row at the bottom
 // of the sidebar and the banner at the top of the window say. Pausing and resuming is the engine's (`pause.start`,
-// `pause.resume`); this only reads what it says.
+// `pause.resume`); this only reads what it says. What the user paused by itself goes on only by its name, as they asked on
+// 2026-12-31: "Resume all" leaves it, and the banner says so before it is pressed.
 
 /** Until the engine has said what is paused. */
 export const NO_PAUSE: PauseState = { all: null, pausing: [], kept: 0 }
@@ -23,6 +24,8 @@ export interface PauseView {
   /** Those whose agent still ends the step that runs. */
   pausing: Task[]
   paused: Task[]
+  /** Those of the paused ones that the user paused or stopped by themselves, which "Resume all" leaves so. */
+  own: Task[]
   /** Since when: the first of the paused tasks, or "Pause all" when it was before them or paused nothing. */
   since: number | null
   /** After "Pause all": nothing starts by itself, like the runs of automations. */
@@ -53,6 +56,7 @@ export function pauseView(
     soon: live.filter(({ chat }) => chat.lined && !isWorking(chat)),
     pausing,
     paused,
+    own: paused.filter(({ chat }) => pause.own?.includes(chat.id)),
     since: times.length > 0 ? Math.min(...times) : null,
     held: pause.all !== null,
     kept: pause.kept,
@@ -61,6 +65,27 @@ export function pauseView(
 
 /** Whether anything is paused or held, so that the banner and "Resume all" show. */
 export const isPaused = ({ paused, held }: PauseView) => paused.length > 0 || held
+
+/** The button for all of what is paused: `chatIds` is `null` for "Resume all", which ends "Pause all". */
+export interface ResumeButton {
+  words: string
+  /** Whether it says how many they are, because it names each of them. */
+  counted: boolean
+  chatIds: string[] | null
+  /** Those that go on by it. */
+  tasks: Task[]
+}
+
+/**
+ * What that button does. After "Pause all" it ends that, and leaves what the user had paused by itself. Without it they
+ * paused each of them themselves, so it lets go on by name exactly those that the banner counts.
+ */
+export function resumeButton({ paused, own, held }: PauseView): ResumeButton {
+  if (held)
+    return { words: RESUME_ALL, counted: false, chatIds: null, tasks: paused.filter((task) => !own.includes(task)) }
+  const chatIds = paused.map(({ chat }) => chat.id)
+  return { words: 'Resume', counted: paused.length > 1, chatIds, tasks: paused }
+}
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
@@ -81,12 +106,18 @@ export function pausedWords({ paused, since }: PauseView): string {
  * The banner: what is paused, in strong words, and what follows from it, like "since 2:02 pm · follow-ups and
  * automations are held too · 1 question is kept".
  */
-export function bannerWords({ paused, since, held, kept }: PauseView): { strong: string; rest: string } {
+export function bannerWords({ paused, own, since, held, kept }: PauseView): { strong: string; rest: string } {
   const strong = paused.length > 0 ? `${count(paused.length, 'task')} paused` : 'Paused'
   const rest = [
     since === null ? '' : `since ${timeOfDay(since)}`,
     held ? 'follow-ups and automations are held too' : 'their follow-ups are held too',
     kept === 0 ? '' : kept === 1 ? '1 question is kept' : `${kept} questions are kept`,
+    // Only while the button beside it leaves them.
+    !held || own.length === 0
+      ? ''
+      : own.length === 1
+        ? 'the one you paused by itself stays so'
+        : `the ${own.length} you paused by themselves stay so`,
   ]
   return { strong, rest: rest.filter(Boolean).join(' · ') }
 }

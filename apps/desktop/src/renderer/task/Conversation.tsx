@@ -107,6 +107,8 @@ import { DeliveredList } from './Delivered.tsx'
 import { DockerLine } from './DockerLine.tsx'
 import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
+import { EnoughLine } from './Enough.tsx'
+import { lastEnough } from './enough.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
@@ -229,6 +231,7 @@ export const Conversation = memo(function Conversation({
   onQuote,
   onPassed,
   onYes,
+  onUndoEnough = null,
   onJump,
 }: {
   blocks: Block[]
@@ -314,6 +317,8 @@ export const Conversation = memo(function Conversation({
   onPassed?: ((passed: PassedOn) => void) | undefined
   /** Sends the yes of the user to what Vecdo shows as left out. Without it, like in an archived task, none. */
   onYes?: SendsYes | undefined
+  /** Takes back that the user ended the work here, or lets it rest. `null` while that does not hold. */
+  onUndoEnough?: (() => Promise<void>) | null
   /** The chat is about to show a message further up, so that it follows its end no longer. */
   onJump?: () => void
 }) {
@@ -329,7 +334,7 @@ export const Conversation = memo(function Conversation({
   // Vecdo, like why its task stays paused.
   const lastKey = blocks.findLast(
     (block) =>
-      !['left', 'steps', 'did'].includes(block.type) &&
+      !['left', 'steps', 'did', 'enough'].includes(block.type) &&
       !(block.type === 'note' && /^(notice|docker)$/.test(block.note.kind)),
   )?.key
   // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user. So does
@@ -340,6 +345,8 @@ export const Conversation = memo(function Conversation({
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
   const shown = withStuckTogether(withAnswersTogether(blocks, notOfUser))
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
+  /** Where the chat says last that the user ended the work here, which they can take back while it holds. */
+  const enoughKey = onUndoEnough && lastEnough(blocks)
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
@@ -769,6 +776,7 @@ export const Conversation = memo(function Conversation({
                   carry={block.carry}
                   replyId={block.replyId ?? null}
                   dropped={block.dropped ?? false}
+                  ended={block.ended ?? false}
                   onAnswers={onAnswers}
                   onAnswerQuestion={onAnswerQuestion}
                   onSignIn={onSignIn}
@@ -784,6 +792,12 @@ export const Conversation = memo(function Conversation({
               )
             case 'did':
               return block.steps.map((step) => <DidLine key={`${block.key}:${step.log ?? step.id}`} step={step} />)
+            case 'enough': {
+              const { key, text, on, now } = block
+              return (
+                <EnoughLine key={key} text={text} on={on} now={now} onUndo={key === enoughKey ? onUndoEnough : null} />
+              )
+            }
             case 'worked':
               return (
                 <EndOfTurn

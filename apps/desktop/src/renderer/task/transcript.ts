@@ -79,6 +79,8 @@ export interface CheckStep {
   needs?: string
   /** It has not started: it waits for its turn, see `ChecksWait`. */
   waits?: boolean
+  /** It was cut off before it had ended, like when the user stopped the turn or ended the work, so `ok` stays `null`. */
+  unfinished?: boolean
 }
 
 /** The checks of the turn wait until they may run, and for what. */
@@ -229,6 +231,11 @@ export type Block =
   | ({ type: 'steps'; key: string; at: number; text: string } & StepsShown)
   /** What went on because the user had asked for it, in a task that they lead from this chat. */
   | { type: 'did'; key: string; steps: DidStep[] }
+  /**
+   * The user ended the work here, or lets it rest (`now`), with what stays as it is, or took that back (`on`: false).
+   * `text`: all of it in words of the engine.
+   */
+  | { type: 'enough'; key: string; text: string; on: boolean; now: boolean }
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
   /**
@@ -283,7 +290,8 @@ export type Block =
    * took on, the oldest first, so that answers given in them are not lost. `dropped`: its question is no longer asked,
    * since its turn ended without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that
    * closed it, which is the card's own when its answers went. `page`: the page it is about, like mock-ups. `atLimit`: it
-   * says why the chat does not go on by itself after a limit.
+   * says why the chat does not go on by itself after a limit. `ended`: the user ended the work after it, so nobody waits
+   * for an answer.
    */
   | {
       type: 'left'
@@ -299,6 +307,7 @@ export type Block =
       again?: boolean
       carry?: Carried[]
       dropped?: boolean
+      ended?: boolean
       replyId?: string
       page?: PageBeside
       atLimit?: boolean
@@ -431,6 +440,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   let unread: { command: string; guarded: boolean }[] = []
   /** What went on without a question in it with full permission, for one line at its end. */
   let done: DoneStep[] = []
+  /** The checks of each turn that run now, or were cut off with it. */
+  const checking = new Map<string, CheckStep[]>()
   /** Where the checks of a turn wait for their turn now, by its id: those of a merge may wait beside the next turn. */
   const checksWait = new Map<string, Extract<Block, { type: 'activity' }>>()
   /** They no longer wait: they go on in `next`, or the turn has ended. Where nothing else happened, nothing is left. */
@@ -461,6 +472,8 @@ export function transcript(events: ChatEvent[]): Block[] {
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
     for (const line of skills.values()) for (const use of line.uses) use.ok ??= true
     unanswered('turn')
+    for (const check of checking.get(turnId) ?? []) if (check.ok === null) check.unfinished = true
+    checking.delete(turnId)
     // A merge that the agent asked for ends with its turn, also when the engine ended before it could say so.
     for (const card of merging) if (card.merge.state === 'checking') card.merge = cutOff(card.merge)
     merging = []
@@ -616,7 +629,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'check.started': {
         const block = activity(key)
         noLongerWait(turnId, block)
-        block.checks.push({ name: event.name, command: event.command, ok: null, output: '' })
+        const check: CheckStep = { name: event.name, command: event.command, ok: null, output: '' }
+        block.checks.push(check)
+        checking.set(turnId, [...(checking.get(turnId) ?? []), check])
         break
       }
       case 'check.finished': {
@@ -675,7 +690,11 @@ export function transcript(events: ChatEvent[]): Block[] {
           atLimit.line.note = atLimit.failed
           atLimit = null
         }
-        const { service, text } = event
+        const { service, text, enough } = event
+        if (enough) {
+          blocks.push({ type: 'enough', key, text, on: enough.on, now: enough.now === true })
+          break
+        }
         const begun = service && forDocker.get(turnId)
         if (service) forDocker.delete(turnId)
         if (event.steps?.length) {
@@ -895,7 +914,10 @@ export function transcript(events: ChatEvent[]): Block[] {
       block.open = block.answered === null && !block.dropped
       continue
     }
-    block.open = reply === undefined
+    // Where they ended the work after it, nobody waits for an answer, unless they took that back.
+    const end = after.findLast((other) => other.type === 'enough' && !other.now)
+    if (reply === undefined && end?.type === 'enough' && end.on) block.ended = true
+    block.open = reply === undefined && !block.ended
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
     // The agent's points go to the Decider's card after them. A card of the Decider gives way only to a later one that
     // asks every thing of it again, also when others came between; a note that asks the user to act never does.
@@ -1101,8 +1123,8 @@ const lastOfEach = (checks: CheckStep[]): CheckStep[] =>
   checks.filter(({ name }, at) => !checks.slice(at + 1).some((later) => later.name === name))
 
 /** How a check is, in words: for the mouse and for a screen reader, where an icon shows it beside its name. */
-export function checkWords({ ok, waits, needs }: CheckStep): string {
-  if (ok === null) return waits ? 'Waits for its turn' : 'Runs now'
+export function checkWords({ ok, waits, needs, unfinished }: CheckStep): string {
+  if (ok === null) return unfinished ? 'Did not finish' : waits ? 'Waits for its turn' : 'Runs now'
   if (ok) return 'Passes'
   return needs ? `Not tested. ${lackWords(needs)}` : 'Fails'
 }
@@ -1143,12 +1165,14 @@ export function activityLine(
     const named = (some: CheckStep[]) => list(some.map((check) => check.name))
     const failing = last.filter((check) => check.ok === false && !check.needs)
     const lacking = last.filter((check) => check.needs)
+    const cut = last.filter((check) => check.unfinished)
     const wrong = [
       failing.length > 0 && `${named(failing)} ${failing.length === 1 ? 'fails' : 'fail'}`,
       lacking.length > 0 && `${named(lacking)} ${lacking.length === 1 ? 'lacks' : 'lack'} a service`,
+      cut.length > 0 && `${named(cut)} did not finish`,
     ].filter(Boolean)
     sentences.push(
-      last.some((check) => check.ok === null)
+      last.some((check) => check.ok === null && !check.unfinished)
         ? `checking ${named(last)}`
         : wrong.join(', and ') || `${named(last)} ${last.length === 1 ? 'passes' : 'pass'}`,
     )

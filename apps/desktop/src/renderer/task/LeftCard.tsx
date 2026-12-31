@@ -103,6 +103,7 @@ export const LeftCard = memo(function LeftCard({
   carry = NONE,
   replyId = null,
   dropped = false,
+  ended = false,
   onAnswers,
   onAnswerQuestion,
   onSignIn,
@@ -126,6 +127,8 @@ export const LeftCard = memo(function LeftCard({
   replyId?: string | null
   /** Its question is no longer asked, since its turn ended without an answer. */
   dropped?: boolean
+  /** The user ended the work of the chat after it, so nobody waits for an answer. */
+  ended?: boolean
   /** Sends the answers of the card to the agent, as one message with this id. */
   onAnswers?: SendsAnswers | undefined
   /** Answers the question that waits for it. */
@@ -148,6 +151,7 @@ export const LeftCard = memo(function LeftCard({
       carry={carry}
       replyId={replyId}
       dropped={dropped}
+      ended={ended}
       onAnswers={onAnswers}
       onAnswerQuestion={onAnswerQuestion}
       onSignIn={onSignIn}
@@ -214,6 +218,7 @@ function Things({
   carry,
   replyId,
   dropped,
+  ended,
   onAnswers,
   onAnswerQuestion,
   onSignIn,
@@ -229,6 +234,7 @@ function Things({
   carry: Carried[]
   replyId: string | null
   dropped: boolean
+  ended: boolean
   onAnswers?: SendsAnswers | undefined
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   onSignIn?: SignsIn | undefined
@@ -353,7 +359,9 @@ function Things({
       <Quiet
         left={left}
         answers={given}
-        words={quietWords(count, answeredCount(given, count), answer, { skipped, dropped, again: again && !wentOut })}
+        words={quietWords(count, answeredCount(given, count), answer, {
+          ...{ skipped, dropped, ended, again: again && !wentOut },
+        })}
         shown={shown}
         // Not when it gave way: then the card below that asks its things takes the focus, when it had it.
         focus={hadFocus.current && !(again && !wentOut)}

@@ -78,6 +78,8 @@ import { useStaysAtEnd } from './at-end.ts'
 import { Conversation } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
+import { EnoughButton, GoOnCard } from './Enough.tsx'
+import { canEnd, goesOnHow, inRounds } from './enough.ts'
 import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
@@ -918,6 +920,19 @@ export function TaskView({
     setProblem(null)
     say(CONTINUE).catch((error: unknown) => setProblem(messageOf(error)))
   })
+  // The user ends the work here for good, or takes that back (enough.ts).
+  const endHere = (on: boolean) => client.request('chat.enough', { id: chat.id, on }).then(() => undefined)
+  const undoEnough = useSteady(() => endHere(false))
+  const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
+  /** It goes on although they had stopped it, because they say so to the question about it. */
+  const goOnNow = async () => {
+    const { goOn: asks } = chat
+    const how = asks && goesOnHow(asks, chat).by
+    if (how === 'followUp' && asks?.followUp) await client.request('followup.start', { id: asks.followUp })
+    else if (how === 'resume' && onResume) onResume(chat.id)
+    else if (how === 'opens') await endHere(false)
+    else await say(CONTINUE)
+  }
   // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
   const openTask = useSteady(onOpenTask)
   const openSkill = useSteady(onOpenSkill)
@@ -1079,6 +1094,7 @@ export function TaskView({
                     onQuote={openQuote}
                     onPassed={onOpenBot ? openPassed : undefined}
                     onYes={task.workspace.archivedAt === null ? sayYes : undefined}
+                    onUndoEnough={chat.enough && task.workspace.archivedAt === null ? undoEnough : null}
                     onJump={followNoMore}
                   />
                 </KeepsPlace>
@@ -1162,6 +1178,17 @@ export function TaskView({
                         onClose={() => setMovedAway(moveKey)}
                       />
                     )}
+                    {chat.goOn && (
+                      <GoOnCard
+                        key={chat.goOn.at}
+                        goOn={chat.goOn}
+                        chat={chat}
+                        onGoOn={goOnNow}
+                        onLeave={async () => {
+                          await client.request('chat.enough', { id: chat.id, on: true, asked: chat.goOn?.at })
+                        }}
+                      />
+                    )}
                     {running && next && chat.lastTurn && picked && later !== pickKey && differs(picked, working) && (
                       <SwitchBar
                         key={pickKey}
@@ -1198,6 +1225,19 @@ export function TaskView({
                       onSend={() => void send()}
                       onStop={stop}
                       permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
+                      enough={
+                        canEnd(chat, { rounds, led: onOpenBot !== undefined }) && (
+                          <EnoughButton
+                            onEnd={() =>
+                              endHere(true).then(
+                                // The button goes, and the keys stay where the user writes.
+                                () => focusComposer(false),
+                                (error: unknown) => setProblem(messageOf(error)),
+                              )
+                            }
+                          />
+                        )
+                      }
                       mentions={mentions}
                       to={
                         members.length > 0 && !decision

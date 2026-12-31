@@ -208,7 +208,9 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
         ...{ ...silent, sound: prefs.sound },
       })
     if (goals.has(chat.id)) continue
-    if (ended && !left && prefs.kinds.done && !after.looked?.has(chat.id)) {
+    // One that only answered them while its work rests (`Chat.answered`) says so, and nobody hears of what they ended.
+    const answered = worked && chat.status === 'paused' && chat.answered === true
+    if (((ended && !chat.enough) || answered) && !left && prefs.kinds.done && !after.looked?.has(chat.id)) {
       const said = turn.result?.split('\n').find((line) => line.trim())
       show.push({
         id: `done:${chat.id}:${turn.id}`,

@@ -245,11 +245,17 @@ export function quietWords(
   count: number,
   answered: number,
   question: string | null,
-  { skipped = 0, dropped = false, again = false }: { skipped?: number; dropped?: boolean; again?: boolean } = {},
+  {
+    skipped = 0,
+    dropped = false,
+    again = false,
+    ended = false,
+  }: { skipped?: number; dropped?: boolean; again?: boolean; ended?: boolean } = {},
 ): string {
   if (question !== null) return `Answered: ${question}`
   if (dropped) return 'No longer asked: its turn ended'
   if (again) return count === 1 ? 'Asked again below' : `${count} things · asked again below`
+  if (ended && answered + skipped === 0) return 'No longer asked: you ended the work here'
   if (answered + skipped === 0)
     return count === 1 ? 'You replied in the chat' : `${count} things · you replied in the chat`
   if (answered === 0) return count === 1 ? 'Skipped' : `All ${count} skipped`

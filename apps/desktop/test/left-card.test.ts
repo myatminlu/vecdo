@@ -416,6 +416,8 @@ test('their answers go as words of the user, whoever wrote what they answer', as
   expect(lines.filter((line) => /(?<![\w.])say\b/.test(line))).toEqual([
     'const say = async (words: string) => {',
     expect.stringMatching(/^say\(CONTINUE\)\.catch\(/),
+    // "Go on" of the question about what they stopped.
+    'else await say(CONTINUE)',
     'onAskAgent={say}',
   ])
 })

@@ -400,6 +400,24 @@ test('a main chat shows what a task said also after the checks and the review of
     'The plan is written, and one problem is left: the last step has no owner.',
   ])
   expect(left(null)).toEqual(['It is fixed again.'])
+  // A question about work that the user had paused is only answered: the answer is told, and not once more that it rests.
+  const rests = familyLines(
+    member,
+    [
+      at(1, 10, { type: 'turn.started', text: 'Plan it' }),
+      at(2, 20, { type: 'text.delta', text: 'I begin.' }),
+      at(3, 30, { type: 'turn.paused', by: 'user', kept: 0 }),
+      at(4, 40, { type: 'turn.started', text: 'What did you change?' }),
+      at(5, 50, { type: 'text.delta', text: 'Only the plan.' }),
+      at(6, 60, { type: 'turn.paused', by: 'user', kept: 0, still: 'paused' }),
+    ],
+    new Map(),
+  )
+  expect(rests.map((line) => [line.kind, 'text' in line ? line.text : ''])).toEqual([
+    ['ended', ''],
+    ['to', 'What did you change?'],
+    ['said', 'Only the plan.'],
+  ])
   // What it wrote before it did something is no answer, and each turn has its own.
   expect(
     said([

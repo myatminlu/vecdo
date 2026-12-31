@@ -124,6 +124,13 @@ test('the line of a goal that is over is as good as the goal is, and what was no
   expect(ended({})).toEqual(['untested', 'Done · 1 not tested'])
   expect(ended({ left, out: 1 })).toEqual(['look', 'Ended · 1 not done · 1 not tested'])
   expect(ended({ steps: [open], left })).toEqual(['look', 'Ended · 2 not done'])
+  // What the user ended themselves is over as they wanted it, and is told apart from what nobody tested.
+  const [form, tried] = REPORT.steps as [GoalReport['steps'][number], GoalReport['steps'][number]]
+  const byThem = { ...tried, what: 'You ended it here', ended: true as const }
+  expect(ended({ steps: [byThem] })).toEqual(['untested', 'Ended by you'])
+  expect(ended({ steps: [form, byThem] })).toEqual(['untested', 'Done · 1 ended by you'])
+  expect(ended({ steps: [byThem, tried] })).toEqual(['untested', 'Done · 1 ended by you · 1 not tested'])
+  expect(ended({ steps: [byThem, open] })).toEqual(['look', 'Ended · 1 not done · 1 ended by you'])
   // One that was given up says it too, because its report opens only with a press.
   expect(ended({}, 'dropped')).toEqual(['dropped', 'Given up · 1 not tested'])
   expect(ended({ steps: [open], left }, 'dropped')).toEqual(['dropped', 'Given up · 2 not done'])
