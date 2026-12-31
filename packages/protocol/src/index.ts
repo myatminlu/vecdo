@@ -3428,6 +3428,48 @@ export const TaskLosses = z.object({
 })
 export type TaskLosses = z.infer<typeof TaskLosses>
 
+/** So many tasks fit into one request that takes folders away, makes them again or reads all of them. */
+export const MANY_FOLDERS = 100
+
+/** A task that a request for many left as it is, like `workspace.archiveMany`. The others went on without it. */
+export const LeftAsItIs = z.object({
+  workspaceId: Id,
+  /** Why, as sentences without the name of the task, so that the same reason is the same for each. */
+  why: z.string(),
+  /**
+   * What the user can say about it. `open`: something in it is not done. `loses`: files would go for good, which `losses`
+   * names. `changed`: it is not as they saw it any more. Without it only something else helps, like to stop it first.
+   */
+  for: z.enum(['open', 'loses', 'changed']).optional(),
+  losses: TaskLosses.optional(),
+})
+export type LeftAsItIs = z.infer<typeof LeftAsItIs>
+
+/** What a request for many tasks did: those that are now as it asked, also when they were before, and the others. */
+export const DoneToMany = z.object({ done: z.array(Id), left: z.array(LeftAsItIs) })
+export type DoneToMany = z.infer<typeof DoneToMany>
+
+/** What goes for good when a task is deleted now, and what becomes of its branches (`workspace.look`). */
+export const TaskLook = z.object({
+  workspaceId: Id,
+  /** Its files that no commit has, or in a copy of a folder without git, those that the folder does not have like it. */
+  files: z.int(),
+  /** What git ignores in its folders and nothing makes again, see `TaskLosses.names`. */
+  onlyHere: z.array(z.string()),
+  /** Its commits whose work is not in the main branch. */
+  commits: z.int(),
+  /**
+   * What becomes of its branches. `stays`: with commits that are merged nowhere, or because it is the user's own.
+   * `pushed`: it goes here, and its server has all of its commits. `goes`: nothing is lost by it.
+   */
+  branches: z.array(z.object({ name: z.string(), becomes: z.enum(['stays', 'pushed', 'goes']) })),
+  /** `false` when not all of it could be read, so that nobody takes what was found for all that there is. */
+  known: z.boolean(),
+  /** How it was found, which `workspace.deleteMany` takes, so that nothing goes but what was looked at. */
+  mark: z.string(),
+})
+export type TaskLook = z.infer<typeof TaskLook>
+
 /** Who did the work in the usage: the logins of an agent, or the API keys, which cost money. */
 export const UsageGroup = z.enum(['claude', 'codex', 'antigravity', 'echo', 'key'])
 export type UsageGroup = z.infer<typeof UsageGroup>
@@ -5152,8 +5194,9 @@ export const methods = {
   /**
    * Leaves tasks out of the lists, or shows them there again. Nothing else changes: what works goes on, and their folders,
    * branches and chats stay. The tasks that a main chat split off go with it, and come back with it. One that is hidden
-   * already is hidden anew, for what came up in it meanwhile. An archived one is in no list and stays as it is. Returns
-   * all tasks that it was done to, as they are now. When the user writes in a hidden task themselves, it shows again.
+   * already is hidden anew, for what came up in it meanwhile. An archived one is in no list and stays as it is, and one
+   * that is gone is left out. Returns all tasks that it was done to, as they are now. When the user writes in a hidden
+   * task themselves, it shows again.
    */
   'workspace.hide': {
     params: z.object({ workspaceIds: z.array(Id).min(1).max(1_000), hidden: z.boolean() }),
@@ -5165,6 +5208,53 @@ export const methods = {
    * usage. Refused while it works or waits for the user.
    */
   'workspace.delete': { params: z.object({ id: Id }), result: z.object({ kept: z.array(z.string()) }) },
+  /**
+   * Archives many tasks, each as `workspace.archive` does. Each is looked at anew when its turn comes: one that began to
+   * work, in which something is open or that would lose a file stays, with why, and the others go on. One that is archived
+   * already counts as done, so the same request again does nothing twice.
+   *
+   * `open`: the user was told that this task is not done, and archives it all the same. `losing`: as of
+   * `workspace.archive`.
+   */
+  'workspace.archiveMany': {
+    params: z.object({
+      tasks: z
+        .array(
+          z.object({
+            workspaceId: Id,
+            open: z.boolean().optional(),
+            losing: z.array(z.string()).nullable().optional(),
+          }),
+        )
+        .min(1)
+        .max(MANY_FOLDERS),
+    }),
+    result: DoneToMany,
+  },
+  /** Brings many archived tasks back, each as `workspace.restore` does. One that is there already counts as done. */
+  'workspace.restoreMany': {
+    params: z.object({ workspaceIds: z.array(Id).min(1).max(MANY_FOLDERS) }),
+    result: DoneToMany,
+  },
+  /** What would go for good if these tasks were deleted now, also archived ones. It only looks. Without those that are gone. */
+  'workspace.look': {
+    params: z.object({ workspaceIds: z.array(Id).min(1).max(MANY_FOLDERS) }),
+    result: z.array(TaskLook),
+  },
+  /**
+   * Deletes many tasks for good, each as `workspace.delete` does. `mark`: how the task was when it was looked at
+   * (`workspace.look`), which is what the user agreed to. One that is not like that any more stays, with why, and so does
+   * one that works or waits for the user. One that is gone already counts as done. `kept`: the branches that stay.
+   */
+  'workspace.deleteMany': {
+    params: z.object({
+      tasks: z
+        .array(z.object({ workspaceId: Id, mark: z.string() }))
+        .min(1)
+        .max(MANY_FOLDERS),
+    }),
+    result: DoneToMany.extend({ kept: z.array(z.string()) }),
+  },
   /**
    * Moves a task to another project, like a chat that was started in the wrong one: it gets a new folder there on a new
    * branch, and its chats, its notes and the pages that it showed go along. Only a task without work of its own in its
@@ -5670,6 +5760,28 @@ export const methods = {
   'turn.switch': {
     params: z.object({ id: Id, accountId: Id, model: z.string().min(1), effort: Effort.nullable() }),
     result: Turn,
+  },
+  /**
+   * The same for many tasks at once, also for those that rest, as their user chose it: a task that works goes on with it
+   * once the step that runs there is done, and one that rests with its next message. It starts none. `from`: what the task
+   * goes on with now, as the user saw it. One that has something else by then stays, and so does one whose account does
+   * not have the model. With `from` and `to` the other way round it is taken back. What new tasks start with stays.
+   *
+   * `when`: as in `tasks.switched`. `same`: had it already. `warning`: what it means for the accounts, as far as known.
+   */
+  'chat.switchMany': {
+    params: z.object({
+      chats: z
+        .array(z.object({ chatId: Id, from: WorksWith, to: WorksWith }))
+        .min(1)
+        .max(1_000),
+    }),
+    result: z.object({
+      switched: z.array(z.object({ chatId: Id, when: z.enum(['step', 'kept', 'soon', 'next']) })),
+      same: z.array(Id),
+      left: z.array(z.object({ chatId: Id, why: z.string() })),
+      warning: z.string().nullable(),
+    }),
   },
   /** "Undo" of `tasks.switched`: each task gets back what it had, but those that were changed again since. */
   'bot.switchBack': { params: z.object({ id: Id, switchId: Id }), result: z.object({}) },

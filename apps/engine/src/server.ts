@@ -51,6 +51,7 @@ import type { Because, InTheirPlace } from './in-their-place.ts'
 import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
+import type { Many } from './many.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Moves } from './moves.ts'
 import type { Pauses } from './pauses.ts'
@@ -63,6 +64,7 @@ import type { SkillInstaller } from './skill-install.ts'
 import type { Skills } from './skills.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
+import type { Switching } from './switching.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
 import type { TaskStates } from './task-states.ts'
 import type { Terminals, Viewer } from './terminals.ts'
@@ -108,6 +110,8 @@ interface Parts {
   cards: Cards
   letDo: LetDo
   switches: BotSwitches
+  switching: Switching
+  many: Many
   inTheirPlace: InTheirPlace
   computer: Computer
   pauses: Pauses
@@ -259,6 +263,8 @@ class Connection implements Viewer, Speaker {
       cards,
       letDo,
       switches,
+      switching,
+      many,
       computer,
       pauses,
       ideas,
@@ -434,6 +440,10 @@ class Connection implements Viewer, Speaker {
       'workspace.hide': ({ workspaceIds, hidden }) =>
         store.hideWorkspaces(workspaceIds, hidden, (id) => states.isHeldUp(id)),
       'workspace.delete': ({ id }) => workspaces.delete(id),
+      'workspace.archiveMany': (params) => many.archive(params),
+      'workspace.restoreMany': (params) => many.restore(params),
+      'workspace.look': (params) => many.look(params),
+      'workspace.deleteMany': (params) => many.delete(params),
       'storage.get': () => storage.measure(),
       'storage.finished': ({ projectId, quick, workspaceIds, sizes }) =>
         storage.finished(projectId, { quick, workspaceIds, ...(sizes === undefined ? {} : { sizes }) }),
@@ -565,6 +575,7 @@ class Connection implements Viewer, Speaker {
       'bot.notes': () => vecdoBot.notes.list(),
       'bot.note': (params) => vecdoBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
+      'chat.switchMany': (params) => switching.many(params),
       'bot.switchBack': (params) => switches.undo(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),

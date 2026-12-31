@@ -72,6 +72,7 @@ export const INSTEAD: Partial<Record<Does, readonly string[]>> = {
   'chat.create': ['new_task'],
   'turn.stop': ['stop_task'],
   'turn.switch': ['switch_tasks'],
+  'chat.switchMany': ['switch_tasks'],
   'bot.switchBack': ['switch_tasks'],
   'bot.manage': ['manage_tasks'],
   'decision.answer': [ANSWER_TOOL],
@@ -215,7 +216,7 @@ export class BotApp {
         ...(before ? { before } : {}),
       }),
     )
-    const said = safeJson(result ?? {}, cut)
+    const said = safeJson(heard(does, result) ?? {}, cut)
     const why = because.by === 'words' ? ' It is done because the owner asked for it.' : ''
     const what = said === '{}' ? '' : `\nWhat Vecdo has now:\n${untrusted(inLine(said, DID_LETTERS))}`
     return `Done.${why}${before ? ` Before it was: ${inLine(before, 400)}.` : ''}${what}`
@@ -412,10 +413,21 @@ export class BotApp {
 
   /** What the check has to know besides, where neither the request nor how it was before says it. */
   #known(does: Does, given: unknown): string[] {
-    if (does === 'workspace.archive') {
-      const { losing = [] } = given as Params<'workspace.archive'>
-      if (losing === null) return ['Vecdo cannot read its folder, so it cannot say which files go for good with it.']
-      return losing.length > 0 ? ['The files in "losing" go for good: nothing brings them back.'] : []
+    if (does === 'workspace.archive' || does === 'workspace.archiveMany') {
+      const tasks =
+        does === 'workspace.archive'
+          ? [given as Params<'workspace.archive'>]
+          : (given as Params<'workspace.archiveMany'>).tasks
+      const unread = tasks.some(({ losing }) => losing === null)
+      const lost = tasks.some(({ losing }) => (losing?.length ?? 0) > 0)
+      return [
+        ...(unread ? ['Vecdo cannot read its folder, so it cannot say which files go for good with it.'] : []),
+        ...(lost ? ['The files in "losing" go for good: nothing brings them back.'] : []),
+        ...(does === 'workspace.archiveMany' &&
+        (given as Params<'workspace.archiveMany'>).tasks.some(({ open }) => open)
+          ? ['Those with "open" are not done: something in them still waits, runs or did not pass.']
+          : []),
+      ]
     }
     if (does !== 'workspace.hide') return []
     const { workspaceIds } = given as Params<'workspace.hide'>
@@ -494,6 +506,13 @@ export class BotApp {
       throw error
     }
   }
+}
+
+/** What it hears of what was done: how many files keep a task, which `why` says, and never what an agent called them. */
+function heard(does: Does, result: unknown): unknown {
+  if (does !== 'workspace.archiveMany') return result
+  const { done, left } = result as Result<'workspace.archiveMany'>
+  return { done, left: left.map(({ losses: _, ...one }) => one) }
 }
 
 const SECRET_FILE = 'This file holds passwords, keys or tokens, which you never read.'

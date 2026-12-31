@@ -83,7 +83,8 @@ const SPENDS = ({ vecdoBot }: Params<'settings.set'>): boolean =>
   vecdoBot?.keys !== undefined || vecdoBot?.keysAtLimit !== undefined
 
 /** Whether files go for good with a task that is archived. */
-const LOSES = ({ losing = [] }: Params<'workspace.archive'>): boolean => losing === null || losing.length > 0
+const LOSES = ({ losing = [] }: Pick<Params<'workspace.archive'>, 'losing'>): boolean =>
+  losing === null || losing.length > 0
 
 /** Every request of a client. */
 export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
@@ -192,6 +193,21 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'workspace.hide': asked('Hide tasks from the lists, or show them there again', 'the same switch'),
   // "Remove the dark toggle" may mean the toggle and not the task that is called so, so the check always looks at it.
   'workspace.delete': askedNow('Delete a task for good'),
+  // Many at once by the same rules as each of them. That one is not done the owner was told, or asked for it all the same.
+  'workspace.archiveMany': {
+    ...itself('Archive many tasks at once', 'Restore them'),
+    place: ({ tasks }) => (tasks.some(LOSES) ? 'askedNow' : tasks.some(({ open }) => open) ? 'asked' : 'itself'),
+    butNot: ({ tasks }) => (tasks.some(LOSES) ? ', but not the files in losing' : ''),
+    ...{ says: ARCHIVE, against: RESTORE, plain: ({ tasks }) => !tasks.some((task) => LOSES(task) || task.open) },
+  },
+  'workspace.restoreMany': {
+    ...itself('Restore many archived tasks at once', 'Archive them'),
+    ...{ says: RESTORE, against: ARCHIVE },
+  },
+  'workspace.look': reads(
+    'Say what goes for good when tasks are deleted, with the mark of each that deleting many takes',
+  ),
+  'workspace.deleteMany': askedNow('Delete many tasks for good'),
   'workspace.list': looks('List the tasks'),
   'storage.get': looks('Say what takes room'),
   'storage.finished': looks('List the finished tasks that could be archived'),
@@ -308,6 +324,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   // For one task or for many at once. Only now: words from before would do it again after they took it back.
   'turn.switch': {
     ...askedNow('Move tasks to another login, model or effort', 'Undo in the chat, which gives each what it had'),
+    own: true,
+  },
+  'chat.switchMany': {
+    ...askedNow('Move many tasks to another login, model or effort', 'The same request the other way round'),
     own: true,
   },
   'turn.undo': kept('Undo what a turn changed'),

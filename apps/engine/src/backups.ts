@@ -686,6 +686,16 @@ export class Backups {
     return (await there()) ? tree : null
   }
 
+  /**
+   * The files that `save` kept under this name and that no commit had then, as git lists the differences of two trees.
+   * Read in the copy itself, so also when the folder is gone.
+   */
+  openIn(kept: Kept, name: string): Promise<string> {
+    const ref = refOf(kept, name)
+    const args = ['diff-tree', '-r', '-z', '--no-renames', `${ref}^`, ref]
+    return git(join(this.#root, `${kept.backup}.git`), args)
+  }
+
   /** Forgets what was kept of a task that is deleted. Its commits go when git cleans up. */
   async forget(kept: Kept): Promise<void> {
     forgetTree(this.#indexOf(kept))

@@ -2769,7 +2769,8 @@ export class Store {
     const { workspaceId: botId } = this.getBot()
     if (hidden && botId && ids.includes(botId))
       throw new RequestError('invalid', 'This is the chat of Vecdo Bot, which is no task.')
-    const given = [...new Set(ids)].map((id) => this.getWorkspace(id))
+    // One that was deleted meanwhile is in no list, and keeps none of the others.
+    const given = [...new Set(ids)].flatMap((id) => this.findWorkspace(id) ?? [])
     const places = this.#places()
     const below = Map.groupBy(this.listWorkspaces(), ({ leadChatId }) => leadChatId && places.get(leadChatId))
     const changing = new Set<string>()

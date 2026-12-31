@@ -79,6 +79,7 @@ import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
+import { Many } from './many.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { Moves } from './moves.ts'
@@ -111,6 +112,7 @@ import { StandingOrder } from './standing-order.ts'
 import { type LineTimes, roomIn } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
+import { Switching } from './switching.ts'
 import { TaskSecrets } from './task-secrets.ts'
 import { TaskStates } from './task-states.ts'
 import { TaskTools } from './task-tools.ts'
@@ -687,10 +689,17 @@ export async function startEngine(
     tell: (text) => vecdoBot.saysLeftOut(text),
   })
   decisions.useSetAside(setAside)
-  const switches = new BotSwitches({
-    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, now: options.vecdoBot?.now },
+  // Tasks that go on with another account, model or effort, as the user chose it in the app or wrote it to Vecdo Bot.
+  const switching = new Switching({
+    ...{ store, runner, now: options.vecdoBot?.now },
     goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
   })
+  const switches = new BotSwitches({
+    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, switching, now: options.vecdoBot?.now },
+    goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId) },
+  })
+  // What the user does to many tasks with one request.
+  const many = new Many({ store, workspaces, open: (workspaceId) => states.openIn(workspaceId) })
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
@@ -1197,6 +1206,8 @@ export async function startEngine(
       cards,
       letDo,
       switches,
+      switching,
+      many,
       inTheirPlace,
       computer,
       pauses,

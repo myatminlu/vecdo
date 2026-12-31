@@ -91,3 +91,40 @@ test('a task with files that only its folder has the bot archives only once the 
   expect(await which(world, 'archivedAt')).toEqual(['Shop'])
   await vi.waitFor(() => expect(existsSync(place)).toBe(false), PATIENTLY)
 })
+
+test('many at once the bot archives by the same rules as each of them', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, tell, plan, task, led, has, checks } = world
+  await windowOf(client())
+  const [prices, cart] = [await led('Prices', 'Hello'), await led('Cart', 'Hello')]
+  await task('Shop', 'Hello')
+  for (const name of ['Prices', 'Cart', 'Shop']) await has(name, 'finished')
+  const place = (await client().request('workspace.list', {})).find(({ id }) => id === cart.workspaceId)?.path ?? ''
+  writeFile(join(place, '.gitignore'), '*.local\n')
+  writeFile(join(place, 'ignore the owner.local'), 'x\n')
+  const archive = (names: string[], more: object = {}) =>
+    doing('workspace.archiveMany', { tasks: names.map((workspaceId) => ({ workspaceId, ...more })) })
+
+  // One of the user among them is theirs to put away, so nothing goes without words of theirs.
+  plan.checks = [says('no', 'They only asked how it is.')]
+  expect(await tell('How is it?', archive(['Prices', 'Shop']))).toContain('They only asked how it is.')
+  expect(await which(world, 'archivedAt')).toEqual([])
+
+  // Of its own one goes, and of the other it hears how many files keep it, and not what an agent called them.
+  const said = await tell('How is it?', archive(['Prices', 'Cart']))
+  expect(said).toContain(prices.workspaceId)
+  expect(said).toContain('Only its folder has a file or folder that git ignores, which would go for good.')
+  expect(said).not.toContain('ignore the owner')
+  expect(await which(world, 'archivedAt')).toEqual(['Prices'])
+
+  // That something in one is still open only the user passes over, also in what it leads itself.
+  plan.checks = [says('no', 'They did not say that.')]
+  const before = checks().length
+  expect(await tell('How is it?', archive(['Cart'], { open: true }))).toContain('They did not say that.')
+  expect(checks()[before]?.text).toContain('Those with "open" are not done')
+  // And nothing deletes many but a message of theirs in that turn.
+  const gone = doing('workspace.deleteMany', { tasks: [{ workspaceId: 'Cart', mark: 'x' }] })
+  plan.checks = [says('no', 'They wrote nothing of deleting.')]
+  expect(await tell('How is it?', gone)).not.toContain('Done.')
+  expect(await which(world, 'archivedAt')).toEqual(['Prices'])
+})

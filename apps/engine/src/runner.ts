@@ -1715,10 +1715,18 @@ export class Runner {
   /**
    * Goes on with another account, model or effort while the turn runs, see `turn.switch`. A client asks for it, so it is
    * the user's own choice, also of an account that they paused, or Vecdo Bot because they wrote it (vecdo-bot-switch.ts):
-   * then what they used last stays, and `after` so many ms the agent makes way, so that many do not begin at once. One
-   * whose step ends before that makes way then. It is kept for the chat, so the end of this turn does not lose it.
+   * then what they used last stays, as it does where they chose many tasks at once (`isLastUsed`, switching.ts). `after` so
+   * many ms the agent makes way, so that many do not begin at once. One whose step ends before that makes way then. It is
+   * kept for the chat, so the end of this turn does not lose it.
    */
-  switch({ id, accountId, model, effort }: Params<'turn.switch'>, by: 'user' | 'bot' = 'user', after = 0): Turn {
+  switch(
+    { id, accountId, model, effort }: Params<'turn.switch'>,
+    {
+      by = 'user',
+      after = 0,
+      isLastUsed = by === 'user',
+    }: { by?: 'user' | 'bot'; after?: number; isLastUsed?: boolean } = {},
+  ): Turn {
     const turn = this.#store.findTurn(id)
     if (!turn) throw new RequestError('not_found', `No turn ${id}`)
     const running = this.#running.get(id)
@@ -1735,7 +1743,7 @@ export class Runner {
     const account = stays
       ? this.#store.getAccount(accountId)
       : this.#mayWork({ accountId, model, effort }, by === 'user')
-    if (by === 'user') this.#store.noteUse(account, model, effort)
+    if (isLastUsed) this.#store.noteUse(account, model, effort)
     running.next = same ? null : { account, model, effort, by }
     this.#store.choose(turn.chatId, { accountId, model, effort, by })
     // What works there already needs no choice to be kept, but they chose it all the same (`Store.keyCame`).

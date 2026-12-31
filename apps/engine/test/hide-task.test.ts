@@ -103,10 +103,10 @@ test('a hidden task goes on and waits as before, every window hears of it, and o
   // The app is what may do it, and no key that only reads.
   const reads = await connect(engine, null)
   await expect(reads.request('workspace.hide', { workspaceIds: [workspace.id], hidden: true })).rejects.toThrow()
-  // One that is not there is no reason to hide the others.
-  const both = { workspaceIds: [workspace.id, randomUUID()], hidden: true }
-  await expect(client.request('workspace.hide', both)).rejects.toMatchObject({ code: 'not_found' })
-  expect((await listed())?.hiddenAt).toBeNull()
+  // Of those that they chose one was deleted meanwhile, which keeps none of the others.
+  const both = { workspaceIds: [randomUUID(), workspace.id], hidden: true }
+  expect((await client.request('workspace.hide', both)).map(({ id }) => id)).toEqual([workspace.id])
+  expect((await listed())?.hiddenAt).toEqual(expect.any(Number))
 })
 
 test('a main chat goes with its tasks and brings them back, but not one that was hidden by itself', () => {
