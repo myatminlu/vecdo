@@ -198,13 +198,16 @@ test.runIf(process.platform === 'win32')('on Windows such a repository is asked 
 
 test('a place of git counts however its name is written, and whatever gives it', () => {
   const place = `${project}/.git`
+  const own = `git -C ${demo} branch -D other`
   const names = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'].flatMap((name) => {
     const [start, end] = [name.slice(0, 3), name.slice(3)]
     return [name, `${start}""${end}`, `'${start}'${end}`, `"${name}"`, `${start}\\${end}`]
   })
   const lines = names.flatMap((name) => [
     // Words of zsh, bash and sh in front of it leave it what it is.
-    ...['noglob', 'nocorrect', '-', 'command', 'builtin', 'time', 'time -p'].map((before) => `${before} export ${name}=${place}`),
+    ...['noglob', 'nocorrect', '-', 'command', 'builtin', 'time', 'time -p'].map(
+      (before) => `${before} export ${name}=${place}`,
+    ),
     ...[
       `export ${name}=${place}`,
       `declare -x ${name}=${place}`,
@@ -219,6 +222,45 @@ test('a place of git counts however its name is written, and whatever gives it',
     ],
   ])
   expect(lines.filter((line) => titlesIn(`${line}; git -C ${demo} branch -D other`).length === 0)).toEqual([])
-  const own = `git -C ${demo} branch -D other`
+  // Also what a shell computes, takes from a file that it runs first, or finds by another name.
+  const name = 'GIT""_DIR'
+  const others = [
+    ...[`[ ${name}=5 -eq 5 ]`, `test ${name}=5 -eq 5`, `[[ ${name}=5 -eq 5 ]]`, `(( ${name}=5 ))`, `: $((${name}=5))`],
+    ...[`let ${name}=5`, `wait -p ${name}`, 'wait -n -p "$N"', `mapfile ${name} < x`, `declare -n R="$N"; R=${place}`],
+    ...[`: \${GIT_DIR:=${place}}`, `N=x; : \${!N:=${place}}`, `: \${(P)N::=${place}}`, `export GIT{_DIR,_X}=${place}`],
+    ...[`export GIT\${:-_DIR}=${place}`, `export "$A$B=${place}"`, `f() { export ${name}=${place}; }; f`, 'unknown'],
+    ...[
+      'PATH=./bin:$PATH',
+      'export HOME=/tmp/h',
+      'export XDG_CONFIG_HOME=x',
+      'export LD_PRELOAD=./x.so',
+      'path=(./bin)',
+    ],
+    ...['export BASH_ENV=./x.sh', "ls *(e:'export $A$B=x':)", 'IFS=x', 'if true; then . ./x.sh; fi'],
+  ].map((before) => `${before}; ${own}`)
+  others.push(
+    ...['BASH_ENV=./x.sh bash -c', 'ENV=./x.sh sh -c', 'ZDOTDIR=. zsh -c', 'bash --rcfile x -ic'].map(
+      (run) => `${run} '${own}'`,
+    ),
+    ...[
+      `PATH=./bin ${own}`,
+      `env ${name}=${place} ${own}`,
+      `env -C ${project} ${own}`,
+      `sh -c 'export ${name}=${place}; ${own}'`,
+    ],
+  )
+  expect(others.filter((line) => titlesIn(line).length === 0)).toEqual([])
   free([`export X=1; ${own}`, `set -euo pipefail; ${own}`, `GIT_AUTHOR_NAME=x ${own}`, `echo GIT; ${own}`])
+  free(
+    [
+      ...[
+        'TMP=$(mktemp -d)',
+        'export NODE_ENV=test; node a.js',
+        `X=\${Y:-1}; echo "\${X#a}"`,
+        '[ -d x ]',
+        'if [ -d x ]; then echo y; fi',
+      ],
+      ...['for x in a b; do echo $x; done', 'printf "%s\\n" x', `git -C ${demo} commit --allow-empty -m "a (b)"`],
+    ].map((before) => `${before}; ${own}`),
+  )
 })

@@ -67,6 +67,7 @@ import {
   cmdLine,
   type Dialect,
   HOME_WORD,
+  isScriptName,
   powerShellRuns,
   programOf,
   SHELLS,
@@ -11826,52 +11827,108 @@ const LEAVES_SHELL = new Set(
   python python3 make sh bash zsh exit return sudo timeout fi done esac }
   vitest jest tsc biome eslint prettier playwright vite next turbo tsx deno uv uvx pytest pip pip3 ruff cargo rustc go swift
   xcodebuild gradle mvn java javac kotlinc ruby bundle php composer perl cmake gcc cc clang gh jq rg fd curl wget docker rsync
-  ssh scp sqlite3 psql mysql du df ps kill wait stat file touch open unzip zip gzip gunzip shasum sha256sum md5 uname whoami
+  ssh scp sqlite3 psql mysql du df ps kill stat file touch open unzip zip gzip gunzip shasum sha256sum md5 uname whoami
   id hostname seq yes tty clear lsof pgrep pkill brew nice nohup`.split(/\s+/),
 )
 const isOfName = (letter: string) =>
   letter === '_' || (letter >= '0' && letter <= '9') || letter.toLowerCase() !== letter.toUpperCase()
 
-/** Whether a line may give git another place by a variable, by its words as the shell has them after their quotes. */
+/** Variables by which a shell or the system starts another program, or runs a file first, that may give git a place. */
+const RUN_FIRST = new Set(
+  `PATH HOME ENV ZDOTDIR IFS SHELL SHELLOPTS BASHOPTS CDPATH FPATH PROMPT_COMMAND PS0 PS1 PS2 PS3 PS4`.split(/\s+/),
+)
+const RUN_FIRST_WITH = ['LD_', 'DYLD_', 'BASH_', 'XDG_']
+const isPlaceOfGit = (name: string) => name.startsWith('GIT_') && !OF_GIT.has(name)
+/** Whether it matters to git that a variable gets a value: also one whose name is not all there, like GIT$X. */
+const matters = (name: string) =>
+  [...name].some((letter) => !isOfName(letter)) ||
+  isPlaceOfGit(name) ||
+  RUN_FIRST.has(name) ||
+  RUN_FIRST_WITH.some((start) => name.startsWith(start)) ||
+  // Those of zsh that are the same as PATH and the like.
+  (name === name.toLowerCase() && !isScriptName(name))
+
+/** The names in a word, without what may stand between their letters. */
+function namesInWord(word: string): string[] {
+  const names = ['']
+  for (const letter of word)
+    if (isOfName(letter)) names.push(`${names.pop()}${letter}`)
+    else if (!['"', "'", '\\'].includes(letter)) names.push('')
+  return names
+}
+/** Whether a ${…} in a word may give a variable a value: all but those that visibly only take one, or a part of it. */
+const givesInside = (word: string): boolean =>
+  word
+    .split('${')
+    .slice(1)
+    .some((part) => {
+      const name = [...part]
+        .slice(
+          0,
+          Math.max(
+            0,
+            [...part].findIndex((letter) => !isOfName(letter)),
+          ),
+        )
+        .join('')
+      const [next = '', after] = part.slice(name.length)
+      if (name === '') return !['#', '@', '*', '?', '$'].includes(next)
+      if (next === '=' || (next === ':' && after === '=')) return matters(name)
+      return !['}', ':', '-', '+', '?', '%', '#', '/', '^', ',', '[', '@'].includes(next)
+    })
+/** Whether a bracket hangs on a word outside quotes, like that of *(e:'…':) in zsh, which runs what stands in it. */
+function runsInBrackets(line: string): boolean {
+  let quote = ''
+  let before = ' '
+  for (let at = 0; at < line.length; at++) {
+    const letter = line[at] ?? ''
+    if (letter === '\\' && quote !== "'") at++
+    else if (quote !== '') quote = letter === quote ? '' : quote
+    else if (letter === '"' || letter === "'") quote = letter
+    else if (letter === '(' && ![' ', '\t', '\n', '$', '(', '<', '>', '=', ';', '&', '|', '!'].includes(before))
+      return true
+    before = letter
+  }
+  return false
+}
+/** The options of a shell that start no file of their own, unlike --rcfile. */
+const OF_SHELL_ALONE = new Set(['--noprofile', '--norc', '--login', '--posix'])
+
+/**
+ * Whether a line may give git another place by a variable, by its words as the shell has them after their quotes: a place
+ * of git that any word names, a variable by which another program or a file runs first, and all that Vecdo does not know.
+ */
 function movesGit(line: string): boolean {
-  const mayBe = (name: string) =>
-    [...name].some((letter) => !isOfName(letter)) || (name.startsWith('GIT_') && !OF_GIT.has(name))
-  /** ${NAME:=x}, which gives it a value wherever it stands. */
-  const isGivenIn = (word: string) =>
-    word
-      .split('${')
-      .slice(1)
-      .some((part) => {
-        const letters = [...part]
-        const end = letters.findIndex((letter) => !isOfName(letter))
-        const behind = letters.slice(end).join('')
-        return (behind.startsWith('=') || behind.startsWith(':=')) && mayBe(letters.slice(0, end).join(''))
-      })
   let calls: Call[]
   try {
     calls = callsIn(line)
   } catch {
     return true
   }
+  if (runsInBrackets(line)) return true
+  const nameOf = (word: string) => (word.split('=')[0] ?? '').split('+')[0] ?? ''
   return calls.some((call) => {
+    const all = [...call.words, ...(call.inputs ?? []), ...(call.outputs ?? [])]
+    if (all.some((word) => namesInWord(word).some(isPlaceOfGit) || givesInside(word))) return true
     const words = [...wordsWithoutFiles(call)]
-    if ([...call.words, ...(call.inputs ?? []), ...(call.outputs ?? [])].some(isGivenIn)) return true
-    const isValue = (word: string) => ASSIGNMENT.test(word)
-    const nameOf = (word: string) => (word.split('=')[0] ?? '').split('+')[0] ?? ''
-    while (isValue(words[0] ?? '')) if (mayBe(nameOf(words.shift() ?? ''))) return true
+    if (words.some((word) => ASSIGNMENT.test(word) && matters(nameOf(word)))) return true
+    while (ASSIGNMENT.test(words[0] ?? '')) words.shift()
     const [program = '', ...rest] = words
+    const options = rest.filter((word) => word.startsWith('-'))
     if (program === 'set')
       return rest.some((word) => word !== 'pipefail' && (!word.startsWith('-') || word.includes('A')))
     if (program.includes('$') || program.includes('`') || MAY_GIVE.has(program)) return true
+    if (SHELLS.has(program) && options.some((word) => word.startsWith('--') && !OF_SHELL_ALONE.has(word))) return true
     // A path is always a program of its own, which cannot change the shell that starts it.
     if (!GIVES.has(program)) return program !== '' && !program.includes('/') && !LEAVES_SHELL.has(program)
-    if (program === 'for') return mayBe(rest[0] ?? '')
+    if (program === 'for') return matters(rest[0] ?? '')
     if (program === 'printf')
-      return rest.some((word, n) => word.startsWith('-v') && mayBe(word.slice(2) || (rest[n + 1] ?? '')))
-    // Behind env stand the words of another program: only its assignments count, and an option may be more.
-    if (program === 'env')
-      return rest.some((word, n) => (isValue(word) ? mayBe(nameOf(word)) : n === 0 && word.startsWith('-')))
-    return rest.some((word) => !word.startsWith('-') && mayBe(nameOf(word)))
+      return rest.some((word, n) => word.startsWith('-v') && matters(word.slice(2) || (rest[n + 1] ?? '')))
+    // Behind env stand the words of another program, and an option of its own may be more.
+    if (program === 'env') return rest[0]?.startsWith('-') === true
+    // One that is another name of a variable, which may be any.
+    if (program !== 'read' && program !== 'unset' && options.some((word) => word.includes('n'))) return true
+    return rest.some((word) => !word.startsWith('-') && matters(nameOf(word)))
   })
 }
 
