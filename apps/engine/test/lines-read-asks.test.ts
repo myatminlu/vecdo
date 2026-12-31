@@ -209,6 +209,26 @@ posix('what the user changes in the settings while a line is read counts at once
   expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([merge])
 })
 
+posix('what they want to be asked about from now on, or no more, counts for a line that is read then', async () => {
+  const { world, disk, runs } = await chat({})
+  const asks = { push: true, publish: true, branch: true, backedUp: false, unread: false }
+  const change = (askBefore: typeof asks) => () => world.client().request('settings.set', { askBefore })
+  // Of a branch of the task alone nobody is asked at first, so what they find would run.
+  const pushes = both(world, finds(['push'], 'It pushes the branch of the task.'), change(asks))
+  await runs(READ)
+  await pushes()
+  expect(await asked(world)).toMatchObject({ title: 'Push its own branch?', detail: READ })
+  await world.answer(PERMISSION.no)
+  await world.has('Disk', 'finished')
+  expect((await toldOf(world, disk.id)).ran).toBe(0)
+  // The policy knows a merge itself, and it is read only for the card, which nobody needs any more then.
+  const merges = both(world, finds(['shared'], 'It merges it.'), change({ ...asks, push: false }))
+  await runs('gh pr merge 3 --squash')
+  await merges()
+  await afterTurns(world, disk.id, 2)
+  expect([(await askedOf(world, disk.id)).length, (await toldOf(world, disk.id)).ran]).toEqual([1, 1])
+})
+
 posix('what the user starts elsewhere while a line is read changes nothing of what becomes of it', async () => {
   const { world, disk, runs } = await chat({})
   const other = await withScript(world, 'Shop')
