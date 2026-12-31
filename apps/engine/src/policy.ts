@@ -12539,6 +12539,7 @@ function pushOf(rest: string[], options: string[], settings: string[], at: Place
   const usual = () => (servers.size === 1 ? ([...servers][0] ?? 'origin') : 'origin')
   const server = words.server ?? ofBranch('pushremote') ?? last('remote.pushdefault') ?? ofBranch('remote') ?? usual()
   const to = words.server === null && current === null ? null : addressesOf(server, set, top)
+  const remotes = [...servers].flatMap((name) => addressesOf(name, set, top) ?? [])
   const more = [...set].flatMap(([key, values]) => (values.some((value) => takesMore(key, value)) ? [key] : []))
   const how = last('push.default')?.toLowerCase() ?? 'simple'
   /** What a branch without another name beside it is called there. */
@@ -12580,6 +12581,7 @@ function pushOf(rest: string[], options: string[], settings: string[], at: Place
   return {
     ...{ folder, isOfTask, to, writes: isRead ? writes : null },
     ...(to !== null && servers.has(server) ? { by: server } : {}),
+    ...(remotes.length > 0 ? { remotes } : {}),
     ...(isUnsaid ? { isUnsaid } : {}),
     ...(more.length > 0 ? { more } : {}),
   }

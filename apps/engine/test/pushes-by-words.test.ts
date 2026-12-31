@@ -87,6 +87,7 @@ test('what they agreed to on a card is pushed to the repository of the project, 
     main: `cd backend && git push ${BACKEND} ci/runners:main`,
     another: `cd backend && git push ${BACKEND} fix/cart`,
     elsewhere: 'cd backend && git push github ci/runners',
+    app: `cd backend && git push ${SHOP}/shop-app ci/runners`,
     all: `cd backend && git push ${BACKEND} --all`,
   }
   plan.checks = [agreed(PUSH_IT)]
@@ -98,12 +99,13 @@ test('what they agreed to on a card is pushed to the repository of the project, 
   expect(checks()[0]?.text).toContain('This push writes the branch “ci/runners”, and nothing else.')
   expect(checks()[0]?.text).not.toContain('what agents may do')
   const why = await whyNot()
-  const [main, another, elsewhere, all] = Object.values(others).map((line) => why[line])
+  const [main, another, elsewhere, app, all] = Object.values(others).map((line) => why[line])
   expect(main).toContain('It writes the branch “main”, which others work on too, and you did not name it yourself.')
   expect(main).toContain('maybe it changes what agents may do')
   expect(another).toContain('It writes the branch “fix/cart”, which your words do not name.')
   expect(another).not.toContain('what agents may do')
   expect(elsewhere).toContain(`It goes to “${STRANGER}”, which your words do not name.`)
+  expect(app).toContain(`It goes to “${SHOP}/shop-app”, which your words do not name.`)
   expect(all?.split('Vecdo cannot tell from the line which branches it writes, and where.')).toHaveLength(2)
 })
 

@@ -57,7 +57,7 @@ function project({ main = 'main', more = [] as string[] } = {}) {
       of,
       of.repositories.length > 0 ? copies : [],
     )
-  return { clone, own, known }
+  return { folder, clone, own, known }
 }
 
 const WAYS = { isOrder: false, isOlder: false, hasLine: false }
@@ -242,6 +242,33 @@ test('another server or repository than those of the project has to stand in the
   expect(agrees(unknown, card)).toBe(goes(BACKEND))
 })
 
+test('what is of one repository of the project goes into another one only where they name that', () => {
+  const { folder, known } = project()
+  const [backend, app] = [join(folder, 'shop_backend'), join(folder, 'shop_app')]
+  const to = (address: string, ...remotes: string[]) => known(['ci/runners'], { to: [address], remotes })
+  const card = picked(QUESTION, 'Let the agent push it')
+  const goes = (address: string) => `It goes to “${address}”, which your words do not name.`
+  // What it is a copy of its settings say, with the address on a server or with the folder of the user.
+  for (const remote of [BACKEND, 'git@github.com:Acme/shop_backend.git', backend, join(backend, '.git')]) {
+    for (const address of [BACKEND, `${BACKEND}.git`, backend])
+      expect(agrees(to(address, remote), card), `${address} from ${remote}`).toBeNull()
+    for (const address of [APP, 'https://github.com/acme/shop_app', app]) {
+      expect(agrees(to(address, remote), card), `${address} from ${remote}`).toBe(goes(address))
+      expect(orders(to(address, remote), typed('push ci/runners')), `${address} from ${remote}`).toBe(goes(address))
+    }
+  }
+  // One of two addresses is enough for that, also behind a name that the settings of its copy give them.
+  const both = known(['ci/runners'], { to: [BACKEND, APP], by: 'origin', remotes: [BACKEND] })
+  expect(agrees(both, card)).toBe(goes(APP))
+  for (const text of ['push ci/runners to shop_app', 'ci/runners ကို acme/shop_app ထဲ push', `push ci/runners to ${APP}`])
+    expect(orders(to(APP, BACKEND), typed(text)), text).toBeNull()
+  for (const text of ['push ci/runners to shop_app-2', 'push ci/runners to the app'])
+    expect(orders(to(APP, BACKEND), typed(text)), text).toBe(goes(APP))
+  // Where it is a copy of both, or of none that Vecdo knows, the check hears where it goes.
+  for (const remotes of [[BACKEND, APP], [EVIL], [join(folder, 'nowhere')], []])
+    expect(agrees(to(APP, ...remotes), card), remotes.join()).toBeNull()
+})
+
 test('what nobody can tell from the line goes by no words, but for the very line itself', () => {
   const { known } = project()
   const says = (what: string) => `Vecdo cannot tell from the line ${what}.`
@@ -274,12 +301,16 @@ test('an agent changes with the names of its own copy only what is refused', () 
 test('the check hears what a push writes, from what and where, and what of it their words do not name', () => {
   const { known } = project()
   const facts = (push: KnownPush[] | null, one: Naming | null) => (push ?? []).flatMap((each) => factsOfPush(each, one))
+  const beside = (name: string) =>
+    `This project has other repositories too, like “${name}”. Where the owner meant one of these instead, the answer is not "yes".`
   expect(facts(known(['ci/runners']), typed('push ci/runners'))).toEqual([
     `This push writes the branch “ci/runners”, and nothing else. It goes to “${BACKEND}”. That is the repository of “shop_backend”, a folder of this project.`,
+    beside('shop_app'),
   ])
   const named = known([{ name: 'fix/progress', from: 'ci/runners' }], { by: 'origin', more: ['push.followtags'] })
   expect(facts(named, typed('push it'))).toEqual([
     `This push writes the branch “fix/progress”, from “ci/runners”, and nothing else. It goes to “${BACKEND}”, which is “origin” now in the settings of a copy that its agent can change. That is the repository of “shop_backend”, a folder of this project.`,
+    beside('shop_app'),
     `The owner's newest words, with what they answer, do not name “fix/progress”, which it writes. The answer is "yes" only when it is plain that they meant exactly this one.`,
     `Nor do they name “ci/runners”, from which it takes that. Where they mean other work, the answer is not "yes".`,
     'By the settings of git it may take more along (push.followtags).',
@@ -288,6 +319,11 @@ test('the check hears what a push writes, from what and where, and what of it th
   expect(facts(known(['dev']), typed('push it onto dev'))).toContain(
     'Others work on “dev” too. Words that only want a pull request, or a merge into it, do not ask for a push onto it.',
   )
+  expect(facts(known(['ci/runners'], { to: [APP], remotes: [BACKEND] }), typed('push ci/runners'))).toEqual([
+    `This push writes the branch “ci/runners”, and nothing else. It goes to “${APP}”. That is the repository of “shop_app”, a folder of this project.`,
+    beside('shop_backend'),
+    `It takes that from a copy of another repository than “${APP}”, which their words do not name. The answer is "yes" only when it is plain that they meant exactly this one.`,
+  ])
   const docs = 'https://github.com/acme/shop_docs'
   expect(facts(known(['ci/runners'], { to: [docs] }), typed('push ci/runners'))).toEqual([
     `This push writes the branch “ci/runners”, and nothing else. It goes to “${docs}”.`,

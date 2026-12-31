@@ -16,6 +16,8 @@ export interface Push {
   to: readonly string[] | null
   /** The name by which the settings have these, like origin, where the line does not give the address itself. */
   by?: string
+  /** All addresses that the settings of its repository have for a server: what it is a copy of. */
+  remotes?: readonly string[]
   /** The branches and the tags that it writes there. `null`: nobody can tell which. */
   writes: readonly WrittenRef[] | null
   /** Its line names no branch, so only the settings and the folder say which one it writes. */

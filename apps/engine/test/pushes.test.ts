@@ -202,7 +202,7 @@ test('a branch that others work on, or from which something goes live, is known 
 
 test('a push from a repository that an agent cloned says which branch it writes where', () => {
   const { clone, server, git, pushIn } = cloneInTask()
-  const of = { folder: clone, isOfTask: false }
+  const of = { folder: clone, isOfTask: false, remotes: [server] }
   const one = [{ name: 'ci/runners' }]
   expect(pushIn(`git -C ${inLine(clone)} push ${SHOP} ci/runners`)).toEqual({ ...of, to: [SHOP], writes: one })
   expect(pushIn('cd app && git push -u origin ci/runners 2>&1 | tail -3')).toEqual({
@@ -231,13 +231,13 @@ test('a push from a repository that an agent cloned says which branch it writes 
   expect(pushIn('cd app/docs && git push ../other.git work')?.to).toEqual([join(clone, '..', 'other.git')])
   // Its settings may say more than one address, and another one for pushing.
   git('config', '--add', 'remote.origin.url', SHOP)
-  expect(pushIn('git push origin work', clone)?.to).toEqual([server, SHOP])
+  expect(pushIn('git push origin work', clone)).toMatchObject({ to: [server, SHOP], remotes: [server, SHOP] })
   git('config', 'remote.origin.pushurl', EVIL)
   expect(pushIn('git push origin work', clone)?.to).toEqual([EVIL])
   // The name of a server may be the address of another one.
   git('remote', 'add', 'other', SHOP)
   git('config', `remote.${SHOP}.url`, EVIL)
-  expect(pushIn(`git push ${SHOP} work`, clone)).toMatchObject({ to: [EVIL], by: SHOP })
+  expect(pushIn(`git push ${SHOP} work`, clone)).toMatchObject({ to: [EVIL], by: SHOP, remotes: [EVIL, SHOP, EVIL] })
   expect(unsaidOf(pushIn(`git push ${SHOP} work`, clone) as Push)).toEqual([`It goes to “${EVIL}”.`])
 })
 

@@ -205,7 +205,10 @@ test('its own branch is the one its worktree is on, unless others work on it too
     rule: 'git push to main',
     itself: { command: 'git push origin main', texts: ['git push origin main'] },
     // With what it writes and where, which is compared with the words of the user.
-    pushes: { folder: realpathSync(task), isOfTask: true, to: [server], by: 'origin', writes: [{ name: 'main' }] },
+    pushes: {
+      ...{ folder: realpathSync(task), isOfTask: true, to: [server], by: 'origin', remotes: [server] },
+      writes: [{ name: 'main' }],
+    },
   })
   expect(push('git push origin feat/T-1-login main')?.own).toBeUndefined()
   expect(push('git push --tags')?.own).toBeUndefined()

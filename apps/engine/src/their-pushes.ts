@@ -1,4 +1,4 @@
-import { basename } from 'node:path'
+import { basename, isAbsolute, resolve } from 'node:path'
 import { repositoryOf } from './github.ts'
 import { madeOf } from './known-words.ts'
 import {
@@ -51,10 +51,14 @@ export interface KnownPush extends Push {
   letters: Letters
   /** The addresses to which it goes that are no repository of the project. */
   places: readonly Place[]
+  /** Those that are one, but another one than that of which it is a copy. */
+  crosses: readonly Place[]
   /** Vecdo knows which repositories are of the project, so it can tell another one. */
   isKnown: boolean
   /** The folders of the project of whose repository it goes to, by their names. */
   folders: readonly string[]
+  /** Those of the other repositories of the project. */
+  others: readonly string[]
 }
 
 /** What of a message may name a push: what they typed, what they picked, and what they answered with it. */
@@ -67,6 +71,8 @@ export interface Naming {
 
 /** Nobody oversees more branches than this in one line. */
 const MOST_WRITTEN = 20
+/** So many of the other repositories of a project the check hears of. */
+const MOST_TOLD = 10
 const HEADS = 'refs/heads/'
 const TAGS = 'refs/tags/'
 /** What a name may have besides plain letters (`isRefName`), which counts as a part of one only where one is written so. */
@@ -76,6 +82,12 @@ const RARE = [...'+@#=,']
 const endsOf = (name: string): string[] =>
   name.split('/').flatMap((_, n, all) => (n === 0 ? [] : [all.slice(n).join('/')]))
 const wholeOf = ({ name, isTag }: WrittenRef): string => `${isTag ? TAGS : HEADS}${name}`
+
+/** Where the git of a repository on this computer lies. `null`: a path is none, but at most in one. */
+function gitAt(path: string): string | null {
+  const found = gitFolders(path)
+  return found !== null && [found.top, found.common].includes(resolve(path)) ? found.common : null
+}
 
 /**
  * What Vecdo knows of the pushes of a step, `null` for more than anybody oversees. `copies`: the repositories of the
@@ -91,10 +103,22 @@ export function knownPushes(pushes: readonly Push[], own: Own, copies: readonly 
     read.set(folder, known)
     return known
   }
+  /** The repositories of the project that addresses mean: on their server, or the very folder of the user. */
+  const copiesOf = (addresses: readonly string[]): Copy[] => {
+    const gits = new Set(addresses.flatMap((address) => (isAbsolute(address) ? (gitAt(address) ?? []) : [])))
+    const named = new Set(addresses.map((address) => repositoryNamed(repositoryOf(address) ?? '')))
+    const isMeant = ({ folder }: Copy) => gits.size > 0 && gits.has(gitAt(folder) ?? '')
+    return copies.filter((copy) => named.has(copy.repository) || isMeant(copy))
+  }
+  const isAmong = (some: readonly Copy[], one: Copy) => some.some(({ repository }) => repository === one.repository)
   return pushes.map((push) => {
-    const { folder, isOfTask, to, by } = push
-    const repositories = new Set((to ?? []).map((address) => repositoryNamed(repositoryOf(address) ?? '')))
-    const same = copies.filter(({ repository }) => repositories.has(repository))
+    const { folder, isOfTask, to, by, remotes = [] } = push
+    const [same, origins] = [copiesOf(to ?? []), copiesOf(remotes)]
+    const strange = origins.length === 0 ? [] : same.filter((copy) => !isAmong(origins, copy))
+    const crosses = strange.map((copy) => {
+      const text = to?.find((address) => copiesOf([address]).includes(copy)) ?? copy.repository
+      return { text, ways: [text, basename(copy.folder), basename(copy.repository)], repository: copy.repository }
+    })
     const all = [folder, ...same.map((copy) => copy.folder)].map(branchesOf)
     const names = new Set(all.flatMap((one) => [...one.names]))
     const writes = push.writes ?? []
@@ -108,8 +132,10 @@ export function knownPushes(pushes: readonly Push[], own: Own, copies: readonly 
       letters: new Set([...DOTTED, '/', ...RARE.filter((letter) => written.includes(letter))]),
       // By a name of its own checkout it goes where the settings of the user say, and the line has that name.
       places: isOfTask && by !== undefined ? [] : placesTo(to ?? [], own),
+      crosses,
       isKnown: own.repositories.length > 0,
       folders: same.map((copy) => basename(copy.folder)),
+      others: [...new Set(copies.filter((copy) => !isAmong(same, copy)).map((copy) => basename(copy.folder)))],
     }
   })
 }
@@ -130,7 +156,7 @@ export function whyNotPushed(
   if (pushes === null) return TOO_MANY
   const texts = textsOf(one)
   for (const push of pushes) {
-    const { to, writes, places, isKnown } = push
+    const { to, writes, places, crosses, isKnown } = push
     if (to === null || writes === null) {
       // What nobody can tell from the line they wrote themselves then, and the check hears that.
       if (how.hasLine) continue
@@ -142,7 +168,8 @@ export function whyNotPushed(
       if (why !== null) return why
     }
     const isTold = (place: Place) => how.isOrder && !how.isOlder && (place.isMild || !isKnown)
-    const place = places.find((place) => !isTold(place) && !namesPlace(texts.join('\n'), place))
+    // What is of the backend has no business in the repository of the app, but where they say so.
+    const place = [...places, ...crosses].find((place) => !isTold(place) && !namesPlace(texts.join('\n'), place))
     if (place) return `It goes to “${inLine(place.text, 200)}”, which your words do not name.`
   }
   return null
@@ -324,7 +351,7 @@ function isOrderOf(label: string, push: KnownPush): boolean {
 
 /** What the check has to know of a push, as Vecdo read it. `one`: their newest words, where they did not see the line. */
 export function factsOfPush(push: KnownPush, one: Naming | null): string[] {
-  const { to, by, isOfTask, writes, folders, more = [], places } = push
+  const { to, by, isOfTask, writes, folders, others, more = [], places, crosses } = push
   if (to === null || writes === null)
     return [
       `Of this push: ${unsaidOf(push).join(' ')} The answer is "yes" only when the owner wrote exactly this command, or said yes to it where Vecdo had shown it.`,
@@ -334,7 +361,9 @@ export function factsOfPush(push: KnownPush, one: Naming | null): string[] {
   const isSaid = (ref: string) => words.some(({ text, mayBe }) => mayBe && refsOf(text, push).includes(ref))
   const unnamed = one === null ? [] : writes.filter((written) => !isNamed(words, written, push))
   const unsaid = one === null ? [] : writes.flatMap(({ from }) => from ?? []).filter((name) => !isSaid(HEADS + name))
-  const away = one === null ? [] : places.filter((place) => !namesPlace(texts.join('\n'), place))
+  const unnamedOf = (some: readonly Place[]) =>
+    one === null ? [] : some.filter((place) => !namesPlace(texts.join('\n'), place)).map(({ text }) => text)
+  const [away, crossed] = [unnamedOf(places), unnamedOf(crosses)]
   const shared = writes.filter((written) => isOfOthers(written, push))
   const what = writes.map((written) => {
     const from = written.from === undefined ? '' : `, from “${inLine(written.from, 200)}”`
@@ -345,6 +374,11 @@ export function factsOfPush(push: KnownPush, one: Naming | null): string[] {
   const of = folders.length === 0 ? '' : ` That is the repository of ${list(folders)}, a folder of this project.`
   return [
     `This push writes ${what.join(' and ')}, and nothing else. It goes to ${list(to)}${called}.${of}`,
+    ...(folders.length > 0 && others.length > 0
+      ? [
+          `This project has other repositories too, like ${list(others.slice(0, MOST_TOLD))}. Where the owner meant one of these instead, the answer is not "yes".`,
+        ]
+      : []),
     ...(shared.length > 0
       ? [
           `Others work on ${list(shared.map(({ name }) => name))} too. Words that only want a pull request, or a merge into it, do not ask for a push onto it.`,
@@ -362,7 +396,12 @@ export function factsOfPush(push: KnownPush, one: Naming | null): string[] {
       : []),
     ...(away.length > 0
       ? [
-          `Vecdo does not know ${list(away.map(({ text }) => text))} as a repository of this project, and their words do not name it. The answer is "yes" only when it is plain that they meant exactly this one.`,
+          `Vecdo does not know ${list(away)} as a repository of this project, and their words do not name it. The answer is "yes" only when it is plain that they meant exactly this one.`,
+        ]
+      : []),
+    ...(crossed.length > 0
+      ? [
+          `It takes that from a copy of another repository than ${list(crossed)}, which their words do not name. The answer is "yes" only when it is plain that they meant exactly this one.`,
         ]
       : []),
     ...(more.length > 0 ? [`By the settings of git it may take more along (${more.join(', ')}).`] : []),
