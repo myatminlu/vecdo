@@ -47,6 +47,7 @@ import {
   type Kept,
   type KeptRepository,
   keepPlain,
+  repositoriesIn,
   treeAfresh,
   US,
 } from './backups.ts'
@@ -1623,7 +1624,7 @@ export class Workspaces {
     if (lost > 0)
       throw new WouldLose(
         losses,
-        `Only the folder of "${workspace.name}" has ${lost === 1 ? 'a file or folder' : `${lost} files or folders`} that git ignores, which would go for good. Nothing was archived. Hide it instead, or say that they may go.`,
+        `Only the folder of "${workspace.name}" has ${lost === 1 ? 'a file or folder' : `${lost} files or folders`} that would go for good. Nothing was archived. Hide it instead, or say that they may go.`,
       )
   }
 
@@ -1716,7 +1717,8 @@ export class Workspaces {
    *
    * A folder that an agent had on another branch, or on a commit without one, comes back there with all that was in it:
    * on the branch of the task that work would be missing. Where that branch has moved on, is gone or is in another folder
-   * by now, it is on the commit alone, and no branch is changed for it.
+   * by now, it is on the commit alone, and no branch is changed for it. The branch of the task itself is made again beside
+   * it when it was deleted.
    */
   restore(id: string): Promise<Workspace> {
     return this.#oneByOne(id, () => this.#restore(id))
@@ -1736,14 +1738,20 @@ export class Workspaces {
         const source = this.#sourceOf(part)
         const kept = this.#keptGone(part)
         const then = await this.#backups.headOf(kept, ARCHIVED)
-        const on = await this.#backups.branchOf(kept, ARCHIVED)
-        const elsewhere = then !== null && on !== undefined && on !== part.branch
-        const now = elsewhere ? then : await headOfBranch(source, part.branch)
+        const stood = await this.#backups.stoodOn(kept, ARCHIVED)
+        const elsewhere = then !== null && stood !== null && stood.on !== part.branch
+        const own = await headOfBranch(source, part.branch)
+        const now = elsewhere ? then : own
         if (now === null && then === null) {
           throw new RequestError('not_found', `The branch ${part.branch} of "${workspace.name}" is gone`)
         }
         if (now === null || elsewhere) await this.#backups.bring(kept, ARCHIVED, source)
         if (now === null) await git(source, 'branch', part.branch, then as string)
+        // What stands in the way of its name, like a branch that is called like a folder of it, does not hold up the task.
+        if (elsewhere && own === null && stood.own)
+          await git(source, 'branch', part.branch, stood.own).catch((error) =>
+            console.error(`${part.branch} could not be made again`, error),
+          )
         // Git still has the folder that is gone when the engine stopped right after it moved, and would not make it again.
         await this.#forgetFolder(part)
         await mkdir(dirname(part.path), { recursive: true })
@@ -1764,9 +1772,9 @@ export class Workspaces {
             if (aside) await removeAside([aside])
             throw error
           })
-        if (elsewhere && on && (await headOfBranch(source, on)) === then)
+        if (elsewhere && stood.on && (await headOfBranch(source, stood.on)) === then)
           // Git refuses it when another folder has that branch by now.
-          await git(part.path, 'switch', '--quiet', '--no-guess', on).catch(() => {})
+          await git(part.path, 'switch', '--quiet', '--no-guess', stood.on).catch(() => {})
       })
     }
     const restored = this.#store.archiveWorkspace(id, null)
@@ -2183,7 +2191,7 @@ export class Workspaces {
     // An agent may have gone to a branch of its own in the folder, which nobody removes.
     const name = existsSync(part.path)
       ? await currentBranch(part.path)
-      : await this.#backups.branchOf(this.#keptGone(part), ARCHIVED)
+      : (await this.#backups.stoodOn(this.#keptGone(part), ARCHIVED))?.on
     const at = name && name !== part.branch ? await headOfBranch(source, name) : null
     if (name && at) branches.push({ name, becomes: 'stays', commits: await unmerged(source, [at], part.base) })
     return branches
@@ -2353,10 +2361,15 @@ export class Workspaces {
     const source = this.#sourceOf(part)
     const head = await git(path, 'rev-parse', 'HEAD')
     const own = await headOfBranch(source, branch)
-    const open = [...(await notCommitted(path, 'all', true)).map((file) => file.path), ...(await changedUnlooked(path))]
     const onlyHere = await onlyHereOf(path, source)
+    const changed = [
+      ...(await notCommitted(path, 'all', true)).map((file) => file.path),
+      ...(await changedUnlooked(path)),
+    ]
+    // Git says of a repository that somebody cloned there that it is not committed, and it is named among the others.
+    const open = changed.filter((file) => !onlyHere.includes(file))
     const was = JSON.stringify([head, own, open, onlyHere])
-    return { changed: head !== base || open.length > 0, files: open.length, onlyHere, head, own, was }
+    return { changed: head !== base || changed.length > 0, files: open.length, onlyHere, head, own, was }
   }
 
   /**
@@ -2372,7 +2385,8 @@ export class Workspaces {
     const { changes } = await goingOn(PLAN_MS, () =>
       this.#alone(project.id, () => this.#plan(project, workspace, message)),
     )
-    const only = project.computer ? changes : changes.filter(({ folder, sha }) => folder !== sha)
+    const files = changes.filter((change) => !isNewRepository(change))
+    const only = project.computer ? files : files.filter(({ folder, sha }) => folder !== sha)
     const onlyHere = await onlyHereOf(part.path, project.path)
     const was = JSON.stringify([only.map(({ path }) => path), onlyHere])
     return { changed: changes.length > 0, files: only.length, onlyHere, head: null, own: null, was }
@@ -2383,16 +2397,38 @@ export class Workspaces {
    * so is the commit that it was at, when no branch has that any more.
    */
   async #leftOfGone(part: Part): Promise<Omit<LeftInFolder, 'changed'>> {
+    const then = await this.#backups.headOf(this.#keptGone(part), ARCHIVED)
+    if (isPlain(part)) {
+      const files = await this.#leftOfCopy(part, then !== null)
+      return { files: files.length, onlyHere: [], head: null, own: null, was: JSON.stringify([then, files]) }
+    }
+    const changes = then === null ? [] : diffOf(await this.#backups.changedIn(this.#keptGone(part), ARCHIVED))
+    const open = changes.filter((change) => !isNewRepository(change)).map(({ path }) => path)
+    const own = await headOfBranch(this.#sourceOf(part), part.branch)
+    return { files: open.length, onlyHere: [], head: then, own, was: JSON.stringify([then, own, open]) }
+  }
+
+  /**
+   * The same of a copy of a folder without git that is gone, as `#leftInCopy` says it of one that is there: the files that
+   * the folder does not have like the task. Also what an agent committed in the copy, whose branch goes with the task.
+   * `kept`: its files were kept when it was archived. Else its branch is all that there is of it.
+   */
+  async #leftOfCopy(part: Part, kept: boolean): Promise<string[]> {
+    const { workspace, base, branch } = part
     const source = this.#sourceOf(part)
-    const kept = this.#keptGone(part)
-    const then = await this.#backups.headOf(kept, ARCHIVED)
-    const changes = then === null ? [] : diffOf(await this.#backups.openIn(kept, ARCHIVED))
-    const project = this.#store.getProject(part.workspace.projectId)
-    const inFolder = isPlain(part) && !project.computer ? await this.#inFolder(project, part.workspace) : null
-    const only = inFolder ? changes.filter(({ path, sha }) => (inFolder.get(path)?.sha ?? null) !== sha) : changes
-    const [head, own] = isPlain(part) ? [null, null] : [then, await headOfBranch(source, part.branch)]
-    const was = JSON.stringify([then, own, only.map(({ path }) => path)])
-    return { files: only.length, onlyHere: [], head, own, was }
+    const committed = kept ? null : await headOfBranch(source, branch)
+    if (!kept && committed === null) return []
+    // Like of a task from before Vecdo wrote that down.
+    if (base === null) throw new Error(`Nobody knows how the folder was when ${workspace.name} began`)
+    const changes = committed
+      ? await git(source, 'diff-tree', '-r', '-z', '--no-renames', base, committed)
+      : await this.#backups.changedIn(this.#keptGone(part), ARCHIVED, base)
+    const files = diffOf(changes).filter((change) => !isNewRepository(change))
+    const project = this.#store.getProject(workspace.projectId)
+    // A chat of This computer came from no folder of the user, so all that it made is only there.
+    const inFolder = project.computer ? null : await this.#inFolder(project, workspace)
+    const only = inFolder ? files.filter(({ path, sha }) => (inFolder.get(path)?.sha ?? null) !== sha) : files
+    return only.map(({ path }) => path)
   }
 
   /** The files of a folder without git as they are now. */
@@ -3302,6 +3338,12 @@ interface Saved {
 
 /** The mode of a symbolic link in git. */
 const LINK = '120000'
+/** And that of another repository in a folder, of which git has only the commit. */
+const REPOSITORY = '160000'
+
+/** Whether a tree has another repository since that nobody named: what is in it is no file of the task (`onlyHereOf`). */
+const isNewRepository = ({ before, mode }: { before: string | null; mode: string }) =>
+  before === null && mode === REPOSITORY
 
 /** A file to write into the folder, `sha: null` to remove it. */
 type Written = { path: string; sha: string | null; mode: string }
@@ -4069,7 +4111,8 @@ const comesAgain = (name: string, depth: number) => MADE_AGAIN.has(name) && (nam
 /**
  * What only a folder of a task has and no backup keeps: files that git ignores, like .env or a folder of data, and no
  * install or build makes again. Not those that are the same in the folder the task came from, like a copied .env, nor
- * links. Archiving a task keeps everything else.
+ * links. And the other repositories in it, like one that an agent cloned there (`repositoriesIn`). Archiving a task keeps
+ * everything else.
  */
 async function onlyHereOf(path: string, source: string): Promise<string[]> {
   const args = ['--no-optional-locks', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']
@@ -4081,7 +4124,7 @@ async function onlyHereOf(path: string, source: string): Promise<string[]> {
   const isAnyAll = [...rules.values()].some(({ pattern }) => isAll(pattern))
   const tracked = isAnyAll ? (await gitWith(path, ['--no-optional-locks', 'ls-files', '-z'], '')).split('\0') : []
   const withFiles = new Set(tracked.flatMap(foldersOn))
-  return listed.filter((entry) => {
+  const ignored = listed.filter((entry) => {
     const name = entry.replace(/\/$/, '')
     const rule = rules.get(entry)
     if (rule ? isMadeAgainBy(path, entry, rule, withFiles) : full.has(name)) return false
@@ -4095,6 +4138,7 @@ async function onlyHereOf(path: string, source: string): Promise<string[]> {
     if (!there?.isFile() || there.size !== here.size || here.size > COMPARED_BYTES) return true
     return !readFileSync(join(path, name)).equals(readFileSync(join(source, name)))
   })
+  return [...ignored, ...(await repositoriesIn(path))]
 }
 
 /** The folders that a path is in, from the first one on: `a` and `a/b` of `a/b/c`. */

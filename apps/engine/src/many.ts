@@ -158,7 +158,7 @@ function whyOf(error: unknown, name: string): Omit<LeftAsItIs, 'workspaceId'> {
 const lossWhy = ({ names, known }: TaskLosses): string => {
   if (!known) return 'Vecdo could not read its folder, so it cannot say what would go for good.'
   const files = names.length === 1 ? 'a file or folder' : `${names.length} files or folders`
-  return `Only its folder has ${files} that git ignores, which would go for good.`
+  return `Only its folder has ${files} that would go for good.`
 }
 
 const hashOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')

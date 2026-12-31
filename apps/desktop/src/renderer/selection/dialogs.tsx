@@ -120,9 +120,7 @@ export function LosingTasks({
       other={{ label: 'Archive anyway', onClick: onArchive }}
       onClose={onClose}
     >
-      <p>
-        Git ignores these files and Vecdo keeps no copy. The folders of the tasks go, and these go for good with them:
-      </p>
+      <p>Vecdo keeps no copy of these files. The folders of the tasks go, and these go for good with them:</p>
       <ul className={styles.tasks}>
         {each.map(({ task, losses: { names, known } }) => (
           <TaskLine key={task.workspace.id} task={task}>

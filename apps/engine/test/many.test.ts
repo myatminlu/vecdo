@@ -67,7 +67,7 @@ test('many are archived with one request, and each that cannot go says why and k
       { workspaceId: of('Asks').id, why: 'It is not done: it asks you something.', for: 'open' },
       {
         workspaceId: of('Has a file').id,
-        why: 'Only its folder has a file or folder that git ignores, which would go for good.',
+        why: 'Only its folder has a file or folder that would go for good.',
         for: 'loses',
         losses: { workspaceId: of('Has a file').id, names: ['.env'], known: true },
       },
@@ -284,12 +284,31 @@ test('a copy of a folder without git loses what is not put into the folder, and 
   writeFileSync(join(folder, 'letter.txt'), 'Dear all\n')
   expect(await lookAt(workspace)).toEqual({ ...NOTHING, branches: [] })
 
+  // An agent can commit in such a copy, and that goes with it like all else.
+  const { workspace: committed } = await make(project.id, 'Committed')
+  commit(committed.path, 'third.txt')
+  commit(committed.path, 'fourth.txt')
+  writeFileSync(join(committed.path, 'fifth.txt'), 'Fifth\n')
+  expect(await lookAt(committed)).toEqual({ ...NOTHING, files: 3, branches: [] })
+  await workspaces.archive(committed.id)
+  expect(await lookAt(committed)).toEqual({ ...NOTHING, files: 3, branches: [] })
+  writeFileSync(join(folder, 'third.txt'), 'third.txt\n')
+  expect(await lookAt(committed)).toEqual({ ...NOTHING, files: 2, branches: [] })
+  // Its folder was gone before it was archived, so that nothing was kept: only its branch still has what it did.
+  const { workspace: lost } = await make(project.id, 'Lost')
+  commit(lost.path, 'sixth.txt')
+  rmSync(lost.path, { recursive: true })
+  await workspaces.archive(lost.id)
+  expect(await lookAt(lost)).toEqual({ ...NOTHING, files: 1, branches: [] })
+
   const computer = await workspaces.computer(randomUUID())
   const { workspace: chat } = await make(computer.id, 'What takes room?')
   expect(await lookAt(chat)).toEqual({ ...NOTHING, branches: [] })
   mkdirSync(join(chat.path, 'report'))
   writeFileSync(join(chat.path, 'report', 'room.md'), 'Films\n')
   expect(await lookAt(chat)).toEqual({ ...NOTHING, files: 1, branches: [] })
+  commit(chat.path, 'plan.md')
+  expect(await lookAt(chat)).toEqual({ ...NOTHING, files: 2, branches: [] })
   await workspaces.archive(chat.id)
-  expect(await lookAt(chat)).toEqual({ ...NOTHING, files: 1, branches: [] })
+  expect(await lookAt(chat)).toEqual({ ...NOTHING, files: 2, branches: [] })
 })

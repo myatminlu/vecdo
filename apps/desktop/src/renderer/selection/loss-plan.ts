@@ -24,7 +24,7 @@ export function lossOf({ files, onlyHere, commits, branches, known }: TaskLook, 
         ? `${count(files, 'file')} that ${belong} not in the project like this`
         : `${count(files, 'file')} that ${are} not committed`,
     commits === 0 ? '' : `${count(commits, 'commit')} that ${commits === 1 ? 'is' : 'are'} on no branch`,
-    onlyHere.length > 0 ? `${namesText(onlyHere)}, which git ignores` : '',
+    onlyHere.length > 0 ? `${namesText(onlyHere)}, which only its folder has` : '',
     known ? '' : 'whatever else is there, because Vecdo could not look at all of it',
   ].filter(Boolean)
   const said = branches.map(({ name, becomes, commits: own }) => {

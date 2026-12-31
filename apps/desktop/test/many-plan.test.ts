@@ -262,7 +262,7 @@ describe('what a delete takes', () => {
       gone: [
         '3 files that are not committed',
         '1 commit that is on no branch',
-        '.env, data/, which git ignores',
+        '.env, data/, which only its folder has',
         'whatever else is there, because Vecdo could not look at all of it',
       ],
       branches: ['Branch vecdo/a stays, because 2 commits are not merged.', 'Branch main stays.'],
@@ -303,7 +303,7 @@ describe('what is said afterwards', () => {
   const report = (more: Partial<Report>): Report => ({ ...NOTHING_DONE, ...more })
 
   test('is one sentence for all, one Undo, and one line for each reason of those that stayed', () => {
-    const undo = async () => []
+    const undo = async () => ({})
     const said = noteOf(
       report({
         words: ['3 tasks are archived.'],
@@ -326,7 +326,7 @@ describe('what is said afterwards', () => {
   })
 
   test('goes on from what was done before, so that one Undo takes back all of it', () => {
-    const [first, second] = [async () => [], async () => []]
+    const [first, second] = [async () => ({}), async () => ({})]
     const go = vi.fn()
     const before = report({
       ...{ words: ['3 tasks are archived.'], undo: [first] },

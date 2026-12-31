@@ -5,9 +5,10 @@ import { Confirm } from '../parts/Confirm.tsx'
 import styles from './archiving.module.css'
 
 // Archiving a task, the same wherever the app offers it. Its folder goes, and with it what git ignores there and nothing
-// makes again, like `.env` or a folder of data, of which nobody has a copy. The engine archives no task with such files
-// until somebody names them (`workspace.losses`), so nothing is asked where nothing is lost, and else the user reads the
-// names, never what is in the files, and can hide the task instead, which keeps all of it.
+// makes again, like `.env` or a folder of data, and a repository that an agent cloned there, of which nobody has a copy.
+// The engine archives no task with such files until somebody names them (`workspace.losses`), so nothing is asked where
+// nothing is lost, and else the user reads the names, never what is in the files, and can hide the task instead, which
+// keeps all of it.
 
 /** A task that can be archived, as its dialog speaks of it. */
 export interface Archivable {
@@ -129,8 +130,8 @@ export function LosingFiles({
     >
       <p>
         {known
-          ? `Git ignores ${names.length === 1 ? 'it' : 'them'} and Vecdo keeps no copy. The folder of the task goes, and ${names.length === 1 ? 'this goes' : 'these go'} for good with it:`
-          : 'So it cannot say what would go for good with it. Files that git ignores, like .env, have no copy anywhere else.'}
+          ? `Vecdo keeps no copy of ${names.length === 1 ? 'it' : 'them'}. The folder of the task goes, and ${names.length === 1 ? 'this goes' : 'these go'} for good with it:`
+          : 'So it cannot say what would go for good with it. Files that git ignores, like .env, and other repositories in it have no copy anywhere else.'}
       </p>
       <FileNames names={names} />
       <p>A hidden task is out of the lists too, and keeps its folder with everything in it.</p>
