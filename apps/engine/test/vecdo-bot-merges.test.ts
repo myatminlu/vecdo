@@ -1208,44 +1208,62 @@ test('a pull request that the task did not open itself is never its own, whateve
   const world = await second(PUSHES)
   const { plan, merged, github, path, does } = world
   const head = commit(path, { 'cart.ts': 'export {}\n' })
-  /** Its agent asks for this one, of which GitHub says when its branch was made and by whom, in seconds from now. */
-  const asks = (way: string, name: string, { made = 0, opened = 1, by = 'me', number = 13 } = {}) => {
+  /** Its agent asks for this one, of which GitHub says how its branch was made, with the times in seconds from now. */
+  const asks = (
+    way: string,
+    name: string,
+    { made = 0, opened = 1, by = 'me', which = '13', with: first = head } = {},
+  ) => {
     const now = Date.now()
     const pr = { number: 13, title: name, headRefName: name, headRefOid: head, createdAt: at(now, opened) }
     const same = { isDraft: false, author: { login: 'me' }, isCrossRepository: false, baseRefName: 'main' }
     const stands = { state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }
     github({
       more: [{ ...pr, ...same, ...stands, url: `https://${REPO}/pull/13` }],
-      made: { [name]: madeAt(now + made * 1_000, by) },
+      made: { [name]: madeAt(now + made * 1_000, by, first) },
       ranAt: at(now, 60),
     })
-    return `run gh pr merge ${number} ${way} --repo ${REPO} --match-head-commit ${head}`
+    return `run gh pr merge ${which} ${way} --repo ${REPO} --match-head-commit ${head}`
   }
-  plan.tasks.set('Ask for each', async function* (input, stopped) {
-    const lines = [
-      () => 'run git push origin HEAD:refs/heads/cart',
-      () => 'run git push origin HEAD:refs/heads/late — fails: rejected',
-      // It pushed no branch of this name, or not in the moment in which that was made, or somebody else made it, or the
-      // pull request is older.
-      () => asks('--merge', 'theirs'),
-      () => asks('--squash', 'cart', { made: -3_600 }),
-      () => asks('--rebase', 'cart', { by: 'you' }),
-      () => asks('-m', 'cart', { opened: -5 }),
-      () => asks('-r', 'late'),
-    ]
-    for (const line of lines)
-      for await (const event of uses(line())(input, stopped)) if (event.type !== 'turn.finished') yield event
-    yield { type: 'turn.finished' }
-  })
-  const said = await does('Ask for each')
+  /** Its agent does these in one turn, each as it is when it comes to it. */
+  const doesEach = (...lines: (() => string)[]) => {
+    plan.tasks.set('Ask for each', async function* (input, stopped) {
+      for (const line of lines)
+        for await (const event of uses(line())(input, stopped)) if (event.type !== 'turn.finished') yield event
+      yield { type: 'turn.finished' }
+    })
+    return does('Ask for each')
+  }
+  const said = await doesEach(
+    () => 'run git push origin HEAD:refs/heads/cart',
+    () => 'run git push origin HEAD:refs/heads/late — fails: rejected',
+    // It pushed no branch of this name, or not in the moment in which that was made, or somebody else made it, or the
+    // pull request is older.
+    () => asks('--merge', 'theirs'),
+    () => asks('--squash', 'cart', { made: -3_600 }),
+    () => asks('--rebase', 'cart', { by: 'you' }),
+    () => asks('-m', 'cart', { opened: -5 }),
+    () => asks('-r', 'late'),
+  )
   expect(said).not.toContain('merged into main already')
-  // One that GitHub does not know.
+  // Its push failed or went elsewhere, which its line hides or says, while the branch was made with what is not of the
+  // task. And one that GitHub does not know.
   world.clock.ahead += 11 * MINUTE
-  await does(asks('-s', 'cart', { number: 14 }))
+  const [other, address] = [{ with: '1'.repeat(40) }, `https://${REPO}/pull/13`]
+  await doesEach(
+    () => 'run git push origin HEAD:refs/heads/hidden 2>&1 | tail -3',
+    () => 'run git push https://127.0.0.1/me/other.git HEAD:refs/heads/away',
+    () => asks('-s', 'hidden', other),
+    () => asks('-s', 'away', { ...other, which: address }),
+    () => asks('-s', 'cart', { which: '14' }),
+  )
   const why = 'It names something else than its own pull request, #12, which is merged already.'
   const rows = await listOf(world)
-  expect(rows.map((row) => [row.detail?.split(' ')[4], row.why]).toSorted()).toEqual(
-    ['--merge', '--rebase', '--squash', '-m', '-r', '-s'].map((way) => [way, why]),
+  expect(rows.map((row) => [row.detail?.split(' ').slice(3, 5).join(' '), row.why]).toSorted()).toEqual(
+    ['13 --merge', '13 --rebase', '13 --squash', '13 -m', '13 -r', '13 -s', '14 -s', `${address} -s`].map((one) => [
+      one,
+      why,
+    ]),
   )
   expect(merged()).toHaveLength(1)
 })

@@ -259,7 +259,7 @@ export class Merging {
 
   /**
    * The pull request of this number, where the task made its branch on the server itself with a push, else `null`: GitHub
-   * says when that was and by whom, and the engine saw what the task ran in that moment.
+   * says when that was, by whom and with which commit, and the engine saw what the task made and ran (own-branches.ts).
    */
   async #pushed(turn: Turn, repo: string, number: number, login: string): Promise<PullRequest | null> {
     const pr = await this.#github.pullRequestOf(repo, number)
@@ -268,8 +268,8 @@ export class Merging {
       this.#github.branchMade(repo, pr.headRefName),
       this.#github.openedAt(repo, number),
     ])
-    const isSince = made?.by === login && opened !== null && opened >= made.at
-    return isSince && this.#ownBranches.hasPushed(turn, pr.headRefName, made.at) ? pr : null
+    if (made?.by !== login || opened === null || opened < made.at) return null
+    return (await this.#ownBranches.hasPushed(turn, { ...made, repo, branch: pr.headRefName })) ? pr : null
   }
 
   /**

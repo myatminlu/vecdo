@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ToolKind } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -54,8 +54,9 @@ function tasks() {
     expect(await own.standsOn(now)).toEqual(during)
     return during && { branch: during.branch, isOwn: during.since !== null }
   }
-  /** Whether a branch that was made on the server at this time is one that the task pushed. */
-  const hasPushed = (branch: string, at: number) => own.hasPushed({ chatId: 'task' }, branch, at)
+  /** Whether a branch that was made on the server at this time, with this commit, is one that the task pushed. */
+  const hasPushed = (branch: string, at: number, commit: string) =>
+    own.hasPushed({ chatId: 'task' }, { repo: 'me/shop', branch, at, commit })
   const addRow = (row: Row) => void rows.push(row)
   return { repository, folder, workspaces, turn, addRow, rows: () => rows, ran, hasPushed }
 }
@@ -115,23 +116,44 @@ test('what was there before, is shared, or is of somebody else is never told as 
   expect(workspaces).toHaveLength(2)
 })
 
-test('a branch that the task only pushed is its own where a command of it did that when the server says it was made', () => {
-  const { ran, hasPushed, addRow } = tasks()
-  const MINUTE = 60_000
-  const at = 100 * MINUTE
-  /** Whether this line, which ran for a minute then, made the branch. */
-  const makes = (line: string, branch = 'next', when = at) => {
-    ran.splice(0, ran.length, { line, from: at - MINUTE / 2, until: at + MINUTE / 2 })
-    return hasPushed(branch, when)
+const MINUTE = 60_000
+/**
+ * A task that made a commit in its folder, and whether a line of it, which ran for a minute, is taken for what made a branch
+ * on the server: `next`, in the middle of that minute, with that commit.
+ */
+function pushing() {
+  const world = tasks()
+  const { repository, folder, ran, hasPushed } = world
+  const work = (cwd: string, date?: string) => {
+    const env = { ...process.env, ...(date ? { GIT_COMMITTER_DATE: date } : {}) }
+    execFileSync('git', ['-C', cwd, 'commit', '--quiet', '--allow-empty', '-m', 'Work'], { env })
+    return git(cwd, 'rev-parse', 'HEAD')
   }
+  git(repository, 'remote', 'add', 'origin', 'https://github.com/me/shop.git')
+  git(repository, 'remote', 'add', 'other', 'git@github.com:me/other.git')
+  const own = work(folder)
+  const at = 100 * MINUTE
+  const makes = (line: string, { branch = 'next', when = at, commit = own } = {}) => {
+    ran.splice(0, ran.length, { line, from: at - MINUTE / 2, until: at + MINUTE / 2 })
+    return hasPushed(branch, when, commit)
+  }
+  return { ...world, work, at, makes }
+}
+
+test('a branch that the task only pushed is its own where a command of it did that when the server says it was made', async () => {
+  const { folder, makes, at, addRow } = pushing()
+  mkdirSync(join(folder, 'web'))
   for (const line of [
     'git push origin HEAD:refs/heads/next',
     'git push -u origin HEAD:next 2>&1 | tail -5',
     'git push origin next',
-    'cd shop && git -C . push origin work:next',
+    'git push https://github.com/Me/shop HEAD:next',
+    'git push git@github.com:me/shop.git HEAD:next',
+    `cd ${folder} && git push origin HEAD:next`,
+    'cd web && git -C . push origin work:next',
     'git commit -qm "Work" && git push origin HEAD:refs/heads/next && gh pr create --base main --head next --fill',
   ])
-    expect([line, makes(line)]).toEqual([line, true])
+    expect([line, await makes(line)]).toEqual([line, true])
   for (const line of [
     // Another one, none that it names, or nothing that is pushed.
     'git push origin HEAD:refs/heads/nexts',
@@ -145,15 +167,79 @@ test('a branch that the task only pushed is its own where a command of it did th
     'gh pr create --base main --head next --fill',
     'echo "git push origin HEAD:refs/heads/next"',
   ])
-    expect([line, makes(line)]).toEqual([line, false])
+    expect([line, await makes(line)]).toEqual([line, false])
   // Made before the command began, or after it ended.
   const push = (branch: string) => `git push origin HEAD:refs/heads/${branch}`
-  expect(makes(push('next'), 'next', at - MINUTE)).toBe(false)
-  expect(makes(push('next'), 'next', at + MINUTE)).toBe(false)
+  expect(await makes(push('next'), { when: at - MINUTE })).toBe(false)
+  expect(await makes(push('next'), { when: at + MINUTE })).toBe(false)
   // One that others work on too, or that is of another task.
   addRow({ workspaceId: 'other', path: '/nowhere', branch: 'of-other', since: 1 })
   for (const branch of ['main', 'dev', 'release/2', 'vecdo/other', 'of-other'])
-    expect([branch, makes(push(branch), branch)]).toEqual([branch, false])
+    expect([branch, await makes(push(branch), { branch })]).toEqual([branch, false])
+})
+
+test('a push to another repository or from another folder makes no branch of the task, nor one of which nobody can tell that', async () => {
+  const { repository, folder, makes } = pushing()
+  const clone = join(folder, 'clone')
+  git(repository, 'clone', '--quiet', repository, clone)
+  git(clone, 'remote', 'set-url', 'origin', 'https://github.com/me/shop.git')
+  const push = 'git push origin HEAD:next'
+  expect(await makes(push)).toBe(true)
+  for (const line of [
+    'git push https://github.com/else/shop HEAD:next',
+    'git push https://example.com/me/shop HEAD:next',
+    'git push other HEAD:next',
+    'git push upstream HEAD:next',
+    `git push ${repository} HEAD:next`,
+    'git push "$WHERE" HEAD:next',
+    `cd ${repository} && ${push}`,
+    `git -C ${repository} push origin HEAD:next`,
+    `cd clone && ${push}`,
+    `cd gone && ${push}`,
+    `cd "$WHERE" && ${push}`,
+    `GIT_DIR=${repository}/.git ${push}`,
+    `export GIT_DIR=${repository}/.git; ${push}`,
+    `git --git-dir=${repository}/.git push origin HEAD:next`,
+    'git -c remote.origin.url=https://github.com/else/shop push origin HEAD:next',
+    `${push}; git push "$WHERE" HEAD:next`,
+  ])
+    expect([line, await makes(line)]).toEqual([line, false])
+  // Where the remote has another address for what is pushed, that one counts.
+  git(repository, 'remote', 'set-url', '--push', 'origin', 'https://github.com/else/shop.git')
+  expect(await makes(push)).toBe(false)
+})
+
+test('a line that does not say how its push ended counts only where the branch was made with a commit of the task', async () => {
+  const { repository, folder, makes, work } = pushing()
+  const hiding = [
+    'git push origin HEAD:next',
+    'git push origin HEAD:next 2>&1 | tail -3',
+    'git push origin HEAD:next || true',
+    'true || git push origin HEAD:next',
+    'git push origin HEAD:next || true; sleep 7200',
+  ]
+  /** What is said of each of them, where the branch was made with this commit. */
+  const says = async (commit?: string) => {
+    const said = new Set<boolean>()
+    for (const line of hiding) said.add(await makes(line, { commit }))
+    return [...said]
+  }
+  expect(await says()).toEqual([true])
+  // Of the main branch, on which the folder began, and of another task, onto which it went once that was made.
+  const before = '2026-12-30T10:00:00Z'
+  const main = work(repository, before)
+  git(repository, 'switch', '--quiet', '-c', 'theirs')
+  const theirs = work(repository, before)
+  for (const commit of [main, theirs]) git(folder, 'reset', '--quiet', '--hard', commit)
+  // One that is not here, and none that GitHub says.
+  for (const commit of [main, theirs, '1'.repeat(40), ''])
+    expect([commit, await says(commit)]).toEqual([commit, [false]])
+  // What was made in it counts wherever it stands by now, and without the log of the folder nobody can tell.
+  const own = work(folder)
+  git(folder, 'reset', '--quiet', '--hard', main)
+  expect(await says(own)).toEqual([true])
+  rmSync(join(git(folder, 'rev-parse', '--absolute-git-dir'), 'logs', 'HEAD'))
+  expect(await says(own)).toEqual([false])
 })
 
 test('what a task ran at a moment is each command of it that had begun by then, and ended well after it', () => {
