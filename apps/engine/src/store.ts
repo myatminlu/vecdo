@@ -6027,7 +6027,7 @@ export class Store {
     }
     const kinds = 'text.delta turn.started message.added decision.asked decision.answered notice card.asked'.split(' ')
     const rows = this.#db
-      .select({ seq: events.seq, turnId: events.turnId, event: events.event })
+      .select({ seq: events.seq, at: events.at, turnId: events.turnId, event: events.event })
       .from(events)
       .where(
         and(
@@ -6042,13 +6042,13 @@ export class Store {
     return known.all.filter((one) => one.seq < seq)
   }
 
-  #addWrote(known: WroteIn, { seq, turnId, event }: Pick<ChatEvent, 'seq' | 'turnId' | 'event'>): void {
+  #addWrote(known: WroteIn, { seq, at, turnId, event }: Pick<ChatEvent, 'seq' | 'at' | 'turnId' | 'event'>): void {
     known.last = seq
     if (event.type === 'text.delta') {
       // One text until the next message, in one that is new, as what was read of the one before counts no more.
       const last = known.goesOn === null ? undefined : known.all[known.goesOn]
-      if (known.goesOn !== null && last) known.all[known.goesOn] = { ...last, text: last.text + event.text }
-      else known.goesOn = known.all.push({ seq, by: 'agent', text: event.text }) - 1
+      if (known.goesOn !== null && last) known.all[known.goesOn] = { ...last, at, text: last.text + event.text }
+      else known.goesOn = known.all.push({ seq, at, by: 'agent', text: event.text }) - 1
       return
     }
     if (event.type === 'decision.asked') {
@@ -6075,7 +6075,7 @@ export class Store {
       if (left?.decisionId) known.all.push({ seq, by: 'agent', text: event.text, left, asked: true })
       if (left?.decisionId === null) {
         known.goesOn = null
-        known.all.push({ seq, by: 'agent', text: event.text, left })
+        known.all.push({ seq, at, by: 'agent', text: event.text, left })
       }
       if (!event.steps?.length && !event.asks?.length && !event.did?.length) return
       known.goesOn = null

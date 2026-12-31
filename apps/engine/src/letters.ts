@@ -97,6 +97,18 @@ export function folded(text: string): string {
   return each
 }
 
+const TEN_IN_BURMESE = '၀၁၂၃၄၅၆၇၈၉'
+
+/** A text with the digits of Burmese as the others, each at the place where it was. */
+export function withDigits(text: string): string {
+  let said = ''
+  for (const sign of text) {
+    const digit = TEN_IN_BURMESE.indexOf(sign)
+    said += digit < 0 ? sign : String(digit)
+  }
+  return said
+}
+
 /** Every place where a text has another one. */
 export function* placesWith(text: string, what: string): Generator<number> {
   if (what === '') return

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest'
 import { copiesOf } from '../src/copies.ts'
 import { goesWhere } from '../src/goes-where.ts'
 import { hidesOnlyValues } from '../src/masking.ts'
+import { agrees, mergesAgreed, mergesAsked, pullsIn, withPull } from '../src/merge-asked.ts'
 import type { Concern } from '../src/policy.ts'
 import { repositoryNamed } from '../src/remotes.ts'
 import {
@@ -235,6 +236,23 @@ test('a card with very many points, or one with very many answers in it, and wha
   expect(whoseWords('Which? — 1', before)).toMatchObject({ own: '1', byHand: '' })
   expect(whoseWords(`${' — '.repeat(1_300)}yes`, before).own).toMatch(/yes$/)
   expect(whoseWords(`a\n77 — ${'— '.repeat(1_900)}`, before)).toMatchObject({ about: ['a\n77'] })
+})
+
+test('a question about a merge, or an answer to it, with very many numbers, signs or gaps', () => {
+  const texts = [
+    ...['#1 '.repeat(30_000), `#1${', 2'.repeat(30_000)}`, 'Merge #1? '.repeat(10_000), '1'.repeat(90_000)],
+    ...['pr '.repeat(30_000), '?'.repeat(90_000), `Merge #1${' '.repeat(90_000)}?`, 'merge'.repeat(20_000)],
+  ]
+  for (const text of texts) {
+    const named = text.slice(0, 20)
+    // Nobody answers so long a question with a word, and so long an answer says more than one.
+    expect(mergesAsked(text), named).toBeNull()
+    expect(mergesAgreed({ asked: [text], typed: 'yes', picks: [] }), named).toBeNull()
+    expect(mergesAgreed({ asked: ['Merge #1?'], typed: text, picks: [] }), named).toBeNull()
+    expect(agrees(text), named).toBeNull()
+    expect(withPull({ asked: ['Merge it?'], all: [text, 'Merge it?'] }, 'yes'), named).toEqual(['Merge it?'])
+  }
+  expect(pullsIn(each(20_000, (n) => `#${n}`).join(' '))).toHaveLength(20_000)
 })
 
 test('an answer that is a choice of very many commas, or very many choices', () => {
