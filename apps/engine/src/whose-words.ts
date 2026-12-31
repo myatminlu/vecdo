@@ -63,8 +63,25 @@ export function isOwners(event: TurnEvent): event is OwnersEvent {
  */
 export const mayAsk = (event: TurnEvent): event is OwnersEvent => isOwners(event) && event.fromPhone === undefined
 
+/** The phone that they wrote it on, by its id, or `''` where that is not known. `null`: they wrote it in an app. */
+export const phoneOf = ({ fromPhone, phoneId = '' }: OwnersEvent): string | null =>
+  fromPhone === undefined ? null : phoneId
+
 /** Stands before what they wrote on a phone, for who has to tell what they asked for. */
-export const ON_PHONE = '[on their phone] '
+const ON_PHONE = '[on their phone] '
+/** All that a text goes on in a new line with, whatever wrote it. */
+const LINES = /\r\n?|[\n\v\f\u0085\u2028\u2029]/
+
+/**
+ * What they wrote on a phone, for who reads it beside other words of theirs: each line says where it is from, so that
+ * none in the middle looks like a message of its own that came in another way. Without secrets already, which can go over
+ * several lines.
+ */
+export const asOnPhone = (text: string): string =>
+  text
+    .split(LINES)
+    .map((line) => ON_PHONE + line)
+    .join('\n')
 
 /**
  * What the user typed in a message, without what they only picked from a list or added: the name of a task was written by

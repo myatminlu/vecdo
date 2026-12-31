@@ -91,6 +91,15 @@ const isIdle = ({ kind, addedAt, seenAt }: StoredDevice) =>
 const subjectOf = ({ id, kind, publicKey }: StoredDevice): Subject =>
   kind === 'phone' ? phoneSubject(id, publicKey) : deviceSubject(id, publicKey)
 
+/**
+ * Whether what the user wrote on a phone is still from one of theirs: not once they removed it, like a lost one, or when
+ * nobody used it for long. By its id, never by its name, which another phone of theirs may have as well.
+ */
+export const isTheirPhone = (store: Pick<Store, 'listDevices' | 'isGranted'>, id: string | null): boolean =>
+  store
+    .listDevices()
+    .some((one) => one.id === id && one.kind === 'phone' && !isIdle(one) && store.isGranted(subjectOf(one)))
+
 export class Devices {
   readonly #store: Store
   readonly #file: string

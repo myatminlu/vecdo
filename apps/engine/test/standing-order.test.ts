@@ -401,7 +401,7 @@ test('no order to finish everything is given on a phone, however plain, and a no
     beside.orders.mockResolvedValue({ says: 'yes', why: 'They order it.', from: 'w1' })
     await expect(beside.standing.give(beside.turn), text).rejects.toThrow('does not find in what the owner wrote')
     expect(beside.orders.mock.calls[0]?.[1]).toMatchObject({
-      ...{ words: [{ id: 'w0', text: 'How far is it?' }], heard: [{ text: `[on their phone] ${text}` }] },
+      ...{ words: [{ id: 'w0', text: 'How far is it?' }], heard: [{ text, onPhone: true }] },
     })
     expect(beside.state.bot.order).toBeNull()
   }
@@ -409,7 +409,7 @@ test('no order to finish everything is given on a phone, however plain, and a no
   const both = setup({ order: null, written: [ALL], onPhone: ['No, wait until I am back.'], check: 'no' })
   await expect(both.standing.give(both.turn)).rejects.toThrow('does not find in what the owner wrote')
   expect(both.orders.mock.calls[0]?.[1].heard).toEqual([
-    { at: expect.any(Number), text: '[on their phone] No, wait until I am back.', onPhone: true },
+    { at: expect.any(Number), text: 'No, wait until I am back.', onPhone: true },
   ])
   // And one that comes while it looks.
   const onPhone: string[] = []

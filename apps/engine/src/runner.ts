@@ -193,7 +193,7 @@ import type { Skills } from './skills.ts'
 import type { Room } from './start-line.ts'
 import { staysTold } from './stays-yours.ts'
 import { endOf } from './steps.ts'
-import type { Store, TurnBy } from './store.ts'
+import type { OfPhone, Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
 import { skipsTrial, Tried } from './tried.ts'
@@ -216,7 +216,7 @@ import {
 import { BOT_WRITES, OWNER_WRITES, OWNER_WRITES_ON_PHONE } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
-import { ON_PHONE } from './whose-words.ts'
+import { asOnPhone } from './whose-words.ts'
 import { isGuardFailure } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
@@ -984,7 +984,7 @@ export class Runner {
    * `letDo`: Vecdo tells the task that the user lets it do a step of their list (`let-do.ts`), with which one. They wrote
    * nothing, so nothing takes it for their words, and it may do no more than what was before it there.
    * `passes`: which messages of the user Vecdo Bot passes on with it (`passed-on.ts`), whose words count in this chat too.
-   * `phone`: the phone that the user wrote it on, by its name, which the chat says beside it (`phones.ts`).
+   * `phone`: the phone that the user wrote it on, whose name the chat says beside it (`phones.ts`).
    */
   start(
     params: Params<'turn.start'>,
@@ -997,7 +997,7 @@ export class Runner {
     passes: readonly PassedOn[] = [],
     /** The user themselves lets it work with the account, so also with an API key that they did not tick. */
     pressed = BY_HAND.has(by),
-    phone: string | null = null,
+    phone: OfPhone | null = null,
   ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
@@ -1350,7 +1350,7 @@ export class Runner {
     folders: SharedFolder[],
     by: TurnBy,
     quote: Quote | null,
-    phone: string | null,
+    phone: OfPhone | null,
   ): string {
     const words = askedAbout({ text, about })
     if (by !== 'user') return words
@@ -1391,11 +1391,10 @@ export class Runner {
     if (text === CONTINUE && !about && !quote && files.length === 0 && folders.length === 0) return null
     if (event.type === 'turn.started' && event.woke) return null
     if (letDo && this.#store.findDecision(letDo.decisionId)?.aside?.state !== 'allowed') return null
-    return (
-      (fromPhone === undefined ? '' : ON_PHONE) +
+    const said =
       this.#noteAgain(chatId, event) +
       this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event), passes })
-    )
+    return fromPhone === undefined ? said : asOnPhone(said)
   }
 
   /** What stood before the words of a follow-up or of a run of an automation, as it is now, with what started that run. */
@@ -1458,7 +1457,7 @@ export class Runner {
       quote: Quote | null
       letDo: LetDo | null
       passes: readonly PassedOn[]
-      phone: string | null
+      phone: OfPhone | null
     },
   ): Turn | null {
     const { id, text, about = null } = params

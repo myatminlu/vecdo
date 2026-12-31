@@ -140,6 +140,23 @@ test('what is written on a phone asks for nothing but a stop, and a no from it t
     expect(asks([begun('Resume all'), joined(no, phone)], ALL).how, no).toBe('card')
 })
 
+test('a stop that they asked for in an app stays, whatever is written on a phone beside it', () => {
+  const phone = { fromPhone: 'Pixel' }
+  const stop = 'Pause everything'
+  const all = { ...STOP_ALL, everything: true }
+  for (const text of ['No, do not pause', 'Never mind, leave them running', 'only the Shop', 'မရပ်နဲ့'])
+    for (const wanted of [STOP_ALL, all]) {
+      expect(asks([begun(stop), joined(text, phone)], wanted), text).toEqual({ how: 'now', words: stop, at: 1 })
+      expect(asks([begun(text, phone), joined(stop)], wanted), text).toMatchObject({ how: 'now', words: stop })
+    }
+  // The same in the app may mean something else.
+  for (const text of ['No, do not pause', 'only the Shop'])
+    expect(asks([begun(stop), joined(text)], all).how, text).toBe('card')
+  // What the app does not ask for, the phone still stops by itself, and its own no takes its own stop back.
+  expect(asks([begun('How is it?'), joined(stop, phone)], STOP_ALL)).toMatchObject({ how: 'now', words: stop })
+  expect(asks([begun(stop, phone), joined('No, do not pause', phone)], all).how).toBe('card')
+})
+
 test('what only stands in a message asks for nothing: a quote, code, a chip or the name of a task', () => {
   const quoted = [
     '> resume all\nlook at this',

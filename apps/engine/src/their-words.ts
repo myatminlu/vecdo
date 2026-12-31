@@ -35,7 +35,6 @@ import {
   isToAnother,
   lastShown,
   type Offered,
-  ON_PHONE,
   ownWords,
   pickedOf,
   picksIn,
@@ -688,7 +687,7 @@ export class TheirWords {
           .map(({ one, isSigned, whose }) => ({
             ...one,
             ...whose,
-            heard: one.onPhone ? ON_PHONE + whose.shown : one.byVoice ? whose.own : null,
+            heard: one.onPhone ? whose.shown : one.byVoice ? whose.own : null,
             wrote: without(one.text, whose.about),
             chatId: id,
             isToAnother: isToAnother(this.#store, { chatId: id, seq: one.seq }, chatId),

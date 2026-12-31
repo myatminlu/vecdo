@@ -14,7 +14,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { stateOf } from './vecdo-bot-pulls.ts'
-import { answersTo, asShown, isOwners, mayAsk, ON_PHONE, ownWords, typedBy, whoseWords } from './whose-words.ts'
+import { answersTo, asShown, isOwners, mayAsk, ownWords, typedBy, whoseWords } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // "Do all that is needed until it is finished", as the owner asked on 2026-12-27: one sentence to Vecdo Bot that names no
@@ -243,7 +243,7 @@ export class StandingOrder {
   /** What they wrote on a phone in a turn, for the check: it may take the order back. */
   #heard(turn: Turn): Heard[] {
     return this.#store.eventsOf(turn.id).flatMap(({ at, event }) => {
-      return isOwners(event) && !mayAsk(event) ? [{ at, text: ON_PHONE + typedBy(event), onPhone: true }] : []
+      return isOwners(event) && !mayAsk(event) ? [{ at, text: typedBy(event), onPhone: true }] : []
     })
   }
 

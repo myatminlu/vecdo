@@ -24,7 +24,8 @@ export { isOwners, mayAsk, typedBy } from './whose-words.ts'
 // - Something else writes in their place. What an agent, an automation or Vecdo wrote is no word of theirs, and what came
 //   from a terminal, whose key every program outside a guard can read, does nothing that only an app may do (levels.ts).
 // - Somebody else holds their phone. What is written there asks for nothing but to stop something (`mayAsk`), while a no
-//   from it takes back what they wrote before, as any other.
+//   from it takes back what they wrote before, as any other. But a stop that they wrote in an app it does not take back,
+//   because that something goes on is said on the computer.
 
 /** All that the user wrote themselves in a turn, and the paths of the folders that they put into it, not of files. */
 export function ownersWords(events: readonly TurnEvent[]): { words: string; folders: string[] } {
@@ -107,11 +108,25 @@ export class OwnerGate {
    * Whether the user asked for it themselves in this turn. Throws when they wrote nothing in it, or did the opposite
    * after they wrote. Asked again right before it is done, when something was waited for in between.
    */
-  asked(turn: Pick<Turn, 'id' | 'chatId'>, { after = null, onlyApp = false, to, against, ...wanted }: Wanted): Asked {
+  asked(turn: Pick<Turn, 'id' | 'chatId'>, wanted: Wanted): Asked {
+    const { after = null, stops } = wanted
     const all = this.#store.eventsOf(turn.id).flatMap((one) => this.#messageOf(turn, one))
     if (all.length === 0) throw new BotRefused(NOTHING_WRITTEN)
     const own = all.filter(({ at }) => after === null || at > after)
     if (own.length === 0) throw new BotRefused(THE_OPPOSITE)
+    const inApp = stops ? own.filter(({ onPhone }) => !onPhone) : []
+    const stop = inApp.length > 0 && inApp.length < own.length ? this.#asks(turn, all, inApp, wanted, true) : null
+    return stop?.how === 'now' ? stop : this.#asks(turn, all, own, wanted)
+  }
+
+  /** `all`: what they wrote in this turn. `own`: what of it counts for this, which is only of an app with `inApp`. */
+  #asks(
+    turn: Pick<Turn, 'id' | 'chatId'>,
+    all: readonly Message[],
+    own: Message[],
+    { onlyApp = false, to, against, ...wanted }: Wanted,
+    inApp = false,
+  ): Asked {
     const found = asking(own, this.#names(), wanted)
     if (!found && !wanted.stops && own.every(({ onPhone }) => onPhone))
       return { how: 'card', why: 'You wrote it on your phone, and what stands there allows nothing.' }
@@ -119,7 +134,7 @@ export class OwnerGate {
     const { message, sentences } = found
     if (to && !namesEach(sentences, to, { says: wanted.says, against }))
       return { how: 'card', why: 'Vecdo is not sure which ones you mean.' }
-    if (wanted.everything && this.mayMeanFewer(turn, { ...wanted, after }).length > 0)
+    if (wanted.everything && this.mayMeanFewer(turn, wanted, inApp).length > 0)
       return { how: 'card', why: 'Vecdo is not sure that you mean everything.' }
     if (this.#carries(turn.id) !== null)
       return { how: 'card', why: 'Vecdo Bot has read words from outside with your message.' }
@@ -133,11 +148,13 @@ export class OwnerGate {
   /**
    * The sentences of this turn that may mean fewer than all of them, like "Resume all tasks started today", also one that
    * asks for nothing itself, like "Just those of today." They may mean nothing of the kind: the engine cannot tell, so
-   * somebody has to read them before anything is done to all. None where they did not ask for it at all.
+   * somebody has to read them before anything is done to all. None where they did not ask for it at all. `inApp`: only
+   * what they wrote in an app is read.
    */
   mayMeanFewer(
     turn: Pick<Turn, 'id' | 'chatId'>,
     { says, stops = false, after = null }: Pick<Wanted, 'says' | 'stops' | 'after'>,
+    inApp = false,
   ): string[] {
     const names = this.#names()
     const ways = waysOf(says, stops)
@@ -148,7 +165,7 @@ export class OwnerGate {
     const all = this.#store.eventsOf(turn.id).flatMap((one) => {
       const { at, event } = one
       const [message] = after === null || at > after ? this.#messageOf(turn, one) : []
-      if (!message || !isOwners(event)) return []
+      if (!message || !isOwners(event) || (inApp && message.onPhone)) return []
       const text = message.text.trim()
       const own = plainly(message.own).replace(/@?vecdo\s*bot/g, BOT)
       const sentences = sentencesOf(own, names, message.picked)

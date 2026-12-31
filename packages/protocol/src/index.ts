@@ -862,6 +862,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byCorrection: z.boolean().optional(),
     /** The user wrote it on this phone of theirs, by the name that it had then (`phone.ts`). Only to Vecdo Bot. */
     fromPhone: z.string().optional(),
+    /** Which of their phones that is, by which the engine knows whether it is still theirs: two can have one name. */
+    phoneId: Id.optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
     /** The follow-up that an agent planned in this chat, which Vecdo sent at its time. */
@@ -1068,6 +1070,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byCorrection: z.boolean().optional(),
     /** Written on this phone of the user, see `turn.started`. */
     fromPhone: z.string().optional(),
+    phoneId: Id.optional(),
     about: About.nullable().optional(),
     quote: Quote.optional().catch(undefined),
     attachments: z.array(Attachment).optional(),

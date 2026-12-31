@@ -26,6 +26,7 @@ import { AT_ONCE, openText } from './bot-rounds.ts'
 import { FURTHEST_MS, type WaitAsked, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
+import { isTheirPhone } from './devices.ts'
 import { timeOf } from './follow-ups.ts'
 import { repositoryOf } from './github.ts'
 import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
@@ -64,7 +65,7 @@ import {
 } from './vecdo-bot-rules.ts'
 import type { BotSwitches } from './vecdo-bot-switch.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
-import { mayAsk, ownWords } from './whose-words.ts'
+import { isOwners, mayAsk, ownWords, phoneOf } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
@@ -536,7 +537,8 @@ export class BotTools {
    * along with nothing. `''`: they wrote in this turn, so these words count.
    */
   #goesOn(turn: Turn, which: string, main: Main | null): { with: string; words?: PassedOn | undefined } {
-    if (this.#store.userWroteIn(turn.id) !== null) return { with: '' }
+    const phones = this.#store.readTurn(turn.id).filter(isOwners).map(phoneOf)
+    if (phones.some((id) => id === null || isTheirPhone(this.#store, id))) return { with: '' }
     if (main) return { with: `"${inLine(main.workspace.name, 80)}"` }
     const step = which && this.#bot.stepBefore(turn.id, which)
     if (step) return { with: `the step "${inLine(step, 100)}"` }
@@ -554,11 +556,10 @@ export class BotTools {
   }
 
   /** Whether words of before still count: not those from a phone that the owner removed since, like one that was lost. */
-  #isTheirsStill({ chatId }: Turn, { seq, at, onPhone }: OwnerWords): boolean {
+  #isTheirsStill({ chatId }: Turn, { seq, onPhone }: OwnerWords): boolean {
     if (!onPhone) return true
     const event = this.#store.eventAt(chatId, seq)?.event
-    const name = event && 'fromPhone' in event ? event.fromPhone : undefined
-    return this.#store.listDevices().some((one) => one.kind === 'phone' && one.name === name && one.addedAt <= at)
+    return event !== undefined && isOwners(event) && isTheirPhone(this.#store, phoneOf(event))
   }
 
   /**
@@ -1043,8 +1044,8 @@ export class BotTools {
   }
 
   /** Throws when the main chat of a task manages it, see `notByBot`. Else that chat, when it has to hear of it. */
-  #mayDirect(turn: Turn, task: Task): Main | null {
-    const why = notByBot(this.#store, turn, task)
+  #mayDirect(turn: Turn, task: Task, stops = false): Main | null {
+    const why = notByBot(this.#store, turn, task, stops)
     if (why) throw new BotRefused(why)
     const main = mainOf(this.#store, task.workspace)
     return main && managesOf(this.#store, main) === 'main' ? main : null
@@ -1284,7 +1285,7 @@ export class BotTools {
   async #stop(caller: Turn, { workspace, chat }: Task, why: string): Promise<string> {
     if (!why) throw new BotRefused('Say why, for the owner.')
     this.#bot.mayAct()
-    const main = this.#mayDirect(caller, { workspace, chat })
+    const main = this.#mayDirect(caller, { workspace, chat }, true)
     const turn = chat.lastTurn
     if (!turn || (turn.status !== 'running' && !chat.lined))
       return `"${workspace.name}" does not work now (${chat.status}).`

@@ -229,6 +229,9 @@ export type StoredProof = typeof proofs.$inferSelect
 /** What the user allowed again and again, as the engine counts it (learned.ts). */
 export type LearnedRow = typeof learned.$inferSelect
 
+/** The phone of the user that a message was written on. */
+export type OfPhone = Pick<Device, 'id' | 'name'>
+
 /** Something said or decided in a task, found by `searchHistory`. */
 export interface Found {
   chatId: string
@@ -510,6 +513,8 @@ export interface KnownStep {
   turnId: string | null
   /** The chat said that it is done, which it says once. */
   told: boolean
+  /** The phones because of whose words it is there, by their ids (whose-goals.ts). */
+  phones?: string[]
 }
 
 /** A goal of Vecdo Bot, which stays the same one when the bot names it anew or changes its steps (bot-goals.ts). */
@@ -530,6 +535,8 @@ export interface KnownGoal {
   reportedAt: number | null
   /** The user wrote in the turn in which the bot wrote it first, or they wrote it. Not known of older ones. */
   theirs?: boolean
+  /** The phones on which they did, by their ids: it is theirs only while each of these is (whose-goals.ts). */
+  phones?: string[]
   /** The bot took it off its list. `asked`: in a turn in which the user wrote. */
   gone: { at: number; asked: boolean } | null
 }
@@ -3565,8 +3572,8 @@ export class Store {
     quote: Quote | null = null,
     letDo: LetDo | null = null,
     passes: readonly PassedOn[] = [],
-    /** The phone of the user that it was written on, by its name. */
-    phone: string | null = null,
+    /** The phone of the user that it was written on. */
+    phone: OfPhone | null = null,
   ): Turn {
     const byDecider = by === 'decider'
     const { workspaceId, lastTurn: before } = this.getChat(chatId)
@@ -3607,7 +3614,7 @@ export class Store {
         ...(by === 'bot' && passes.length > 0 ? { passes: [...passes] } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
-        ...(by === 'user' && phone !== null ? { fromPhone: phone } : {}),
+        ...(by === 'user' && phone !== null ? { fromPhone: phone.name, phoneId: phone.id } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
         ...(news.length > 0 ? { news } : {}),
@@ -3658,7 +3665,7 @@ export class Store {
       by?: TurnBy
       letDo?: LetDo | null
       passes?: readonly PassedOn[]
-      phone?: string | null
+      phone?: OfPhone | null
     },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
@@ -3677,7 +3684,7 @@ export class Store {
         ...(by === 'bot' && passes.length > 0 ? { passes: [...passes] } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
-        ...(by === 'user' && phone !== null ? { fromPhone: phone } : {}),
+        ...(by === 'user' && phone !== null ? { fromPhone: phone.name, phoneId: phone.id } : {}),
         ...(about ? { about } : {}),
         ...(quote ? { quote } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),

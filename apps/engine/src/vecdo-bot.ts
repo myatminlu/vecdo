@@ -71,7 +71,7 @@ import type { Pauses } from './pauses.ts'
 import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
-import type { KnownPull, Store, Wake } from './store.ts'
+import type { KnownGoal, KnownPull, OfPhone, Store, Wake } from './store.ts'
 import { BOT, type Round, ToAndFro } from './to-and-fro.ts'
 import {
   authorityText,
@@ -119,7 +119,8 @@ import {
 } from './vecdo-bot-words.ts'
 import { type BotWakes, botRow, isOfAgent, type Looked, type Ready, type Wakes } from './wakes.ts'
 import { whileAway } from './while-away.ts'
-import { mayAsk } from './whose-words.ts'
+import { isTheirs } from './whose-goals.ts'
+import { isOwners, mayAsk, phoneOf } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // Vecdo Bot, as the owner decided on 2026-12-19: one chat of This computer that leads tasks in every project and
@@ -244,8 +245,8 @@ export class VecdoBot implements BotWakes {
   #crowdedSince: number | null = null
   /** What the turn of the bot tells it of that. It counts as told once its agent has read it. */
   #tellsOpen: { turnId: string; things: OpenThing[] } | null = null
-  /** The todo list as it was when a turn began, so that no step counts that the bot wrote in the same turn. */
-  #todoAt: { turnId: string; todo: string } | null = null
+  /** The todo list and its goals as they were when a turn began, so that no step counts that the bot wrote in it. */
+  #todoAt: { turnId: string; todo: string; goals: readonly KnownGoal[] } | null = null
   /** Since when the computer is awake, so that a task is not taken for stuck because all of it slept. */
   #awakeSince = 0
   /** When it was last stopped, or everything paused: its goals do not stand still because of that. */
@@ -1044,9 +1045,9 @@ export class VecdoBot implements BotWakes {
    * The user writes to Vecdo Bot. It answers at once, on the login that the engine chooses, by what the user set for it
    * (`BotSettings.worksOn`): the login and model of the message are not looked at, so that a client never makes it work
    * with another model or with a key. What happened meanwhile and was not told yet comes along, and so does what the
-   * user chose from the lists of "@" and "/" (references.ts). `phone`: the phone that they wrote it on, by its name.
+   * user chose from the lists of "@" and "/" (references.ts). `phone`: the phone that they wrote it on.
    */
-  say(params: Omit<Params<'turn.start'>, 'accountId' | 'model'>, phone: string | null = null): Turn {
+  say(params: Omit<Params<'turn.start'>, 'accountId' | 'model'>, phone: OfPhone | null = null): Turn {
     const { chatId } = params
     const known = this.#store.findTurn(params.id) ?? this.#store.findMessage(chatId, params.id)
     if (known) return known
@@ -1401,9 +1402,10 @@ export class VecdoBot implements BotWakes {
   stepBefore(turnId: string, words: string): string | null {
     const same = (text: string) => inLine(text, 400).toLowerCase()
     const wanted = same(words)
-    const todo = this.#todoAt?.turnId === turnId ? this.#todoAt.todo : ''
-    const goals = readTodo(todo).filter(({ title }) => this.#goals.isTheirs(title))
-    const steps = goals.flatMap((goal) => goal.steps.filter(({ ticked }) => !ticked))
+    const { todo, goals } = this.#todoAt?.turnId === turnId ? this.#todoAt : { todo: '', goals: [] }
+    const steps = readTodo(todo).flatMap(({ title, steps: written }) =>
+      written.filter((step) => !step.ticked && isTheirs(this.#store, goals, title, step)),
+    )
     const isIt = (text: string) =>
       same(text) === wanted || (wanted.length >= STEP_LETTERS && same(text).startsWith(wanted))
     return steps.find(({ text, plain }) => isIt(text) || isIt(plain))?.plain ?? null
@@ -1512,9 +1514,15 @@ export class VecdoBot implements BotWakes {
     this.#touch()
   }
 
-  /** It wrote its todo list, in this turn. */
+  /** It wrote its todo list, in this turn. Where they wrote nothing in it, that may be for what stood before it again. */
   wroteTodo(turnId: string): void {
-    this.#goals.wrote(this.notes.todo, this.#now(), { asked: this.#store.userWroteIn(turnId) !== null })
+    const wordsOf = (id: string) => this.#store.readTurn(id).filter(isOwners)
+    const words = wordsOf(turnId)
+    const asked = words.length > 0
+    const said = asked ? words : this.#lastSaid(BOT_LIMITS.said, turnId).flatMap((one) => wordsOf(one.turnId))
+    const phones = [...new Set(said.flatMap((event) => phoneOf(event) ?? []))]
+    const before = this.#todoAt?.turnId === turnId ? this.#todoAt.goals : []
+    this.#goals.wrote(this.notes.todo, this.#now(), { asked, phones, before })
     this.#touch()
   }
 
@@ -2092,7 +2100,7 @@ export class VecdoBot implements BotWakes {
   #begins(turnId: string, { from, asks }: { from: string[]; asks: string[] }): void {
     this.#gate?.reads(turnId, from)
     this.#gate?.shows(turnId, asks)
-    this.#todoAt = { turnId, todo: this.notes.todo }
+    this.#todoAt = { turnId, todo: this.notes.todo, goals: this.#store.getGoals()?.list ?? [] }
   }
 
   #nameOf(chatId: string): string {

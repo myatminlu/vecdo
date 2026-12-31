@@ -25,7 +25,7 @@ import {
   WIDENS_INSTRUCTIONS,
   widensText,
 } from './vecdo-bot-words.ts'
-import { isToAnother, ON_PHONE, TO_ANOTHER, whoseWords } from './whose-words.ts'
+import { asOnPhone, isToAnother, TO_ANOTHER, whoseWords } from './whose-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
@@ -73,7 +73,7 @@ interface Written {
   text: string
 }
 
-/** What they said, or wrote on a phone: it may say no, and proves nothing that they asked for. */
+/** What they said, or wrote on a phone, which it is told of each: it may say no, and proves nothing that they asked for. */
 export type Heard = Written & { onPhone: boolean }
 
 /** What the check says of something that the user may have asked for, and which message of theirs asks for it. */
@@ -325,7 +325,7 @@ export class Checker {
       this.#store.ownerWords(id, WORDS, order?.at).map((word) => {
         const { shown } = whoseWords(typedBy(word), this.#store.wroteBefore(id, word.seq))
         const to = isToAnother(this.#store, { chatId: id, seq: word.seq }, ofTask) ? TO_ANOTHER : ''
-        return { ...word, text: `${word.onPhone ? ON_PHONE : ''}${to}${this.#store.quoted(id, shown)}` }
+        return { ...word, text: to + this.#store.quoted(id, shown) }
       }),
     )
     const parts = apart(said, order?.at ?? null)
@@ -449,7 +449,11 @@ function apart<T extends Heard>(words: readonly T[], from: number | null): (T & 
 /** Whether they wrote it in an app of theirs, where they may ask for something. */
 const isWritten = ({ byVoice, onPhone }: Pick<OwnerWords, 'byVoice' | 'onPhone'>) => !byVoice && !onPhone
 
-const partOf = ({ at, text }: Written): string => `(${clock(at)}) ${withoutSecrets(text).trim()}`
+/** One message as a check reads it. */
+const partOf = ({ at, text, onPhone = false }: Written & { onPhone?: boolean }): string => {
+  const said = withoutSecrets(text).trim()
+  return `(${clock(at)}) ${onPhone ? asOnPhone(said) : said}`
+}
 
 /** The newest messages that fit, each whole, and when they wrote the newest of those that do not. */
 function wholeOf<T extends Written>(words: readonly T[]): { parts: (T & { part: string })[]; unread: number } {

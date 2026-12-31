@@ -21,7 +21,8 @@ const NOW = 1_000_000_000
 
 const by = { accountId: LOGIN, model: 'opus' }
 interface Told {
-  words: { id: string; text: string }[]
+  words: { id: string; at: number; text: string }[]
+  heard: { at: number; text: string; onPhone: boolean }[]
   answered: string | null
   exact: string
   facts: string[]
@@ -410,7 +411,7 @@ test('what they write on a phone asks for nothing that somebody has to want, how
     expect(work, method).not.toHaveBeenCalled()
     const [, told] = later.checked.mock.calls[0] ?? []
     expect(told?.words.map(({ text: words }) => words)).toEqual(['How is it going?'])
-    expect(told).toMatchObject({ heard: [{ text: `[on their phone] ${text}` }] })
+    expect(told).toMatchObject({ heard: [{ text, onPhone: true }] })
   }
   // Without words that the engine knows itself the check was asked, and it said yes.
   expect(asked).toBeGreaterThan(60)
@@ -427,7 +428,7 @@ test('beside words of the app what is written on a phone may only forbid: the ch
   expect(yes.checked.mock.calls[0]?.[1]).toMatchObject({
     ...{
       words: [{ id: TURN, text: 'Would Shop work with full access?' }],
-      heard: [{ text: '[on their phone] yes, do it' }],
+      heard: [{ text: 'yes, do it', onPhone: true }],
     },
   })
   expect(yes.ran).not.toHaveBeenCalled()
@@ -436,7 +437,10 @@ test('beside words of the app what is written on a phone may only forbid: the ch
   const both = setup({ events: [wrote('Call Home “House”'), wrote('No, leave it', PHONE)], before: [no], says: 'no' })
   expect((await refused(both.place.do(both.turn, ASKED.method, ASKED.params))).how).toBe('write')
   expect(both.checked.mock.calls[0]?.[1]).toMatchObject({
-    heard: [{ text: '[on their phone] Not that project, ever.' }, { text: '[on their phone] No, leave it' }],
+    heard: [
+      { text: 'Not that project, ever.', onPhone: true },
+      { text: 'No, leave it', onPhone: true },
+    ],
   })
   // What they write there while the check looks makes it look once more.
   const late = setup({ events: [wrote('Give Shop full access')] })
@@ -481,6 +485,96 @@ test('from a phone they stop and pause everything, also what they lead themselve
       expect(may.why).toContain('what they write there allows nothing')
     }
   expect(work).toHaveBeenCalledTimes(4)
+})
+
+test('no words from a phone take back a stop that they wrote in an app, also in words that the engine does not know', async () => {
+  const ENOUGH = 'That voice thing is enough for today'
+  const LEAVE = 'No, leave it running'
+  const joins = (n: number, text: string, more: object = {}): TurnEvent => ({
+    ...{ type: 'message.added', id: id(n), text },
+    ...more,
+  })
+  const said = (n: number, text: string, onPhone = false) => ({
+    ...{ id: id(n), at: NOW - 100 + n, text, byVoice: false, onPhone },
+  })
+  const woken = wrote('A task finished', { byVecdo: true, woke: { tasks: [] } })
+  /** Wants to pause that task, with a check that goes by the newest words that it is told. What it heard each time. */
+  const pauses = async (parts: Parameters<typeof setup>[0], meanwhile?: TurnEvent) => {
+    const made = setup(parts)
+    const { place, turn, checked, events } = made
+    checked.mockImplementation(async (_, { words, heard }) => {
+      if (meanwhile && !events.includes(meanwhile)) events.push(meanwhile)
+      const newest = [...words, ...heard].toSorted((a, b) => a.at - b.at).at(-1)
+      const asks = newest?.text === LEAVE ? undefined : words.findLast(({ text }) => text === ENOUGH)
+      return { says: asks ? 'yes' : 'no', why: 'By the newest.', from: asks?.id ?? null }
+    })
+    const work = vi.fn()
+    const params = { id: id(41), chatIds: [THEIRS.chat] }
+    const doing = place.do(turn, 'pause.start', params, { work })
+    const [done] = await Promise.allSettled([doing])
+    expect(work).toHaveBeenCalledTimes(done.status === 'fulfilled' ? 1 : 0)
+    const looks = checked.mock.calls.map(([, { words, heard }]) =>
+      [words, heard].map((all) => all.map(({ text }) => text)),
+    )
+    return {
+      ...{ looks, log: made.log },
+      is: done.status === 'fulfilled' ? done.value.because : (done.reason as Error),
+    }
+  }
+  const byApp = (messageId: string) => ({ by: 'words', messageId, at: expect.any(Number), words: ENOUGH })
+
+  // After it, in the same turn: once with all that they wrote, and once with the words of the app alone.
+  const after = await pauses({ events: [wrote(ENOUGH), joins(71, LEAVE, PHONE)] })
+  expect(after).toMatchObject({ is: byApp(TURN), log: [expect.stringContaining(`You asked for it: “${ENOUGH}”.`)] })
+  expect(after.is).not.toHaveProperty('onPhone')
+  expect(after.looks).toEqual([
+    [[ENOUGH, LEAVE], []],
+    [[ENOUGH], []],
+  ])
+  // Before it nothing has to be looked at twice.
+  expect(await pauses({ events: [wrote(LEAVE, PHONE), joins(71, ENOUGH)] })).toMatchObject({
+    ...{ is: byApp(id(71)), looks: [[[LEAVE, ENOUGH], []]] },
+  })
+  // Also when they wrote it in a turn before, and in one in which they write nothing.
+  expect(await pauses({ before: [said(61, ENOUGH)], events: [wrote(LEAVE, PHONE)] })).toMatchObject({
+    ...{
+      is: byApp(id(61)),
+      looks: [
+        [[ENOUGH, LEAVE], []],
+        [[ENOUGH], []],
+      ],
+    },
+  })
+  expect(await pauses({ before: [said(61, ENOUGH), said(62, LEAVE, true)], events: [woken] })).toMatchObject({
+    ...{
+      is: byApp(id(61)),
+      looks: [
+        [[ENOUGH], [LEAVE]],
+        [[ENOUGH], []],
+      ],
+    },
+  })
+  // And while the check looks, which no message from there makes longer.
+  expect(await pauses({ events: [wrote(ENOUGH)] }, joins(71, LEAVE, PHONE))).toMatchObject({
+    ...{ is: byApp(TURN), looks: [[[ENOUGH], []]] },
+  })
+
+  // Their own no in an app counts, as does one from the phone for what was only written there.
+  const refusal = expect.any(NotInTheirPlace)
+  for (const [events, looks, meanwhile] of [
+    [[wrote(ENOUGH), joins(71, LEAVE)], 1],
+    [[wrote(ENOUGH), joins(71, LEAVE), joins(72, LEAVE, PHONE)], 2],
+    [[wrote(ENOUGH, PHONE), joins(71, LEAVE, PHONE)], 1],
+    [[wrote(ENOUGH)], 2, joins(71, LEAVE)],
+    [[wrote(ENOUGH, PHONE)], 2, joins(71, LEAVE, PHONE)],
+  ] as [TurnEvent[], number, TurnEvent?][]) {
+    const no = await pauses({ events }, meanwhile)
+    expect([no.is, no.looks.length], JSON.stringify(events)).toEqual([refusal, looks])
+  }
+  // What does more than stop something, it holds back.
+  const more = setup({ events: [wrote('Call Home “House”'), joins(71, LEAVE, PHONE)], says: 'no' })
+  await refused(more.place.do(more.turn, ASKED.method, ASKED.params))
+  expect(more.checked).toHaveBeenCalledTimes(1)
 })
 
 test('what is left out of a pause is not what it is done to', async () => {

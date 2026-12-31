@@ -232,7 +232,9 @@ class PhoneLine implements Line {
       'phone.say': ({ id, text }) => {
         const { on, chatId } = bot.get()
         if (!on || !chatId) throw new PhoneRefused('invalid', BOT_IS_OFF)
-        bot.say({ id, chatId, text }, this.#phone?.name ?? null)
+        // Without the phone that says it, it would count as written in an app.
+        if (!this.#phone) throw new PhoneRefused('unauthorized', NOT_KNOWN)
+        bot.say({ id, chatId, text }, this.#phone)
         return {}
       },
       'phone.read': ({ seq }) => {

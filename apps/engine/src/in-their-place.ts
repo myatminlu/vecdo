@@ -21,7 +21,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, mayAsk, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
-import { answeredFor, answersTo, ON_PHONE, ownWords, saidSo, type Whose, whoseWords } from './whose-words.ts'
+import { answeredFor, answersTo, ownWords, saidSo, type Whose, whoseWords } from './whose-words.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -52,15 +52,17 @@ import { answeredFor, answersTo, ON_PHONE, ownWords, saidSo, type Whose, whoseWo
 // - Words are used twice. The check is told what was done for them already, and what may not be done again counts only from
 //   the message of this turn.
 // - Somebody else has their phone. What is written there asks for nothing (`mayAsk`), but to stop something. The check
-//   hears it apart, because a no from it counts as any other.
+//   hears it apart, because a no from it counts as any other. But it takes back no stop that they wrote in an app: where
+//   the check finds none beside it, that looks once more at the words of the app alone, and what comes from the phone
+//   meanwhile holds none of them up.
 
 /**
  * Because of what it is done: by the judgment of the bot, or because of a message of the user, written at `at`. `named`:
- * they named each task that it is done to themselves.
+ * they named each task that it is done to themselves. `onPhone`: they wrote it on a phone, which only stops something.
  */
 export type Because =
   | { by: 'itself' }
-  | ({ by: 'words'; messageId: string; at: number; named?: true } & ReturnType<typeof saidSo>)
+  | ({ by: 'words'; messageId: string; at: number; named?: true; onPhone?: true } & ReturnType<typeof saidSo>)
 
 /**
  * What becomes of something that the bot wants to do in the place of the user.
@@ -201,8 +203,14 @@ export class InTheirPlace {
     const wasOn = this.#isOn(this.#thingsIn(params))
     let written = this.#written(turn)
     let may = await this.may(turn, does, params, { before, known })
-    // What was looked at took a while, and they may have written something else since.
-    if (may.how === 'now' && written !== this.#written(turn)) {
+    /** Whether they wrote something else since, which counts more. What comes from a phone holds up no stop of an app. */
+    const wroteSince = (because: Because) => {
+      const now = this.#written(turn)
+      const isOfApp = row.stops === true && because.by === 'words' && !because.onPhone
+      return now.inApp !== written.inApp || (!isOfApp && now.onPhone !== written.onPhone)
+    }
+    // What was looked at took a while.
+    if (may.how === 'now' && wroteSince(may.because)) {
       written = this.#written(turn)
       may = await this.may(turn, does, params, { before, known })
     }
@@ -213,7 +221,7 @@ export class InTheirPlace {
       this.#mayStill(turn, row)
       if (wasOn && !this.#isOn(this.#thingsIn(params))) throw new NotInTheirPlace(CARD)
       if (because.by !== 'words') return
-      if (written !== this.#written(turn)) throw new BotRefused(WROTE_SINCE)
+      if (wroteSince(because)) throw new BotRefused(WROTE_SINCE)
       if (because.at <= this.#oppositeAt(does, params)) throw new NotInTheirPlace(OPPOSITE)
     }
     still()
@@ -299,29 +307,40 @@ export class InTheirPlace {
     const earlier = onlyNow ? [] : this.#standing(turn.chatId).filter(({ id }) => now.every((one) => one.id !== id))
     const said = [...earlier, ...now]
     const asks = (one: Written) => !one.byVoice && (!one.onPhone || (row.stops === true && now.includes(one)))
-    const written = said.filter(asks)
     const onPhone = now.some((one) => one.onPhone)
-    if (written.length === 0) return { how: 'write', why: onPhone ? PHONE_ONLY : onlyNow ? NOT_NOW : NOTHING }
-    const answered = this.#answered(turn, now.findLast(asks))
-    const check = await this.#checker.asked(turn, {
-      words: written.map(({ id, at, shown, own }) => ({ id, at, text: shown, own })),
-      heard: said
-        .filter((one) => !asks(one))
-        .map(({ at, text, shown, onPhone }) => ({ at, text: onPhone ? ON_PHONE + shown : text, onPhone })),
-      answered: answered.text,
-      what: this.#what(does, params),
-      exact: safeJson(params, undefined, canonical),
-      facts: [
-        ...this.#facts(turn, row, this.#thingsIn(params), was),
-        ...(row.takes ? [TO_ITSELF, ...this.#taken(row, params)] : this.#others(things)),
-        ...timesIn(params),
-        ...known,
-        ...answered.facts,
-        ...this.#doneSince(Math.min(...said.map(({ at }) => at))),
-      ],
-    })
-    const from = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
+    if (!said.some(asks)) return { how: 'write', why: onPhone ? PHONE_ONLY : onlyNow ? NOT_NOW : NOTHING }
+    /** The check, with these of their words. `from`: the one of them that asks for it. */
+    const look = async (some: readonly Written[]) => {
+      const written = some.filter(asks)
+      const answered = this.#answered(
+        turn,
+        now.findLast((one) => written.includes(one)),
+      )
+      const check = await this.#checker.asked(turn, {
+        words: written.map(({ id, at, shown, own }) => ({ id, at, text: shown, own })),
+        heard: some
+          .filter((one) => !asks(one))
+          .map(({ at, text, shown, onPhone }) => ({ at, text: onPhone ? shown : text, onPhone })),
+        answered: answered.text,
+        what: this.#what(does, params),
+        exact: safeJson(params, undefined, canonical),
+        facts: [
+          ...this.#facts(turn, row, this.#thingsIn(params), was),
+          ...(row.takes ? [TO_ITSELF, ...this.#taken(row, params)] : this.#others(things)),
+          ...timesIn(params),
+          ...known,
+          ...answered.facts,
+          ...this.#doneSince(Math.min(...some.map(({ at }) => at))),
+        ],
+      })
+      return { check, from: check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined }
+    }
+    const { check, from } = await look(said)
     if (from) return { how: 'now', because: becauseOf(from) }
+    // Nothing that is written on a phone takes back a stop of an app, so that counts by itself too.
+    const inApp = said.filter((one) => !one.onPhone)
+    const stop = row.stops === true && inApp.length < said.length && inApp.some(asks) && (await look(inApp)).from
+    if (stop) return { how: 'now', because: becauseOf(stop) }
     return { how: 'write', why: notSure(row, check, onPhone) }
   }
 
@@ -396,8 +415,10 @@ export class InTheirPlace {
   #isSigned = (messageId: string, text: string): boolean => this.#store.isGranted(wordsSubject(messageId, text))
 
   /** How many messages the user wrote in this turn until now. */
-  #written(turn: Turn): number {
-    return this.#store.eventsOf(turn.id).filter(({ event }) => isOwners(event)).length
+  #written(turn: Turn): { inApp: number; onPhone: number } {
+    const events = this.#store.eventsOf(turn.id).filter(({ event }) => isOwners(event))
+    const inApp = events.filter(({ event }) => mayAsk(event)).length
+    return { inApp, onPhone: events.length - inApp }
   }
 
   /** Whether full permission is on for all of this: in the settings, and turned off in none of its projects. */
@@ -628,7 +649,10 @@ interface Written extends Whose {
   onPhone: boolean
 }
 
-const becauseOf = (one: Written): Because => ({ by: 'words', messageId: one.id, at: one.at, ...saidSo(one) })
+const becauseOf = (one: Written): Because => ({
+  ...{ by: 'words', messageId: one.id, at: one.at, ...(one.onPhone ? { onPhone: true } : {}) },
+  ...saidSo(one),
+})
 /** The words of the user in quotes, and apart from them what of an agent these answer. */
 const inQuotes = ({ words, wordsTo }: ReturnType<typeof saidSo>) =>
   [words, ...(wordsTo ? [wordsTo] : [])].map((one) => `“${inLine(one, 200)}”`).join(', to ')

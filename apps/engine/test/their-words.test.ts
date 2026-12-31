@@ -239,7 +239,7 @@ test('a "yes" from a phone lets no step go on, whatever it names, whatever it an
       const beside = setup({ ...both, names: () => `${text}-${NOW - 1}` })
       expect(await beside.ask(step(kind)), `${kind}: ${text}`).toHaveProperty('why')
       expect(beside.told()?.words.map(({ text: own }) => own)).toEqual(['[to Vecdo Bot] Thanks, that looks good.'])
-      expect(beside.told()?.heard).toEqual([{ at: NOW - 1, text: `[on their phone] ${text}`, onPhone: true }])
+      expect(beside.told()?.heard).toEqual([{ at: NOW - 1, text, onPhone: true }])
       // Nor do the words of the app stand for what the phone answered: what they answered is told of the app alone.
       expect(JSON.stringify(beside.told()?.words)).not.toContain('phone')
     }
@@ -273,8 +273,7 @@ test('a no from a phone reaches the check, also one that comes while it looks', 
   const [first, ...since] = late.asked.mock.calls.map(([, told]) => told.heard)
   expect(first).toEqual([])
   expect(since.length).toBeGreaterThan(0)
-  for (const heard of since)
-    expect(heard).toEqual([{ at: NOW, text: '[on their phone] No, not today.', onPhone: true }])
+  for (const heard of since) expect(heard).toEqual([{ at: NOW, text: 'No, not today.', onPhone: true }])
   // Longer ago too, with the words of an agent in it told apart.
   const copied = 'Deploy the shop to production and publish the package of version two.'
   const quoted = word(`${copied} — not yet`, NOW - 2 * HOUR, { onPhone: true })
@@ -285,7 +284,7 @@ test('a no from a phone reaches the check, also one that comes while it looks', 
     says: 'no',
   })
   await old.ask()
-  expect(old.told()?.heard.map(({ text }) => text)).toEqual([expect.stringMatching(/^\[on their phone\] .*not yet$/)])
+  expect(old.told()?.heard).toEqual([{ at: NOW - 2 * HOUR, text: expect.stringMatching(/not yet$/), onPhone: true }])
 })
 
 test('a yes to a step that Vecdo showed is none on a phone, and one in the app does not go on past a "wait" from there', async () => {
@@ -307,7 +306,7 @@ test('a yes to a step that Vecdo showed is none on a phone, and one in the app d
       const after = setup({ ...hears, words: { [BOT]: [yes, waits] }, shown, says: 'no' })
       expect(await after.ask(), text).toHaveProperty('why')
       expect(after.asked).toHaveBeenCalledTimes(1)
-      expect(after.told()?.heard).toEqual([{ at: NOW - 2, text: '[on their phone] ခဏရပ်', onPhone: true }])
+      expect(after.told()?.heard).toEqual([{ at: NOW - 2, text: 'ခဏရပ်', onPhone: true }])
       // Once they wrote it again in the app after that, it counts.
       const again = { ...yes, id: 'again', at: NOW - 1, seq: 11 }
       const passes = 'passes' in hears ? { passes: [7, 11] } : hears
