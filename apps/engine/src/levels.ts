@@ -69,6 +69,12 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'project.clone': 'work',
   'project.list': 'read',
   'github.repos': 'work',
+  'github.state': 'read',
+  // A sign-in, whose code lets whoever has it sign Vecdo in with an account of their own.
+  'github.connect': 'app',
+  'github.code': 'app',
+  'github.openPage': 'app',
+  'github.stop': 'work',
   'project.rename': 'work',
   'project.repositories': 'work',
   'project.branches': 'read',
@@ -111,6 +117,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'usage.get': 'read',
   'limits.history': 'read',
   'workspace.changes': 'read',
+  'workspace.leftToApply': 'read',
   'workspace.update': 'work',
   'workspace.diff': 'read',
   'workspace.files': 'read',
@@ -153,6 +160,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'chat.unwatch': 'read',
   'turn.start': 'work',
   'folder.describe': 'read',
+  'folder.look': 'read',
   'attachment.read': 'read',
   'turn.stop': 'work',
   // It ends what goes on in a chat, or takes that back, and grants nothing.

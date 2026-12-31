@@ -27,10 +27,10 @@
   color: var(--text-main);
 }
 
-/* The one main action of a screen, like Send: Ember, with text in the colour of the window (docs/brand). */
+/* The one main action of a screen, like Send: Ember, with dark text in both themes (tokens.css). */
 .ember {
   background: var(--brand-ember);
-  color: var(--bg-window);
+  color: var(--on-ember);
 }
 
 .ember:hover:enabled {

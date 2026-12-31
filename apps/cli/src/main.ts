@@ -983,7 +983,13 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const where = home(project.path)
     if (project.git) return console.log(`${where} has git already.`)
     const anyway = options.anyway ?? false
-    const { project: now, left } = await client.request('project.connectGit', { id: project.id, anyway })
+    const { project: now, left, needsAuthor } = await client.request('project.connectGit', { id: project.id, anyway })
+    if (needsAuthor) {
+      console.log('Git writes a name and an email into each commit, and it does not know yours yet. Tell it once:')
+      console.log('  git config --global user.name "Your name"')
+      console.log('  git config --global user.email "you@example.com"')
+      return console.log(dim('Then connect it again: vecdo git connect'))
+    }
     if (!now.git) {
       const workspaces = await client.request('workspace.list', { projectId: project.id })
       console.log(`These tasks have changes that are not in ${where} yet, so it has no git yet:`)

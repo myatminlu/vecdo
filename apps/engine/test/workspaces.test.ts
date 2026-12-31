@@ -1327,6 +1327,17 @@ test('a repository is cloned from its address into a new folder, and becomes a p
   expect(git(path, 'log', '--oneline').split('\n')).toHaveLength(1)
   expect((await client.request('project.clone', { id, url: `file://${repository}`, path })).id).toBe(id) // again
 
+  // The same twice at once, like of a window that connects again meanwhile, is one clone, also where the folder that it
+  // goes into is still to be made.
+  const twice = { id: randomUUID(), url: `file://${repository}`, path: join(place, 'Projects', 'shop') }
+  await expect(client.request('project.clone', { ...twice, id: randomUUID() })).rejects.toThrow(/No folder/)
+  expect(existsSync(join(place, 'Projects'))).toBe(false)
+  const both = [1, 2].map(() => client.request('project.clone', { ...twice, create: true }))
+  expect((await Promise.all(both)).map((made) => [made.id, made.path])).toEqual([
+    [twice.id, twice.path],
+    [twice.id, twice.path],
+  ])
+
   const refused = (url: string, where: string) =>
     client.request('project.clone', { id: randomUUID(), url, path: where })
   await expect(refused('--upload-pack=touch /tmp/x', join(place, 'a'))).rejects.toThrow(

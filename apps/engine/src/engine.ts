@@ -45,8 +45,11 @@ import { EndedPulls } from './ended-pulls.ts'
 import { SaidEnough } from './enough.ts'
 import { notMerged } from './enough-words.ts'
 import { FileFinder } from './find-files.ts'
+import { lookAt } from './folder-look.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
+import { GithubForGit } from './github-git.ts'
+import { GithubSignIn } from './github-sign-in.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import {
   findPrograms,
@@ -77,6 +80,7 @@ import {
   install,
   installsNow,
   needGit,
+  unpacks,
   wasCancelled,
 } from './install.ts'
 import { LateAsks } from './late-asks.ts'
@@ -94,11 +98,13 @@ import { networkProbe, type Online } from './online.ts'
 import { OpenHere } from './open-here.ts'
 import { OwnBranches } from './own-branches.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { findGh, getGh, isOldGh, tidyOwnGhs } from './own-gh.ts'
 import { isOldGit, tidyOwnGits } from './own-git.ts'
 import { OwnMerges } from './own-merges.ts'
+import type { OwnRelease } from './own-programs.ts'
 import { Pauses } from './pauses.ts'
 import { openPhoneDoor, type PhoneDelays, Phones } from './phones.ts'
-import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
+import { foundProgram, realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
@@ -234,8 +240,10 @@ interface Options {
   watchLimits?: boolean
   /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
   maintainClis?: boolean | { idleCheckMs: number }
-  /** The git that the engine gets by itself where a task needs one and there is none (own-git.ts). None in tests. */
+  /** The git that the engine gets where a task needs one and there is none (own-git.ts). None in tests. */
   ownGit?: Pick<Installing, 'git' | 'get' | 'retryMs' | 'free'>
+  /** The GitHub CLI that the engine gets once the user connects GitHub and has none (own-gh.ts). None in tests. */
+  ownGh?: { release: OwnRelease | null } & Pick<Installing, 'get' | 'retryMs' | 'free'>
   /** How often an update of a CLI that waits looks whether its CLI rests now. Shorter in tests. */
   cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
@@ -388,9 +396,10 @@ export async function startEngine(
   // outside every guard.
   keepPrograms(...ownPrograms())
   // The git that the engine runs itself, by its whole path, found before any agent runs. Also the one that Vecdo got
-  // itself on a Windows without one.
+  // itself on a computer without one.
   findPrograms()
   findGit(dataDir)
+  findGh(dataDir)
   // Every PowerShell that it starts, and the CLIs, checks and terminals that it starts, takes the modules of its own,
   // also when a terminal of PowerShell 7 started Vecdo and left its modules first.
   if (process.platform === 'win32') {
@@ -535,8 +544,10 @@ export async function startEngine(
   // What was copied to be looked at before the engine last ended is not used again. It never keeps the engine from
   // starting, whatever was left there.
   await installer.forgetStaged()
-  // Nor an older git that Vecdo got itself, or one that broke off. Now that this engine has the data folder alone.
+  // Nor an older git or GitHub CLI that Vecdo got itself, or one that broke off. Now that this engine has the data
+  // folder alone.
   tidyOwnGits(dataDir)
+  tidyOwnGhs(dataDir)
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
@@ -593,6 +604,17 @@ export async function startEngine(
     waits: (chatId) => goingOn.goesOn(chatId) === 'yes',
   })
   const github = new GitHub(options.githubCommand)
+  const githubCli = () => {
+    const found = foundProgram('gh')
+    return options.githubCommand ?? (found ? [found] : null)
+  }
+  const githubForGit = new GithubForGit({ dataDir, github, command: githubCli })
+  workspaces.useGithub(githubForGit)
+  const { release: ghRelease = null, ...gettingGh } = options.ownGh ?? {}
+  const githubSignIn = new GithubSignIn({
+    ...{ dataDir, github, git: githubForGit, command: githubCli, open: openBrowser },
+    ...{ release: ghRelease, getting: gettingGh },
+  })
   // What waited while something was held goes on: what waited for a limit or was cut off, what is due, and the chats that
   // have news of their tasks. The wake queue after going on, which may have gone on with what a shutdown cut off.
   const released = () => {
@@ -1154,10 +1176,12 @@ export async function startEngine(
   }
   /**
    * Waits until this computer has a git, which every task needs, as the owner decided on 2026-12-26: on a Windows
-   * without one Vecdo gets it by itself, once for all who wait. Fails with why it could not, and what the user can do.
+   * without one Vecdo gets it by itself, once for all who wait. On a Mac only the user begins that, and what needs git
+   * waits for one that comes. Fails with why it could not, and what the user can do.
    */
   const haveGit = async () => {
-    if (options.ownGit?.git && !findGit(dataDir).path) {
+    const { path, getting } = findGit(dataDir)
+    if (options.ownGit?.git && !path && (!options.ownGit.git.from || getting !== null)) {
       const { ok, output, help } = await manageCli({ what: 'git' })
       if (!ok) throw new RequestError('not_found', ['Every task needs Git.', output, help].filter(Boolean).join(' '))
     }
@@ -1167,6 +1191,13 @@ export async function startEngine(
   // One that Vecdo got before comes anew with a Vecdo that has a newer one, for the next start of the engine.
   if (options.ownGit?.git && isOldGit(dataDir, options.ownGit.git)) {
     void manageCli({ what: 'git', update: true }).catch((error) => console.warn('Git could not be updated', error))
+  }
+  if (ghRelease && isOldGh(dataDir, ghRelease)) {
+    const { signal } = stopInstalls
+    void getGh(ghRelease, dataDir, unpacks(signal), { get: fetch, ...gettingGh, signal }).then(
+      ({ ok, output }) => ok || console.warn('The GitHub CLI could not be updated', output),
+      (error) => console.warn('The GitHub CLI could not be updated', error),
+    )
   }
   /** The CLIs with what an update of each waits for, or how its last one ended. */
   const agents = async (params: Params<'agent.list'>): Promise<Result<'agent.list'>> => {
@@ -1276,11 +1307,13 @@ export async function startEngine(
       states,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
-    ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir) },
+    ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir, options.ownGit?.git) },
     installsNow: () => installsNow(dataDir),
     service: options.service ?? noService,
     voice,
     github,
+    githubSignIn,
+    look: (path: string) => lookAt(path, { store, dataDir }),
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
@@ -1448,6 +1481,7 @@ export async function startEngine(
       clearInterval(cleaningUp)
       clearInterval(sweeping)
       stopInstalls.abort()
+      await end('the sign-in to GitHub', githubSignIn.close())
       rmSync(file, { force: true })
       phones?.close()
       await phoneDoor?.close()

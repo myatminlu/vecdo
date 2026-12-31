@@ -94,6 +94,7 @@ import { Moving } from './MovedLine.tsx'
 import { differs, limitMove, saysOfKey } from './moving.ts'
 import { useNames } from './names.ts'
 import { sendingBlocks } from './on-its-way.ts'
+import { PutInFolder } from './PutInFolder.tsx'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
 import { type Place, replyToOf, showLater, shownLater } from './replies.ts'
@@ -1205,6 +1206,14 @@ export function TaskView({
                             throw error
                           }
                         }}
+                      />
+                    )}
+                    {task.workspace.copy && project && !project.computer && !running && chat.lastTurn && (
+                      <PutInFolder
+                        key={chat.lastTurn.id}
+                        client={client}
+                        workspaceId={task.workspace.id}
+                        project={project}
                       />
                     )}
                     <Composer

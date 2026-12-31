@@ -283,6 +283,15 @@
   overflow-wrap: anywhere;
 }
 
+/* Nothing went wrong: it only lacks something that one press gets. */
+.startingError[data-look="asks"] {
+  border-color: var(--line-waiting);
+}
+
+.startingError[data-look="asks"] .startingErrorText {
+  color: var(--text-main);
+}
+
 .startingActions {
   display: flex;
   align-items: center;

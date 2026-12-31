@@ -46,12 +46,15 @@ More: [where your code and your data go](docs/privacy.md), and [questions and an
 
 ## Getting started
 
-You need git and an account for Claude Code, Codex or Antigravity. On a Mac, `xcode-select --install` brings git. On Windows, Vecdo gets it when it is missing.
+You need one account: Claude, ChatGPT or Google. Every task needs git too. Where a Mac has none, Vecdo gets it once you press **Install git**, and on Windows it gets it by itself.
 
 1. Open the [download](#download). On a Mac, drag Vecdo into Applications.
-2. Vecdo looks for the three agents on your computer and installs the missing ones with their official installers. Sign in to one of them.
-3. Choose **Full permission** or **Ask me first**. The screen says what stays yours all the same, and you can change it at any time, for all projects or for one.
-4. Choose the folder of a project, write what should be done and press Enter.
+2. Press the account that you have. Vecdo installs its agent with the official installer when it is missing, and your browser opens for the sign-in. Go on with the next question meanwhile.
+3. Take **Just a folder**, a new one or one that you have, or **With git**, where you search your projects on this computer and on GitHub. GitHub is connected only when you press that, after you read what agents can do there then.
+4. Choose **Full permission** or **Ask me first**, and press **Start**. Neither is chosen beforehand, and the screen says what stays yours all the same. You can change it at any time, for all projects or for one.
+5. Write what should be done and press Enter.
+
+Who uses Claude Code or Codex on this computer already has all of that on one screen. Quit in the middle, and Vecdo goes on where you were.
 
 There is more below, like [Vecdo Bot](#vecdo-bot), which leads tasks in all your projects and is off until you turn it on, [automations](#automations), [skills and MCP servers](#skills-and-mcp-servers), [several accounts](#accounts-and-limits) and [the terminal](#in-the-terminal).
 
@@ -123,8 +126,8 @@ You can also tell Vecdo Bot, like "my disk is full, clean up what is done". With
 
 ## Updates
 
-On first launch, Vecdo checks this computer and installs missing Claude Code, Codex and Antigravity CLIs with their
-official installers. Sign in to the agents you want to use. **Accounts** and **Settings › Accounts** show each CLI's
+On first launch, Vecdo looks at what this computer has, and installs the CLI of the account that you press with its
+official installer when it is missing: nothing before that. **Accounts** and **Settings › Accounts** show each CLI's
 version with **Install** or **Update** where Vecdo can manage it. Vecdo updates supported native installs while idle
 and refreshes the accounts' model lists afterwards. Turn this off under **Settings › Accounts › Automatic CLI
 updates**. For Homebrew, npm and custom paths, use the installer or package manager that owns the binary.

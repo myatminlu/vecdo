@@ -407,7 +407,8 @@ function enclosing(tokens: Token[], at: number): string {
 
 /**
  * Whether the token at `at` is somewhere in what is given to a function that finds a program by its whole path, like
- * `systemProgram(join('a', 'b'))`, or in the list of the programs found when the engine starts.
+ * `systemProgram(join('a', 'b'))`, or that is told that path, like `takeProgram`, or in the list of the programs found
+ * when the engine starts.
  */
 function foundByPath(tokens: Token[], at: number): boolean {
   let depth = 0
@@ -418,7 +419,7 @@ function foundByPath(tokens: Token[], at: number): boolean {
     else if ('([{'.includes(value) && depth-- === 0) {
       depth = 0
       const before = tokens[back - 1]?.value ?? ''
-      if (value === '(' && ['systemProgram', 'foundProgram', 'program'].includes(before)) return true
+      if (value === '(' && ['systemProgram', 'foundProgram', 'takeProgram', 'program'].includes(before)) return true
       if (value === '[' && before === '=' && tokens[back - 2]?.value === 'PROGRAMS') return true
     }
   }

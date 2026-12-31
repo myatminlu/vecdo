@@ -35,6 +35,20 @@
   overflow-y: auto;
 }
 
+/* In the place of the list, while GitHub is not connected. */
+.connect {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 12px;
+}
+
+.connectText {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
 .repo {
   display: flex;
   align-items: center;

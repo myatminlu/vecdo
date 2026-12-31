@@ -131,7 +131,10 @@ const WAYS: Record<Level, { name: string; is: string }> = {
 
 const STEPS: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }
 
-/** How much agents do by themselves: rows of which one is chosen, from the least to the most. */
+/**
+ * How much agents do by themselves: rows of which one is chosen, or none before the user has said it, from the least to
+ * the most.
+ */
 export function Ways<Way extends Level>({
   value,
   among,
@@ -139,7 +142,7 @@ export function Ways<Way extends Level>({
   atOnce = false,
   onChange,
 }: {
-  value: Way
+  value: Way | null
   /** Those that can be chosen here. */
   among: readonly Way[]
   /** Says which one Vecdo recommends, where the user chooses for the first time. */
