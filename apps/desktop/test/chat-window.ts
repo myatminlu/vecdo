@@ -34,6 +34,10 @@ export function partOf(stored: readonly ChatEvent[], until: number, wanted: Want
 
 /** So much later it is than the clock says, so that the tests need not wait for the user to read. */
 let later = 0
+/** The user had the time to read what is there, so that their next press, tick or key is meant for it. */
+export const reads = (): void => {
+  later += MEANT_MS + 1
+}
 
 /** What jsdom has not, for the window to be drawn in it, and a clock for which the user reads before they press. */
 export function fillPage(): void {
@@ -114,7 +118,7 @@ export const botOf = ({ workspace, chat }: Task): VecdoBot =>
     },
   }) as unknown as VecdoBot
 
-const SETTINGS = {
+export const SETTINGS = {
   ...{ autoSwitch: false, review: false, goOnAtReset: false, goOnAfterRestart: true, keepAwake: false },
   ...{ learnPreferences: true, skillsOff: [], reviewer: null, cliPaths: {}, answerAfter: null, lastUsed: {} },
   ...{ modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, cliSetupDone: true },
@@ -248,8 +252,11 @@ export async function openWindow(engine: PlayedEngine) {
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
-  act(() => root.render(createElement(Shell, { client: engine.client })))
-  await settle()
+  const draw = async ({ client }: PlayedEngine) => {
+    act(() => root.render(createElement(Shell, { client })))
+    await settle()
+  }
+  await draw(engine)
   const button = (words: string, within: ParentNode = holder) => {
     const found = [...within.querySelectorAll('button')].find(
       (one) =>
@@ -267,6 +274,8 @@ export async function openWindow(engine: PlayedEngine) {
   }
   return {
     ...{ holder, button, composer, editor },
+    /** The connection ended and is back: the same window over a new one, as the app does it. */
+    connects: draw,
     /** Opens a task from the sidebar, also from the Decision Box there, or the chat of Vecdo Bot. */
     open: async (title: string) => {
       // The tooltip of a row begins with the title of its task, and says below that how it stands.
@@ -283,7 +292,7 @@ export async function openWindow(engine: PlayedEngine) {
       }),
     /** What the user presses after they had the time to read it. */
     press: async (words: string, within?: ParentNode) => {
-      later += MEANT_MS + 1
+      reads()
       act(() => button(words, within).click())
       await act(async () => {})
     },

@@ -257,11 +257,7 @@ test('its row in the sidebar says quietly how much there is, and first what hold
     'asking',
     '1 question of its tasks waits for you · 3 set aside for you',
   ])
-  expect(await row(world({ on: false }, 3).data)).toEqual([
-    'Vecdo BotOff',
-    'off',
-    'Off. Turn it on in Settings › Vecdo Bot.',
-  ])
+  expect(await row(world({ on: false }, 3).data)).toEqual(['Vecdo BotSet up', 'off', 'Off. Set it up to turn it on.'])
   expect(await row(world({}, 0).data)).toEqual(['Vecdo Bot', 'quiet', 'Nothing to do now'])
 })
 

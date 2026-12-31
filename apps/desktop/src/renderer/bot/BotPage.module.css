@@ -176,24 +176,33 @@
   border-radius: 3px;
 }
 
-/* Before it was ever turned on, and while its chat is empty. */
+/* Before it was ever turned on, and while its chat is empty. In a very low window it scrolls. */
 .empty {
+  composes: scrollFade from "../fade.module.css";
   --behind: var(--bg-panel);
   container-type: size;
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 10px;
   min-height: 0;
   padding: 24px;
+  overflow-y: auto;
   text-align: center;
 }
 
 /* In a low window, or over a long question, its character gives its room to the words. */
 @container (max-height: 280px) {
   .character {
+    display: none;
+  }
+}
+
+/* So it does earlier over what one can begin with. */
+@container (max-height: 450px) {
+  .empty[data-firsts] .character {
     display: none;
   }
 }
