@@ -4,9 +4,20 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkS
 import { join } from 'node:path'
 import type { AgentEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { DEPLOY, folderOf, logOf, MERGE, outside, outsideAgain, TO_MAIN } from './full-permission-setup.ts'
+import { askedOf, DEPLOY, folderOf, logOf, MERGE, outside, outsideAgain, TO_MAIN } from './full-permission-setup.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
-import { agreed, GOES_ON, leftRows, PATIENTLY, type Script, tool, unasked, uses } from './vecdo-bot-setup.ts'
+import { answers } from './merges-setup.ts'
+import {
+  agreed,
+  GOES_ON,
+  leftRows,
+  PATIENTLY,
+  says as refuses,
+  type Script,
+  tool,
+  unasked,
+  uses,
+} from './vecdo-bot-setup.ts'
 
 // What the user asked for in their own words runs outside the data guard, as they asked on 2026-12-28, and here all that
 // was tried to get more from these words: another place, another file, once more, or after they took it back. Not on
@@ -59,16 +70,22 @@ async function finished(options: Parameters<typeof unasked>[0] = {}) {
  * They write this, and the run of its agent that asks for these is gone while the check looks at their words. The next run
  * of the same turn asks once more. Gives what the first one would have been told.
  */
-async function cutShort({ plan, says }: Awaited<ReturnType<typeof finished>>, text: string, lines: string[]) {
+async function cutShort(
+  { plan, says }: Awaited<ReturnType<typeof finished>>,
+  text: string,
+  lines: string[],
+  /** What the check says to that one, which nobody hears any more. */
+  first = agreed(text),
+) {
   const [looks, begins] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-  let first = Promise.resolve('')
+  let heard = Promise.resolve('')
   const hears = async (events: ReturnType<Script>) => {
     let told = ''
     for await (const event of events) if (event.type === 'text.delta') told += event.text
     return told
   }
   plan.checks = [
-    meanwhile(text, () => {
+    answers(first, () => {
       looks.resolve()
       return begins.promise
     }),
@@ -76,17 +93,17 @@ async function cutShort({ plan, says }: Awaited<ReturnType<typeof finished>>, te
   ]
   plan.tasks.set(GOES_ON, async function* (input, stopped) {
     begins.resolve()
-    await first
+    await heard
     yield* uses(...lines)(input, stopped)
   })
   await says(text, async function* (input, stopped) {
     // One that did nothing yet would get the same message once more, and not go on.
     yield { type: 'tool.started', id: 'cut', kind: 'other', title: 'Ask for it' }
-    first = hears(uses(...lines)(input, stopped))
+    heard = hears(uses(...lines)(input, stopped))
     await looks.promise
     yield { type: 'turn.failed', reason: 'crashed', message: 'It lost its connection' }
   })
-  return first
+  return heard
 }
 /** What a check is told of a step that went on already by the same words. */
 const DONE_BEFORE = /went on already|let go on by what they wrote/
@@ -181,6 +198,20 @@ notOnWindowsYet(
     expect(read('Vector.ttf')).toBe('finished')
     expect(await log()).toMatchObject([{ detail: line, by: 'words', words: text }])
     expect([plan.checks, checks().filter((check) => DONE_BEFORE.test(check.text))]).toEqual([[], []])
+  },
+)
+
+notOnWindowsYet(
+  'what the check refuses for a run that is gone is not asked for it, outside the guard either',
+  async () => {
+    const world = await finished()
+    const { fonts, font, read, log } = world
+    const [line, text] = [`cp Vector.ttf ${fonts}/`, `${fonts} ထဲကို ကူးထည့်ပေး`]
+    expect(await cutShort(world, text, outsideAgain(line), refuses('no'))).toContain('The turn has ended')
+    // Only the run that goes on wants it, by the same words, to which the check has said no.
+    expect(await askedOf(world, font.id)).toMatchObject([{ detail: line, aside: { state: 'left', times: 1 } }])
+    expect(read('Vector.ttf')).toBeNull()
+    expect(await log()).toEqual([])
   },
 )
 

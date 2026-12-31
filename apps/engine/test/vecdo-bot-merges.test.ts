@@ -1195,9 +1195,7 @@ test('the next pull request of a task that stayed on its branch and only pushed 
   plan.checks.push(says('no'))
   expect(await does(`run ${NEXT} --repo ${REPO} --merge --match-head-commit ${two.head}`)).toContain(SET_ASIDE)
   plan.checks.push(says('yes'))
-  // Its line failed at what it did after the push.
-  const fails = `${push('sizes')} && gh pr create --base main --head sizes --fill — fails: it could not be opened`
-  const three = await opens('sizes', () => [fails], stays)
+  const three = await opens('sizes', () => [push('sizes')], stays)
   expect(await does(`run ${NEXT}`)).toContain('Vecdo has merged pull request #13 into main itself')
   expect(git(path, 'branch', '--show-current')).toBe(first)
   expect(merged().map((call) => [call[2], call.at(-1)])).toEqual([
@@ -1237,21 +1235,22 @@ test('a pull request that the task did not open itself is never its own, whateve
     })
     return does('Ask for each')
   }
-  const [other, address] = [{ with: '1'.repeat(40) }, `https://${REPO}/pull/13`]
   const said = await doesEach(
     () => 'run git push origin HEAD:refs/heads/cart',
     () => 'run git push origin HEAD:refs/heads/late — fails: rejected',
     // It pushed no branch of this name, or not in the moment in which that was made, or somebody else made it, or the
-    // pull request is older. Or its push failed, and what the branch was made with is not of the task.
+    // pull request is older. Or its push did not end well, whatever the branch was made with.
     () => asks('--merge', 'theirs'),
     () => asks('--squash', 'cart', { made: -3_600 }),
     () => asks('--rebase', 'cart', { by: 'you' }),
     () => asks('-m', 'cart', { opened: -5 }),
-    () => asks('-r', 'late', other),
+    () => asks('-r', 'late'),
   )
   expect(said).not.toContain('merged into main already')
-  // The same where its line hides that, or its push went elsewhere. And one that GitHub does not know.
+  // Its push failed or went elsewhere, which its line hides or says, while the branch was made with what is not of the
+  // task. And one that GitHub does not know.
   world.clock.ahead += 11 * MINUTE
+  const [other, address] = [{ with: '1'.repeat(40) }, `https://${REPO}/pull/13`]
   await doesEach(
     () => 'run git push origin HEAD:refs/heads/hidden 2>&1 | tail -3',
     () => 'run git push https://127.0.0.1/me/other.git HEAD:refs/heads/away',

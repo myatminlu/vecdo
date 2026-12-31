@@ -1226,12 +1226,18 @@ const LATER = ['typed after it wrote something else', 'typed there after another
 const mergedAfter = async (
   more: Parameters<typeof setup>[0],
   named: TheirStep['named'] = null,
-  { number = 12, untold = null }: { number?: number; untold?: TheirStep['untold'] } = {},
+  {
+    number = 12,
+    untold = null,
+    into = ['main', 'master'],
+  }: Partial<Pick<TheirStep, 'untold' | 'into'>> & {
+    number?: number
+  } = {},
 ) => {
   const title = 'Merge a pull request?'
   const line = `gh pr merge ${number} --merge --match-head-commit 0123abc`
   const { ask, told, asked } = setup(more)
-  const answer = await ask(step('main', { line, named, untold, title, titles: [title] }))
+  const answer = await ask(step('main', { line, named, untold, into, title, titles: [title] }))
   const why = answer && 'why' in answer ? answer.why : ''
   return { goes: answer !== null && 'words' in answer, answer, why, told: told(), isAsked: asked.mock.calls.length > 0 }
 }
@@ -1363,12 +1369,62 @@ test('what an agent asked in words of its own may leave out what matters of a me
   // What the engine knows of it is named only where it is so, and nothing stands against a question that is plain.
   const way = WAYS['a point of its answer'] ?? (() => ({}))
   const worded = way('PR #12 (စာလုံးပေါင်း ပြင်တာ) ကို main ထဲ merge လုပ်မလား?', 'yes')
-  for (const untold of ['that something goes live with it', 'that it goes into "production"']) {
-    expect(await factsAfter(worded, null, { untold })).toContain(
+  for (const [untold, into] of [
+    ['that something may go live with it', ['main', 'master']],
+    ['that it goes into "production"', ['production']],
+  ] as const) {
+    expect(await factsAfter(worded, null, { untold, into })).toContain(
       `that does not say ${untold}, or makes less of it than`,
     )
-    expect(await factsAfter(way(plain, 'yes'), null, { untold })).not.toContain('the owner was not told of that')
+    const open = way('PR #12 ကို merge လုပ်မလား?', 'yes')
+    expect(await factsAfter(open, null, { untold, into })).not.toContain('the owner was not told of that')
   }
+})
+
+test('a question that names another branch than that into which it goes was about another merge', async () => {
+  const notThere = (branch: string) =>
+    `The owner agreed to a merge of it into ${branch}, as an agent had asked, and it does not go there: the owner was not told of that.`
+  const asks = (branch: string, also = '') => `PR #12 ကို ${branch} ထဲ merge လုပ်မလား?${also}`
+  const heard = async (given: Parameters<typeof mergedAfter>[0], into: readonly string[]) => {
+    const { told, goes } = await mergedAfter(given, null, { into, untold: 'that something may go live with it' })
+    return { facts: told?.facts.join('\n') ?? '', goes }
+  }
+  for (const [name, way] of Object.entries(WAYS))
+    for (const [branch, into] of [
+      ['main', ['production']],
+      ['main', ['dev']],
+      ['dev', ['main', 'master']],
+    ] as const) {
+      const { facts, goes } = await heard(way(asks(branch), 'yes'), into)
+      // The check decides, and hears of no agreement to this merge.
+      expect(goes, name).toBe(true)
+      expect(facts, `${name}: ${branch} and not ${into}`).toContain(notThere(branch))
+      expect(facts, name).not.toContain(agreedTo(12))
+    }
+  const way = WAYS['a point of its answer'] ?? (() => ({}))
+  // Where nobody knows into which it goes, it may be another one, and the check hears no more than that.
+  const unknown = await heard(way(asks('main'), 'yes'), [])
+  expect(unknown.facts).toContain('Where the owner only agreed to what an agent had asked about this merge')
+  expect(unknown.facts).not.toContain('it does not go there')
+  expect(unknown.facts).not.toContain(agreedTo(12))
+  for (const [branch, into] of [
+    ['main', ['main', 'master']],
+    ['master', ['main', 'master']],
+    ['dev', ['dev']],
+  ] as const) {
+    const { facts } = await heard(way(asks(branch), 'yes'), into)
+    expect(facts, branch).toContain(`${agreedTo(12)} into ${branch}`)
+    expect(facts, branch).not.toContain('the owner was not told of that')
+  }
+  // Asked once more with the right one, that is what they agreed to.
+  const reply = { chatId: CHAT, seq: 2, who: 'agent', task: null, at: NOW - HOUR / 2, text: asks('main') }
+  const words = [word('yes', NOW - HOUR, { seq: 1 }), word('yes', NOW - MINUTE, { seq: 3 })]
+  const { facts } = await heard(
+    { words: { [CHAT]: words }, said: { [CHAT]: [asks('dev')] }, quotes: { [`${CHAT} 3`]: { ...reply, part: false } } },
+    ['main', 'master'],
+  )
+  expect(facts).toContain(`${agreedTo(12)} into main`)
+  expect(facts).not.toContain('the owner was not told of that')
 })
 
 test('that Vecdo showed the merge to them later makes a yes to a lesser question no yes to all of it', async () => {

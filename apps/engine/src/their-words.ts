@@ -166,8 +166,13 @@ export interface TheirStep {
   facts?: readonly string[]
   /** Of a merge that is not of the task's own pull request: only words that name that one count (their-merges.ts). */
   named?: NamedPull | null
-  /** Of a merge, what a question about it may have left out: that something goes live, or into which branch it goes. */
+  /** Of a merge, what a question about it may have left out: that something may go live, or into which branch it goes. */
   untold?: string | null
+  /**
+   * Of a merge, what the branch is called into which it goes: a question that names another one was about another merge,
+   * and so may be each that names one where this is not known.
+   */
+  into?: readonly string[]
   /** Of a merge, what came to it after they wrote something at these times, for the check. `null`: nothing did. */
   since?: ((times: readonly number[]) => Promise<string | null>) | null
   /** Their order to finish everything covers it, as standing-order.ts found. */
@@ -950,12 +955,16 @@ export class TheirWords {
     const set = this.setBefore(chatId, step)
     const byNumber = written.filter((one) => !one.isShown && counts.only?.isBare(one)).map(({ at }) => clock(at))
     const merges = step.named?.repo ? null : pullOf(step.line)
+    const { into = [], untold = null } = step
     // A question with nothing in it but whether that one is merged makes nothing less than it is.
     const answers = written.flatMap(({ exchanges }) => exchanges.filter(({ asked }) => asked.length > 0))
     const agreed = answers
       .flatMap((one) => mergesAgreed({ ...one, after: undefined }) ?? [])
       .filter(({ pulls }) => merges !== null && pulls.includes(merges))
-    const isTold = answers.length === 0 || agreed.some(({ isAlone }) => isAlone)
+    const meant = agreed.filter((one) => isInto(one, into))
+    const isTold = answers.length === 0 || meant.some(({ isAlone }) => isAlone)
+    const isKnown = meant.length === 0 && into.length > 0
+    const elsewhere = (isKnown && agreed.at(-1)?.branches.find((branch) => !into.includes(branch))) || null
     const isShown = written.some((one) => one.isShown)
     return [
       `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
@@ -991,10 +1000,10 @@ export class TheirWords {
             `In the message of ${byNumber.join(', ')} the owner wrote only the number of this pull request, and not that it is one. The answer is "yes" only when it is plain that they meant exactly this pull request.`,
           ]
         : []),
-      ...(merges === null ? [] : written.flatMap((one) => agreedFacts(one, merges))),
+      ...(merges === null ? [] : written.flatMap((one) => agreedFacts(one, merges, into))),
       ...(mergeOf(step.line) === null || isTold
         ? []
-        : [notTold({ isAgreed: agreed.length > 0, untold: step.untold ?? null, isShown })]),
+        : [notTold({ isAgreed: meant.length > 0, elsewhere, untold, isShown })]),
       ...(unnamed.length > 0
         ? [
             `The owner's newest words do not name these parts of the step, which are not the task's own: ${unsaid.join(', ')}${more > 0 ? `, and ${more} more` : ''}. The answer is "yes" only when it is plain that they meant exactly these.`,
@@ -1424,18 +1433,24 @@ function standsAlone(text: string, number: string): boolean {
   )
 }
 
+/** Whether a question about a merge names no other branch than the one into which that goes (`TheirStep.into`). */
+const isInto = ({ branches }: { branches: readonly string[] }, into: readonly string[]): boolean =>
+  branches.every((branch) => into.includes(branch))
+
 /**
  * What a check is told of a merge where they agreed to something that an agent had put in words of its own: these may
  * leave out what matters most (`untold`), and what the engine knows of the merge they had not before them. `isAgreed`:
- * the question itself was plain, and more stood beside it. `isShown`: Vecdo told them all of it later, and what they wrote
- * after that may be about it, or about something else.
+ * the question itself was plain, and more stood beside it. `elsewhere`: it named this branch, into which it does not go.
+ * `isShown`: Vecdo told them all of it later, and what they wrote after that may be about it, or about something else.
  */
 const notTold = ({
   isAgreed,
+  elsewhere,
   untold,
   isShown,
 }: {
   isAgreed: boolean
+  elsewhere: string | null
   untold: string | null
   isShown: boolean
 }): string => {
@@ -1447,12 +1462,16 @@ const notTold = ({
   const last = isShown
     ? `${live}, or a yes to this step that they wrote after Vecdo had shown it to them`
     : `or ${live}`
-  return `Where ${where}, the owner was not told of that. The answer is then "yes" only when other words of theirs are enough by themselves, like an order to merge it that they wrote themselves, ${last}.`
+  const what =
+    elsewhere === null
+      ? `Where ${where}, the owner was not told of that.`
+      : `The owner agreed to a merge of it into ${elsewhere}, as an agent had asked, and it does not go there: the owner was not told of that.`
+  return `${what} The answer is then "yes" only when other words of theirs are enough by themselves, like an order to merge it that they wrote themselves, ${last}.`
 }
 
 /** What a check is told of a message that agreed to what an agent had asked, for the merge of a pull request. */
-function agreedFacts({ at, exchanges }: Said, pull: number): string[] {
-  const agreed = exchanges.map(mergesAgreed).find((one) => one?.pulls.includes(pull))
+function agreedFacts({ at, exchanges }: Said, pull: number, into: readonly string[]): string[] {
+  const agreed = exchanges.map(mergesAgreed).find((one) => one?.pulls.includes(pull) && isInto(one, into))
   const after = exchanges.flatMap((one) => one.after ?? [])
   return [
     ...(agreed

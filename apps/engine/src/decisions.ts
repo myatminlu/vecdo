@@ -421,9 +421,13 @@ export class Decisions {
    * Keeps what a command takes away and proves the copy, right before it runs, because nobody is asked about it, and says
    * so in the chat with Undo. Without a proof it says why, and nothing may run by it.
    */
-  async #keepFirst(turn: Turn, backups: Backups, goes: Goes, taking: Taking) {
+  async #keepFirst(turn: Turn, backups: Backups, goes: Goes, taking: Taking, isThere: () => boolean) {
     const made = await this.#keepSilently(turn, backups, goes, taking)
-    if ('backup' in made) this.#kept(turn, made.backup, false)
+    if ('backup' in made) {
+      // The next run that wants the same uses the copy, and it is told then.
+      this.#mustRun(turn, isThere)
+      this.#kept(turn, made.backup, false)
+    }
     return made
   }
 
@@ -808,7 +812,7 @@ export class Decisions {
     // database that is asked about, but with full permission, where all that can be kept goes on so.
     const goesOn = fate ? fate.does === 'kept' : ofGit && !this.#store.getSettings().askBefore.backedUp
     if (backups && goes && goesOn && PASSES_HERE) {
-      const made = await this.#keepFirst(turn, backups, goes, taking)
+      const made = await this.#keepFirst(turn, backups, goes, taking, isThere)
       if ('backup' in made) return letRun(false, goes, made.backup)
       // Nothing of it is there, so nothing goes. Without full permission it is asked as before.
       if (fate && 'nothing' in made) return letRun(false, goes)
@@ -888,6 +892,7 @@ export class Decisions {
             facts: [...(step.facts ?? []), ...more],
             named: merge?.named ?? null,
             untold: merge?.untold ?? null,
+            into: merge?.into ?? [],
             since: merge?.since ?? null,
             warns,
             isThere,
@@ -951,6 +956,8 @@ export class Decisions {
     // of it: it would go on without a proof.
     if (this.#others(taken, goes).length > 0) parts.push({ category: 'data', kept: true })
     try {
+      // What is told in place of a question nobody would hear any more, and the next run would not be told it (`runEnded`).
+      if (!isThere()) throw new TurnEnded()
       const permission = await this.#ask(turn, { ...decision, backup }, rules, {
         ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped, scripts, stays: stays !== null },
         ...(ran?.isUnseen ? { cut: true } : {}),
@@ -1550,6 +1557,7 @@ export class Decisions {
     const lesson = { asked, folder: null, tried, dropped }
     if (goes) this.#taken.set(id, { goes, taking })
     try {
+      if (!isThere()) throw new TurnEnded()
       const answer = await this.#wait(turn, { ...decision, options, multiple: false }, parts, id, lesson, theirs)
       const byBot = this.#store.getDecision(id).byBot === true
       const proven = await this.#provenOf(id)
@@ -1611,10 +1619,10 @@ export class Decisions {
       if ('backup' in made && !made.again) await backups.drop(made.backup.id)
       return critical('outside', STARTS_MORE)
     }
-    if (kept) this.#kept(turn, kept, false)
     await this.#local?.before(turn.chatId, reached, taken)
     const databases = await this.#keepDatabases(turn, line.detail, taken, goes)
     this.#mustRun(turn, isThere)
+    if (kept) this.#kept(turn, kept, false)
     // One row for the whole line, of the question that it would have been: where it runs.
     const by = words === undefined ? 'fullPermission' : 'words'
     const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by, unread: undefined }
@@ -1799,6 +1807,7 @@ export class Decisions {
     const decision = { category: 'data' as const, title, detail, about: aboutOf(why), trash: largestFirst }
     const id = randomUUID()
     const parts: Part[] = [{ category: 'data', why: theirs?.why }]
+    if (!isThere()) throw new TurnEnded()
     const answer = await orJudgedAgain(
       this.#wait(turn, { ...decision, options, multiple: false }, parts, id, null, theirs),
     )
@@ -1920,9 +1929,11 @@ export class Decisions {
     const asked =
       merge ?? (step && (await this.#words?.ask(turn, rights ? { ...step, facts: [...facts, rights], warns } : step)))
     const words = asked && 'words' in asked ? asked : undefined
+    // Nothing is let go or asked for a run that is gone, as with a command.
+    if (!isThere()) throw new TurnEnded()
     if (theirs && words === undefined) theirs = withWarns(theirs, warns)
     if (theirs && step) theirs = { ...theirs, by: merge || how.cut ? 'agent' : doneByOf(theirs, step, []) }
-    if (words !== undefined) this.#mustRun(turn, isThere)
+    if (words !== undefined) this.#mustRun(turn)
     else if (asked && 'why' in asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
     if (given || (full && (!theirs || words !== undefined))) {
       const by = given ? PASSED_BY[given.by] : words !== undefined ? 'words' : 'fullPermission'

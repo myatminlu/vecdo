@@ -165,6 +165,14 @@ export const uses = (...lines: string[]): Script =>
     yield { type: 'turn.finished' }
   }
 
+/** How the run of a CLI ends that is cut off: Vecdo goes on with another one in the same turn (`GOES_ON`). */
+const LOST: AgentEvent = { type: 'turn.failed', reason: 'crashed', message: 'It lost its connection' }
+/** An agent that does all these, and is cut off right after it heard what became of the last one. */
+export const cutAfter = (...lines: string[]): Script =>
+  async function* (input, stopped) {
+    for await (const event of uses(...lines)(input, stopped)) yield event.type === 'turn.finished' ? LOST : event
+  }
+
 /** An agent that asks for this line and is cut off, once this is over, and what came of its question in the end. */
 export function cutOff(line: () => string, until: () => unknown) {
   const asked = { heard: Promise.resolve('Nothing was asked yet.') }
@@ -175,7 +183,7 @@ export function cutOff(line: () => string, until: () => unknown) {
       (error: Error) => error.message,
     )
     await until()
-    yield { type: 'turn.failed', reason: 'crashed', message: 'It lost its connection' }
+    yield LOST
   }
   return { asked, script }
 }

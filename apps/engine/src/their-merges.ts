@@ -21,7 +21,7 @@ import type { Workspaces } from './workspaces.ts'
 // thing in the moment of the merge than in that of the look. So before the words are looked at:
 //
 // - The line has to say all of the merge: the number, the way and the newest commit in full, which GitHub compares once
-//   more in the moment of the merge. Its agent is told the whole line where it says less, once in a turn.
+//   more in the moment of the merge. Its agent is told the whole line where it says less, once in a run.
 // - The engine asks GitHub what that is, and the check hears it from there: whose it is, where it comes from and goes to,
 //   when it was opened, how its checks stand and whether something goes live with it.
 // - Words that name no pull request are about the task's own. One of somebody else has to be named.
@@ -54,10 +54,12 @@ export type MergeLook =
       /** What the user has to know before they say yes: whose it is, where it goes, what goes live, what failed. */
       warns: string[]
       /**
-       * What matters most of it, and a question of an agent may have left out: that something goes live with it, or into
+       * What matters most of it, and a question of an agent may have left out: that something may go live with it, or into
        * which other branch than the main one it goes, of which nobody knows that. `null`: neither.
        */
       untold: string | null
+      /** What the branch is called into which it goes. */
+      into: string[]
       /** It cannot be merged as it stands, whatever they say. */
       stops: boolean
       /** What came to it after the owner wrote something at these times, for the check. `null`: nothing did. */
@@ -67,6 +69,8 @@ export type MergeLook =
     }
 
 const NOT_WHOLE = 'Its line does not say exactly what it merges.'
+/** The main branch, where it is called one of these, people call either. */
+const MAINS = ['main', 'master']
 /** How many of the commits that came since they wrote the check reads. */
 const SHOWN = 10
 /** The address of a pull request, as `gh pr merge` takes it. */
@@ -275,9 +279,11 @@ export class TheirMerges {
     ].filter((one) => typeof one === 'string')
     const isLive = live !== null && live.why !== null
     const elsewhere = live ? null : `that it goes into ${JSON.stringify(base)}`
-    const untold = isLive ? 'that something goes live with it' : elsewhere
+    const untold = isLive ? 'that something may go live with it' : elsewhere
+    const isMain = pr.baseRefName === defaultBranch && MAINS.includes(defaultBranch)
+    const goesInto = isMain ? MAINS : [pr.baseRefName]
     const since = (times: readonly number[]) => this.#since(repo, pr, now, times)
-    return { facts, named, warns, untold, stops: bad?.stops === true, still, since }
+    return { facts, named, warns, untold, into: goesInto, stops: bad?.stops === true, still, since }
   }
 
   /** What came to a pull request after the owner wrote something at these times (`MergeLook`). */

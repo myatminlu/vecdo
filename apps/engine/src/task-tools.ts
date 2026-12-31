@@ -1254,6 +1254,7 @@ export class TaskTools {
   async #outsideGuard(caller: Caller, command: string, why: string, noGuard: boolean): Promise<string> {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
+    const isThere = this.#decisions.whileThere(caller.turn)
     const project = this.#store.getProject(caller.projectId)
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
     const { path } = this.#store.getWorkspace(workspaceId)
@@ -1284,7 +1285,7 @@ export class TaskTools {
       if (waits) throw new Refused(waits)
       const tries = (asks: boolean) => this.#runner.tries(caller.turn, command, shell, asks)
       // One question for the whole line, which also names what else in it is asked, like a forced push.
-      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries)
+      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries, isThere)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
       used = answer.used
@@ -1302,7 +1303,8 @@ export class TaskTools {
       }
     } else {
       // Full access asks nothing else, but deleting data and rewriting the history of git are still asked, here too.
-      const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
+      const asks = [caller.turn, command, folders, undefined, why, null, 'sh', false, isThere] as const
+      const permission = await this.#decisions.permit(...asks)
       if (!permission.allowed) throw new Refused(permission.message)
       told = permission.told ?? []
       used = permission.used ?? []
@@ -1356,8 +1358,9 @@ export class TaskTools {
       .filter((reason) => reason !== null)
     if (refused.length > 0) throw new Refused(`Nothing went to the ${TRASH}. ${refused.join('. ')}.`)
     const whole = [...new Set(paths.flatMap((path) => trashPath(path, home) ?? []))]
+    const isThere = this.#decisions.whileThere(caller.turn)
     const items = await measure(whole)
-    const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home)
+    const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home, isThere)
     if ('refused' in answer) throw new Refused(answer.refused)
     const failed = await move(answer.chosen)
     this.#store.endAside(answer.used ?? [], failed.length === 0 ? 'well' : 'failed')

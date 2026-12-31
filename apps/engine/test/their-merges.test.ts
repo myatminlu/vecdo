@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
+import { Merging } from '../src/merging.ts'
 import { TheirMerges } from '../src/their-merges.ts'
 import { TheirWords } from '../src/their-words.ts'
 import { clock } from '../src/vecdo-bot-board.ts'
@@ -140,7 +141,7 @@ test('the check hears from GitHub what it merges, and never from the line or its
   // What Vecdo cannot tell is said, also to the user, and a question that they answered may have left it out.
   expect(live).toBe('Vecdo could not find out whether something goes live with it.')
   expect(look.warns).toEqual([live, expect.stringContaining('test')])
-  expect(look.untold).toBe('that something goes live with it')
+  expect(look.untold).toBe('that something may go live with it')
 })
 
 test('of one into another branch than the main one the user is told which, and that nobody knows what goes live', async () => {
@@ -153,6 +154,23 @@ test('of one into another branch than the main one the user is told which, and t
   expect(look.untold).toBe('that it goes into "production"')
 })
 
+test('the main branch may be called by either of its two names, and every other branch by its own only', async () => {
+  const into = async (base: string, defaultBranch: string) => {
+    const { look, github } = setup({
+      pr: pull({ baseRefName: base, main: { name: defaultBranch, tip: 'b'.repeat(40) } }),
+    })
+    github.repository.mockResolvedValue({ defaultBranch, methods: ['merge'] })
+    const looked = await look()
+    return 'facts' in looked ? looked.into : looked
+  }
+  expect(await into('main', 'main')).toEqual(['main', 'master'])
+  expect(await into('master', 'master')).toEqual(['main', 'master'])
+  expect(await into('dev', 'dev')).toEqual(['dev'])
+  // Beside another main branch these are branches like any other.
+  expect(await into('main', 'dev')).toEqual(['main'])
+  expect(await into('master', 'main')).toEqual(['master'])
+})
+
 test('the pull request of a task stays its own while its folder has more, and that makes no other one its own', async () => {
   const named = async (number: number) => {
     const fix = { kind: 'fix', merge: null, why: 'Not everything is committed.', work: 'Commit it.', number }
@@ -161,6 +179,35 @@ test('the pull request of a task stays its own while its folder has more, and th
   }
   expect(await named(12)).toBeNull()
   expect(await named(11)).toEqual({ number: 12, repo: null })
+})
+
+test('what a task has to do before its merge names the pull request only where its folder has all of that', async () => {
+  const find = ({ clean = true, head = HEAD, has = [HEAD] as string[] } = {}) => {
+    const { github } = setup()
+    const merging = new Merging({
+      store: {
+        getChat: () => ({ workspaceId: 'w' }),
+        getWorkspace: () => ({ branch: 'vecdo/shop', copy: false, repositories: [] }),
+      },
+      workspaces: {
+        origin: async () => `git@github.com:${REPO}.git`,
+        committed: async () => ({ head, clean }),
+        contains: async (_workspaceId: string, commit: string) => has.includes(commit),
+      },
+      ...{ github, ownBranches: { standsOn: async () => null } },
+    } as never)
+    return merging.find(TURN, 12)
+  }
+  expect(await find()).toMatchObject({ kind: 'found', pr: { number: 12 } })
+  const more = { head: NEWER, has: [HEAD, NEWER] }
+  for (const own of [{ clean: false }, more, { ...more, clean: false }])
+    expect(await find(own)).toMatchObject({ kind: 'fix', number: 12 })
+  // Somebody else pushed something onto its branch.
+  const less = { head: NEWER, has: [NEWER] }
+  const uncommitted = await find({ ...less, clean: false })
+  expect(uncommitted).toMatchObject({ kind: 'fix', why: 'Not everything is committed.', commit: NEWER })
+  expect(uncommitted).not.toHaveProperty('number')
+  expect(await find(less)).toMatchObject({ kind: 'left', why: expect.stringContaining('that the task does not have') })
 })
 
 test('how the main branch stands is told for a merge that they tied to it, and only for one into it', async () => {

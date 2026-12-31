@@ -23,7 +23,7 @@ export type Merged = { kind: 'merged'; merge: DeciderMerge } | NotMerged
 export type NotMerged =
   /**
    * Not yet: the agent fixes what `work` says first, and the Decider decides again at the end of its turn. `commit`: what
-   * it was looked at on. `number`: the pull request of the task that it is about, of which only its folder has more.
+   * it was looked at on. `number`: the pull request of the task that it is about, where its folder has all of that.
    */
   | { kind: 'fix'; merge: DeciderMerge | null; why: string; work: string; commit?: string; number?: number }
   /** The user decides, for `why`. `done`: this one is merged already, so there is nothing to decide, and `work` says so. */
@@ -233,16 +233,15 @@ export class Merging {
     if (pr.isDraft) return left(`Pull request #${pr.number} is a draft.`)
     // What is merged has to be what is checked: everything committed, and pushed as it is.
     const { head, clean } = await this.#workspaces.committed(workspaceId)
+    const isSame = pr.headRefOid === head
+    const hasAll = isSame || (await this.#workspaces.contains(workspaceId, pr.headRefOid))
     const fix = (why: string, work: string): NotMerged => ({
-      ...{ kind: 'fix', why, work, merge: null },
-      ...{ commit: head, number: pr.number },
+      ...{ kind: 'fix', why, work, merge: null, commit: head },
+      ...(hasAll && { number: pr.number }),
     })
     if (!clean) return fix('Not everything is committed.', COMMIT_FIRST)
-    if (pr.headRefOid !== head) {
-      if (await this.#workspaces.contains(workspaceId, pr.headRefOid))
-        return fix('The newest commits are not pushed.', PUSH_FIRST)
-      return left(`Pull request #${pr.number} has commits that the task does not have.`)
-    }
+    if (!hasAll) return left(`Pull request #${pr.number} has commits that the task does not have.`)
+    if (!isSame) return fix('The newest commits are not pushed.', PUSH_FIRST)
     return { kind: 'found', repo, pr, login, branch, base, head, methods }
   }
 

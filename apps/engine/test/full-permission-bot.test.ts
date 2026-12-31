@@ -21,7 +21,9 @@ import {
 } from './full-permission-setup.ts'
 import {
   afterTurns,
+  cutAfter,
   DAY,
+  GOES_ON,
   hands,
   isLeft,
   LEFT_OUT,
@@ -194,6 +196,19 @@ test('a task of its own is told once in a turn how it goes without the user', as
     ...['own', 'left', 'plain', 'left'],
   ])
   expect(await world.log('way')).toHaveLength(2)
+})
+
+test('one that was cut off is told it again in the run that goes on, once', async () => {
+  const world = await withBot()
+  const { plan, led, has } = world
+  plan.tasks.set('Push it', cutAfter(`run ${TO_MAIN}`))
+  plan.tasks.set(GOES_ON, uses(`run ${TO_MAIN}`, `run ${TO_MAIN}`))
+  const shop = await led('Shop', 'Push it')
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), 'Push only the branch of this task')).toBe(2)
+  expect((await askedOf(world, shop.id)).map(({ bot, aside }) => bot?.way ?? aside?.state)).toEqual([
+    ...['own', 'own', 'left'],
+  ])
 })
 
 test('one that wants too much is paused by itself, and the bot works on with the others', async () => {

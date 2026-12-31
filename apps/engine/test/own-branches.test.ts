@@ -242,7 +242,7 @@ test('a line that does not say how its push ended counts only where the branch w
   expect(await says(own)).toEqual([false])
 })
 
-test('what a task ran at a moment is each command of it that had begun by then, however it ended, and none that was left out', () => {
+test('what a task ran at a moment is each command of it that had begun by then, and ended well after it', () => {
   let now = new Date(2026, 11, 31, 12).getTime()
   vi.spyOn(Date, 'now').mockImplementation(() => now)
   onTestFinished(() => void vi.restoreAllMocks())
@@ -275,9 +275,9 @@ test('what a task ran at a moment is each command of it that had begun by then, 
   ends(one, 'a')
   now += 30 * SECOND
   begins(one, 'a', 'git push')
-  begins(one, 'b', 'failed')
+  begins(one, 'b', 'failed, or the user said no to it')
   begins(one, 'c', 'shop.ts', 'edit')
-  begins(one, 'd', 'never ends')
+  begins(one, 'd', 'never ends, like after Stop')
   begins(one, 'e', 'left out')
   begins(two, 'a', 'beside it')
   begins(other, 'a', 'of another task')
@@ -291,9 +291,9 @@ test('what a task ran at a moment is each command of it that had begun by then, 
   for (const id of ['a', 'b']) ends(two, id)
   ends(other, 'a')
   const ran = (from: number, until: number) => store.ranBetween(own.workspaceId, from, until).toSorted()
-  const all = ['beside it', 'failed', 'git push', 'never ends']
-  expect(ran(at, at)).toEqual(all)
-  expect(ran(at - 60 * SECOND, at)).toEqual([...all, 'over before'])
-  expect(ran(at, at + 60 * SECOND)).toEqual(['began after', ...all])
-  expect(ran(at + 60 * SECOND, at + 90 * SECOND)).toEqual(['never ends'])
+  // Of one that did not end well its end does not say whether it ran at all.
+  expect(ran(at, at)).toEqual(['beside it', 'git push'])
+  expect(ran(at - 60 * SECOND, at)).toEqual(['beside it', 'git push', 'over before'])
+  expect(ran(at, at + 60 * SECOND)).toEqual(['began after', 'beside it', 'git push'])
+  expect(ran(at + 60 * SECOND, at + 90 * SECOND)).toEqual([])
 })

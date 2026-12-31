@@ -40,13 +40,13 @@ export function refusedByBot(why: string | null): string {
 }
 
 /**
- * How tasks were told to do something in another way first, for which nobody has to be asked: once in a turn for each, and
- * once more after the run of its agent ended, because nobody may have read what that was told last.
+ * How tasks were told to do something in another way first, for which nobody has to be asked: once in a run of their agent
+ * for each, because a run that is cut off may not have read what it was told last.
  */
 export class WaysTold {
   readonly #told = new Map<string, Set<Way>>()
 
-  /** Whether a task was told so already in this turn, which this only looks at. */
+  /** Whether the agent of a turn was told so already, which this only looks at. */
   has(turnId: string, way: Way): boolean {
     return this.#told.get(turnId)?.has(way) === true
   }
@@ -56,7 +56,7 @@ export class WaysTold {
     this.#told.delete(turnId)
   }
 
-  /** Whether a task was not told so yet in this turn. It is from now on. */
+  /** Whether the agent of a turn was not told so yet. It is from now on. */
   isNew(turnId: string, way: Way | null): boolean {
     if (!way) return false
     const told = this.#told.get(turnId) ?? new Set()

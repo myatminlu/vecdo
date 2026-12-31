@@ -8,7 +8,7 @@ import { count } from './vecdo-bot-lines.ts'
 
 // What becomes of what only the user decides, in a task that they lead themselves with full permission, as the owner
 // decided on 2026-12-25: it never waits for them. The task is told how to do the same so that nobody has to be asked,
-// once in a turn for each way, else it is left out, as they asked on 2026-12-26: there is no list on which they press
+// once in a run of its agent for each way, else it is left out, as they asked on 2026-12-26: there is no list on which they press
 // something, the task does all the rest and says at its end what is left out, and what they ask for in their own words is
 // done (their-words.ts). Vecdo Bot does the same for its own tasks (authority.ts).
 //
