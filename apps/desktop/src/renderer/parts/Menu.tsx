@@ -129,7 +129,10 @@ export function Menu({
   pinLast?: boolean
   /** Its button is in a dialog, over which it opens. */
   overDialog?: boolean
-  /** `keys`: with Escape, after which the keys belong to the button that opened it again. */
+  /**
+   * `keys`: with a key, Escape or the one that chose a row, unless what that row did took the keyboard elsewhere. The
+   * keys then belong to the button that opened it again.
+   */
   onClose: (by?: 'keys') => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -236,7 +239,7 @@ function Side({
   keys: boolean
   onEnter: () => void
   onBack: () => void
-  onClose: () => void
+  onClose: (by?: 'keys') => void
 }) {
   const place = useSidePlacement(beside, opener, box)
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when it opens
@@ -302,7 +305,7 @@ function Panel({
   /** Back to the menu it is beside, with the left arrow. */
   onBack?: () => void
   onEscape: () => void
-  onClose: () => void
+  onClose: (by?: 'keys') => void
 }) {
   const [words, setWords] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -344,7 +347,8 @@ function Panel({
     if (!row || row.disabled) return
     if (row.opens) return onOpen?.(row.key, keys)
     row.onPick?.()
-    if (!row.toggles && !row.stays) return onClose()
+    if (!row.toggles && !row.stays)
+      return onClose(!pointed && box.current?.contains(document.activeElement) ? 'keys' : undefined)
     if (!row.toggles) return
     // What is typed next is a new search, so that several things are found one after the other. A row that was reached
     // with Tab keeps the keys: in Chromium, "select" would take them too.

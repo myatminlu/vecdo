@@ -36,6 +36,7 @@ import { AccountTile, accountColour, HiddenMark, Icon, projectIcon } from '../pa
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
+import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
 import { hiddenWords, seenOf, visibilityFilter } from './hiding.ts'
 import { boxOf, familyQuestions, type Member } from './lead.ts'
@@ -176,12 +177,9 @@ export const Sidebar = memo(function Sidebar({
   const [viewing, setViewing] = useState<SidebarView | null>(null)
   const viewButton = useRef<HTMLButtonElement>(null)
   /** The menu of a task or a project, under the row it belongs to. */
-  const [rowMenu, setRowMenu] = useState<{ key: string; rows: MenuRow[] } | null>(null)
-  const rowAnchor = useRef<HTMLElement | null>(null)
+  const rowMenu = useRowMenu(264, 'right')
   const openMenu = (key: string, rows: MenuRow[], anchor: HTMLElement) => {
-    if (rows.length === 0) return
-    rowAnchor.current = anchor
-    setRowMenu(rowMenu?.key === key ? null : { key, rows })
+    if (rows.length > 0) rowMenu.open(key, rows, anchor)
   }
   /** The tasks that Vecdo Bot leads, which have its mark. */
   const led = new Set(data.bot?.led)
@@ -517,7 +515,7 @@ export const Sidebar = memo(function Sidebar({
                   until={taskUntil(task.workspace)}
                   colour={colourOf(task.chat)}
                   onRoute={onRoute}
-                  menuOpen={rowMenu?.key === task.workspace.id}
+                  menuOpen={rowMenu.openKey === task.workspace.id}
                   onMenu={(anchor) => openMenu(task.workspace.id, taskActions(task), anchor)}
                 />
               ))}
@@ -549,7 +547,7 @@ export const Sidebar = memo(function Sidebar({
                     colourOf={colourOf}
                     onFold={() => fold(id)}
                     onRoute={onRoute}
-                    menuOpen={rowMenu?.key}
+                    menuOpen={rowMenu.openKey}
                     onMenu={(key, anchor) =>
                       openMenu(
                         key,
@@ -584,33 +582,13 @@ export const Sidebar = memo(function Sidebar({
                     until={taskUntil(task.workspace)}
                     colour={colourOf(task.chat)}
                     onRoute={onRoute}
-                    menuOpen={rowMenu?.key === task.workspace.id}
+                    menuOpen={rowMenu.openKey === task.workspace.id}
                     onMenu={(anchor) => openMenu(task.workspace.id, taskActions(task), anchor)}
                   />
                 ))}
               </div>
             ))}
-          {rowMenu && (
-            <Menu
-              anchor={rowAnchor}
-              align="right"
-              width={264}
-              sections={[
-                {
-                  key: 'actions',
-                  searched: false,
-                  rows: rowMenu.rows.map((row) => ({
-                    ...row,
-                    onPick: () => {
-                      setRowMenu(null)
-                      row.onPick?.()
-                    },
-                  })),
-                },
-              ]}
-              onClose={() => setRowMenu(null)}
-            />
-          )}
+          {rowMenu.menu}
           {projectsOpen &&
             !view.unreadOnly &&
             (byProject ? isFiltered(view) && projects.length === 0 : groups.length === 0) && (
@@ -722,7 +700,7 @@ function ProjectRows({
   onFold: () => void
   onRoute: (route: Route) => void
   /** The project or the task whose menu is open, by its id. */
-  menuOpen: string | undefined
+  menuOpen: string | null
   /** Opens the menu of the project, or of one of its tasks, by its id, under `anchor`. */
   onMenu: (key: string, anchor: HTMLElement) => void
 }) {
