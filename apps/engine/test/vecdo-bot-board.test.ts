@@ -370,7 +370,9 @@ test('what holds the bot is told with the button that ends it, and with no tool 
   expect(bot).not.toContain('Pause all')
   expect(both).toContain('until they press "Resume all" and "Resume the bot" in the app.')
   const paused = pausedNote('"Loop"')
-  expect(paused).toBe('"Loop" is paused by the owner, and only they let it go on, with Continue in its chat.')
+  expect(paused).toBe(
+    '"Loop" is paused by the owner, and only they let it go on: with Continue in its chat, or by asking you for it in this turn. Then resume it first, with pause.resume of do_in_vecdo.',
+  )
   const named = [all, bot, both, paused].flatMap((note) => note.match(/[a-z]+(?:_[a-z]+)+/g) ?? [])
   expect(BOT_TOOLS.map(({ name }) => name)).toEqual(expect.arrayContaining(named))
 })
@@ -542,8 +544,12 @@ function pullOfOne() {
    */
   const folder = { commit: 'one', read: 0, takes: Promise.resolve(), asked: 0, otherTakes: Promise.resolve() }
   let kept: KnownPulls = { list: [], silent: null }
+  /** The chats in which the user ended the work. */
+  const ended: string[] = []
   const store = {
     findChat: (id: string) => (id === 'd' ? other : chat),
+    chatsWithEnough: () => ended,
+    placesOf: (chats: ReadonlySet<string>) => new Set([...chats].map((id) => (id === 'd' ? 'v' : 'w'))),
     findWorkspace: (id: string) => (id === 'v' ? { ...workspace, id: 'v', repositories: [] } : workspace),
     getProject: () => ({ name: 'cafe-app' }),
     ownBranches: () => made,
@@ -612,7 +618,7 @@ function pullOfOne() {
         filesOf: async () => ({ count: 1, paths: ['src/app.ts'] }),
       },
     })
-  return { workspace, chat, other, folder, github, heard, made, open }
+  return { workspace, chat, other, folder, github, heard, made, ended, open }
 }
 
 test('a pull request wakes the bot once for each commit whose checks end, and GitHub is asked less after it failed', async () => {
@@ -638,6 +644,23 @@ test('a pull request wakes the bot once for each commit whose checks end, and Gi
   expect(pulls.list(0)).toHaveLength(1)
   workspace.archivedAt = 1
   expect(pulls.list(0)).toEqual([])
+})
+
+test('an open pull request says that the user ended the work of its task, and one that is over does not', async () => {
+  const { ended, github, open } = pullOfOne()
+  const pulls = open()
+  const says = async (at: number) => {
+    await pulls.look(['c'], at)
+    return pulls.list(0).map(({ number, enough = false }) => [number, enough])
+  }
+  expect(await says(2_000)).toEqual([[7, false]])
+  // That of another task says nothing of this one.
+  ended.push('d')
+  expect(await says(3_000)).toEqual([[7, false]])
+  ended.push('c')
+  expect(await says(4_000)).toEqual([[7, true]])
+  github.state = 'MERGED'
+  expect(await says(5_000)).toEqual([[7, false]])
 })
 
 test('a pull request stands in another way once it goes into another branch, which wakes nobody', async () => {
