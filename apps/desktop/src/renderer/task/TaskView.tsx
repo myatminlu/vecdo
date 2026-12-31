@@ -77,6 +77,7 @@ import { useProblemOf } from './answering.ts'
 import { useStaysAtEnd } from './at-end.ts'
 import { Conversation } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
+import type { SaysOfDocs } from './Docs.tsx'
 import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
 import { EnoughButton, GoOnCard } from './Enough.tsx'
 import { canEnd, goesOnHow, inRounds } from './enough.ts'
@@ -924,6 +925,11 @@ export function TaskView({
   const endHere = (on: boolean) => client.request('chat.enough', { id: chat.id, on }).then(() => undefined)
   const undoEnough = useSteady(() => endHere(false))
   const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
+  const saysOfDocs = useSteady<Parameters<SaysOfDocs>, Promise<void>>(async (answer, asked) => {
+    await client.request('chat.docs', { id: chat.id, answer, asked })
+    // The line goes, and the keys stay where the user writes.
+    focusComposer(false)
+  })
   /** It goes on although they had stopped it, because they say so to the question about it. */
   const goOnNow = async () => {
     const { goOn: asks } = chat
@@ -1095,6 +1101,8 @@ export function TaskView({
                     onPassed={onOpenBot ? openPassed : undefined}
                     onYes={task.workspace.archivedAt === null ? sayYes : undefined}
                     onUndoEnough={chat.enough && task.workspace.archivedAt === null ? undoEnough : null}
+                    docs={task.workspace.archivedAt === null ? (chat.docs ?? null) : null}
+                    onDocs={saysOfDocs}
                     onJump={followNoMore}
                   />
                 </KeepsPlace>

@@ -5,6 +5,7 @@ import {
   askingPart,
   type DeciderRun,
   type Decision,
+  type DocsOffer,
   EFFORT_NAMES,
   type Job,
   type Lined,
@@ -105,6 +106,7 @@ import {
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
 import { DockerLine } from './DockerLine.tsx'
+import { DocsLine, type SaysOfDocs } from './Docs.tsx'
 import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { EnoughLine } from './Enough.tsx'
@@ -232,6 +234,8 @@ export const Conversation = memo(function Conversation({
   onPassed,
   onYes,
   onUndoEnough = null,
+  docs = null,
+  onDocs,
   onJump,
 }: {
   blocks: Block[]
@@ -319,6 +323,9 @@ export const Conversation = memo(function Conversation({
   onYes?: SendsYes | undefined
   /** Takes back that the user ended the work here, or lets it rest. `null` while that does not hold. */
   onUndoEnough?: (() => Promise<void>) | null
+  /** The documents of the project that its finished work left behind, which it offers once at its end. */
+  docs?: DocsOffer | null
+  onDocs?: SaysOfDocs
   /** The chat is about to show a message further up, so that it follows its end no longer. */
   onJump?: () => void
 }) {
@@ -976,6 +983,7 @@ export const Conversation = memo(function Conversation({
         {turn && !lined && (
           <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />
         )}
+        {docs && onDocs && !turn && !lined && <DocsLine key={docs.at} offer={docs} onAnswer={onDocs} />}
       </div>
       {onReplyTo && <SelectionReply root={root} onReply={reply} />}
     </StepPlaces.Provider>

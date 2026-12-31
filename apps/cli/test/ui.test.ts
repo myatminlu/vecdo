@@ -1083,6 +1083,60 @@ test('a review in a clean session is shown, and /review turns it off', async () 
   )
 })
 
+test('documents that finished work left behind are asked about once under its answer, and /docs answers', async () => {
+  const status = JSON.stringify({ docs: { files: ['README.md'], what: 'How orders are exported' } })
+  let worked = 0
+  // Each message changes code and leaves the README behind. What Vecdo has it do after a yes writes that.
+  const claude: AgentAdapter = {
+    ...echoAdapter({ delayMs: 0 }),
+    run({ text, cwd, readOnly }) {
+      const isWork = text.includes('Add the export')
+      if (!readOnly) writeFileSync(join(cwd, isWork ? 'export.ts' : 'README.md'), `${++worked}`)
+      const say = readOnly
+        ? 'VERDICT: OK'
+        : isWork
+          ? `It is there.\n\n\`\`\`vecdo-status\n${status}\n\`\`\``
+          : 'It says so now.'
+      return {
+        stop() {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: say }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+  const { open, add, connect } = await setup({ accounts: [], claude })
+  await add('claude', 'Writer')
+  const { sees, send, text } = await open({ columns: 120 })
+  await send('/docs yes')
+  await sees('Open a task first: /tasks')
+  await send('Add the export')
+  const question = wrapped('Bring README.md up to date? How orders are exported Answer with: /docs yes, or no.')
+  await sees(question)
+  const client = await connect()
+  const [chat] = await client.request('chat.list', {})
+  // It is a line and nothing else: the task is done.
+  expect(chat && stateOf(chat).is).not.toBe('needs')
+  await send('/docs perhaps')
+  await sees('Say "/docs yes", "/docs no" or "/docs always"')
+  await send('/docs yes')
+  await sees(/You let this task bring README\.md up to date\s+.*It says so now\..*Done in/s)
+  await send('/docs')
+  await sees('This task asks about no documents now.')
+
+  // One that came while this screen showed nothing of it is shown first, and only then answered.
+  await send('Add the export again')
+  await vi.waitFor(async () => expect((await text(true)).split('Bring README.md up to date?')).toHaveLength(3), 20_000)
+  await send('/docs no')
+  await sees('The documents stay as they are, and nobody asks again in this task.')
+  await send('Add the export once more')
+  await sees(/Add the export once more.*It is there\..*Done in/s)
+  await send('/docs yes')
+  await vi.waitFor(async () => expect((await text(true)).split('asks about no documents now.')).toHaveLength(3), 20_000)
+  expect((await text(true)).split('Bring README.md up to date?')).toHaveLength(3)
+})
+
 notOnWindowsYet(
   'the first time, repositories with chats are offered, and a chat of Claude Code goes on as a task',
   async () => {

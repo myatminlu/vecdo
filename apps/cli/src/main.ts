@@ -13,6 +13,9 @@ import {
   type Chat,
   CONTINUE,
   type DeciderSettings,
+  DocsAnswer,
+  type DocsOffer,
+  DocsSetting,
   Effort,
   FAMILY_NAMES,
   Family,
@@ -31,6 +34,7 @@ import {
 import { parseAnswer, readSecret } from './answer.ts'
 import { asideNote, describeAside, describeAsides, describeLeftOut, findAside, leftOutNote } from './aside.ts'
 import { beginPermission } from './begin.ts'
+import { answeredDocs, describeDocs, describeOffer, offeredDocs } from './docs.ts'
 import { editText } from './edit.ts'
 import { describeLog, LOG_ROWS, logAsJson } from './log.ts'
 import { describePausing, pauseFrom } from './pause-time.ts'
@@ -137,6 +141,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo stop <task>
   vecdo enough <task>                     it is good as it is: its checks, review and fixes end, and nothing goes on
                                           there by itself until you write there. Take it back: vecdo enough <task> undo
+  vecdo docs                              whether finished work asks once to bring documents of this project up to date, like
+                                          the README, and which tasks ask now. Change it: vecdo docs ask, always or never
+  vecdo docs <task> yes                   its agent does that on the branch of the task. Or: no, or always in this project
   vecdo pause                             pause everything that works, at a safe point: each agent ends its step first.
                                           Questions are kept, and follow-ups and automations are held until you resume
   vecdo pause <task> [task...]            pause only these. With --anyway: also one with a command in the background
@@ -872,6 +879,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     // Also the names of accounts that were removed since.
     await follow(client, chat.id, 0, await client.request('account.list', { removed: true }), taskName(workspace))
     if (chat.lined) console.log(dim(linedWords(chat.lined, chat.status === 'running')))
+    await printOffered(client, chat, workspace)
     printPlace(workspace)
   },
 
@@ -886,6 +894,37 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   async enough(client, [name, back]) {
     if (back !== undefined && back !== 'undo') throw new Error('Say "vecdo enough <task>", or with "undo" after it.')
     console.log(await endTask(client, await findTask(client, name), { on: back !== 'undo' }))
+  },
+
+  /** The documents that finished work leaves behind: the setting of the project, what is offered, and the answer to it. */
+  async docs(client, [name, word]) {
+    const setting = DocsSetting.safeParse(name)
+    if (name === undefined || (word === undefined && setting.success)) {
+      const project = await projectAt(client, options.project ?? '.')
+      if (project.computer) return console.log('This computer is no project, so nothing is asked about documents here.')
+      const now = setting.success
+        ? await client.request('project.docs', { id: project.id, docs: setting.data })
+        : project
+      for (const line of describeDocs(now)) console.log(line)
+      const tasks = (await listTasks(client)).filter(({ workspace }) => workspace.projectId === project.id)
+      for (const { chat, workspace } of tasks) if (chat.docs) printOffer(chat.docs, taskName(workspace))
+      return
+    }
+    const { chat, workspace } = await findTask(client, name)
+    const its = taskName(workspace)
+    const answer = DocsAnswer.safeParse(word)
+    if (word !== undefined && !answer.success) throw new Error(`Say "vecdo docs ${its} yes", "no" or "always".`)
+    if (!chat.docs) return console.log(`${its} asks about no documents now.`)
+    if (!answer.success) return printOffer(chat.docs, its)
+    if (answer.data !== 'no') detachOnInterrupt(workspace)
+    await client.request('chat.docs', { id: chat.id, answer: answer.data, asked: chat.docs.at })
+    const said = answeredDocs(answer.data)
+    if (said) console.log(said)
+    if (answer.data === 'no') return
+    // Its agent has begun with it, like after a message.
+    const accounts = await client.request('account.list', {})
+    if (!(await follow(client, chat.id, chat.lastSeq, accounts, its))) process.exitCode = 1
+    printPlace(workspace)
   },
 
   async pause(client, names) {
@@ -1423,8 +1462,20 @@ async function run(
   const message = { id: randomUUID(), chatId: chat.id, ...turn }
   // What the user wrote counts as theirs, where the terminal stands in for an app, and never what Vecdo wrote for them.
   await (turn.text === CONTINUE ? client.request('turn.start', message) : client.write(message))
-  if (!(await follow(client, chat.id, lastSeq, accounts, taskName(workspace)))) process.exitCode = 1
+  if (await follow(client, chat.id, lastSeq, accounts, taskName(workspace))) await printOffered(client, chat, workspace)
+  else process.exitCode = 1
   printPlace(workspace)
+}
+
+/** The one question about documents, under the answer after which the engine asks it. */
+async function printOffered(client: EngineClient, chat: Chat, workspace: Workspace): Promise<void> {
+  const offer = await offeredDocs(client, chat)
+  if (offer) printOffer(offer, taskName(workspace))
+}
+
+function printOffer(offer: DocsOffer, task: string): void {
+  const [question = '', ...rest] = describeOffer(offer, `vecdo docs ${task}`)
+  console.log(`\n${bold(question)}\n${rest.map(dim).join('\n')}`)
 }
 
 /** Control-C leaves the task running. */
