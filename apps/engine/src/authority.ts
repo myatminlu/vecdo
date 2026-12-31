@@ -794,8 +794,9 @@ export class Authority {
   /**
    * What becomes of something that Vecdo Bot does not answer while the user is not asked: it never waits. Vecdo answers a
    * question of an agent itself. A task that wants a permission is told how to do it so that nobody has to be asked, once
-   * in a run of its agent for each way, and else it is set aside for the user, or left out with full permission. All of this allows nothing. `bot`: what the bot would
-   * have answered, which the user reads with a permission. Whether it still waited.
+   * in a run of its agent for each way, and else it is set aside for the user, or left out with full permission. All of
+   * this allows nothing. `bot`: what the bot would have answered, which the user reads with a permission. Whether it
+   * still waited.
    */
   #without(
     decision: Decision,

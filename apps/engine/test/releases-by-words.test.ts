@@ -191,7 +191,7 @@ test('the check hears a no, what they took back and what they were not told, and
   await wants('CI စိမ်းပြီလား', [], [ASKS, other, less])
   // A question that makes less of it does not say that it goes live. That Vecdo showed it to them after that helps only
   // what they write to that, and not what they write about something else.
-  const untold = 'that does not say that something goes live with it, or makes less of it than it is'
+  const untold = 'that does not say that something may go live with it, or makes less of it than it is'
   const later = 'or a yes to this step that they wrote after Vecdo had shown it to them'
   await wants(`${less} — လုပ်ပါ`, [lines[0]])
   expect(heard()).toContain('A merge into main goes live there')
