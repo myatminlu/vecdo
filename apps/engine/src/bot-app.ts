@@ -392,7 +392,7 @@ export class BotApp {
     if (/^automation(Id)?$/i.test(key)) return automationNamed(this.#store, which).id
     if (/^(account|login)(Id)?$/i.test(key)) {
       const login = loginNamed(this.#store, which)
-      if (!login) throw new BotRefused(`There is no login "${inLine(which, 60)}".`)
+      if (!login) throw new BotRefused(`There is no account "${inLine(which, 60)}".`)
       return login.id
     }
     if (/^turn(Id)?$/i.test(key)) {

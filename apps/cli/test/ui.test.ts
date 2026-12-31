@@ -681,7 +681,7 @@ test('an API key is shown with its budget and is never used without being chosen
   // The user set its budget, so nobody is asked as far as that.
   await sees(/Done in \ds · \$1\.50/)
   await sees('API key, $8.50 left')
-  expect(await text(true)).not.toContain('Use the key')
+  expect(await text(true)).not.toContain('Use the API key')
 
   // One more step like that costs more than what is left: the task does not begin, and says what helps.
   await send('/budget 3')

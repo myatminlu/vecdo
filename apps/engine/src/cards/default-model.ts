@@ -48,10 +48,10 @@ const named = (what: string, auto: string) =>
 export const defaultModel = cardKind({
   name: 'default-model',
   about:
-    'The owner wants their new tasks to start with another login, model or effort. Never for a task that runs, nor for one that you start: that one you give a login and a model yourself.',
+    'The owner wants their new tasks to start with another account, model or effort. Never for a task that runs, nor for one that you start: that one you give an account and a model yourself.',
   values: z.object({
-    login: named('A login, by its name or id.', 'the one of their last message, as at first'),
-    model: named('A model of that login, by its name or id.', 'none is set, as at first'),
+    login: named('An account, by its name or id.', 'the one of their last message, as at first'),
+    model: named('A model of that account, by its name or id.', 'none is set, as at first'),
     effort: z
       .enum([...Effort.exclude(['ultracode']).options, AUTO])
       .optional()
@@ -61,7 +61,7 @@ export const defaultModel = cardKind({
   resolve: ({ login, model, effort }, { parts: { store }, now }): Change => {
     const was = setNow(store)
     const wanted = login && login !== AUTO ? loginNamed(store, login) : null
-    if (wanted === undefined) throw new CardRefused(`There is no login “${inLine(login ?? '', 60)}”.`)
+    if (wanted === undefined) throw new CardRefused(`There is no account “${inLine(login ?? '', 60)}”.`)
     const startsOn = login ? (wanted?.id ?? null) : was.startsOn
     const set = store.listAccounts().find(({ id }) => id === startsOn)
     const account = usable(set ?? startOf(store, { ...was, startsOn })?.account, now)
@@ -93,7 +93,7 @@ export const defaultModel = cardKind({
     const account = store.getAccount(accountId)
     const family = FAMILY_NAMES[account.family]
     const [before, after] = [startOf(store, was), startOf(store, will)]
-    if (!before || !after) throw new CardRefused('No login is signed in.')
+    if (!before || !after) throw new CardRefused('No account is signed in.')
     const changesModel = !same(was.defaults, will.defaults)
     const old = was.defaults[account.family]
     // What the user has not set moves with their messages, and so does the model where a login does not have the one that

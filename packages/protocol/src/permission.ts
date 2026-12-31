@@ -43,7 +43,7 @@ export const FULL_PERMISSION_RISK = {
 
 /** What still holds an agent back, whatever it is talked into, and where that ends. */
 export const STILL_GUARDED =
-  'In the data guard its commands still cannot change your other files, nor read the files of your passwords and keys, and what the guard blocks is left out. But Vecdo does not see what a script hides: it could also push, merge or publish with the logins of your tools.'
+  'In the data guard its commands still cannot change your other files, nor read the files of your passwords and keys, and what the guard blocks is left out. But Vecdo does not see what a script hides: it could also push, merge or publish with the tools that are signed in as you.'
 
 /** Three names at most, and how many more there are. */
 export function namesOf(projects: readonly Pick<Project, 'name'>[]): string {

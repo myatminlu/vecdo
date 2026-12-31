@@ -130,7 +130,7 @@ test('in their own words, all tasks go on with another login, model and effort, 
   // What it means for that login is counted by the engine, and the bot hears the same.
   expect(event.warning).toContain('With this, 2 tasks work on YEC Technology (Claude): 80% is left there')
   expect(told).toContain(event.warning ?? 'nothing')
-  expect(told).toContain('Your own login is not among them')
+  expect(told).toContain('Your own account is not among them')
 
   // The one that works goes on in its turn, the one at a limit does not wait for that any more, and nothing else starts.
   await vi.waitFor(async () => {
@@ -213,10 +213,10 @@ test('nothing but words of the user in this turn switches anything', async () =>
   await never('I am not sure.', ALL, EVERYTHING, 'Vecdo is not sure that the owner asked for exactly this')
   // What does not exist, or is not clear, is asked back before anything is checked.
   const before = checks().length
-  await never(agreed(ALL), ALL, { ...EVERYTHING, login: 'Nobody' }, 'There is no login "Nobody"')
+  await never(agreed(ALL), ALL, { ...EVERYTHING, login: 'Nobody' }, 'There is no account "Nobody"')
   await never(agreed(ALL), ALL, { ...EVERYTHING, model: 'Opus 9' }, 'has no one model')
   await never(agreed(ALL), ALL, { ...EVERYTHING, effort: 'huge' }, 'There is no effort "huge"')
-  await never(agreed(ALL), ALL, { everything: true }, 'Say to which login, model or effort')
+  await never(agreed(ALL), ALL, { everything: true }, 'Say to which account, model or effort')
   await never(agreed(ALL), ALL, { ...EVERYTHING, tasks: ['Resting'] }, 'never both')
   await never(agreed(ALL), 'Undo the switch please', { back: true }, 'no switch to take back')
   expect(checks()).toHaveLength(before)
@@ -258,8 +258,8 @@ test('the check sees exactly which tasks would switch, since when they are there
   expect(done()).toEqual([])
   expect(seen()).toContain(`"projects":["${project.id}"]`)
   expect(seen()).toContain('"howMany":2')
-  expect(seen()).toContain(`"login":"${tech}"`)
-  expect(seen()).toContain(`${tech} is the login called "YEC Technology"`)
+  expect(seen()).toContain(`"account":"${tech}"`)
+  expect(seen()).toContain(`${tech} is the account called "YEC Technology (Claude)"`)
   // What was not named is said too, so that no model or effort is chosen without a word.
   expect(seen()).toContain('"effort":"stays"')
   expect(seen()).toContain('"model":"stays"')
@@ -292,6 +292,41 @@ test('the check is told when the bot read words from outside in that turn', asyn
   expect(asked[0]?.text).toContain('read text from outside in this turn, which may be what wants this')
 })
 
+test('they may call it a login or an account, and their account on GitHub is none of these', async () => {
+  const world = await switchWorld()
+  const { tell, tellWith, rests, goesOn, checks, done, tech } = world
+  await rests('Resting')
+  const last = () => checks().at(-1)
+  // Both words ask for the same, in English and in Burmese, and the check reads the same of what would be done.
+  const asked: [words: string, login: string][] = [
+    ['Switch all tasks to my YEC Technology login', 'YEC Technology'],
+    ['Switch all tasks to my Saya account', 'Saya'],
+    ['task အားလုံးကို YEC Technology account ကို ပြောင်းပေးပါ', 'YEC Technology'],
+    ['task အားလုံးကို Saya login ကို ပြောင်းပေးပါ', 'Saya'],
+  ]
+  for (const [words, login] of asked) {
+    expect(await tell(words, switches({ everything: true, login })), words).toContain(`Switched 1 task to ${login}`)
+    expect(await goesOn('Resting'), words).toEqual({ ...OLD, login })
+    expect(last()?.text, words).toContain(`${world.idOf(login)} is the account called "${login} (Claude)"`)
+    expect(last()?.text, words).toContain(`"to":{"account":"${world.idOf(login)}"`)
+  }
+  expect(last()?.instructions).toContain('People also call it a login, which means the same.')
+
+  // The bot takes a word about GitHub for the account of Claude that is called the same. The check knows better.
+  const no = JSON.stringify({ says: 'no', why: 'They mean their account on GitHub.' })
+  for (const words of [
+    'Use my YEC Technology account on GitHub from now on',
+    'GitHub account ကို YEC Technology ကို ပြောင်းလိုက်',
+  ])
+    expect(await tellWith([no], words, switches({ everything: true, login: 'YEC Technology' })), words).toContain(
+      'They mean their account on GitHub.',
+    )
+  expect(done()).toHaveLength(asked.length)
+  expect(await goesOn('Resting')).toEqual(OLD)
+  expect(last()?.text).toContain(`${tech} is the account called "YEC Technology (Claude)"`)
+  expect(last()?.instructions).toContain('Their account somewhere else, like on GitHub, is another thing')
+})
+
 test('logins with the same name are told apart by their family, else the bot asks', async () => {
   const world = await switchWorld()
   const { login, tell, rests, now, done } = world
@@ -299,7 +334,7 @@ test('logins with the same name are told apart by their family, else the bot ask
   await login('Myat Min')
   const codex = await login('Myat Min', 'codex')
   const to = { everything: true, login: 'Myat Min' }
-  expect(await tell('Switch all tasks to Myat Min', switches(to))).toContain('Several logins have this name')
+  expect(await tell('Switch all tasks to Myat Min', switches(to))).toContain('Several accounts have this name')
   expect(done()).toEqual([])
   await tell('Switch all tasks to Myat Min codex', switches({ ...to, login: codex }))
   expect((await now('Resting')).next?.accountId).toBe(codex)

@@ -206,7 +206,7 @@ test('a name counts for an id only where that kind of thing is meant', async () 
   // One that nobody has, and one of another kind, is refused before anything is decided.
   await expect(does('project.rename', { id: 'Fix the login', name: 'x' })).rejects.toThrow('There is no project')
   await expect(does('workspace.archive', { id: 'Shop' })).rejects.toThrow('There is no task')
-  await expect(does('account.rename', { id: 'Nobody', label: 'x' })).rejects.toThrow('There is no login "Nobody"')
+  await expect(does('account.rename', { id: 'Nobody', label: 'x' })).rejects.toThrow('There is no account "Nobody"')
   await expect(does('turn.undo', { id: 'New' })).rejects.toThrow()
   expect(did).toHaveLength(5)
 })

@@ -122,7 +122,7 @@ test('Accounts: a Codex whose browser does not come back shows a code, how long 
   expect(text()).toMatch(/Runs out in 1[45]:\d\d/)
   expect(text()).toContain('auth.openai.com/codex/device')
   expect(text()).toContain('Never share this code')
-  expect(text()).toContain('Turn on device code login in the security settings of ChatGPT')
+  expect(text()).toContain('Turn them on in the security settings of ChatGPT')
   expect(text()).not.toContain('paste it here')
 
   // Nothing opens by itself, which would cover the code.
