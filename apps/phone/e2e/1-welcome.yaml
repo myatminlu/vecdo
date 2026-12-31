@@ -27,3 +27,7 @@ name: The first page speaks both languages, and says what cannot be done yet
     visible:
       id: sentence
     timeout: 30000
+# Nobody takes these tasks for their own.
+- assertVisible:
+    id: made-up
+- takeScreenshot: 1-home
