@@ -378,8 +378,8 @@ export function chosenRows(
     const of = tasksWords(one.tasks.length)
     const disabled = many.doing !== null || one.tasks.length === 0
     if (one.act === 'change')
-      return CHOICES.map(({ menu, name, icon }) => ({
-        ...{ key: menu, icon, name: `${name} of ${of}…`, title: one.title, disabled },
+      return CHOICES.map(({ menu, icon }) => ({
+        ...{ key: menu, icon, name: `Change ${menu} of ${of}…`, title: one.title, disabled },
         onPick: () => many.openMenu(menu),
       }))
     const { name, icon } = LOOKS[one.act]

@@ -11,6 +11,7 @@ import {
   type Resumed,
   type TaskLook,
   type Turn,
+  type WasHidden,
 } from '@vecdo/protocol'
 import { act, createElement, type ReactNode, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -105,6 +106,10 @@ class Engine {
   resumes: Partial<Resumed> = {}
   /** The answer waits until this is done. */
   holds: (method: string) => Promise<void> = async () => {}
+  /** What it answered, by what makes a request the same when it is asked once more. */
+  readonly #answers = new Map<string, unknown>()
+  /** What it gave a task to work with, by the chat. */
+  readonly #has = new Map<string, string>()
   readonly #listeners = new Set<() => void>()
 
   constructor(tasks: Task[]) {
@@ -135,13 +140,14 @@ class Engine {
   #connection() {
     const connection = {
       isClosed: false,
-      request: async (method: string, params: Record<string, unknown>) => {
+      request: async (method: string, params: Record<string, unknown>, { once = '' }: { once?: string } = {}) => {
         if (connection.isClosed) throw new Error('The connection to the engine is not open')
         this.asked.push([method, params])
         await this.holds(method)
         const failure = this.fails.get(method)
         if (failure) throw new RequestError('invalid', failure)
-        const answer = this.#answer(method, params)
+        const answer = this.#answers.get(once) ?? this.#answer(method, params)
+        if (once) this.#answers.set(once, answer)
         if (connection.isClosed) throw new Error('The connection to the engine was closed')
         return answer
       },
@@ -175,6 +181,20 @@ class Engine {
     const chatIds = (params.chatIds as string[] | undefined) ?? []
     switch (method) {
       case 'workspace.hide': {
+        // An Undo gives back how each was, and takes nothing along.
+        const was = new Map((params.was as WasHidden[] | undefined)?.map((how) => [how.workspaceId, how]))
+        const isOne = ({ workspace: { id } }: Task) => was.has(id) && ids.includes(id)
+        if (was.size > 0) {
+          const titles = this.tasks.filter(isOne).map(({ chat }) => chat.title)
+          this.change(titles, ({ workspace, ...one }) => {
+            const { hiddenAt, hiddenNeeds } = was.get(workspace.id) ?? { hiddenAt: null }
+            return {
+              ...one,
+              workspace: { ...workspace, hiddenAt, ...(hiddenNeeds === undefined ? {} : { hiddenNeeds }) },
+            }
+          })
+          return this.tasks.filter(isOne).map(({ workspace }) => workspace)
+        }
         const mains = this.tasks.flatMap(({ workspace, chat }) => (ids.includes(workspace.id) ? [chat.id] : []))
         const all = this.tasks.filter(
           ({ workspace: { id, leadChatId } }) => ids.includes(id) || (leadChatId && mains.includes(leadChatId)),
@@ -221,17 +241,20 @@ class Engine {
           ...this.resumes,
         }
       case 'chat.switchMany': {
-        const chats = params.chats as { chatId: string }[]
+        const chats = params.chats as { chatId: string; to: unknown }[]
         const refused = chats.flatMap(({ chatId }) => {
           const why = this.leaves.get(`${method} ${chatId.slice(2)}`)?.why
           return why ? [{ chatId, why }] : []
         })
-        const switched = chats.flatMap(({ chatId }) => {
-          if (refused.some((one) => one.chatId === chatId)) return []
+        const free = chats.filter(({ chatId }) => !refused.some((one) => one.chatId === chatId))
+        const same = free.flatMap(({ chatId, to }) => (this.#has.get(chatId) === JSON.stringify(to) ? [chatId] : []))
+        const switched = free.flatMap(({ chatId, to }) => {
+          if (same.includes(chatId)) return []
+          this.#has.set(chatId, JSON.stringify(to))
           const works = this.tasks.some(({ chat }) => chat.id === chatId && chat.status === 'running')
           return [{ chatId, when: works ? 'step' : 'next' }]
         })
-        return { switched, same: [], left: refused, warning: null }
+        return { switched, same, left: refused, warning: null }
       }
       default:
         throw new Error(`nobody asks for ${method}`)
@@ -399,7 +422,9 @@ describe('Hide and Show', () => {
     // All are out of the list, so nothing is chosen any more and the bar is gone.
     expect([window.bar(), window.selection.now().all.size]).toEqual([null, 0])
     await window.onNote('Undo')
-    expect(window.sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ['w-A', 'w-B', 'w-C'], hidden: false })
+    const ids = ['w-A', 'w-B', 'w-C']
+    const was = ids.map((workspaceId) => ({ workspaceId, hiddenAt: null }))
+    expect(window.sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ids, hidden: false, was })
     expect(window.note()).toBe('All of it is as it was before. OK')
   })
 
@@ -439,10 +464,21 @@ describe('Hide and Show', () => {
     await window.press('Show3')
     expect(window.note()).toBe('3 tasks are in the lists again. UndoOK')
     await window.onNote('Undo')
-    expect(window.sent('workspace.hide').slice(1)).toEqual([
-      { workspaceIds: ['w-Alone'], hidden: true },
-      { workspaceIds: ['w-Main', 'w-Along'], hidden: true },
-    ])
+    expect(window.sent('workspace.hide')).toHaveLength(2)
+    expect(window.engine.tasks.map(({ workspace }) => workspace.hiddenAt)).toEqual([NOW, NOW - 1_000, NOW])
+  })
+
+  test('say that nothing was changed when all of them were gone by then', async () => {
+    const hidden = (title: string): Task => {
+      const one = done(title)
+      return { ...one, workspace: { ...one.workspace, hiddenAt: NOW } }
+    }
+    const window = await windowOf([hidden('A'), hidden('B')], { shows: () => true })
+    await window.tick('A', 'B')
+    // Somebody deletes them in another window while this is on its way.
+    window.engine.holds = async () => window.engine.change(['A', 'B'], () => null)
+    await window.press('Show')
+    expect(window.note()).toBe('Nothing was changed. OK')
   })
 
   test('say that it could not be taken back when it could not, and offer it again', async () => {
@@ -512,7 +548,7 @@ describe('Archive', () => {
     await window.press('Archive')
     expect(window.note()).toBe(
       '2 tasks are archived. UndoOK' +
-        '“B”: Only its folder has files that git ignores, which would go for good. See the files…' +
+        '“B”: Only its folder has files that would go for good. See the files…' +
         '“C”, “D”: It works again. ',
     )
     await window.onNote('See the files…')
@@ -594,6 +630,34 @@ describe('Archive', () => {
     await window.press('Archive')
     expect(window.note()).toBe('12 tasks are archived. UndoOK“T12”, “T13”: The disk is full. ')
     expect(window.problems).toEqual([])
+  })
+
+  test('is taken back for the rest with one more press, when that was refused in the middle or stopped', async () => {
+    const window = await windowOf(Array.from({ length: 30 }, (_, n) => done(`T${n}`)))
+    await window.tick('T0')
+    await window.press('Select all 30')
+    await window.press('Archive')
+    const now = () => [window.note(), window.engine.tasks.filter(({ workspace }) => workspace.archivedAt).length]
+    window.engine.holds = async () => {
+      if (window.sent('workspace.restoreMany').length === 2)
+        window.engine.fails.set('workspace.restoreMany', 'The disk is full')
+    }
+    await window.onNote('Undo')
+    expect(now()).toEqual(['Not all of it could be taken back. The disk is full. UndoOK', 18])
+    // Nothing more of it this time.
+    await window.onNote('Undo')
+    expect(now()).toEqual(['It could not be taken back. The disk is full. UndoOK', 18])
+    window.engine.fails.clear()
+    const gates: (() => void)[] = []
+    window.engine.holds = () => new Promise((resolve) => gates.push(resolve))
+    await window.onNote('Undo')
+    await window.press('Stop')
+    gates[0]?.()
+    await window.settle()
+    expect(now()).toEqual(['Not all of it could be taken back. You stopped it. UndoOK', 6])
+    window.engine.holds = async () => {}
+    await window.onNote('Undo')
+    expect(now()).toEqual(['All of it is as it was before. OK', 0])
   })
 
   test('goes on over the next connection when one is lost in the middle, and so does an Undo of before', async () => {
@@ -678,7 +742,13 @@ describe('Restore', () => {
     await window.press('Restore')
     expect(window.note()).toBe('2 tasks are restored. UndoOK“B”: Its branch vecdo/b is gone. ')
     expect(window.selection.now().ids).toEqual(['w-B'])
+    window.engine.fails.set('workspace.archiveMany', 'The disk is full')
     await window.onNote('Undo')
+    expect(window.note()).toBe('It could not be taken back. The disk is full. UndoOK')
+    window.engine.fails.clear()
+    window.engine.asked.length = 0
+    await window.onNote('Undo')
+    expect(window.note()).toBe('All of it is as it was before. OK')
     // The user had them archived as they were, so nothing is asked about them again.
     expect(window.sent('workspace.archiveMany')).toEqual([
       {
@@ -859,6 +929,24 @@ describe('Account, Model and Effort', () => {
     })
   })
 
+  test('asked once more over the next connection say what they did, and are taken back', async () => {
+    const window = await windowOf([done('A'), done('B')])
+    await window.tick('A', 'B')
+    await window.press('Effort')
+    window.engine.holds = async () => {
+      if (window.sent('chat.switchMany').length === 1) window.engine.loses()
+    }
+    await window.choose('Low')
+    // It was done, and nobody heard of it yet.
+    expect(window.note()).toBeNull()
+    await window.connect()
+    expect(window.sent('chat.switchMany')).toHaveLength(2)
+    expect(window.note()).toBe('2 tasks go on with the effort Low when they work again. UndoOK')
+    await window.onNote('Undo')
+    expect(window.sent('chat.switchMany')).toHaveLength(3)
+    expect(window.note()).toBe('All of it is as it was before. OK')
+  })
+
   test('ask with which model a task goes on where the account does not have its own', async () => {
     const window = await windowOf([done('A'), done('B', { accountId: 'codex', model: 'gpt', effort: 'low' })])
     await window.tick('A', 'B')
@@ -1001,7 +1089,7 @@ describe('the bar', () => {
       true,
       [
         ...['Hide 2 tasks', 'Archive 1 task', 'Pause 1 task'],
-        ...['Account of 2 tasks…', 'Model of 2 tasks…', 'Effort of 2 tasks…', 'Delete 1 task…'],
+        ...['Change account of 2 tasks…', 'Change model of 2 tasks…', 'Change effort of 2 tasks…', 'Delete 1 task…'],
       ],
     ])
     await act(async () =>

@@ -20,6 +20,16 @@ export interface StayedLine {
   again?: { name: string; go: (before: Report) => void } | undefined
 }
 
+/** Takes back what was done. One that rejects took nothing back, and can be pressed again. */
+export type Undo = () => Promise<TakenBack>
+
+export interface TakenBack {
+  /** Those that stayed as they are, with why. */
+  stayed?: Stayed[]
+  /** For those that it did not get to, like on a disk that is full: why, and what takes them back once that is over. */
+  rest?: { why: string; undo: Undo; isAll: boolean } | undefined
+}
+
 /**
  * What was done with one press, and with what the user then chose for those that had stayed. That goes on from the same
  * report, so that one Undo takes back all of it.
@@ -27,8 +37,8 @@ export interface StayedLine {
 export interface Report {
   /** A sentence for each thing that was done. */
   words: string[]
-  /** What takes each of them back, with those that it could not take back. */
-  undo: (() => Promise<Stayed[]>)[]
+  /** What takes each of them back. */
+  undo: Undo[]
   /** Files went for good with some, so that not all of it comes back. */
   lost: boolean
   stayed: StayedLine[]

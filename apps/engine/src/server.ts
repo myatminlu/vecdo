@@ -29,6 +29,7 @@ import {
   WORDS,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
+import { AskedTwice } from './asked-twice.ts'
 import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
@@ -183,10 +184,11 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
     for (const connection of connections) connection.publishOwn({ kind: 'confirmations', confirmations })
   })
   // What Vecdo Bot does in the place of the user goes the same way as what an app asks, without a connection.
-  const own = new Connection(NO_SOCKET, engine, token)
+  const askedTwice = new AskedTwice()
+  const own = new Connection(NO_SOCKET, engine, token, askedTwice)
   engine.inTheirPlace.useRequests((...request) => own.inTheirPlace(...request))
   wss.on('connection', (socket) => {
-    const connection = new Connection(socket, engine, token)
+    const connection = new Connection(socket, engine, token, askedTwice)
     connections.add(connection)
     socket.on('close', () => {
       connections.delete(connection)
@@ -225,6 +227,7 @@ class Connection implements Viewer, Speaker {
   readonly #confirmations: Confirmations
   readonly #letDo: LetDo
   readonly #vecdoBot: VecdoBot
+  readonly #askedTwice: AskedTwice
   /** What the device of this connection signs to prove itself, which no other connection gets. */
   readonly #challenge: string
   /**
@@ -240,7 +243,8 @@ class Connection implements Viewer, Speaker {
   /** Whether the client knows of devices at all, and so of the changes about them. */
   #proves = false
 
-  constructor(socket: WebSocket, engine: Parts, token: string) {
+  /** `askedTwice`: the same for all connections, because a request comes again over another one. */
+  constructor(socket: WebSocket, engine: Parts, token: string, askedTwice: AskedTwice) {
     const {
       store,
       context,
@@ -298,6 +302,7 @@ class Connection implements Viewer, Speaker {
     this.#confirmations = confirmations
     this.#letDo = letDo
     this.#vecdoBot = vecdoBot
+    this.#askedTwice = askedTwice
     this.#challenge = devices.challenge()
     /** The device of this connection, for what only a device asks. */
     const own = (): string => {
@@ -437,8 +442,10 @@ class Connection implements Viewer, Speaker {
       'workspace.archive': ({ id, losing }) => workspaces.archive(id, { losing }),
       'workspace.losses': ({ workspaceIds }) => workspaces.losses(workspaceIds),
       'workspace.restore': ({ id }) => workspaces.restore(id),
-      'workspace.hide': ({ workspaceIds, hidden }) =>
-        store.hideWorkspaces(workspaceIds, hidden, (ids) => states.heldUp(ids)),
+      'workspace.hide': ({ workspaceIds, hidden, was }) =>
+        was
+          ? store.hideAsBefore(was.filter(({ workspaceId }) => workspaceIds.includes(workspaceId)))
+          : store.hideWorkspaces(workspaceIds, hidden, (ids) => states.heldUp(ids)),
       'workspace.delete': ({ id }) => workspaces.delete(id),
       'workspace.archiveMany': (params) => many.archive(params),
       'workspace.restoreMany': (params) => many.restore(params),
@@ -809,7 +816,8 @@ class Connection implements Viewer, Speaker {
         if (this.#deviceId === null) return handler(parsed.data)
         return this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
       }
-      const result = await run()
+      const which = { deviceId: this.#deviceId, method: method as Method, once: message.once }
+      const result = await this.#askedTwice.answer(which, run)
       this.#send({ type: 'result', id, result })
     } catch (error) {
       const known = error instanceof RequestError

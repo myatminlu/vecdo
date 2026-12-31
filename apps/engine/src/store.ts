@@ -101,6 +101,7 @@ import {
   unaskedTasks,
   type VecdoBot,
   VOICE_DEFAULTS,
+  type WasHidden,
   type Way,
   WORDS,
   type Woke,
@@ -2829,6 +2830,33 @@ export class Store {
       .where(inArray(workspaces.id, [...changing]))
       .run()
     return [...changing].map((id) => {
+      const workspace = this.getWorkspace(id)
+      this.#changed({ kind: 'workspace', workspace })
+      return workspace
+    })
+  }
+
+  /**
+   * Gives tasks back how they were hidden, as an Undo does: each since when it was, by which it comes back with its main
+   * chat or stays by itself, and with what the user knew of it then. Nothing goes along with them.
+   */
+  hideAsBefore(was: readonly WasHidden[]): Workspace[] {
+    const { workspaceId: botId } = this.getBot()
+    const now = Date.now()
+    const changed: string[] = []
+    this.#db.transaction((tx) => {
+      for (const { workspaceId: id, hiddenAt: at, hiddenNeeds = false } of was) {
+        const task = this.findWorkspace(id)
+        if (!task || task.archivedAt !== null || id === botId) continue
+        // Never later than now: what comes to need the user from now on is always newer.
+        const hiddenAt = at && Math.min(at, now)
+        const how = { hiddenAt, hiddenNeeds: hiddenAt !== null && hiddenNeeds }
+        if ((task.hiddenAt ?? null) === how.hiddenAt && (task.hiddenNeeds ?? false) === how.hiddenNeeds) continue
+        tx.update(workspaces).set(how).where(eq(workspaces.id, id)).run()
+        changed.push(id)
+      }
+    })
+    return changed.map((id) => {
       const workspace = this.getWorkspace(id)
       this.#changed({ kind: 'workspace', workspace })
       return workspace

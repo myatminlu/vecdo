@@ -23,6 +23,7 @@ import {
   type Stayed,
   sayOf,
   stayedLines,
+  type Undo,
   waitingLines,
   whenWords,
 } from './result.ts'
@@ -41,10 +42,11 @@ const PART = 12
 const MOST = 1_000
 
 const STOPPED = 'You stopped it before its turn came.'
+const STOPPED_ALL = 'You stopped it.'
 /** Of those that were asked for when no answer came. The engine goes on with them, and only the lists show how they are. */
 const NOT_HEARD = 'It may be done all the same: the lists show how it is.'
-const LOSES = 'Only their folders have files that git ignores, which would go for good.'
-const LOSES_ONE = 'Only its folder has files that git ignores, which would go for good.'
+const LOSES = 'Only their folders have files that would go for good.'
+const LOSES_ONE = 'Only its folder has files that would go for good.'
 
 const idOf = ({ workspace }: Task): string => workspace.id
 const idsOf = (tasks: readonly Task[]): string[] => tasks.map(idOf)
@@ -140,13 +142,16 @@ export function useMany({
       .finally(() => setDoing(null))
   }
 
-  /** Does it to all of them, a part after the other. A request that fails as a whole ends it, and the rest stays. */
+  /**
+   * Does it to all of them, a part after the other. A request that fails as a whole ends it, and so does Stop. `rest`:
+   * those that it did not get to then, which are among `left` too. `why`: what ended it, `null` for Stop.
+   */
   const inParts = async <One extends { workspaceId: string }>(
     words: string,
     all: readonly One[],
     isDone: Doing['isDone'],
     ask: (part: One[]) => Promise<DoneToMany>,
-  ): Promise<DoneToMany> => {
+  ): Promise<DoneToMany & { rest?: { ids: string[]; why: string | null } }> => {
     const done: string[] = []
     const left: LeftAsItIs[] = []
     const ids = all.map(({ workspaceId }) => workspaceId)
@@ -154,9 +159,10 @@ export function useMany({
       left.push(...these.map((workspaceId) => ({ workspaceId, why })))
     stopped.current = false
     for (let at = 0; at < all.length; at += PART) {
+      const rest = ids.slice(at)
       if (stopped.current) {
-        stay(ids.slice(at), STOPPED)
-        break
+        stay(rest, STOPPED)
+        return { done, left, rest: { ids: rest, why: null } }
       }
       setDoing({ words, ids, through: at, isDone, stopping: false })
       try {
@@ -166,12 +172,34 @@ export function useMany({
       } catch (error) {
         const why = asSentence(messageOf(error))
         // The engine refused all of them, or it was asked for these and never said what it did.
-        stay(ids.slice(at, at + PART), error instanceof RequestError ? why : `${why} ${NOT_HEARD}`)
-        stay(ids.slice(at + PART), why)
-        break
+        const first = error instanceof RequestError ? why : `${why} ${NOT_HEARD}`
+        stay(rest.slice(0, PART), first)
+        stay(rest.slice(PART), why)
+        return { done, left, rest: { ids: rest, why: first } }
       }
     }
     return { done, left }
+  }
+
+  /** What became of an Undo that did something in parts. `again`: does it to those that it did not get to. */
+  const takenBack = (
+    { done, left, rest }: Awaited<ReturnType<typeof inParts>>,
+    these: readonly Task[],
+    again: (these: readonly Task[]) => ReturnType<Undo>,
+  ): Awaited<ReturnType<Undo>> => {
+    if (!rest) return { stayed: leftTasks(left, these) }
+    const isRest = new Set(rest.ids)
+    return {
+      stayed: leftTasks(
+        left.filter(({ workspaceId }) => !isRest.has(workspaceId)),
+        these,
+      ),
+      rest: {
+        why: rest.why ?? STOPPED_ALL,
+        undo: () => again(among(these, rest.ids)),
+        isAll: done.length === 0 && rest.ids.length === these.length,
+      },
+    }
   }
 
   const tell = (report: Report) => onNote(noteOf(report, () => takeBack(report)))
@@ -179,25 +207,24 @@ export function useMany({
   const takeBack = ({ undo, lost }: Report) =>
     inTurn(async () => {
       const stayed: Stayed[] = []
-      const failed: Report['undo'] = []
-      const whys = new Set<string>()
+      const rests: NonNullable<Awaited<ReturnType<Undo>>['rest']>[] = []
       for (const one of undo.toReversed()) {
-        // One that fails as a whole holds up none of the others, and can be tried again.
-        await one().then(
-          (left) => stayed.push(...left),
-          (error: unknown) => {
-            failed.unshift(one)
-            whys.add(asSentence(messageOf(error)))
-          },
-        )
+        // One that fails holds up none of the others, and can be tried again.
+        const did = await one().catch((error: unknown): Awaited<ReturnType<Undo>> => {
+          return { rest: { why: asSentence(messageOf(error)), undo: one, isAll: true } }
+        })
+        stayed.push(...(did.stayed ?? []))
+        if (did.rest) rests.unshift(did.rest)
       }
       const all = lost
         ? 'They are there again, without the files that went for good.'
         : 'All of it is as it was before.'
       const done = stayed.length > 0 ? 'The others are as they were before.' : all
-      const not = failed.length === undo.length ? 'It could not be taken back.' : 'Not all of it could be taken back.'
-      const words = failed.length > 0 ? [not, ...whys] : [done]
-      tell(joined(NOTHING_DONE, { words, undo: failed, lost, stayed: stayedLines(stayed) }))
+      const isNone = rests.length === undo.length && rests.every(({ isAll }) => isAll)
+      const not = isNone ? 'It could not be taken back.' : 'Not all of it could be taken back.'
+      const words = rests.length > 0 ? [not, ...new Set(rests.map(({ why }) => why))] : [done]
+      const again = rests.map((rest) => rest.undo)
+      tell(joined(NOTHING_DONE, { words, undo: again, lost, stayed: stayedLines(stayed) }))
     })
 
   /** Those that stayed for no reason that the user can do something about right here, and those that were stopped. */
@@ -207,11 +234,12 @@ export function useMany({
   const setAway = (these: readonly Task[], hidden: boolean, before = NOTHING_DONE) =>
     inTurn(async () => {
       const did = await manage.setAway(these, hidden)
-      if (!did) return
+      // They were archived, deleted or shown meanwhile.
+      if (!did) return tell(before)
       if (!hidden) selection.drop(did.ids)
       const undo = async () => {
         await did.undo()
-        return []
+        return {}
       }
       tell(joined(before, { words: [did.words, hidden ? '' : manage.unseen(these)], undo: [undo] }))
     })
@@ -248,13 +276,13 @@ export function useMany({
       onTaskGone(...done)
       const archived = among(these, done)
       const lost = archived.some((task) => losing.has(idOf(task)))
-      const undo = async () => {
-        const back = await restoring(archived)
+      const undo = async (all: readonly Task[]): ReturnType<Undo> => {
+        const back = await restoring(all)
         // Restoring shows a task, and before it was hidden.
-        const again = among(archived, back.done).filter(isHidden)
+        const again = among(all, back.done).filter(isHidden)
         if (again.length > 0) await manage.hideAgain(again)
         if (open && back.done.includes(open)) onOpen(open)
-        return leftTasks(back.left, archived)
+        return takenBack(back, all, undo)
       }
       const stayed = leftTasks(left, these)
       const losers = stayed.filter((one) => one.for === 'loses')
@@ -265,7 +293,7 @@ export function useMany({
       tell(
         joined(before, {
           words: archived.length > 0 ? [`${sayOf(archived, ['is archived', 'are archived'])}${without}.`] : [],
-          undo: archived.length > 0 ? [undo] : [],
+          undo: archived.length > 0 ? [() => undo(archived)] : [],
           lost,
           stayed: [
             ...(losers.length > 0
@@ -308,20 +336,20 @@ export function useMany({
       const { done, left } = await restoring(these)
       selection.drop(done)
       const back = among(these, done)
-      const undo = async () => {
+      const undo = async (all: readonly Task[]): ReturnType<Undo> => {
         const again = await inParts(
           'Archiving',
-          back.map((task) => ({ workspaceId: idOf(task), open: true })),
+          all.map((task) => ({ workspaceId: idOf(task), open: true })),
           (task) => task?.workspace.archivedAt !== null,
           (part) => engine.request('workspace.archiveMany', { tasks: part }),
         )
         onTaskGone(...again.done)
-        return leftTasks(again.left, back)
+        return takenBack(again, all, undo)
       }
       tell(
         joined(NOTHING_DONE, {
           words: back.length > 0 ? [`${sayOf(back, ['is restored', 'are restored'])}.`, manage.unseen(back)] : [],
-          undo: back.length > 0 ? [undo] : [],
+          undo: back.length > 0 ? [() => undo(back)] : [],
           stayed: others(left, these),
         }),
       )
@@ -378,7 +406,8 @@ export function useMany({
         const chatIds = paused.map(({ chat }) => chat.id)
         // They worked with it a moment ago, so nothing is asked again.
         const said = { keys: true, offline: true }
-        return failedLines((await engine.request('pause.resume', { id: crypto.randomUUID(), chatIds, ...said })).failed)
+        const { failed } = await engine.request('pause.resume', { id: crypto.randomUUID(), chatIds, ...said })
+        return { stayed: failedLines(failed) }
       }
       selection.keepShown()
       tell(
@@ -403,7 +432,7 @@ export function useMany({
         const now = chatsOf(these, chatIds).filter(({ chat }) => !later.includes(chat.id))
         const undo = async () => {
           await engine.request('pause.start', { id: crypto.randomUUID(), chatIds })
-          return []
+          return {}
         }
         selection.keepShown()
         tell(
@@ -461,7 +490,7 @@ export function useMany({
         const isNewer = (chatId: string, key: string) =>
           pickNow(key) !== null || again.stayed.some((one) => one.chatId === chatId)
         for (const { chatId, key, picked } of picks) if (!isNewer(chatId, key)) savePick(key, picked)
-        return again.stayed
+        return { stayed: again.stayed }
       }
       selection.keepShown()
       const these = went.map(({ task }) => task)

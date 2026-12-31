@@ -228,6 +228,8 @@ export class InTheirPlace {
     const place = typeof row.place === 'function' ? row.place(params as never) : row.place
     if (place === 'looks') return { how: 'now', because: { by: 'itself' } }
     if (place === 'inside') throw new BotRefused(`"${does}" is nothing that anybody does for the owner.`)
+    const ofApp = (row.ofApp ?? []).filter((name) => (params as Record<string, unknown>)[name] !== undefined)
+    if (ofApp.length > 0) throw new BotRefused(`Leave ${ofApp.join(' and ')} out: only the app of the owner says that.`)
     this.#mayStill(turn, row)
     if (place === 'person') {
       const where = row.where ?? 'the app'

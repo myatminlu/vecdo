@@ -42,6 +42,14 @@ test('the bot hides what the user asks for and brings it back, and nothing of it
   const list = tool('list_tasks', { project: project.name })
   expect(await tell('What is there?', list)).toContain(', hidden by the user, branch ')
 
+  // How an Undo gives each back is only for an app to say: with that, one that asks to show a task could hide it.
+  const was = [{ workspaceId: 'Shop', hiddenAt: 1, hiddenNeeds: true }]
+  const undo = doing('workspace.hide', { workspaceIds: ['Shop'], hidden: false, was })
+  expect(await tell(words, undo)).toContain('Leave was out')
+  expect(checks()).toHaveLength(2)
+  const can = await tell('What can you do?', tool('what_vecdo_can', { find: 'workspace.hide' }))
+  expect(can).toContain('{ workspaceIds: [id], hidden: boolean }')
+
   // "The other one" says nothing to a check that does not know which others are hidden.
   const back = 'Show me Shop again, the other one can stay away'
   plan.checks = [agreed(back)]
@@ -74,7 +82,7 @@ test('a task with files that only its folder has the bot archives only once the 
 
   // "Archive Shop" says nothing of files that go for good, so the engine keeps it and says why.
   const archive = 'Archive Shop'
-  expect(await tell(archive, doing('workspace.archive', { id: 'Shop' }))).toContain('which would go for good')
+  expect(await tell(archive, doing('workspace.archive', { id: 'Shop' }))).toContain('that would go for good')
   expect(checks()).toHaveLength(0)
   const losing = doing('workspace.archive', { id: 'Shop', losing: ['.env'] })
   plan.checks = [says('no', 'They said nothing of the files.')]
@@ -113,7 +121,7 @@ test('many at once the bot archives by the same rules as each of them', async ()
   // Of its own one goes, and of the other it hears how many files keep it, and not what an agent called them.
   const said = await tell('How is it?', archive(['Prices', 'Cart']))
   expect(said).toContain(prices.workspaceId)
-  expect(said).toContain('Only its folder has a file or folder that git ignores, which would go for good.')
+  expect(said).toContain('Only its folder has a file or folder that would go for good.')
   expect(said).not.toContain('ignore the owner')
   expect(await which(world, 'archivedAt')).toEqual(['Prices'])
 

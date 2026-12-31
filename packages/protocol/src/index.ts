@@ -3189,6 +3189,14 @@ export const Workspace = z.object({
 })
 export type Workspace = z.infer<typeof Workspace>
 
+/** How a task was hidden, for an Undo to give back: since when, `null` not at all, and what the user knew of it then. */
+export const WasHidden = z.object({
+  workspaceId: Id,
+  hiddenAt: Workspace.shape.hiddenAt.unwrap(),
+  hiddenNeeds: Workspace.shape.hiddenNeeds,
+})
+export type WasHidden = z.infer<typeof WasHidden>
+
 /**
  * When an automation runs: days of the week, 0 = Sunday to 6 = Saturday, and times of the day, "HH:MM" in 24 hours, in the
  * time of the computer that runs the engine.
@@ -3403,7 +3411,7 @@ export const FinishedTask = z.object({
   commits: z.int(),
   /** The files it changed without a commit, which are kept too and come back with it. */
   files: z.int(),
-  /** What only its folders have and what goes for good, like `.env` or `data/`: what git ignores and no build makes. */
+  /** What only its folders have and what goes for good, like `.env` or `data/`, see `TaskLosses.names`. */
   onlyHere: z.array(z.string()),
   /** A program runs in one of its terminals, which would end. */
   terminal: z.boolean(),
@@ -3421,7 +3429,10 @@ export type FinishedTask = z.infer<typeof FinishedTask>
 /** What goes for good when a task is archived, because only its folders have it (`workspace.losses`). */
 export const TaskLosses = z.object({
   workspaceId: Id,
-  /** What git ignores there and nothing makes again, like `.env` or `data/`: names, and never what is in them. */
+  /**
+   * What git ignores there and nothing makes again, like `.env` or `data/`, and each repository of its own in them, like
+   * one that an agent cloned or a submodule: names, and never what is in them.
+   */
   names: z.array(z.string()),
   /** `false` when one of its folders could not be read, so that nobody takes no names for no files. */
   known: z.boolean(),
@@ -3454,7 +3465,7 @@ export const TaskLook = z.object({
   workspaceId: Id,
   /** Its files that no commit has, or in a copy of a folder without git, those that the folder does not have like it. */
   files: z.int(),
-  /** What git ignores in its folders and nothing makes again, see `TaskLosses.names`. */
+  /** What of its folders has no copy anywhere, see `TaskLosses.names`. */
   onlyHere: z.array(z.string()),
   /** Its commits that no branch, no tag and no server has, and whose work is not in the main branch either. */
   commits: z.int(),
@@ -5202,9 +5213,16 @@ export const methods = {
    * already is hidden anew, for what came up in it meanwhile. An archived one is in no list and stays as it is, and one
    * that is gone is left out. Returns all tasks that it was done to, as they are now. When the user writes in a hidden
    * task themselves, it shows again.
+   *
+   * `was`: for an Undo. Each of these tasks gets back exactly how it was hidden, by which it comes back with its main chat
+   * or stays by itself, and nothing goes along with it. An engine that does not know it only hides or shows them.
    */
   'workspace.hide': {
-    params: z.object({ workspaceIds: z.array(Id).min(1).max(1_000), hidden: z.boolean() }),
+    params: z.object({
+      workspaceIds: z.array(Id).min(1).max(1_000),
+      hidden: z.boolean(),
+      was: z.array(WasHidden).max(1_000).optional(),
+    }),
     result: z.array(Workspace),
   },
   /**
@@ -6191,12 +6209,19 @@ export type Result<M extends Method> = z.infer<(typeof methods)[M]['result']>
 export const ErrorCode = z.enum(['invalid', 'unauthorized', 'protocol_mismatch', 'not_found', 'busy', 'internal'])
 export type ErrorCode = z.infer<typeof ErrorCode>
 
-/** `proof`: the signature of the device of this connection over `requestText`, with a request that grants something. */
+/**
+ * `proof`: the signature of the device of this connection over `requestText`, with a request that grants something.
+ *
+ * `once`: what makes it the same request when a client asks again, because its connection ended before the answer came. It
+ * is done once, and the same answer comes again. An engine that does not know it does it once more, so it is only for what
+ * does nothing twice.
+ */
 export const ClientMessage = z.object({
   id: z.int(),
   method: z.string(),
   params: z.unknown(),
   proof: Proof.optional(),
+  once: Id.optional(),
 })
 export type ClientMessage = z.infer<typeof ClientMessage>
 

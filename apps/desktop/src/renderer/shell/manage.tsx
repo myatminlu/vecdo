@@ -17,7 +17,7 @@ import { Dot } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { useLasting } from '../state/lasting.ts'
 import { type Archivable, useArchive } from './archiving.tsx'
-import { hiddenAgain, hidNote, isAway, isHidden } from './hiding.ts'
+import { hidNote, howHidden, isAway, isHidden } from './hiding.ts'
 import { canToggleRead, isUnreadChat, keptNote, movedNote, type Task } from './plan.ts'
 import { RenameProject } from './RenameProject.tsx'
 import type { WindowNote } from './WindowNote.tsx'
@@ -98,7 +98,7 @@ export function useManage({
   hide: (tasks: readonly Task[], hidden: boolean) => void
   /** The same for who says it themselves, with what else was done. `null`: they were archived or deleted meanwhile. */
   setAway: (tasks: readonly Task[], hidden: boolean) => Promise<PutAway | null>
-  /** Hides tasks again that were shown since, each as it was hidden before. `were`: as they were then. */
+  /** Hides tasks again that were shown since, each exactly as it was hidden before. `were`: as they were then. */
   hideAgain: (were: readonly Task[]) => Promise<void>
   /** Archives a task, and asks first where files would go for good. Done once it is archived, refused or asked about. */
   archive: (task: Task) => Promise<void>
@@ -141,8 +141,12 @@ export function useManage({
     }
     return changed
   }
-  const hideThese = async (ids: readonly string[], were: readonly Task[]) => {
-    for (const part of hiddenAgain(ids, were)) await setHidden(part, true)
+  /** Gives each of these back how it was hidden, with none that went along with it otherwise. `were`: as they were then. */
+  const giveBack = async (ids: readonly string[], were: readonly Task[], hidden: boolean) => {
+    for (let at = 0; at < ids.length; at += MOST) {
+      const workspaceIds = ids.slice(at, at + MOST)
+      await lasting.request('workspace.hide', { workspaceIds, hidden, was: howHidden(workspaceIds, were) })
+    }
   }
   const setAway = async (picked: readonly Task[], hidden: boolean): Promise<PutAway | null> => {
     const were = listed
@@ -154,9 +158,8 @@ export function useManage({
     const open = ids.find((id) => id === shown.current)
     if (hidden) onTaskGone(...ids)
     const undo = async () => {
-      if (!hidden) return hideThese(ids, were)
-      await setHidden(ids, false)
-      if (open) onOpen?.(open)
+      await giveBack(ids, were, !hidden)
+      if (hidden && open) onOpen?.(open)
     }
     return { ids, words: hidNote(picked, ids.length, hidden), undo }
   }
@@ -181,11 +184,12 @@ export function useManage({
     client,
     onArchived: ({ id, title, hidden }, without) => {
       const open = shown.current === id
+      const were = byId([id])
       onTaskGone(id)
       const undo = async () => {
         await lasting.request('workspace.restore', { id })
         // Restoring shows it, and before it was hidden.
-        if (hidden) await setHidden([id], true)
+        if (hidden) await giveBack([id], were, true)
         if (open) onOpen?.(id)
       }
       const lost = without === null || without.length > 0
@@ -431,9 +435,10 @@ export function useManage({
   return {
     ...{ taskRows, projectRows, hide, setAway, archive: archiveTask, restore, unseen },
     hideAgain: (were) =>
-      hideThese(
+      giveBack(
         were.map(({ workspace }) => workspace.id),
         were,
+        true,
       ),
     dialog: (
       <>

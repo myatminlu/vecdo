@@ -197,6 +197,24 @@ test('an API key that they chose for tasks is theirs to spend, and what is left 
   expect((await goesOn('Working')).accountId).toBe(paid)
 })
 
+test('asked once more over the next connection it says again what it switched, and that is taken back', async () => {
+  const { client, engine, rests, now, goesOn, SAYA } = await world()
+  const { id } = await rests('Resting')
+  const to = { ...SAYA, effort: 'high' as const }
+  const once = randomUUID()
+  const chats = [{ chatId: id, from: SAYA, to }]
+  const said = await client().request('chat.switchMany', { chats }, { once })
+  expect(said).toMatchObject({ switched: [{ chatId: id, when: 'next' }], same: [] })
+  // The app did not hear that, because its connection ended.
+  const next = await connect(engine())
+  expect(await next.request('chat.switchMany', { chats }, { once })).toEqual(said)
+  expect(await goesOn('Resting')).toEqual(to)
+  // The same words as another request find nothing to do.
+  expect(await next.request('chat.switchMany', { chats })).toMatchObject({ switched: [], same: [id] })
+  await next.request('chat.switchMany', { chats: [{ chatId: id, from: to, to: SAYA }] }, { once: randomUUID() })
+  expect((await now('Resting')).next).toBeUndefined()
+})
+
 test('a client with the key of the engine alone switches nothing', async () => {
   const { engine, rests, now, SAYA } = await world()
   const { id } = await rests('Resting')

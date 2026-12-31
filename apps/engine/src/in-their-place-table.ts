@@ -57,6 +57,8 @@ export interface Row<P = unknown> {
   to?: (params: P) => unknown
   /** Whether `says` is enough for it. Not when it has something besides that the user has to have said too. */
   plain?: (params: P) => boolean
+  /** What only an app says in it, like for its Undo: no words of theirs ask for that, so the bot leaves it out. */
+  ofApp?: readonly (keyof P & string)[]
 }
 
 const looks = (does: string): Row => ({ place: 'looks', does })
@@ -190,7 +192,11 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   ),
   'workspace.restore': { ...itself('Restore an archived task', 'Archive it'), says: RESTORE, against: ARCHIVE },
   // What they see is theirs to choose: nobody looks at a task that goes on out of sight.
-  'workspace.hide': asked('Hide tasks from the lists, or show them there again', 'the same switch'),
+  'workspace.hide': {
+    ...asked('Hide tasks from the lists, or show them there again', 'the same switch'),
+    // With it a request that says "show" could hide a task, also what that needs from the user.
+    ofApp: ['was'],
+  },
   // "Remove the dark toggle" may mean the toggle and not the task that is called so, so the check always looks at it.
   'workspace.delete': askedNow('Delete a task for good'),
   // Many at once by the same rules as each of them. That one is not done the owner was told, or asked for it all the same.
@@ -327,7 +333,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     own: true,
   },
   'chat.switchMany': {
-    ...askedNow('Move many tasks to another login, model or effort', 'The same request the other way round'),
+    ...askedNow('Move many tasks to another account, API key, model or effort', 'The same request the other way round'),
     own: true,
   },
   'turn.undo': kept('Undo what a turn changed'),

@@ -187,7 +187,10 @@ describe('Hide', () => {
     expect(gone.mock.calls).toEqual([['w-Pay', 'w-Card', 'w-Cash']])
     expect(note()).toBe('“Pay” and its 2 tasks are hidden. UndoOK')
     await press('Undo')
-    expect(sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ['w-Pay', 'w-Card', 'w-Cash'], hidden: false })
+    // Each as it was before, and nothing that would go along with them otherwise.
+    const ids = ['w-Pay', 'w-Card', 'w-Cash']
+    const was = ids.map((workspaceId) => ({ workspaceId, hiddenAt: null }))
+    expect(sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ids, hidden: false, was })
     // It was on the screen, so it is there again.
     expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay')
     expect(note()).toBeNull()
@@ -202,13 +205,15 @@ describe('Hide', () => {
   })
 
   test('is taken back with one press later too, which can be undone as well and closes no tab', async () => {
-    const away = hide(works('Pay'))
+    // Since when, and that it needed the user already, comes back with it.
+    const away = hide(works('Pay'), NOW - HOUR, true)
     const { pick, press, sent, note, gone } = await windowWith([away], {}, away)
     await pick(away, 'Show again')
     expect(sent('workspace.hide')).toEqual([{ workspaceIds: ['w-Pay'], hidden: false }])
     expect([note(), gone.mock.calls.length]).toEqual(['“Pay” is in the lists again. UndoOK', 0])
     await press('Undo')
-    expect(sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ['w-Pay'], hidden: true })
+    const was = [{ workspaceId: 'w-Pay', hiddenAt: NOW - HOUR, hiddenNeeds: true }]
+    expect(sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ['w-Pay'], hidden: true, was })
   })
 
   test('of a task whose project is hidden too says why the sidebar still has it not, with the way to change that', async () => {
@@ -234,23 +239,15 @@ describe('Hide', () => {
   })
 })
 
-test('what was hidden is hidden again in as many parts as main chats are hidden by themselves below each other', () => {
-  const at = (title: string, hiddenAt: number, main?: Task) =>
-    hide(main ? lead(main, over(title)) : over(title), hiddenAt)
-  const main = at('Main', 3)
-  const own = at('Own', 2, main)
-  const all = [main, at('Along', 3, main), own, at('Below', 2, own), at('Deep', 1, own), at('Other', 1)]
-  const ids = all.map(({ workspace }) => workspace.id)
-  const named = (parts: string[][]) => parts.map((part) => part.map((id) => id.slice(2)))
-  expect(named(app.hiddenAgain(ids, all))).toEqual([['Deep'], ['Own', 'Below'], ['Main', 'Along', 'Other']])
-  // Of one that the app does not know any more it only knows that it was among them, and two that name each other end it.
-  const [a, b] = [at('A', 1), at('B', 2)]
-  expect(
-    app
-      .hiddenAgain(['w-Gone', 'w-A', 'w-B'], [lead(b, a), lead(a, b)])
-      .flat()
-      .toSorted(),
-  ).toEqual(['w-A', 'w-B', 'w-Gone'])
+test('how tasks were hidden is told of each by itself, and one that the app does not know was not hidden', () => {
+  const main = hide(over('Main'), 3, true)
+  const all = [main, hide(lead(main, over('Own')), 2), over('Shown')]
+  expect(app.howHidden(['w-Own', 'w-Main', 'w-Shown', 'w-Gone'], all)).toEqual([
+    { workspaceId: 'w-Own', hiddenAt: 2, hiddenNeeds: false },
+    { workspaceId: 'w-Main', hiddenAt: 3, hiddenNeeds: true },
+    { workspaceId: 'w-Shown', hiddenAt: null },
+    { workspaceId: 'w-Gone', hiddenAt: null },
+  ])
 })
 
 describe('Archive', () => {
@@ -269,13 +266,14 @@ describe('Archive', () => {
   })
 
   test('taken back leaves a task hidden that was hidden before', async () => {
-    const one = hide(over('Pay'))
+    const one = hide(over('Pay'), NOW - HOUR)
     const { pick, press, asked } = await windowWith([one])
     await pick(one, 'Archive')
     await press('Undo')
+    const was = [{ workspaceId: 'w-Pay', hiddenAt: NOW - HOUR, hiddenNeeds: false }]
     expect(asked.slice(1)).toEqual([
       ['workspace.restore', { id: 'w-Pay' }],
-      ['workspace.hide', { workspaceIds: ['w-Pay'], hidden: true }],
+      ['workspace.hide', { workspaceIds: ['w-Pay'], hidden: true, was }],
     ])
   })
 
@@ -290,7 +288,9 @@ describe('Archive', () => {
       '.env',
       'data/',
     ])
-    expect(dialog()?.textContent).toContain('Git ignores them and Vecdo keeps no copy.')
+    expect(dialog()?.textContent).toContain(
+      'Vecdo keeps no copy of them. The folder of the task goes, and these go for good with it:',
+    )
     // An Enter that is pressed without reading loses nothing.
     expect(document.activeElement?.textContent).toBe('Hide instead')
     await press('Hide instead')

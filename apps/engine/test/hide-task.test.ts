@@ -96,8 +96,11 @@ test('a hidden task goes on and waits as before, every window hears of it, and o
   const listed = async () => (await other.request('workspace.list', {})).find(({ id }) => id === workspace.id)
   expect((await listed())?.hiddenAt).toBe(hidden[0]?.hiddenAt)
 
-  // From the other window, as Undo does it: exactly what it was before.
-  await other.request('workspace.hide', { workspaceIds: [workspace.id], hidden: false })
+  // From the other window, as Undo does it: exactly what it was before. Only of those that the request names.
+  const was = [{ workspaceId: workspace.id, hiddenAt: null }]
+  expect(await other.request('workspace.hide', { workspaceIds: [randomUUID()], hidden: false, was })).toEqual([])
+  expect((await listed())?.hiddenAt).toBe(hidden[0]?.hiddenAt)
+  await other.request('workspace.hide', { workspaceIds: [workspace.id], hidden: false, was })
   expect(await listed()).toEqual({ ...workspace, hiddenAt: null })
 
   // The app is what may do it, and no key that only reads.
@@ -138,6 +141,70 @@ test('a main chat goes with its tasks and brings them back, but not one that was
   later()
   expect(hide(main.id, deeper.id, main.id)).toHaveLength(4)
   expect(show(main.id, one.id)).toHaveLength(4)
+})
+
+test('an Undo gives back exactly how each task was hidden, and nothing goes along with it', () => {
+  const { store, task, later, hide, show, hidden } = setup()
+  const main = task('Main')
+  const [own, part, seen] = [task('Own', main.chatId), task('Part', main.chatId), task('Seen', main.chatId)]
+  const how = () =>
+    store()
+      .listWorkspaces()
+      .map(({ id, hiddenAt = null, hiddenNeeds = false }) => ({ workspaceId: id, hiddenAt, hiddenNeeds }))
+  later()
+  hide(own.id)
+  later()
+  store().hideWorkspaces([main.id], true, () => [main.id])
+  // The user looked at this one again, so it is in the lists while its main chat is not.
+  later()
+  show(seen.id)
+  const before = how()
+  expect(hidden().toSorted()).toEqual(['Main', 'Own', 'Part'])
+
+  // Shown, and taken back.
+  later()
+  expect(show(main.id, own.id)).toHaveLength(3)
+  later()
+  expect(store().hideAsBefore(before)).toHaveLength(3)
+  expect(how()).toEqual(before)
+  // Hidden once more, with one that was not, and taken back.
+  later()
+  expect(hide(main.id, own.id)).toHaveLength(4)
+  expect(store().hideAsBefore(before)).toHaveLength(4)
+  expect(how()).toEqual(before)
+  // So each comes back as it would have before.
+  expect(show(main.id).toSorted()).toEqual(['Main', 'Part'])
+  expect(hidden()).toEqual(['Own'])
+
+  // One that was in the archive meanwhile, from where it comes back into the lists, goes with its main chat again too.
+  store().hideAsBefore(before)
+  show(part.id)
+  store().hideAsBefore(before.filter(({ workspaceId }) => workspaceId === part.id))
+  expect(show(main.id).toSorted()).toEqual(['Main', 'Part'])
+})
+
+test('an Undo of hiding leaves alone what is gone, archived or no task, and tells only what it changed', () => {
+  const { store, task, later, hide, hidden } = setup()
+  const [bot, one, two, away] = [task('Vecdo Bot'), task('One'), task('Two'), task('Away')]
+  store().changeBot({ chatId: bot.chatId, workspaceId: bot.id })
+  const at = later()
+  hide(two.id)
+  store().archiveWorkspace(away.id, at)
+  const told: string[] = []
+  store().onChange((change) => {
+    if (change.kind === 'workspace') told.push(change.workspace.name)
+  })
+  const was = [bot.id, one.id, two.id, away.id, randomUUID()].map((workspaceId) => ({ workspaceId, hiddenAt: at }))
+  const changed = store().hideAsBefore(was)
+  expect(changed.map(({ name }) => name)).toEqual(['One'])
+  expect(told).toEqual(['One'])
+  expect(hidden().toSorted()).toEqual(['One', 'Two'])
+  // The clock was put right since: hidden from a time to come, it would never say that it needs the user.
+  const now = later()
+  store().hideAsBefore([{ workspaceId: one.id, hiddenAt: now + HOUR, hiddenNeeds: true }])
+  expect(store().getWorkspace(one.id)).toMatchObject({ hiddenAt: now, hiddenNeeds: true })
+  store().hideAsBefore([{ workspaceId: one.id, hiddenAt: null, hiddenNeeds: true }])
+  expect(store().getWorkspace(one.id)).toMatchObject({ hiddenAt: null, hiddenNeeds: false })
 })
 
 test('what is hidden by itself right before its main chat, in the same moment, does not come back with it either', () => {

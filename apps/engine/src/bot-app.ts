@@ -23,7 +23,7 @@ import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
 import { timeOf } from './follow-ups.ts'
 import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
-import { APP, type AppThing, type Does, REQUESTS } from './in-their-place-table.ts'
+import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
@@ -581,7 +581,12 @@ const APP_PARAMS = {
 
 /** The params of a request in short, like `{ id: id, on: boolean, until?: time | null }`. */
 function needs(does: Does): string {
-  if (Object.hasOwn(methods, does)) return short(schemaOf(does as Method), '')
+  if (Object.hasOwn(methods, does)) {
+    const { ofApp = [] } = REQUESTS[does as Method] as Row<never>
+    const { properties = {}, ...schema } = schemaOf(does as Method)
+    const its = Object.entries(properties).filter(([name]) => !ofApp.includes(name))
+    return short({ ...schema, properties: Object.fromEntries(its) }, '')
+  }
   return short(z.toJSONSchema(APP_PARAMS[does as AppThing], { unrepresentable: 'any', io: 'input' }) as Json, '')
 }
 
