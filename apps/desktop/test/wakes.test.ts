@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ChatEvent, TurnEvent, Woke, WokeTask } from '@vecdo/protocol'
+import { type ChatEvent, type LeftStep, sayYes, type TurnEvent, type Woke, type WokeTask } from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
 import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
@@ -7,6 +7,7 @@ import type { Task } from '../src/renderer/shell/plan.ts'
 import { blocksOfElement, copiedOfBlocks } from '../src/renderer/task/copying.ts'
 import { type Block, transcript } from '../src/renderer/task/transcript.ts'
 import { freshSince, quietWords, stretchOf, withWakesFolded } from '../src/renderer/task/wakes.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { account, botTask, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
 import { stands } from './states.ts'
 
@@ -303,27 +304,30 @@ test('of many names the first show, and beside how many more there are stands wh
   expect(names()).toBe(6)
 })
 
-test('what was left out stands in this chat between the wake-ups, opens its task, and takes the yes of the user', async () => {
-  const [id, chatId, workspaceId] = [crypto.randomUUID(), 'a', 'w-a']
-  const step = { id, chatId, workspaceId, task: 'Login', project: 'shop', title: 'Publish the page', by: 'agent' }
-  const more = { steps: [{ ...step, detail: 'gh workflow run deploy.yml', why: 'It goes live.' }], asks: [id] }
-  const left = { type: 'notice', text: 'A step was left out.', ...more } as unknown as TurnEvent
+test('what was left out stands in this chat between the wake-ups, opens its task, and a yes replies to exactly that', async () => {
+  const left = (title: string, detail: string): TurnEvent => {
+    const step: LeftStep = {
+      ...{ id: crypto.randomUUID(), chatId: 'a', workspaceId: 'w-a', task: 'Login', project: 'shop' },
+      ...{ title, detail, why: 'It goes live.', by: 'words' },
+    }
+    return { type: 'notice', text: 'A step was left out.', steps: [step], asks: [step.id] }
+  }
   const quiet: Turn = { woke: { tasks: [news('a')] }, does: read() }
-  const { chat, button, press, engine, holder } = await window(
-    [quiet, { woke: { tasks: [news('a')] }, does: [...read(), left] }, quiet],
-    [task('a', 'Login')],
-  )
-  const card = chat().querySelector<HTMLElement>('[data-message]') as HTMLElement
+  const page: Turn = { ...quiet, does: [...read(), left('Publish the page', 'gh workflow run page.yml')] }
+  const mails: Turn = { ...quiet, does: [...read(), left('Send the mails', 'gh workflow run mails.yml')] }
+  const { chat, button, press, engine, holder } = await window([quiet, page, quiet, mails, quiet], [task('a', 'Login')])
+  const [older] = engine.stored.get('bot')?.filter(({ event }) => event.type === 'notice') ?? []
+  const card = chat().querySelector<HTMLElement>(`[data-message="${older?.seq}"]`) as HTMLElement
   expect(card.textContent).toContain('Publish the page')
-  expect(
-    [...chat().querySelectorAll('button')].filter((one) => one.textContent?.includes('nothing to tell you')),
-  ).toHaveLength(2)
-  const yes = [...card.querySelectorAll('button')].filter((one) => !one.title.includes('Open this task'))
+  const saying = (words: string) =>
+    [...chat().querySelectorAll('button')].filter((one) => one.textContent?.includes(words)).length
+  expect([saying('nothing to tell you'), saying('Yes, do it')]).toEqual([3, 2])
   // In the first moment nobody has read what the button says.
-  await settle(600)
-  await press(yes.at(-1) as HTMLElement)
-  const [sent] = engine.turns()
-  expect([sent?.chatId, String(sent?.text).length > 0]).toEqual(['bot', true])
+  await settle(MEANT_MS + 100)
+  await press(button('Yes, do it', card))
+  // Without the reply the same words are a yes to the newest step that Vecdo showed, which sends the mails.
+  const [sent, ...more] = engine.turns()
+  expect([sent?.chatId, sent?.text, sent?.replyTo, more]).toEqual(['bot', sayYes(1), { seq: older?.seq }, []])
   await press(button('shop · Login', card))
   expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Login')
 })
