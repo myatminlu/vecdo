@@ -22,7 +22,9 @@ export function CardList({
     <>
       <ul className={styles.cards}>
         {(cut && !open ? cards.slice(0, most) : cards).map((card) => (
-          <li key={card.id}>{drawCard(card)}</li>
+          <li key={card.id} data-stands>
+            {drawCard(card)}
+          </li>
         ))}
       </ul>
       {cut && (

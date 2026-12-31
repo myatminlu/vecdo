@@ -7,6 +7,7 @@ import { firstNeed } from '../src/renderer/board/plan.ts'
 import { DEFAULT_SIDE, keptSide, type SidePart, setSideView } from '../src/renderer/board/side-view.ts'
 import { boxOf } from '../src/renderer/shell/lead.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { DAY, dataOf, HOUR, leftOf, NOW, over, pull, task, waits, works } from './board-tasks.ts'
 import { asking, stands } from './states.ts'
 
@@ -30,8 +31,16 @@ beforeAll(async () => {
   window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   HTMLElement.prototype.scrollIntoView ??= () => {}
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
   app = await load()
 }, 60_000)
+
+/** The user looks at what stands there for long enough to mean what they press. The clock of the window runs on for that. */
+let later = 0
+const reads = () => {
+  later += MEANT_MS + 1
+}
 
 const unmounts: (() => void)[] = []
 afterEach(() => {
@@ -207,6 +216,7 @@ test('all that a task asked before it went on stands on its row, with the choice
   expect(row?.textContent).toContain('Which name?')
   await press(row)
   expect(open).toHaveBeenCalledExactlyOnceWith('w-Login')
+  reads()
   await press(button('Take Login out of “Needs you”', part('needs')))
   expect(putAway).toHaveBeenCalledExactlyOnceWith('c-Login', NOW - HOUR)
 })
