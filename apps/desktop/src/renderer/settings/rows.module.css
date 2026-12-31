@@ -22,6 +22,42 @@
   flex: 1;
 }
 
+/* A heading that opens what is under it. Its mark points to the side while that is closed. */
+.fold {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 8px;
+  min-height: 32px;
+  margin: 18px 0 4px;
+  padding: 0 8px 0 4px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+}
+
+.fold:hover {
+  background: color-mix(in srgb, var(--bg-control) 40%, transparent);
+}
+
+.fold:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.foldMark {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.fold[aria-expanded="false"] .foldMark {
+  transform: rotate(-90deg);
+}
+
+:root[data-motion="less"] .foldMark {
+  transition: none;
+}
+
 /* A list in a card: a line around it, rows with a line between them. */
 .list {
   display: flex;

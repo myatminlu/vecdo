@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useKeysBack } from '../composer/cursor.ts'
 import styles from './Confirm.module.css'
@@ -62,6 +62,17 @@ export function Confirm({
 }) {
   useKeysBack()
   const text = useId()
+  const dialog = useRef<HTMLDivElement>(null)
+  /** What had the keys when it opened, like the box that somebody writes in while a dialog comes by itself. */
+  const [before] = useState(() => document.activeElement)
+  // Where nothing in it has the keys, the dialog has them itself, so that none of them reaches what lies behind it. They
+  // go back when it closes, unless whoever closed it has given them to something else.
+  useEffect(() => {
+    if (!dialog.current?.contains(document.activeElement)) dialog.current?.focus()
+    return () => {
+      if (document.activeElement === document.body && before instanceof HTMLElement) before.focus()
+    }
+  }, [before])
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const meant = useMeant(says ?? '')
@@ -89,11 +100,13 @@ export function Confirm({
   return createPortal(
     <div className={styles.dim} data-dim>
       <div
+        ref={dialog}
         className={`${styles.dialog} ${wide ? styles.wide : ''}`}
         role="alertdialog"
         aria-modal
         aria-label={title}
         aria-describedby={text}
+        tabIndex={-1}
       >
         <h2 className={styles.title}>{title}</h2>
         <div className={styles.text} id={text}>

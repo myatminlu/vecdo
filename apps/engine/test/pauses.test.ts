@@ -629,6 +629,42 @@ test('Stop ends a task whose agent does not end, also while it is pausing', asyn
   expect(await client.request('pause.get', {})).toMatchObject({ pausing: [] })
 })
 
+test('an agent that does not end is told as one without the data guard until it has ended, and not only its turn', async () => {
+  const { client, project, task } = await setup({ stopWithinMs: 300 })
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const { chat, events, start, status, turns, has } = await task('Left')
+  /** Each time that a client heard of the chat: whether it said so, and whether the chat had the line about its end. */
+  const heard: { unguarded: boolean; isTold: boolean }[] = []
+  await client.watchEngine((change) => {
+    if (change.kind !== 'chat' || change.chat.id !== chat.id) return
+    heard.push({ unguarded: change.chat.unguarded === true, isTold: noticesOf(events).includes(HAS_ENDED) })
+  })
+  const says = async () => (await client.request('chat.list', {})).find(({ id }) => id === chat.id)?.unguarded
+  const { script, end } = deaf(...DONE)
+  await start('Wait for the CI', script)
+  await has('text.delta')
+  expect(await says()).toBe(true)
+  const [turn] = turns()
+  expect((await client.request('turn.stop', { id: turn?.turnId ?? '' })).status).toBe('stopped')
+  // The project has the guard again, but this agent goes on without it, whatever its turn says.
+  await client.request('project.access', { id: project.id, access: 'guarded' })
+  expect(await says()).toBe(true)
+  expect(await status()).toBe('stopped')
+  heard.length = 0
+  end()
+  await vi.waitFor(async () => expect(await says()).toBeUndefined(), PATIENTLY)
+  // Every client hears it by itself, and not only who asks or by the line that the chat gets after it.
+  const without = () => heard.find(({ unguarded }) => !unguarded)
+  await vi.waitFor(() => expect(without()).toEqual({ unguarded: false, isTold: false }), PATIENTLY)
+  // One that ends when it is told to is gone with its turn.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  await start('ask Which one? | Red')
+  await vi.waitFor(async () => expect(await status()).toBe('waiting'), PATIENTLY)
+  expect(await says()).toBe(true)
+  await client.request('turn.stop', { id: turns()[1]?.turnId ?? '' })
+  expect(await says()).toBeUndefined()
+})
+
 test('an agent whose program has ended holds nothing up, also when something still holds its output', async () => {
   const { agent, task, pause, resume } = await setup({ stopWithinMs: 300 })
   const { chat, events, start, turns } = await task('Left')

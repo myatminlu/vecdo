@@ -43,17 +43,23 @@ export const STAYS = {
 } as const
 export type Stays = keyof typeof STAYS
 
+/** The name of it, everywhere the same, and what it is in one line beside full permission, which it is more than. */
+export const FULL_ACCESS_NAME = 'Full access'
+export const FULL_ACCESS_IS =
+  'The same without the data guard, as in your own terminal: they can change every file of yours. They merge, deploy and publish by themselves, but where you keep that for yourself.'
+
 /** What it lets agents do, told before it takes effect and as long as it is on. */
 export const FULL_ACCESS_MEANS =
-  'With it no data guard holds agents, as in your own terminal: a command can change every file of yours, and a mistake, or a page that talks an agent into something, reaches just as far. They merge, deploy and publish by themselves, but where you keep that for yourself.'
+  'With it no data guard holds agents, as in your own terminal: a command can change every file of yours, a script can read your passwords and keys too, and a mistake, or a page that talks an agent into something, reaches just as far. They merge, deploy and publish by themselves, but where you keep that for yourself. Nothing holds back what pays, nor a command or a button that signs in, nor a tool or a button that deletes.'
 
-/** What it does not change. */
+/** What it does not change, as far as Vecdo sees what an agent does. */
 export const FULL_ACCESS_KEEPS =
-  'Deleting what Vecdo cannot keep first, passwords, sign-ins and money stay yours. This computer has it only when you turn it on there. Tasks that Vecdo Bot leads still work in Vecdo’s minimum guard, where this computer can make it.'
+  'A command that deletes what Vecdo cannot keep first, or that shows a password or a key, is still left to you, where Vecdo sees what it does. This computer has it only when you turn it on there. Tasks that Vecdo Bot leads still work in Vecdo’s minimum guard, where this computer can make it.'
 
 type Named = Pick<Project, 'id' | 'name' | 'access' | 'computer' | 'keptGuarded'>
 
-const named = (names: readonly string[], most = 6): string => {
+/** Names in a sentence, like "Shop, Bank and Atlas", or how many more there are than `most` of them. */
+export const named = (names: readonly string[], most = 6): string => {
   const shown = names.slice(0, names.length > most ? most - 1 : most)
   const all = names.length > shown.length ? [...shown, `${names.length - shown.length} more`] : shown
   return all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`
@@ -78,10 +84,12 @@ export function getsFullAccess(projects: readonly Named[]): string {
   const held = projects.filter(({ computer, access }) => !computer && access !== 'full')
   const more = held.filter(({ keptGuarded }) => !keptGuarded).map(({ name }) => name)
   const kept = held.filter(({ keptGuarded }) => keptGuarded).map(({ name }) => name)
+  // "Too" only beside one that has it already.
+  const too = projects.some(({ computer, access }) => !computer && access === 'full') ? ' too' : ''
   const gets =
     more.length === 0
       ? 'Each project that you add later has it from its first task.'
-      : `${named(more)} ${more.length === 1 ? 'gets' : 'get'} it too, and so does each project that you add later.`
+      : `${named(more)} ${more.length === 1 ? 'gets' : 'get'} it${too}, and so does each project that you add later.`
   return kept.length === 0 ? gets : `${gets} You left out ${named(kept)}.`
 }
 

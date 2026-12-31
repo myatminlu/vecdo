@@ -19,6 +19,11 @@
   color: var(--text-main);
 }
 
+/* Right under the choice that it is about. */
+.under {
+  margin-top: 8px;
+}
+
 /* What else the notice says, each with a dot of its colour. */
 .points {
   display: flex;
@@ -63,7 +68,7 @@
   composes: meta quiet from "../type.module.css";
 }
 
-/* One of the two ways, as a row that is chosen as a whole. */
+/* The ways to choose from, each as a row that is chosen as a whole. */
 .ways {
   display: flex;
   flex-direction: column;
@@ -86,6 +91,15 @@
 
 .way + .way {
   border-top: 1px solid var(--line-soft);
+}
+
+/* The rounded corners of the list, so that the ring of the keys is not cut there. */
+.way:first-child {
+  border-radius: 11px 11px 0 0;
+}
+
+.way:last-child {
+  border-radius: 0 0 11px 11px;
 }
 
 .way:hover {
@@ -137,6 +151,28 @@
   border-radius: 6px;
   background: var(--bg-control);
   white-space: nowrap;
+}
+
+/* What stays the user's although agents work by themselves, each line with whose it is. */
+.yours {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 16px 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.yoursOne {
+  display: flex;
+  gap: 10px;
+}
+
+.yoursOne > :first-child {
+  flex: none;
+  margin-top: 3px;
 }
 
 /* In the box of a message: agents here do not stop for a permission. It opens what the user can do about it. */
