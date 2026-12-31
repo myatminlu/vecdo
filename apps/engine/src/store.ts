@@ -772,6 +772,9 @@ function monthStart(): number {
   return new Date(now.getFullYear(), now.getMonth()).getTime()
 }
 
+/** The newest turn of a chat first. Of two that began in the same millisecond that is the one that was written later. */
+const NEWEST_TURN = [desc(turns.createdAt), sql`${turns}.rowid desc`]
+
 /**
  * What is read of each chat for how it is now (`#withActivity`), prepared once: lists of hundreds of chats are read often,
  * like each time that a task is hidden, and to build these anew for each chat took most of that time.
@@ -781,7 +784,13 @@ function readsOfChat(db: ReturnType<typeof drizzle>) {
   const { id: decisionId, title, category } = decisions
   const isWaiting = and(eq(decisions.chatId, chatId), eq(decisions.status, 'waiting'))
   return {
-    lastTurn: db.select().from(turns).where(eq(turns.chatId, chatId)).orderBy(desc(turns.createdAt)).limit(1).prepare(),
+    lastTurn: db
+      .select()
+      .from(turns)
+      .where(eq(turns.chatId, chatId))
+      .orderBy(...NEWEST_TURN)
+      .limit(1)
+      .prepare(),
     lastSeq: db
       .select({ seq: max(events.seq) })
       .from(events)
@@ -3938,12 +3947,11 @@ export class Store {
     const at = sql`(${turns.createdAt}, ${turns}.rowid)`
     const older =
       before === null ? undefined : sql`${at} < (select created_at, rowid from ${turns} where id = ${before})`
-    const order = [desc(turns.createdAt), sql`${turns}.rowid desc`]
     return this.#db
       .select()
       .from(turns)
       .where(and(eq(turns.chatId, chatId), older))
-      .orderBy(...order)
+      .orderBy(...NEWEST_TURN)
       .limit(most)
       .all()
   }

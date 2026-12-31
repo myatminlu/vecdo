@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { Store, type TurnBy } from '../src/store.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -8,6 +8,9 @@ import { temporaryFolder } from './helpers.ts'
 // their own choice. What follows from it, like that a login comes first again, is in vecdo-bot-keys.test.ts.
 
 function setup() {
+  // A quick computer begins two turns in the same millisecond, so here all of them do: the last one is the last all the same.
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 30, 12) })
+  onTestFinished(() => void vi.useRealTimers())
   const path = join(temporaryFolder(), 'vecdo.db')
   let store = new Store(path)
   onTestFinished(() => store.close())
