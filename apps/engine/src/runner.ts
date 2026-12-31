@@ -581,7 +581,7 @@ export class Runner {
   #openHere: OpenHere | null = null
   /** Opens Docker and starts the containers of a project when its checks need them. */
   #services: Pick<ProjectServices, 'lacking' | 'bringUp'> | null = null
-  #lines: Pick<LinesRead, 'starts' | 'begins' | 'ended'> | null = null
+  #lines: Pick<LinesRead, 'starts' | 'begins' | 'changes' | 'ended'> | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /**
@@ -944,13 +944,16 @@ export class Runner {
   }
 
   /** Who reads the lines of agents before anybody is asked about them has to know with which login one works, and what ran. */
-  useLines(lines: Pick<LinesRead, 'starts' | 'begins' | 'ended'>): void {
+  useLines(lines: Pick<LinesRead, 'starts' | 'begins' | 'changes' | 'ended'>): void {
     this.#lines = lines
   }
 
-  /** A command of a turn is about to run outside the guard of its task, where it may change another computer. */
-  beginsOutside({ id }: Turn, command: string): void {
-    this.#lines?.begins(id, randomUUID(), { line: withoutShell(command), folder: null })
+  /**
+   * A command of a turn is about to run outside the guard of its task, where it may change another computer: also one in
+   * which the policy found nothing, as it was to run in the guard.
+   */
+  beginsOutside({ id }: Turn): void {
+    this.#lines?.changes(id)
   }
 
   /** What a project has on this computer already is told to its tasks, and sees what their commands reach. */

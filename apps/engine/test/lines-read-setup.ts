@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { expect, vi } from 'vitest'
 import { folderOf } from './full-permission-setup.ts'
-import { type setup, times, type World, wordsOf } from './vecdo-bot-setup.ts'
+import { gate, PATIENTLY, setup, times, together, type World, wordsOf } from './vecdo-bot-setup.ts'
 
 // What the tests share of how command lines are read before anybody is asked about them (lines-read.ts): the two who
 // read are pretended, `plan.readers` says what they say, and no line is ever run.
@@ -29,6 +30,34 @@ export async function withScript(
   const writes = (script: string, file = 'go.sh') => writeFileSync(join(folder, file), script)
   writes(text)
   return { ...made, folder, writes }
+}
+
+/** A chat of This computer with a script, and its agent, which does these lines in its first turn. */
+export async function chat(options: Options, ...lines: string[]) {
+  const world = await setup({ on: false, ...options })
+  const disk = await withScript(world, 'Disk', { computer: true })
+  const runs = (...more: string[]) => world.start(disk.id, together(...more.map((line) => `run ${line}`)))
+  if (lines.length > 0) await runs(...lines)
+  return { world, disk, runs }
+}
+
+/** What the user is asked now, once. */
+export const asked = async ({ asked: waits }: World) => (await waits())[0]
+
+/** What both say of the next line, but only after the user has done something meanwhile. */
+export function both({ plan, lines }: World, says: string, meanwhile: () => Promise<unknown>) {
+  const [reads, before] = [gate(), lines().length]
+  plan.readers = () =>
+    async function* () {
+      await reads.opened
+      yield { type: 'text.delta', text: says }
+      yield { type: 'turn.finished' }
+    }
+  return async () => {
+    await vi.waitFor(() => expect(lines().length).toBe(before + 2), PATIENTLY)
+    await meanwhile()
+    reads.open()
+  }
 }
 
 /** How often its agent was told to write a line once more, and how often it let one run. */

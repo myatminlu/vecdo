@@ -152,6 +152,7 @@ import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import { deciderLeaves, isLeftToAgent } from './instructions.ts'
+import { withoutSaid } from './line-says.ts'
 import { isKept } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
@@ -4275,7 +4276,7 @@ export class Store {
   #sameFacts(one: Decision, other: Decision): boolean {
     const factsOf = ({ id, consequence, backup }: Decision) => {
       const { parts = null, exact = null } = this.teachesOf(id) ?? {}
-      return JSON.stringify([consequence, backup ?? null, parts, exact])
+      return JSON.stringify([withoutSaid(consequence), backup ?? null, parts, exact])
     }
     return factsOf(one) === factsOf(other)
   }

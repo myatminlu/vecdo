@@ -72,7 +72,7 @@ export interface LineFiles extends Pick<LineToRead, 'command' | 'files' | 'hidde
   onlyThere: boolean
   /** Tells the line, where it runs, and the whole text of all of its files, also of those that are only named. */
   mark: string
-  /** The same for all of its files alone, by their names as they are shown: also from another folder of the project. */
+  /** The same without where it runs, and with its files by their names as they are shown: also from another folder. */
   same: string
 }
 
@@ -139,7 +139,8 @@ const markOf = (line: string, { folder, folders, shell = 'sh', temporary }: Line
 
 function look(line: string, place: LinePlace, judged: Judged, left: () => number): LineFiles {
   const { folder, folders, shell = 'sh', temporary, hides = (text) => text, since, copyOf } = place
-  const [mark, same] = [markOf(line, place), createHash('sha256')]
+  // A script may stand in the line itself, so its own text tells what runs as much as that of a file.
+  const [mark, same] = [markOf(line, place), createHash('sha256').update(JSON.stringify([line]))]
   /** What a file is, by its own path and by the name under which it is shown. */
   const marks = (path: string, name: string, ...is: (string | number | null)[]) => {
     mark.update(JSON.stringify([path, ...is]))

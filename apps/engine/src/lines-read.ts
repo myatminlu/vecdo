@@ -4,10 +4,11 @@ import { type Decision, type Family, leftNow, PERMISSION, type Turn } from '@vec
 import type { AgentAdapter } from './adapter.ts'
 import type { Checker } from './checker.ts'
 import { FOUND } from './line-asks.ts'
-import { BY_AI, inQuotes, isDoubt, isOnServer, needOf, plainerWords, type Where, whyTheirs } from './line-fates.ts'
+import { isDoubt, isOnServer, needOf, plainerWords, type Where, whyTheirs } from './line-fates.ts'
 import { LineJudge, type LineToJudge, type LineVerdict } from './line-judge.ts'
 import { statOf } from './line-names.ts'
 import { LineReader, type ReadsWith } from './line-reader.ts'
+import { BY_AI, FOUND_NOTHING, inQuotes } from './line-says.ts'
 import { OwnThere } from './own-there.ts'
 import type { Concern } from './policy.ts'
 import type { Dialect } from './shell.ts'
@@ -23,7 +24,8 @@ import { botRules, brokenLogin, closedFor } from './vecdo-bot-rules.ts'
 // It is read with the login with which the agent works in that moment, so what a task runs goes to nobody who does not
 // have it already. Never with an API key, because nobody said that this may cost money, never with a login that the user
 // paused, and for a task of Vecdo Bot never below what they keep of it for themselves. A CLI whose models nobody has
-// measured at this has no readers (`AgentAdapter.readers`), and there all is asked as the policy says.
+// measured at this has no readers (`AgentAdapter.readers`), and there all is asked as the policy says, but what needs no
+// model: a line that word by word only looks, and what its own turn made on another computer.
 //
 // The words of a reader come from what an agent wrote. So they are shown to whoever decides, as what an AI says, and
 // nothing runs because of them: who checks whether the user asked for a line hears them as that, and may only find in them
@@ -39,7 +41,10 @@ export interface LineLook {
   passes: ReadonlyMap<Concern, NeedsNobody>
   /** What the readers found in it that only the user decides, one for each thing, the worst first. */
   finds: readonly Concern[]
-  /** The doubts of the policy in whose place these stand (`asRead`): none while something of the line was not shown. */
+  /**
+   * The doubts of the policy in whose place these stand (`asRead`): none while something of the line was not shown, or
+   * once the user said no to such a question.
+   */
   gone: readonly Concern[]
   /** They read all of it and are sure, so nobody tells its agent any more to write it in plainer words. */
   whole: boolean
@@ -162,9 +167,10 @@ export class LinesRead {
    * What becomes of a line, before anybody is asked about it. `null`: as the policy says. Nothing of it runs here, and
    * nothing that a reader says lets anything run that the policy finds itself. Asked of each line, and once more, `late`,
    * of one of which the policy finds itself what it does: the own words of the user may ask for that, and then nobody
-   * reads it. Only what its own turn made on another computer it may take away at once.
+   * reads it. Only what its own turn made on another computer it may take away at once. `over`: its turn was stopped or
+   * paused meanwhile, so nothing of the line goes on and nobody is asked about it.
    */
-  async look(turn: Turn, given: LineToLookAt): Promise<LineLook | null> {
+  async look(turn: Turn, given: LineToLookAt): Promise<LineLook | 'over' | null> {
     const its = this.#working.get(turn.id)
     if (!its) return null
     const { line, workspace, said, dialect, open, full, late = false } = given
@@ -202,7 +208,7 @@ export class LinesRead {
       readers: this.#readersOf(turn, its.accountId),
       stop: its.stop.signal,
     })
-    return this.#lookOf(turn, given, verdict, its, where)
+    return its.stop.signal.aborted ? 'over' : this.#lookOf(turn, given, verdict, its, where)
   }
 
   #lookOf(
@@ -223,10 +229,10 @@ export class LinesRead {
     /** What they say, without a password: they read what the task has as a secret only by its name. */
     const said = (what: string) => (what === '' ? null : `${BY_AI} ${inQuotes(this.#store.hides(turn.chatId, what))}`)
     if (fate.does === 'plainer') return { ...look, told: plainerWords(fate, there) }
-    if (by === 'own' && this.#isRefused(turn.chatId, line, isOnServer)) return null
-    // What of the policy goes by what both have read, and what of it nobody lets go by that any more.
-    const counts = this.#counts(turn.chatId, full)
-    const may = by === 'own' || by === 'looks' || (counts && !this.#isRefused(turn.chatId, line, isOfReading))
+    const isRefused = by !== 'looks' && this.#isRefused(turn.chatId, line)
+    if (by === 'own' && isRefused) return null
+    // Whether anything of the policy goes by what both have read: a no of the user counts more.
+    const may = by === 'own' || by === 'looks' || (this.#counts(turn.chatId, full) && !isRefused)
     if (fate.does === 'runs') {
       if (!may) return { ...look, says: FOUND_NOTHING }
       return { ...look, passes: new Map(open.map((concern) => [concern, by ?? 'read'])) }
@@ -256,7 +262,7 @@ export class LinesRead {
       ]
     })
     // Only in the place of a doubt that stands for what they found, so that no line is ever left with nothing to ask.
-    const gone = finds.length > 0 && whole && counts ? open.filter(isDoubt) : []
+    const gone = finds.length > 0 && whole && may ? open.filter(isDoubt) : []
     return {
       ...look,
       ...{ finds, gone, same: gone.length > 0 ? same : null, says: said(what) },
@@ -276,14 +282,16 @@ export class LinesRead {
 
   /**
    * Whether somebody said no to this. What the user refused may come again in other words, so nothing like it goes by
-   * itself until they write there: they are asked, as without a reader. A no of Vecdo Bot is one to exactly this line.
+   * itself until they write there: they are asked, as without a reader. A no of Vecdo Bot is one to exactly this line. What
+   * was only left to them, or left out, or what its agent was told to do in another way first, nobody has refused yet.
    */
-  #isRefused(chatId: string, line: string, isLike: (concern: Concern) => boolean): boolean {
+  #isRefused(chatId: string, line: string): boolean {
     const isSo = ({ category, title, also }: Decision) =>
-      [{ category, title }, ...(also ?? [])].some((one) => one.category !== 'question' && isLike(one as Concern))
+      [{ category, title }, ...(also ?? [])].some((one) => one.category !== 'question' && isOfReading(one as Concern))
     if (hasRefused(this.#store, chatId, isSo)) return true
     const its = this.#store.hides(chatId, line)
-    const isNoOfBot = ({ byBot, answer, detail }: Decision) => byBot && answer === PERMISSION.no && detail === its
+    const isNoOfBot = ({ byBot, bot, answer, aside, detail }: Decision) =>
+      byBot && !aside && !bot?.way && answer === PERMISSION.no && detail === its
     return this.#store.listDecisions({ status: 'answered', chatId }).some((one) => isNoOfBot(one) && isSo(one))
   }
 
@@ -334,25 +342,13 @@ const asLongAs = (rule: string, same: string): string =>
   `${rule}, while what it runs stays the same (${same.slice(0, 24)})`
 
 const TITLES: ReadonlySet<string> = new Set(Object.values(FOUND).map(({ title }) => title))
-/** Whether a question was about what only readers can tell of a line. */
-const isOfReading = (concern: Concern): boolean => isDoubt(concern) || TITLES.has(concern.title)
+/**
+ * Whether a question was about something that readers can let go or name, or that a turn may take away itself: also what
+ * is left to ask once they have read a script for another computer, that something changes there.
+ */
+const isOfReading = (concern: Concern): boolean => isDoubt(concern) || isOnServer(concern) || TITLES.has(concern.title)
 
 const SYSTEMS: Partial<Record<NodeJS.Platform, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
-
-const FOUND_NOTHING = 'An AI read all that it runs and found nothing in it that only you decide.'
-
-/** What a question says of a line without what the readers made of it, who may put the same in other words next time. */
-export function withoutSaid(text: string | null | undefined): string {
-  let left = (text ?? '').split(FOUND_NOTHING).join(' ')
-  for (let at = left.indexOf(BY_AI); at >= 0; at = left.indexOf(BY_AI)) {
-    const end = left.indexOf('”', at)
-    left = `${left.slice(0, at)} ${end < 0 ? '' : left.slice(end + 1)}`
-  }
-  return left
-    .split(' ')
-    .filter((word) => word !== '')
-    .join(' ')
-}
 
 /** Puts a line last among those that are kept, of which the oldest goes. */
 function keep(lines: Set<string>, line: string): void {

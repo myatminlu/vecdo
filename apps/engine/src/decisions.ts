@@ -221,7 +221,7 @@ export class Decisions {
   >()
   #decider: Decider | null = null
   #gate: Gate | null = null
-  #letDo: Pick<LetDo, 'take' | 'hasLet'> | null = null
+  #letDo: Pick<LetDo, 'take' | 'hasLet' | 'isOther'> | null = null
   #setAside: Pick<SetAside, 'takes' | 'put' | 'leaveOut'> | null = null
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
@@ -469,7 +469,7 @@ export class Decisions {
   }
 
   /** What the user let a task do from their list goes on when the task comes to it (let-do.ts). */
-  useLetDo(letDo: Pick<LetDo, 'take' | 'hasLet'>): void {
+  useLetDo(letDo: Pick<LetDo, 'take' | 'hasLet' | 'isOther'>): void {
     this.#letDo = letDo
   }
 
@@ -745,6 +745,7 @@ export class Decisions {
     }
     const { worst, open, detail, fate } = line
     const stays = keptIn(line)
+    const isOther = () => [read, late].some((look) => look?.still() === false)
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
     const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null, words?: SaidSo) => {
       // Done now, however it was allowed, it waits for the user no more.
@@ -753,8 +754,8 @@ export class Decisions {
       await this.#local?.before(turn.chatId, reached, taken)
       const databases = await this.#keepDatabases(turn, detail, taken, goes)
       // It was read, or allowed, as it stood then. What it runs may be another thing by now: then nothing of it is done.
-      if ([read, late].some((look) => look?.still() === false)) {
-        for (const id of used()) this.#store.changeAside(id, { state: 'open' })
+      if (isOther()) {
+        for (const id of used()) this.#letDo?.isOther(id)
         if (words) this.#words?.goesNot(turn, detail)
         return again()
       }
@@ -872,7 +873,7 @@ export class Decisions {
           },
         })
         const isAsked = asked !== null && 'words' in asked
-        const isOther = async () => {
+        const otherNow = async () => {
           if (!runsScript(found) && !step.sends?.length) return null
           const { concerns } = await this.#concernsOf(turn, command, workspace, said, shell)
           if (runsScript(found) && !isSameRun(found, concerns)) return CHANGED_SCRIPT
@@ -880,7 +881,7 @@ export class Decisions {
             ? CHANGED_FILE
             : null
         }
-        const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes()) ?? (await isOther())) : null
+        const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes()) ?? (await otherNow())) : null
         if (changed) asked = { why: changed }
         // They may have stopped it, or taken it back, while it was looked at.
         const still = covers && this.#order?.forTask(turn.chatId)
@@ -895,9 +896,14 @@ export class Decisions {
     }
     // What the policy finds itself may stand only in a text, and then its agent writes the line so that this is plain.
     const isLooked = read !== null || (asked !== null && 'words' in asked)
-    if (!isLooked) late = await this.#readBy(turn, { ...toRead, open, late: true })
-    if (late && this.#setAs(turn) !== set) return again()
+    if (!isLooked && this.#lines) {
+      late = await this.#readBy(turn, { ...toRead, open, late: true })
+      // Also where nobody could read it: that took as long.
+      if (this.#setAs(turn) !== set) return again()
+    }
     if (late?.told) return { allowed: false, message: late.told, instead: 'way' }
+    // It became another one while it was read, so nobody is asked about what it was, and nothing is said to go on.
+    if (isOther()) return again()
     const says = read?.says ?? late?.says ?? null
     if (asked && 'words' in asked) {
       const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null
@@ -992,6 +998,8 @@ export class Decisions {
     if (!this.#lines) return null
     const look = await this.#lines.look(turn, line)
     this.#mustRun(turn)
+    // Stop and a pause end the reading before its agent has ended.
+    if (look === 'over') throw new TurnEnded()
     return look
   }
 

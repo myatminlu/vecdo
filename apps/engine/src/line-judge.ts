@@ -185,7 +185,8 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
     const { say, readings } = isRead(open, seen, { isNew, isLast })
       ? await this.#both(given, place, seen)
       : { say: sayOf(null, seen, where), readings: [] }
-    const less = seen.whole && readings.length > 0 ? lessOf(open, readings, isLast) : null
+    const how = { told: isLast, asks: where.asks }
+    const less = seen.whole && readings.length > 0 ? lessOf(open, readings, how) : null
     const fate = less ?? together(open, say, isLast)
     if (fate.does === 'plainer') return this.#tells(given, fate, { there, reads: true })
     if (fate.does === 'asBefore' && say.does === 'untold' && say.away) return this.#withNobody(given, isLast)
@@ -193,7 +194,9 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
       const needsNobody = fate.does === 'runs' || (fate.does === 'asBefore' && need === 'watches')
       if (--told.next === 0 || needsNobody) told.inARow = 0
     }
-    const isSure = fate.does === 'less' || (fate.does === 'critical' && fate.way === undefined)
+    // What did not show them what it is may be another thing the next time, however sure they are of the rest.
+    const isAll = fate.does === 'critical' && fate.way === undefined && !fate.finds.includes('unseen')
+    const isSure = fate.does === 'less' || isAll
     const whole = seen.whole && isSure ? { whole: true as const } : {}
     return { fate, ...(fate.does === 'runs' ? { by: 'read' as const } : {}), ...whole, same: seen.same, there, still }
   }

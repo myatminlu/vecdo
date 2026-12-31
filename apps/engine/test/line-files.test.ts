@@ -40,6 +40,18 @@ posix('a line comes with the scripts that it runs, and with what these load and 
   expect({ hidden, whole, command }).toEqual({ hidden: [], whole: true, command: 'node scripts/ship.mjs --fast' })
 })
 
+posix('what a line runs is the same only while each file says the same, and the line itself', () => {
+  const cwd = folder({ 'go.sh': 'echo go\n' })
+  const same = (line: string) => look(line, cwd).same
+  const [byName, within] = ['bash go.sh', "bash -s <<'EOF'\necho go\nEOF"]
+  const first = [same(byName), same(within)]
+  expect([same(byName), same(within)]).toEqual(first)
+  // A script that stands in the line is no file, and what the policy says of such a line may be the same for all of them.
+  expect(same(within.replace('echo go', 'echo stop'))).not.toBe(first[1])
+  writeFileSync(join(cwd, 'go.sh'), 'echo stop\n')
+  expect(same(byName)).not.toBe(first[0])
+})
+
 posix('modules of Python and scripts of package.json are followed too', () => {
   const cwd = folder({
     'tools/run.py': 'import json, helper\nfrom parts.deep import go\nprint(1)\n',

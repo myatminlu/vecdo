@@ -1,6 +1,7 @@
 import { type Critical, critical, type IsTheirs } from './full-permission.ts'
 import type { LineFiles } from './line-files.ts'
 import { DOES, DOES_THERE, type Does, type Reading } from './line-reader-words.ts'
+import { BY_AI, inQuotes } from './line-says.ts'
 import { CHANGED_GIT, type Concern, NOT_READ, TOO_DEEP, TOO_LONG, UNREADABLE } from './policy.ts'
 
 // What becomes of a command line by what its reader says that it does (line-reader.ts). This is the one table of it, and
@@ -39,7 +40,8 @@ export type Say =
   | { does: 'runs' }
   /**
    * Only the user decides it. `what`: in one sentence, for them, or empty. `finds`: all of it that is theirs, the worst
-   * first. `way`: it only may do that, so written more plainly it may need nobody.
+   * first, and `unseen` last where part of what runs did not show what it is: that may be another thing the next time.
+   * `way`: it only may do that, so written more plainly it may need nobody.
    */
   | (IsTheirs & { what: string; finds: Does[] })
   /**
@@ -103,7 +105,7 @@ export function sayOf(reading: Reading | null, seen: Pick<LineFiles, 'whole' | '
   const notShown: Say = { does: 'untold', why: reasons === '' ? NOT_SHOWN : `${NOT_SHOWN}: ${reasons}` }
   if (!reading) return seen.whole ? { does: 'untold', why: 'Nobody could read it just now', away: true } : notShown
   const named = reading.does.toSorted((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))
-  const finds = named.filter((does) => theirsHere(does, where))
+  const finds = named.filter((does) => does === 'unseen' || theirsHere(does, where))
   const [first] = finds
   const its = first && theirsHere(first, where)
   if (its) return { ...critical(its[0], its[1], reading.sure ? undefined : 'plain'), what: reading.what, finds }
@@ -251,16 +253,22 @@ const ONLY_LOOKS =
 /**
  * What is left to decide of a line with a script on another computer, once both have read all of it and neither found more
  * than that it changes something there. `null`: they did not, and then it is decided by all that the policy finds. `told`:
- * as for `together`.
+ * as for `together`. `asks`: what the user wants to be asked about (`Where`).
  */
-export function lessOf(open: readonly Concern[], both: readonly (Reading | null)[], told: boolean): LineFate | null {
+export function lessOf(
+  open: readonly Concern[],
+  both: readonly (Reading | null)[],
+  { told, asks }: { told: boolean; asks: Pick<Where['asks'], 'push'> },
+): LineFate | null {
   if (needOf(open) !== 'less') return null
   const isPlain = (one: Reading | null) => one?.sure === true && one.does.every((does) => does === 'elsewhere')
   if (!both.every(isPlain)) return null
+  const changes = both.some((one) => one?.does.length !== 0)
   const rest = open.filter((concern) => !isUnreadThere(concern))
-  // Who does not want to be asked about changes elsewhere has nothing left to decide.
-  if (rest.length === 0) return { does: 'runs' }
-  if (!told && both.every((one) => one?.does.length === 0)) return { does: 'plainer', why: ONLY_LOOKS }
+  // Who does not want to be asked about changes elsewhere has nothing left to decide. But an earlier answer, by which that
+  // is not asked here, was one to what ran then: what they find in this script is a question of its own (`together`).
+  if (rest.length === 0) return changes && asks.push ? null : { does: 'runs' }
+  if (!told && !changes) return { does: 'plainer', why: ONLY_LOOKS }
   return { does: 'less', open: rest, what: fuller(both) }
 }
 
@@ -299,16 +307,6 @@ function unclearIn(say: Exclude<Say, { does: 'runs' }>): string | null {
   // Its own reason, like what was missing, stands before what a reader makes of the rest.
   return say.why === say.what ? said : say.why
 }
-
-/** How everybody hears what a reader made of a line: it may be wrong, and it is no word of Vecdo. */
-export const BY_AI = 'An AI that read it says:'
-
-/** Signs with which a text could end the quote in which it stands, and go on as if it were a word of Vecdo. */
-const QUOTES = new Set('"“”„‟«»‹›「」『』〝〞＂[]')
-
-/** What a reader said, as what it is: a script that it read may have wanted it to say so. */
-export const inQuotes = (said: string): string =>
-  `“${[...said].map((letter) => (QUOTES.has(letter) ? "'" : letter)).join('')}”`
 
 /**
  * What the agent is told that writes a line once more. Its line has not run, and nobody was asked. `there`: something of

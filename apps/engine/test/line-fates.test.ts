@@ -1,6 +1,5 @@
 import { expect, test } from 'vitest'
 import {
-  inQuotes,
   isOnServer,
   isRead,
   lessOf,
@@ -15,6 +14,7 @@ import {
   whyTheirs,
 } from '../src/line-fates.ts'
 import { DOES, type Does, type Reading } from '../src/line-reader-words.ts'
+import { inQuotes, withoutSaid } from '../src/line-says.ts'
 import { CHANGED_GIT, type Concern, concernsOf, MERGE_PULL, UNREADABLE } from '../src/policy.ts'
 
 // What becomes of a line by what its reader says: one table, in which no model decides. The one thing that has to hold
@@ -81,6 +81,14 @@ test('the worst thing of a line comes first, and the sentence of the reader goes
     what: 'It deploys the shop.',
     finds: ['elsewhere', 'loses'],
   })
+})
+
+test('what did not show what it is stays beside what they find, also where only one of them says so', () => {
+  const part = sayOf(reads(['elsewhere', 'unseen'], { what: 'It deploys what a server sends.' }), SEEN, PROJECT)
+  expect(part).toMatchObject({ does: 'critical', kind: 'deploy', finds: ['elsewhere', 'unseen'] })
+  for (const both of [ofBoth(part, FINDS), ofBoth(FINDS, part)])
+    expect(both).toMatchObject({ does: 'critical', kind: 'deploy', finds: ['elsewhere', 'unseen'] })
+  expect(ofBoth(FINDS, FINDS)).toMatchObject({ finds: ['elsewhere'] })
 })
 
 test('what nobody can tell opens nothing', () => {
@@ -262,6 +270,16 @@ test('what a reader says is told as that, and cannot go on as if Vecdo said it',
     expect(plainerWords(fate)).toContain(`An AI that read it says: ${told} Write it once more`)
 })
 
+test('two questions about one line are compared without what a reader says, which may be in other words', () => {
+  const question = (said: string) => `You keep it. An AI that read it says: ${inQuotes(said)} It changes a server.`
+  for (const said of ['It starts the shop.', 'It “restarts” the shop.', ''])
+    expect(withoutSaid(question(said))).toBe('You keep it. It changes a server.')
+  const nothing = 'An AI read all that it runs and found nothing in it that only you decide.'
+  expect([withoutSaid(`${nothing} It runs.`), withoutSaid(null)]).toEqual(['It runs.', ''])
+  // What the engine found is no part of that.
+  expect(withoutSaid('It changes another server.')).toBe('It changes another server.')
+})
+
 test('where one of them wrote no sentence, that of the other one is what the user reads', () => {
   const silent = (does: Does, sure = true) => sayOf(reads([does], { what: '', sure }), SEEN, PROJECT)
   for (const both of [ofBoth(silent('rights'), FINDS), ofBoth(FINDS, silent('rights'))])
@@ -298,6 +316,7 @@ const UNREAD_THERE = concern('Run bash -s on shop-1? Vecdo cannot read it first,
 
 test('of a script on another computer only the doubt goes, and that it changes something there stays the owner’s', () => {
   const open = [THERE, UNREAD_THERE]
+  const how = (told: boolean, push = true) => ({ told, asks: { push } })
   expect([needOf(open), needOf([UNREAD_THERE]), needOf([THERE])]).toEqual(['less', 'less', 'words'])
   const changes = reads(['elsewhere'], { what: 'It starts the containers of shop.' })
   for (const both of [
@@ -306,18 +325,31 @@ test('of a script on another computer only the doubt goes, and that it changes s
     [reads([], { what: '' }), changes],
   ])
     for (const told of [false, true])
-      expect(lessOf(open, both, told)).toEqual({
+      expect(lessOf(open, both, how(told))).toEqual({
         ...{ does: 'less', open: [THERE], what: 'It starts the containers of shop.' },
       })
   // One that only looks there its agent writes as commands, which the policy knows: no reader says that nothing changes.
   const looks = [reads([], { what: '' }), reads([], { what: '' })]
-  expect(lessOf(open, looks, false)).toMatchObject({
+  expect(lessOf(open, looks, how(false))).toMatchObject({
     does: 'plainer',
     why: expect.stringContaining('only looks there'),
   })
-  expect(lessOf(open, looks, true)).toEqual({ does: 'less', open: [THERE], what: '' })
-  // Who does not want to be asked about changes elsewhere has nothing left to decide.
-  expect(lessOf([UNREAD_THERE], [changes, changes], false)).toEqual({ does: 'runs' })
+  expect(lessOf(open, looks, how(true))).toEqual({ does: 'less', open: [THERE], what: '' })
+  // Who does not want to be asked about changes elsewhere has nothing left to decide. But where an earlier answer to
+  // another script is why that is not asked here, what they find in this one is a question of its own.
+  const [nothing] = looks
+  for (const told of [false, true]) {
+    expect(lessOf([UNREAD_THERE], [changes, changes], how(told, false))).toEqual({ does: 'runs' })
+    expect(lessOf([UNREAD_THERE], looks, how(told))).toEqual({ does: 'runs' })
+    for (const both of [
+      [changes, changes],
+      [changes, nothing ?? null],
+      [nothing ?? null, changes],
+    ])
+      expect(lessOf([UNREAD_THERE], both, how(told))).toBeNull()
+  }
+  const finds = sayOf(changes, SEEN, COMPUTER)
+  expect(together([UNREAD_THERE], finds, false)).toMatchObject({ does: 'critical', finds: ['elsewhere'] })
   // What one of them finds beside that, does not know or did not read takes nothing away.
   for (const other of [
     ...[reads(['elsewhere', 'erases']), reads(['erases']), reads(['elsewhere'], { sure: false }), null],
@@ -327,7 +359,7 @@ test('of a script on another computer only the doubt goes, and that it changes s
       [changes, other],
       [other, changes],
     ])
-      expect([other?.does, lessOf(open, both, false)]).toEqual([other?.does, null])
+      expect([other?.does, lessOf(open, both, how(false))]).toEqual([other?.does, null])
   // Beside anything else that the policy finds nothing goes either.
   for (const more of [
     concern(MERGE_PULL),
@@ -337,7 +369,7 @@ test('of a script on another computer only the doubt goes, and that it changes s
     concern(UNREAD_THERE.title, { category: 'data', still: { live: true } }),
   ]) {
     expect([more.title, needOf([...open, more])]).toEqual([more.title, 'words'])
-    expect(lessOf([...open, more], [changes, changes], false)).toBeNull()
+    expect(lessOf([...open, more], [changes, changes], how(false))).toBeNull()
   }
   // By itself it is no "runs" either: the table lets nothing of it go.
   for (const say of SAYS) for (const told of [false, true]) expect(together(open, say, told).does).not.toBe('runs')

@@ -122,6 +122,19 @@ posix('what both find is the owner’s, and what one finds is written more plain
   }
 })
 
+posix('who also names something that did not show itself has not read all of it, however sure they are', async () => {
+  const [found, unseen] = [{ does: ['elsewhere'] }, { does: ['elsewhere', 'unseen'] }]
+  expect(await judge(found).of(READ)).toMatchObject({ fate: { does: 'critical', finds: ['elsewhere'] }, whole: true })
+  for (const [first, second] of [
+    [unseen, found],
+    [found, unseen],
+  ] as const) {
+    const verdict = await judge(first, second).of(READ)
+    expect(verdict.fate).toMatchObject({ does: 'critical', finds: ['elsewhere', 'unseen'] })
+    expect(verdict.whole).toBeUndefined()
+  }
+})
+
 posix('what the policy finds no reader lets run, whatever they say and however it comes', async () => {
   for (const says of [NOTHING, { does: ['shared'] }, { sure: false }, 'It is fine.', null] as Says[]) {
     const { of } = judge(says)

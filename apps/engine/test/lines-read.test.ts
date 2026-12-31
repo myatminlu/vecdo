@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { AccountInfo, Turn } from '@vecdo/protocol'
+import { type AccountInfo, type Decision, PERMISSION, type Turn } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { fateOf } from '../src/full-permission.ts'
 import { FOUND } from '../src/line-asks.ts'
 import { DOES } from '../src/line-reader-words.ts'
+import { FOUND_NOTHING } from '../src/line-says.ts'
 import { asRead, LinesRead, type LineToLookAt, languageOf, startsIn } from '../src/lines-read.ts'
 import { type Concern, concernsOf, MERGE_PULL, UNREADABLE } from '../src/policy.ts'
 import type { Dialect } from '../src/shell.ts'
@@ -58,13 +59,15 @@ function world({ kind = 'login', left = 80 }: { kind?: 'login' | 'key'; left?: n
     },
   })
   /** Looks at a line as `Decisions.permit` does in a chat that asks about each script that Vecdo cannot read. */
-  const look = (line: string, more: Partial<LineToLookAt> = {}) => {
+  const look = async (line: string, more: Partial<LineToLookAt> = {}) => {
     const { dialect = 'sh' } = more
     const found = concernsOf(line, folder, folder, 0, true, dialect).filter(({ told, own }) => !told && !own)
-    return lines.look(turn, {
+    const read = await lines.look(turn, {
       ...{ line, workspace: folder, dialect, open: found, finds: found.length > 0, held: true, full: false },
       ...more,
     })
+    if (read === 'over') throw new Error('Its turn was over')
+    return read
   }
   return { store, folder, accountId, chatId, turn, asked, says, adapter, lines, look }
 }
@@ -105,6 +108,28 @@ posix('nobody reads with a key, a login that has nothing left, or a CLI without 
     expect([read?.passes.size ?? 0, asked]).toEqual([0, []])
   }
 })
+
+posix(
+  'for a task of Vecdo Bot nobody reads with a login that they did not tick, or below what they keep of it',
+  async () => {
+    for (const [ticks, keep, reads] of [
+      [true, 30, false],
+      [true, 10, true],
+      [false, 10, false],
+    ] as const) {
+      const { store, lines, turn, accountId, asked, look } = world({ left: 20 })
+      const { vecdoBot } = store.getSettings()
+      store.changeSettings({ vecdoBot: { ...vecdoBot, logins: ticks ? [accountId] : [], keep } })
+      store.ledByBot = () => true
+      lines.starts(turn.id, accountId)
+      const read = await look(READ)
+      expect([keep, read?.passes.size ?? 0, asked.length]).toEqual([keep, reads ? 1 : 0, reads ? 2 : 0])
+      // For the user themselves it is read with all that is left.
+      store.ledByBot = () => false
+      expect((await look(READ))?.passes.size).toBe(1)
+    }
+  },
+)
 
 posix('who goes on with another login in the same turn is read for with that one', async () => {
   const { store, folder, lines, turn, accountId, asked, look } = world()
@@ -162,6 +187,24 @@ posix('what the policy finds itself passes by no reader, and what they find is a
   expect((await look(READ, { full: true }))?.finds).toMatchObject([{ category: 'spend' }])
 })
 
+posix('a no of Vecdo Bot is one to exactly this line, and what it only left to the user is none', async () => {
+  const { store, lines, turn, accountId, look } = world()
+  lines.starts(turn.id, accountId)
+  const refused = { category: 'data', title: UNREADABLE, detail: READ, also: [], answer: PERMISSION.no, byBot: true }
+  const decided = (more = {}) => {
+    store.listDecisions = () => [{ ...refused, ...more } as unknown as Decision]
+  }
+  decided()
+  const read = await look(READ)
+  expect([read?.passes.size, read?.says]).toEqual([0, FOUND_NOTHING])
+  expect((await look('T=sh; $T go.sh'))?.passes.size).toBe(1)
+  // Set aside for them, left out, or to be done in another way first: that is written down as a no, and nobody said one.
+  for (const more of [{ aside: { state: 'open' } }, { aside: { state: 'left' } }, { bot: { way: 'plain' } }]) {
+    decided(more)
+    expect([more, (await look(READ))?.passes.size]).toEqual([more, 1])
+  }
+})
+
 posix('a line that became another one while it was read is decided without that', async () => {
   const { folder, lines, turn, accountId, look } = world()
   lines.starts(turn.id, accountId)
@@ -204,7 +247,7 @@ test('what they find stands in the place of a doubt alone, and beside all else',
   const then = { ...merge, rule: `go, while what it runs stays the same (${'abc'.repeat(8)})` }
   expect(of([merge, doubt])).toEqual([then, own, pays, erases])
   expect(of([doubt])).toEqual([merge, own, pays, erases])
-  // Where something was not shown, or somebody said no before, the doubt stays beside what they found.
+  // A doubt that does not go stays beside what they found, as where something was not shown.
   expect(of([merge, doubt], [], { gone: [], same: null })).toEqual([merge, doubt, own, pays, erases])
   // What the user keeps for themselves stays, however sure anybody is.
   expect(of([merge, doubt], [[doubt, 'You keep it.']])).toEqual([then, doubt, own, pays, erases])

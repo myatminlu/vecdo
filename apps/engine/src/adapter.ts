@@ -268,7 +268,8 @@ export interface AgentAdapter {
   /**
    * The two models of a login that read what a command line runs before anybody is asked about it (line-judge.ts), by
    * their ids: only those of which it was measured on real lines that together they overlook nothing. Without it nobody
-   * reads for the agents of this CLI, and all is asked as the policy says.
+   * reads for the agents of this CLI, and all is asked as the policy says, but what Vecdo itself knows without a model
+   * (lines-read.ts).
    */
   readers?(account: Account): readonly [string, string] | null
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */

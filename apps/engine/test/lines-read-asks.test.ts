@@ -1,14 +1,15 @@
-import { PERMISSION } from '@vecdo/protocol'
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { MERGE_PULL } from '../src/policy.ts'
 import { askedOf, logOf, ofType, outsideAgain } from './full-permission-setup.ts'
-import { READ, TOLD, toldOf, withScript } from './lines-read-setup.ts'
+import { asked, both, chat, READ, TOLD, toldOf, withScript } from './lines-read-setup.ts'
 import {
   afterTurns,
   atLimit,
   decide,
   finds,
-  gate,
   LET,
   leftRows,
   listOf,
@@ -19,30 +20,20 @@ import {
   setup,
   times,
   together,
+  tool,
   unasked,
   usedUp,
   uses,
-  type World,
 } from './vecdo-bot-setup.ts'
 
 // How a line is read before the user is asked about it, as they asked on 2026-12-31, in chats without full permission: a
 // chat of This computer, where each script that Vecdo cannot read was a card. What both who read it find nothing in runs,
 // what they cannot tell its agent writes more plainly, and only what the user has to decide is a card, which says what it
-// does. With full permission it stands in lines-read-full.test.ts, and what the readers are given in line-judge.test.ts.
+// does. What they say to it, and set or stop meanwhile, is in lines-read-answers.test.ts, how it is with full permission
+// in lines-read-full.test.ts, and what the readers are given in line-judge.test.ts.
 
 // The lines are of sh, and their folders of macOS and Linux.
 const posix = test.skipIf(process.platform === 'win32')
-
-/** A chat of This computer with a script, and its agent, which does these lines in its first turn. */
-async function chat(options: Parameters<typeof setup>[0], ...lines: string[]) {
-  const world = await setup({ on: false, ...options })
-  const disk = await withScript(world, 'Disk', { computer: true })
-  const runs = (...more: string[]) => world.start(disk.id, together(...more.map((line) => `run ${line}`)))
-  if (lines.length > 0) await runs(...lines)
-  return { world, disk, runs }
-}
-/** What the user is asked now, once, and what they say to it. */
-const asked = async ({ asked: waits }: World) => (await waits())[0]
 
 posix('what both have read and found nothing in runs without a card, and is read once', async () => {
   const { world, disk, runs } = await chat({})
@@ -168,22 +159,6 @@ posix('what the words say that a script gets no reader takes away', async () => 
   expect([told, ran]).toEqual([1, 0])
   expect(said).toContain('By its words Vecdo takes it for this: Merge the pull request?')
 })
-
-/** What both say of the next line, but only after the user has done something meanwhile. */
-function both({ plan, lines }: World, says: string, meanwhile: () => Promise<unknown>) {
-  const [reads, before] = [gate(), lines().length]
-  plan.readers = () =>
-    async function* () {
-      await reads.opened
-      yield { type: 'text.delta', text: says }
-      yield { type: 'turn.finished' }
-    }
-  return async () => {
-    await vi.waitFor(() => expect(lines().length).toBe(before + 2), PATIENTLY)
-    await meanwhile()
-    reads.open()
-  }
-}
 
 posix('what the user changes in the settings while a line is read counts at once', async () => {
   const { world, disk, runs } = await chat({})
@@ -366,24 +341,32 @@ posix('what its turn made on a server it may take away, and nothing that is call
   expect(await logOf(world, disk.id)).toMatchObject([{ detail: `ssh shop-1 docker rm -f ${id}`, by: 'own' }])
 })
 
-posix('what ran outside the guard may have changed something there, so nothing is its own after that', async () => {
-  const { world, disk } = await chat({})
-  world.plan.readers = () => finds(['elsewhere'], 'It changes a container.')
-  const id = 'a1b2c3d4e5f6'.repeat(6).slice(0, 64)
-  const makes = 'ssh shop-1 docker run -d --name try-1 redis:8'
-  const takes = `ssh shop-1 docker rm -f ${id}`
-  await world.start(disk.id, together(`run ${makes} — prints: ${id}`, ...outsideAgain('true'), `run ${takes}`))
-  for (const [detail, answer] of [
-    [makes, PERMISSION.once],
-    ['true', PERMISSION.once],
-    [takes, PERMISSION.no],
-  ] as const) {
-    await vi.waitFor(async () => expect(await asked(world)).toMatchObject({ detail }), PATIENTLY)
-    await world.answer(answer)
-  }
-  await world.has('Disk', 'finished')
-  expect(await logOf(world, disk.id)).toEqual([])
-})
+const others: Record<string, [does: string[], card: Partial<Decision>]> = {
+  // It was tried in the guard first, as Vecdo asks for it, and the policy finds nothing in it.
+  'what ran outside the guard': [['run true', ...outsideAgain('true')], { detail: 'true' }],
+  'a tool of a service': [[tool('notes__add_note', { text: 'Restart shop-1.' })], { title: 'Use add_note of notes' }],
+}
+for (const [what, [does, card]] of Object.entries(others))
+  posix(`${what} may have changed something there, so nothing is its own after that`, async () => {
+    const { world, disk } = await chat({})
+    const command = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
+    await world.client().request('mcp.add', { id: randomUUID(), name: 'notes', command })
+    world.plan.readers = () => finds(['elsewhere'], 'It changes a container.')
+    const id = 'a1b2c3d4e5f6'.repeat(6).slice(0, 64)
+    const makes = 'ssh shop-1 docker run -d --name try-1 redis:8'
+    const takes = `ssh shop-1 docker rm -f ${id}`
+    await world.start(disk.id, together(`run ${makes} — prints: ${id}`, ...does, `run ${takes}`))
+    for (const [expected, answer] of [
+      [{ detail: makes }, PERMISSION.once],
+      [card, PERMISSION.once],
+      [{ detail: takes }, PERMISSION.no],
+    ] as const) {
+      await vi.waitFor(async () => expect(await asked(world)).toMatchObject(expected), PATIENTLY)
+      await world.answer(answer)
+    }
+    await world.has('Disk', 'finished')
+    expect(await logOf(world, disk.id)).toEqual([])
+  })
 
 posix(
   'what Vecdo finds itself is a card at once where both see the same, and is written more plainly else',
