@@ -116,7 +116,7 @@ export async function collectDiagnostics(
     ...(process.platform === 'win32' ? [section('Programs', programLines(hide))] : []),
     section('Agents', await agentLines(adapters)),
     section('Accounts', accountLines(accounts)),
-    section('Logins', loginLines(accounts, adapters, hide)),
+    section('Sign-ins', loginLines(accounts, adapters, hide)),
     section('Projects', projectLines(store)),
     ...(turn
       ? taskSections(store, dataDir, turn, accounts, hide, new Set(ids))
@@ -238,7 +238,7 @@ async function agentLines(adapters: Adapters): Promise<string[]> {
 function accountLines(accounts: Account[]): string[] {
   return accounts.map((account, n) => {
     const login =
-      account.kind === 'key' ? 'an API key' : account.home ? 'a login in its own folder' : "the CLI's own login"
+      account.kind === 'key' ? 'an API key' : account.home ? 'a sign-in in its own folder' : "the CLI's own sign-in"
     const info = account.info
     const state = info
       ? `${info.signedIn ? 'signed in' : 'not signed in'}${info.plan ? `, ${info.plan}` : ''}`

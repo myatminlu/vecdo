@@ -409,7 +409,7 @@ test('a login is lent below what is kept only by the owner, only that one, and o
   const on = (name: string, login: string) => tool('new_task', { project: project.name, name, task: 'Hello', login })
   // Kept: no task starts there, and none of these names shows a card.
   expect(await tell('Go', on('Early', 'Saya'))).toContain('kept for the owner')
-  expect(await tell('Use it', tool('ask_to_borrow', { login: 'Nobody' }))).toContain('No login "Nobody" is ticked')
+  expect(await tell('Use it', tool('ask_to_borrow', { login: 'Nobody' }))).toContain('No account "Nobody" is ticked')
   expect(await tell('Use it', tool('ask_to_borrow', { login: 'YEC' }))).toContain('nothing to lend')
   expect(cards()).toEqual([])
   await tell('Use up Saya, it resets soon.', tool('ask_to_borrow', { login: 'saya' }))

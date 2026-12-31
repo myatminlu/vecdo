@@ -14,7 +14,7 @@ import type { Checker } from './checker.ts'
 import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
 import { needOf } from './levels.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
-import { goesBy } from './references.ts'
+import { goesBy, loginName } from './references.ts'
 import type { KnownPull, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
@@ -90,7 +90,7 @@ interface Thing {
   id: string
   /** The id that stands in the request, like that of the chat of a task. */
   given: string
-  kind: 'task' | 'project' | 'login' | 'API key' | 'automation' | 'idea' | 'other'
+  kind: 'task' | 'project' | 'account' | 'API key' | 'automation' | 'idea' | 'other'
   name: string
   /** Whether Vecdo Bot leads it. `null`: nobody leads such a thing. */
   led: boolean | null
@@ -448,7 +448,7 @@ export class InTheirPlace {
     }
     const none = { id, led: null, projectId: null, chatId: null }
     const login = store.listAccounts().find((one) => one.id === id)
-    if (login) return { ...none, kind: login.kind === 'key' ? 'API key' : 'login', name: login.label }
+    if (login) return { ...none, kind: login.kind === 'key' ? 'API key' : 'account', name: loginName(login) }
     const automation = store.findAutomation(id)
     if (automation) return { ...none, kind: 'automation', name: automation.name, projectId: automation.projectId }
     // Theirs, whoever wrote it down: they send it later as their own words.
@@ -530,7 +530,7 @@ export class InTheirPlace {
       const turn = lastTurn && store.goesOnAs(lastTurn)
       const events = turn?.status === 'paused' ? store.readTurn(turn.id) : []
       const pause = events.findLast((event) => event.type === 'turn.paused')
-      const pausedBy = pause?.why ? 'Vecdo' : pause?.by === 'account' ? 'Vecdo, with its login' : 'the owner'
+      const pausedBy = pause?.why ? 'Vecdo' : pause?.by === 'account' ? 'Vecdo, with its account' : 'the owner'
       return [
         `- ${id.slice(0, 8)} ${quote(name)} in ${quote(store.getProject(projectId).name)}`,
         ...goesBy(store, { createdAt, led: led.has(id), turn }),

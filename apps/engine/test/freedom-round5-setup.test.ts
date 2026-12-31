@@ -14,7 +14,7 @@ vi.mock('node:os', async (original) => {
 })
 
 import { concernsOf, forReadOnlyTurns, type Outside, SETUP_VARIABLES, setupFiles } from '../src/policy.ts'
-import { temporaryFolder } from './helpers.ts'
+import { temporaryFolder, untilFilesAreNewer } from './helpers.ts'
 
 const homes = join(dirname(fileURLToPath(import.meta.url)), '../node_modules/.probe-homes')
 mkdirSync(homes, { recursive: true })
@@ -62,9 +62,9 @@ afterAll(() => {
   setupFiles.byTime = byTime
 })
 
-/** Waits until the clock has passed the start of the engine, so that what a test writes next is newer. */
+/** Waits until files get a time after the start of the engine, so that what a test writes next is newer. */
 function afterStart(): void {
-  while (Date.now() <= setupFiles.unchangedSince + 2) {}
+  untilFilesAreNewer(setupFiles.unchangedSince, own)
 }
 
 const titles = (command: string, folder: string, computer: Outside = false) =>

@@ -334,8 +334,8 @@ notOnWindowsYet(
     expect(refusal('~')).toContain('holds your own things as a whole')
     expect(refusal('~/Documents')).toContain('holds your own things as a whole')
     expect(refusal('~/Library')).toContain('holds your own things as a whole')
-    expect(refusal('~/.ssh')).toContain('logins, keys or the Trash')
-    expect(refusal('~/Library/Keychains')).toContain('logins, keys or the Trash')
+    expect(refusal('~/.ssh')).toContain('sign-ins, keys or the Trash')
+    expect(refusal('~/Library/Keychains')).toContain('sign-ins, keys or the Trash')
     expect(refusal('~/vecdo')).toContain('the data of Vecdo')
     expect(refusal('~/Dev/shop')).toContain('a project of Vecdo')
     expect(refusal('~/Dev')).toContain('a project of Vecdo')
@@ -345,7 +345,7 @@ notOnWindowsYet(
     if (process.platform === 'darwin') {
       expect(refusal('~/documents')).toContain('holds your own things as a whole')
       expect(refusal('~/dev/SHOP')).toContain('a project of Vecdo')
-      expect(refusal('~/.SSH')).toContain('logins, keys or the Trash')
+      expect(refusal('~/.SSH')).toContain('sign-ins, keys or the Trash')
     }
   },
 )
@@ -387,7 +387,7 @@ test.runIf(isWindows)(
       expect(refusal(path), path).toContain('holds your own things as a whole')
     }
     for (const path of ['~\\.ssh', `~/${roaming}/Protect`]) {
-      expect(refusal(path), path).toContain('logins, keys or the Recycle Bin')
+      expect(refusal(path), path).toContain('sign-ins, keys or the Recycle Bin')
     }
     expect(refusal('~\\vecdo')).toContain('the data of Vecdo')
     for (const path of ['~\\Dev\\shop', '~\\dev\\SHOP', '~\\Dev'])

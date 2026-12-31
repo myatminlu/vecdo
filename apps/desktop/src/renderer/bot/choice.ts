@@ -36,7 +36,7 @@ export function botAccounts(accounts: readonly Account[], ticked: readonly strin
 export function notAccount(account: Account, ticked: readonly string[]): Why | null {
   if (account.kind === 'key')
     return {
-      short: 'Never a key',
+      short: 'Never an API key',
       long: 'Vecdo Bot itself never works on an API key. Its tasks can use one that you tick in Settings › Vecdo Bot.',
     }
   if (account.family !== 'claude') return onlyClaude(account.family)
