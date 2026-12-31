@@ -36,7 +36,6 @@ import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
 import { useProblemOf } from '../task/answering.ts'
 import { useStaysAtEnd } from '../task/at-end.ts'
-import { Conversation } from '../task/Conversation.tsx'
 import { DecisionCard } from '../task/DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from '../task/Earlier.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
@@ -49,8 +48,10 @@ import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import { blocksAfter, knownOf, transcript } from '../task/transcript.ts'
+import { freshSince } from '../task/wakes.ts'
 import { AwayCard } from './AwayCard.tsx'
 import { Board } from './Board.tsx'
+import { BotConversation } from './BotConversation.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
 import { BotPanel, type ChatNews } from './BotPanel.tsx'
@@ -707,7 +708,8 @@ function BotChat({
         >
           <Earlier more={start > 0} {...earlier} onRead={() => void state.earlier(chatId)} />
           <KeepsPlace box={scroller} of={chatId} first={blocks[0]?.key}>
-            <Conversation
+            <BotConversation
+              data={data}
               blocks={withSending}
               nameOf={nameOf}
               turn={turn}
@@ -751,7 +753,7 @@ function BotChat({
         )}
         {away && !empty && (
           <LatestTab
-            fresh={blocks.length - 1 - blocks.findLastIndex(({ key }) => key === seen.current)}
+            fresh={freshSince(blocks, seen.current)}
             working={running}
             waiting={false}
             colour={colour}

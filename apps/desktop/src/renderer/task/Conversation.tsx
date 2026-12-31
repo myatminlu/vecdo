@@ -156,8 +156,12 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
+import { AboutAnswer, QuietWakes } from './WakeFold.tsx'
 import { VecdoLine, WakeLine } from './WakeLine.tsx'
+import { type Lead, namedIn, type Wake, withWakesFolded } from './wakes.ts'
 
+/** The same while a chat folds no wake-ups. */
+const NO_LEADS: ReadonlyMap<string, Lead> = new Map()
 /** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
 const NO_DECISIONS: Decision[] = []
 /** The same while nothing was answered in a chat, or its decisions have not come yet. */
@@ -214,6 +218,7 @@ export const Conversation = memo(function Conversation({
   onAnswers,
   onAnswerQuestion,
   onSignIn,
+  foldsWakes = false,
   secrets = null,
   skills = null,
   onOpenSkill,
@@ -286,6 +291,8 @@ export const Conversation = memo(function Conversation({
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
   onSignIn?: SignsIn | undefined
+  /** The times that Vecdo woke the chat and there was nothing to tell the user stand behind one line. */
+  foldsWakes?: boolean
   /** What the chat does with the secrets of its task: shows or copies one for a moment. */
   secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
@@ -315,6 +322,20 @@ export const Conversation = memo(function Conversation({
     if (!next.delete(key)) next.add(key)
     setOpenedIn({ ...openedIn, [chatId]: next })
   }
+  /** Kept by the wake-ups in it, because more of them can come into the same line, also from before. */
+  const openWakes = (wakes: readonly Wake[], open: boolean) => {
+    const next = new Set(opened)
+    for (const { key } of wakes) next.delete(key)
+    if (open && wakes[0]) next.add(wakes[0].key)
+    setOpenedIn({ ...openedIn, [chatId]: next })
+  }
+  /** The names of the tasks that an answer is about, where Vecdo woke the chat for it. */
+  const aboutOf = (key: string, draw: (step: Block) => ReactNode) => {
+    const lead = leads.get(key)
+    if (!lead) return null
+    const { key: wake } = lead.wake
+    return <AboutAnswer lead={lead} open={opened.has(wake)} onOpen={() => toggle(wake)} draw={draw} />
+  }
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
   const lastKey = blocks.findLast(
@@ -326,7 +347,8 @@ export const Conversation = memo(function Conversation({
     block.byBot === true ||
     block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
-  const shown = withStuckTogether(withAnswersTogether(blocks, notOfUser))
+  const together = withStuckTogether(withAnswersTogether(blocks, notOfUser))
+  const { shown, leads } = foldsWakes ? withWakesFolded(together) : { shown: together, leads: NO_LEADS }
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
@@ -414,8 +436,20 @@ export const Conversation = memo(function Conversation({
         data-copy-area
         onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget, CHIP_PLACES)}
       >
-        {shown.map((block) => {
+        {shown.map(function draw(block): ReactNode {
           switch (block.type) {
+            case 'quiet': {
+              const { key, wakes, tasks } = block
+              const isOpen = wakes.some((wake) => opened.has(wake.key))
+              return (
+                <QuietWakes
+                  key={key}
+                  {...{ wakes, tasks, draw }}
+                  open={isOpen}
+                  onOpen={() => openWakes(wakes, !isOpen)}
+                />
+              )
+            }
             case 'answers':
               return (
                 <AnswersCard
@@ -477,9 +511,11 @@ export const Conversation = memo(function Conversation({
             case 'text':
               return (
                 <div key={block.key} data-said={block.key} data-message={block.key}>
+                  {aboutOf(block.key, draw)}
                   {block.card ? (
                     <Report
                       text={block.text}
+                      above={foldsWakes ? namedIn(leads.get(block.key)) : undefined}
                       card={block.card.id}
                       apart={block.card.apart}
                       replyId={block.card.replyId ?? null}
@@ -491,6 +527,7 @@ export const Conversation = memo(function Conversation({
                   ) : (
                     <Markdown
                       text={block.text}
+                      above={foldsWakes ? namedIn(leads.get(block.key)) : undefined}
                       onRun={onRun}
                       onReply={onReply}
                       links={links}
@@ -1682,6 +1719,7 @@ function AnswersCard({
  */
 function Report({
   text,
+  above,
   card,
   apart,
   replyId,
@@ -1691,6 +1729,7 @@ function Report({
   handedOver,
 }: {
   text: string
+  above: string | undefined
   card: string
   apart: boolean
   /** The message that closed its card, which is the card's own when its answers went. */
@@ -1705,6 +1744,7 @@ function Report({
   return (
     <Markdown
       text={text}
+      above={above}
       onRun={onRun}
       onReply={onReply}
       links={links}

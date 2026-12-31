@@ -51,7 +51,8 @@ export const namesAnother = (words: string, { repository, number }: PullAddress)
     ([, name, of]) => Number(of) !== number || (name ? !`/${repository}`.endsWith(`/${name.toLowerCase()}`) : false),
   )
 
-const keyOf = ({ repository, number }: PullAddress): string => `${repository}#${number}`
+/** What names a pull request in every list of the window. */
+export const pullKey = ({ repository, number }: PullAddress): string => `${repository}#${number}`
 
 const isSame = (a: TaskPull, b: TaskPull): boolean =>
   a.is === b.is && a.at === b.at && a.asOf === b.asOf && a.title === b.title && a.url === b.url
@@ -79,7 +80,7 @@ export class KnownPulls {
    * known of its repository.
    */
   of(address: PullAddress): TaskPull | null | undefined {
-    return this.#pulls.get(keyOf(address)) ?? (this.#repositories.has(address.repository) ? null : undefined)
+    return this.#pulls.get(pullKey(address)) ?? (this.#repositories.has(address.repository) ? null : undefined)
   }
 
   /** Takes the chats as they are now. Whoever shows one hears of it only when something of a pull request changed. */
@@ -93,7 +94,7 @@ export class KnownPulls {
     for (const pull of chats.flatMap((chat) => chat.pulls ?? [])) {
       const address = this.#read(pull.url)
       if (!address) continue
-      const key = keyOf(address)
+      const key = pullKey(address)
       const known = pulls.get(key)
       repositories.add(address.repository)
       if (!known || isNewer(pull, known)) pulls.set(key, pull)
