@@ -1,7 +1,7 @@
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { ELSEWHERE, hereOf, insideOf } from './line-elsewhere.ts'
 import { beginsWritten, IN_NAMES, isNumber, setBy, split } from './line-forms.ts'
-import { FOLLOWED, Functions, foundBy, NOTHING, runsOf, startedByPerl } from './line-gets.ts'
+import { FOLLOWED, Functions, foundBy, NOTHING, namedByValue, runsOf, startedByPerl } from './line-gets.ts'
 import { leadIn } from './line-leads.ts'
 import {
   type Named,
@@ -225,6 +225,7 @@ export class Trail {
     if (THERE.has(name)) this.#there(args)
     else if (ELSEWHERE.has(name)) this.#elsewhere(name, args, call)
     else if (runsOf(words) === NOTHING && !startsNothing(name) && !FOLLOWED.has(name)) this.#others(name, args, call)
+    for (const word of namedByValue(name, args)) this.#follow(word, call, { kind: 'text' })
   }
 
   /**

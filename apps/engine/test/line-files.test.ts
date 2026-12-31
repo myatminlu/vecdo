@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { lineFiles, MOST } from '../src/line-files.ts'
 import { NOT_READ, TOO_LONG } from '../src/policy.ts'
+import type { Dialect } from '../src/shell.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What the reader of a line is given to read: the files that the line runs as they are on the disk, and whether that is
@@ -334,6 +335,28 @@ posix('a script that another branch or an archive may change before it runs is n
     expect({ line, whole: look(line, cwd).whole }).toEqual({ line, whole: false })
   for (const line of ['git stash list; sh a.sh', 'git status && sh a.sh', 'git checkout other'])
     expect({ line, whole: look(line, cwd).whole }).toEqual({ line, whole: true })
+})
+
+test('what PowerShell and cmd start is not followed, so nothing of these counts as all of it', () => {
+  const cwd = folder({ 'go.ps1': 'Start-Process next.exe\n', 'go.cmd': '%NEXT%\r\n', 'go.py': 'print(1)\n' })
+  const lines: [Dialect, string][] = [
+    ...['./go.ps1', '. ./go.ps1; python go.py', 'Start-Process next.exe; python go.py'].map(
+      (line): [Dialect, string] => ['powershell', line],
+    ),
+    ...['go.cmd', '%NEXT% & python go.py'].map((line): [Dialect, string] => ['cmd', line]),
+    // These shells run on macOS and Linux too, and from a line of sh.
+    ...['pwsh ./go.ps1', 'pwsh -c "python go.py"', 'cmd.exe /c go.cmd', './go.ps1'].map((line): [Dialect, string] => [
+      'sh',
+      line,
+    ]),
+  ]
+  for (const [shell, line] of lines) {
+    const { whole, hidden } = lineFiles(line, { folder: cwd, folders: [cwd], shell })
+    const why = hidden.filter((what) => what.includes('does not follow all that PowerShell or cmd starts there'))
+    expect([line, whole, why.length > 0]).toEqual([line, false, true])
+  }
+  // Its reader is shown the script all the same, for whoever decides.
+  expect(names('pwsh ./go.ps1', cwd)).toEqual(['go.ps1'])
 })
 
 posix('make and the like come with the file that they read by themselves', () => {

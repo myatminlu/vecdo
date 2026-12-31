@@ -107,6 +107,24 @@ export function startedByPerl(words: readonly string[]): readonly string[] {
   ).words
 }
 
+/** Programs that start a script of the project or another program by its name, and the words of theirs before that. */
+const BY_NAME = split('npm pnpm yarn corepack')
+const OWN_WORDS = split('npm pnpm yarn exec x dlx run run-script workspace workspaces foreach')
+/** Others that do, of which it is not told here behind which words the name stands. */
+const BY_ANY_WORD =
+  split(`turbo nx lerna make gmake just task rake bundle composer mise asdf nvm fnm conda mamba micromamba
+  uvx dotenv dotenvx concurrently npm-run-all run-s run-p nodemon watchexec entr hyperfine parallel foreman overmind go
+  cargo dotnet`)
+
+/** The words of a program that name what it starts, where that is a value, like X in `pnpm exec "$X"`. */
+export function namedByValue(name: string, args: readonly string[]): readonly string[] {
+  const isValue = (word: string) => word.startsWith('$')
+  if (BY_ANY_WORD.has(name)) return args.filter(isValue)
+  if (!BY_NAME.has(name)) return []
+  const at = args.findIndex((word) => !isValue(word) && !word.startsWith('-') && !OWN_WORDS.has(word))
+  return args.slice(0, at < 0 ? undefined : at).filter(isValue)
+}
+
 /** A function that the line defines itself. `name`: `null` where it begins like `function go {`, which nobody tells. */
 export interface Body {
   name: string | null

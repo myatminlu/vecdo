@@ -345,7 +345,10 @@ const LANGUAGES = new Set(
     .flatMap((word) => word.split('\n'))
     .filter((word) => word !== ''),
 )
-/** And by the letters in which they are written, where these tell one: from, to, and which. */
+/**
+ * And by the letters in which they are written, where these tell one: from, to, and which. Those of Chinese stand in
+ * Japanese and Korean too, so they come after these.
+ */
 const BY_LETTERS: readonly [number, number, string][] = [
   [0x1000, 0x109f, 'Burmese'],
   [0x0e00, 0x0e7f, 'Thai'],
@@ -376,10 +379,6 @@ export function languageOf(style: string): string {
       word = ''
     }
   }
-  for (const letter of style) {
-    const code = letter.codePointAt(0) ?? 0
-    const found = BY_LETTERS.find(([from, to]) => code >= from && code <= to)
-    if (found) return found[2]
-  }
-  return 'English'
+  const codes = [...style].map((letter) => letter.codePointAt(0) ?? 0)
+  return BY_LETTERS.find(([from, to]) => codes.some((code) => code >= from && code <= to))?.[2] ?? 'English'
 }

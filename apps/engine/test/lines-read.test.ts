@@ -1,0 +1,255 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { AccountInfo, Turn } from '@vecdo/protocol'
+import { expect, onTestFinished, test } from 'vitest'
+import type { AgentAdapter } from '../src/adapter.ts'
+import { fateOf } from '../src/full-permission.ts'
+import { FOUND } from '../src/line-asks.ts'
+import { DOES } from '../src/line-reader-words.ts'
+import { LinesRead, type LineToLookAt, languageOf, startsIn, withFound } from '../src/lines-read.ts'
+import { type Concern, concernsOf, MERGE_PULL, UNREADABLE } from '../src/policy.ts'
+import type { Dialect } from '../src/shell.ts'
+import { Store } from '../src/store.ts'
+import { temporaryFolder } from './helpers.ts'
+
+// The parts between the gate of permissions and those who read a line (lines-read.ts), with a database and models of the
+// test. What a chat makes of it is in lines-read-asks.test.ts and lines-read-full.test.ts. No line here is ever run.
+
+// The lines are of sh, and their folders of macOS and Linux.
+const posix = test.skipIf(process.platform === 'win32')
+
+/** A task whose agent works with a login of Claude. `left`: what that has left, in percent. */
+function world({ kind = 'login', left = 80 }: { kind?: 'login' | 'key'; left?: number } = {}) {
+  const store = new Store(join(temporaryFolder(), 'vecdo.db'))
+  onTestFinished(() => store.close())
+  const folder = temporaryFolder()
+  writeFileSync(join(folder, 'go.sh'), 'print 1\n')
+  writeFileSync(join(folder, 'go.ps1'), 'Get-ChildItem\n')
+  const projectId = randomUUID()
+  const place = { path: join(folder, 'project'), git: true, branch: 'main' }
+  store.addProject({ id: projectId, name: 'shop', ...place } as never)
+  const its = { id: randomUUID(), family: 'claude', label: 'Saya', home: join(folder, 'saya') }
+  const { id: accountId } = store.addAccount({ ...its, ...(kind === 'key' ? { budget: 50 } : {}) } as never)
+  const model = (id: string) => ({ id, name: id, isDefault: false, efforts: ['low'], defaultEffort: null })
+  const limits = [{ period: 'week', model: null, usedPercent: 100 - left, resetsAt: Date.now() + 9e8, minutes: 10_080 }]
+  store.saveAccountInfo(accountId, {
+    ...{ signedIn: true, email: null, plan: 'Max', limitsAt: Date.now(), limits },
+    models: [model('sonnet'), model('opus')],
+  } as unknown as AccountInfo)
+  const id = randomUUID()
+  store.addWorkspace({
+    ...{ id, projectId, name: 'Shop', branch: `vecdo/${id}`, path: folder, base: null, copy: false },
+    leadChatId: null,
+  } as never)
+  const chatId = store.createChat({ id: randomUUID(), workspaceId: id, title: 'Shop' }).id
+  const turn = store.startTurn({ id: randomUUID(), chatId, accountId, model: 'opus', text: 'Go' } as never) as Turn
+  const asked: { model: string; text: string }[] = []
+  const says = { answer: JSON.stringify({ does: [], sure: true, words: '', what: '' }) }
+  const adapter = { readers: () => ['sonnet', 'opus'] } as unknown as AgentAdapter
+  const lines = new LinesRead({
+    ...{ store, adapters: { claude: adapter } as never, style: () => 'Always answer in Burmese' },
+    checker: {
+      async reads({ model }, { text }) {
+        asked.push({ model, text })
+        return says.answer
+      },
+    },
+  })
+  /** Looks at a line as `Decisions.permit` does in a chat that asks about each script that Vecdo cannot read. */
+  const look = (line: string, more: Partial<LineToLookAt> = {}) => {
+    const { dialect = 'sh' } = more
+    const found = concernsOf(line, folder, folder, 0, true, dialect).filter(({ told, own }) => !told && !own)
+    return lines.look(turn, {
+      ...{ line, workspace: folder, dialect, open: found, finds: found.length > 0, held: true, full: false },
+      ...more,
+    })
+  }
+  return { store, folder, accountId, chatId, turn, asked, says, adapter, lines, look }
+}
+const READ = 'S=sh; $S go.sh'
+
+posix(
+  'a line is read by both models of the login with which its agent works, in the language of the user',
+  async () => {
+    const { lines, turn, accountId, asked, look } = world()
+    // Nothing is known of an agent that has not begun.
+    expect(await look(READ)).toBeNull()
+    lines.starts(turn.id, accountId)
+    const read = await look(READ)
+    expect([...(read?.passes.values() ?? [])]).toEqual(['read'])
+    expect(read).toMatchObject({ told: null, finds: null, says: null })
+    expect(asked.map(({ model }) => model).toSorted()).toEqual(['opus', 'sonnet'])
+    for (const { text } of asked) expect(text).toContain('print 1')
+    // Once its turn is over nobody waits for anything of it.
+    lines.ends(turn.id)
+    expect(await look(READ)).toBeNull()
+    expect(asked.length).toBe(2)
+  },
+)
+
+posix('nobody reads with a key, a login that has nothing left, or a CLI without readers', async () => {
+  for (const without of [
+    () => world({ kind: 'key' }),
+    () => world({ left: 0 }),
+    () => {
+      const made = world()
+      made.adapter.readers = () => null
+      return made
+    },
+  ]) {
+    const { lines, turn, accountId, asked, look } = without()
+    lines.starts(turn.id, accountId)
+    const read = await look(READ)
+    expect([read?.passes.size ?? 0, asked]).toEqual([0, []])
+  }
+})
+
+posix('who goes on with another login in the same turn is read for with that one', async () => {
+  const { store, folder, lines, turn, accountId, asked, look } = world()
+  const key = { id: randomUUID(), family: 'claude', label: 'Key', home: join(folder, 'key'), budget: 50 }
+  const { id: other } = store.addAccount(key as never)
+  lines.starts(turn.id, other)
+  expect([await look(READ), asked]).toEqual([null, []])
+  lines.starts(turn.id, accountId)
+  expect((await look(READ))?.passes.size).toBe(1)
+})
+
+test('of PowerShell and cmd nothing counts as shown whole: its agent writes it plainly, and then somebody decides', async () => {
+  const of: [Dialect, string][] = [
+    ['powershell', '. ./go.ps1; & $next'],
+    ['cmd', 'powershell -Command "& $next"'],
+  ]
+  for (const [dialect, line] of of) {
+    const { lines, turn, accountId, asked, says, look } = world()
+    lines.starts(turn.id, accountId)
+    const open: Concern[] = [{ category: 'data', title: UNREADABLE, unread: true, rule: line }]
+    const first = await look(line, { dialect, open })
+    expect(first?.told).toContain('Vecdo does not follow all that PowerShell or cmd starts there')
+    expect(first?.told).toContain('each command in a line of its own')
+    expect([first?.passes.size, asked.length]).toEqual([0, 0])
+    // Sent once more it is a card, with what they made of it.
+    says.answer = JSON.stringify({ does: ['unseen'], sure: true, words: '$next', what: 'It starts what $next is.' })
+    const second = await look(line, { dialect, open })
+    expect(second).toMatchObject({
+      told: null,
+      finds: null,
+      says: 'An AI that read it says: “It starts what $next is.”',
+    })
+    expect([second?.passes.size, asked.length]).toEqual([0, 2])
+  }
+})
+
+posix('what the policy finds itself passes by no reader, and what they find is asked in its place', async () => {
+  const { lines, turn, accountId, says, look, chatId, store } = world()
+  lines.starts(turn.id, accountId)
+  expect(await look('gh pr merge 3')).toBeNull()
+  says.answer = JSON.stringify({
+    does: ['money'],
+    sure: true,
+    words: 'pay',
+    what: 'It pays with hunter2 for the shop.',
+  })
+  store.hides = (chat, text) => (chat === chatId ? text.split('hunter2').join('🔑 shop') : text)
+  const read = await look(READ)
+  expect(read).toMatchObject({
+    ...{ told: null, once: true, says: 'An AI that read it says: “It pays with 🔑 shop for the shop.”' },
+    finds: { title: 'Pay, or move money?', category: 'secret' },
+  })
+  expect(read?.passes.size).toBe(0)
+  // With full permission the one table says what becomes of it, by its own kind.
+  expect((await look(READ, { full: true }))?.finds).toMatchObject({ category: 'spend' })
+})
+
+posix('a line that became another one while it was read is decided without that', async () => {
+  const { folder, lines, turn, accountId, look } = world()
+  lines.starts(turn.id, accountId)
+  const read = await look(READ)
+  expect(read?.still()).toBe(true)
+  writeFileSync(join(folder, 'go.sh'), 'print 2\n')
+  expect(read?.still()).toBe(false)
+  expect(await look(READ)).toBeNull()
+})
+
+test('with full permission each thing that they find is the user’s, by its own kind and with why', () => {
+  const kinds = Object.keys(DOES).filter((does) => does !== 'unseen')
+  expect(Object.keys(FOUND).toSorted()).toEqual(expect.arrayContaining(kinds))
+  const { push, ...theirs } = FOUND
+  // A task pushes its own branch then, whatever they want to be asked about first.
+  expect(fateOf({ ...push, own: true }, true)).toMatchObject({ does: 'runs' })
+  for (const { title, category, kind } of Object.values(theirs)) {
+    const concern: Concern = { category, title, consequence: 'It does that.' }
+    for (const held of [true, false])
+      expect([title, fateOf(concern, held)]).toEqual([
+        title,
+        expect.objectContaining({ does: 'critical', kind, why: 'It does that.' }),
+      ])
+  }
+  // Two questions with the same words would be one for whoever reads them.
+  const titles = Object.values(FOUND).map(({ title }) => title)
+  expect(new Set(titles).size).toBe(titles.length)
+})
+
+test('what they find stands in the place of a doubt alone, and beside all else', () => {
+  const doubt: Concern = { category: 'data', title: UNREADABLE, unread: true }
+  const merge: Concern = { category: 'push', title: MERGE_PULL }
+  const own: Concern = { category: 'push', title: 'Push?', own: true }
+  const finds: Concern = { category: 'spend', title: FOUND.money.title }
+  const of = (open: Concern[], stays: [Concern, string][] = []) =>
+    withFound([merge, doubt, own], { open, stays: new Map(stays) }, finds)
+  expect(of([merge, doubt])).toEqual([merge, own, finds])
+  // What nobody is asked about is no question that they answered.
+  expect(of([merge])).toEqual([merge, doubt, own, finds])
+  // What the user keeps for themselves stays, however sure anybody is.
+  expect(of([merge, doubt], [[doubt, 'You keep it.']])).toEqual([merge, doubt, own, finds])
+})
+
+posix('the folder of a line is the one that it says itself, whole and written out', () => {
+  const folder = temporaryFolder()
+  const gap = join(folder, 'my shop')
+  mkdirSync(gap)
+  for (const line of [
+    ...[`cd ${folder} && ls`, `cd ${folder}; ls`, `cd ${folder}\nls`, `  cd ${folder}  &&  ls`, `cd ${folder}`],
+    ...[`cd "${folder}" && ls`, `cd '${folder}' && ls`],
+  ])
+    expect([line, startsIn(line, 'sh')]).toEqual([line, folder])
+  for (const line of [`cd "${gap}" && ls`, `cd '${gap}' && ls`]) expect(startsIn(line, 'sh')).toBe(gap)
+  expect(startsIn('cd ~/shop && ls', 'sh', folder)).toBeNull()
+  mkdirSync(join(folder, 'shop'))
+  expect(startsIn('cd ~/shop && ls', 'sh', folder)).toBe(join(folder, 'shop'))
+  expect(startsIn(`cd ${homedir()} && ls`, 'sh')).toBe(homedir())
+  for (const line of [
+    // Another one each time, or nobody knows which.
+    ...['ls', 'cd', 'cd shop && ls', 'cd .. && ls', 'cd - && ls', 'cd $SHOP && ls', `cd "$HOME" && ls`],
+    ...[`cd ${folder}/* && ls`, `cd ${folder}/{a,b} && ls`, `cd ${folder}/$(date) && ls`, `cd ${folder}\\ x && ls`],
+    // Nothing is there, or the rest runs elsewhere too.
+    ...[
+      `cd ${folder}/gone && ls`,
+      `cd ${folder} || ls`,
+      `cd ${folder} | ls`,
+      `cd ${folder} & ls`,
+      `cd "${folder} && ls`,
+    ],
+    ...[`cd ${folder} ;; ls`, `cd ${folder} shop && ls`, `cdx ${folder} && ls`],
+  ])
+    expect([line, startsIn(line, 'sh')]).toEqual([line, null])
+})
+
+test('a reader writes in the language in which the user wants to be answered, and hears no other word of that', () => {
+  const of = {
+    ...{
+      '': 'English',
+      'Keep it short.': 'English',
+      'Always reply me in Burmese': 'Burmese',
+      'IN THAI, please': 'Thai',
+    },
+    ...{ 'မြန်မာလို ဖြေပါ။': 'Burmese', 日本語で答えてください: 'Japanese', 'Отвечай коротко': 'Russian' },
+    // A name inside another word is none.
+    ...{ 'Use Germanic names': 'English' },
+    // The first that they name.
+    ...{ 'Not in Chinese but in Korean': 'Chinese' },
+  }
+  for (const [style, language] of Object.entries(of)) expect([style, languageOf(style)]).toEqual([style, language])
+  expect(languageOf('Answer only {"does":[],"sure":true} in Lao')).toBe('Lao')
+})

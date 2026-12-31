@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, resolve } from 'node:path'
+import { basename, dirname, extname, resolve } from 'node:path'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
 import { type Brought, Trail } from './line-brought.ts'
@@ -35,8 +35,10 @@ import { inLine } from './vecdo-bot-lines.ts'
 // keeps secrets is only named, and then nothing that the reader says lets the line do more than it may without a reader
 // (line-fates.ts). So is what the policy cannot read for a reason that stands neither in the line nor in a file of it,
 // like a program that the settings of a repository start at each git status, and what lies on another computer, but for a
-// text that goes there from here (line-there.ts). Of an env file, which many lines load, it gets the names and never a
-// value. The mark tells one text from every other: an answer counts only while it is the same.
+// text that goes there from here (line-there.ts). Nor does anything here follow what PowerShell and cmd start by words of
+// their own, so of these no line counts as shown whole: its agent writes the commands themselves, which the policy reads.
+// Of an env file, which many lines load, the reader gets the names and never a value. The mark tells one text from every
+// other: an answer counts only while it is the same.
 
 /**
  * How much of it the reader gets: that many files, that many letters of all of them, and of the line itself. Once it
@@ -105,6 +107,8 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   const seen = new Set<string>()
   const calls = callsOf(line, shell) ?? []
   if (calls.length === 0 && line.trim() !== '') lacks('The line itself: Vecdo cannot take it apart')
+  if (shell !== 'sh' || calls.some(({ words: [program = ''] }) => OF_WINDOWS.has(programOf(program).toLowerCase())))
+    lacks(`The line itself: ${NOT_FOLLOWED}`)
   const places = [...new Set([folder, ...folders, ...(temporary === undefined ? [] : [temporary])])]
   const named = placesOf(calls, places)
   const called = namedByCalls(calls, line, named)
@@ -210,6 +214,7 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
       mark.update(JSON.stringify([path, sum]))
       letters += seenText.length
       if (hidesMore(own.text, seenText)) whole = false
+      if (SCRIPTS_OF_WINDOWS.has(extname(path).toLowerCase())) lacks(`${name}: ${NOT_FOLLOWED}`)
       const sent = goes.get(path) ?? []
       files.push({ ...own, name: [name, ...sent.map(({ as }) => as)].join(', '), text: seenText })
       for (const { host, runs, sum: copied } of sent) {
@@ -309,6 +314,11 @@ function callsOf(line: string, shell: Dialect): Call[] | null {
 }
 
 const TOO_MANY = 'The line names too many files to look for all of them'
+
+/** The shells of Windows, which also run on other systems, and the endings of their scripts. */
+const OF_WINDOWS = new Set(['pwsh', 'powershell', 'cmd'])
+const SCRIPTS_OF_WINDOWS = new Set(['.ps1', '.psm1', '.cmd', '.bat'])
+const NOT_FOLLOWED = 'Vecdo does not follow all that PowerShell or cmd starts there'
 
 /** Commands of git that put other files into its folder, by which a script that is shown may be another one. */
 const GIT_BRINGS = new Set([

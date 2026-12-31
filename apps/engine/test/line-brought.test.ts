@@ -288,3 +288,18 @@ posix('lines that say all that they run stay whole', () => {
   ])
     expect(seen(line, cwd)).toMatchObject({ line, whole: true, hidden: [] })
 })
+
+posix('what a package manager or a task runner starts by a value is named', () => {
+  const cwd = folder({ 'package.json': '{ "scripts": { "go": "echo go" } }', 'go.sh': 'echo go\n', 'a.ts': 'let a\n' })
+  for (const line of [
+    ...['pnpm exec "$X"', 'pnpm "$X"', 'npm run "$X"', 'npm exec -- "$X"', 'yarn "$X"', 'corepack pnpm run "$X"'],
+    ...['make "$X"', 'just "$X"', 'turbo run "$X"', 'bundle exec "$X"', 'sh go.sh; pnpm exec "$X" a'],
+  ]) {
+    const { hidden, whole } = look(line, cwd)
+    const named = expect.arrayContaining([expect.stringContaining('X')])
+    expect({ line, whole, hidden }).toEqual({ line, whole: false, hidden: named })
+  }
+  // What stands behind the name goes to what runs, and does not say what that is.
+  for (const line of ['pnpm go "$X"', 'npm run go -- "$X"', 'pnpm exec vitest run "$X"; sh go.sh', 'sh go.sh "$X"'])
+    expect(seen(line, cwd)).toMatchObject({ line, whole: true, hidden: [] })
+})
