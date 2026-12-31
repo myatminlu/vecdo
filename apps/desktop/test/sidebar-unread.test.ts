@@ -44,6 +44,7 @@ function ManageHarness({
     onTaskGone: () => {},
     onProjectGone: () => {},
     onCleanUp: () => {},
+    onDelete: () => {},
   })
   onCapture(manage.taskRows, manage.projectRows)
   return null
@@ -328,7 +329,7 @@ test('Task context menu offers Mark as read, Mark as unread, Mark all read, and 
   const projectRowsFn: (p: Project, count: number) => MenuRow[] = capturedProjectRows
 
   const unreadMenu = taskRowsFn(unread)
-  expect(unreadMenu.map((r) => r.name)).toEqual(['Mark as read', 'Mark all read', 'Archive', 'Delete…'])
+  expect(unreadMenu.map((r) => r.name)).toEqual(['Mark as read', 'Mark all read', 'Hide', 'Archive', 'Delete…'])
   unreadMenu.find((r) => r.key === 'mark-read')?.onPick?.()
   expect(onMarkRead).toHaveBeenCalledWith(unread.chat)
   unreadMenu.find((r) => r.key === 'mark-all-read')?.onPick?.()
@@ -336,12 +337,12 @@ test('Task context menu offers Mark as read, Mark as unread, Mark all read, and 
   expect(onMarkAllRead).toHaveBeenCalledWith([unread])
 
   const readMenu = taskRowsFn(read)
-  expect(readMenu.map((r) => r.name)).toEqual(['Mark as unread', 'Mark all read', 'Archive', 'Delete…'])
+  expect(readMenu.map((r) => r.name)).toEqual(['Mark as unread', 'Mark all read', 'Hide', 'Archive', 'Delete…'])
   readMenu.find((r) => r.key === 'mark-unread')?.onPick?.()
   expect(onMarkUnread).toHaveBeenCalledWith(read.chat)
 
   const runningMenu = taskRowsFn(running)
-  expect(runningMenu.map((r) => r.name)).toEqual(['Mark all read', 'Archive', 'Delete…'])
+  expect(runningMenu.map((r) => r.name)).toEqual(['Mark all read', 'Hide', 'Archive', 'Delete…'])
 
   const projMenu = projectRowsFn(vecdo, 3)
   expect(projMenu.map((r) => r.name)).toEqual([

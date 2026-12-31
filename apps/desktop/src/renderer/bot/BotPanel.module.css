@@ -1,6 +1,6 @@
 /*
- * What stands beside the chat of Vecdo Bot: its board, with a line at its left, and tabs over it once something is opened
- * there, on the line of the tabs of a task. How wide it is, says the page (BotPage.module.css).
+ * What stands beside the chat of Vecdo Bot: all tasks, with a line at the left and their name over them, or tabs once
+ * something is opened there, on the line of the tabs of a task. How wide it is, says the page (BotPage.module.css).
  */
 .panel {
   flex: 1;
@@ -15,6 +15,22 @@
 /* Over the whole window it has nothing beside it. */
 .panel[data-whole] {
   border-left-color: transparent;
+}
+
+/* The name of it, which begins where the names of its parts do, and what can be done with it. */
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 8px 0 16px;
+}
+
+.name {
+  composes: uiStrong main from "../type.module.css";
+  flex: 1;
+  margin: 0;
 }
 
 .tabs {
@@ -42,16 +58,36 @@
   composes: key from "../panel/ToolPanel.module.css";
 }
 
-/* The board, in the middle where it has more room than it needs. */
-.board {
+.scroll {
+  composes: scrollFade from "../fade.module.css";
   flex: 1;
-  display: flex;
-  justify-content: center;
   min-height: 0;
+  padding: 0 8px 24px;
+  overflow-y: auto;
 }
 
-.board > * {
+/* Below tabs there is a line. */
+.tabs + .scroll {
+  padding-top: 10px;
+}
+
+/* Like that of the pages: thin, without a track. */
+.scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.scroll::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--line-card);
+}
+
+/* Its parts below each other, in the middle where they have more room than they need. */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   max-width: 720px;
+  margin: 0 auto;
 }
 
 /* Another tab is before it. */

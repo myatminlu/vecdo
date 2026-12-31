@@ -201,6 +201,10 @@ test('a yes without more is to the steps that Vecdo showed last, where no agent 
   expect(about('yes', answered(true), shows('a'))).toEqual(['a'])
   expect(about('yes', answered(false), shows('a'))).toEqual([])
   expect(about('yes', shows('a'), user('What is that?'), agent(done))).toEqual([])
+  // Nor one below which somebody wrote on a phone, whose words nobody takes for theirs, so the check reads them first.
+  const phone: Wrote = { seq: ++seq, by: 'phone', text: '' }
+  expect(about('yes', shows('a'), phone)).toEqual([])
+  expect(about('yes', phone, shows('a'))).toEqual(['a'])
   // What says itself that it is to these steps needs none of that, also where an agent waits for another answer: this is
   // what Vecdo tells them to write.
   const waits = { ...agent('Which colour?'), asked: true as const, waits: { id: 'q', until: null, theirs: false } }

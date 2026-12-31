@@ -13,7 +13,7 @@ import {
 } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { markOf, NAME_OF_MARK } from '../src/renderer/parts/task-marks.ts'
 import {
   bannerWords,
@@ -30,7 +30,8 @@ import { type Block, transcript } from '../src/renderer/task/transcript.ts'
 import { stood } from './states.ts'
 
 // Pause all, Pause selected and Resume all (design B1): what the row of the sidebar and the banner say in each state,
-// what is asked before something happens, and that a question is answered with the same request, never a second one.
+// what is asked before something happens, and that a question is answered with the same request, never a second one. What
+// is selected there can be hidden too, or shown again.
 
 type UsePause = typeof import('../src/renderer/shell/Pause.tsx').usePause
 let usePause: UsePause
@@ -87,13 +88,15 @@ test('what works can be paused, and what is paused says since when and what is h
   const working = pauseView([build, ask, done], NO_PAUSE)
   expect(working).toMatchObject({ working: [build, ask], pausing: [], paused: [], since: null, held: false })
 
-  expect(workingWords(working)).toBe('2 working')
+  // Only what works is "working", as on the Board: the agent of the other one waits for the user, and is paused too.
+  expect(workingWords(working)).toEqual({ words: '1 working', count: 1 })
+  expect(workingWords(pauseView([ask, done], NO_PAUSE))).toEqual({ words: '1 waiting', count: 1 })
   // After a restart "Pause all" is there too while none works yet and they only wait for their turn.
   const cutOff = task('Cut off', 'interrupted')
   const soon = { ...cutOff, chat: { ...cutOff.chat, lined: { since: AT, before: 0, waitsFor: 'turn' as const } } }
-  expect(workingWords(pauseView([build, soon], NO_PAUSE))).toBe('1 working · 1 soon')
-  expect(workingWords(pauseView([soon, done], NO_PAUSE))).toBe('1 goes on soon')
-  expect(workingWords(pauseView([cutOff, done], NO_PAUSE))).toBe('')
+  expect(workingWords(pauseView([build, soon], NO_PAUSE))).toEqual({ words: '1 working · 1 soon', count: 2 })
+  expect(workingWords(pauseView([soon, done], NO_PAUSE))).toEqual({ words: '1 goes on soon', count: 1 })
+  expect(workingWords(pauseView([cutOff, done], NO_PAUSE))).toEqual({ words: '', count: 0 })
   expect([build, soon, cutOff, done].map(({ chat }) => canPause(chat))).toEqual([true, true, false, false])
 
   // While their agents end the step that runs, they are neither to pause again nor paused yet.
@@ -235,10 +238,17 @@ test('a chat at a limit says for which login it waits and when it goes on, and o
 async function show(
   tasks: Task[],
   pause: PauseState,
-  answers: { look?: string[]; resume?: Partial<Resumed>[]; notListed?: ReadonlySet<string> } = {},
+  answers: {
+    look?: string[]
+    resume?: Partial<Resumed>[]
+    notListed?: ReadonlySet<string>
+    /** The boxes of the tasks are there already, so the row does not offer them. */
+    selecting?: boolean
+  } = {},
 ) {
   const asked: [string, Record<string, unknown>][] = []
   const problems: (string | null)[] = []
+  const onSelect = vi.fn()
   const resumes = [...(answers.resume ?? [])]
   const client = {
     request: async (method: string, params: Record<string, unknown>) => {
@@ -256,7 +266,10 @@ async function show(
     },
   } as unknown as EngineClient
   let now: ReturnType<UsePause> | null = null
-  const of = { client, tasks, pause, onProblem: (problem: string | null) => problems.push(problem) }
+  const of = {
+    ...{ client, tasks, pause, onProblem: (problem: string | null) => problems.push(problem) },
+    onSelect: answers.selecting ? undefined : onSelect,
+  }
   const hand = (pausing: ReturnType<UsePause>) => {
     now = pausing
   }
@@ -267,7 +280,9 @@ async function show(
   const value = answers.notListed ?? new Set<string>()
   await act(async () => root.render(createElement(NotListedContext, { value }, createElement(Window, { of, hand }))))
   const button = (words: string) => {
-    const found = [...document.querySelectorAll('button')].find(({ textContent }) => textContent?.trim() === words)
+    const found = [...document.querySelectorAll('button')].find(
+      (one) => one.textContent?.trim() === words || one.getAttribute('aria-label') === words,
+    )
     if (!found) throw new Error(`no button "${words}" in: ${document.body.textContent}`)
     return found
   }
@@ -275,35 +290,36 @@ async function show(
   const text = (part: string) => document.querySelector(`[data-pause="${part}"]`)?.textContent ?? null
   const sent = (method: string) => asked.filter(([name]) => name === method).map(([, params]) => params)
   return {
-    ...{ button, press, text, sent, problems },
-    select: (workspaceId: string) => act(async () => now?.selection?.toggle(workspaceId)),
+    ...{ button, press, text, sent, problems, onSelect },
     resume: (chatId: string) => act(async () => now?.resumeTask(chatId)),
     dialog: () => document.querySelector('[role="alertdialog"]')?.textContent ?? null,
   }
 }
 
-test('the row: what works with Select and Pause all, what is selected, and what is paused with Resume all', async () => {
-  const [build, ask, done] = [task('Build', 'running'), task('Ask', 'waiting'), task('Done', 'finished')]
-  const window = await show([build, ask, done], NO_PAUSE)
-  expect(window.text('working')).toBe('2 workingSelectPause all')
+test('the row: what works, with Select for some of it and Pause all, each time as a request of its own', async () => {
+  const tasks = [task('Build', 'running'), task('Ask', 'waiting'), task('Done', 'finished')]
+  const window = await show(tasks, NO_PAUSE)
+  expect(window.text('working')).toBe('1 workingSelectPause all 2')
+  expect(window.button('Pause all 2').title).toContain('Also 1 whose agent waits for you or for a command.')
   expect(window.text('banner')).toBeNull()
 
+  // Which tasks are selected is not of this row (selection/): it only shows their boxes, and pauses nothing by that.
   await window.press('Select')
-  expect(window.text('selecting')).toBe('0 selectedCancelPause')
-  expect(window.button('Pause').disabled).toBe(true)
-  await window.select(build.workspace.id)
-  // A task that does not work cannot be selected.
-  await window.select(done.workspace.id)
-  expect(window.text('selecting')).toBe('1 selectedCancelPause 1')
-  await window.press('Pause 1')
-  expect(window.sent('pause.start')).toEqual([{ id: expect.any(String), chatIds: [build.chat.id], except: [] }])
-  // The selection is over, and so are the check boxes.
-  expect(window.text('selecting')).toBeNull()
+  expect(window.onSelect).toHaveBeenCalledOnce()
+  expect(window.sent('pause.start')).toEqual([])
 
-  await window.press('Pause all')
-  expect(window.sent('pause.start').at(-1)).toEqual({ id: expect.any(String), chatIds: null, except: [] })
-  const ids = window.sent('pause.start').map(({ id }) => id)
-  expect(new Set(ids).size).toBe(2)
+  await window.press('Pause all 2')
+  await window.press('Pause all 2')
+  const sent = window.sent('pause.start')
+  expect(sent).toEqual([
+    { id: expect.any(String), chatIds: null, except: [] },
+    { id: expect.any(String), chatIds: null, except: [] },
+  ])
+  expect(new Set(sent.map(({ id }) => id)).size).toBe(2)
+
+  clear()
+  const selecting = await show(tasks, NO_PAUSE, { selecting: true })
+  expect(selecting.text('working')).toBe('1 workingPause all 2')
 })
 
 test('Pause all and Resume all are about every task, and say how many while the filtered list does not show some', async () => {
@@ -311,8 +327,8 @@ test('Pause all and Resume all are about every task, and say how many while the 
   const without = (...hidden: Task[]) => new Set(hidden.map(({ workspace }) => workspace.id))
   // The list shows only "Ask" and leaves "Build" out.
   const window = await show([build, ask, done], NO_PAUSE, { notListed: without(build, done) })
-  expect(window.text('working')).toBe('2 workingSelectPause all 2')
-  expect(window.button('Pause all 2').title).toContain('Also 1 that the filtered list does not show.')
+  expect(window.text('working')).toBe('1 workingSelectPause all 2')
+  expect(window.button('Pause all 2').title).toContain('Also 1 that the list does not show.')
   await window.press('Pause all 2')
   // It still pauses all: what the button does never changes with a filter.
   expect(window.sent('pause.start')).toEqual([{ id: expect.any(String), chatIds: null, except: [] }])
@@ -327,7 +343,7 @@ test('Pause all and Resume all are about every task, and say how many while the 
   clear()
   const none = await show([build, done], NO_PAUSE, { notListed: without(done) })
   expect(none.text('working')).toBe('1 workingSelectPause all')
-  expect(none.button('Pause all').title).not.toContain('filtered')
+  expect(none.button('Pause all').title).not.toContain('does not show')
 })
 
 test('while tasks are paused, the row and the banner say how many, since when and what is held', async () => {

@@ -4,6 +4,7 @@ import { type BotPull, goalCounts, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { BotGoals, GATHERS_MS, type GoalsKnown } from '../src/bot-goals.ts'
 import { Store } from '../src/store.ts'
+import { isTheirs } from '../src/whose-goals.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // How the goals of Vecdo Bot stand and what is told of them, straight from the database. That the bot writes them and that
@@ -104,7 +105,7 @@ function setup(first = '') {
   }
   const follow = (at?: number) => news(at).say.flatMap((event) => (event.type === 'goal' ? [event] : []))
   return {
-    ...{ store, known, task, turn, did, pull, write, board, follow, account },
+    ...{ store, known, task, turn, did, pull, write, board, follow, account, goals },
     /** The steps of the first goal, short. */
     steps: (at?: number) => board(at)[0]?.steps.map(({ now: is }) => `${is?.is}: ${is?.what}`),
     said: (at?: number) => follow(at).map(({ did: what, text: words }) => `${what}: ${words}`),
@@ -765,4 +766,237 @@ test('a report begins with the task that the bot started just before it wrote th
   const report = follow(BEGAN + 5 * HOUR).at(-1)?.report
   expect(report?.pictures.map(({ title }) => title)).toEqual(['Just now', 'Once more'])
   expect(report).toMatchObject({ from: BEGAN + 3 * HOUR, to: BEGAN + 5 * HOUR, out: 0 })
+})
+
+/** A list with the phones of what stands on it. `theirs`: the steps that are the user's while they have these phones. */
+function withPhones() {
+  const all = setup()
+  const { store } = all
+  const day = 24 * HOUR
+  const phone = (id: string, more: object = {}) =>
+    ({ id, kind: 'phone', name: 'Pixel', addedAt: BEGAN - 2 * day, seenAt: BEGAN - day, ...more }) as never
+  const devices = vi.spyOn(store, 'listDevices')
+  const listed = () => (store.getGoals()?.list ?? []).filter(({ gone }) => !gone)
+  return {
+    ...{ ...all, phone, granted: vi.spyOn(store, 'isGranted').mockReturnValue(true) },
+    goalsNow: () => store.getGoals()?.list ?? [],
+    marks: () =>
+      listed().map(({ title, phones, steps }) => [
+        ...[title, phones ?? []],
+        ...steps.map(({ text: words, phones: ids }) => [words, ids ?? []]),
+      ]),
+    theirs: (...phones: (string | never)[]) => {
+      devices.mockReturnValue(phones.map((one) => (typeof one === 'string' ? phone(one) : one)))
+      return listed().flatMap(({ title, steps }) =>
+        steps.flatMap(({ text: words }) =>
+          isTheirs(store, store.getGoals()?.list ?? [], title, { text: words, plain: words }) ? [words] : [],
+        ),
+      )
+    },
+  }
+}
+/** In a turn in which they wrote on these phones, or in an app where there is none. */
+const from = (...phones: string[]) => ({ asked: true, phones })
+/** The bot writes the list anew later: in a turn of its own, and in one in which the user wrote in the app. */
+const LATER = [
+  ['by itself', { asked: false }],
+  ['while they write in the app', from()],
+] as const
+
+test.each(LATER)('what came onto the list because of a phone keeps that when the bot writes it anew %s', (_, by) => {
+  const { write, marks, theirs, phone, granted } = withPhones()
+  write('# Shop\n- [ ] Orders\n- [x] Login', from())
+  // A step that is new, one that is opened again, and a goal: that of the app and its other step stay what they were.
+  write('# Shop\n- [ ] Orders\n- [ ] Login\n- [ ] Cards\n# Colours\n- [ ] Choose them', from('pixel'))
+  expect(marks()).toEqual([
+    ['Shop', [], ['Orders', []], ['Login', ['pixel']], ['Cards', ['pixel']]],
+    ['Colours', ['pixel'], ['Choose them', ['pixel']]],
+  ])
+  // Written by the bot later: in other words, below another goal, and under another title.
+  write('# Shop\n- [ ] Orders\n- [ ] Login\n# All colours\n- [ ] Choose them all\n- [ ] Cards', by)
+  expect(marks()).toEqual([
+    ['Shop', [], ['Orders', []], ['Login', ['pixel']]],
+    ['All colours', ['pixel'], ['Choose them all', ['pixel']], ['Cards', ['pixel']]],
+  ])
+  // And once more because of another phone: only what that changed.
+  write('# Shop\n- [ ] Orders of today\n- [ ] Login\n# All colours\n- [ ] Choose two\n- [ ] Cards', from('iphone'))
+  expect(marks()).toEqual([
+    ['Shop', [], ['Orders of today', ['iphone']], ['Login', ['pixel']]],
+    ['All colours', ['pixel'], ['Choose two', ['pixel', 'iphone']], ['Cards', ['pixel']]],
+  ])
+
+  // A goal that it wrote by itself, in which nothing shows the one of before, is none of theirs with any phone.
+  const its = (...steps: string[]) => steps.filter((step) => by.asked || !['Choose two', 'Cards'].includes(step))
+  expect(theirs('pixel', 'iphone')).toEqual(its('Orders of today', 'Login', 'Choose two', 'Cards'))
+  expect(theirs('iphone')).toEqual(['Orders of today'])
+  expect(theirs('pixel')).toEqual(its('Login', 'Cards'))
+  // Not one that nobody used for too long, an app with that id, or a row that no app of theirs signed.
+  for (const other of [{ seenAt: BEGAN - 40 * 24 * HOUR, addedAt: BEGAN - 50 * 24 * HOUR }, { kind: 'app' }])
+    expect(theirs(phone('pixel', other), 'iphone'), JSON.stringify(other)).toEqual(['Orders of today'])
+  granted.mockReturnValue(false)
+  expect(theirs('pixel', 'iphone')).toEqual([])
+})
+
+/** The goal of the app, and one that is there because of a phone. */
+const SHOP = '# Shop\n- [ ] Orders\n- [ ] Login'
+const COLOURS = '# Colours\n- [ ] Choose them'
+/** Where the bot writes that step in other words, and what it ticked before. */
+const MOVED: [string, string, string?][] = [
+  ['beside its steps', `${SHOP}\n- [ ] Pick a colour`],
+  ['in the place of one that is out', '# Shop\n- [ ] Orders\n- [ ] Pick a colour'],
+  ['in the place of one that is done', '# Shop\n- [ ] Orders\n- [ ] Pick a colour', 'Login'],
+  ['while a new one stands in its place', `${SHOP}\n- [ ] Pick a colour\n# Colours\n- [ ] Print them`],
+  ['while the two change places', '# Shop\n- [ ] Orders\n- [ ] Pick a colour\n# Colours\n- [ ] Login'],
+  ['as one with another', '# Shop\n- [ ] Orders\n- [ ] Pick a colour for the login'],
+  ['below a title of its own', `${SHOP}\n# Paint\n- [ ] Pick a colour`],
+]
+
+test.each(MOVED)(
+  'a step of a phone that is written in other words below another goal keeps that: %s',
+  (_, list, done) => {
+    for (const [when, by] of [...LATER, ['because of another phone', from('iphone')] as const]) {
+      const { write, marks, theirs } = withPhones()
+      write(SHOP, from())
+      write(`${SHOP}\n${COLOURS}`, from('pixel'))
+      if (done) write(`${SHOP}\n${COLOURS}`.replace(`[ ] ${done}`, `[x] ${done}`))
+      write(list, by)
+      const its = marks().flatMap(([, , ...steps]) => steps)
+      const phones = ['pixel', ...('phones' in by ? by.phones : [])]
+      expect(
+        its.find(([words]) => words?.includes('Pick')),
+        when,
+      ).toEqual([expect.any(String), phones])
+      expect(
+        its.find(([words]) => words === 'Orders'),
+        when,
+      ).toEqual(['Orders', []])
+      expect(theirs(), when).toContain('Orders')
+      expect(
+        theirs().filter((words) => words.includes('Pick')),
+        when,
+      ).toEqual([])
+    }
+  },
+)
+
+test.each(LATER)(
+  'where two steps change places in other words, nothing says which one is of the phone: %s',
+  (_, by) => {
+    const { write, marks, theirs } = withPhones()
+    write(SHOP, from())
+    write(`${SHOP}\n${COLOURS}`, from('pixel'))
+    write('# Shop\n- [ ] Orders\n- [ ] Pick a colour\n# Colours\n- [ ] Let them sign in', by)
+    expect(marks()).toEqual([
+      ['Shop', [], ['Orders', []], ['Pick a colour', ['pixel']]],
+      ['Colours', ['pixel'], ['Let them sign in', ['pixel']]],
+    ])
+    expect(theirs()).toEqual(['Orders'])
+  },
+)
+
+test.each(LATER)('a step of a phone that is left out at first comes back in the same turn with that: %s', (_, by) => {
+  const { write, marks, theirs, goalsNow } = withPhones()
+  write(SHOP, from())
+  write(`${SHOP}\n${COLOURS}`, from('pixel'))
+  const before = goalsNow()
+  write(SHOP, { ...by, before })
+  expect(marks()).toEqual([['Shop', [], ['Orders', []], ['Login', []]]])
+  write(`${SHOP}\n- [ ] Pick a colour`, { ...by, before })
+  expect(marks()).toEqual([['Shop', [], ['Orders', []], ['Login', []], ['Pick a colour', ['pixel']]]])
+  expect(theirs()).toEqual(['Orders', 'Login'])
+  expect(theirs('pixel')).toEqual(['Orders', 'Login', 'Pick a colour'])
+})
+
+test.each(LATER)('a goal of a phone in which nothing stood yet keeps that under a title of its own: %s', (_, by) => {
+  const { write, marks, theirs } = withPhones()
+  write(SHOP, from())
+  write(`${SHOP}\n# Colours`, from('pixel'))
+  write(`${SHOP}\n# Paint\n- [ ] Pick a colour`, by)
+  expect(marks()[1]).toEqual(['Paint', ['pixel'], ['Pick a colour', ['pixel']]])
+  // What the bot adds to it later, for what they wrote in the app, is there for that phone too.
+  write(`${SHOP}\n# Paint\n- [ ] Pick a colour\n- [ ] Print it`, from())
+  expect(marks()[1]?.slice(2)).toEqual([
+    ['Pick a colour', ['pixel']],
+    ['Print it', []],
+  ])
+  expect(theirs()).toEqual(['Orders', 'Login'])
+})
+
+test.each(LATER)('what the bot adds below a goal of the app beside a step of a phone: %s', (_, by) => {
+  const { write, marks, theirs } = withPhones()
+  const parts = `${SHOP}\n- [ ] Cards\n- [ ] Choose a bank for them`
+  write(SHOP, from())
+  write(`${SHOP}\n- [ ] Cards`, from('pixel'))
+  write(parts, by)
+  // Only when it adds it by itself nothing says that it is no part of that one.
+  const part = by.asked ? [] : ['pixel']
+  expect(marks()[0]?.slice(4)).toEqual([
+    ['Cards', ['pixel']],
+    ['Choose a bank for them', part],
+  ])
+  expect(theirs()).toEqual(['Orders', 'Login', ...(by.asked ? ['Choose a bank for them'] : [])])
+  // Not below another goal, and not once all of these are done.
+  write(`${parts}\n# Mail\n- [ ] Write it`, by)
+  expect(marks()[1]).toEqual(['Mail', [], ['Write it', []]])
+  const done = parts.replace('[ ] Cards', '[x] Cards').replace('[ ] Choose', '[x] Choose')
+  write(done, by)
+  write(`${done}\n- [ ] Refunds`, by)
+  expect(marks()[0]?.at(-1)).toEqual(['Refunds', []])
+})
+
+test('a step takes the phones of its goal along, and of its task, but what is done gives them to nothing else', () => {
+  const { write, marks, did } = withPhones()
+  const { id } = did('Colours', BEGAN, FINISHED)
+  const chosen = `- [ ] Choose them (${id})`
+  write(`${SHOP}\n# Colours\n${chosen}`, from('pixel'))
+  write(`${SHOP}\n# Colours\n${chosen}\n- [ ] Print them`, from())
+  expect(marks()[1]).toEqual(['Colours', ['pixel'], ['Choose them', ['pixel']], ['Print them', []]])
+  // One keeps its words below another goal, and one that is new there has the task of another that stays.
+  write(`${SHOP}\n- [ ] Print them\n- [ ] Look at that once more (${id})\n# Colours\n${chosen}`)
+  expect(marks()[0]?.slice(4)).toEqual([
+    ['Print them', ['pixel']],
+    ['Look at that once more', ['pixel']],
+  ])
+
+  const other = withPhones()
+  other.write(SHOP, from())
+  other.write(`${SHOP}\n${COLOURS}`, from('pixel'))
+  other.write(`${SHOP}\n# Colours\n- [x] Choose them`)
+  other.write(`${SHOP}\n- [ ] Payment`)
+  expect(other.marks()).toEqual([['Shop', [], ['Orders', []], ['Login', []], ['Payment', []]]])
+  // Also when that goal comes back, which is the one that it was.
+  other.write(`${SHOP}\n# Colours\n- [ ] Print them`)
+  expect(other.marks()[1]).toEqual(['Colours', ['pixel'], ['Print them', []]])
+  expect(other.theirs()).toEqual(['Orders', 'Login'])
+})
+
+test('of two goals with one title each has to be theirs, and what is not known is not', () => {
+  const { write, theirs, store } = withPhones()
+  write(SHOP, from())
+  write(`${SHOP}\n# Shop\n- [ ] Cards\n- [ ] Login`, from('pixel'))
+  expect(theirs()).toEqual(['Orders'])
+  expect(theirs('pixel')).toEqual(['Orders', 'Login', 'Cards', 'Login'])
+
+  // More than is looked at: a goal, and a step.
+  const steps = Array.from({ length: 101 }, (_, at) => `- [ ] Step ${at + 1}`)
+  const goals = Array.from({ length: 40 }, (_, at) => `# Goal ${at + 2}\n- [ ] Do it`)
+  write(['# Goal 1', ...steps, ...goals].join('\n'), from())
+  const list = store.getGoals()?.list ?? []
+  const isIts = (title: string, words: string) => isTheirs(store, list, title, { text: words, plain: words })
+  expect([isIts('Goal 1', 'Step 100'), isIts('Goal 40', 'Do it')]).toEqual([true, true])
+  expect([isIts('Goal 1', 'Step 101'), isIts('Goal 41', 'Do it'), isIts('Goal 1', 'Do it')]).toEqual([
+    ...[false, false, false],
+  ])
+})
+
+test('what the user types on the list themselves is theirs, and what they leave as it is stays what it was', () => {
+  const { write, marks, theirs } = withPhones()
+  write(SHOP, from())
+  write(`${SHOP}\n- [ ] Cards\n- [ ] Gifts\n${COLOURS}`, from('pixel'))
+  write(`${SHOP}\n- [ ] Cards and cash\n- [ ] Gifts\n# Paint\n- [ ] Buy it`, { user: true })
+  expect(marks()).toEqual([
+    ['Shop', [], ['Orders', []], ['Login', []], ['Cards and cash', []], ['Gifts', ['pixel']]],
+    ['Paint', [], ['Buy it', []]],
+  ])
+  expect(theirs()).toEqual(['Orders', 'Login', 'Cards and cash', 'Buy it'])
 })

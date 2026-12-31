@@ -1,0 +1,1 @@
+ALTER TABLE `decision` ADD `on_phone` text;

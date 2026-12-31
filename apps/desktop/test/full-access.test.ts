@@ -126,6 +126,13 @@ const SHOP = project('Shop', { access: 'full' })
 const BANK = project('Bank')
 const COMPUTER = project('This computer', { computer: true })
 
+/** What they can keep for themselves, as its rows are called: like the switches of full permission. */
+const [MERGE, DEPLOY, PUBLISH] = [
+  'Merge only when I ask for it',
+  'Deploy only when I ask for it',
+  'Publish and release only when I ask for it',
+]
+
 test('one switch gives it to every project, after it said how it is, how it will be and what that means', async () => {
   const { client, asked } = engine(['shop'])
   await page(client, settingsOf({ merge: 'web' }), [SHOP, BANK, COMPUTER])
@@ -168,14 +175,10 @@ test('with the keys and a screen reader it goes as well: where they are, and whi
   const names = [...document.querySelectorAll('button[aria-haspopup="menu"]')].map((one) =>
     one.getAttribute('aria-label'),
   )
-  expect(names).toEqual([
-    'Merging stays yours: In web frontends',
-    'Deploying stays yours: Nowhere',
-    'Publishing and releasing stay yours: Nowhere',
-  ])
-  await pressIn('Deploying stays yours')
+  expect(names).toEqual([`${MERGE}: In web frontends`, `${DEPLOY}: Nowhere`, `${PUBLISH}: Nowhere`])
+  await pressIn(DEPLOY)
   await pick('In every project')
-  expect(document.activeElement).toBe(rowOf('Deploying stays yours').querySelector('button'))
+  expect(document.activeElement).toBe(rowOf(DEPLOY).querySelector('button'))
   expect(asked).toEqual([['settings.set', { fullAccess: { deploy: 'all' } }]])
 })
 
@@ -207,19 +210,19 @@ test('while it is on it says who has it, a project can be left out of it, and tu
 test('what stays theirs is chosen for each by itself, with the names of the web frontends that Vecdo found', async () => {
   const { client, asked } = engine(['shop'])
   await page(client, settingsOf({ deploy: 'web' }), [SHOP, BANK])
-  expect(rowOf('Merging stays yours').textContent).toContain('Agents do it by themselves where they have Full access.')
+  expect(rowOf(MERGE).textContent).toContain('Agents do it by themselves where they have Full access.')
   // The button beside it says that it is in web frontends.
-  expect(rowOf('Deploying stays yours').textContent).toContain(
+  expect(rowOf(DEPLOY).textContent).toContain(
     'Shop: agents do it there only when you ask for exactly that in your own words, each time.',
   )
-  expect(rowOf('Deploying stays yours').querySelector('button')?.textContent).toBe('In web frontends')
+  expect(rowOf(DEPLOY).querySelector('button')?.textContent).toBe('In web frontends')
   // A merge that goes live by itself would go around it.
-  expect(rowOf('Deploying stays yours').textContent).toContain('keep merging for yourself too')
-  await pressIn('Merging stays yours')
+  expect(rowOf(DEPLOY).textContent).toContain('keep merging for yourself too')
+  await pressIn(MERGE)
   await pick('In web frontends')
   expect(asked.splice(0)).toEqual([['settings.set', { fullAccess: { merge: 'web' } }]])
   // Choosing what it is already asks for nothing.
-  await pressIn('Publishing and releasing stay yours')
+  await pressIn(PUBLISH)
   await pick('Nowhere')
   expect(asked).toEqual([])
 })
@@ -227,8 +230,8 @@ test('what stays theirs is chosen for each by itself, with the names of the web 
 test('where the engine cannot do it, it says why, and an engine from before it shows none of it', async () => {
   const refuses = engine([], ['settings.set', 'project.frontends'])
   await page(refuses.client, settingsOf({ merge: 'web' }), [SHOP])
-  expect(rowOf('Merging stays yours').textContent).toContain('Vecdo finds them in the files of each project')
-  await pressIn('Merging stays yours')
+  expect(rowOf(MERGE).textContent).toContain('Vecdo finds them in the files of each project')
+  await pressIn(MERGE)
   await pick('In every project')
   expect(said()).toContain('No settings.set')
   document.body.replaceChildren()

@@ -1,5 +1,6 @@
-import type { ReactNode, Ref } from 'react'
+import { type ReactNode, type Ref, useId, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconDisclosure from '../assets/icon-disclosure.svg'
 import { Icon } from '../parts/parts.tsx'
 import styles from './rows.module.css'
 
@@ -13,6 +14,41 @@ export function SettingsHeading({ title, note, action }: { title: string; note?:
       {note !== undefined && <span className={styles.headingNote}>{note}</span>}
       {action}
     </div>
+  )
+}
+
+/** What only some want to read: a heading that opens it. Closed at first, so that the page says what counts for all. */
+export function SettingsFold({
+  title,
+  note,
+  onClose,
+  children,
+}: {
+  title: string
+  note?: string
+  onClose?: () => void
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const inside = useId()
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.fold}
+        aria-expanded={open}
+        aria-controls={open ? inside : undefined}
+        onClick={() => {
+          setOpen(!open)
+          if (open) onClose?.()
+        }}
+      >
+        <Icon src={iconDisclosure} size={12} className={styles.foldMark} />
+        <span className={styles.headingTitle}>{title}</span>
+        {note !== undefined && <span className={styles.headingNote}>{note}</span>}
+      </button>
+      {open && <div id={inside}>{children}</div>}
+    </>
   )
 }
 
@@ -73,12 +109,14 @@ export function Choice({
   label,
   name,
   open,
+  disabled = false,
   onClick,
   ref,
 }: {
   label: string
   name?: string
   open: boolean
+  disabled?: boolean
   onClick: () => void
   ref?: Ref<HTMLButtonElement>
 }) {
@@ -90,6 +128,7 @@ export function Choice({
       aria-label={name && `${name}: ${label}`}
       aria-haspopup="menu"
       aria-expanded={open}
+      disabled={disabled}
       onClick={onClick}
     >
       <span className={styles.choiceLabel}>{label}</span>

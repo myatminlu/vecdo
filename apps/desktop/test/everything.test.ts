@@ -4,6 +4,7 @@ import { MOST_HANDED_MS, type Project, type Settings, type VecdoBot, type Worksp
 import { act, type ComponentProps, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import type { BotActions } from '../src/renderer/bot/actions.tsx'
 import {
   allOfIt,
@@ -76,6 +77,7 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
+  setSideView(DEFAULT_SIDE)
   localStorage.clear()
   vi.restoreAllMocks()
   vi.useRealTimers()
@@ -804,20 +806,22 @@ test('the banner says that it merges, deploys and releases too while the user to
     expect(words(more as object).strong).not.toContain('finishes')
 })
 
-test('the board begins it and takes it back too, with until when', async () => {
-  const board = (bot: VecdoBot) =>
+test('beside its chat the user begins it and takes it back too, with until when', async () => {
+  // It stands in what is about the bot itself, which is one line until they open it.
+  setSideView({ open: ['bot'], groups: {} })
+  const beside = (bot: VecdoBot) =>
     createElement(app.Board, {
       ...{ bot, own: { keep: 20 } as never, picker: null, notes: [], handed: [] },
-      ...{ onOpenLink: () => {}, onOpenTask: () => {}, onOpenProject: () => {}, onManage: () => {} },
+      ...{ onOpenTask: () => {}, onOpenProject: () => {}, onManage: () => {} },
     })
-  const { holder, asked, says } = await open(board)
-  const part = () => holder.querySelector<HTMLElement>('section[aria-label="HANDED OVER"]')
-  expect(part()?.textContent).toBe('HANDED OVERHand over everything…')
+  const { holder, asked, says } = await open(beside)
+  const part = () => holder.querySelector<HTMLElement>('section[aria-label="Handed over"]')
+  expect(part()?.textContent).toBe('Handed overHand over everything…')
   await press('Hand over everything…', part() as HTMLElement)
   expect(dialog()?.getAttribute('aria-label')).toBe(TITLE)
   await press('Not now')
   await says({ everything: handed(MORNING) })
-  expect(part()?.textContent).toBe('HANDED OVEREverythinguntil Dec 24, 8:00 amTake back')
+  expect(part()?.textContent).toBe('Handed overEverythinguntil Dec 24, 8:00 amTake back')
   await press('Take back', part() as HTMLElement)
   expect(asked).toEqual([{ to: false }])
   await says({ on: false })

@@ -1,4 +1,4 @@
-import { type ArtifactKind, type ChatEvent, letDoLine, type Quote, writerOf } from '@vecdo/protocol'
+import { type ArtifactKind, type ChatEvent, letDoLine, type Quote, wentOnLine, writerOf } from '@vecdo/protocol'
 import { shownOf } from '../composer/chips.ts'
 import type { Member } from '../shell/lead.ts'
 import type { Read } from '../state/feed.ts'
@@ -18,7 +18,10 @@ export type FamilyEvent =
    * engine does not have it yet.
    */
   | { kind: 'to'; text: string; by: Quote['who']; quote?: Quote; sending?: boolean }
-  /** What Vecdo told it that the user lets it do from their list of what was set aside, see `letDoLine`. */
+  /**
+   * What Vecdo told it: that the user lets it do something from their list of what was set aside (`letDoLine`), or that it
+   * goes on because nobody answered what it asked (`wentOnLine`).
+   */
   | { kind: 'letDo'; text: string }
   /** A question that waits for the user, with its place among all that wait in the main chat. */
   | { kind: 'asked'; question: string; order: number }
@@ -196,10 +199,12 @@ const messageOf = (
 ): Extract<FamilyEvent, { kind: 'to' | 'letDo' }> =>
   event.letDo
     ? { kind: 'letDo', text: letDoLine(event.letDo) }
-    : {
-        ...{ kind: 'to', text: shownOf(event.text, event.chips ?? []), by: writerOf(event) },
-        ...(event.quote ? { quote: event.quote } : {}),
-      }
+    : event.type === 'turn.started' && event.wentOn
+      ? { kind: 'letDo', text: wentOnLine(event.wentOn) }
+      : {
+          ...{ kind: 'to', text: shownOf(event.text, event.chips ?? []), by: writerOf(event) },
+          ...(event.quote ? { quote: event.quote } : {}),
+        }
 
 /** The tasks a main chat split off at about one time, which one card shows. */
 const ONE_SPLIT_MS = 60_000

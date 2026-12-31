@@ -1,11 +1,11 @@
-import { type BotAside, type BotLeft, type Decision, insteadLine } from '@vecdo/protocol'
+import { type BotAside, type Decision, insteadLine } from '@vecdo/protocol'
 import { createContext } from 'react'
 import { asksThen, isWell, type OfAside } from '../decisions/plan.ts'
 import { CONSEQUENCES } from '../task/decisions.ts'
 
 // What was set aside for the user while they handed over everything and are not asked, in words: for their list in the
-// chat of Vecdo Bot and for the chats of its tasks. What comes on it and what "Do it" allows is the engine's
-// (let-do.ts there). No React here but the context, so that tests can check it.
+// Decision Box, for its cards on the Board and for the chats of its tasks. What comes on it and what "Do it" allows is the
+// engine's (let-do.ts there). No React here but the context, so that tests can check it.
 
 type AsideNow = NonNullable<Decision['aside']>
 type AsideState = AsideNow['state']
@@ -16,12 +16,6 @@ const NOT_SEEN = 'Vecdo has not seen how it ended.'
 export const SetAside = createContext<{
   /** The newest first. `null` while the engine did not say it, like an older one. */
   list: readonly BotAside[] | null
-  /**
-   * What tasks ask at the end of an answer and Vecdo Bot left to them, the newest first: no step that anyone could let
-   * them do, so they answer it in the chat of the task, or take it off the list.
-   */
-  left?: readonly BotLeft[]
-  dropLeft?: (left: Pick<BotLeft, 'chatId' | 'at'>) => Promise<unknown>
   /** All of one, with its whole command and how it stands now, once the window has it. */
   decisionOf: (decisionId: string) => Decision | null
   /** The folder of a task, without which its commands show. */
@@ -33,7 +27,7 @@ export const SetAside = createContext<{
   openTask: (workspaceId: string) => void
 } | null>(null)
 
-/** How many of them show at first, so that a long list does not push the chat away. */
+/** How many of them show at first. */
 export const FIRST_ASIDE = 5
 
 /** One of the list, with how it stands now. */
@@ -72,8 +66,8 @@ export function asideName({ title, detail, about }: Pick<BotAside, 'title' | 'de
 const SHORT = 90
 
 /**
- * The list as the chat of the bot shows it. One that the user decided here stays in its place, so that nothing else
- * comes under the pointer and they see what became of it, until they leave the chat.
+ * The list as the Decision Box shows it. One that the user decided here stays in its place, so that nothing else comes
+ * under the pointer and they see what became of it, until they leave the page.
  */
 export function asideItems(
   list: readonly BotAside[],

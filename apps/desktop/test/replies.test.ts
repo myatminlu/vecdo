@@ -5,11 +5,13 @@ import {
   type Chat,
   type ChatEvent,
   type Decision,
+  type LeftStep,
   type Project,
   type Quote,
   quotedWho,
   quoteLine,
   type Settings,
+  sayYes,
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
@@ -25,6 +27,7 @@ import { NOT_READ } from '../src/renderer/state/feed.ts'
 import conversation from '../src/renderer/task/Conversation.module.css'
 import { partOf, placeOf, quoteOfBlock, replyToOf, showLater } from '../src/renderer/task/replies.ts'
 import { transcript } from '../src/renderer/task/transcript.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // Replying to a message, as the owner chose on 2026-12-23 (A1): Reply under each message of the user and of an agent,
 // the quote over the words in the composer, and in the sent message, whose click shows where it was said.
@@ -347,6 +350,27 @@ test('in a task the quote stands over the words until it is sent or taken away, 
   await act(async () => saveDraft('chat:c', 'And the tests'))
   await click(button('Send', holder))
   expect(sent()[1]).not.toHaveProperty('replyTo')
+})
+
+test('in a task the yes to what was left out is a reply to exactly its card, also where a newer one stands below', async () => {
+  const shop = project('shop')
+  const alone = task(shop, 'c', 'Prices')
+  const left = (seq: number, id: string) => {
+    const step: LeftStep = {
+      ...{ id, chatId: 'c', workspaceId: 'w-c', task: 'Prices', project: 'shop', title: 'Start a workflow?' },
+      ...{ detail: `gh workflow run ${id}.yml`, why: 'It goes live.', by: 'words' },
+    }
+    return event('c', seq, { type: 'notice', text: 'A step was left out.', steps: [step], asks: [id] })
+  }
+  const { state, sent } = engine({ c: [...talk('c'), left(8, 'page'), left(9, 'mails')] })
+  const holder = await draw(viewOf(state, dataOf([alone], [shop]), alone))
+  expect(buttons('Yes, do it', holder)).toHaveLength(2)
+  // In the first moment nobody has read what the button says.
+  await act(() => new Promise((resolve) => setTimeout(resolve, MEANT_MS + 100)))
+  await click(button('Yes, do it', holder.querySelector('[data-message="8"]') as HTMLElement))
+  // Without the reply the same words are a yes to the newest step that Vecdo showed, which is another one.
+  const [yes, ...more] = sent()
+  expect([yes?.chatId, yes?.text, yes?.replyTo, more]).toEqual(['c', sayYes(1), { seq: 8 }, []])
 })
 
 test('in a main chat a reply goes to the task that it is of, for that message only, unless To says another', async () => {

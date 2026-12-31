@@ -33,6 +33,7 @@ import type {
 import { sql } from 'drizzle-orm'
 import type { Where } from './databases.ts'
 import type { DatabaseAt } from './databases-taken.ts'
+import type { IdeaAddition } from './idea-additions.ts'
 
 /**
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
@@ -202,6 +203,10 @@ export const workspaces = sqliteTable(
     createdAt: integer('created_at').notNull(),
     /** Since when it is archived: out of the sidebar, its folder removed, what it had kept in the backups. */
     archivedAt: integer('archived_at'),
+    /** Since when the lists leave it out, as the user asked. Nothing of it stops, moves or goes. */
+    hiddenAt: integer('hidden_at'),
+    /** Whether it needed the user then, or a problem had stopped it: they knew, so only what is newer comes up. */
+    hiddenNeeds: integer('hidden_needs', { mode: 'boolean' }).notNull().default(false),
     /** Since when it is deleted, with its chats. The rows stay for what its turns cost, their events go. */
     deletedAt: integer('deleted_at'),
   },
@@ -461,6 +466,8 @@ export const decisions = sqliteTable(
     aside: text({ mode: 'json' }).$type<Decision['aside']>(),
     /** With full permission: how Vecdo told the task to do it so that nobody has to be asked (full-permission.ts). */
     way: text({ enum: ['plain', 'alone', 'own'] }),
+    /** What a phone of the user is told of it (phone-view.ts). Only the engine reads it. */
+    onPhone: text('on_phone', { mode: 'json' }).$type<OnPhone>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
@@ -527,6 +534,20 @@ export interface Teaches {
   dropped?: string
   doneBy?: DoneBy
   scripts?: string[]
+}
+
+/**
+ * What a phone of the user is told of a question: the `same` as the computer, when its words are those of an agent, or
+ * only these, when the engine wrote them and they name a login, a key, money or where something is on the computer.
+ * What is not here is not told. `rest`: what the computer says besides, like which login it is.
+ */
+export type OnPhone = 'same' | PhoneWords
+export interface PhoneWords {
+  title: string
+  detail?: string | null
+  about?: string | null
+  consequence?: string | null
+  rest?: string
 }
 
 /**
@@ -617,11 +638,11 @@ export const deciderRuns = sqliteTable(
 /**
  * The devices of the user that the engine knows (`devices.ts`): never a key, only its public half. An app is here with
  * how it came: `introduction`, the signature of the key of the terminal for one that came with it, or the request of an
- * accepted app that said it is the user's, in `granted`. A row without either is no device.
+ * accepted app that said it is the user's, in `granted`, as for a phone. A row without either is no device.
  */
 export const devices = sqliteTable('device', {
   id: text().primaryKey(),
-  kind: text({ enum: ['app', 'terminal'] }).notNull(),
+  kind: text({ enum: ['app', 'terminal', 'phone'] }).notNull(),
   name: text().notNull(),
   publicKey: text('public_key').notNull(),
   state: text({ enum: ['accepted', 'pending'] }).notNull(),
@@ -853,6 +874,8 @@ export const ideas = sqliteTable('idea', {
   createdAt: integer('created_at').notNull(),
   changedAt: integer('changed_at').notNull(),
   usedAt: integer('used_at'),
+  /** What was added at its end, so that each is added once and can be taken out again (idea-additions.ts). */
+  additions: text({ mode: 'json' }).$type<IdeaAddition[]>().notNull().default([]),
 })
 
 /** How the user likes to work, as agents noticed or the user wrote. */

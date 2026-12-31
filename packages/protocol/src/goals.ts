@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
-// How a goal goes on that the user gave Vecdo Bot, as the owner asked on 2026-12-26: at the end of its chat, where it changes
-// in its place, and a report at the end. The steps are the todo list of the bot, and how each stands is what the engine
+// How a goal goes on that the user gave Vecdo Bot, as the owner asked on 2026-12-26: beside its chat, where it changes in its
+// place, and a report in it at the end. The steps are the todo list of the bot, and how each stands is what the engine
 // knows from its own database and from GitHub (apps/engine/src/bot-goals.ts), never what an agent says of its work. There
 // is no percent and no guess of when it is done, because nobody knows either.
 

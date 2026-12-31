@@ -308,11 +308,15 @@ test.each([
   expect(events.filter((e) => e.event.type === 'turn.finished')).toHaveLength(1)
 })
 
-test('codex: a turn that only waits for an answer can be stopped', async () => {
+test.each([
+  'question and then nothing left to do',
+  // The stop and the end of its own turn cross on the way (run 52966220439).
+  'question, and it ends just before it hears of the stop',
+])('codex: a turn that only waits for an answer can be stopped: %s', async (text) => {
   const { client, account, chat } = await setup()
   const accountId = await account('codex', 'one')
   const turn = { id: randomUUID(), chatId: chat.id, accountId, model: 'any' }
-  await client.request('turn.start', { ...turn, text: 'question and then nothing left to do' })
+  await client.request('turn.start', { ...turn, text })
   const waiting = () => client.request('decision.list', { status: 'waiting' })
   await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
   const before = Date.now()

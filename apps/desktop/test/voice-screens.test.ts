@@ -346,7 +346,7 @@ test('under a panel nobody speaks into the message box, and what was said until 
 /** A new idea, whose words are kept by who shows it. */
 function Idea({ client }: { client: EngineClient }) {
   const [text, onText] = useState('An idea')
-  return createElement(window_.IdeaEditor, { client, projects: [], text, onText })
+  return createElement(window_.IdeaEditor, { client, projects: [], ideas: [], text, onText, onAdded: () => {} })
 }
 
 test('Keep and Create only finish while the user still speaks, so that they see the words first', async () => {

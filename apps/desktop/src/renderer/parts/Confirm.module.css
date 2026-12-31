@@ -20,6 +20,11 @@
   border-radius: 16px;
   background: var(--bg-raised);
   box-shadow: 0 24px 60px rgb(0 0 0 / calc(0.6 * var(--shadow)));
+  outline: none;
+}
+
+.wide {
+  width: 580px;
 }
 
 .title {

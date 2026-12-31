@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Change, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
@@ -16,6 +18,7 @@ import {
   TOKEN,
 } from './full-permission-setup.ts'
 import { connect, writeDatabase } from './helpers.ts'
+import { lastingFolder } from './kept-setup.ts'
 import {
   afterTurns,
   another,
@@ -597,6 +600,38 @@ test('it counts at once in a turn that runs, on or off', async () => {
   steps[1]?.open()
   await has('Shop', 'finished')
   expect(await left()).toEqual([RELEASE, MERGE])
+})
+
+test('an agent that began without the data guard is judged as one that nothing holds, also once its project has the guard again', async () => {
+  const world = await free()
+  const { client, plan, asked, answer, has, task } = world
+  // Files of the user in no folder of the project, so Vecdo cannot keep them first. In the guard nothing could delete them.
+  const [first = '', second = ''] = ['notes.txt', 'plan.txt'].map((name) => {
+    const file = join(lastingFolder(), name)
+    writeFileSync(file, 'mine\n')
+    return `rm ${file.replaceAll('\\', '/')}`
+  })
+  const steps = [gate(), gate()]
+  const works: Script = async function* (input) {
+    for (const [n, line] of [first, second].entries()) {
+      await steps[n]?.opened
+      const permission = await input.permit(line, undefined, null, 'sh', randomUUID())
+      yield { type: 'text.delta', text: permission.allowed ? `${RAN} ` : 'No. ' }
+    }
+    yield { type: 'turn.finished' }
+  }
+  plan.tasks.set('Work', works)
+  await client().request('settings.set', { fullAccess: { all: true } })
+  const shop = await task('Shop', 'Work')
+  await client().request('settings.set', { fullAccess: { all: false } })
+  steps[0]?.open()
+  await vi.waitFor(async () => expect(await leftOutOf(world)).toMatchObject([{ detail: first }]), PATIENTLY)
+  await client().request('settings.set', { fullPermission: false })
+  steps[1]?.open()
+  expect(await asked()).toMatchObject([{ title: 'Delete files?', detail: second }])
+  await answer(PERMISSION.no)
+  await has('Shop', 'finished')
+  expect(await wordsOf(world, shop.id)).toBe('No. No. ')
 })
 
 test('a task that wants too much of what is the user’s is paused by itself, and only they let it go on', async () => {

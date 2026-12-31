@@ -32,6 +32,8 @@ const RETRY_MS = [300, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000, 10_00
 export function App() {
   const [view, setView] = useState<View>({ kind: 'connecting' })
   const [attempt, setAttempt] = useState({ count: 0, restart: false })
+  /** The connection of which the window shows what it told: for a moment after a new one still the one before it. */
+  const [shown, setShown] = useState<EngineClient | null>(null)
 
   // A new `attempt` connects again, with a restart of an engine of another version when it says so.
   useEffect(() => {
@@ -88,8 +90,8 @@ export function App() {
   if (view.kind === 'ready') {
     return (
       <>
-        <Shell client={view.client} />
-        {view.reconnecting && <Reconnecting />}
+        <Shell client={view.client} onShown={setShown} />
+        {(view.reconnecting || (shown && shown !== view.client)) && <Reconnecting />}
       </>
     )
   }

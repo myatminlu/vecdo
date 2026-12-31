@@ -202,6 +202,49 @@ export function useConnectHere({
   }
 }
 
+/**
+ * Connects an account for a screen that lists the accounts itself, like the setup of Vecdo Bot, with the same line for how
+ * far it is. `onConnected`: one that was on its way while the screen was there can be used now.
+ */
+export function useConnectFor(onConnected: (id: string) => void): {
+  /** One is on its way, so the screen waits for it. */
+  waits: boolean
+  connect: (family: AgentFamily, again?: Account) => void
+  /** How far it is. It is there before it says something, so that a screen reader hears what comes into it. */
+  line: ReactNode
+} {
+  const connecting = useContext(Connecting)
+  const now = useNow(connecting, undefined)
+  const { connect, signIn } = now
+  const awaited = useRef<string | null>(null)
+  const looks = useEffectEvent(() => {
+    if (connect && isUnderWay(connect)) awaited.current = connect.id
+    if (connect?.step !== 'done' || connect.id !== awaited.current) return
+    const account = connecting?.accounts.find(({ id }) => id === connect.account)
+    if (!account?.info?.signedIn) return
+    awaited.current = null
+    onConnected(account.id)
+  })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once it is done and the window has the account, in any order
+  useEffect(() => looks(), [connect, connecting?.accounts])
+  const nothing = () => {}
+  return {
+    waits: connect ? isUnderWay(connect) : signIn !== undefined,
+    connect: (family, again) => {
+      if (connecting) connectAccount(connecting.client, connecting.accounts, family, again)
+    },
+    line: (
+      <div className={styles.strip} role="status">
+        {connecting && (connect || signIn) && (
+          <Steps
+            {...{ connecting, now, missing: true, written: false, nudges: 0, onBegin: nothing, onFree: nothing }}
+          />
+        )}
+      </div>
+    ),
+  }
+}
+
 const Logo = ({ family }: { family: Family }) => (
   <Icon src={MODEL_LOGOS[family] ?? ''} size={14} colour={logoColour(family)} />
 )
@@ -252,6 +295,30 @@ function ConnectButton({
   )
 }
 
+/** What is said of an agent before an account of it is connected: who is signed in to it here already, or what it needs. */
+export function useSaidOf(connecting: ConnectWith | null): (family: AgentFamily) => (string | false | undefined)[] {
+  const client = connecting?.client
+  /** The CLIs of this computer and who is signed in there, `null` until they answered. */
+  const [agents, setAgents] = useState<Agent[] | null>(null)
+  useEffect(() => {
+    let gone = false
+    client?.request('agent.list', {}).then(
+      (found) => !gone && setAgents(found),
+      () => {}, // the rows say what the account has to be, and the sign-in itself what is wrong
+    )
+    return () => {
+      gone = true
+    }
+  }, [client])
+  return (family) => {
+    const agent = agents?.find((one) => one.family === family)
+    const login = takesOwnLogin(connecting?.accounts ?? [], family) ? agent?.defaultLogin : null
+    return login?.signedIn
+      ? [`Signed in on this computer${login.plan ? `, ${login.plan} plan` : ''}. One click, and it is ready`]
+      : [NEEDS[family], agent && !agent.path && `Vecdo installs ${AGENT_NAMES[family]} first`]
+  }
+}
+
 /**
  * In the place of the menu of models: the accounts that are signed out, and the agents that one can be connected of, each
  * with what its account has to be. The sign-in is the one of its CLI, in the browser, and `Steps` says how far it is.
@@ -277,19 +344,7 @@ function ConnectMenu({
   onClose: () => void
 }) {
   const connecting = useContext(Connecting)
-  const client = connecting?.client
-  /** The CLIs of this computer and who is signed in there, `null` until they answered. */
-  const [agents, setAgents] = useState<Agent[] | null>(null)
-  useEffect(() => {
-    let gone = false
-    client?.request('agent.list', {}).then(
-      (found) => !gone && setAgents(found),
-      () => {}, // the rows say what the account has to be, and the sign-in itself what is wrong
-    )
-    return () => {
-      gone = true
-    }
-  }, [client])
+  const saidOf = useSaidOf(connecting)
   if (!connecting) return null
   const { accounts, openAccounts } = connecting
   const connect = (family: AgentFamily, again?: Account) =>
@@ -309,17 +364,9 @@ function ConnectMenu({
     }
   }
   const agentRow = (family: AgentFamily): MenuRow => {
-    const agent = agents?.find((one) => one.family === family)
-    const login = takesOwnLogin(accounts, family) ? agent?.defaultLogin : null
     const row = { key: family, icon: MODEL_LOGOS[family], iconColour: logoColour(family), name: FAMILY_NAMES[family] }
     if (only && only.family !== family) return { ...row, disabled: true, note: only.why }
-    return {
-      ...row,
-      note: login?.signedIn
-        ? noteOf(`Signed in on this computer${login.plan ? `, ${login.plan} plan` : ''}. One click, and it is ready`)
-        : noteOf(NEEDS[family], agent && !agent.path && `Vecdo installs ${AGENT_NAMES[family]} first`),
-      onPick: () => connect(family),
-    }
+    return { ...row, note: noteOf(...saidOf(family)), onPick: () => connect(family) }
   }
   // Antigravity has one login for the whole computer, so there is never another one beside it.
   const offered = AGENTS.filter((family) => family !== 'antigravity' || !out.some((a) => a.family === family))

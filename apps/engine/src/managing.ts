@@ -2,6 +2,7 @@ import type { Account, Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
 import type { StoppedByAgent, Store } from './store.ts'
 import { count, inLine, shortId } from './vecdo-bot-lines.ts'
 import { closedKeyIn, loginFirst } from './vecdo-bot-rules.ts'
+import { mayAsk } from './whose-words.ts'
 
 // Who manages the tasks of a main chat that Vecdo Bot leads, as the owner chose on 2026-12-23: both ways, one at a time.
 //
@@ -164,10 +165,12 @@ export function isUnderWay(store: Store, main: Main): boolean {
  * Why Vecdo Bot tells a task nothing itself: its main chat manages it. `null`: it may, because it manages the tasks
  * there, because the owner writes to it in this turn, or because it was told that nobody solved what stopped the task,
  * that nothing moves in it, or in this turn that it writes to others on and on. Then the main chat is told that it did.
+ * What they write on a phone only `stops` one (`mayAsk`): for all else the bot goes to the main chat, as by itself.
  */
-export function notByBot(store: Store, turn: Pick<Turn, 'id'>, task: Main): string | null {
+export function notByBot(store: Store, turn: Pick<Turn, 'id'>, task: Main, stops = false): string | null {
   const main = mainOf(store, task.workspace)
-  if (!main || managesOf(store, main) === 'bot' || store.userWroteIn(turn.id) !== null) return null
+  if (!main || managesOf(store, main) === 'bot') return null
+  if (stops ? store.userWroteIn(turn.id) !== null : store.readTurn(turn.id).some(mayAsk)) return null
   const last = task.chat.lastTurn?.id
   if (last && ['task.unsolved', 'task.stuck'].some((kind) => store.countWakes(kind, last) > 0)) return null
   const told = store.listWakes({ turnId: turn.id })

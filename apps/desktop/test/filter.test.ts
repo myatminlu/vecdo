@@ -5,6 +5,7 @@ import { act, createElement, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import {
+  allOf,
   type Filter,
   type FilterOption,
   filterDetail,
@@ -94,6 +95,15 @@ test('a filter is said short, and never as if one were all of it', () => {
   expect(filterNames(of('project-1', 'project-2'))).toBe('project-1 and project-2')
   expect(filterNames(of(...numbered(9)))).toBe(`${numbered(8).join(', ')} and project-9`)
   expect(filterNames(of(...numbered(20)))).toBe(`${numbered(8).join(', ')} and 12 more`)
+})
+
+test('a kind of a few fixed things says what is shown while nothing is chosen, which need not be all of it', () => {
+  const of = (...chosen: string[]) => ({
+    ...{ many: 'tasks', options: names('Hidden', 'Not hidden'), chosen },
+    usual: { name: 'All but hidden', label: '3 hidden' },
+  })
+  expect([filterLabel(of()).name, filterDetail(of()), allOf(of())]).toEqual(['3 hidden', '3 hidden', 'All but hidden'])
+  expect([filterLabel(of('Hidden')).name, filterDetail(of('Hidden', 'Not hidden'))]).toEqual(['Hidden', '2 of 2'])
 })
 
 test('in a long list what was chosen comes first, and in a short one everything keeps its place', () => {

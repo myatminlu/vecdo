@@ -541,15 +541,25 @@ export class OwnMerges {
     return dropped.findLast((one) => one.chatId === chatId && isSameWay(one.asked, asked))?.id
   }
 
-  /** When the user wrote last in one of these chats. */
+  /** When the user wrote last in one of these chats, but on a phone: a "no" stays one, whatever is written there. */
   #wroteAt(...chatIds: string[]): number {
-    return Math.max(0, ...chatIds.map((id) => this.#store.ownerWords(id, 1).at(-1)?.at ?? 0))
+    return Math.max(0, ...chatIds.map((id) => this.#store.lastWordAt(id)))
   }
 
-  /** When the user wrote last what the independent check of a turn reads: in its chat, or in that of Vecdo Bot. */
-  #lastRead({ chatId }: Turn): number {
+  /** When the user wrote last what the independent check of a turn reads: until then its "no" counts. */
+  #lastRead(turn: Turn): number {
+    return this.#wroteAt(...this.#readFor(turn))
+  }
+
+  /** The same with what they wrote on a phone, where a "no" may stand too: until then its "yes" counts. */
+  #lastHeard(turn: Turn): number {
+    return Math.max(0, ...this.#readFor(turn).map((id) => this.#store.ownerWords(id, 1).at(-1)?.at ?? 0))
+  }
+
+  /** The chats that the independent check of a turn reads: its own, and that of Vecdo Bot. */
+  #readFor({ chatId }: Turn): string[] {
     const { chatId: ofBot } = this.#store.getBot()
-    return this.#wroteAt(chatId, ...(ofBot ? [ofBot] : []))
+    return [chatId, ...(ofBot ? [ofBot] : [])]
   }
 
   /** Has all of the rule verified, and merges. */
@@ -776,9 +786,9 @@ export class OwnMerges {
       if (live.broken !== saw) agreedTo = -1
       const green = await this.#untilGreen(turn, found, { needed: rules.needed, card, signal })
       if ('why' in green) return green
-      if (agreedTo !== this.#lastRead(turn)) {
+      if (agreedTo !== this.#lastHeard(turn)) {
         card.step({ kind: 'merge', state: 'running', text: 'an independent check looks at it' })
-        const read = this.#lastRead(turn)
+        const [read, heard] = [this.#lastRead(turn), this.#lastHeard(turn)]
         saw = live.broken
         const check = await this.#check(turn, found, { live: rules.live, broken: saw }, signal)
         if (signal.aborted) return STOPPED
@@ -786,7 +796,7 @@ export class OwnMerges {
           card.step({ kind: 'merge', state: 'failed', text: 'the independent check did not agree' })
           return { why: saidOf(check), read }
         }
-        agreedTo = read
+        agreedTo = heard
         isFresh = false
       } else if (!isFresh || green.waited || green.now.main.tip !== rules.tip) {
         rules = await this.#rulesAt(turn, green.now.main.tip, found, known)

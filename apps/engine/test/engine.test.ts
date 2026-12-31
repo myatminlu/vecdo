@@ -68,8 +68,10 @@ test('a client that connects again gets exactly what it missed', async () => {
   const before = await collect()
   await client.request('turn.start', turn('first'))
   await ended(before)
+  expect(client.isClosed).toBe(false)
   client.close()
   await client.closed
+  expect(client.isClosed).toBe(true)
 
   const second = await connect()
   await second.request('turn.start', turn('while away'))

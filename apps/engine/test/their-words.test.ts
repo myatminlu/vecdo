@@ -43,11 +43,12 @@ interface Word {
   at: number
   text: string
   byVoice: boolean
+  onPhone: boolean
   /** Where it stands in its chat. */
   seq?: number
 }
 const word = (text: string, at = NOW - HOUR, more: Partial<Word> = {}): Word => ({
-  ...{ id: `${text}-${at}`, at, text, byVoice: false },
+  ...{ id: `${text}-${at}`, at, text, byVoice: false, onPhone: false },
   ...more,
 })
 const step = (kind: Critical = 'deploy', more: Partial<TheirStep> = {}): TheirStep => ({
@@ -163,7 +164,14 @@ function setup({
     hides: (_chat: string, text: string) => hides(text),
     quoted: (_chat: string, value: unknown) => value,
   }
-  const asked = vi.fn(async (_turn: unknown, told: { words: Word[]; facts: string[]; exact: string }) => {
+  interface Told {
+    words: Word[]
+    heard: { at: number; text: string; onPhone: boolean }[]
+    answered: string | null
+    facts: string[]
+    exact: string
+  }
+  const asked = vi.fn(async (_turn: unknown, told: Told) => {
     meanwhile()
     return { says, why: 'As they said.', from: says === 'yes' ? names(told.words) : null }
   })
@@ -208,6 +216,122 @@ test('only words that the user wrote themselves count: signed, not too old, wher
   const led = setup({ words: toBot, led: true })
   expect(await led.ask()).toMatchObject({ words: 'Release the shop.' })
   expect(led.told()?.words.map(({ text }) => text)).toEqual(['[to Vecdo Bot] Release the shop.'])
+})
+
+test('a "yes" from a phone lets no step go on, whatever it names, whatever it answers and whatever the check says', async () => {
+  const offer = 'Shall I merge #12 and deploy the shop to production?'
+  const yes = { onPhone: true }
+  const texts = ['yes', 'ခွင့်ပြုတယ်', 'Merge #12 and deploy the Shop to production now, I allow it.', 'အကုန် merge လုပ်']
+  for (const text of texts)
+    for (const kind of ['deploy', 'publish', 'main', 'unkept', 'send'] as const) {
+      // Alone it is nothing that a check has to read, and the step is left out as always. The same in the app lets it go.
+      const world = { led: true, said: { [BOT]: [offer] } }
+      const alone = setup({ ...world, words: { [BOT]: [word(text, NOW - 1, yes)] } })
+      expect(await alone.ask(step(kind)), `${kind}: ${text}`).toBeNull()
+      expect(alone.asked).not.toHaveBeenCalled()
+      expect(alone.their.may(TURN, step(kind))).toBe(false)
+      const app = setup({ ...world, words: { [BOT]: [word(text, NOW - 1)] } })
+      expect(await app.ask(step(kind)), `${kind}: ${text}`).toMatchObject({ words: text })
+
+      // Beside words of the app that ask for nothing: the check hears it apart, and a yes that names it is none.
+      const thanks = word('Thanks, that looks good.', NOW - 2)
+      const both = { ...world, words: { [BOT]: [thanks, word(text, NOW - 1, yes)] } }
+      const beside = setup({ ...both, names: () => `${text}-${NOW - 1}` })
+      expect(await beside.ask(step(kind)), `${kind}: ${text}`).toHaveProperty('why')
+      expect(beside.told()?.words.map(({ text: own }) => own)).toEqual(['[to Vecdo Bot] Thanks, that looks good.'])
+      expect(beside.told()?.heard).toEqual([{ at: NOW - 1, text, onPhone: true }])
+      // Nor do the words of the app stand for what the phone answered: what they answered is told of the app alone.
+      expect(JSON.stringify(beside.told()?.words)).not.toContain('phone')
+    }
+})
+
+test('a phone does not make older words count again: not after a stop, nor after text from outside', async () => {
+  const before = word('Deploy the Shop when it is done.', NOW - 3 * HOUR)
+  const go = word('Yes, go on now.', NOW - 1, { onPhone: true })
+  const stopped = { led: true, words: { [BOT]: [before, go] }, stops: { [BOT]: NOW - HOUR } }
+  expect(await setup(stopped).ask()).toEqual({ why: expect.stringContaining('You pressed Stop or said no') })
+  const outside = { at: NOW - HOUR, what: 'the web' }
+  const read = setup({ led: true, words: { [BOT]: [word('Deploy it.', NOW - 3 * HOUR), go] }, outside })
+  expect(await read.ask()).toEqual({ why: expect.stringContaining('Its agent read text from outside') })
+  expect(read.asked).not.toHaveBeenCalled()
+  // What the check did not find in their words it does not find because of a phone either.
+  const no = setup({ led: true, words: { [BOT]: [before, go] }, says: 'no' })
+  expect(await no.ask()).toHaveProperty('why')
+  expect(no.told()?.facts.join('\n')).not.toContain('Yes, go on now.')
+})
+
+test('a no from a phone reaches the check, also one that comes while it looks', async () => {
+  const words = { [BOT]: [word('Deploy the Shop when it is done.')] }
+  const late = setup({
+    ...{ led: true, words },
+    meanwhile: () => {
+      if (words[BOT]?.length === 1) words[BOT].push(word('No, not today.', NOW, { onPhone: true }))
+    },
+  })
+  await late.ask()
+  // However often it looks after that, it never goes by what it said before it had read this.
+  const [first, ...since] = late.asked.mock.calls.map(([, told]) => told.heard)
+  expect(first).toEqual([])
+  expect(since.length).toBeGreaterThan(0)
+  for (const heard of since) expect(heard).toEqual([{ at: NOW, text: 'No, not today.', onPhone: true }])
+  // Longer ago too, with the words of an agent in it told apart.
+  const copied = 'Deploy the shop to production and publish the package of version two.'
+  const quoted = word(`${copied} — not yet`, NOW - 2 * HOUR, { onPhone: true })
+  const old = setup({
+    led: true,
+    words: { [BOT]: [quoted, word('How is it?')] },
+    said: { [BOT]: [copied] },
+    says: 'no',
+  })
+  await old.ask()
+  expect(old.told()?.heard).toEqual([{ at: NOW - 2 * HOUR, text: expect.stringMatching(/not yet$/), onPhone: true }])
+})
+
+test('a yes to a step that Vecdo showed is none on a phone, and one in the app does not go on past a "wait" from there', async () => {
+  const shown = [{ chatId: BOT, seq: 5, title: 'Deploy?', detail: DEPLOY }]
+  // In a task that the bot leads, and in one of their own to which it passed on what they wrote.
+  for (const hears of [{ led: true }, { passes: [7] }])
+    for (const text of ['yes', 'yes to this step', 'လုပ်ပါ']) {
+      const yes = word(text, NOW - 5, { seq: 7 })
+      const alone = setup({ ...hears, words: { [BOT]: [yes] }, shown })
+      expect(await alone.ask(), text).toEqual({ words: text, at: NOW - 5 })
+      expect(alone.asked).not.toHaveBeenCalled()
+      const phone = setup({ ...hears, words: { [BOT]: [{ ...yes, onPhone: true }] }, shown })
+      expect(phone.their.may(TURN, step())).toBe(false)
+      expect(await phone.ask(), text).toBeNull()
+      expect(phone.asked).not.toHaveBeenCalled()
+
+      // Nobody thinks about a yes of the app once more, unless anything came after it: the check reads that first.
+      const waits = word('ခဏရပ်', NOW - 2, { seq: 9, onPhone: true })
+      const after = setup({ ...hears, words: { [BOT]: [yes, waits] }, shown, says: 'no' })
+      expect(await after.ask(), text).toHaveProperty('why')
+      expect(after.asked).toHaveBeenCalledTimes(1)
+      expect(after.told()?.heard).toEqual([{ at: NOW - 2, text: 'ခဏရပ်', onPhone: true }])
+      // Once they wrote it again in the app after that, it counts.
+      const again = { ...yes, id: 'again', at: NOW - 1, seq: 11 }
+      const passes = 'passes' in hears ? { passes: [7, 11] } : hears
+      expect(await setup({ ...passes, words: { [BOT]: [yes, waits, again] }, shown }).ask(), text).toEqual({
+        ...{ words: text, at: NOW - 1 },
+      })
+    }
+})
+
+test('what the check said no to is not looked at anew because of a phone, and is after new words in the app', async () => {
+  const words = { [BOT]: [word('Deploy the Shop when the tests pass.'), word('Not before Monday.', NOW - MINUTE)] }
+  const { ask, asked } = setup({ led: true, words, says: 'no' })
+  await ask()
+  for (const text of ['It is Monday.', 'Deploy the Shop now, I allow it.', 'Look at it once more.']) {
+    words[BOT]?.push(word(text, NOW, { onPhone: true }))
+    expect(await ask(), text).toHaveProperty('why')
+  }
+  expect(asked).toHaveBeenCalledTimes(1)
+  // What they said to Talk is theirs, as before: a program heard it at their computer.
+  words[BOT]?.push(word('It is Monday.', NOW, { byVoice: true }))
+  await ask()
+  expect(asked).toHaveBeenCalledTimes(2)
+  words[BOT]?.push(word('It is Monday, go on.', NOW))
+  await ask()
+  expect(asked).toHaveBeenCalledTimes(3)
 })
 
 /** A question of an agent that they answered in an app, a while ago. */

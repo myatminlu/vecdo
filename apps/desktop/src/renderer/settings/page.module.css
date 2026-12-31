@@ -43,6 +43,12 @@
   height: 16px;
 }
 
+/* Between a card and what belongs to it. */
+.gapSmall {
+  flex: none;
+  height: 8px;
+}
+
 /* Room under a card that another card follows, like the groups of When to ask. */
 .gapBelow {
   padding-bottom: 10px;

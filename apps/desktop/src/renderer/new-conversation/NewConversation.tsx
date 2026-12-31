@@ -17,6 +17,7 @@ import { Composer } from '../composer/Composer.tsx'
 import { outgoing, titledBy } from '../composer/chips.ts'
 import { activeChoice, pickedOf, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
+import { leavesKeys } from '../composer/cursor.ts'
 import { useDraft, useDraftPick } from '../composer/drafts.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
@@ -619,7 +620,7 @@ export const NewConversation = memo(function NewConversation({
     />
   )
   const placeLine = (
-    <div className={styles.placeLine}>
+    <div className={styles.placeLine} {...leavesKeys}>
       {!inTab && (
         <button
           ref={folderButton}

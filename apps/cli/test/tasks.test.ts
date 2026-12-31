@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import type { Account, Chat, Family, Model, TaskState } from '@vecdo/protocol'
+import { type Account, type Chat, type Family, goesOnAt, type Model, type TaskState } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { cutOffTasks, needsOf, standsNow, startingFamilies, startWith, type Task } from '../src/tasks.ts'
+import {
+  cutOffTasks,
+  inSight,
+  needsOf,
+  resumeTasks,
+  standsNow,
+  startingFamilies,
+  startWith,
+  type Task,
+} from '../src/tasks.ts'
 
 /** A login that is signed in, with this much left of its plan. */
 function login(label: string, left: number, family: Family = 'claude'): Account {
@@ -175,4 +184,54 @@ test('besides the decisions, what an answer asks and what only the user can do n
     ['asks', 'Which runner?', 'Asked at the end of its answer, and 2 more'],
     ['one', 'Merge #12?', 'Asked at the end of its answer'],
   ])
+})
+
+test('what the user hid is out of the lists until it needs them for something new, and goes on with all the others', () => {
+  const hidden = (task: Task, hiddenNeeds = false): Task => ({
+    ...task,
+    workspace: { ...task.workspace, hiddenAt: 5, hiddenNeeds },
+  })
+  const asks = (at: number) =>
+    ({ is: 'needs', waitsFor: 'answer', detail: 'Which?', at, asks: { count: 1, at } }) as const
+  const tasks = [
+    stands('plain', 'finished'),
+    hidden(stands('works', 'running')),
+    hidden(stands('known', 'finished', asks(4)), true),
+    hidden(stands('again', 'finished', asks(6)), true),
+    hidden(stands('failed', 'failed')),
+    hidden(stands('cut off', 'interrupted')),
+  ]
+  const names = (list: Task[]) => list.map(({ workspace }) => workspace.name)
+  expect(names(inSight(tasks))).toEqual(['plain', 'again', 'failed', 'cut off'])
+  expect(needsOf(inSight(tasks)).map(({ task }) => task.workspace.name)).toEqual(['again'])
+  // Hiding is no pause: "continue" takes what was cut off, wherever it is.
+  const cut = { ...hidden(stands('cut off', 'interrupted')) }
+  const ended = { ...cut, chat: { ...cut.chat, lastTurn: { status: 'interrupted' } as Chat['lastTurn'] } }
+  expect(cutOffTasks([ended]).cutOff).toEqual([ended])
+})
+
+test('going on with paused tasks says which of them wait first, for what and until when', async () => {
+  const until = Date.now() + 3 * 60 * 60_000
+  const pause = { all: null, pausing: [], kept: 0 }
+  const answer = {
+    ...{ pause, offline: false, keys: [], resumed: ['shop', 'mail', 'pay'], workOn: ['map'] },
+    waits: [
+      { chatId: 'mail', title: 'Mail', reason: 'limit', why: 'Saya is at its limit', until },
+      { chatId: 'pay', title: 'Pay', reason: 'card', why: 'It waits for your answer' },
+    ],
+    failed: [{ chatId: 'blog', title: 'Blog', why: 'Its account was removed' }],
+  }
+  const lines = async (of: object) => {
+    const request = async (method: string) =>
+      method === 'pause.get' ? pause : method === 'pause.resume' ? { ...answer, ...of } : []
+    return resumeTasks({ request } as never, null, { anyway: false, keys: false })
+  }
+  expect(await lines({})).toEqual([
+    'Going on: map, shop.',
+    `Mail goes on later: Saya is at its limit. ${goesOnAt(until)}`,
+    'Pay goes on later: It waits for your answer.',
+    'Blog could not go on: Its account was removed',
+  ])
+  // An engine from before it says neither.
+  expect(await lines({ waits: undefined, workOn: undefined, failed: [] })).toEqual(['Going on: shop, mail, pay.'])
 })

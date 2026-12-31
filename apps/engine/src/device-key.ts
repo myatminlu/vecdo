@@ -1,10 +1,20 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto'
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  type KeyObject,
+  randomUUID,
+  sign,
+  verify,
+} from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { challengeText, type DeviceSigner, introductionText, requestText } from '@vecdo/protocol'
 
 // The keys of the user's devices (`devices.ts`), as the clients on this computer make and use them: the app in its main
-// process, `vecdo` in a terminal, and the engine, which only checks. Ed25519, which a phone has as well.
+// process, `vecdo` in a terminal, and the engine, which only checks. They are Ed25519. A phone signs with P-256 instead,
+// the only kind that the Secure Enclave of an iPhone and the Keystore of Android keep in their hardware, and neither
+// counts in the place of the other.
 
 /** The file among Vecdo's own files with the key of the terminal, which no guard lets read. */
 export const TERMINAL_KEY = 'terminal.key'
@@ -53,11 +63,36 @@ export function signed(publicKey: string, text: string, signature: string): bool
   }
 }
 
-/** Whether this is the public half of a key of a device. */
-export function isDeviceKey(publicKey: string): boolean {
+/** How the public half of every P-256 key begins as SPKI, with the sign of a whole point. The 64 bytes of it follow. */
+const P256_HEAD = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d03010703420004', 'hex')
+const P256_BYTES = P256_HEAD.length + 64
+
+/** The key of a phone from its public half, `null` when it is none: only one way to write a key counts. */
+function phoneKeyOf(publicKey: string): KeyObject | null {
+  const der = Buffer.from(publicKey, 'base64')
+  const isP256 = der.length === P256_BYTES && der.subarray(0, P256_HEAD.length).equals(P256_HEAD)
+  if (!isP256 || der.toString('base64') !== publicKey) return null
   try {
-    const key = createPublicKey({ key: Buffer.from(publicKey, 'base64'), type: 'spki', format: 'der' })
-    return key.asymmetricKeyType === 'ed25519'
+    // Refuses a point that is not on the curve.
+    return createPublicKey({ key: der, type: 'spki', format: 'der' })
+  } catch {
+    return null
+  }
+}
+
+/** Whether this is the public half of a key of a phone. */
+export const isPhoneKey = (publicKey: string): boolean => phoneKeyOf(publicKey) !== null
+
+/**
+ * Whether `signature` is the one of this key of a phone over this text: r and s of P-256 with SHA-256, 64 bytes in all.
+ * Such a signature can be written in two ways, so it never serves as the id of what was signed.
+ */
+export function phoneSigned(publicKey: string, text: string, signature: string): boolean {
+  const key = phoneKeyOf(publicKey)
+  const given = Buffer.from(signature, 'base64')
+  if (!key || given.length !== 64) return false
+  try {
+    return verify('sha256', Buffer.from(text), { key, dsaEncoding: 'ieee-p1363' }, given)
   } catch {
     return false
   }

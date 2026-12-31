@@ -12,7 +12,8 @@ import { isOwners, saidSo, whoseWords } from './whose-words.ts'
 //   theirs it means. The engine finds that in its database, and all that goes along is where it stands (`PassedOn`): the
 //   agent of the task and what decides by their words (their-words.ts) read the original there.
 // - It points to something that they never wrote themselves. Only a message that an app of theirs signed is found: none by
-//   voice, of an automation, of Vecdo or of a task.
+//   voice, of an automation, of Vecdo or of a task. Nor one from a phone, which somebody else may hold (phones.ts): what is
+//   written there allows nothing where it stands, and so nothing anywhere else.
 // - It points to something old, or about another task. A message stands seven days, one that names another project and not
 //   this one asks for nothing there, a no of theirs after it takes it back, and the check is told that the bot chose it.
 // - An agent words the question of a card, and the answer to that carries it as if they had written it. What of a message
@@ -35,8 +36,8 @@ type Word = ReturnType<Store['ownerWords']>[number]
 
 const sameLetters = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase()
 
-const isTheirs = (store: Pick<Store, 'isGranted'>, { id, text, byVoice }: Word): boolean =>
-  !byVoice && store.isGranted(wordsSubject(id, text))
+const isTheirs = (store: Pick<Store, 'isGranted'>, { id, text, byVoice, onPhone }: Word): boolean =>
+  !byVoice && !onPhone && store.isGranted(wordsSubject(id, text))
 
 /** A message of theirs with what an agent wrote told apart in it: what it answers, and what they copied from there. */
 const whoseOf = (store: Pick<Store, 'wroteBefore'>, chatId: string, { seq, text }: Word) =>
@@ -68,24 +69,27 @@ export function writtenIn(
 
 /**
  * The newest message to the bot that has these words, as they stand there but for the gaps and large letters. `passes`:
- * what goes along of it, which is nothing where Vecdo cannot tell that it is theirs. `null`: none of the last days has them.
+ * what goes along of it, which is nothing where Vecdo cannot tell that it is theirs, or where it is from a phone. `counts`:
+ * which of them count at all. `null`: none of the last days has them.
  */
 export function messageWith(
   store: Reads,
   chatId: string,
   words: string,
   now: number,
-): { at: number; passes: PassedOn | null } | null {
+  counts: (word: Word) => boolean = () => true,
+): { at: number; onPhone: boolean; passes: PassedOn | null } | null {
   const quote = sameLetters(sameLetters(words).replace(/^["“]|["”]$/g, ''))
   if (!quote) return null
-  const those = store.ownerWords(chatId, LAST).filter(({ at, text }) => {
-    const said = sameLetters(text)
-    return now - at < STANDS_MS && (said === quote || (quote.length >= QUOTE_LETTERS && said.includes(quote)))
+  const those = store.ownerWords(chatId, LAST).filter((word) => {
+    const said = sameLetters(word.text)
+    const has = said === quote || (quote.length >= QUOTE_LETTERS && said.includes(quote))
+    return has && now - word.at < STANDS_MS && counts(word)
   })
   const own = those.findLast((word) => isTheirs(store, word))
-  if (own) return { at: own.at, passes: placeOf(store, chatId, own) }
+  if (own) return { at: own.at, onPhone: false, passes: placeOf(store, chatId, own) }
   const [last] = those.slice(-1)
-  return last ? { at: last.at, passes: null } : null
+  return last ? { at: last.at, onPhone: last.onPhone, passes: null } : null
 }
 
 /** Each message once, in the order in which they wrote them, and the newest where they are too many. */
@@ -98,7 +102,7 @@ export function eachOnce(passes: readonly PassedOn[]): PassedOn[] {
 export function passedText(store: Pick<Store, 'ownerWordAt' | 'wroteBefore'>, passes: readonly PassedOn[]): string {
   const words = passes.flatMap(({ chatId, seq }) => {
     const word = store.ownerWordAt(chatId, seq)
-    return word ? [{ at: word.at, ...whoseOf(store, chatId, word), text: word.text }] : []
+    return word && !word.onPhone ? [{ at: word.at, ...whoseOf(store, chatId, word), text: word.text }] : []
   })
   if (words.length === 0) return ''
   const but = words.some(({ about }) => about.length > 0) ? ', but for what it says there that an agent wrote' : ''

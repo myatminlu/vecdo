@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import styles from './Filter.module.css'
-import { type Filter, filterDetail, filterLabel, filterNames, filterOrder, toggled } from './filtering.ts'
+import { allOf, type Filter, filterDetail, filterLabel, filterNames, filterOrder, toggled } from './filtering.ts'
 import { Menu, type MenuRow, type MenuSection } from './Menu.tsx'
 import { Icon } from './parts.tsx'
 
@@ -23,7 +23,7 @@ const WIDTH = 260
  * which comes first in a long one.
  */
 export function filterSections(filter: Filter, first: readonly string[] = []): MenuSection[] {
-  const { many, options, chosen, onChoose, none } = filter
+  const { options, chosen, onChoose, none } = filter
   const order = filterOrder(options, first)
   const row = ({ id, name, icon, lead, detail }: Filter['options'][number]): MenuRow => ({
     ...{ key: id, name, toggles: true, selected: chosen.includes(id) },
@@ -40,7 +40,7 @@ export function filterSections(filter: Filter, first: readonly string[] = []): M
       searched: false,
       rows: [
         {
-          ...{ key: 'all', name: `All ${many}`, toggles: true, selected: chosen.length === 0 },
+          ...{ key: 'all', name: allOf(filter), toggles: true, selected: chosen.length === 0 },
           onPick: () => onChoose([]),
         },
       ],
@@ -50,12 +50,18 @@ export function filterSections(filter: Filter, first: readonly string[] = []): M
   ]
 }
 
+/** Within a sentence, like "Show all projects again". */
+const lowerFirst = (words: string) => `${words.charAt(0).toLowerCase()}${words.slice(1)}`
+
+/** The words in the search field of its list, where it has one. */
+const searchOf = ({ many, usual }: Filter) => (usual ? {} : { search: `Search ${many}` })
+
 /** A row of a menu that opens the list of a filter beside it, with what it is set to, like "Filter by project, 2 of 28". */
 export function filterRow(filter: Filter, first?: readonly string[]): MenuRow {
   return {
     ...{ key: `filter-${filter.one}`, name: `Filter by ${filter.one}`, detail: filterDetail(filter) },
     title: filter.chosen.length > 1 ? filterNames(filter) : undefined,
-    opens: { width: WIDTH, search: `Search ${filter.many}`, sections: filterSections(filter, first) },
+    opens: { width: WIDTH, ...searchOf(filter), sections: filterSections(filter, first) },
   }
 }
 
@@ -82,8 +88,8 @@ export function FilterButton({
   const [first, setFirst] = useState<readonly string[] | null>(null)
   const { name, more } = filterLabel(filter)
   const on = filter.chosen.length > 0
-  const names = on ? filterNames(filter) : 'all'
-  const again = `Show all ${filter.many} again`
+  const names = on ? filterNames(filter) : (filter.usual?.name ?? 'all')
+  const again = `Show ${lowerFirst(allOf(filter))} again`
   const open = (next: boolean) => {
     setFirst(next ? filter.chosen : null)
     onOpen?.(next)
@@ -124,7 +130,7 @@ export function FilterButton({
           anchor={button}
           align={align}
           width={WIDTH}
-          search={`Search ${filter.many}`}
+          {...searchOf(filter)}
           sections={filterSections(filter, first)}
           onClose={(by) => {
             open(false)

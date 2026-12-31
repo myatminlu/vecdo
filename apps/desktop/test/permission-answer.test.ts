@@ -203,7 +203,9 @@ test('the dashes around Ideas go when something was dropped on its words, and it
   document.execCommand = put
   const state = { client: { request } } as unknown as EngineState
   const holder = await drawn(
-    createElement(IdeasPage, { state, data: NO_DATA, tasks: [], onStart: () => {}, onOpenTask: () => {} }),
+    createElement(IdeasPage, {
+      ...{ state, data: NO_DATA, tasks: [], onStart: () => {}, onOpenTask: () => {}, onAdded: () => {} },
+    }),
   )
   const page = holder.querySelector('section')
   const words = holder.querySelector('[data-composer]')

@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import {
   type Chat,
   type FinishedTask,
+  isOutOfSight,
   notesIn,
   PULL_NAMES,
   PullIs,
@@ -63,6 +64,31 @@ test('where the engine says nothing, like of an archived task, its status says w
     asks: { count: 2, at: 4 },
   })
   expect(taskIs({ status: 'interrupted' })).toBe('problem')
+})
+
+test('a hidden task is out of sight until it needs the user or a problem stops it, if that is new to them', () => {
+  const out = (is: TaskState['is'], at: number, workspace: { hiddenAt?: number | null; hiddenNeeds?: boolean }) =>
+    isOutOfSight(workspace, chat('finished', { state: { is, what: null, detail: null, at } }))
+  const others = (['works', 'watches', 'paused', 'stopped', 'done', 'new'] as const).map((is) =>
+    out(is, 9, { hiddenAt: 5 }),
+  )
+  expect(others).toEqual([true, true, true, true, true, true])
+  for (const is of ['needs', 'problem'] as const) {
+    // It came to that while it was hidden, also where nobody knows since when.
+    expect(out(is, 9, { hiddenAt: 5, hiddenNeeds: false })).toBe(false)
+    expect(out(is, 2, { hiddenAt: 5, hiddenNeeds: false })).toBe(false)
+    // It was so when they hid it, and again only for something newer.
+    expect(out(is, 2, { hiddenAt: 5, hiddenNeeds: true })).toBe(true)
+    expect(out(is, 5, { hiddenAt: 5, hiddenNeeds: true })).toBe(true)
+    expect(out(is, 6, { hiddenAt: 5, hiddenNeeds: true })).toBe(false)
+    // Nothing is hidden, also for an engine that does not know it.
+    expect(out(is, 2, { hiddenAt: null, hiddenNeeds: false })).toBe(false)
+    expect(out(is, 2, {})).toBe(false)
+  }
+  expect(out('done', 2, {})).toBe(false)
+  // Where the engine says nothing of its state, its status does.
+  expect(isOutOfSight({ hiddenAt: 5 }, chat('failed'))).toBe(false)
+  expect(isOutOfSight({ hiddenAt: 5 }, chat('running'))).toBe(true)
 })
 
 test('what is left of a task is one line, the same for each client, and nothing where the name of its state says all', () => {

@@ -83,6 +83,7 @@ function Thumb({ shown, read, onView }: { shown: Shown; read?: Read | undefined;
       title={shown.file.name}
       aria-label={`Preview ${caption}`}
       disabled={!onView}
+      data-shows
       onClick={onView}
     >
       <LazyPicture file={shown.file} read={read} className={styles.frame} />
@@ -103,6 +104,7 @@ function FileCard({ shown, onView }: { shown: Shown; onView?: (() => void) | und
       data-copy-text={file.name}
       title={shown.title ? `${shown.title}\n${file.name}` : file.name}
       disabled={!onView}
+      data-shows
       onClick={onView}
     >
       <span className={styles.badge}>{badge ?? <Icon src={iconFile} size={14} />}</span>

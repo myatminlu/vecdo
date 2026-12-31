@@ -17,7 +17,9 @@ import {
 } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { onTestFinished, vi } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // The whole window over an engine that a test plays, with chats as long as it likes: the shell, the data of the window
 // and how it reads chats are the real ones. For what no single part of it shows, like what a letter in the composer of a
@@ -30,7 +32,32 @@ export function partOf(stored: readonly ChatEvent[], until: number, wanted: Want
   return wanted.lines ? { ...part, events: onlyLines(part.events) } : part
 }
 
-/** What jsdom has not, for the window to be drawn in it. */
+/** The clock of the computer. The one of the window goes by it (`fillPage`). */
+const clock = performance.now.bind(performance)
+/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
+let later = 0
+/** When it is, where a test says itself how the time goes by (`stopsClock`). */
+let stopped: number | null = null
+/** The user had the time to read what is there, so that their next press, tick or key is meant for it. */
+export const reads = (): void => {
+  later += MEANT_MS + 1
+}
+/** However long a busy computer takes for a test, the user is as fast as it says: the clock goes on only with this. */
+export const stopsClock = (): ((ms: number) => void) => {
+  let now = performance.now()
+  stopped = now
+  onTestFinished(() => {
+    // It never goes back: what the window did a moment ago would be of a time to come.
+    later = Math.max(later, now - clock())
+    stopped = null
+  })
+  return (ms) => {
+    now += ms
+    stopped = now
+  }
+}
+
+/** What jsdom has not, for the window to be drawn in it, and a clock for which the user reads before they press. */
 export function fillPage(): void {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   globalThis.ResizeObserver ??= class {
@@ -47,6 +74,7 @@ export function fillPage(): void {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   Element.prototype.scrollIntoView = () => {}
   HTMLElement.prototype.scrollTo ??= () => {}
+  vi.spyOn(performance, 'now').mockImplementation(() => stopped ?? clock() + later)
 }
 
 export const project: Project = {
@@ -96,7 +124,7 @@ export function taskOf(
 
 /** The chat of Vecdo Bot, for `engineOf` among the tasks. */
 export const botTask = (): Task => taskOf('bot', 'Vecdo Bot', {}, null, computer.id)
-const botOf = ({ workspace, chat }: Task): VecdoBot =>
+export const botOf = ({ workspace, chat }: Task): VecdoBot =>
   ({
     ...{ on: true, projectId: computer.id, workspaceId: workspace.id, chatId: chat.id, stopped: null, problem: null },
     worksOn: { accountId: account.id, model: 'opus' },
@@ -107,12 +135,13 @@ const botOf = ({ workspace, chat }: Task): VecdoBot =>
     },
   }) as unknown as VecdoBot
 
-const SETTINGS = {
+export const SETTINGS = {
   ...{ autoSwitch: false, review: false, goOnAtReset: false, goOnAfterRestart: true, keepAwake: false },
   ...{ learnPreferences: true, skillsOff: [], reviewer: null, cliPaths: {}, answerAfter: null, lastUsed: {} },
   ...{ modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, cliSetupDone: true },
   askBefore: { push: true, publish: true, branch: false },
   decider: { on: false, model: null, pauseOnUnknown: true, maxRunsPerDay: 20 },
+  vecdoBot: { on: true, logins: [account.id], keys: [], worksOn: null },
 }
 
 type Params = Record<string, unknown>
@@ -154,6 +183,7 @@ export function engineOf({
     'project.list': () => [project, computer],
     'workspace.list': () => tasks.map(({ workspace }) => workspace),
     'chat.list': () => [...chats.values()],
+    'chat.search': () => [],
     'decision.list': () => [],
     'workspace.changes': () => ({ files: [], from: null, to: null }),
     'workspace.locate': () => ({ files: [] }),
@@ -171,8 +201,9 @@ export function engineOf({
     if (answer) return answer(params)
     return method.endsWith('.list') ? [] : {}
   }
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>()
   const client = {
-    ...{ level: 'app', device: null, close: () => {}, wrote: () => true },
+    ...{ level: 'app', device: null, close, closed, wrote: () => true },
     onTerminal: () => {},
     onBrowser: () => () => {},
     onConfirming: () => {},
@@ -241,8 +272,11 @@ export async function openWindow(engine: PlayedEngine) {
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
-  act(() => root.render(createElement(Shell, { client: engine.client })))
-  await settle()
+  const draw = async ({ client }: PlayedEngine) => {
+    act(() => root.render(createElement(Shell, { client })))
+    await settle()
+  }
+  await draw(engine)
   const button = (words: string, within: ParentNode = holder) => {
     const found = [...within.querySelectorAll('button')].find(
       (one) =>
@@ -260,6 +294,8 @@ export async function openWindow(engine: PlayedEngine) {
   }
   return {
     ...{ holder, button, composer, editor },
+    /** The connection ended and is back: the same window over a new one, as the app does it. */
+    connects: draw,
     /** Opens a task from the sidebar, also from the Decision Box there, or the chat of Vecdo Bot. */
     open: async (title: string) => {
       // The tooltip of a row begins with the title of its task, and says below that how it stands.
@@ -274,7 +310,9 @@ export async function openWindow(engine: PlayedEngine) {
         box.textContent = words
         box.dispatchEvent(new InputEvent('input', { bubbles: true }))
       }),
+    /** What the user presses after they had the time to read it. */
     press: async (words: string, within?: ParentNode) => {
+      reads()
       act(() => button(words, within).click())
       await act(async () => {})
     },
@@ -283,6 +321,8 @@ export async function openWindow(engine: PlayedEngine) {
     close: () => {
       act(() => root.unmount())
       holder.remove()
+      // Who wrote in it is gone with it. Else the box of the next window takes the keys for them (composer/cursor.ts).
+      document.dispatchEvent(new Event('pointerdown'))
     },
   }
 }

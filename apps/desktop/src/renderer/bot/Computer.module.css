@@ -1,6 +1,6 @@
 /*
- * How this computer is, as the owner chose on 2026-12-23 (B1): lines on the board of Vecdo Bot, and its tab Computer with
- * everything. Only what needs a look has a colour, amber or red, like the rest of the board.
+ * How this computer is, as the owner chose on 2026-12-23 (B1): lines among what is about Vecdo Bot itself, and a tab
+ * Computer with everything. Only what needs a look has a colour, amber or red, like the rest there.
  */
 .line {
   display: block;
@@ -73,7 +73,7 @@
   background: var(--status-danger);
 }
 
-/* The tab Computer. Over the whole window it stays in the middle, like the board. */
+/* The tab Computer. Over the whole window it stays in the middle, like the tasks. */
 .view {
   composes: scrollFade from "../fade.module.css";
   flex: 1;

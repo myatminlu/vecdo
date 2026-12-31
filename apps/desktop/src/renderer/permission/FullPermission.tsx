@@ -5,30 +5,45 @@ import {
   AT_ONCE,
   beginning,
   doneAnyway,
+  FULL_ACCESS_IS,
+  FULL_ACCESS_MEANS,
+  FULL_ACCESS_NAME,
   FULL_PERMISSION,
   FULL_PERMISSION_IS,
   FULL_PERMISSION_RISK,
   hasFullPermission,
+  namesOf,
   ON_NOW,
   type Project,
   questionsThen,
   type Settings,
   STILL_GUARDED,
+  staysWords,
   stillAsking,
-  turningOn,
   unguardedWords,
 } from '@vecdo/protocol'
-import { createContext, type ReactNode, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
+import {
+  createContext,
+  type KeyboardEvent,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import iconClock from '../assets/icon-clock.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconShield from '../assets/icon-shield-16.svg'
+import iconYou from '../assets/icon-you.svg'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { MEANT_MS } from '../voice/presses.ts'
 import styles from './FullPermission.module.css'
-import { isToldNext, toldNow } from './plan.ts'
+import { asksOnly, isToldNext, type Level, levelOf, stillYours, toLevel, toldNow } from './plan.ts'
 
 /** What the window knows of full permission and what can be done with it. `null` where nobody can, like in a preview. */
 export const PermissionHere = createContext<{
@@ -37,52 +52,118 @@ export const PermissionHere = createContext<{
   isOn: (chatId: string) => boolean
   /** Says it for one project alone: on, off, or `null` as in Settings. */
   change: (projectId: string, on: boolean | null) => Promise<unknown>
+  /** Has the agents of one project ask first: with neither of the two, because with Full access they ask about little. */
+  askFirst: (project: Project) => Promise<unknown>
   /** Opens Settings › When to ask. */
   openSettings: () => void
   /** Opens the log of what went without asking, of one chat or of all. */
   openLog: (chatId: string | null) => void
+  /** Opens Settings › Decider, which may merge what is green. */
+  openDecider?: () => void
 } | null>(null)
 
-/** The risk in plain words. `projects`: those that have no data guard are named. `fullAccess`: what stays theirs there. */
+/**
+ * The risk in plain words. `projects`: those that have no data guard are named. `fullAccess`: what stays theirs there.
+ * `level`: with `access` no project has that guard but those that are left out, so only they are named.
+ */
 export function Risk({
   projects,
   fullAccess,
+  level = 'full',
 }: {
   projects: readonly Project[]
   fullAccess?: Settings['fullAccess'] | undefined
+  level?: Level
 }) {
   const open = unguardedWords(projects, fullAccess)
+  const held = projects.filter(({ access, computer }) => access !== 'full' && !computer)
   return (
     <div className={styles.risk}>
       <p>
         <b>{FULL_PERMISSION_RISK.lead}</b> {FULL_PERMISSION_RISK.text}
       </p>
+      {level === 'access' ? (
+        <p>
+          <b>Every project has Full access{held.length > 0 && `, but ${namesOf(held)}`}.</b> {FULL_ACCESS_MEANS}
+        </p>
+      ) : (
+        <p>
+          {STILL_GUARDED} {open && <b>{open}</b>}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The same place while agents ask first, for the projects of which that is not true: Full access holds nobody there and
+ * asks about little. Nothing where no project has it. One that has full permission of its own asks about nothing, so it
+ * is none of them: it stands with what is different.
+ */
+export function AsksLess({ settings, projects }: { settings: Settings; projects: readonly Project[] }) {
+  const those = projects.filter(({ computer }) => !computer)
+  const held = those.filter(({ access }) => access !== 'full')
+  const free = those.filter(({ access }) => access === 'full')
+  const open = free.filter((one) => !hasFullPermission(settings, one))
+  const never = free.filter((one) => hasFullPermission(settings, one))
+  const all = settings.fullAccess?.all === true
+  if (open.length === 0 && !all) return null
+  const who = all
+    ? `Every project has Full access${held.length > 0 ? `, but ${namesOf(held)}` : ''}.`
+    : `${namesOf(open)} ${open.length === 1 ? 'has' : 'have'} Full access.`
+  return (
+    <div className={`${styles.risk} ${styles.under}`}>
       <p>
-        {STILL_GUARDED} {open && <b>{open}</b>}
+        <b>{who}</b> {asksOnly(settings)}{' '}
+        {all && never.length > 0 && `In ${namesOf(never)} they never ask, as you set it there. `}
+        {all && 'Turn it off below, under Full access.'}
       </p>
     </div>
   )
 }
 
-/** Full permission or Ask me first, as two rows of which one is chosen. */
-export function Ways({
+/** The levels as they are called, and what each is. */
+const WAYS: Record<Level, { name: string; is: string }> = {
+  ask: { name: ASK_ME_FIRST, is: ASK_ME_FIRST_IS },
+  full: { name: FULL_PERMISSION, is: FULL_PERMISSION_IS },
+  access: { name: FULL_ACCESS_NAME, is: FULL_ACCESS_IS },
+}
+
+const STEPS: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }
+
+/** How much agents do by themselves: rows of which one is chosen, from the least to the most. */
+export function Ways<Way extends Level>({
   value,
+  among,
   recommended = false,
+  atOnce = false,
   onChange,
 }: {
-  value: 'full' | 'ask'
+  value: Way
+  /** Those that can be chosen here. */
+  among: readonly Way[]
   /** Says which one Vecdo recommends, where the user chooses for the first time. */
   recommended?: boolean
-  onChange: (value: 'full' | 'ask') => void
+  /** Whether a choice counts or asks right away: then the arrows only go to one, as the mouse does, and Space chooses it. */
+  atOnce?: boolean
+  onChange: (value: Way) => void
 }) {
   const group = useId()
-  const ways = [
-    { way: 'full', name: FULL_PERMISSION, is: FULL_PERMISSION_IS },
-    { way: 'ask', name: ASK_ME_FIRST, is: ASK_ME_FIRST_IS },
-  ] as const
+  const goTo = (event: KeyboardEvent) => {
+    const by = STEPS[event.key]
+    if (!by) return
+    event.preventDefault()
+    const all = [...event.currentTarget.querySelectorAll('input')]
+    all.at((all.indexOf(event.target as HTMLInputElement) + by) % all.length)?.focus()
+  }
   return (
-    <div className={styles.ways} role="radiogroup" aria-label="When agents ask">
-      {ways.map(({ way, name, is }) => (
+    <div
+      className={styles.ways}
+      role="radiogroup"
+      aria-label="How much agents do by themselves"
+      {...(atOnce ? { 'aria-describedby': `${group}keys`, onKeyDown: goTo } : {})}
+    >
+      {among.map((way) => (
         <label key={way} className={styles.way}>
           <input
             type="radio"
@@ -92,13 +173,34 @@ export function Ways({
             onChange={() => onChange(way)}
           />
           <span className={styles.wayText}>
-            <span className={styles.wayName}>{name}</span>
-            <span className={styles.wayIs}>{is}</span>
+            <span className={styles.wayName}>{WAYS[way].name}</span>
+            <span className={styles.wayIs}>{WAYS[way].is}</span>
           </span>
           {recommended && way === 'full' && <span className={styles.recommended}>Recommended</span>}
         </label>
       ))}
+      {atOnce && (
+        <span id={`${group}keys`} hidden>
+          The arrows go through them, and Space chooses.
+        </span>
+      )}
     </div>
+  )
+}
+
+const YOURS = { yours: iconYou, later: iconClock, done: iconShield }
+
+/** What stays the user's, and what goes on without them, for who begins with full permission. */
+export function StillYours({ settings }: { settings: Pick<Settings, 'answerAfter' | 'askBefore'> }) {
+  return (
+    <ul className={styles.yours}>
+      {stillYours(settings).map(({ look, text }) => (
+        <li key={text} className={styles.yoursOne}>
+          <Icon src={YOURS[look]} size={14} colour="var(--status-waiting)" />
+          <span>{text}</span>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -112,6 +214,7 @@ export function TurnOn({
   projects,
   cancel,
   only = null,
+  to = 'full',
   onCancel,
   onConfirm,
   onClose,
@@ -123,16 +226,21 @@ export function TurnOn({
   cancel: string
   /** For this project alone. */
   only?: Project | null
+  /** What agents may do then in every project. With `full`, who had Full access everywhere has it no more. */
+  to?: Level
   onCancel?: () => void
   onConfirm: () => Promise<unknown>
   onClose: () => void
 }) {
   const ready = useReady()
-  const done = doneAnyway(settings.askBefore, settings.fullAccess)
+  // Where Full access is, a merge or a release needs nobody's words, but for what they keep for themselves.
+  const free = only ? only.access === 'full' : to === 'access'
+  const more = free ? staysWords(settings.fullAccess, null) : doneAnyway(settings.askBefore, settings.fullAccess)
+  const takesAccess = !only && to === 'full' && settings.fullAccess?.all === true
   return (
     <Confirm
       title={title}
-      action="Use full permission"
+      action={to === 'access' ? 'Use Full access' : 'Use full permission'}
       cancel={cancel}
       look="primary"
       enter={false}
@@ -145,15 +253,24 @@ export function TurnOn({
         {only ? `In ${only.name} agents` : 'Agents'} run scripts, delete temporary files and push their own branch by
         themselves, until they are done.
       </p>
-      <Risk projects={only ? [only] : projects} fullAccess={settings.fullAccess} />
+      <Risk projects={only ? [only] : takesAccess ? [] : projects} fullAccess={settings.fullAccess} level={to} />
+      {takesAccess && (
+        <p>
+          <b>Full access in every project goes off by this:</b> agents work in the data guard again, but where a project
+          has Full access by itself. One that works now goes on without it until its answer ends.
+        </p>
+      )}
       <ul className={styles.points}>
         <Point look="done">
           <b>Undo for 7 days</b> for files and git history, which Vecdo keeps first where it can.
         </Point>
         <Point look="words">
-          <b>Nothing to press.</b> Production, releases, the main branch and what nothing brings back happen only when
-          you asked for it in your own words. Else the agent leaves it out and goes on, and Vecdo shows you the step
-          once, with why. Mostly a “yes” is enough then. {done && <b>{done}</b>}
+          <b>Nothing to press.</b>{' '}
+          {free
+            ? 'Agents merge, deploy and release by themselves. A command that deletes what nothing brings back runs only when you asked for it in your own words.'
+            : 'Production, releases, the main branch and what nothing brings back happen only when you asked for it in your own words.'}{' '}
+          Else the agent leaves it out and goes on, and Vecdo shows you the step once, with why. Mostly a “yes” is
+          enough then. {more && <b>{more}</b>}
         </Point>
         <Point look="done">
           <b>Everything is written down</b> in the Decision Box: what was done without asking, when and by which task.
@@ -223,14 +340,17 @@ export function FullPermissionNotice({
       />
     )
   if (!isNew || !refused) return null
+  // Where they gave every project Full access before, that stays, and its risk is told: nobody takes it back by this.
+  const to = levelOf({ ...settings, fullPermission: true })
   return (
     <TurnOn
       title="Agents can now work without asking you"
       settings={settings}
       projects={projects}
       cancel="Keep asking me"
+      to={to}
       onCancel={() => client.request('settings.set', { fullPermission: false })}
-      onConfirm={() => client.request('settings.set', turningOn(settings))}
+      onConfirm={() => client.request('settings.set', toLevel(to, settings))}
       onClose={() => setLater(true)}
     />
   )
@@ -301,6 +421,20 @@ function OnNow({
   )
 }
 
+/**
+ * What the box of a message says of a project whose agents do not stop, by whether a data guard holds them. `ask`: what
+ * goes besides when they ask first there.
+ */
+const HERE: Record<Project['access'], { name: string; is: string; heading: string; ask?: string }> = {
+  guarded: { name: FULL_PERMISSION, is: FULL_PERMISSION_IS, heading: 'Agents here do not stop for a permission' },
+  full: {
+    name: FULL_ACCESS_NAME,
+    is: 'Agents never stop for a permission, and no data guard holds them. Those that Vecdo Bot leads keep its minimum guard.',
+    heading: 'Agents here do not stop, and no data guard holds them',
+    ask: 'Full access goes off here too. An agent at work goes on without the data guard until its answer ends.',
+  },
+}
+
 /** In the box of a message, while it is on there: that agents here do not stop, and how to have them ask. */
 export function PermissionChip({
   project,
@@ -312,9 +446,15 @@ export function PermissionChip({
 }) {
   const here = useContext(PermissionHere)
   const [open, setOpen] = useState(false)
-  const [problem, setProblem] = useState(false)
+  /** How the project was when they pressed what could not be done, at least not all of it. */
+  const [problem, setProblem] = useState<Project['access'] | null>(null)
   const button = useRef<HTMLButtonElement>(null)
   if (!here || !project || !(chatId ? here.isOn(chatId) : hasFullPermission(here.settings, project))) return null
+  const { name, is, heading, ask } = HERE[project.access]
+  const failed =
+    problem === 'full' && project.access !== 'full'
+      ? 'Full access is off here now, but agents still do not ask you first.'
+      : 'It could not be changed.'
   const pick = (does: () => void) => () => {
     setOpen(false)
     does()
@@ -327,15 +467,11 @@ export function PermissionChip({
         className={styles.chip}
         aria-haspopup="menu"
         aria-expanded={open}
-        title={
-          problem
-            ? 'It could not be changed. Open Settings › When to ask.'
-            : `${FULL_PERMISSION_IS} ${FULL_PERMISSION_RISK.lead}`
-        }
+        title={problem ? `${failed} Open Settings › When to ask.` : `${is} ${FULL_PERMISSION_RISK.lead}`}
         onClick={() => setOpen(!open)}
       >
         <Icon src={iconShield} size={14} colour="currentColor" />
-        <span className={styles.chipName}>{FULL_PERMISSION}</span>
+        <span className={styles.chipName}>{name}</span>
       </button>
       {open && (
         <Menu
@@ -344,16 +480,17 @@ export function PermissionChip({
           sections={[
             {
               key: 'permission',
-              heading: 'Agents here do not stop for a permission',
+              heading,
               searched: false,
               rows: [
                 {
                   key: 'ask',
                   icon: iconInbox,
                   name: 'Ask me first in this project',
+                  ...(ask ? { note: ask } : {}),
                   onPick: pick(() => {
-                    setProblem(false)
-                    here.change(project.id, false).catch(() => setProblem(true))
+                    setProblem(null)
+                    here.askFirst(project).catch(() => setProblem(project.access))
                   }),
                 },
                 {

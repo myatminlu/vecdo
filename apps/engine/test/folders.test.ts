@@ -200,6 +200,30 @@ test('a file that the folder changed as well is only written when the user says 
   expect(readFileSync(join(folder, 'january.md'), 'utf8')).toBe('January by the task')
 })
 
+test('nothing of a task is put into the folder while git would leave out a part of it, and it says which', async () => {
+  const { client, task } = await setup()
+  const folder = plainFolder()
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id)
+  await say('february.md=February')
+  // A repository without a commit: git adds nothing of what is in it.
+  const begun = join(workspace.path, 'begun')
+  mkdirSync(begun)
+  writeFileSync(join(begun, 'plan.md'), 'Plan\n')
+  inFolder(begun, 'init', '--quiet')
+  await expect(client.request('workspace.apply', { id: workspace.id })).rejects.toThrow(
+    /^Git could not do its part: .*begun/,
+  )
+  expect(existsSync(join(folder, 'february.md'))).toBe(false)
+  // Without that these are files of the task like any other.
+  rmSync(join(begun, '.git'), { recursive: true, maxRetries: 10 })
+  expect(await client.request('workspace.apply', { id: workspace.id })).toEqual({
+    written: ['begun/plan.md', 'february.md'],
+    removed: [],
+    conflicts: [],
+  })
+})
+
 test('every task starts from the folder as it is then, and undo works in its copy', async () => {
   const { client, task } = await setup()
   const folder = plainFolder()

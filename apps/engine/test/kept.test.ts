@@ -1093,6 +1093,23 @@ notOnWindowsYet(
     writeFileSync(join(modules, '.gitmodules'), '')
     await never(`git worktree remove --force ${modules}`, /submodules/)
     expect(existsSync(modules)).toBe(true)
+    // Nor is what another repository in it has: of that the copy has only the commit that it is at, if it is at any.
+    for (const name of ['with-a-commit', 'without-one']) {
+      const holds = join(temporaryFolder(), name)
+      git(path, 'worktree', 'add', '--quiet', '-b', name, holds)
+      const lib = join(holds, 'lib')
+      mkdirSync(lib)
+      writeFileSync(join(lib, 'only-here.txt'), 'nobody else has this\n')
+      git(lib, 'init', '--quiet')
+      if (name === 'with-a-commit') {
+        git(lib, 'config', 'user.name', 'Other')
+        git(lib, 'config', 'user.email', 'other@example.com')
+        git(lib, 'add', '-A')
+        git(lib, 'commit', '--quiet', '-m', 'Only here')
+      }
+      await never(`git worktree remove --force ${holds}`, /another repository in it/)
+      expect(existsSync(join(lib, 'only-here.txt'))).toBe(true)
+    }
     // prune only forgets worktrees whose folder is gone, and leaves every folder that is there: nothing is asked.
     expect((await say('do git worktree prune')).asked).toEqual([])
     expect(existsSync(worktree)).toBe(true)

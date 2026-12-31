@@ -218,15 +218,23 @@ const IS_THEIRS_TOO = [
 
 /** Letters without a shape that `UNSEEN` leaves alone, which would part a word that nobody sees parted. */
 const JOINERS = /\u200b|\u200c|\u200d|\ufe0f/g
+/** Words as they are read, for who looks for some of them: without the letters that nobody sees. */
+export const lettersOf = (...texts: string[]): string =>
+  texts.join('\n').replace(UNSEEN, '').replace(JOINERS, '').normalize('NFKC')
 
 /**
- * Whether a question is about what is always the user's, like money, a password, production or a release, so that no
- * message of an agent counts as the answer. Its words count only in this one direction: they give a question to the user,
- * rather once too often. A question without them is no permission either: what its task does then is asked by itself.
- * `ordered`: they ordered that everything is finished, so what is only about going live is not theirs to answer again.
+ * Whether a question is about what is always the user's, like money, a password, production or a release, or one that they
+ * said they want to choose themselves (`theirs`), so that no message of an agent counts as the answer. Its words count only
+ * in this one direction: they give a question to the user, rather once too often. A question without them is no permission
+ * either: what its task does then is asked by itself. `ordered`: they ordered that everything is finished, so what is only
+ * about going live is not theirs to answer again.
  */
-export function isTheirs({ text, options }: Pick<Ask, 'text' | 'options'>, ordered = false): boolean {
-  const words = [text, ...options].join('\n').replace(UNSEEN, '').replace(JOINERS, '').normalize('NFKC')
+export function isTheirs(
+  { text, options, theirs }: Pick<Ask, 'text' | 'options' | 'theirs'>,
+  ordered = false,
+): boolean {
+  if (theirs) return true
+  const words = lettersOf(text, ...options)
   if (IS_THEIRS.test(words) || IS_THEIRS_TOO.some((one) => one.test(words))) return true
   return !ordered && (IS_LIVE.test(words) || IS_LIVE_TOO.some((one) => one.test(words)))
 }
@@ -278,6 +286,8 @@ export interface Standing {
   stays: Logged[]
   /** What the user dropped. */
   dropped: Logged[]
+  /** When the last of it was written: all rows of one time are read as one, so what comes next is never written at that. */
+  last: number
 }
 
 /** What is older than that in the log of a store, the newest first, and from when on the log is read itself. */
@@ -329,7 +339,7 @@ export function standing(store: Store, now: number, chatId?: string): Map<string
   const all = new Map<string, Standing>()
   for (const { chatId, kind, text, at } of rows) {
     if (!chatId) continue
-    const one = all.get(chatId) ?? { stays: [], dropped: [] }
+    const one = all.get(chatId) ?? { stays: [], dropped: [], last: at }
     all.set(chatId, one)
     if (kind === 'passed') one.dropped.push({ text: text.slice(DROPPED.length), at })
     if ((newest.get(chatId) ?? at) !== at) continue
@@ -359,13 +369,10 @@ export interface Answered {
  * leaves the list, so the log says that too: the user finds there what was decided for them. What they dropped does not
  * come back.
  */
-export function staysAfter(
-  store: Store,
-  chatId: string,
+function staysAfter(
+  { stays: kept, dropped }: Standing,
   { asks, answered }: Answered,
-  now: number,
 ): { kind: 'stays' | 'settled' | 'replied'; text: string }[] {
-  const { stays: kept, dropped } = standing(store, now, chatId).get(chatId) ?? { stays: [], dropped: [] }
   const before = kept.map(({ text }) => text)
   const isDropped = (ask: Ask) => dropped.some(({ text }) => isSame(text, ask))
   const others = before.filter((text) => !asks.some((ask) => isSame(text, ask)))
@@ -383,20 +390,69 @@ export function staysAfter(
   return [...replied, { kind: 'settled', text: 'Answered what it had left to you.' }]
 }
 
-/** Writes that down in the log of the bot, all at one time. */
-export function noteAsks(store: Store, chatId: string, asked: Answered, now: number): void {
-  for (const { kind, text } of staysAfter(store, chatId, asked, now))
-    store.logBot({ id: randomUUID(), kind, text: withoutSecrets(text), chatId, decisionId: null, at: now })
+/** What the log of the bot says of one chat now. */
+const standingOf = (store: Store, chatId: string, now: number): Standing =>
+  standing(store, now, chatId).get(chatId) ?? { stays: [], dropped: [], last: 0 }
+
+/** Writes rows in the log of the bot, all at one time, and after all that stood there. */
+function writes(
+  store: Store,
+  chatId: string,
+  { last }: Standing,
+  now: number,
+  rows: readonly { kind: string; text: string }[],
+): void {
+  const row = { chatId, decisionId: null, at: Math.max(now, last + 1) }
+  for (const { kind, text } of rows) store.logBot({ ...row, id: randomUUID(), kind, text: withoutSecrets(text) })
 }
 
-/** What it had left to the user of a chat is settled, one of these questions, with why. The others stay as they are. */
-export function noteSettled(store: Store, chatId: string, ask: Pick<Ask, 'text' | 'options'>, why: string, at: number) {
-  const kept = standing(store, at, chatId).get(chatId)?.stays ?? []
-  const rest = kept.filter(({ text }) => !isSame(text, ask))
-  if (rest.length === kept.length) return
-  const row = { chatId, decisionId: null, at }
-  store.logBot({ ...row, id: randomUUID(), kind: 'settled', text: `${why} ${wordsOf(ask)}` })
-  for (const { text } of rest) store.logBot({ ...row, id: randomUUID(), kind: 'stays', text: `${STAYS}${text}` })
+/** Writes down in the log of the bot what a message answers of what a chat asks, and what stays the user's. */
+export function noteAsks(store: Store, chatId: string, asked: Answered, now: number): void {
+  const stands = standingOf(store, chatId, now)
+  writes(store, chatId, stands, now, staysAfter(stands, asked))
+}
+
+/** A question, as far as it is known again by it. */
+type Asked = Pick<Ask, 'text' | 'options'>
+
+/**
+ * Of what stands on the list of the user of a chat, these questions are settled, with why. The others stay as they are.
+ * `leaves`: what of the same answer is left to them instead, which stands there now.
+ */
+export function noteSettled(
+  store: Store,
+  chatId: string,
+  asks: readonly Asked[],
+  why: string,
+  now: number,
+  leaves: readonly Asked[] = [],
+): void {
+  if (asks.length === 0 && leaves.length === 0) return
+  const stands = standingOf(store, chatId, now)
+  const isAt = (list: readonly Logged[]) => (ask: Asked) => list.some(({ text }) => isSame(text, ask))
+  const over = asks.filter(isAt(stands.stays))
+  const rest = stands.stays.filter(({ text }) => !over.some((ask) => isSame(text, ask)))
+  const comes = leaves.filter((ask) => !isAt(rest)(ask) && !isAt(stands.dropped)(ask))
+  if (over.length === 0 && comes.length === 0) return
+  const stays = [...rest.map(({ text }) => text), ...comes.map(wordsOf)]
+  writes(store, chatId, stands, now, [
+    ...over.map((ask) => ({ kind: 'settled', text: `${why} ${wordsOf(ask)}` })),
+    ...stays.map((text) => ({ kind: 'stays', text: `${STAYS}${text}` })),
+  ])
+}
+
+/** What only the user can answer or do, so that no message of an agent is the answer to it. */
+const isOnlyTheirs = (ask: Ask): boolean => needsHands(ask) || isTheirs(ask)
+
+/** What the Decider answered of what a chat asks leaves the list of the user, but what is only theirs. */
+export function noteDecided(store: Store, chatId: string, asks: readonly Ask[]): void {
+  noteSettled(
+    store,
+    chatId,
+    asks.filter((ask) => !isOnlyTheirs(ask)),
+    'By the Decider:',
+    Date.now(),
+  )
 }
 
 const NOTHING: ReadonlySet<number> = new Set()
@@ -406,17 +462,18 @@ const ANSWERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['user', 'voice', 'correcti
 /**
  * A message closes in the chat all that its last answer asks, also one with which Vecdo only goes on, like after a restart
  * or a pause. While the user handed over everything, what such a message does not answer goes on their list. One of the
- * agent of another task or of the Decider may answer the rest, as always, but not what is only the user's. Asked before the
- * message is stored; what it gives writes it down once it is.
+ * agent of another task or of the Decider may answer the rest, as always, but not what is only the user's. What stood on
+ * the list since the task went on without them (late-asks.ts) leaves it when its main chat answers it that way; what the
+ * Decider answers it says itself. Asked before the message is stored; what it gives writes it down once it is.
  */
 export function asksBefore(store: Store, chat: Chat, by: TurnBy): () => void {
   const open = typeof by === 'string' && ANSWERS.has(by) ? null : openAsks(store, chat)
-  if (!open || !store.handedChats().has(chat.id)) return () => {}
+  if (!open) return () => {}
   const mayAnswer = by === 'task' || by === 'decider'
-  const asks = mayAnswer ? open.asks.filter((ask) => needsHands(ask) || isTheirs(ask)) : open.asks
-  return () => {
-    if (asks.length > 0) noteAsks(store, chat.id, { asks, answered: NOTHING }, Date.now())
-  }
+  const theirs = mayAnswer ? open.asks.filter(isOnlyTheirs) : open.asks
+  const answered = by === 'task' ? open.asks.filter((ask) => !isOnlyTheirs(ask)) : []
+  const leaves = store.handedChats().has(chat.id) ? theirs : []
+  return () => noteSettled(store, chat.id, answered, 'In a message of another task:', Date.now(), leaves)
 }
 
 /** Whether a task has a main chat, which reads its answers (`leadOf` in the app). */
@@ -511,7 +568,8 @@ export function isLooked(store: Store, turnId: string): boolean {
 export interface AsksLeft {
   /** Since when: what they put away is what they saw until then (`bot.dropLeft`). */
   at: number
-  asks: Pick<Ask, 'text' | 'options' | 'recommended'>[]
+  /** `n`: its number in that answer. Missing where only the messages of the bot left it open. */
+  asks: (Pick<Ask, 'text' | 'options' | 'recommended'> & { n?: number })[]
   /** The turn whose answer asks it. `null`: only the messages of the bot left something open there. */
   turnId: string | null
   /** How many of these the messages of the bot left open, which nobody looks at any more. */
@@ -533,7 +591,10 @@ export function asksLeft(store: Store, chat: Chat, log: ReadonlyMap<string, Stan
   )
   const still = stillOpen(open)
   const asks = [
-    ...still.map(({ text, options, recommended }) => ({ text, options, recommended })),
+    ...still.map((ask) => {
+      const { text, options, recommended } = ask
+      return { text, options, recommended, n: (open?.asks.indexOf(ask) ?? 0) + 1 }
+    }),
     ...kept.map(({ text }) => ({ text, options: [], recommended: null })),
   ]
   if (asks.length === 0) return null

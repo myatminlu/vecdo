@@ -26,6 +26,12 @@ export interface Filter {
   onChoose: (chosen: string[]) => void
   /** Said in its list while there is nothing to choose from. */
   none?: string
+  /**
+   * For a kind of a few things that are always the same ones, so that its list has no search: `name` says what is shown
+   * while nothing is chosen, first in its list, and `label` what its button says then. That is not always everything: the
+   * hidden tasks stay out of the lists until the user asks for them, and the button says "3 hidden".
+   */
+  usual?: { name: string; label: string }
 }
 
 /** Whether a filter leaves something that has this id. What has none, like a task without an account, only when all is shown. */
@@ -57,10 +63,18 @@ export function stillThere<Chosen extends readonly string[]>(chosen: Chosen, all
 const namesOf = ({ options, chosen }: Pick<Filter, 'options' | 'chosen'>): string[] =>
   chosen.flatMap((id) => options.find((option) => option.id === id)?.name ?? [])
 
+/** What is shown while nothing is chosen, like "All projects". */
+export const allOf = ({ many, usual }: Pick<Filter, 'many' | 'usual'>): string => usual?.name ?? `All ${many}`
+
 /** What a filter is set to, short: the first name and how many more there are, like "vecdo" and 1, or "All projects". */
-export function filterLabel(filter: Pick<Filter, 'many' | 'options' | 'chosen'>): { name: string; more: number } {
+export function filterLabel(filter: Pick<Filter, 'many' | 'options' | 'chosen' | 'usual'>): {
+  name: string
+  more: number
+} {
   const [first, ...more] = namesOf(filter)
-  return first === undefined ? { name: `All ${filter.many}`, more: 0 } : { name: first, more: more.length }
+  return first === undefined
+    ? { name: filter.usual?.label ?? allOf(filter), more: 0 }
+    : { name: first, more: more.length }
 }
 
 /** How many names are said before the rest is only a number. */
@@ -75,9 +89,9 @@ export function filterNames(filter: Pick<Filter, 'options' | 'chosen'>): string 
 }
 
 /** What a filter is set to in the row of a menu, where a number says more than names that are cut: "All", "vecdo", "2 of 28". */
-export function filterDetail(filter: Pick<Filter, 'options' | 'chosen'>): string {
+export function filterDetail(filter: Pick<Filter, 'options' | 'chosen' | 'usual'>): string {
   const [first, ...more] = namesOf(filter)
-  if (first === undefined) return 'All'
+  if (first === undefined) return filter.usual?.label ?? 'All'
   return more.length === 0 ? first : `${more.length + 1} of ${filter.options.length}`
 }
 

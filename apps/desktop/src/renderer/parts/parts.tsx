@@ -1,9 +1,11 @@
 import type { Account, Family, Project } from '@vecdo/protocol'
 import { type ButtonHTMLAttributes, type ReactNode, type Ref, useId } from 'react'
+import iconArchive from '../assets/icon-archive-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconComputer from '../assets/icon-computer.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
+import iconHide from '../assets/icon-hide-12.svg'
 import iconKey from '../assets/icon-key.svg'
 import iconPause from '../assets/icon-pause-12.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
@@ -106,6 +108,28 @@ export function WarnMark({ words }: { words: string }) {
   return (
     <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
       <Icon src={iconProblem} size={12} colour="var(--status-waiting)" />
+    </span>
+  )
+}
+
+/**
+ * Beside a task that the user hid, wherever it shows all the same: a small quiet eye that is crossed out. `words`: what it
+ * says, by `hiddenWords`, and `null` for a task that is not hidden, which has no mark.
+ */
+export function HiddenMark({ words }: { words: string | null }) {
+  if (words === null) return null
+  return (
+    <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
+      <Icon src={iconHide} size={12} />
+    </span>
+  )
+}
+
+/** The same beside one that is archived, among tasks that are not, like in Search. */
+export function ArchivedMark() {
+  return (
+    <span className={styles.pauseMark} role="img" aria-label="Archived" title="Archived">
+      <Icon src={iconArchive} size={12} />
     </span>
   )
 }

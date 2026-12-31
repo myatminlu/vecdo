@@ -12,6 +12,12 @@
   filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
 }
 
+/* As wide as its longest name, in any size of the text. */
+.fits {
+  width: max-content;
+  max-width: min(360px, calc(100vw - 32px));
+}
+
 /* Search field */
 .search {
   flex: none;
@@ -138,6 +144,11 @@
 .rowNote {
   composes: meta quiet from "../type.module.css";
   overflow-wrap: anywhere;
+}
+
+/* Words under a name take the lines they need, and make no menu wider. */
+.fits .rowNote {
+  contain: inline-size;
 }
 
 /* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */

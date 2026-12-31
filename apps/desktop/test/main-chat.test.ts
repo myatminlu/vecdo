@@ -118,7 +118,10 @@ test('the questions of the tasks wait in the main chat, the first asked first, a
   ])
   // One question says itself, with the number of its task.
   const one = decisionBoxOf(tasks, chats, [push, footer])
-  expect(one.find(({ task: t }) => t.workspace.id === main.workspace.id)?.need).toBe('3 · Push the branch to GitHub?')
+  const entry = one.find(({ task: t }) => t.workspace.id === main.workspace.id)
+  expect(entry?.need).toBe('3 · Push the branch to GitHub?')
+  // And with its name on the Board, where no task has a number.
+  expect(entry?.named).toBe('Login screen: Push the branch to GitHub?')
 })
 
 /** The same task after its turn, as the engine says that it stands (`TaskState`). */
@@ -276,6 +279,13 @@ test('what the tasks did comes into the main chat in the order it happened, with
   expect(lines[3]).toMatchObject({ question: 'Use sessions?', answer: 'Sessions' })
   expect(lines[4]).toMatchObject({ question: 'Push the branch to GitHub?', order: 0 })
   expect(screen.chat.title).toBe('Login screen')
+
+  // That a task went on because nobody answered is a line of Vecdo there too, and no message of the user.
+  const wentOn = { asks: [{ text: 'Which green?', answer: 'Light' }], stays: [], minutes: 15 }
+  const alone = [...events, at(12, 200, { type: 'turn.started', text: 'For the agent', byVecdo: true, wentOn })]
+  expect(familyLines(third, alone, new Map()).at(-1)).toMatchObject({
+    ...{ kind: 'letDo', text: 'Went on without you · Which green? → Light' },
+  })
 
   // Among the blocks of the main chat by time, with the card of each split where it happened.
   const own: Block[] = [

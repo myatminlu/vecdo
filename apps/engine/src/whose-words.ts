@@ -58,6 +58,32 @@ export function isOwners(event: TurnEvent): event is OwnersEvent {
 }
 
 /**
+ * Whether these are such words that may also ask for what only the user decides. Never those from a phone, which is lost
+ * more easily than a computer and allows nothing (phones.ts): a no in them counts as any other.
+ */
+export const mayAsk = (event: TurnEvent): event is OwnersEvent => isOwners(event) && event.fromPhone === undefined
+
+/** The phone that they wrote it on, by its id, or `''` where that is not known. `null`: they wrote it in an app. */
+export const phoneOf = ({ fromPhone, phoneId = '' }: OwnersEvent): string | null =>
+  fromPhone === undefined ? null : phoneId
+
+/** Stands before what they wrote on a phone, for who has to tell what they asked for. */
+const ON_PHONE = '[on their phone] '
+/** All that a text goes on in a new line with, whatever wrote it. */
+const LINES = /\r\n?|[\n\v\f\u0085\u2028\u2029]/
+
+/**
+ * What they wrote on a phone, for who reads it beside other words of theirs: each line says where it is from, so that
+ * none in the middle looks like a message of its own that came in another way. Without secrets already, which can go over
+ * several lines.
+ */
+export const asOnPhone = (text: string): string =>
+  text
+    .split(LINES)
+    .map((line) => ON_PHONE + line)
+    .join('\n')
+
+/**
  * What the user typed in a message, without what they only picked from a list or added: the name of a task was written by
  * an agent, and that of a file by whoever made it, so what these names say is not what the user said. `gap` gives what
  * stands in the place of each.
@@ -167,11 +193,12 @@ function withoutTags(text: string): string {
 
 /**
  * What somebody wrote in a chat between two of its messages, and where that began. Of the user only what they typed: a
- * name that they picked and a text that they passed on others wrote.
+ * name that they picked and a text that they passed on others wrote. `phone`: what stands there from a phone of theirs,
+ * whose words are never taken for theirs, but after which a "yes" alone is no longer about what stood above it.
  */
 export interface Wrote {
   seq: number
-  by: 'user' | 'agent'
+  by: 'user' | 'agent' | 'phone'
   text: string
   /** A card in which the Decider left something to them, in words of its own. */
   left?: LeftToYou
@@ -228,14 +255,14 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
   // words tells that in every language, so then the check reads all of it, and what Vecdo tells them to write for the steps
   // is not a "yes" alone but one that names them (`yesTo`).
   const isNew = since.some(({ steps }) => steps)
-  return { text, shown: { steps: shown.steps, isNew, isClear: all.at(-1) === shown && !since.some(mayAsk) } }
+  return { text, shown: { steps: shown.steps, isNew, isClear: all.at(-1) === shown && !since.some(asksThem) } }
 }
 
 /**
  * Whether what an agent wrote may ask them something: not the steps that Vecdo showed, nor one that it wanted and that
  * nobody was asked about, nor a question that they answered.
  */
-const mayAsk = ({ by, steps, asked, card, waits }: Wrote): boolean =>
+const asksThem = ({ by, steps, asked, card, waits }: Wrote): boolean =>
   by === 'agent' && !steps && (!asked || card === true || waits?.theirs === false)
 
 /** The steps that Vecdo had shown last in a chat and that a yes gets done, whatever stands or was asked there since. */
@@ -268,7 +295,7 @@ export function besides(all: readonly Wrote[], own: string): string[] {
   }
   const at = all.findLastIndex(({ steps }) => steps?.length)
   const from = all.slice(0, Math.max(at, 0)).findLastIndex(({ by }) => by === 'user')
-  const theirs = all.slice(from + 1).filter(mayAsk)
+  const theirs = all.slice(from + 1).filter(asksThem)
   return theirs.flatMap(({ text }) => partOf(asShown(text))).slice(-BESIDES)
 }
 

@@ -436,7 +436,7 @@ export class SettledAsks {
       return `${name} was ${state === 'merged' ? 'merged' : 'closed without being merged'} ${atTime(at, now)}`
     })
     const why = `${each.join(', and ')}, so this does not wait for you any more:`
-    noteSettled(this.#store, chat.id, ask, why, now)
+    noteSettled(this.#store, chat.id, [ask], why, now)
     this.#store.settles(chat.lastTurn, why, [words])
   }
 }
