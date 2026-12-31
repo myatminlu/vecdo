@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BotAside, Decision } from '@vecdo/protocol'
+import type { BotAside, BotLeft, Decision } from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
@@ -151,6 +151,21 @@ test('beside the chat Escape does nothing to the list, because it hides nothing'
   expect(beside()).not.toBeNull()
   // Nor does it take the keys away from there.
   expect(focused()).toBe(row)
+})
+
+test('what is only told, as with full permission, stands beside the chat, and the sidebar does not count it', async () => {
+  const { engine, beside, inSidebar } = await withBot([works('a', 'Login')])
+  const bot = botOf(botTask())
+  const asks = [{ text: 'Release it today?', options: ['Today', 'On Monday'], recommended: 'On Monday' }]
+  const left: BotLeft = { workspaceId: 'w-a', chatId: 'a', name: 'Login', project: 'shop', asks, at: NOW }
+  const leaves = (one: BotLeft) =>
+    act(async () => engine.tells({ kind: 'bot', bot: { ...bot, board: { ...bot.board, left: [one] } } }))
+  await leaves({ ...left, told: true })
+  expect(beside()?.querySelector('[data-is="asked"]')?.textContent).toContain('Login')
+  expect(inSidebar()).toBe('Board')
+  // Without it the question waits for them, which is said.
+  await leaves(left)
+  expect(inSidebar()).toBe('Board1 aside')
 })
 
 test('a step that was set aside opens in the Decision Box, that one and no other', async () => {

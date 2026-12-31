@@ -34,7 +34,7 @@ import {
 import { LOW_BUDGET } from '../composer/limits.ts'
 import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
-import { type MarkIs, NAME_OF_MARK } from '../parts/task-marks.ts'
+import { type MarkIs, markOfState, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
@@ -292,16 +292,12 @@ export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null =>
 
 /**
  * How much is set aside for the user in tasks that go on meanwhile, as it stands on the Board under what needs them: the
- * steps that wait for their yes, and `left`, what Vecdo Bot left to them of what tasks asked. A task that has ended needs
- * them itself, so it counts there, once for all of it.
+ * steps that wait for their yes, and `left`, what Vecdo Bot left to them of what tasks asked, but not what is only told
+ * (`waitingLeft`). A task that has ended needs them itself, so it counts there, once for all of it.
  */
-export function asideMeanwhile(
-  bot: VecdoBot | null,
-  chats: readonly Chat[],
-  left: readonly Pick<BotLeft, 'chatId'>[] = [],
-): number {
+export function asideMeanwhile(bot: VecdoBot | null, chats: readonly Chat[], left: readonly BotLeft[] = []): number {
   const needs = new Set(chats.flatMap((chat) => (stateOf(chat).is === 'needs' ? [chat.id] : [])))
-  return [...(listedAside(bot) ?? []), ...left].filter(({ chatId }) => !needs.has(chatId)).length
+  return [...(listedAside(bot) ?? []), ...waitingLeft(left)].filter(({ chatId }) => !needs.has(chatId)).length
 }
 
 /**
@@ -464,15 +460,14 @@ const inFull = (allowed: Allowed): readonly MayDo[] => [
 /** What the bot may do, as the settings of the user and their projects have it now. */
 export const mayDo = (allowed: Allowed): readonly MayDo[] => (allowed.full ? inFull(allowed) : whenAsked(allowed))
 
-/** The colour of a state on the board, one of the status colours of the app. */
 /** The mark of a task of a main chat, the one that it has in every other list, and what that says in words. */
 export function taskWord(task: Pick<BotTask, 'status' | 'state' | 'asksBot' | 'lined'>): { is: MarkIs; text: string } {
   // What only the bot is asked waits for nobody yet.
   if (task.asksBot) return { is: 'works', text: NAME_OF_MARK.works }
   // Also one that a turn runs in already, whose agent waits until this computer has room for it.
   if (task.lined) return { is: 'next', text: NAME_OF_MARK.next }
-  const now = taskIs(task)
-  const is = now === 'needs' && task.state?.asks && task.status !== 'running' ? 'asks' : now
+  // An older engine says only how its turn is.
+  const is = task.state ? markOfState(task.state, { status: task.status }) : taskIs(task)
   return { is, text: is === 'problem' && task.status === 'interrupted' ? 'Cut off' : NAME_OF_MARK[is] }
 }
 

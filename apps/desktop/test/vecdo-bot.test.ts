@@ -3,11 +3,13 @@ import {
   type Backup,
   type BotAnswer,
   type BotAside,
+  type BotFamily,
   type BotLeft,
   type Chat,
   type Decision,
   PERMISSION,
   type Project,
+  type TaskState,
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
@@ -23,6 +25,7 @@ import {
   botSaid,
   checkWords,
   daySummary,
+  familyWord,
   haltedWords,
   headWords,
   lasted,
@@ -44,6 +47,7 @@ import {
   whileBotLooks,
   withoutBot,
 } from '../src/renderer/bot/plan.ts'
+import { markOf } from '../src/renderer/parts/task-marks.ts'
 import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
 import { applyChange, applyDecision, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { listsOf } from '../src/renderer/state/same.ts'
@@ -359,13 +363,14 @@ test('the row counts the questions and agents of its tasks, and tells of what it
   // What is set aside in a task that goes on meanwhile. One that has ended and only waits for their yes is in the Decision
   // Box itself, so it does not count twice.
   const step = (chat: Chat) => ({ chatId: chat.id }) as BotAside
+  const leftIn = (chat: Chat) => ({ chatId: chat.id }) as BotLeft
   const listed = { ...main, board: { ...board, aside: [step(started.chat), step(mine.chat), step(mine.chat)] } }
   expect(asideMeanwhile(listed, data.chats)).toBe(3)
   const waits = { ...mine.chat, state: stands('needs', { waitsFor: 'step', detail: 'Publish the page' }) }
   expect(asideMeanwhile(listed, [own.chat, started.chat, waits])).toBe(1)
   // So is what a task asked before and nobody answered, while it goes on.
-  expect(asideMeanwhile(listed, data.chats, [step(started.chat)])).toBe(4)
-  expect(asideMeanwhile(null, [own.chat, started.chat, waits], [step(waits), step(started.chat)])).toBe(1)
+  expect(asideMeanwhile(listed, data.chats, [leftIn(started.chat)])).toBe(4)
+  expect(asideMeanwhile(null, [own.chat, started.chat, waits], [leftIn(waits), leftIn(started.chat)])).toBe(1)
   expect(asideMeanwhile(null, data.chats)).toBe(0)
 
   // With full permission what tasks asked is only told, and the row says nothing of it. Else it says how many there are.
@@ -375,6 +380,8 @@ test('the row counts the questions and agents of its tasks, and tells of what it
     { ...asks, chatId: 'b' },
   ]
   expect(waitingLeft(left).map(({ chatId }) => chatId)).toEqual(['b'])
+  // Nor does the number beside "Board" have what is only told.
+  expect([asideMeanwhile(null, data.chats, left), asideMeanwhile(null, data.chats, left.slice(0, 1))]).toEqual([1, 0])
   const none = { ...data, chats: [own.chat] }
   expect(sideOf(none, false, waitingLeft(left.slice(0, 1)).length)?.words).toBe('Nothing to do now')
   expect(sideOf(none, false, waitingLeft(left).length)).toMatchObject({ aside: 1, words: '1 set aside for you' })
@@ -441,6 +448,22 @@ test('a task whose turn ended is told on the board by what is still open in it, 
   const asks = { is: 'needs' as const, what: null, detail: null, at: AT, asks: { count: 1, at: AT } }
   expect(taskWord({ status: 'finished', state: asks })).toEqual({ is: 'asks', text: 'Needs you' })
   expect(taskWord({ status: 'finished', state: asks, asksBot: true }).is).toBe('works')
+  // The mark is the one that the same task has in every other list, also of one that only waits for a yes to a step.
+  const states: TaskState[] = [
+    ...(['new', 'works', 'needs', 'watches', 'problem', 'paused', 'stopped', 'done'] as const).map((is) => stands(is)),
+    ...(['answer', 'you', 'step'] as const).map((waitsFor) => stands('needs', { waitsFor })),
+    stands('needs', { waitsFor: 'answer', asks: { count: 2, at: AT } }),
+  ]
+  const { chat } = task(project('Shop'), 'Checkout')
+  for (const status of ['finished', 'running', 'waiting'] as const) {
+    const here = states.map((state) => taskWord({ status, state }).is)
+    expect(here).toEqual(states.map((state) => markOf({ ...chat, status, state })))
+  }
+  const step = { status: 'finished' as const, state: stands('needs', { waitsFor: 'step' }) }
+  expect(taskWord(step)).toEqual({ is: 'asks', text: 'Needs you' })
+  // So its main chat does not look as if an agent waited either.
+  const over = { status: 'finished' as const, state: stands('done') }
+  expect(familyWord({ main: over, tasks: [over, step], done: 1, of: 2 } as unknown as BotFamily).is).toBe('asks')
   // An older engine says only how its turn is.
   expect(taskWord({ status: 'finished' }).text).toBe('Done')
   expect(taskWord({ status: 'interrupted' })).toEqual({ is: 'problem', text: 'Cut off' })
