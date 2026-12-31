@@ -142,6 +142,20 @@ test.each(PROJECTS)(
   },
 )
 
+test('a merge of which GitHub says nothing at that moment is shown all the same, and a yes has it looked at once more', async () => {
+  const { backend, opens, line, plan, wants, went, shown, heard } = await shop(false)
+  opens({ repository: join(backend, 'gone') })
+  await wants('CI စိမ်းပြီ', [line()])
+  const why = expect.stringContaining('Vecdo could not ask GitHub what it merges')
+  expect(await shown()).toMatchObject([{ detail: line(), by: 'words', why }])
+  opens({ repository: backend })
+  plan.checks = [agreed('yes to this step')]
+  await wants('yes to this step', [line()])
+  // What speaks against it did not stand there, so the check looks first, and hears that too.
+  expect(heard()).toContain('A merge into main goes live there')
+  expect(await went()).toEqual([{ detail: line(), by: 'words', words: 'yes to this step' }])
+})
+
 test('their answer about one release lets no other go on, nor does what a page or an agent says', async () => {
   const { opens, line, plan, wants, went, why, checks } = await shop()
   opens()

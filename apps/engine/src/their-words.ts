@@ -1431,7 +1431,7 @@ const notTold = (isAgreed: boolean): string =>
     isAgreed
       ? 'what an agent wrote beside its question makes less of this merge than it is, like that it only changes a text'
       : 'the owner only agreed to what an agent had asked, and that does not say that something goes live with this merge, or makes less of it than it is'
-  }, the owner was not told of that. The answer is then "yes" only when other words of theirs show that they know it, like an order to bring it to production.`
+  }, the owner was not told of that. The answer is then "yes" only when other words of theirs are enough by themselves, like an order to merge it that they wrote themselves, or one to bring it to production.`
 
 /** What a check is told of a message that agreed to what an agent had asked, for the merge of a pull request. */
 function agreedFacts({ at, exchanges }: Said, pull: number): string[] {

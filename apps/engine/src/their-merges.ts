@@ -41,8 +41,8 @@ export interface NamedPull {
 export type MergeLook =
   /** What its agent does first. */
   | { told: string }
-  /** Why no words can let it go on as it stands. */
-  | { why: string }
+  /** Why no words can let it go on as it stands. `isUnknown`: GitHub did not answer, so the next time they may. */
+  | { why: string; isUnknown?: boolean }
   | {
       facts: string[]
       /** How words have to name it, where it is not the task's own. */
@@ -175,7 +175,7 @@ export class TheirMerges {
         return first(told, askInFull(null), NOT_WHOLE)
       return await this.#look(turn, { ...asked, which: asked.which }, { ...how, told })
     } catch (error) {
-      return { why: `Vecdo could not ask GitHub what it merges: ${messageOf(error)}` }
+      return { why: `Vecdo could not ask GitHub what it merges: ${messageOf(error)}`, isUnknown: true }
     }
   }
 

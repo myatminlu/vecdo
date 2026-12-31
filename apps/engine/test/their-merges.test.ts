@@ -251,7 +251,7 @@ test('what is merged or closed, or what GitHub does not say, is never merged by 
   })
   const { look, github } = setup()
   github.pullNow.mockRejectedValueOnce(new Error('no answer'))
-  expect(await look()).toEqual({ why: 'Vecdo could not ask GitHub what it merges: no answer' })
+  expect(await look()).toEqual({ why: 'Vecdo could not ask GitHub what it merges: no answer', isUnknown: true })
 })
 
 test('what changed on GitHub while the words were looked at is not merged', async () => {

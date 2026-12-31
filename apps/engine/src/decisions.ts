@@ -866,20 +866,20 @@ export class Decisions {
         : await this.#order?.look(turn, { line: detail, kinds: step.kinds, folder: at }, dialectOf(command, shell))
       if (out && 'told' in out) return { allowed: false, message: out.told, instead: 'way' }
       const covers = out && 'order' in out ? out : null
+      // They have to have read it before a "yes" alone is one to this step, so what is left out says all of it.
+      const warns = [
+        ...(step.warns ?? []),
+        ...(unmerged !== null && unmerged !== stays ? [unmerged] : []),
+        ...(merge && 'warns' in merge ? merge.warns : []),
+        ...(rights ? [withoutNamed(rights)] : []),
+        ...[this.#words.setBefore(turn.chatId, step) ?? []].flat(),
+      ]
       if (merge && 'why' in merge) {
         asked = merge
-        // It merges nothing as it stands, whatever they say to it.
-        if (theirs) theirs = { ...theirs, by: 'agent' }
+        // It merges nothing as it stands, whatever they say to it, but where only GitHub did not answer.
+        if (theirs) theirs = merge.isUnknown ? withWarns(theirs, warns) : { ...theirs, by: 'agent' }
       } else {
         const more = [...(merge?.facts ?? []), ...(covers?.facts ?? []), ...(rights ? [rights] : [])]
-        // They have to have read it before a "yes" alone is one to this step, so what is left out says all of it.
-        const warns = [
-          ...(step.warns ?? []),
-          ...(unmerged !== null && unmerged !== stays ? [unmerged] : []),
-          ...(merge?.warns ?? []),
-          ...(rights ? [withoutNamed(rights)] : []),
-          ...[this.#words.setBefore(turn.chatId, step) ?? []].flat(),
-        ]
         asked = await this.#words.ask(turn, {
           ...{
             ...step,
