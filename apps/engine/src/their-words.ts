@@ -30,19 +30,16 @@ import { inLine } from './vecdo-bot-lines.ts'
 import {
   answeredFor,
   answersTo,
-  asShown,
   besides,
   isToAnother,
   lastShown,
-  type Offered,
   ownWords,
-  pickedOf,
-  picksIn,
   quoted,
   saidSo,
   TO_ANOTHER,
   typedBy,
   type Whose,
+  whoseAnswer,
   whoseWords,
   withoutSigns,
   yesTo,
@@ -765,14 +762,6 @@ export class TheirWords {
     return whose
   }
 
-  /** What the Decider had put beside a question, in words of its own, which they could pick as well. */
-  #advised(chatId: string, decisionId: string): Offered[] {
-    return this.#store.wroteBefore(chatId, Number.MAX_SAFE_INTEGER).flatMap(({ left }) => {
-      if (left?.decisionId !== decisionId) return []
-      return left.items.flatMap(({ leaning }) => (leaning === null ? [] : [{ label: leaning.trim(), means: '' }]))
-    })
-  }
-
   /**
    * What they answered themselves to questions that waited in a chat, in an app of theirs, as they answer one in a
    * message: what the question plainly asks, and they agreed to, they ask for.
@@ -781,21 +770,10 @@ export class TheirWords {
     const all = this.#store
       .listDecisions({ status: 'answered', chatId })
       .flatMap((decision) => {
-        const { id, category, title, detail, options, answer, answeredAt: at, byBot, byDecider, byVecdo } = decision
+        const { id, category, title, answer, answeredAt: at, byBot, byDecider, byVecdo } = decision
         if (category !== 'question' || !answer || at === null || byBot || byDecider || byVecdo) return []
         const isSigned = !decision.fromTerminal && this.#store.isGranted(answerSubject(id, answer))
-        const asked = asShown([title, detail ?? ''].join(' ').trim())
-        // What they picked the agent wrote, or the Decider.
-        const offered = options.map((one) => ({ label: one.label, means: one.description ?? '' }))
-        const { picks, note } = picksIn(answer, [...offered, ...this.#advised(chatId, id)])
-        const labels = picks.map(({ label }) => label)
-        const [own, byHand] = [ownWords(answer), ownWords(note)]
-        const says = [quoted(labels.join(', ')), byHand].filter(Boolean).join(' — ')
-        const whose = {
-          ...{ own, typed: byHand, byHand, wrote: note, about: [] },
-          shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
-          ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
-        }
+        const whose = whoseAnswer(this.#store, decision)
         const only = isSigned ? {} : { onlyBack: 'notSigned' as const }
         return [{ id, at, text: `${title} — ${answer}`, ...whose, ...only, byVoice: false, chatId, isToAnother: false }]
       })

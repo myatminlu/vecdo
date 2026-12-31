@@ -2772,6 +2772,9 @@ export class Runner {
         // Either may come with a note of the user: a stop with a reason is still a stop.
         if (noteOn(answer, CHECKS_STOP) !== null)
           return { type: 'turn.failed', reason: 'checks', message: `These checks fail: ${names}` }
+        // What they wrote in its place may end the work as well.
+        await this.#untilRead(turn.id, running)
+        if (running.stoppedBy) return running.stoppedBy
         words = noteOn(answer, CHECKS_AGAIN) ?? answer
       }
       const [some, them] = wrong.length === 1 ? ['A check', 'it'] : ['Checks', 'them']
@@ -3011,8 +3014,11 @@ export class Runner {
     },
   ): Promise<{ ok: boolean; findings: string } | null> {
     const { workspaceId } = place
-    this.#store.append(turn, { type: 'review.started', accountId: account.id, model, ...(fixes ? { fixes } : {}) })
     this.#inRound(turn, running)
+    // What the user said before it may have ended the work: then no review begins, and none is told as cut off.
+    await this.#untilRead(turn.id, running)
+    if (running.stoppedBy) return null
+    this.#store.append(turn, { type: 'review.started', accountId: account.id, model, ...(fixes ? { fixes } : {}) })
     const text = await request()
     const before = new Map<string | null, Set<string>>()
     for (const { repository } of place.folders) {

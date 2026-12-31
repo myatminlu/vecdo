@@ -1,5 +1,6 @@
 import {
   asksUser,
+  type Decision,
   findStatus,
   type LeftToYou,
   SAY_STEPS,
@@ -457,6 +458,34 @@ export function picksIn(answer: string, offered: readonly Offered[]): { picks: r
   const picks: Offered[] = []
   for (let { way } = found; way; way = way.before) picks.push(way.one)
   return { picks: picks.reverse(), note: answer.slice(found.to).replace(/^(?: — |\n\n)/, '') }
+}
+
+/**
+ * What the user answered to a question that waited, in the same parts as a message: their app sends the answer alone, and
+ * the question stands beside it here. That, and what they picked there, an agent wrote, or the Decider, which may have put
+ * an answer of its own beside the choices. `wrote`: what they wrote besides, so it is empty where they only picked.
+ */
+export function whoseAnswer(
+  store: Pick<Store, 'wroteBefore'>,
+  decision: Pick<Decision, 'id' | 'chatId' | 'title' | 'detail' | 'options' | 'answer'>,
+): Whose & { wrote: string } {
+  const { id, chatId, title, detail, options } = decision
+  const answer = decision.answer ?? ''
+  const asked = asShown([title, detail ?? ''].join(' ').trim())
+  const offered = options.map(({ label, description }) => ({ label, means: description ?? '' }))
+  const advised = store.wroteBefore(chatId, Number.MAX_SAFE_INTEGER).flatMap(({ left }) => {
+    if (left?.decisionId !== id) return []
+    return left.items.flatMap(({ leaning }) => (leaning === null ? [] : [{ label: leaning.trim(), means: '' }]))
+  })
+  const { picks, note: wrote } = picksIn(answer, [...offered, ...advised])
+  const labels = picks.map(({ label }) => label)
+  const byHand = ownWords(wrote)
+  const says = [quoted(labels.join(', ')), byHand].filter(Boolean).join(' — ')
+  return {
+    shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
+    ...{ own: ownWords(answer), typed: byHand, byHand, wrote, about: [] },
+    ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
+  }
 }
 
 /** An answer up to what they answer next, behind the sign that holds the point before it. */

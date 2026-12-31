@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CONTINUE, type FollowUp, type Turn, type TurnEvent } from '@vecdo/protocol'
+import { CONTINUE, type FollowUp, PERMISSION, type Turn, type TurnEvent, withNote } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { dropLeft, leftToThem } from '../src/asks.ts'
 import type { AskedCheck, EndsCheck } from '../src/checker.ts'
 import { SaidEnough } from '../src/enough.ts'
-import type { TurnBy } from '../src/store.ts'
+import { ENDS_NOW } from '../src/enough-words.ts'
+import { CHECKS_AGAIN, CHECKS_STOP, checksStillFail } from '../src/instructions.ts'
+import type { NewDecision, TurnBy } from '../src/store.ts'
 import { DAY, FINISHED, failed, MINUTE, setup } from './states-setup.ts'
 
 // Nobody goes on with what the user stopped but the user (enough.ts): each way to stop the work in a chat with each way to
@@ -152,6 +154,23 @@ function world() {
     store.append(turn, event)
     return settled()
   }
+  /** Something waits for the user in a turn, as a question of its agent when it is nothing else, and they answer it. */
+  const asked = (turn: Turn, title: string, options: string[], more: Partial<NewDecision> = {}) => {
+    const id = randomUUID()
+    clock.now += MINUTE
+    const choices = options.map((label) => ({ label, description: null }))
+    store.addDecision(turn, {
+      id,
+      category: 'question',
+      title,
+      detail: null,
+      options: choices,
+      multiple: false,
+      ...more,
+    })
+    clock.now += MINUTE
+    return id
+  }
   /** Who may begin there now, of all that do it without the user. */
   const mayBegin = (chatId: string) => [
     ...OTHERS.filter((by) => enough.holds(chatId, by, false) === null),
@@ -178,7 +197,7 @@ function world() {
   }
   return {
     ...{ ...made, says, read, did, rounds, files, begins, wrote, ends, answers, after, mayBegin, followUp, worked },
-    ...{ lines, restart, settled, enough: () => enough, botId: bot.chatId },
+    ...{ lines, restart, settled, asked, enough: () => enough, botId: bot.chatId },
   }
 }
 type World = ReturnType<typeof world>
@@ -252,6 +271,48 @@ const STOPS: [string, (world: World, chatId: string) => Promise<unknown>][] = [
       enough().hears(turn)
       await enough().read(turn.id)
       await ends(turn)
+    },
+  ],
+  [
+    'words that answer what its agent asks, which that agent reads as a stop',
+    async ({ wrote, says, store, asked, enough, ends }, chatId) => {
+      const turn = wrote(chatId, 'Build more')
+      says.ends.push(good)
+      store.answerDecision(asked(turn, 'Which colour?', ['Red', 'Blue']), 'အရောင် မလိုတော့ဘူး၊ ဒီအတိုင်းထား')
+      await enough().itself(turn)
+      await ends(turn)
+    },
+  ],
+  [
+    'words that answer what is asked while Vecdo has its work reviewed or fixed',
+    async ({ wrote, says, store, rounds, asked, enough, ends }, chatId) => {
+      const turn = wrote(chatId, 'Build more')
+      rounds.add(turn.id)
+      says.ends.push(now)
+      store.answerDecision(asked(turn, 'Which colour?', ['Red', 'Blue']), 'ခဏနေဦး')
+      await enough().read(turn.id)
+      await ends(turn)
+    },
+  ],
+  [
+    'words in the place of a yes to what its agent wants to do',
+    async ({ wrote, says, store, rounds, asked, enough, ends }, chatId) => {
+      const turn = wrote(chatId, 'Build more')
+      rounds.add(turn.id)
+      says.ends.push(good)
+      const push = asked(turn, 'Push to GitHub?', [PERMISSION.once, PERMISSION.no], { category: 'push' })
+      store.answerDecision(push, withNote(PERMISSION.no, 'it is good as it is, stop here'))
+      await enough().read(turn.id)
+      await ends(turn)
+    },
+  ],
+  [
+    'the button that leaves it as it is, where its checks go on failing',
+    async ({ wrote, store, asked, after }, chatId) => {
+      const turn = wrote(chatId, 'Build more')
+      const what = asked(turn, checksStillFail(3, 'lint'), [CHECKS_AGAIN, CHECKS_STOP])
+      store.answerDecision(what, withNote(CHECKS_STOP, 'I look at it myself'))
+      await after(turn, failed('checks'))
     },
   ],
   ['words to Vecdo Bot that end it', (world, chatId) => toTheBot(world, chatId, good)],
@@ -385,11 +446,19 @@ const LEAVES: [string, (world: World, chatId: string) => Promise<unknown>][] = [
   [
     'words that only a program heard',
     async ({ says, wrote, enough, read, ends }, chatId) => {
-      const main = (await wrote(chatId, 'Go on with it', 'voice')) as Turn
+      const turn = wrote(chatId, 'Go on with it', 'voice')
       says.asked.push({ says: 'yes' })
-      await ends(main)
+      await ends(turn)
       expect(read.asked).toEqual([])
-      expect(enough().isLet(chatId)).toBe(false)
+      expect(enough().isLet(turn, chatId)).toBe(false)
+    },
+  ],
+  [
+    'their answer to what an agent asks that only answers them there',
+    async ({ wrote, store, asked, ends }, chatId) => {
+      const turn = wrote(chatId, 'What did you change?')
+      store.answerDecision(asked(turn, 'In the shop or in the mail?', ['The shop', 'The mail']), 'In the shop, please')
+      await ends(turn)
     },
   ],
   [
@@ -494,6 +563,85 @@ test('the check gets their words as they wrote them, with what agents wrote in t
   says.ends.push({ says: 'no', how: null, why: 'They ask.' })
   expect(await enough().ofOther(other, chatId)).toMatchObject({ how: null, why: 'They ask.' })
   expect(read.ends[1]?.told).toContain('"others":["Main","Mail"]')
+})
+
+test('what they answer to its agent the check gets with the question, and what they only pick once its agent says so', async () => {
+  const { worked, wrote, asked, enough, read, ends, says, store, rounds, mayBegin } = world()
+  const { chatId } = await worked()
+  const turn = wrote(chatId, 'Build more')
+  rounds.add(turn.id)
+  const which = 'Shall I stop here, or also do the settings?'
+  store.answerDecision(asked(turn, which, ['Stop here', 'Do the settings']), 'Stop here')
+  // They chose among words of an agent, which hears it and does it: no login is spent on every pick.
+  expect(enough().read(turn.id)).toBeNull()
+  expect(read.ends).toEqual([])
+  says.ends.push(good)
+  expect(await enough().itself(turn)).toBe(ENDS_NOW)
+  const picked = `[to this question of an agent: “${which}”, and they picked what it offered] Stop here`
+  expect(read.ends.at(-1)?.words).toEqual(['Build more', picked])
+  await ends(turn)
+  expect(mayBegin(chatId)).toEqual([])
+  enough().resumed(chatId)
+
+  // What they write themselves is read at once, once, and a yes to one step says nothing of the work.
+  const more = wrote(chatId, 'And a footer')
+  rounds.add(more.id)
+  const push = () => asked(more, 'Push to GitHub?', [PERMISSION.once, PERMISSION.no], { category: 'push' })
+  for (const one of [PERMISSION.once, PERMISSION.no]) store.answerDecision(push(), one)
+  expect(enough().read(more.id)).toBeNull()
+  says.ends.push({ says: 'no', how: null })
+  store.answerDecision(asked(more, 'Which colour?', ['Red', 'Blue']), withNote('Red', 'and hold on with the logo'))
+  await enough().read(more.id)
+  const colour = '[to this question of an agent: “Which colour?”, and they picked what it offered] Red'
+  expect(read.ends.slice(1).map(({ words }) => words)).toEqual([
+    ['And a footer', `${colour} — and hold on with the logo`],
+  ])
+  await ends(more)
+  expect(read.ends).toHaveLength(2)
+  expect(mayBegin(chatId)).toEqual(ALL)
+})
+
+test('an answer that Vecdo Bot, the Decider or Vecdo gave in their place says nothing of them', async () => {
+  const { worked, wrote, asked, enough, read, ends, store, rounds, mayBegin, clock } = world()
+  const { chatId } = await worked()
+  const answer = 'Stop here, it is good as it is'
+  const nothing = { left: null, changes: null, back: null, check: null, backup: null }
+  const said = { did: 'answered' as const, answer, why: 'It is.', ...nothing, at: clock.now }
+  const log = { id: randomUUID(), at: clock.now, kind: 'answer' as const, text: 'Answered', chatId }
+  for (const by of ['bot', 'decider', 'vecdo'] as const) {
+    for (const title of ['Which colour?', checksStillFail(3, 'lint')]) {
+      const turn = wrote(chatId, 'Go on', 'vecdo')
+      rounds.add(turn.id)
+      const options = title === 'Which colour?' ? ['Red', 'Blue'] : [CHECKS_AGAIN, CHECKS_STOP]
+      const what = title === 'Which colour?' ? answer : CHECKS_STOP
+      const bot = by === 'bot' ? { said, log: { ...log, id: randomUUID() } } : null
+      expect(store.answerDecision(asked(turn, title, options), what, by, false, bot)).toBe(true)
+      expect(enough().read(turn.id)).toBeNull()
+      expect(await enough().itself(turn)).toContain('Only the user stops the work in a task this way')
+      await ends(turn)
+    }
+  }
+  expect(read.ends).toEqual([])
+  expect(mayBegin(chatId)).toEqual(ALL)
+})
+
+test('what they answered right before a limit is read while their task waits for it', async () => {
+  const { worked, wrote, asked, store, says, read, after, mayBegin, accountId, clock } = world()
+  const { chatId } = await worked()
+  const atLimit = async (answer: string) => {
+    const turn = wrote(chatId, 'Build more')
+    await after(turn, { type: 'text.delta', text: 'I begin.' })
+    store.answerDecision(asked(turn, 'Which colour?', ['Red', 'Blue']), answer)
+    await after(turn, failed('limit'))
+    for (let n = 0; n < 2; n++) await after(turn, { type: 'turn.waits', accountId, until: clock.now + DAY })
+  }
+  await atLimit('Red')
+  expect(read.ends).toEqual([])
+  expect(mayBegin(chatId)).toEqual(ALL)
+  says.ends.push(now)
+  await atLimit('ခဏနေဦး')
+  expect(read.ends.map(({ words }) => words.at(-1))).toEqual(['[to this question of an agent: “Which colour?”] ခဏနေဦး'])
+  expect(mayBegin(chatId)).toEqual([])
 })
 
 /**
@@ -690,16 +838,69 @@ test.each([
   },
 )
 
-test('what they did in the task itself counts more than what they had written to Vecdo Bot before', async () => {
-  const { worked, wrote, enough, says, answers, botId, mayBegin, ends } = world()
+test.each([
+  ['Stop', ({ enough }: World, turn: Turn) => enough().stopped(turn.id)],
+  ['Pause', ({ enough }: World, { chatId }: Turn) => enough().paused([chatId])],
+])('%s, while the one more thing or the step that they let it do runs, ends that as well', async (_, presses) => {
+  const made = world()
+  const { worked, wrote, enough, says, mayBegin } = made
   const { chatId } = await worked()
-  const turn = wrote(botId, 'Stop the shop')
+  says.ends.push({ ...good, more: true })
+  const turn = wrote(chatId, 'No more review, just add the footer')
+  await enough().itself(turn)
+  expect(mayBegin(chatId)).toEqual(['vecdo', 'resume', 'moved'])
+  presses(made, turn)
+  expect(mayBegin(chatId)).toEqual([])
+
+  const other = await worked('Mail')
+  enough().press(other.chatId, true)
+  const step = wrote(other.chatId, 'Do that step', 'letDo')
+  expect(mayBegin(other.chatId)).toEqual(['vecdo', 'resume', 'moved'])
+  presses(made, step)
+  expect(mayBegin(other.chatId)).toEqual([])
+})
+
+test('what they did in the task itself counts more than what they had written to Vecdo Bot before', async () => {
+  const { worked, wrote, asked, enough, says, answers, botId, mayBegin, ends, store } = world()
+  const { chatId } = await worked()
+  const other = await worked('Mail')
+  const runs = wrote(other.chatId, 'Build more')
+  const turn = wrote(botId, 'Stop the shop and the mail')
+  // They write there, or answer what its agent asks.
   await answers(chatId, 'Add a footer', { does: true })
-  says.ends.push(now)
-  const found = await enough().ofOther(turn, chatId)
-  expect(found).toMatchObject({ how: null, why: expect.stringContaining('They wrote in that task after this') })
+  store.answerDecision(asked(runs, 'Which colour?', ['Red', 'Blue']), 'Red')
+  for (const id of [chatId, other.chatId]) {
+    says.ends.push(now)
+    const found = await enough().ofOther(turn, id)
+    expect(found).toMatchObject({ how: null, why: expect.stringContaining('They wrote in that task after this') })
+    expect(mayBegin(id)).toEqual(ALL)
+  }
+  await ends(turn)
+})
+
+test('what they say to one agent lets that one go on in a task, and no other one, also as their yes to its question', async () => {
+  const { worked, wrote, asked, enough, says, read, botId, mayBegin, answers, store, ends } = world()
+  const main = await worked('Main')
+  const { chatId } = await worked('Shop', main.chatId)
+  enough().press(chatId, true)
+  const turn = wrote(main.chatId, 'What is left?')
+  const other = wrote(botId, 'How is the shop?')
+  const closed = 'until they ask for work there again'
+  expect(await enough().mayGoOn(turn, chatId, 'Repair it')).toContain(closed)
+  const question = 'The shop is broken. Does it go on there?'
+  store.answerDecision(asked(turn, question, ['Yes', 'No']), 'Yes')
+  says.asked.push({ says: 'yes' })
+  expect(await enough().mayGoOn(turn, chatId, 'Repair it')).toBeNull()
+  const yes = `[to this question of an agent: “${question}”, and they picked what it offered] Yes`
+  expect(read.asked).toEqual([['What is left?'], ['What is left?', yes]])
+  // The bot has other words of them, and does not ride on this.
+  expect([turn, other].map((one) => enough().isLet(one, chatId))).toEqual([true, false])
+  expect(await enough().mayGoOn(other, chatId, 'Go on')).toContain(closed)
+  expect(read.asked.at(-1)).toEqual(['How is the shop?'])
+  await answers(chatId, 'Repair it', { by: 'task', does: true })
   expect(mayBegin(chatId)).toEqual(ALL)
   await ends(turn)
+  await ends(other)
 })
 
 test('what an older Vecdo left stopped by the user stays stopped, and what an agent stopped does not', async () => {

@@ -1153,9 +1153,9 @@ export class BotTools {
   }
 
   /** Whether the user paused a task, or everything, and nothing that they wrote now lets this one go on (enough.ts). */
-  #isHeld(chatId: string): boolean {
+  #isHeld(turn: Turn, chatId: string): boolean {
     if (this.#store.getChat(chatId).status !== 'paused') return this.#store.held(chatId)
-    return this.#store.held() || !this.#enough.isLet(chatId)
+    return this.#store.held() || !this.#enough.isLet(turn, chatId)
   }
 
   /** `ofVecdo`: the engine wrote it, and it has nothing in it that the bot read. */
@@ -1175,7 +1175,7 @@ export class BotTools {
     if (told.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     this.#bot.mayAct()
     if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)
-    if (this.#isHeld(chat.id)) throw new BotRefused(pausedNote(`"${workspace.name}"`))
+    if (this.#isHeld(turn, chat.id)) throw new BotRefused(pausedNote(`"${workspace.name}"`))
     if (chat.status === 'waiting')
       throw new BotRefused(
         this.#gate.isAnswering(chat.id)
@@ -1253,7 +1253,7 @@ export class BotTools {
       // The limits took a while to come: the owner may have taken it back or paused it meanwhile.
       if (!this.#bot.leads(chat.id))
         throw new BotRefused(`The owner took "${inLine(workspace.name, 80)}" back meanwhile, so nothing was sent.`)
-      if (this.#isHeld(chat.id)) throw new BotRefused(pausedNote(`"${workspace.name}"`))
+      if (this.#isHeld(turn, chat.id)) throw new BotRefused(pausedNote(`"${workspace.name}"`))
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       if (asked) this.#bot.noteAsks(chat.id, asked)
       if (!ofVecdo) this.#tells(chat.id)

@@ -144,6 +144,12 @@ test('a task that is done or stops says so, but not one that the user stopped', 
   // Nor one in which they ended the work themselves, or let it rest. But one that answered them there meanwhile does.
   const ended = { ...finished, enough: { at: 5, left: [] }, state: stands('done') }
   expect(changesOf(running, seen({ chats: [ended] }), prefs()).show).toEqual([])
+  // "Stop and leave it as it is", where its checks went on failing: they were there and said so.
+  const checks = { reason: 'checks' as const, message: 'These checks fail: lint' }
+  const broken = chat({ status: 'failed', lastTurn: turn({ status: 'failed', failure: checks }) })
+  expect(changesOf(running, seen({ chats: [broken] }), prefs()).show).toHaveLength(1)
+  const left = { ...broken, enough: { at: 5, left: [], now: true as const }, state: stands('paused') }
+  expect(changesOf(running, seen({ chats: [left] }), prefs()).show).toEqual([])
   const rests = chat({ status: 'paused', lastTurn: turn({ status: 'paused', result: 'Three files.' }) })
   expect(changesOf(running, seen({ chats: [rests] }), prefs()).show).toEqual([])
   const answered = changesOf(running, seen({ chats: [{ ...rests, answered: true, state: stands('paused') }] }), prefs())

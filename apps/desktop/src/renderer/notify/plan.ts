@@ -219,7 +219,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
         ...silent,
       })
     }
-    if (worked && chat.status === 'failed' && prefs.kinds.failed) {
+    if (worked && chat.status === 'failed' && !chat.enough && prefs.kinds.failed) {
       const why = turn.failure?.message ?? 'It stopped with a problem.'
       const { is } = stateOf(chat)
       const how = is === 'needs' ? 'needs you' : is === 'watches' ? 'waits for its limit to reset' : 'stopped'

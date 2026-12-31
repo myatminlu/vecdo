@@ -32,7 +32,7 @@ Say "unsure" only when they may well mean that the work is to stop and you reall
 
 With the same words they may want one more thing of this task, like an answer or a last change: "no more review, just add the footer", "good, stop here. What did you change?", "hold on, show me the page first". That is a "yes" with "more": true. So is it when its agent still works on what they asked for and they only want no checks, review or fixes after it: the work itself is to be finished. Else "more" is false.
 
-The newest words count most: when they take it back, or ask for more work after it, the answer is "no". What is under ANSWERED an agent wrote just before their newest words. It says nothing for them by itself, but when they plainly agree to it, like "yes" to "Shall I stop here, without another review?", that is what they said. What stands in square brackets after "to this, which an agent wrote" or "copied from what an agent wrote" is not theirs either; what they answered to it is.
+The newest words count most: when they take it back, or ask for more work after it, the answer is "no". What is under ANSWERED an agent wrote just before their newest words. It says nothing for them by itself, but when they plainly agree to it, like "yes" to "Shall I stop here, without another review?", that is what they said. What stands in square brackets after "to this, which an agent wrote", "to this question of an agent" or "copied from what an agent wrote" is not theirs either; what they answered to it is.
 
 Which task they mean has to be clear. Where they wrote it in the chat of this task, they mean this one, unless they name another. Where they wrote it elsewhere, the app says so and which other tasks there are: then "yes" only when they name this one, or plainly speak of it or of all of them. When they plainly name another one, the answer is "no".
 
@@ -140,7 +140,8 @@ export const pullFailed = (number: number): string =>
 export const seriousLeft = (problem: string): string =>
   `Its review found something serious, and nobody has looked whether that is fixed: “${inLine(withoutSecrets(problem), 200)}”`
 export const isDue = (title: string): string => `Its follow-up “${inLine(withoutSecrets(title), 100)}” is due.`
-export const notSure = (words: string): string => `Vecdo is not sure whether you wanted it to stop: “${words}”`
+export const notSure = (words: string): string =>
+  `Vecdo is not sure whether you wanted it to stop${words ? `: “${words}”` : '.'}`
 export const agentSays = (who: string, why: string): string =>
   `${who} says that it has to go on: “${inLine(withoutSecrets(why), 200)}”`
 

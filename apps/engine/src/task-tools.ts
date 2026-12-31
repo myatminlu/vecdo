@@ -1055,7 +1055,7 @@ export class TaskTools {
     if (!said) throw new Refused('Say what to tell the task.')
     this.#mayDirect(caller, workspace)
     // Nothing wakes a task that the user paused, but the user, also with their words of this turn.
-    if (chat.status === 'paused' && !this.#enough.isLet(chat.id))
+    if (chat.status === 'paused' && !this.#enough.isLet(caller.turn, chat.id))
       throw new Refused(
         `The task "${workspace.name}" is paused, by the user or with its account. It goes on when they resume it, so tell them.`,
       )
@@ -1157,12 +1157,11 @@ export class TaskTools {
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
     this.#mayDirect(caller, workspace)
     const turn = chat.lastTurn
-    // Where they wrote in this turn that it is to stop, nobody is asked, and only they let it go on (enough.ts).
-    const isAsked = turn !== null && this.#store.userWroteIn(caller.turn.id) !== null
-    const found = isAsked ? await this.#enough.ofOther(caller.turn, chat.id, true) : null
+    // Where they said in this turn that it is to stop, nobody is asked, and only they let it go on (enough.ts).
+    const found = turn && (await this.#enough.ofOther(caller.turn, chat.id, true))
     if (found?.how) return stoppedThere(workspace.name, { ...found, how: found.how })
     if (!turn || (turn.status !== 'running' && !chat.lined))
-      return `"${workspace.name}" does not work now (${chat.status}).${isAsked ? NOTHING_TO_STOP : ''}`
+      return `"${workspace.name}" does not work now (${chat.status}).${found ? NOTHING_TO_STOP : ''}`
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
