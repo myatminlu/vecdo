@@ -8,16 +8,20 @@ import {
   type Chat,
   type Effort,
   type Family,
+  GOES_ON_SOON,
   newTaskModel,
   newTaskStart,
   type Project,
   mostLeft as protocolMostLeft,
   startWith as protocolStartWith,
+  STATE_NAMES,
   type Start,
   type StartSettings,
+  stateOf,
   taskName,
   usualAccounts,
   type Workspace,
+  whatIsLeft,
 } from '@vecdo/protocol'
 
 // What the commands and the interactive screen have in common. The rules that every client follows are in
@@ -58,6 +62,37 @@ export async function listTasks(client: EngineClient): Promise<Task[]> {
     const chat = chats.findLast((c) => c.workspaceId === workspace.id)
     return chat ? [{ workspace, chat }] : []
   })
+}
+
+/** How a task stands in words, as the app shows it by a mark (`stateOf`), and what is left of it in one line. */
+export function standsNow(chat: Chat): { is: string; left: string | null } {
+  const { text, more } = whatIsLeft(chat) ?? { text: null, more: 0 }
+  const left = text && `${text.replace(/\s+/g, ' ').trim()}${more > 0 ? ` +${more}` : ''}`
+  return { is: (chat.lined ? GOES_ON_SOON : STATE_NAMES[stateOf(chat).is]).toLowerCase(), left }
+}
+
+/** What a task needs from the user, with what it is about, like how many more things it asks. */
+export interface Need {
+  task: Task
+  text: string
+  about: string
+}
+
+/**
+ * What needs the user besides the decisions for which an agent waits, which are asked by themselves: what the last answer
+ * of a task asks, what only they can do, and what does not go on without them. It is what the Decision Box of the app
+ * has too, with what holds an agent up first. What is set aside for them has a list of its own: `vecdo aside`.
+ */
+export function needsOf(tasks: Task[]): Need[] {
+  const needs = tasks.flatMap((task): (Need & { last: boolean })[] => {
+    const { is, waitsFor, what, detail, asks } = stateOf(task.chat)
+    if (is !== 'needs' || waitsFor === 'step' || (waitsFor === 'answer' && !asks)) return []
+    if (!asks) return [{ task, text: what ?? STATE_NAMES.needs, about: detail ?? '', last: false }]
+    const more = asks.count > 1 ? `, and ${asks.count - 1} more` : ''
+    const about = `${waitsFor === 'you' ? 'For you to do' : 'Asked at the end of its answer'}${more}`
+    return [{ task, text: detail ?? what ?? '', about, last: task.chat.status !== 'running' }]
+  })
+  return needs.toSorted((a, b) => Number(a.last) - Number(b.last))
 }
 
 export async function findTask(client: EngineClient, name?: string): Promise<Task> {
@@ -141,7 +176,8 @@ export async function pauseTasks(
 
 /**
  * Goes on with paused tasks, with all when none is chosen, each on the account, model and effort it had. Without the
- * internet nothing goes on unless `anyway`. A task on an API key, which costs money, goes on only with `keys`.
+ * internet nothing goes on unless `anyway`. A task on an API key without a monthly budget goes on only with `keys`, because
+ * nobody has said yet what it may spend.
  */
 export async function resumeTasks(
   client: EngineClient,
@@ -176,7 +212,9 @@ export async function resumeTasks(
   for (const { chatId, title, why } of answer.failed) lines.push(`${name(chatId, title)} could not go on: ${why}`)
   if (withKeys.length > 0) {
     const tasks = withKeys.map(({ chatId, title, account }) => `${name(chatId, title)} (${account})`)
-    lines.push(`Still paused, because an API key costs money: ${tasks.join(', ')}. Go on with them too: ${how('key')}`)
+    lines.push(
+      `Still paused, because an API key costs money and theirs has no monthly budget: ${tasks.join(', ')}. Go on with them too: ${how('key')}`,
+    )
   }
   // After "Pause all" only going on with everything ends the hold, not the tasks that go on one by one.
   if (answer.pause.all !== null)

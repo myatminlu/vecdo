@@ -121,7 +121,9 @@ async function shown(tasks: Task[]) {
     await flush()
     return { ...drawn }
   }
-  const row = (title: string) => [...holder.querySelectorAll('button')].find((button) => button.title === title)
+  /** The row of a task, whose tooltip begins with its title and says below that how it stands. */
+  const row = (title: string) =>
+    [...holder.querySelectorAll('button')].find((button) => button.title.split('\n')[0] === title)
   /** One change, without waiting and without counting from nothing again. */
   const tells = (one: Change) => act(() => change(one))
   return { holder, says, tells, flush, row }

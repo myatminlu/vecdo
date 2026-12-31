@@ -42,6 +42,7 @@ import { Lending } from '../bot/lending.ts'
 import { loginName } from '../bot/mentions.ts'
 import type { BotPages } from '../bot/panel.ts'
 import {
+  asideMeanwhile,
   BOT_NAME,
   botRoute,
   headWords,
@@ -115,7 +116,7 @@ import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
-import { answeredSince, useAllKept } from '../task/left-answers.ts'
+import { answeredSince, skippedHere, useAllKept } from '../task/left-answers.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -128,7 +129,7 @@ import { BranchMenu } from './BranchMenu.tsx'
 import { CleanUpTasks } from './CleanUpTasks.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
 import { OFFERED_FROM } from './clean-up-plan.ts'
-import { membersOf } from './lead.ts'
+import { boxOf, membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
 import { PauseRow, PauseRowContext, SelectionContext, usePause } from './Pause.tsx'
 import {
@@ -151,7 +152,7 @@ import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
-import { MARK_NAMES, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
+import { nameOfTabMark, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
 import { useFinished } from './use-finished.ts'
@@ -622,6 +623,19 @@ export function Shell({ client }: { client: EngineClient }) {
   /** How it is, for the sidebar and for its character. */
   const keptAnswers = useAllKept()
   const left = listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at))
+  /** Takes what the last answer of a chat asked until a time out of the Decision Box, by the engine, for every device. */
+  const putAway = useStable((chatId: string, at: number) => {
+    void client.request('bot.dropLeft', { chatId, at }).catch((error: unknown) => setProblem(messageOf(error)))
+  })
+  // What the user skipped in the card of a chat, the engine hears of once.
+  const toldSkipped = useRef(new Set<string>())
+  useEffect(() => {
+    for (const { chatId, turnId, at } of skippedHere(keptAnswers, data.chats)) {
+      if (toldSkipped.current.has(turnId)) continue
+      toldSkipped.current.add(turnId)
+      client.request('bot.dropLeft', { chatId, at }).catch(() => {})
+    }
+  }, [client, keptAnswers, data.chats])
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, waitingLeft(left).length)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const paused = data.pause.all !== null
@@ -1090,7 +1104,7 @@ export function Shell({ client }: { client: EngineClient }) {
     : botChat
       ? tabMark(botChat, botWorker ? accountColour(botWorker) : 'var(--status-running)', false)
       : tabItems.find(({ id }) => id === shown)?.mark
-  const wholeNews = wholeMark ? { icon: <TabMarkIcon mark={wholeMark} />, label: MARK_NAMES[wholeMark.kind] } : null
+  const wholeNews = wholeMark?.news ? { icon: <TabMarkIcon mark={wholeMark} />, label: nameOfTabMark(wholeMark) } : null
   const tabBar = shown && (
     <TabBar
       tabs={tabItems}
@@ -1315,7 +1329,8 @@ export function Shell({ client }: { client: EngineClient }) {
                       projectActions={projectActions}
                       onShowProject={onShowProject}
                       finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                      aside={listedAside(bot)?.length ?? 0}
+                      aside={asideMeanwhile(bot, lists.sidebar.chats)}
+                      onPutAway={putAway}
                       onCleanUp={onCleanUp}
                       notice={notice}
                       pause={pauseRow}
@@ -1451,10 +1466,12 @@ export function Shell({ client }: { client: EngineClient }) {
                     key={`${route.tab ?? ''}:${route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
                     state={state}
                     data={data}
+                    box={boxOf(lists.sidebar, lists.tasks)}
                     first={route.tab}
                     chatId={route.chatId}
                     part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+                    onPutAway={putAway}
                   />
                 )}
                 {route.kind === 'settings' && data.settings && route.page === 'general' && (

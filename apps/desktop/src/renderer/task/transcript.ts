@@ -35,6 +35,7 @@ import {
   writerOf,
 } from '@vecdo/protocol'
 import { isOfWindows, writtenAs } from '../../shared/paths.ts'
+import type { GoalSaid } from '../bot/goals.ts'
 import type { DoneStep } from '../decisions/done.ts'
 import type { Member } from '../shell/lead.ts'
 import type { Read } from '../state/feed.ts'
@@ -221,8 +222,11 @@ export type Block =
   | { type: 'done'; key: string; steps: DoneStep[] }
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
-  /** In the chat of Vecdo Bot: how a goal goes on, and what came out of it. How it stands now is on its card. */
-  | ({ type: 'goal'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'goal' }>, 'type'>)
+  /**
+   * In the chat of Vecdo Bot: that nothing goes on in a goal any more, and what came out of one. How each stands now, with
+   * its steps, is at the end of the chat (GoalCards.tsx).
+   */
+  | ({ type: 'goal'; key: string } & Omit<GoalSaid, 'type'>)
   /** In the chat of Vecdo Bot: what it asks of the app itself, because the user wrote so. */
   | ({ type: 'app.asked'; key: string; at: number } & Omit<Extract<ChatEvent['event'], { type: 'app.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks and projects that the user asked it to lead. */
@@ -269,7 +273,8 @@ export type Block =
    * of a turn and left again at the end of a later one, before the user wrote. `carry`: the cards whose things this one
    * took on, the oldest first, so that answers given in them are not lost. `dropped`: its question is no longer asked,
    * since its turn ended without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that
-   * closed it, which is the card's own when its answers went. `page`: the page it is about, like mock-ups.
+   * closed it, which is the card's own when its answers went. `page`: the page it is about, like mock-ups. `atLimit`: it
+   * says why the chat does not go on by itself after a limit.
    */
   | {
       type: 'left'
@@ -287,6 +292,7 @@ export type Block =
       dropped?: boolean
       replyId?: string
       page?: PageBeside
+      atLimit?: boolean
     }
   /** Message / Note: a quiet line from Vecdo. */
   | {
@@ -308,9 +314,10 @@ export type Block =
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
         /**
          * A limit stopped it `at` this time, and Vecdo goes on with it by itself, as `turn.waits` says last. In the place
-         * of the line that it failed, whose words `said` keeps. `over`: something else has happened there since.
+         * of the line that it failed, whose words `said` keeps. `over`: something else has happened there since. `reached`:
+         * the account that was at its limit, where it waits for another one.
          */
-        | ({ kind: 'waits'; at: number; said: string; over: boolean; ms?: number } & Pick<
+        | ({ kind: 'waits'; at: number; said: string; over: boolean; reached?: string; ms?: number } & Pick<
             Extract<ChatEvent['event'], { type: 'turn.waits' }>,
             'accountId' | 'until' | 'waitsFor'
           >)
@@ -378,7 +385,9 @@ export function transcript(events: ChatEvent[]): Block[] {
     return ms === undefined ? {} : { ms }
   }
   /** The line at the end of a turn that a limit stopped, and how it was before it said that the chat waits. */
-  let atLimit: { line: Note; failed: Failed; at: number } | null = null
+  let atLimit: { line: Note; failed: Failed; at: number; accountId: string | null } | null = null
+  /** The account that works on the turn. */
+  let worksWith: string | null = null
   /** The chat goes on, or somebody ended the wait: what it waited for is over. */
   const noLongerAtLimit = () => {
     if (atLimit?.line.note.kind === 'waits') atLimit.line.note.over = true
@@ -484,6 +493,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         skills = new Map()
         unanswered('turn')
         noLongerAtLimit()
+        worksWith = event.accountId
         if (event.movedFrom) note(`${key}:moved`, { kind: 'moved', from: event.movedFrom, to: event.accountId, at })
         blocks.push({
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
@@ -638,6 +648,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         })
         break
       case 'account.switched':
+        worksWith = event.to
         note(key, {
           ...{ kind: 'switched', from: event.from, to: event.to, at },
           ...(event.by
@@ -661,6 +672,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           blocks.push({
             ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },
             ...{ open: true, answered: null, source: 'decider', ...beside() },
+            ...(event.stays ? { atLimit: true } : {}),
           })
           break
         }
@@ -681,12 +693,17 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'backup':
       case 'learned':
       case 'handed':
-      case 'goal':
       case 'lead.asked':
       case 'lend.asked':
       case 'card.asked':
         blocks.push({ ...event, key })
         break
+      case 'goal': {
+        // A step that is done stands at its goal. Here it only hid what the user and the bot say to each other.
+        const { did } = event
+        if (did !== 'step') blocks.push({ ...event, did, key })
+        break
+      }
       case 'tasks.renamed':
         blocks.push({ ...event, key })
         break
@@ -781,7 +798,8 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.splice(blocks.indexOf(line), 1)
         blocks.push(line)
         const { message, ms } = failed
-        line.note = { ...waits, at: atLimit.at, said: message, ...(ms === undefined ? {} : { ms }) }
+        const reached = atLimit.accountId && atLimit.accountId !== accountId ? { reached: atLimit.accountId } : {}
+        line.note = { ...waits, ...reached, at: atLimit.at, said: message, ...(ms === undefined ? {} : { ms }) }
         break
       }
       case 'turn.failed': {
@@ -789,7 +807,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         const failed: Failed = { kind: 'failed', reason: event.reason, message: event.message, ...worked() }
         const line: Note = { type: 'note', key, note: failed }
         blocks.push(line)
-        atLimit = event.reason === 'limit' ? { line, failed, at } : null
+        atLimit = event.reason === 'limit' ? { line, failed, at, accountId: worksWith } : null
         break
       }
       case 'turn.stopped': {
@@ -1275,8 +1293,14 @@ const cutOff = (merge: DeciderMerge): DeciderMerge => ({
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>
 
-/** What the chat shows: its blocks, with answers that follow each other in one card. */
-export type Shown = Block | { type: 'answers'; key: string; answers: AnswerBlock[] }
+/** That nothing goes on in a goal of Vecdo Bot any more. */
+export type StuckBlock = Extract<Block, { type: 'goal' }> & { did: 'stuck' }
+
+/** What the chat shows: its blocks, with answers that follow each other in one card, and many goals that got stuck. */
+export type Shown =
+  | Block
+  | { type: 'answers'; key: string; answers: AnswerBlock[] }
+  | { type: 'stuck'; key: string; goals: StuckBlock[] }
 
 /**
  * Answers that follow each other, like those to the questions an agent asked at once, become one card, as the owner

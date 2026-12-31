@@ -6,8 +6,10 @@ import {
   formatBytes,
   projectBytes,
   storageLines,
+  unusedDetail,
   unusedTasks,
 } from '../src/renderer/settings/storage.ts'
+import { asking, stands } from './states.ts'
 
 // The page of the storage reads like the Finder, the largest first, and finds the tasks nobody uses.
 
@@ -88,12 +90,28 @@ test('a task nobody wrote in for 30 days is unused, unless it works now', () => 
     ...{ id, projectId: 'shop', name: id, branch: `vecdo/${id}`, path: `/tmp/${id}`, base: null, copy: false },
     ...{ repositories: [], leadChatId: null, automationId: null, createdAt: 0, archivedAt: null },
   })
-  const chat = (workspaceId: string, updatedAt: number) => ({ workspaceId, updatedAt }) as Chat
-  const chats = [chat('old', now - 40 * DAY), chat('busy', now - 40 * DAY)]
-  expect(
-    unusedTasks(storage(), [workspace('old'), workspace('busy')], chats, now).map(({ workspaceId }) => workspaceId),
-  ).toEqual(['old'])
-  expect(unusedTasks(storage(), [workspace('old')], [chat('old', now - DAY)], now)).toEqual([])
+  const chat = (workspaceId: string, updatedAt: number, state = stands('done')) =>
+    ({ workspaceId, updatedAt, status: 'finished', state }) as Chat
+  const unused = (tasks: string[], ...chats: Chat[]) => {
+    const { tasks: go, open } = unusedTasks(storage(), tasks.map(workspace), chats, now)
+    return { go: go.map(({ workspaceId }) => workspaceId), open }
+  }
+  const old = now - 40 * DAY
+  expect(unused(['old', 'busy'], chat('old', old), chat('busy', old))).toEqual({ go: ['old'], open: 0 })
+  expect(unused(['old'], chat('old', now - DAY))).toEqual({ go: [], open: 0 })
+  // Nobody wrote in it for so long, and it still asks something: with one press on many it would go out of sight.
+  expect(unused(['old'], chat('old', old, asking('Which runner?')))).toEqual({ go: [], open: 1 })
+  expect(unused(['old'], chat('old', old), chat('old', old, stands('problem')))).toEqual({ go: [], open: 1 })
+})
+
+test('archiving what nobody uses says how many go, and how many stay because they are not done', () => {
+  const [task] = storage().projects[0]?.tasks ?? []
+  if (!task) throw new Error('No task')
+  const go = 'archived: their folders go, their chats, branches and changes stay, and Restore brings them back.'
+  expect(unusedDetail({ tasks: [], open: 0 })).toBe('None. Archived tasks have no folders.')
+  expect(unusedDetail({ tasks: [task], open: 0 })).toBe(`1 task is ${go}`)
+  expect(unusedDetail({ tasks: [task, task], open: 1 })).toBe(`2 tasks are ${go} 1 more is not done, so it stays.`)
+  expect(unusedDetail({ tasks: [], open: 3 })).toContain('3 more are not done, so they stay.')
 })
 
 test('what did not go by itself is named with why, and the rest of many is counted', () => {

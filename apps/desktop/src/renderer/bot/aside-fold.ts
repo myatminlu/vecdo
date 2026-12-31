@@ -1,12 +1,14 @@
 import type { BotLeft } from '@vecdo/protocol'
 import { useState } from 'react'
 
-// How much of the list of what is set aside the user wants to see (AsideList.tsx), kept on this computer, so that it is
-// the same after the app starts again, as the owner asked on 2026-12-27. This is only how a window looks: nothing of it
-// goes to the engine, so folding a step neither allows nor drops it.
+// How much the user wants to see of what stands at the end of the chat of Vecdo Bot, the list of what is set aside
+// (AsideList.tsx) and the goals (GoalCards.tsx), kept on this computer, so that it is the same after the app starts again, as
+// the owner asked on 2026-12-27. This is only how a window looks: nothing of it goes to the engine, so folding a step
+// neither allows nor drops it.
 
 const OPEN_KEY = 'vecdo.aside-open'
 const SEEN_KEY = 'vecdo.told-seen'
+const GOALS_KEY = 'vecdo.goals-open'
 /** More chats than ask something at once. */
 const MOST = 200
 
@@ -35,6 +37,23 @@ export function useAsideOpen(): [boolean, (open: boolean) => void] {
   }
   return [open, change]
 }
+
+/**
+ * The goals that stand open, by their ids: each is a line until the user opens it, and then as they left it. In it is also
+ * what stands for all of them, where there are many.
+ */
+export function useGoalsOpen(): [ReadonlySet<string>, (open: ReadonlySet<string>) => void] {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => idsOf(read(GOALS_KEY)))
+  const change = (next: ReadonlySet<string>) => {
+    // Those that were opened last, because a goal that is over never comes back.
+    write(GOALS_KEY, [...next].slice(-MOST))
+    setOpen(next)
+  }
+  return [open, change]
+}
+
+const idsOf = (value: unknown): ReadonlySet<string> =>
+  new Set(Array.isArray(value) ? value.filter((one) => typeof one === 'string') : [])
 
 type Told = Pick<BotLeft, 'chatId' | 'at'>
 

@@ -33,7 +33,6 @@ import {
   FAMILY_NAMES,
   type FileChange,
   FULL_PERMISSION,
-  GOES_ON_SOON,
   hasFullPermission,
   isPaused,
   LOW_LEFT,
@@ -41,10 +40,9 @@ import {
   linedWords,
   modelKey,
   type Project,
+  stateOf,
   type Turn,
-  todoOf,
   type Workspace,
-  waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { asideNote } from '../aside.ts'
@@ -73,11 +71,13 @@ import {
   defaultModel,
   leftOf,
   listTasks,
+  needsOf,
   ONLY_KEYS,
   pauseTasks,
   projectAt,
   resumeTasks,
   type Start,
+  standsNow,
   startingFamilies,
   startWith,
   type Task,
@@ -186,7 +186,10 @@ class App {
   readonly #edit: (before: string, name: string) => Promise<string>
   readonly #copy: (text: string) => Promise<void>
   readonly #tui: TUI
-  readonly #transcript = new Transcript((id) => this.#nameOf(id))
+  readonly #transcript = new Transcript(
+    (id) => this.#nameOf(id),
+    (id) => this.#accounts.some((account) => account.id === id && account.kind === 'key'),
+  )
   readonly #slot = new Container()
   readonly #prompt: Prompt
   readonly #left = Promise.withResolvers<void>()
@@ -317,11 +320,11 @@ class App {
     const tasks = await listTasks(this.#client)
     const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status && !chat.lined).length
     const soon = tasks.filter(({ chat }) => chat.lined).length
-    const open = count('running')
-    const waiting = this.#waiting.filter((decision) => !botLooks(decision)).length
+    const working = tasks.filter(({ chat }) => stateOf(chat).is === 'works' && !chat.lined).length
+    const waiting = this.#waiting.filter((decision) => !botLooks(decision)).length + needsOf(tasks).length
     const lines = [
       waiting > 0 && `${amber(`${waiting} waiting for you`)}${quiet(' · /decisions')}`,
-      open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
+      working > 0 && `${blue(`${working} working`)}${quiet(' · /tasks')}`,
       soon > 0 && `${blue(`${soon} ${soon === 1 ? 'goes' : 'go'} on soon`)}${quiet(' · /tasks')}`,
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
       count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
@@ -419,7 +422,7 @@ class App {
   #leftOf(account: Account): string {
     if (account.kind === 'key') {
       const { left, isLow } = describeBudget(account)
-      const text = `API key, ${dollars(left)} left`
+      const text = left === null ? 'API key, asks before it spends' : `API key, ${dollars(left)} left`
       return isLow ? amber(text) : text
     }
     if (!account.info?.limits.length) return ''
@@ -854,7 +857,11 @@ class App {
       description: 'go on with everything that is paused',
       run: (word) => this.#unpause(word?.trim() ?? ''),
       complete: () => [
-        { value: 'key', label: 'key', description: 'also what works with an API key, which costs money' },
+        {
+          value: 'key',
+          label: 'key',
+          description: 'also what works with an API key without a budget, which costs money',
+        },
         { value: 'anyway', label: 'anyway', description: 'also when the internet is not there' },
       ],
     },
@@ -923,7 +930,7 @@ class App {
     {
       name: 'budget',
       argument: '<dollars>',
-      description: 'what may be spent with this API key in a month',
+      description: 'the monthly budget of this API key: as far as that nobody is asked for money',
       run: (dollars) => this.#budget(dollars),
     },
     { name: 'help', description: 'keys and commands', run: () => this.#help() },
@@ -978,12 +985,12 @@ class App {
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
     return newest.map(({ chat, workspace }) => {
-      const status = waitsForUser(chat) ? 'waiting for you' : chat.lined ? GOES_ON_SOON.toLowerCase() : chat.status
+      const { is, left } = standsNow(chat)
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
       return {
         value: chat.id,
         label: taskName(workspace),
-        description: `${status} · ${projectOf(workspace)} · ${who}`,
+        description: [is, projectOf(workspace), who, left].filter((part) => part !== null).join(' · '),
       }
     })
   }
@@ -1017,11 +1024,8 @@ class App {
       const task = tasks.find(({ chat }) => chat.id === chatId)
       return { value: chatId, label: task ? taskName(task.workspace) : 'unknown', description: title }
     })
-    // What the user has to do outside Vecdo, for which an agent only watches.
-    for (const { chat, workspace } of tasks) {
-      const todo = todoOf(chat)
-      if (todo) items.push({ value: chat.id, label: taskName(workspace), description: todo.text })
-    }
+    for (const { task, text } of needsOf(tasks))
+      items.push({ value: task.chat.id, label: taskName(task.workspace), description: text })
     if (items.length === 0) {
       const bot = await this.#client.request('bot.get', {}).catch(() => null)
       const aside = bot?.board?.aside ?? []
@@ -1176,8 +1180,8 @@ class App {
       const { workspace } = task
       const project = (await this.#client.request('project.list', {})).find((p) => p.id === workspace.projectId)
       const [chat] = (await this.#client.request('chat.list', { workspaceId: workspace.id })).slice(-1)
-      const status = chat?.lined ? GOES_ON_SOON.toLowerCase() : (chat?.status ?? 'new')
-      rows.push(['Task', `${taskName(workspace)} · ${status}`])
+      const { is, left } = standsNow(chat ?? task.chat)
+      rows.push(['Task', [taskName(workspace), is, left].filter((part) => part !== null).join(' · ')])
       rows.push(['Branch', workspace.branch])
       rows.push(['Folder', workspace.path.replace(homedir(), '~')])
       if (project) {

@@ -8,13 +8,15 @@ import { BotMark } from '../bot/BotMark.tsx'
 import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Button, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { AccountTile, accountColour, Button, Dot, Icon, projectIcon } from '../parts/parts.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { leftLine, markOf, standsWords } from '../parts/task-marks.ts'
 import { PermissionHere } from '../permission/FullPermission.tsx'
 import { isUnreadChat, type Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { ConnectGit } from './ConnectGit.tsx'
 import styles from './ProjectHome.module.css'
-import { stateOf, tasksByDay } from './plan.ts'
+import { tasksByDay } from './plan.ts'
 
 /** Like ~/Code/shop for a folder in the home folder. */
 const homeShort = (path: string) => shortPath(path, bridge?.home ?? null)
@@ -122,24 +124,37 @@ export function ProjectHome({
             {ofDay.map((task) => {
               const turn = task.chat.lastTurn
               const account = turn ? accounts.find(({ id }) => id === turn.accountId) : undefined
-              const state = stateOf(task)
+              const left = leftLine(task.chat)
               const unread = isUnreadChat(task.chat, false)
               return (
                 <button
                   key={task.workspace.id}
                   type="button"
                   className={`${styles.row} ${unread ? styles.unreadRow : ''}`}
-                  title={task.chat.title}
+                  title={`${task.chat.title}\n${standsWords(task.chat)}`}
                   onClick={() => onOpen(task.workspace.id)}
                   onContextMenu={(event) => {
                     event.preventDefault()
                     open(task.workspace.id, taskActions(task), event.currentTarget)
                   }}
                 >
-                  {account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />}
-                  <span className={styles.what}>{task.chat.title}</span>
-                  {unread && <Dot colour="var(--status-running)" size={7} />}
-                  {state.text && <span className={styles[state.tone]}>{state.text}</span>}
+                  {account ? <AccountTile account={account} /> : <span className={styles.noTile} />}
+                  <TaskMark
+                    is={markOf(task.chat)}
+                    colour={account ? accountColour(account) : 'var(--status-running)'}
+                    done={account ? undefined : 'var(--status-done)'}
+                    says={left ? undefined : standsWords(task.chat)}
+                  />
+                  <span className={styles.words}>
+                    <span className={styles.what}>{task.chat.title}</span>
+                    {left && (
+                      <span className={styles.left}>
+                        <span className={styles.leftText}>{left.text}</span>
+                        {left.more > 0 && <span className={styles.leftMore}>+{left.more}</span>}
+                      </span>
+                    )}
+                  </span>
+                  {unread && <Dot colour="var(--status-running)" size={7} label="Unread" />}
                   {/* A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */}
                   {task.workspace.branch && !task.workspace.copy && (
                     <span className={styles.branch}>{task.workspace.branch}</span>
@@ -179,7 +194,9 @@ export function ProjectHome({
                       onClick={() => onOpen(task.workspace.id)}
                     >
                       <span className={styles.noTile} />
-                      <span className={styles.what}>{task.chat.title}</span>
+                      <span className={styles.words}>
+                        <span className={styles.what}>{task.chat.title}</span>
+                      </span>
                       {task.workspace.branch && !task.workspace.copy && (
                         <span className={styles.branch}>{task.workspace.branch}</span>
                       )}

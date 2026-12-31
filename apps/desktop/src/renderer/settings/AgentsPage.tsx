@@ -5,13 +5,15 @@ import {
   type Effort,
   FAMILY_NAMES,
   type Family,
+  isUsedUp,
   type Settings,
 } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
+import { BudgetField } from '../accounts/BudgetField.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
 import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
-import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
+import { isShared, lineOf, usedUpWords, weekOf } from '../accounts/plan.ts'
 import { SignInFailed, SigningIn } from '../accounts/SigningIn.tsx'
 import {
   cancelSignIn,
@@ -33,7 +35,7 @@ import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Dot, Icon, logoColour, StateMark, Tile, Toggle } from '../parts/parts.tsx'
+import { AccountTile, Button, Dot, Icon, logoColour, StateMark, Toggle, WarnMark } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AgentsPage.module.css'
 import page from './page.module.css'
@@ -139,7 +141,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
           <SettingsList>
             <p className={styles.empty}>
               {tab === 'keys'
-                ? 'No API keys. A key costs money for every message, so Vecdo only uses one when you choose it.'
+                ? 'No API keys. A key costs money for every message, so Vecdo only uses one when you choose it, as far as the budget that you set.'
                 : `No accounts of ${AGENT_NAMES[tab]} yet.`}
             </p>
           </SettingsList>
@@ -183,10 +185,25 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             <SettingsHeading title="All API keys" />
             <SettingsList>
               <SettingsRow
-                name="Ask before a task uses a key"
-                detail="Keys cost money, so a task never moves to one by itself. With full permission, one that you gave a key spends up to its monthly limit without asking again."
+                name="Only when you choose it"
+                detail="A task never moves to a key by itself. Vecdo Bot uses only those that you tick in Settings › Vecdo Bot."
+                wrap
                 control={<FixedValue>Always on</FixedValue>}
               />
+              <SettingsRow
+                name="Within its monthly budget"
+                detail="You hear of it at 80%, and at its end the tasks of the key stop at a safe point."
+                wrap
+                control={<FixedValue>Does not ask</FixedValue>}
+              />
+              {accounts.some(({ budget }) => budget === null) && (
+                <SettingsRow
+                  name="Without a budget"
+                  detail="Each task stops and asks before it spends, and again after each $5."
+                  wrap
+                  control={<FixedValue>Asks</FixedValue>}
+                />
+              )}
             </SettingsList>
           </>
         )}
@@ -225,16 +242,19 @@ function AccountRow({
   const [busy, setBusy] = useState<string | null>(null)
   const [sure, setSure] = useState(false)
   const [newKey, setNewKey] = useState<string | null>(null)
+  const [budgeting, setBudgeting] = useState(false)
+  const changeBudget = useRef<HTMLButtonElement>(null)
   const line = lineOf(account, data.chats)
   const week = weekOf(account)
   const status = statusOf(account)
   const key = account.kind === 'key'
   const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove or key
+  // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove, key or budget
   useEffect(() => {
     setSure(false)
     setNewKey(null)
+    setBudgeting(false)
   }, [open])
 
   // Its sign-in, wherever in this window it began. The browser may never come back, so the user can always cancel it.
@@ -276,7 +296,7 @@ function AccountRow({
   return (
     <div className={open ? styles.accountOpen : styles.account}>
       <button ref={head} type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
-        <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
+        <AccountTile account={account} size="medium" />
         <span className={styles.accountText}>
           <span className={styles.accountName}>
             <span className={styles.accountLabel}>{account.label}</span>
@@ -299,10 +319,16 @@ function AccountRow({
             <>
               <span className={styles.bars} aria-hidden>
                 {[0, 1, 2, 3, 4].map((bar) => (
-                  <span key={bar} className={bar < line.bars ? styles.bar : styles.barGone} />
+                  <span
+                    key={bar}
+                    className={bar < line.bars ? (line.low ? styles.barLow : styles.bar) : styles.barGone}
+                  />
                 ))}
               </span>
-              <span className={styles.statusText}>{`${line.left} left`}</span>
+              <span className={line.low ? styles.statusLow : styles.statusText}>
+                {account.budget === null ? 'Asks first' : `${line.left} left`}
+              </span>
+              {isUsedUp(account) && <WarnMark words={usedUpWords()} />}
             </>
           ) : (
             <>
@@ -311,21 +337,48 @@ function AccountRow({
             </>
           )}
         </span>
-        <span className={styles.plan}>{key ? `${line.plan.replace('Up to ', '')}` : line.plan}</span>
+        <span className={styles.plan}>
+          {!key ? line.plan : account.budget === null ? 'No budget' : line.plan.replace('Up to ', '')}
+        </span>
         <Icon src={open ? iconChevronDown : iconNext} size={14} />
       </button>
 
       {!open && whyNot && <div className={styles.failed}>{whyNot}</div>}
       {open && (
         <div className={styles.details}>
-          {detailsOf(account, data.chats, { macOS, home: bridge?.home ?? null }).map((detail) => (
-            <div key={detail.label} className={styles.detail}>
-              <span className={styles.detailLabel}>{detail.label}</span>
-              <span className={detail.code ? styles.detailCode : styles.detailValue} title={detail.value}>
-                {detail.value}
-              </span>
-            </div>
-          ))}
+          {detailsOf(account, data.chats, { macOS, home: bridge?.home ?? null }).map((detail) =>
+            detail.budget && budgeting ? (
+              <div key={detail.label} className={styles.detailOpen}>
+                <span className={styles.detailLabel}>{detail.label}</span>
+                <BudgetField
+                  client={client}
+                  account={account}
+                  onClose={() => {
+                    setBudgeting(false)
+                    // The button is back only after this: the focus stays where the user was.
+                    requestAnimationFrame(() => changeBudget.current?.focus())
+                  }}
+                />
+              </div>
+            ) : (
+              <div key={detail.label} className={styles.detail}>
+                <span className={styles.detailLabel}>{detail.label}</span>
+                <span className={detail.code ? styles.detailCode : styles.detailValue} title={detail.value}>
+                  {detail.value}
+                </span>
+                {detail.budget && (
+                  <Button
+                    ref={changeBudget}
+                    look="secondary"
+                    aria-label={`${account.budget === null ? 'Set a budget' : 'Change the budget'} for ${account.label}`}
+                    onClick={() => setBudgeting(true)}
+                  >
+                    {account.budget === null ? 'Set a budget' : 'Change'}
+                  </Button>
+                )}
+              </div>
+            ),
+          )}
           {newKey !== null && (
             <div className={styles.detail}>
               <span className={styles.detailLabel}>New key</span>

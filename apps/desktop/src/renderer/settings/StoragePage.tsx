@@ -20,6 +20,7 @@ import {
   projectBytes,
   type StorageLine,
   storageLines,
+  unusedDetail,
   unusedTasks,
 } from './storage.ts'
 
@@ -134,8 +135,8 @@ export function StoragePage({
   const all = storage?.projects.flatMap((project) => project.tasks) ?? []
   const built = all.filter(({ busy, built: size }) => !busy && size > 0)
   const builtBytes = built.reduce((sum, { built: size }) => sum + size, 0)
-  const unused = storage ? unusedTasks(storage, data.workspaces, data.chats) : []
-  const unusedBytes = unused.reduce((sum, { bytes }) => sum + bytes, 0)
+  const unused = storage ? unusedTasks(storage, data.workspaces, data.chats) : { tasks: [], open: 0 }
+  const unusedBytes = unused.tasks.reduce((sum, { bytes }) => sum + bytes, 0)
   const backups = storage?.projects.reduce((sum, project) => sum + project.backups + project.history, 0) ?? 0
   // What the engine does not say of one project, it says of none.
   const doubled = storage?.projects.reduce<number | undefined>(
@@ -232,17 +233,13 @@ export function StoragePage({
               />
               <SettingsRow
                 name={`Tasks nobody used for 30 days${unusedBytes > 0 ? ` · ${formatBytes(unusedBytes)}` : ''}`}
-                detail={
-                  unused.length > 0
-                    ? `${unused.length} ${unused.length === 1 ? 'task is' : 'tasks are'} archived: their folders go, their chats, branches and changes stay, and Restore brings them back.`
-                    : 'None. Archived tasks have no folders.'
-                }
+                detail={unusedDetail(unused)}
                 control={button(
                   'unused',
                   'Archive',
                   'unused',
-                  unused.length > 0,
-                  unused.map(({ workspaceId }) => workspaceId),
+                  unused.tasks.length > 0,
+                  unused.tasks.map(({ workspaceId }) => workspaceId),
                 )}
               />
               {storage.copies > 0 && (

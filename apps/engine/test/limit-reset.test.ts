@@ -105,8 +105,8 @@ async function world({
     refusal: { reason: 'limit' as FailureReason, message: 'You have hit your limit' },
     /** What an agent does that is not refused. */
     works: null as ((input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>) | null,
-    /** What every agent was told, by its login, in order. */
-    told: [] as { account: string; text: string; refused: boolean; at: number }[],
+    /** What every agent was told, by its login, in order. `bot`: that of Vecdo Bot itself. */
+    told: [] as { account: string; text: string; refused: boolean; at: number; bot: boolean }[],
   }
   const windowsOf = (label: string): LimitWindow[] =>
     (known.get(label)?.windows ?? []).map((window) =>
@@ -130,7 +130,7 @@ async function world({
     run(input) {
       const { label } = input.account
       const refused = isFull(label, input.model)
-      plan.told.push({ account: label, text: input.text, refused, at: Date.now() })
+      plan.told.push({ account: label, text: input.text, refused, at: Date.now(), bot: input.onlyHub === true })
       let stop = () => {}
       const stopped = new Promise<void>((resolve) => (stop = resolve))
       const events = async function* (): AsyncGenerator<AgentEvent> {
@@ -156,6 +156,8 @@ async function world({
     },
   }
   const held = new Set<string>()
+  // One keychain for all the engines of a test, as on a computer: an API key is still there after a restart.
+  const secrets = memorySecrets()
   const awake: Awake = {
     ...{ hold: (key) => held.add(key), release: (key) => held.delete(key) },
     ...{ refresh: () => {}, close: () => held.clear() },
@@ -167,7 +169,7 @@ async function world({
       join(folder, 'data'),
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard: (command) => command, secrets: memorySecrets(), awake, online: async () => true },
+        ...{ guard: (command) => command, secrets, awake, online: async () => true },
         ...{ goOnRetryMs: retryMs, goOnTickMs: tickMs, startLine: line, accountPauseMs: 20, retryWait: () => 1 },
         checkQueue: { crowded: () => oneByOne && isAtWork() },
       },
@@ -185,6 +187,17 @@ async function world({
   }
   for (const label of known.keys()) await login(label)
   const idOf = (label: string) => ids.get(label) ?? ''
+  /** An API key with this budget for a month, in US dollars, which Vecdo Bot may use only where the user ticks it. */
+  const key = async (label: string, budget: number, ticked = false) => {
+    const id = randomUUID()
+    const secret = `sk-test-${id}`
+    await client.request('account.add', { id, family: 'claude', label, key: { secret, budget } })
+    await client.request('account.check', { id })
+    ids.set(label, id)
+    if (ticked) await client.request('settings.set', { vecdoBot: { keys: [id] } })
+    return id
+  }
+  const nameOf = (id: string) => [...ids].find(([, known]) => known === id)?.[0]
   const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
   if (bot) {
     await client.request('settings.set', { vecdoBot: { logins: [...ids.values()], ...bot } })
@@ -192,9 +205,14 @@ async function world({
     await client.request('bot.switch', { on: true, ...places })
   }
 
-  /** A task of the user with a chat, whose events are read from the engine that runs now. */
-  const task = async (name = 'Login') => {
-    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
+  /**
+   * A task of the user with a chat, whose events are read from the engine that runs now. `of`: the chat that split it off,
+   * or the bot, which started it.
+   */
+  const task = async (name = 'Login', of: { id: string } | 'bot' | null = null) => {
+    const leadChatId = of === 'bot' ? (await client.request('bot.get', {})).chatId : (of?.id ?? null)
+    const made = { id: randomUUID(), projectId: project.id, name, leadChatId }
+    const workspace = await client.request('workspace.create', made)
     const { id } = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
     let events = await collect(client, id)
     const types = () => events.map(({ event }) => event.type)
@@ -209,6 +227,11 @@ async function world({
         client.request('turn.start', { id: randomUUID(), chatId: id, accountId: idOf(account), model, text }),
       started: () => events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : [])),
       waits: () => events.flatMap(({ event }) => (event.type === 'turn.waits' ? [event] : [])),
+      /** From which account to which one it went by itself in a turn. */
+      switched: () =>
+        events.flatMap(({ event }) =>
+          event.type === 'account.switched' ? [[nameOf(event.from), nameOf(event.to)]] : [],
+        ),
       notes: () => events.flatMap(({ event }) => (event.type === 'notice' ? [event] : [])),
       /** Until its agent has done its work. */
       done: () => vi.waitFor(() => expect(types().at(-1)).toBe('turn.finished'), PATIENTLY),
@@ -228,8 +251,19 @@ async function world({
     client = await connect(engine)
   }
   return {
-    ...{ clock, plan, known, held, login, idOf, project, task, restart, file: join(folder, 'data', 'data.db') },
+    ...{ clock, plan, known, held, login, key, idOf, project, task, restart, file: join(folder, 'data', 'data.db') },
     client: (): EngineClient => client,
+    /** With which accounts the agents of tasks began, in order. */
+    ran: () => plan.told.flatMap(({ account, bot: ofBot }) => (ofBot ? [] : [account])),
+    /** What was spent with an API key in this month, in US dollars. */
+    spentOf: async (label: string) =>
+      (await client.request('account.list', {})).find(({ id }) => id === ids.get(label))?.spent,
+    /** Pauses everything, once what works has ended its step, and goes on with all of it. */
+    resumesAll: async (chats: { types: () => string[] }[]) => {
+      await client.request('pause.start', { id: randomUUID(), chatIds: null })
+      for (const { types } of chats) await vi.waitFor(() => expect(types().at(-1)).toBe('turn.paused'), PATIENTLY)
+      return client.request('pause.resume', { id: randomUUID(), chatIds: null })
+    },
     /** The login that has this window from now on, as its provider and its CLI say it. */
     becomes: (label: string, change: Partial<Login>) =>
       void known.set(label, { ...known.get(label), ...change } as Login),
@@ -851,6 +885,24 @@ test('with another login allowed, it goes on with the one that resets first, and
   expect(plan.told.map(({ account }) => account)).toEqual(['Saya', 'YEC', 'Saya'])
 })
 
+test('a task of the bot goes on with the ticked login that resets first, whose CLI nobody has asked since', async () => {
+  const now = Date.now()
+  const logins = {
+    Saya: { windows: [session(100, now + 6 * HOUR)] },
+    YEC: { windows: [session(100, now + 3 * HOUR)] },
+  }
+  const { task, clock, client, idOf } = await world({ logins, bot: {} })
+  const chat = await task()
+  await client().request('bot.hand', { workspaceId: chat.workspaceId, to: true })
+  await chat.say()
+  await chat.stands()
+  expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('YEC'), until: now + 3 * HOUR }])
+  clock.ahead += 3 * HOUR + MINUTE
+  await chat.done()
+  expect(chat.waits()).toHaveLength(1)
+  expect(chat.started().at(-1)).toMatchObject({ accountId: idOf('YEC'), text: CONTINUE })
+})
+
 test('it never goes on with an API key or a login that the user did not allow', async () => {
   const now = Date.now()
   const { task, client, plan, idOf, becomes } = await world({
@@ -1008,3 +1060,222 @@ test('what the user took back while it waited is not done again, and the agent h
   await chat.done()
   expect(plan.told.at(-1)?.text).toContain(UNDONE.trim().slice(0, 60))
 })
+
+// An API key costs money, as far as the budget that the user gave it for a month. At a limit, after a restart and after
+// Resume it is used by itself only where they said so, and never past that budget.
+
+/** Agents whose steps cost so much each, for so many steps, and that work then until they are stopped. */
+const costs = (usd: number, steps = Number.POSITIVE_INFINITY) =>
+  async function* (_: TurnInput, stopped: Promise<void>): AsyncGenerator<AgentEvent> {
+    let over = false
+    void stopped.then(() => (over = true))
+    for (let step = 1; step <= steps && !over; step++) {
+      yield { type: 'text.delta', text: `Step ${step}. ` }
+      yield { type: 'cost', usd }
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    await stopped
+    yield { type: 'turn.failed', reason: 'other', message: 'Stopped' }
+  }
+
+test.each([
+  ['of the user, who lets another account take over', { settings: { autoSwitch: true } }, false],
+  ['that the user handed to Vecdo Bot', { bot: {} }, false],
+  ['that Vecdo Bot started', { bot: {} }, true],
+])(
+  'at the limit of a login a key is never taken in its place, also a ticked one, in a task %s',
+  async (_, how, ours) => {
+    const until = Date.now() + 3 * HOUR
+    const { task, key, client, clock, ran, idOf, restart, spentOf } = await world({
+      ...{ logins: { Saya: { windows: [session(100, until)] } }, ...how },
+    })
+    await key('Paid', 50, 'bot' in how)
+    const chat = await task('Login', ours ? 'bot' : null)
+    if ('bot' in how && !ours) await client().request('bot.hand', { workspaceId: chat.workspaceId, to: true })
+    await chat.say()
+    await chat.stands()
+    const waits = { type: 'turn.waits', accountId: idOf('Saya'), until }
+    expect(chat.waits()).toEqual([waits])
+    // Nor when the user pauses it and lets it go on while the limit lasts, nor when the engine starts again.
+    const chatIds = [chat.id]
+    await client().request('pause.start', { id: randomUUID(), chatIds })
+    await vi.waitFor(() => expect(chat.types().at(-1)).toBe('turn.paused'), PATIENTLY)
+    await client().request('pause.resume', { id: randomUUID(), chatIds })
+    await vi.waitFor(() => expect(chat.waits()).toHaveLength(2), PATIENTLY)
+    await restart()
+    await chat.follow()
+    await settled()
+    expect(chat.waits()).toEqual([waits, waits])
+    clock.ahead += 3 * HOUR + MINUTE
+    await chat.done()
+    expect(ran()).toEqual(['Saya', 'Saya', 'Saya'])
+    expect(chat.switched()).toEqual([])
+    expect(await spentOf('Paid')).toBe(0)
+  },
+)
+
+test('once the user turned that on, a task of the bot goes on with a ticked key at the limit, and after its budget with the login again', async () => {
+  const until = Date.now() + 3 * HOUR
+  const { task, key, client, clock, plan, idOf, spentOf } = await world({
+    logins: { Saya: { windows: [session(100, until)] } },
+    bot: { keysAtLimit: true },
+  })
+  const paid = await key('Paid', 5, true)
+  plan.works = costs(2)
+  const chat = await task('Login', 'bot')
+  await chat.say()
+  await chat.stands()
+  expect(chat.switched()).toEqual([['Saya', 'Paid']])
+  expect(await spentOf('Paid')).toBe(4)
+  // What it waits for now is the login, and not more money: also with a larger budget it does not go back to the key.
+  expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until }])
+  await client().request('account.change', { id: paid, budget: 50 })
+  await settled()
+  expect(chat.started()).toHaveLength(1)
+  clock.ahead += 3 * HOUR + MINUTE
+  plan.works = null
+  await chat.done()
+  expect(chat.started().at(-1)).toMatchObject({ accountId: idOf('Saya'), text: CONTINUE })
+  expect(chat.notes().at(-1)?.text).toBe(
+    'Saya has something left again, so this chat goes on with it and spends nothing more with "Paid".',
+  )
+  expect(await spentOf('Paid')).toBe(4)
+})
+
+test('what the budget of a key ended waits for a login only where another account may take over, and else for the user', async () => {
+  const until = Date.now() + 3 * HOUR
+  const { task, key, client, clock, plan, idOf, restart, spentOf } = await world({
+    logins: { Saya: { windows: [session(100, until)] } },
+  })
+  const paid = await key('Paid', 5)
+  plan.works = costs(2)
+  const chat = await task()
+  await chat.say('Build the login', 'Paid')
+  await chat.stands()
+  const why =
+    'This chat does not go on by itself, because the budget of "Paid" for this month is used up. Set a higher one in Settings › Accounts or choose another account, then press Continue.'
+  expect(chat.notes().at(-1)).toEqual({ type: 'notice', text: why, needsYou: true, stays: true })
+  expect(chat.waits()).toEqual([])
+
+  // The same with another account allowed: it is the login that it waits for, and it says so.
+  await client().request('settings.set', { autoSwitch: true })
+  const other = await task('Other')
+  await client().request('account.change', { id: paid, budget: 9 })
+  await other.say('Build the search', 'Paid')
+  await other.stands()
+  expect(other.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until }])
+  const spent = await spentOf('Paid')
+  expect(spent).toBeLessThanOrEqual(9)
+  // Turned off again, nobody is left to wait for. The first one was told already.
+  await client().request('settings.set', { autoSwitch: false })
+  await vi.waitFor(() => expect(other.notes().at(-1)).toMatchObject({ text: why, needsYou: true }), PATIENTLY)
+
+  // Not in the next month either, in which the key has its whole budget again, nor after a restart then.
+  plan.works = null
+  await restart(() => (clock.ahead += 32 * DAY))
+  for (const { follow } of [chat, other]) await follow()
+  await settled()
+  expect(await spentOf('Paid')).toBe(0)
+  for (const { started, notes } of [chat, other]) {
+    expect(started()).toHaveLength(1)
+    expect(notes().filter(({ needsYou }) => needsYou)).toHaveLength(1)
+  }
+  await chat.say(CONTINUE, 'Paid')
+  await chat.done()
+  expect(chat.started().at(-1)).toMatchObject({ accountId: paid })
+})
+
+test.each(['the engine starts again', 'everything is resumed'])(
+  'in a task that Vecdo Bot started a key without a tick is not used by itself when %s',
+  async (when) => {
+    const { task, key, client, plan, ran, restart, resumesAll, spentOf } = await world({
+      logins: { Saya: { windows: [session(10, Date.now() + 3 * HOUR)] } },
+      bot: {},
+    })
+    await key('Paid', 50, true)
+    plan.works = costs(1, 1)
+    const ours = await task('Ours', 'bot')
+    // What it split off is the bot's too. The third one the user handed over themselves, with the key on which it is.
+    const chats = [ours, await task('Part', ours), await task('Theirs')]
+    const [, , theirs] = chats
+    await client().request('bot.hand', { workspaceId: theirs?.workspaceId ?? '', to: true })
+    for (const { say, types } of chats) {
+      await say('Build it', 'Paid')
+      await vi.waitFor(() => expect(types()).toContain('cost'), PATIENTLY)
+    }
+    await client().request('settings.set', { vecdoBot: { keys: [] } })
+    const before = ran().length
+    if (when === 'everything is resumed') {
+      const resuming = resumesAll(chats)
+      await vi.waitFor(() => expect(chats.every(({ types }) => types().at(-1) === 'turn.paused')).toBe(true), PATIENTLY)
+      plan.works = null
+      expect(await resuming).toMatchObject({ failed: [] })
+    } else {
+      await restart(() => (plan.works = null))
+      for (const { follow } of chats) await follow()
+    }
+    for (const { done } of chats) await done()
+    expect(ran().slice(before).toSorted()).toEqual(['Paid', 'Saya', 'Saya'])
+    expect((await client().request('chat.list', {})).find(({ id }) => id === theirs?.id)?.lastTurn?.accountId).toBe(
+      theirs?.started()[0]?.accountId,
+    )
+    expect(await spentOf('Paid')).toBe(3)
+
+    // Their own message goes on with it all the same: it is theirs to spend.
+    plan.works = null
+    await ours.say(CONTINUE, 'Paid')
+    await ours.done()
+    expect(ran().at(-1)).toBe('Paid')
+  },
+)
+
+test('a key without a tick, and no login with anything left: the task of the bot waits for the login', async () => {
+  const until = Date.now() + 3 * HOUR
+  const { task, key, client, clock, plan, ran, restart, idOf, spentOf } = await world({
+    logins: { Saya: { windows: [session(100, until)] } },
+    bot: {},
+  })
+  await key('Paid', 50, true)
+  plan.works = costs(1, 1)
+  const chat = await task('Ours', 'bot')
+  await chat.say('Build it', 'Paid')
+  await vi.waitFor(() => expect(chat.types()).toContain('cost'), PATIENTLY)
+  await client().request('settings.set', { vecdoBot: { keys: [] } })
+  await restart(() => (plan.works = null))
+  await chat.follow()
+  await chat.stands()
+  expect(chat.waits().at(-1)).toEqual({ type: 'turn.waits', accountId: idOf('Saya'), until })
+  clock.ahead += 3 * HOUR + MINUTE
+  await chat.done()
+  expect(chat.started().at(-1)).toMatchObject({ accountId: idOf('Saya') })
+  expect(ran()).toEqual(['Paid', 'Saya'])
+  expect(await spentOf('Paid')).toBe(1)
+})
+
+test.each(['the engine starts again', 'everything is resumed'])(
+  'many tasks that go on with one key when %s never pass its budget together',
+  async (when) => {
+    const { task, key, plan, restart, resumesAll, spentOf } = await world()
+    await key('Paid', 20)
+    plan.works = costs(1, 1)
+    const chats = [await task('One'), await task('Two'), await task('Three'), await task('Four')]
+    for (const { say, types } of chats) {
+      await say('Build it', 'Paid')
+      await vi.waitFor(() => expect(types()).toContain('cost'), PATIENTLY)
+    }
+    expect(await spentOf('Paid')).toBe(4)
+    // From here on none of them ends before the budget does.
+    if (when === 'everything is resumed') {
+      plan.works = costs(1)
+      expect(await resumesAll(chats)).toMatchObject({ failed: [], keys: [] })
+    } else {
+      await restart(() => (plan.works = costs(1)))
+      for (const { follow } of chats) await follow()
+    }
+    for (const { stands } of chats) await stands()
+    const spent = await spentOf('Paid')
+    expect(spent).toBeLessThanOrEqual(20)
+    expect(spent).toBeGreaterThanOrEqual(14)
+    for (const { notes } of chats) expect(notes().at(-1)?.text).toContain('is used up. Set a higher one')
+  },
+)

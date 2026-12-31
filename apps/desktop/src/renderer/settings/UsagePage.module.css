@@ -270,8 +270,9 @@ button.row:hover {
   flex: 0 1 220px;
 }
 
+/* A name gives way in a narrow window, and never what something cost. */
 .who {
-  flex: 0 0 168px;
+  flex: 0 1 168px;
   display: flex;
   flex-direction: column;
   min-width: 0;

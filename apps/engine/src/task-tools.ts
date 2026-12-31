@@ -11,7 +11,9 @@ import {
   Effort,
   FAMILY_NAMES,
   isPaused,
+  isUsedUp,
   leftNow,
+  leftOfBudget,
   methods,
   type Params,
   type Project,
@@ -74,7 +76,7 @@ import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
 import { shortId } from './vecdo-bot-lines.ts'
 import { isOwners, ownersWords } from './vecdo-bot-owner.ts'
-import { accessOf, agentsMore, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
+import { accessOf, agentsMore, botRules, closedFor, goesOnWith, keySplitOff } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { ownWords } from './whose-words.ts'
 import { jobbed } from './windows-helper.ts'
@@ -804,7 +806,12 @@ export class TaskTools {
         const standard = models.find((model) => model.isDefault) ?? models[0]
         const kind = account.kind === 'key' ? 'API key, costs money' : 'login'
         const { left: percent, sure } = leftNow(account, standard?.id ?? null)
-        const left = percent === null ? '' : `, ${sure ? '' : 'at the last check '}${Math.round(percent)}% left`
+        const budget = leftOfBudget(account)
+        const left = budget
+          ? `, ${budget} left of its budget for this month`
+          : percent === null
+            ? ''
+            : `, ${sure ? '' : 'at the last check '}${Math.round(percent)}% left`
         const paused = isPaused(account)
           ? ', paused by the user: nothing starts on it by itself, and you cannot start anything on it'
           : ''
@@ -823,7 +830,7 @@ export class TaskTools {
       caller,
       `Start a new task with ${plan.account.label} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''}`,
       `"${plan.name}" in ${plan.project.name}${where}:\n\n${text}`,
-      { reach: WITHIN, fate: this.#startFate(caller, [plan]) },
+      { reach: WITHIN, spends: this.#keysOf(caller, [plan]).length > 0, fate: this.#startFate(caller, [plan]) },
     )
     return `${await this.#begin(caller, plan, text)} ${this.#tells(caller)}`
   }
@@ -857,11 +864,14 @@ export class TaskTools {
         `${n + 1}. "${plan.name}", ${plan.account.label} · ${plan.modelName}: ${asked[n]?.task.split('\n')[0]}`,
     )
     const [first] = plans
+    // Named in the question itself, so that a yes to tasks with logins never counts for a key.
+    const keys = this.#keysOf(caller, plans)
+    const withKeys = keys.length > 0 ? ` with ${keys.join(' and ')}` : ''
     await this.#allow(
       caller,
-      `Start ${plans.length} tasks${first ? ` in ${first.project.name}` : ''}`,
+      `Start ${plans.length} tasks${first ? ` in ${first.project.name}` : ''}${withKeys}`,
       `${lines.join('\n')}${from ? `\n\nEach on a branch from ${from}.` : ''}`,
-      { reach: WITHIN, fate: this.#startFate(caller, plans) },
+      { reach: WITHIN, spends: keys.length > 0, fate: this.#startFate(caller, plans) },
     )
     const started: string[] = []
     for (const [n, plan] of plans.entries()) started.push(await this.#begin(caller, plan, texts[n] ?? ''))
@@ -939,11 +949,29 @@ export class TaskTools {
     return this.#bot.leads(turn.chatId)
   }
 
-  /** Throws when a task of Vecdo Bot names a login that the user did not tick for the bot, or one that is kept. */
+  /**
+   * Throws when a task of Vecdo Bot names a login that the user did not tick for the bot, or one that is kept, or an API
+   * key that it does not work with itself: which key is spent, its agent never chooses, whatever is ticked.
+   */
   #ledMayUse(caller: Caller, account: Account, model: string): void {
-    const closed = this.#isLed(caller) && closedFor(account, model, botRules(this.#store))
+    if (!this.#isLed(caller)) return
+    const closed = this.#choosesKey(caller, account)
+      ? 'is an API key, which costs money, so only the user chooses it'
+      : closedFor(account, model, botRules(this.#store))
     if (closed)
       throw new Refused(`${account.label} ${closed}, and Vecdo Bot leads this task. Name another login, or none.`)
+  }
+
+  /** Whether an account is an API key that the user did not choose for the task that asks. */
+  #choosesKey(caller: Caller, { id, kind }: Account): boolean {
+    const { accountId } = this.#store.findTurn(caller.turn.id) ?? caller.turn
+    return kind === 'key' && id !== accountId
+  }
+
+  /** The API keys that new tasks would work with and that the task which asks for them does not, by their names. */
+  #keysOf(caller: Caller, plans: readonly Plan[]): string[] {
+    const keys = plans.flatMap(({ account }) => (this.#choosesKey(caller, account) ? [account.label] : []))
+    return [...new Set(keys)]
   }
 
   /** Whether this chat hears when a task that it started finishes, asks or fails, as it is now. */
@@ -976,6 +1004,8 @@ export class TaskTools {
         this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: name })
         this.#gate?.spreads(caller.turn.chatId, chatId)
         if (free) this.#bot.noteAction('start', `A task of it started "${name}" in ${project.name}.`, chatId)
+        if (account.kind === 'key')
+          this.#store.setKeyCame(chatId, account.id, keySplitOff(this.#store, caller.turn.chatId, account.id))
         this.#runner.start({ id: randomUUID(), chatId, accountId: account.id, model, effort, text }, 'task')
       } catch (error) {
         // Nothing has worked in it, so nothing is lost with it.
@@ -1080,7 +1110,7 @@ export class TaskTools {
   /** Whether an account starts nothing now: it was removed or paused, or its limits are known to be used up. */
   #cannotWork(caller: Caller, account: Account, model: string): boolean {
     if (this.#isLed(caller)) return closedFor(account, model, botRules(this.#store)) !== null
-    if (account.removedAt !== null || isPaused(account)) return true
+    if (account.removedAt !== null || isPaused(account) || isUsedUp(account)) return true
     const { left, sure } = leftNow(account, model)
     return account.kind === 'login' && sure && left === 0
   }
@@ -1524,16 +1554,18 @@ export class TaskTools {
    * Asks the user, unless they have allowed the same for this task or for good in this project, or gave the project Full
    * access. `alsoFull`: not even then, like when a task of Vecdo Bot reaches beyond what the bot leads, so that nothing
    * gets further through a project with Full access than through the bot itself. `reach`: whether Vecdo Bot may allow
-   * it, because it stays within the tasks that it leads; without it, it reaches beyond them. `fate`: what becomes of it
-   * with full permission (full-permission-own.ts), where it runs unless it says else.
+   * it, because it stays within the tasks that it leads; without it, it reaches beyond them. `spends`: it chooses an API
+   * key, which neither Full access nor a bypass of all permissions answers. `fate`: what becomes of it with full
+   * permission (full-permission-own.ts), where it runs unless it says else.
    */
   async #allow(
     caller: Caller,
     title: string,
     detail: string,
-    { alsoFull = false, reach = BEYOND, fate = OF_VECDO }: { alsoFull?: boolean; reach?: Judged; fate?: Fate } = {},
+    how: { alsoFull?: boolean; spends?: boolean; reach?: Judged; fate?: Fate } = {},
   ): Promise<void> {
-    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach, fate })
+    const about = { reach: BEYOND, fate: OF_VECDO, ...how }
+    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, about)
     if (!permission.allowed) throw new Refused(permission.message)
     caller.used?.push(...(permission.used ?? []))
   }
@@ -1553,11 +1585,8 @@ export class TaskTools {
 
   /** The same of new tasks, by the worst of them. The key that the user chose for this task is not a choice of its agent. */
   #startFate(caller: Caller, plans: readonly Plan[]): Fate {
-    const { accountId } = this.#store.findTurn(caller.turn.id) ?? caller.turn
     const fates = plans.map(({ account, project }) =>
-      this.#handsOn(caller, {
-        ...{ key: account.kind === 'key' && account.id !== accountId, unguarded: project.access === 'full' },
-      }),
+      this.#handsOn(caller, { key: this.#choosesKey(caller, account), unguarded: project.access === 'full' }),
     )
     return fates.find(({ does }) => does === 'critical') ?? OF_VECDO
   }

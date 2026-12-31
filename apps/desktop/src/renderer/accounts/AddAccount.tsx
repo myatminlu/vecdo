@@ -13,7 +13,7 @@ import { MEANT_MS } from '../voice/presses.ts'
 import { theKeychain, thisComputer } from '../where.ts'
 import styles from './AddAccount.module.css'
 import { connectLogin } from './connect.ts'
-import { signInsToOffer } from './plan.ts'
+import { FIRST_BUDGET, signInsToOffer, typedBudget } from './plan.ts'
 import { SignInCode, WaitingText } from './SigningIn.tsx'
 import { cancelSignIn, NEEDS, runSignIn, useSignIns } from './sign-ins.ts'
 
@@ -66,7 +66,7 @@ export function AddAccount({
   const [kind, setKind] = useState<Kind>(start)
   const [name, setName] = useState('')
   const [secret, setSecret] = useState('')
-  const [budget, setBudget] = useState('20')
+  const [budget, setBudget] = useState(String(FIRST_BUDGET))
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   // One id per choice kind, kept while the dialog stays open so retrying after a failure adds nothing twice.
@@ -116,9 +116,9 @@ export function AddAccount({
     setProblem(null)
     try {
       if (kind === 'key') {
-        const usd = Number(budget)
+        const usd = typedBudget(budget)
         if (!secret.trim()) return setProblem('Paste the key.')
-        if (!(usd > 0)) return setProblem('Say how much it may spend in a month, in US dollars.')
+        if (usd === null) return setProblem('Say how much it may spend in a month, in US dollars.')
         setBusy('Adding the key…')
         await client.request('account.add', {
           ...{ id: idFor('key'), family: 'claude', label: label || 'API key' },
@@ -210,7 +210,7 @@ export function AddAccount({
               </span>
             </label>
             <label className={styles.field}>
-              <span className={styles.label}>Up to, a month</span>
+              <span className={styles.label}>Monthly budget</span>
               <span className={`${styles.input} ${styles.budget}`}>
                 <span className={styles.dollar}>$</span>
                 <input
@@ -227,7 +227,7 @@ export function AddAccount({
           {signIn ? (
             <WaitingText signIn={signIn} family={familyOf(kind)} />
           ) : kind === 'key' ? (
-            `The key goes into ${theKeychain()} on ${thisComputer()}. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends. With full permission it asks only when the monthly limit is used up.`
+            `The key goes into ${theKeychain()} on ${thisComputer()}, and Vecdo only uses it when you choose it. Its tasks spend up to this budget without asking, then they stop at a safe point.`
           ) : (
             <>
               {kind === 'antigravity'
