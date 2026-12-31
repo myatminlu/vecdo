@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { FULL_PERMISSION_RISK, STILL_GUARDED } from '@vecdo/protocol'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import {
   accountOf,
   app,
@@ -101,6 +101,24 @@ test('nobody has full permission who did not choose it, and its risk is read bef
     { askBefore, fullPermission: true, answerAfter: 15, cliSetupDone: true },
   ])
   expect(done).toHaveBeenCalledOnce()
+})
+
+test('what the chosen one means comes into sight with the press, also where it would stand under the buttons', async () => {
+  const seen: string[] = []
+  const { scrollIntoView } = Element.prototype
+  Element.prototype.scrollIntoView = function () {
+    seen.push(this.textContent ?? '')
+  }
+  onTestFinished(() => {
+    Element.prototype.scrollIntoView = scrollIntoView
+  })
+  const { press, tick } = await setup({ signedIn })
+  await toPermission({ press })
+  expect(seen).toEqual([])
+  await tick('Full permission')
+  expect(seen).toEqual([expect.stringContaining(FULL_PERMISSION_RISK.text)])
+  await tick('Ask me first')
+  expect(seen).toEqual([expect.anything(), expect.stringContaining('Deletes files or data')])
 })
 
 test('what was said of it before counts, and an engine that does not know it asks as it always did', async () => {

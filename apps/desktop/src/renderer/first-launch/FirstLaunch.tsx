@@ -2,6 +2,7 @@ import type { EngineClient } from '@vecdo/client'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { dropConnect, useConnect } from '../accounts/connecting.ts'
 import { Mark } from '../appearance/Brand.tsx'
+import { lessMotion } from '../appearance/prefs.ts'
 import iconCheck from '../assets/icon-check.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
@@ -87,6 +88,9 @@ export function FirstLaunch({
   /** The user went on from where they found it when they came back. */
   const [moved, setMoved] = useState(false)
   const starting = useRef(false)
+  /** The answer to the last question, with what it means, and whether a press just changed it. */
+  const answer = useRef<HTMLDivElement>(null)
+  const answered = useRef(false)
 
   const { settings } = here
   // Neither is chosen beforehand, so that nobody has full permission who did not say so. What was said before counts, and
@@ -112,6 +116,13 @@ export function FirstLaunch({
     setStep((last) => stepNow(last, { account: isConnected, chosen: kept?.chosen != null }))
     setMode('steps')
   }, [mode, kept, knowsLogins, knowsProjects, logins, projects, lacksGit, isConnected])
+
+  // What the chosen one means stands below it, and in a low window under the buttons: it has to be read before Start.
+  useEffect(() => {
+    if (!said || !answered.current) return
+    answered.current = false
+    answer.current?.scrollIntoView?.({ block: 'nearest', behavior: lessMotion() ? 'auto' : 'smooth' })
+  }, [said])
 
   /** It is over, so nothing is kept of it any more. */
   const over = useRef(false)
@@ -172,16 +183,19 @@ export function FirstLaunch({
       ? { label: 'Choose one of the two', disabled: true, onPress: () => {} }
       : { label: starts ? 'Starting…' : 'Start', disabled: !settings || starts, onPress: start }
   const howMuch = (
-    <HowMuch
-      settings={settings}
-      way={way}
-      askBefore={askBefore}
-      onWay={(next) => {
-        setMoved(true)
-        setSaid(next)
-      }}
-      onAskBefore={setAsks}
-    />
+    <div ref={answer} className={styles.howMuch}>
+      <HowMuch
+        settings={settings}
+        way={way}
+        askBefore={askBefore}
+        onWay={(next) => {
+          answered.current = true
+          setMoved(true)
+          setSaid(next)
+        }}
+        onAskBefore={setAsks}
+      />
+    </div>
   )
 
   if (mode === 'looks')

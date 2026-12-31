@@ -128,6 +128,14 @@
   margin: -6px 0 6px;
 }
 
+/* The answer to the last question with what it means, which stays above the buttons when it is brought into sight. */
+.howMuch {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  scroll-margin: 14px 0 74px;
+}
+
 /* The way on is always in sight, also in a low window, whatever stands above it. */
 .foot {
   position: sticky;
