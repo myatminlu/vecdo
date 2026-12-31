@@ -2,9 +2,10 @@ import { type Stats, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { setBy } from './line-forms.ts'
+import { callsOf } from './line-runs.ts'
 import { isStarter, startedBy } from './line-starts.ts'
 import { isInside } from './platform.ts'
-import { type Call, callsIn, programOf } from './shell.ts'
+import { type Call, programOf } from './shell.ts'
 
 // Which files the names in a command line mean, and those in the code that it runs, for its reader (line-files.ts). By the
 // words alone, letter by letter and whatever stands around them, and each file that such a word can mean: one too many is
@@ -39,6 +40,8 @@ const RUN = new Set([
   ...['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.py', '.rb', '.pl', '.php', '.lua', '.sh'],
   ...['.bash', '.zsh', '.command', '.ps1', '.psm1', '.bat', '.cmd', '.sql'],
 ])
+/** Whether a name is that of such a file. */
+export const isScript = (name: string): boolean => RUN.has(extname(name))
 /** What a language puts after the name of a module that is written without an ending. */
 const ENDINGS = [
   ...['.ts', '.js', '.mjs', '.cjs', '.tsx', '.jsx', '.mts', '.cts', '.py'],
@@ -78,7 +81,7 @@ export function namedByCalls(
     if (!runsByName(own)) continue
     search.names(own.join('\n'), places[0] ?? '.')
     // With code in the line, like after -c, the reader sees itself what it runs.
-    const script = own.some((word) => CODE.has(word)) ? undefined : own.find((word) => RUN.has(extname(word)))
+    const script = own.some((word) => CODE.has(word)) ? undefined : own.find(isScript)
     if (script === undefined) continue
     for (const place of places) search.look(resolve(place, script), true)
     const name = basename(script)
@@ -91,10 +94,16 @@ export function namedByCalls(
 export const USUAL: ReadonlyMap<string, readonly string[]> = new Map([
   ['make', ['Makefile', 'makefile', 'GNUmakefile']],
   ['just', ['justfile', 'Justfile', '.justfile']],
-  ['rake', ['Rakefile', 'rakefile']],
-  ['task', ['Taskfile.yml', 'Taskfile.yaml']],
+  ['rake', ['Rakefile', 'rakefile', 'Rakefile.rb', 'rakefile.rb']],
+  [
+    'task',
+    ['Taskfile', 'taskfile'].flatMap((name) => ['.yml', '.yaml', '.dist.yml', '.dist.yaml'].map((end) => name + end)),
+  ],
   ['docker', ['Dockerfile', 'compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']],
 ])
+
+/** Those of the programs that also look for theirs in the folders above. */
+const LOOKS_ABOVE = new Set(['just', 'rake', 'task'])
 
 /**
  * Those of them that are there for some commands, each once where the disk does not tell capitals from small letters. Of
@@ -106,15 +115,21 @@ export function usualFiles(
   places: readonly string[],
 ): string[] {
   const found = new Map<string, string>()
+  const done = new Set<string>()
+  const inText = new Set(wordsIn(text, true))
+  const ofText = [...USUAL.keys()].filter((name) => inText.has(name))
   for (const words of commands) {
     const { words: own } = startedBy(words)
     const [program = ''] = own
     // One with an option that Vecdo does not know may start each of its words.
     const named = isStarter(program) ? own.map(programOf) : [programOf(program)]
-    const spoken = hasValue(program) ? wordsIn(text, true).filter((word) => USUAL.has(word)) : named
+    const spoken = hasValue(program) ? ofText : named
     for (const name of new Set(spoken)) {
       if (name === 'docker' && !own.some((word) => word === 'build' || word === 'compose')) continue
-      for (const path of (USUAL.get(name) ?? []).flatMap((file) => places.map((place) => join(place, file)))) {
+      const files = done.has(name) ? [] : (USUAL.get(name) ?? [])
+      done.add(name)
+      const folders = LOOKS_ABOVE.has(name) ? places.flatMap((place) => nearest(place, files)) : places
+      for (const path of files.flatMap((file) => folders.map((folder) => join(folder, file)))) {
         const stat = statOf(path)
         const same = `${stat?.dev} ${stat?.ino}`
         if (stat && !found.has(same)) found.set(same, path)
@@ -138,12 +153,7 @@ export function callsOfScript(text: string, path: string, by?: RunBy): Call[] | 
   const [first = ''] = text.split('\n')
   const program = first.startsWith('#!') ? first.split(' ').slice(0, 2) : null
   const isOfShell = program?.some((word) => word.endsWith('sh')) ?? by !== undefined
-  if (by !== 'shell' && !isOfShell && !OF_SH.has(extname(path))) return []
-  try {
-    return callsIn(text)
-  } catch {
-    return null
-  }
+  return by !== 'shell' && !isOfShell && !OF_SH.has(extname(path)) ? [] : callsOf(text)
 }
 
 /**
@@ -284,11 +294,33 @@ export class Search {
   }
 }
 
+/** No system opens a longer name, and nobody writes one with more folders. */
+const LONGEST = { letters: 4_096, folders: 100 }
+
+/** Whether a name is so long that it is looked for nowhere. Each of its ends would be one more, as long as itself. */
+export const isEndless = (word: string): boolean =>
+  word.length > LONGEST.letters || word.split('/').length > LONGEST.folders
+
 /** A name, and what is left of it without its first folders: a value may stand there, as in $HERE/lib/a.sh. */
-function endsOf(word: string): string[] {
+export function endsOf(word: string): string[] {
+  if (isEndless(word)) return []
   const parts = word.split('/')
   return parts.map((_, first) => parts.slice(first).join('/')).filter(Boolean)
 }
+
+/** The nearest folder at or above one that has something in it which is called so, like a package.json. */
+export function nearest(folder: string, names: readonly string[]): string[] {
+  for (let at = folder; ; at = dirname(at)) {
+    if (names.some((name) => statOf(join(at, name)))) return [at]
+    if (dirname(at) === at) return []
+  }
+}
+
+/** Files by which package managers and the like work in a folder. */
+const OF_WORKSPACES = ['package.json', 'project.json', 'turbo.json', 'nx.json', 'lerna.json', 'pnpm-workspace.yaml']
+
+/** The folder from which a package manager works that starts in one: that one, or the nearest above it. */
+export const nearestPackage = (folder: string): string[] => nearest(folder, OF_WORKSPACES)
 
 /** What a name means wherever it is said: a whole path, or one in the home folder, like ~/a.sh and $HOME/a.sh. */
 export function wholeNames(word: string): string[] {
@@ -347,6 +379,8 @@ export function saysOf(
     [...places.map((place) => resolve(place, name)), ...wholeNames(name)].some((path) => statOf(path)?.isFile())
   if (READS_IN.has(program)) {
     const [name = ''] = rest
+    // Each file that a value makes of it is looked for by itself (line-brought.ts).
+    if (hasValue(name)) return { says: 'seen', name }
     return { says: shown.has(basename(name)) ? 'code' : isThere(name) ? 'program' : 'nowhere', name }
   }
   const says = (): Says => {

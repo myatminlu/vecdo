@@ -699,9 +699,12 @@ function awkPrints(args: readonly string[], literal: Call['literal']): boolean {
 }
 const AWK_DOES = ['|', '>', '<', '`', '@', 'system', 'getline', 'close', 'ENVIRON', 'PROCINFO', 'include', 'load']
 
+/** The longest line that is looked at here, so that one which is made to take long holds nothing up. */
+const LONGEST = 16_000
+
 /** Whether a whole line only looks: every command of it, also those in $( … ), is on the list. */
 export function onlyLooks(line: string, dialect: Dialect = 'sh'): boolean {
-  if (dialect !== 'sh') return false
+  if (dialect !== 'sh' || line.length > LONGEST) return false
   try {
     const calls = callsIn(line, dialect)
     const values = valuesOf(calls)

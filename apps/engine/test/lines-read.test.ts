@@ -8,7 +8,7 @@ import type { AgentAdapter } from '../src/adapter.ts'
 import { fateOf } from '../src/full-permission.ts'
 import { FOUND } from '../src/line-asks.ts'
 import { DOES } from '../src/line-reader-words.ts'
-import { LinesRead, type LineToLookAt, languageOf, startsIn, withFound } from '../src/lines-read.ts'
+import { asRead, LinesRead, type LineToLookAt, languageOf, startsIn } from '../src/lines-read.ts'
 import { type Concern, concernsOf, MERGE_PULL, UNREADABLE } from '../src/policy.ts'
 import type { Dialect } from '../src/shell.ts'
 import { Store } from '../src/store.ts'
@@ -196,13 +196,29 @@ test('what they find stands in the place of a doubt alone, and beside all else',
   const merge: Concern = { category: 'push', title: MERGE_PULL }
   const own: Concern = { category: 'push', title: 'Push?', own: true }
   const finds: Concern = { category: 'spend', title: FOUND.money.title }
+  const none = { finds, passes: new Map(), whole: false }
   const of = (open: Concern[], stays: [Concern, string][] = []) =>
-    withFound([merge, doubt, own], { open, stays: new Map(stays) }, finds)
+    asRead([merge, doubt, own], { open, stays: new Map(stays) }, none).concerns
   expect(of([merge, doubt])).toEqual([merge, own, finds])
   // What nobody is asked about is no question that they answered.
   expect(of([merge])).toEqual([merge, doubt, own, finds])
   // What the user keeps for themselves stays, however sure anybody is.
   expect(of([merge, doubt], [[doubt, 'You keep it.']])).toEqual([merge, doubt, own, finds])
+})
+
+test('once they read all of it, nobody is told any more to write it in plainer words', () => {
+  const there: Concern = { category: 'deploy', title: 'Run this on another computer?', way: 'plain' }
+  const doubt: Concern = { category: 'data', title: UNREADABLE, way: 'plain' }
+  const copy: Concern = { category: 'deploy', title: 'Copy files to another computer?', way: 'alone' }
+  const its = { open: [there, doubt, copy], stays: new Map() }
+  const passes = new Map<Concern, 'read'>([[doubt, 'read']])
+  const { way: _, ...plain } = there
+  const { way: __, ...known } = doubt
+  const now = asRead(its.open, its, { finds: null, passes, whole: true })
+  expect(now.concerns).toEqual([plain, known, copy])
+  expect([...now.read]).toEqual([[known, 'read']])
+  // Where they did not, the policy says what helps, as before.
+  expect(asRead(its.open, its, { finds: null, passes, whole: false }).concerns).toEqual(its.open)
 })
 
 posix('the folder of a line is the one that it says itself, whole and written out', () => {

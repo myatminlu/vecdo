@@ -1,5 +1,5 @@
 import { type Form, form, formsOf, setBy, takenApart } from './line-forms.ts'
-import { type Call, programOf, SPLITS, SPREADS } from './shell.ts'
+import { type Call, ownWords, programOf, SPLITS, SPREADS } from './shell.ts'
 
 // What a command starts in the end, like docker in `sudo -u nginx timeout 5 docker ps`. Some programs start the one that
 // stands after their options, and the value of an option may be called like a program too: kill in `timeout -s kill 5
@@ -105,6 +105,17 @@ export function startedBy(all: readonly string[]): Started {
     const rest = known === TIMEOUT ? taken.others.slice(1) : taken.others
     words = GIVES.has(name) ? withoutValues(rest) : rest
   }
+}
+
+const known = new WeakMap<Call, Started>()
+
+/** The same of a command of a line, kept with it: whoever follows a long line asks for each of them many times. */
+export function startedIn(call: Call): Started {
+  const before = known.get(call)
+  if (before) return before
+  const started = startedBy(ownWords(call))
+  known.set(call, started)
+  return started
 }
 
 /**

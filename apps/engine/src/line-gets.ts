@@ -1,8 +1,8 @@
-import { basename } from 'node:path'
-import { isNumber, split } from './line-forms.ts'
+import { basename, dirname } from 'node:path'
+import { isNumber, isWritten, split } from './line-forms.ts'
 import { CODE, isRunner } from './line-names.ts'
-import { around, functionsIn, getsToRun } from './line-runs.ts'
-import { startedBy } from './line-starts.ts'
+import { around, callsOf, functionsIn, getsToRun } from './line-runs.ts'
+import { startedBy, startedIn } from './line-starts.ts'
 import { type Call, programOf } from './shell.ts'
 
 // What a command of this computer gets to run by its words, for line-brought.ts: files, code, or what comes in. And the
@@ -35,6 +35,7 @@ export function runsOf(words: readonly string[]): Runs {
   // What it starts is followed by its own name, like jest in `npx jest src/auth`.
   if (WITH_COMMAND.has(programOf(program)) && FOLLOWED.has(args.find((word) => !word.startsWith('-')) ?? ''))
     return NOTHING
+  if (program === 'trap') return trappedBy(args)
   if (!isRunner(program)) {
     if (!isByPlace(program)) return NOTHING
     if (!hasValue(basename(program))) return { ...NOTHING, files: [program] }
@@ -43,6 +44,12 @@ export function runsOf(words: readonly string[]): Runs {
     return { ...more, files: [program, ...files] }
   }
   return ofRunner(programOf(program), args)
+}
+
+/** The code that a shell runs at a signal or at its end. Without a signal, or with a - in its place, it runs none. */
+function trappedBy(args: readonly string[]): Runs {
+  const [code = '', ...signals] = args[0] === '--' ? args.slice(1) : args
+  return signals.length === 0 || code.startsWith('-') ? NOTHING : { ...NOTHING, code: [code] }
 }
 
 /** What a program that runs a file by its name gets to run. */
@@ -125,26 +132,145 @@ export function namedByValue(name: string, args: readonly string[]): readonly st
   return args.slice(0, at < 0 ? undefined : at).filter(isValue)
 }
 
-/** A function that the line defines itself. `name`: `null` where it begins like `function go {`, which nobody tells. */
+/** Programs that run what stands in the folder in which they work, like a script of its package.json or its Makefile. */
+const BY_FOLDER = split('npm pnpm yarn bun npx pnpx bunx make gmake just rake task vitest jest playwright')
+export const isByFolder = (name: string): boolean => BY_FOLDER.has(name)
+/** The same of the words of a command: node does so with one of its options. */
+export const runsByFolder = (words: readonly string[]): boolean =>
+  isByFolder(programOf(words[0] ?? '')) || toldBy(words) !== null
+/** Options of these behind which another folder stands. */
+const INTO = split('-C --dir --prefix --cwd --directory')
+/** How pnpm is told to do something in each package, but by -r. */
+const IN_EACH = split('recursive multi m')
+/** Words of package managers behind which something else stands than the name of a script. */
+const WITH_VALUE = split('--filter -F --filter-prod --workspace -w workspace --config --loglevel --reporter')
+
+/** Whether a word may name one of them, wherever that stands in it. */
+export const speaksOfFolder = (word: string): boolean => [...BY_FOLDER].some((name) => word.includes(name))
+
+/** The folders of programs, so that no other path is one which ends with the name of such a one. */
+const OF_PROGRAMS = split('bin .bin')
+
+/**
+ * The commands among the words of another program that run what stands in a folder, as in `doppler run -- npm run go`, or
+ * in one of them, as in `concurrently "npm run a" "npm run b"`, which is a line of a shell then.
+ */
+export function byFolderIn(args: readonly string[]): (readonly string[])[] {
+  const isOne = (word: string) =>
+    isByFolder(programOf(word)) && (!word.includes('/') || OF_PROGRAMS.has(basename(dirname(word))))
+  const at = args.findIndex(isOne)
+  const hasOne = (line: string) => callsOf(line)?.some((call) => runsByFolder(startedIn(call).words)) === true
+  const lines = args.filter((word) => word.includes(' ') && speaksOfFolder(word))
+  return [...(at < 0 ? [] : [args.slice(at)]), ...lines.filter(hasOne).map((line) => ['sh', '-c', line])]
+}
+
+/** The folders into which such a program goes by its own options. */
+export const foldersBy = (args: readonly string[]): readonly string[] =>
+  args.flatMap((word, at) => {
+    const [option = '', ...value] = word.split('=')
+    if (INTO.has(args[at - 1] ?? '')) return [word]
+    return value.length > 0 && INTO.has(option) ? [value.join('=')] : []
+  })
+
+/**
+ * The words by which a package manager is told what to run and where, without those that only a script gets, like the
+ * last one of `pnpm run go "$FILE"`. `null` for every other, and where it starts another program: that comes by itself.
+ */
+export function toldBy(words: readonly string[]): readonly string[] | null {
+  const [program = '', first = '', ...rest] = words
+  const name = programOf(program)
+  // Node runs a script of the package.json by itself, too.
+  if (name === 'node' && first === '--run') return ['npm', 'run', ...rest.slice(0, 1)]
+  const args = name === 'pnpm' && IN_EACH.has(first) ? ['-r', ...rest] : words.slice(1)
+  if (!MANAGERS.has(name) || executedBy(words).length > 0) return null
+  const takesNext = (word = '') => (WITH_VALUE.has(word) || INTO.has(word)) && !(name === 'pnpm' && word === '-w')
+  const isOther = (word: string, at: number) => !word.startsWith('-') && !takesNext(args[at - 1])
+  const at = args.findIndex((word, n) => isOther(word, n) && !OWN_WORDS.has(word))
+  return [program, ...args.filter((word, n) => at < 0 || n <= at || isWritten(word) || !isOther(word, n))]
+}
+
+/** Package managers, the words behind which they start another program, and those of which they do so by themselves. */
+const MANAGERS = split('npm pnpm yarn bun')
+const EXECUTES = split('exec x dlx')
+const EXECUTE = split('npx pnpx bunx')
+/** Options of these behind which a line of a shell stands. */
+const AS_LINE = split('-c --call --shell-mode')
+const CALL = '--call='
+
+/** What a package manager starts so, as a command of its own, as in `pnpm exec sh go.txt`. Nothing for every other. */
+export function executedBy([program = '', ...args]: readonly string[]): readonly string[] {
+  const name = programOf(program)
+  if (name === 'corepack') return isByFolder(programOf(args[0] ?? '')) ? args : []
+  const at = MANAGERS.has(name) ? args.findIndex((word) => EXECUTES.has(word)) : -1
+  if (at < 0 && !EXECUTE.has(name)) return []
+  const rest = args.slice(at + 1)
+  const line = rest.findIndex((word) => AS_LINE.has(word))
+  const code =
+    line < 0 ? rest.find((word) => word.startsWith(CALL))?.slice(CALL.length) : rest.slice(line + 1).join(' ')
+  if (code !== undefined) return ['sh', '-c', code]
+  const first = rest.includes('--') ? rest.indexOf('--') + 1 : rest.findIndex((word) => !word.startsWith('-'))
+  const own = first < 0 ? [] : rest.slice(first)
+  return own[0]?.includes(' ') ? ['sh', '-c', own.join(' ')] : own
+}
+
+/**
+ * Programs that start several scripts of a package.json by what they alone read: by patterns, like "build:*", or by the
+ * settings of a workspace, which say what runs before each.
+ */
+const BY_LIST = split('npm-run-all npm-run-all2 run-s run-p run-z wireit lage rush turbo nx lerna')
+/** What stands before the name of such a script in the words of others. */
+const OF_LIST = ['npm:', 'pnpm:', 'yarn:', 'bun:']
+
+/** Whether a command starts scripts of a package.json in such a way, also like `yarn turbo run go`. */
+export const namedByList = (words: readonly string[]): boolean =>
+  words.slice(0, 4).some((word) => BY_LIST.has(programOf(word))) ||
+  words.some((word) => OF_LIST.some((sign) => word.startsWith(sign)))
+
+/**
+ * A function that a text defines itself. `names`: its name, or where they begin like `function go {`, of which the reader
+ * of sh says no name, those of all such, whose commands stand together then. None where nobody can tell it.
+ */
 export interface Body {
-  name: string | null
+  names: ReadonlySet<string>
   body: readonly Call[]
 }
 
 export class Functions {
   readonly #all: readonly Body[]
-  readonly #nameless: Body
+  readonly #others: Body
+  readonly #heads: ReadonlySet<Call>
 
-  constructor(calls: readonly Call[]) {
+  constructor(calls: readonly Call[], text: string) {
+    const own = functionsIn(calls)
+    this.#heads = new Set(own.keys())
     // The innermost first.
-    this.#all = [...functionsIn(calls).values()].toSorted((a, b) => a.body.length - b.body.length)
+    this.#all = [...own.values()]
+      .toSorted((a, b) => a.body.length - b.body.length)
+      .map(({ name, body }) => ({ names: new Set([name]), body }))
     const known = new Set(this.#all.flatMap(({ body }) => body))
     const isLater = (call: Call) => around(call.part).some(({ runs }) => runs === 'later')
-    this.#nameless = { name: null, body: calls.filter((call) => !known.has(call) && isLater(call)) }
+    const body = calls.filter((call) => !known.has(call) && isLater(call))
+    this.#others = { names: body.length > 0 ? namesOfFunctions(text) : new Set(), body }
   }
 
-  bodyOf = (name: string): readonly Call[] | undefined => this.#all.find((each) => each.name === name)?.body
+  bodyOf = (name: string): readonly Call[] | undefined => this.#all.find(({ names }) => names.has(name))?.body
+
+  /** Whether one of them is called so. */
+  has = (name: string): boolean => this.bodyOf(name) !== undefined || this.#others.names.has(name)
+
+  /** Whether what looks like a command is the name before a function, like go in `go() { … }`, which calls nothing. */
+  isHead = (call: Call): boolean => this.#heads.has(call)
 
   /** The function in which a command stands. */
-  around = (call: Call): Body | null => [...this.#all, this.#nameless].find(({ body }) => body.includes(call)) ?? null
+  around = (call: Call): Body | null => [...this.#all, this.#others].find(({ body }) => body.includes(call)) ?? null
+}
+
+/** What stands behind the word function in a text, up to the signs with which such a function begins. */
+function namesOfFunctions(text: string): Set<string> {
+  const words = [...' \t\r;']
+    .reduce((all, sign) => all.split(sign).join('\n'), text)
+    .split('\n')
+    .filter(Boolean)
+  const names = words.filter((_, at) => words[at - 1]?.endsWith('function'))
+  return new Set(names.map((name) => [...'({'].reduce((left, sign) => left.split(sign)[0] ?? '', name)).filter(Boolean))
 }

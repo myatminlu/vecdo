@@ -70,7 +70,7 @@ import {
 } from './instructions.ts'
 import { isKeptByUser, type Lesson } from './learned.ts'
 import type { LetDo } from './let-do.ts'
-import { type LineLook, type LinesRead, type LineToLookAt, withFound } from './lines-read.ts'
+import { asRead, type LineLook, type LinesRead, type LineToLookAt } from './lines-read.ts'
 import { listingIn } from './lists-here.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { maskedIn, withoutSecrets } from './masking.ts'
@@ -738,8 +738,8 @@ export class Decisions {
     if (this.#store.fullPermissionIn(turn.chatId) !== full) return again()
     if (read?.told) return { allowed: false, message: read.told, instead: 'way' }
     if (read) {
-      const all = read.finds ? bySeverity(withFound(concerns, line, read.finds)) : concerns
-      line = this.#judge(turn, command, all, { ...judging, read: read.passes })
+      const now = asRead(concerns, line, read)
+      line = this.#judge(turn, command, bySeverity(now.concerns), { ...judging, read: now.read })
     }
     const { worst, open, detail, fate } = line
     const stays = keptIn(line)
@@ -1211,7 +1211,9 @@ export class Decisions {
       // What was kept of it, or is not there, passes by that, and is what the line does first of all.
       const by = words !== undefined ? 'words' : full ? 'fullPermission' : 'kept'
       const kept = open.map((concern): Pass => ({ concern, by }))
-      const [worst] = bySeverity([...kept, ...passes].map((pass) => ({ ...pass, category: pass.concern.category })))
+      // What was a doubt until it was read says nothing of the line beside what is let go here.
+      const others = kept.length > 0 ? passes.filter((pass) => pass.by !== 'read') : passes
+      const [worst] = bySeverity([...kept, ...others].map((pass) => ({ ...pass, category: pass.concern.category })))
       const unread = passes.some((pass) => pass.unread) || undefined
       const said: TurnEvent[] = own
         ? [

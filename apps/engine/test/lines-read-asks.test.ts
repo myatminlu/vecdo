@@ -1,7 +1,7 @@
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { MERGE_PULL } from '../src/policy.ts'
-import { askedOf, logOf, ofType } from './full-permission-setup.ts'
+import { askedOf, logOf, ofType, outsideAgain } from './full-permission-setup.ts'
 import { READ, TOLD, toldOf, withScript } from './lines-read-setup.ts'
 import {
   afterTurns,
@@ -170,6 +170,25 @@ posix('what its turn made on a server it may take away, and nothing that is call
   expect(said).toContain(`Write it exactly so, alone in its line:\nssh shop-1 docker rm -f ${id}`)
   expect(said).toContain(`${RAN}: ssh shop-1 docker rm -f ${id}`)
   expect(await logOf(world, disk.id)).toMatchObject([{ detail: `ssh shop-1 docker rm -f ${id}`, by: 'own' }])
+})
+
+posix('what ran outside the guard may have changed something there, so nothing is its own after that', async () => {
+  const { world, disk } = await chat({})
+  world.plan.reads = () => finds(['elsewhere'], 'It changes a container.')
+  const id = 'a1b2c3d4e5f6'.repeat(6).slice(0, 64)
+  const makes = 'ssh shop-1 docker run -d --name try-1 redis:8'
+  const takes = `ssh shop-1 docker rm -f ${id}`
+  await world.start(disk.id, together(`run ${makes} — prints: ${id}`, ...outsideAgain('true'), `run ${takes}`))
+  for (const [detail, answer] of [
+    [makes, PERMISSION.once],
+    ['true', PERMISSION.once],
+    [takes, PERMISSION.no],
+  ] as const) {
+    await vi.waitFor(async () => expect(await asked(world)).toMatchObject({ detail }), PATIENTLY)
+    await world.answer(answer)
+  }
+  await world.has('Disk', 'finished')
+  expect(await logOf(world, disk.id)).toEqual([])
 })
 
 posix(

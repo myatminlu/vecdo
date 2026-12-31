@@ -4,7 +4,8 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, resolve } from 'node:path'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
-import { type Brought, Trail } from './line-brought.ts'
+import { type Asks, type Brought, Trail } from './line-brought.ts'
+import { runsByFolder, speaksOfFolder } from './line-gets.ts'
 import {
   callsOfScript,
   commandsIn,
@@ -17,14 +18,25 @@ import {
   wholeNames,
 } from './line-names.ts'
 import type { LineToRead } from './line-reader-words.ts'
-import { unseenIn as unseenThere } from './line-runs.ts'
-import { type CopyOf, type Goes, isOnlyThere, thereIn } from './line-there.ts'
+import { callsOf, unseenIn as unseenThere } from './line-runs.ts'
+import { startedIn } from './line-starts.ts'
+import { type CopyOf, type Goes, isOnlyThere, type There } from './line-there.ts'
 import { unseenIn } from './line-unseen.ts'
 import { withoutSecrets } from './masking.ts'
 import { readItself, refusingLinks } from './own-files.ts'
 import { isInside, realPath } from './platform.ts'
-import { type Concern, concernsOf, forgetProjects, isInstalled, isTemporary, withFilesNow } from './policy.ts'
-import { type Call, callsIn, type Dialect, programOf } from './shell.ts'
+import {
+  type Concern,
+  concernsOf,
+  forgetProjects,
+  isInstalled,
+  isTemporary,
+  NOT_READ,
+  type Packaged,
+  withFilesNow,
+  worked,
+} from './policy.ts'
+import { type Call, type Dialect, programOf } from './shell.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
 // What the reader of a line is given to read (line-reader.ts): the line, and the text of the files that it runs as they
@@ -42,9 +54,11 @@ import { inLine } from './vecdo-bot-lines.ts'
 
 /**
  * How much of it the reader gets: that many files, that many letters of all of them, and of the line itself. Once it
- * lacks that many things, nothing more is looked for: it is not shown whole anyway, and the engine has other work.
+ * lacks that many things, or the look has taken the engine that many ms of work, nothing more is looked for: it is not
+ * shown whole then, and the engine has other work, like Stop. So many commands of package managers it follows in one
+ * text, because the policy looks for what each of them may write for the next, which takes it long for many.
  */
-export const MOST = { files: 14, letters: 60_000, line: 48_000, lacks: 40 } as const
+export const MOST = { files: 14, letters: 60_000, line: 48_000, lacks: 40, packages: 16, ms: 2_500 } as const
 /** A file that is longer is only named, and so is one that would take too long to look through. */
 const LONGEST_FILE = 400_000
 /** How far it follows what a file names: the file that the line runs, its modules, and what those load. */
@@ -85,13 +99,45 @@ export interface LinePlace {
 export interface Judged {
   files: readonly string[]
   found: readonly Concern[]
+  /** What package managers run of it. */
+  scripts?: readonly Packaged[]
+  /** What of that nobody followed to its end. */
+  isCut?: typeof TOO_MANY_PACKAGES | typeof TOO_SLOW | undefined
 }
 
 /** The line and what it runs, as it is now. It reads files, and it runs and changes nothing. */
 export function lineFiles(line: string, place: LinePlace): LineFiles {
+  // Nobody is shown all of a longer one, and to take it apart would hold up the engine.
+  if (line.length > MOST.line) return cutOff(line, place, TOO_LONG)
+  const until = worked() + MOST.ms
+  /** How much work of the engine it may still take. */
+  const left = () => Math.max(0, until - worked())
+  // By the packages of a workspace as they are now, and none of this look is for the next line.
+  forgetProjects()
+  try {
+    return look(line, place, place.judged ?? judgedNow(line, place, left), left)
+  } catch {
+    // Something stands in something else so often that the engine cannot go to its end.
+    return cutOff(line, place, NOT_APART)
+  } finally {
+    forgetProjects()
+  }
+}
+
+/** A line as it stands there, or its beginning, of which nothing else is told but why. */
+function cutOff(line: string, place: LinePlace, why: string): LineFiles {
+  const { hides = (text) => text } = place
+  const command = hides(withoutSecrets(line.slice(0, MOST.line)))
+  const mark = markOf(line, place).digest('hex')
+  return { command, files: [], hidden: [why], there: [], whole: false, onlyThere: false, mark }
+}
+
+const markOf = (line: string, { folder, folders, shell = 'sh', temporary }: LinePlace) =>
+  createHash('sha256').update(JSON.stringify([line, folder, folders, shell, temporary ?? null]))
+
+function look(line: string, place: LinePlace, judged: Judged, left: () => number): LineFiles {
   const { folder, folders, shell = 'sh', temporary, hides = (text) => text, since, copyOf } = place
-  const judged = place.judged ?? judgedNow(line, place)
-  const mark = createHash('sha256').update(JSON.stringify([line, folder, folders, shell, temporary ?? null]))
+  const mark = markOf(line, place)
   const shown = (text: string) => hides(withoutSecrets(text))
   const command = shown(line)
   const files: LineFiles['files'][number][] = []
@@ -106,62 +152,74 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   let letters = 0
   const seen = new Set<string>()
   const calls = callsOf(line, shell) ?? []
-  if (calls.length === 0 && line.trim() !== '') lacks('The line itself: Vecdo cannot take it apart')
+  if (calls.length === 0 && line.trim() !== '') lacks(NOT_APART)
   if (shell !== 'sh' || calls.some(({ words: [program = ''] }) => OF_WINDOWS.has(programOf(program).toLowerCase())))
     lacks(`The line itself: ${NOT_FOLLOWED}`)
   const places = [...new Set([folder, ...folders, ...(temporary === undefined ? [] : [temporary])])]
   const named = placesOf(calls, places)
   const called = namedByCalls(calls, line, named)
   if (!called.all) lacks(TOO_MANY)
+  if (judged.isCut) lacks(judged.isCut)
+  const isLate = () => {
+    const isSo = left() === 0
+    if (isSo) lacks(TOO_SLOW)
+    return isSo
+  }
   /** How the files run that a shell reads, or that run by themselves. */
   const runBy = new Map<string, RunBy>()
-  const ofLine = new Trail(calls, named)
+  const asks: Asks = { copyOf, packagesOf: packagesIn(line, place, judged, { lacks, isLate, left }), isLate }
+  const ofLine = new Trail({ text: line, calls, places: named }, { asks })
   /** The line, and then each script of it. */
   const trails = [ofLine]
+  const asNamed = (name: string) =>
+    name.includes('$') ? inLine(name, 200) : nameOf(resolve(folder, name), folders, temporary)
+  const ofItself = ofLine.brought()
+  for (const name of called.missing) if (!ofItself.parts.has(name)) lacks(`${asNamed(name)}: it is not there now`)
+  /** What the line does on other computers, also in a script of it. */
+  const there = new Set<There>()
+  /** Files whose text goes to another computer, and as what. */
+  const goes = new Map<string, Goes[]>()
+  /** The files that go to another computer from here, each that such a name means in one of some folders. */
+  const sentBy = (each: There, from: readonly string[]): string[] => {
+    if (there.has(each)) return []
+    there.add(each)
+    for (const what of each.hidden) lacks(inLine(what, 200))
+    return each.files.flatMap(({ name, ...how }) => {
+      const meant = new Set([...from.map((place) => resolve(place, name)), ...wholeNames(name)])
+      const paths = [...meant].filter((path) => statOf(path)?.isFile())
+      if (paths.length === 0) lacks(`${inLine(name, 200)}: it is not there now`)
+      for (const path of paths) {
+        goes.set(path, [...(goes.get(path) ?? []), how])
+        // It was shown before anybody knew that it runs there as well.
+        if (seen.has(path)) lacks(`${nameOf(path, folders, temporary)}: what it does on ${inLine(how.host, 100)}`)
+      }
+      return paths
+    })
+  }
+  /** Those of the files that run here, also where they go to another computer besides. */
+  const here = new Set<string>()
+  const runsHere = (files: readonly string[]): readonly string[] => {
+    for (const path of files) here.add(path)
+    return files
+  }
   /** What was found in the line, or in a script by its name: the files, once all else is told. */
-  const found = (brought: Brought, name?: string): string[] => {
+  const found = (brought: Brought, from: readonly string[], name?: string): string[] => {
     const of = name === undefined ? '' : `${name}: `
     if (!brought.all) lacks(name === undefined ? TOO_MANY : `${of}it names too many files to look for all of them`)
     for (const missing of brought.missing) lacks(inLine(`${of}${asNamed(missing)}: it is not there now`, 200))
     for (const what of brought.unseen) lacks(inLine(`${of}${what}`, 200))
     for (const [path, by] of brought.runBy) runBy.set(path, by)
-    return brought.files
-  }
-  const asNamed = (name: string) =>
-    name.includes('$') ? inLine(name, 200) : nameOf(resolve(folder, name), folders, temporary)
-  for (const name of called.missing) lacks(`${asNamed(name)}: it is not there now`)
-  const there = thereIn(calls, copyOf)
-  /** Files whose text goes to another computer, each file that such a name means here. */
-  const goes = new Map<string, Goes[]>()
-  for (const { files: sent, hidden: unseen } of there) {
-    for (const what of unseen) lacks(inLine(what, 200))
-    for (const { name, ...how } of sent) {
-      const meant = new Set([...named.map((from) => resolve(from, name)), ...wholeNames(name)])
-      const paths = [...meant].filter((path) => statOf(path)?.isFile())
-      if (paths.length === 0) lacks(`${inLine(name, 200)}: it is not there now`)
-      for (const path of paths) goes.set(path, [...(goes.get(path) ?? []), how])
-    }
+    return [...runsHere(brought.files), ...brought.there.flatMap((each) => sentBy(each, from))]
   }
   /** Files that the policy looked for and that are not there. */
   const missing: string[] = []
-  let next = [
-    ...judged.files,
-    ...usualFiles(
-      calls.map(({ words }) => words),
-      line,
-      named,
-    ),
-    ...called.files,
-    ...found(ofLine.brought()),
-  ]
-  const here = new Set(next)
-  next.push(...goes.keys())
+  let next = [...runsHere([...judged.files, ...called.files]), ...found(ofItself, named)]
   /** The folders of the files that are shown. */
   const beside = new Set<string>()
   for (let depth = 0; depth <= DEPTH && next.length > 0; depth++) {
     const further: string[] = []
     for (const path of next) {
-      if (seen.has(path) || hidden.length >= MOST.lacks) continue
+      if (seen.has(path) || hidden.length >= MOST.lacks || isLate()) continue
       seen.add(path)
       const name = nameOf(path, folders, temporary)
       const stat = statOf(path)
@@ -229,16 +287,17 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
       if (!names.all) lacks(`${name}: it names too many files to look for all of them`)
       const commands = callsOfScript(text, path, runBy.get(path))
       if (!commands) lacks(`${name}: Vecdo cannot take it apart`)
-      const around = [dirname(path), ...named]
-      further.push(...names.files, ...usualFiles(commandsIn(text, commands ?? []), text, around))
-      const script = Trail.ofScript(commands ?? [], around, basename(path), trails)
+      const around = placesOf(commands ?? [], [dirname(path), ...named])
+      further.push(...runsHere([...names.files, ...usualFiles(commandsIn(text, commands ?? []), text, around)]))
+      const script = Trail.ofScript({ text, calls: commands ?? [], places: around }, basename(path), trails, asks)
       trails.push(script)
       // What it gets may come from the line, or from a script that starts it, which hear of that only now.
       for (const trail of trails.toReversed())
-        further.push(...found(trail.brought(), trail === script ? name : undefined))
+        further.push(...found(trail.brought(), around, trail === script ? name : undefined))
     }
     next = further
   }
+  for (const what of Trail.across(trails)) lacks(inLine(what, 200))
   const rest = next.filter((path) => !seen.has(path) && !isInstalled(path))
   if (rest.length > 0) {
     const all = rest.map((path) => nameOf(path, folders, temporary)).join(', ')
@@ -247,6 +306,7 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   const unseen = unseenIn(judged.found, {
     ...{ line, files, missing, places: [...new Set([...named, ...beside])] },
     nameOf: (path) => nameOf(path, folders, temporary),
+    isLate,
   })
   for (const what of unseen) lacks(what)
   // What it shows is as it is now, and not as it may be when the line comes to it.
@@ -257,7 +317,7 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   if (more > 0) hidden.splice(MOST.lacks, more, `${more} more`)
   return {
     ...{ command: command.slice(0, MOST.line), files, hidden, whole, mark: mark.digest('hex') },
-    ...{ there: [...new Set(there.map(({ host }) => inLine(host, 100)))], onlyThere: isOnlyThere(calls) },
+    ...{ there: [...new Set([...there].map(({ host }) => inLine(host, 100)))], onlyThere: isOnlyThere(calls) },
   }
 }
 
@@ -279,17 +339,74 @@ function wasBefore(path: string, folders: readonly string[], since?: number): bo
   }
 }
 
-/** What the policy says of the line, by the files as they are now. */
-function judgedNow(line: string, { folder, folders, shell = 'sh' }: LinePlace): Judged {
-  const judge = () => concernsOf(line, folders, folder, 0, false, shell)
-  // By the packages of a workspace as they are now, and none of this look is for the next line.
-  forgetProjects()
-  try {
-    return { files: withFilesNow(judge).files, found: judge() }
-  } finally {
-    forgetProjects()
+/**
+ * What package managers run in the texts of one look, each script once. The policy tells it, which finds the packages of
+ * a workspace, the scripts before and after one, and those of a value. Each text is asked for once in a folder.
+ */
+function packagesIn(
+  line: string,
+  { folder, folders }: LinePlace,
+  judged: Judged,
+  { lacks, isLate, left }: { lacks: (what: string) => void; isLate: () => boolean; left: () => number },
+): Asks['packagesOf'] {
+  const told = new Set<string>()
+  const asked = new Map<string, Pick<Judged, 'files' | 'scripts'>>([[`${resolve(folder)}\n${line}`, judged]])
+  const runsIn = (text: string, place: string) => {
+    const key = `${place}\n${text}`
+    const before = asked.get(key)
+    if (before?.scripts) return { files: before.files, scripts: before.scripts }
+    // Of a script each stands on a line of its own.
+    const isMuch = text.split('\n').length > MOST.packages
+    if (isMuch) lacks(TOO_MANY_PACKAGES)
+    if (isMuch || isLate()) return { files: [], scripts: [] }
+    const { files, scripts, isCut } = followed(() => concernsOf(text, folders, place), left)
+    if (isCut) lacks(isCut)
+    asked.set(key, { files, scripts })
+    return { files, scripts }
+  }
+  return (text, places) => {
+    const all = [...new Set(places.map((place) => resolve(place)))].map((place) => runsIn(text, place))
+    const isNew = ({ line: script, folder }: Packaged) => {
+      const key = `${folder}\n${script}`
+      return !told.has(key) && told.add(key)
+    }
+    return {
+      scripts: all.flatMap(({ scripts }) => scripts).filter(isNew),
+      files: all.flatMap(({ files }) => files).filter((path) => statOf(path)?.isFile()),
+      folders: all.flatMap(({ scripts }) => scripts.map(({ folder }) => folder)),
+    }
   }
 }
+
+/** What the policy says of the line, by the files as they are now. */
+function judgedNow(line: string, { folder, folders, shell = 'sh' }: LinePlace, left: () => number): Judged {
+  const judge = () => concernsOf(line, folders, folder, 0, false, shell)
+  if (byFolderOf(callsOf(line, shell) ?? []) > MOST.packages)
+    return { files: [], scripts: [], found: judge(), isCut: TOO_MANY_PACKAGES }
+  const its = followed(judge, left)
+  // Once that took too long, nothing that it finds makes the line whole.
+  return { ...its, found: its.isCut ? [] : judge() }
+}
+
+/** What the policy follows of a text, by the files as they are now, and whether it came to the end of it. */
+function followed(
+  judge: () => Concern[],
+  left: () => number,
+): Required<Pick<Judged, 'files' | 'scripts'>> & Pick<Judged, 'isCut'> {
+  const { judged, files, scripts } = withFilesNow(judge, left())
+  return { files, scripts, isCut: judged.some(({ title }) => title === NOT_READ) ? TOO_SLOW : undefined }
+}
+
+/** How many commands run what stands in a folder, like npm, also those of code in a word or behind a sign like <<. */
+const byFolderOf = (calls: readonly Call[], left = DEPTH): number =>
+  calls
+    .map((call) => {
+      const { words } = startedIn(call)
+      const code = [...words.filter((word) => word.includes(' ')), call.stdin].filter(speaksOfFolder)
+      const inside = left > 0 ? code.map((text) => byFolderOf(callsOf(text, 'sh') ?? [], left - 1)) : []
+      return inside.reduce((all, some) => all + some, runsByFolder(words) ? 1 : 0)
+    })
+    .reduce((all, some) => all + some, 0)
 
 /**
  * What is in a file where its links end, or `null` when it is no file or too long. A link that comes to stand on the way
@@ -304,16 +421,11 @@ export function bytesOf(path: string): Buffer | null {
   }
 }
 
-/** The commands of a line, or `null` where it cannot be taken apart. */
-function callsOf(line: string, shell: Dialect): Call[] | null {
-  try {
-    return callsIn(line, shell)
-  } catch {
-    return null
-  }
-}
-
+const NOT_APART = 'The line itself: Vecdo cannot take it apart'
+const TOO_LONG = 'The line itself: it is longer than Vecdo reads'
 const TOO_MANY = 'The line names too many files to look for all of them'
+const TOO_MANY_PACKAGES = 'It runs more scripts of packages than Vecdo looks for'
+const TOO_SLOW = 'It takes Vecdo too long to look for all that it runs'
 
 /** The shells of Windows, which also run on other systems, and the endings of their scripts. */
 const OF_WINDOWS = new Set(['pwsh', 'powershell', 'cmd'])

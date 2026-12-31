@@ -36,8 +36,10 @@ export interface LineLook {
   told: string | null
   /** What the policy found that nobody is asked about any more. */
   passes: ReadonlyMap<Concern, NeedsNobody>
-  /** What both readers found in it that only the user decides, in the place of the doubts of the policy (`withFound`). */
+  /** What both readers found in it that only the user decides, in the place of the doubts of the policy (`asRead`). */
   finds: Concern | null
+  /** They read all of it and are sure, so nobody tells its agent any more to write it in plainer words. */
+  whole: boolean
   /** Whether an answer to that counts this once alone: what it runs may be another thing next time, under the same name. */
   once: boolean
   /** What it does, in a sentence for whoever decides. */
@@ -190,13 +192,14 @@ export class LinesRead {
   }
 
   #lookOf(turn: Turn, { line, open, full }: LineToLookAt, verdict: LineVerdict, its: Working): LineLook | null {
-    const { fate, there, by } = verdict
+    const { fate, there, by, whole = false } = verdict
     const still = () => {
       if (verdict.still()) return true
       its.changed.add(line)
       return false
     }
-    const look = { told: null, passes: new Map<Concern, NeedsNobody>(), finds: null, once: false, says: null, still }
+    const none = { told: null, passes: new Map<Concern, NeedsNobody>(), finds: null, once: false, says: null }
+    const look = { ...none, whole, still }
     /** What they say, without a password: they read what the task has as a secret only by its name. */
     const said = (what: string) => (what === '' ? null : `${BY_AI} “${this.#store.hides(turn.chatId, what)}”`)
     if (fate.does === 'plainer') return { ...look, told: plainerWords(fate, there) }
@@ -257,15 +260,27 @@ export class LinesRead {
 }
 
 /**
- * All that a line does, once both readers found something in it: that in the place of what the policy only could not read,
- * and beside what it found itself, like that something changes on another computer. What the user keeps for themselves
- * stays with it.
+ * All that a line does, once it was read, and what of it needs nobody any more. What both readers found stands in the
+ * place of what the policy only could not read, and beside what it found itself, like that something changes on another
+ * computer. What the user keeps for themselves stays with it. Once they read all of it, plainer words are no other way:
+ * what is left is for whoever decides it.
  */
-export const withFound = (
+export function asRead(
   concerns: readonly Concern[],
   { open, stays }: { open: readonly Concern[]; stays: ReadonlyMap<Concern, string> },
-  finds: Concern,
-): Concern[] => [...concerns.filter((one) => stays.has(one) || !open.includes(one) || !isDoubt(one)), finds]
+  { finds, passes, whole }: Pick<LineLook, 'finds' | 'passes' | 'whole'>,
+): { concerns: Concern[]; read: Map<Concern, NeedsNobody> } {
+  const read = new Map<Concern, NeedsNobody>()
+  const left = finds ? concerns.filter((one) => stays.has(one) || !open.includes(one) || !isDoubt(one)) : [...concerns]
+  const now = left.map((one) => {
+    const { way, ...rest } = one
+    const its = whole && way === 'plain' ? rest : one
+    const by = passes.get(one)
+    if (by) read.set(its, by)
+    return its
+  })
+  return { concerns: finds ? [...now, finds] : now, read }
+}
 
 /** What of these an answer may let go for the whole task or for good, as where the policy finds the same itself. */
 const LASTS: ReadonlySet<Concern['category']> = new Set(['deploy', 'publish', 'push'] as const)

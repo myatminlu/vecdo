@@ -3,10 +3,10 @@ import { form, IN_NAMES, IN_PLAIN, isNumber, setBy, split, takenApart } from './
 import { isPrinted, leadIn, speaksOfLead } from './line-leads.ts'
 import { hiddenInPython } from './line-python.ts'
 import { isShown, isSpread, mayRunLater } from './line-shown.ts'
-import { mayBecomeMore, startedBy } from './line-starts.ts'
+import { mayBecomeMore, startedBy, startedIn } from './line-starts.ts'
 import type { Part } from './parts.ts'
 import { FIND_ALONE, FIND_VALUED } from './plain-lines.ts'
-import { type Call, callsIn, ownWords, programOf, SPREADS } from './shell.ts'
+import { type Call, callsIn, type Dialect, ownWords, programOf, SPREADS } from './shell.ts'
 
 // What a text runs on another computer that is not shown, for line-there.ts: the line that ssh starts there, a script that
 // goes there with it, and the code in these. Every program in it has to stand there by its name, and on the list of those
@@ -143,16 +143,20 @@ export function looksInto(
   const functions = functionsIn(calls)
   const named = new Set([...functions.values()].map(({ name }) => name))
   const inBodies = new Set([...functions.values()].flatMap(({ body }) => body))
-  /** The functions that are there by now, with what they run. */
-  const own = new Map<string, readonly Call[]>()
+  /** The functions that are there by now, each with those that it calls. */
+  const own = new Map<string, readonly string[]>()
+  const calledIn = (body: readonly Call[]) =>
+    body.map((call) => startedIn(call).words[0] ?? '').filter((name) => named.has(name))
   /** Whether a name is one of them, and each function that it calls too. */
-  const isOwn = (name: string, seen: ReadonlySet<string> = new Set()): boolean => {
-    const body = own.get(name)
-    if (!body || seen.has(name)) return body !== undefined || isOwnAround(name)
-    return body.every((call) => {
-      const [program = ''] = startedBy(ownWords(call)).words
-      return !named.has(program) || isOwn(program, new Set([...seen, name]))
-    })
+  const isOwn = (name: string): boolean => {
+    const all = new Set([name])
+    // Those that one of them calls are looked at behind it, each once.
+    for (const each of all) {
+      const calls = own.get(each)
+      if (!calls && !isOwnAround(each)) return false
+      for (const other of calls ?? []) all.add(other)
+    }
+    return true
   }
 
   const runsCode = (words: readonly string[], gets: Gets, call: Call, isFed: boolean) => {
@@ -235,7 +239,7 @@ export function looksInto(
   for (const call of calls) {
     const made = functions.get(call)
     if (made) {
-      if (made.isSure) own.set(made.name, made.body)
+      if (made.isSure) own.set(made.name, calledIn(made.body))
       continue
     }
     const lead = leadIn(call, isBash)
@@ -244,7 +248,7 @@ export function looksInto(
     if (noCommands.has(call)) continue
     const words = ownWords(call)
     look(words, call)
-    const [program, ...names] = startedBy(words).words
+    const [program, ...names] = startedIn(call).words
     if (program === 'unset') for (const name of names) own.delete(name)
     if (reads || (program !== undefined && !LEAVES.has(program) && !hasInput(call))) isThere = false
   }
@@ -304,13 +308,23 @@ function unescaped(text: string): string {
   return all
 }
 
+/** Nobody writes commands that stand in each other as deep as this, and to follow them would take the engine long. */
+const DEEPEST = 50
+
 /** The commands of a text, `null` where it cannot be taken apart. */
-export function callsOf(text: string): Call[] | null {
+export function callsOf(text: string, shell: Dialect = 'sh'): Call[] | null {
   try {
-    return callsIn(text)
+    const calls = callsIn(text, shell)
+    return calls.some(isDeep) ? null : calls
   } catch {
     return null
   }
+}
+
+function isDeep({ part }: Call): boolean {
+  let left = DEEPEST
+  for (let at = part; at; at = at.within ?? undefined) if (left-- === 0) return true
+  return false
 }
 
 /** A function of a script. */

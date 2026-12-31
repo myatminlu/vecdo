@@ -75,6 +75,8 @@ export interface LineVerdict {
   fate: LineFate
   /** By what it runs, where it does: both read all of it, or it only looks, or its own turn made what it takes away. */
   by?: 'read' | 'looks' | 'own'
+  /** Both read all of it and are sure what it does: in other words nobody could tell more of it. */
+  whole?: true
   /** Whether something runs on another computer that could not be shown, as its agent hears with `plainerWords`. */
   there: boolean
   /** Whether the line and all that it runs are what they were when it was read. To be asked right before it runs. */
@@ -189,7 +191,9 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
       const needsNobody = fate.does === 'runs' || (fate.does === 'asBefore' && need === 'watches')
       if (--told.next === 0 || needsNobody) told.inARow = 0
     }
-    return { fate, ...(fate.does === 'runs' ? { by: 'read' as const } : {}), there, still }
+    const isSure = fate.does === 'less' || (fate.does === 'critical' && fate.way === undefined)
+    const whole = seen.whole && isSure ? { whole: true as const } : {}
+    return { fate, ...(fate.does === 'runs' ? { by: 'read' as const } : {}), ...whole, there, still }
   }
 
   /** Whether its agent was told so often that a line is decided as it stands. */

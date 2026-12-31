@@ -159,8 +159,12 @@ function sumOf(path: string): string | null {
   return bytes && createHash('sha256').update(bytes).digest('hex')
 }
 
+/** Every command that runs is looked at here, and a longer one than this does more than one of these. */
+const LONGEST = 8_000
+
 /** The one command of a line that does nothing else, and gets nothing and writes nothing here. */
 function aloneIn(line: string): Call | null {
+  if (line.length > LONGEST) return null
   try {
     const [call, ...others] = callsIn(line)
     if (!call || others.length > 0 || call.part || call.piped || call.stdin !== '' || call.inputs) return null
