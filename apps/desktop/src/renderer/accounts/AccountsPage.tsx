@@ -103,7 +103,7 @@ export function AccountsPage({
       <div className={styles.content}>
         <div className={styles.header}>
           <div className={styles.text}>
-            <h1 className={styles.title}>Accounts</h1>
+            <h1 className={styles.title}>Connected accounts</h1>
             <p className={styles.subtitle}>Every account stays signed in. Any task can use any of them.</p>
           </div>
           {checked && (

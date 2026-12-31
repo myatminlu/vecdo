@@ -693,10 +693,10 @@ export class Decisions {
   ): Promise<number | null> {
     const title =
       allowed > 0
-        ? `This task has spent the ${dollars(allowed)} allowed with "${label}". Spend up to ${dollars(offer)} more?`
-        : `Use the key "${label}" for this task, up to ${dollars(offer)}?`
+        ? `This task has spent the ${dollars(allowed)} allowed with the API key "${label}". Spend up to ${dollars(offer)} more?`
+        : `Use the API key "${label}" for this task, up to ${dollars(offer)}?`
     const detail =
-      'Every message with a key costs money, and this one has no budget for a month. Set one in Settings › Accounts, and no task asks any more. Answer with another amount to allow that instead.'
+      'Every message with an API key costs money, and this one has no budget for a month. Set one in Settings › Accounts, and no task asks any more. Answer with another amount to allow that instead.'
     const options = [`Spend up to ${dollars(offer)}`, DONT_SPEND].map((option) => ({
       label: option,
       description: null,

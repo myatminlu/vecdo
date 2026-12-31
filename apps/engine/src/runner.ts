@@ -4341,7 +4341,7 @@ export class Runner {
     const detail = `${leftOfBudget(account)} is left for this month, and the agents that work with it end before they pass that.`
     this.#store.pass(
       turn,
-      { category: 'spend', title: `Work with the key "${label}"?`, detail, by: 'budget' },
+      { category: 'spend', title: `Work with the API key "${label}"?`, detail, by: 'budget' },
       'passed',
     )
   }

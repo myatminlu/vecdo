@@ -161,7 +161,7 @@ export class SignIns {
       await signOut.call(adapter, account)
       await signedOut?.()
     } catch (error) {
-      console.error(`Whether a stopped sign-in left a login could not be looked at`, error)
+      console.error(`Whether a stopped sign-in left an account signed in could not be looked at`, error)
     }
   }
 }

@@ -156,7 +156,7 @@ export class Importer {
       const where = found.home ? `--home ${found.home}` : '--default'
       throw new RequestError(
         'invalid',
-        `First add the login of ${FAMILY_NAMES[family]} that has this chat: vecdo accounts add ${family} "Main" ${where}`,
+        `First add the ${FAMILY_NAMES[family]} account that has this chat: vecdo accounts add ${family} "Main" ${where}`,
       )
     }
     const workspace: Workspace = await this.#workspaces.create({ id: workspaceId, projectId, name: found.title })
