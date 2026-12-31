@@ -4,11 +4,16 @@ import { Animated, Keyboard, Pressable, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useKeyboard } from '@/look/keyboard'
 import { useLook } from '@/look/look'
+import { showCursor } from '@/phone'
 import { Page, type PageProps } from './page'
 import { useAbove } from './tab-stack'
 
+const IOS = process.env.EXPO_OS === 'ios'
+
 /** The page fades so far above the place where the user writes, and behind that nothing of it is seen. */
 const FADE = 22
+/** So much stays free above and below what stands at the end of a sheet. */
+const [OVER, UNDER] = [10, 8]
 
 interface FloorProps extends PageProps {
   /** What stays at the end of the screen, over the page, and goes up with the keyboard. */
@@ -54,25 +59,31 @@ export function Floor({ floor, dims, children, ...rest }: FloorProps) {
   const whole = useRef<ComponentRef<typeof View>>(null)
   const covered = useKeyboard(whole)
   const [height, setHeight] = useState(60)
-  const over = !rest.clear
-  // The bars already keep what they cover free, and only the keyboard covers more than that.
-  const page = (
-    <Page {...rest} under={over ? height + Math.max(0, covered - bottom) : 0}>
-      {children}
-    </Page>
-  )
+  const isSheet = rest.clear === true
+  const free = Math.max(covered, bottom + above) + UNDER
+  const page =
+    isSheet && IOS ? (
+      <InSheet {...rest} covers={OVER + height + free} writes={covered > 0}>
+        {children}
+      </InSheet>
+    ) : (
+      // The bars already keep what they cover free, and only the keyboard covers more than that.
+      <Page {...rest} under={isSheet ? 0 : height + Math.max(0, covered - bottom)}>
+        {children}
+      </Page>
+    )
   return (
     <View ref={whole} style={{ flex: 1 }} collapsable={false}>
       {dims === undefined ? page : <Dims dim={dims && isFocused && covered > bottom}>{page}</Dims>}
       <View
         pointerEvents="box-none"
         style={{
-          ...(over && { position: 'absolute', left: 0, right: 0, bottom: 0 }),
-          paddingTop: over ? FADE : 10,
-          paddingBottom: Math.max(covered, bottom + above) + 8,
+          ...(!isSheet && { position: 'absolute', left: 0, right: 0, bottom: 0 }),
+          paddingTop: isSheet ? OVER : FADE,
+          paddingBottom: free,
         }}
       >
-        {over && (
+        {!isSheet && (
           <View
             pointerEvents="none"
             style={{
@@ -85,6 +96,30 @@ export function Floor({ floor, dims, children, ...rest }: FloorProps) {
           {floor}
         </View>
       </View>
+    </View>
+  )
+}
+
+/**
+ * The page in a sheet of the iPhone. The sheet makes it as large as itself, whatever stands below it, so here it is cut
+ * off where the floor begins and told how much of it is covered. It goes to the cursor only as the user writes, and not
+ * when the keyboard comes or a line begins, so it is asked to do that then.
+ */
+function InSheet({ covers, writes, ...rest }: PageProps & { covers: number; writes: boolean }) {
+  const { bottom } = useSafeAreaInsets()
+  const covered = { bottom: Math.max(0, covers - bottom) }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what covers more of the page may cover the cursor
+  useEffect(() => {
+    if (writes) showCursor()
+  }, [writes, covers])
+  return (
+    <View style={{ flex: 1, overflow: 'hidden' }} collapsable={false}>
+      <Page
+        {...rest}
+        contentInset={covered}
+        scrollIndicatorInsets={covered}
+        onContentSizeChange={() => writes && showCursor()}
+      />
     </View>
   )
 }

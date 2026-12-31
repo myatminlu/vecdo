@@ -1,8 +1,10 @@
 import { randomUUID } from 'expo-crypto'
 import { createContext, type PropsWithChildren, use, useEffect, useSyncExternalStore } from 'react'
+import { AppState } from 'react-native'
 import { Demo } from './demo'
-import { drawer } from './drafts'
+import { drawer, filesUnsent } from './drafts'
 import { type Kept, useKept } from './kept'
+import { urisIn } from './views'
 import type { Source, Task, World } from './world'
 
 const Shown = createContext<Source | null>(null)
@@ -17,6 +19,12 @@ function shown({ shows, language }: Kept): Demo | null {
   else demo ??= new Demo(language, { drawer, id: randomUUID })
   return demo
 }
+
+// Whoever closes the app thinks that nothing of what they threw away is left. A page that keeps what was changed in it
+// does so in the same moment, and comes first.
+AppState.addEventListener('change', (state) => {
+  if (state === 'background') queueMicrotask(() => drawer.tidy(() => urisIn([demo?.now(), filesUnsent()])))
+})
 
 /** Gives the screens the computer that the user chose: for now that can only be the pretended one. */
 export function Sources({ children }: PropsWithChildren) {

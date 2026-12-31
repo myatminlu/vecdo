@@ -3,11 +3,12 @@ import { ScrollView, View } from 'react-native'
 import { useStopAll } from '@/data/act'
 import { setBoard } from '@/data/board'
 import { useWorld } from '@/data/source'
-import { type Column, columnOf, countsOf, ideaOfDay, inOrder, isAllStopped } from '@/data/views'
+import { type Column, columnOf, countsOf, ideaOfDay, inOrder, isAllStopped, NO_FILTER } from '@/data/views'
 import type { Automation, Idea, Task, World } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
 import { inBar, projectColour, SIDE, useLook } from '@/look/look'
 import { Card, Line } from '@/parts/card'
+import { DemoTag } from '@/parts/chips'
 import { Doll, type Mood } from '@/parts/doll'
 import { NewButton } from '@/parts/new-button'
 import { NO_TITLE, Page } from '@/parts/page'
@@ -184,11 +185,14 @@ export default function Home() {
   const away = computer.is !== 'here'
   const next = automations.find(({ on }) => on)
   const oldIdea = ideaOfDay(ideas, now)
+  // The numbers count all tasks, so what the board was filtered by goes when one of them leads there.
   const board = (goTo: Column) => () => {
-    setBoard({ goTo })
+    setBoard({ goTo, filter: NO_FILTER })
     router.navigate('/board')
   }
-  const wordmark = <Wordmark />
+  // An iPhone puts the buttons for which its bar has no room behind a "…", also the one that stops everything. So there
+  // the page itself says that this is the demo.
+  const wordmark = <Wordmark demo={!IOS} />
   const library = (
     <Stack.Toolbar.Button
       icon={BAR.library}
@@ -252,6 +256,11 @@ export default function Home() {
             <Say size="side" soft centred>
               {why}
             </Say>
+          )}
+          {IOS && (
+            <View style={{ paddingTop: 6 }}>
+              <DemoTag />
+            </View>
           )}
         </View>
         <View style={{ gap: 12, opacity: away ? 0.55 : 1 }}>

@@ -16,7 +16,7 @@ export default function FilePage() {
   return (
     <>
       <Stack.Title>{file?.name ?? NO_TITLE}</Stack.Title>
-      <Page contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }}>
+      <Page fills contentContainerStyle={{ justifyContent: 'center' }}>
         {file ? (
           <View style={{ gap: 10 }}>
             <File file={file} size={width - 2 * SIDE} />

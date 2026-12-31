@@ -1,6 +1,9 @@
 import { Text, type TextProps, type TextStyle } from 'react-native'
-import { wordsIn } from '@/look/letters'
+import { isTall, wordsIn } from '@/look/letters'
 import { useLetters, useLook } from '@/look/look'
+import { inBurmese } from './burmese'
+
+const IOS = process.env.EXPO_OS === 'ios'
 
 export const SIZES = {
   number: { fontSize: 62, fontWeight: '200', fontVariant: ['tabular-nums'], letterSpacing: -1 },
@@ -23,13 +26,32 @@ interface Props extends Omit<TextProps, 'allowFontScaling' | 'maxFontSizeMultipl
   /** Beside the main thing: less colour. */
   soft?: boolean
   centred?: boolean
+  /** Each line as high as the system makes it for its letters, like in a field where somebody writes. */
+  natural?: boolean
 }
 
 /** All text of the app. Its lines are as high as its letters need, and it grows with the letters of the phone. */
-export function Say({ size = 'text', most, colour, soft, centred, numberOfLines, style, children, ...rest }: Props) {
+export function Say({
+  size = 'text',
+  most,
+  colour,
+  soft,
+  centred,
+  natural = false,
+  numberOfLines,
+  style,
+  children,
+  ...rest
+}: Props) {
   const look = useLook()
   const { fontSize, ...drawn } = SIZES[size]
-  const letters = useLetters()(fontSize, wordsIn(children), most)
+  const words = wordsIn(children)
+  const letters = useLetters()(fontSize, words, most)
+  const set = natural
+    ? { children, lines: { fontSize: letters.fontSize } }
+    : IOS && isTall(words)
+      ? inBurmese(children, letters, style)
+      : { children, lines: letters }
   // Large letters get one line more before their words are cut off.
   const more = letters.fontSize > fontSize * 1.25 ? 1 : 0
   return (
@@ -39,12 +61,12 @@ export function Say({ size = 'text', most, colour, soft, centred, numberOfLines,
       numberOfLines={numberOfLines && numberOfLines + more}
       style={[
         drawn,
-        letters,
+        set.lines,
         { color: colour ?? (soft ? look.soft : look.text), textAlign: centred ? 'center' : 'auto' },
         style,
       ]}
     >
-      {children}
+      {set.children}
     </Text>
   )
 }

@@ -15,6 +15,8 @@ export interface Safe {
   /** Opens the copy of a file, and says where it is until the app is closed. */
   give(name: string): Promise<string>
   remove(name: string): void
+  /** Throws away the open copies of all files but of those that are shown. */
+  tidy(shown: readonly string[]): void
 }
 
 /** What somebody wrote and did not send yet. */
@@ -100,6 +102,10 @@ export class Drawer {
   }
   file(idea: string, file: string): Promise<string> {
     return this.#next(() => this.#safe.give(fileOf(idea, file)))
+  }
+  /** Leaves no open copy of a file but of those that are shown when it comes to it, so after each was kept that has to be. */
+  tidy(shown: () => readonly string[]): Promise<void> {
+    return this.#next(async () => this.#safe.tidy(shown()))
   }
 
   /** Keeps an idea as it is now, also one that it holds already. */

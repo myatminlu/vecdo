@@ -3,15 +3,15 @@ import { DemoTag } from './chips'
 import { Say } from './say'
 import { V } from './v'
 
-/** The name of the app at the upper left, and always beside it that this is the demo. */
-export function Wordmark() {
+/** The name of the app at the upper left, and that this is the demo where its bar has room for that. */
+export function Wordmark({ demo }: { demo: boolean }) {
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
       <V size={21} />
-      <Say accessibilityRole="header" size="sentence" style={{ fontWeight: '700' }}>
+      <Say accessibilityRole="header" size="sentence" most={1.2} style={{ fontWeight: '700' }}>
         Vecdo
       </Say>
-      <DemoTag />
+      {demo && <DemoTag />}
     </View>
   )
 }

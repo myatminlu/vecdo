@@ -1,0 +1,18 @@
+# Shows the phone that it is the user. An iPhone hears from iphone.sh that it saw their face, and Android gets the code.
+appId: dev.vecdo.phone
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      # Only the first time: whether Vecdo may ask for a face at all.
+      - tapOn:
+          text: Allow|OK
+          optional: true
+      - evalScript: ${http.get('http://localhost:8931')}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - inputText: "1234"
+      - pressKey: Enter

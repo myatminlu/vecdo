@@ -49,3 +49,21 @@ name: An idea is written down at once, is changed in its place, and outlives the
     timeout: 10000
 - assertVisible: Choose a project to start it.
 - takeScreenshot: 2-idea-again
+# What was an idea for a moment waits in the sheet for something new as well, whatever it became after that.
+- runFlow: parts/back.yaml
+- tapOn: Home
+- tapOn: New
+- extendedWaitUntil:
+    visible:
+      id: make
+    timeout: 10000
+- tapOn: Idea
+- inputText: A card for a gift
+- tapOn: Task
+- takeScreenshot: 2-new
+- hideKeyboard
+- runFlow: parts/back.yaml
+- tapOn: New
+- extendedWaitUntil:
+    visible: A card for a gift
+    timeout: 10000

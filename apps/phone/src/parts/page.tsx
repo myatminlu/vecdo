@@ -1,13 +1,13 @@
-import { useHeaderHeight } from 'expo-router/react-navigation'
-import { type ComponentRef, type ReactNode, type Ref, useRef } from 'react'
-import { type NativeScrollEvent, ScrollView, type ScrollViewProps } from 'react-native'
+import { type ComponentRef, type ReactNode, type Ref, useState } from 'react'
+import { ScrollView, type ScrollViewProps } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SIDE, useLook } from '@/look/look'
+import { useBars } from './ends'
 
 const ANDROID = process.env.EXPO_OS === 'android'
 
-/** For a bar without words, which would show the name of the file of its page otherwise. */
-export const NO_TITLE = ' '
+/** For a bar without words. Android would write the name of the file of its page there, and an iPhone a space in quotes. */
+export const NO_TITLE = ANDROID ? ' ' : ''
 
 /**
  * How a stack of pages looks. The iPhone draws its bars over the page, as Liquid Glass; on Android they stand above it.
@@ -26,6 +26,8 @@ export function useStackLook(large = true) {
       : {
           ...{ headerTransparent: true, headerLargeTitleEnabled: large, headerLargeTitleShadowVisible: false },
           headerLargeStyle: { backgroundColor: 'transparent' },
+          // The clock over a page goes by the page, and not by the phone, which may be light when Vecdo is dark.
+          statusBarStyle: look.dark ? ('light' as const) : ('dark' as const),
         }),
   } as const
 }
@@ -36,47 +38,26 @@ export interface PageProps extends ScrollViewProps {
   under?: number
   /** In a sheet, whose own ground shows through: glass on the iPhone. */
   clear?: boolean
+  /** At least as high as what is seen of it, for what stands in its middle or at its end. */
+  fills?: boolean
   page?: Ref<ComponentRef<typeof ScrollView>>
 }
 
-/**
- * Moves a page to its top and its end, and says how far it is from them. The bars of the iPhone reach over a page, and
- * what a scroll view says there and where it is sent counts without them, so they are counted here.
- */
-export function useEnds(onGrown?: () => void) {
-  const header = useHeaderHeight()
-  const insets = useSafeAreaInsets()
-  const page = useRef<ComponentRef<typeof ScrollView>>(null)
-  const heights = useRef({ all: 0, seen: 0 })
-  const [top, bottom] = ANDROID ? [0, 0] : [header, insets.bottom]
-  const moves: Omit<PageProps, 'children'> = {
-    page,
-    scrollToOverflowEnabled: true,
-    onLayout: ({ nativeEvent }) => {
-      heights.current.seen = nativeEvent.layout.height
-    },
-    onContentSizeChange: (_, height) => {
-      heights.current.all = height
-      onGrown?.()
-    },
-  }
-  return {
-    moves,
-    toTop: () => page.current?.scrollTo({ y: -top, animated: true }),
-    toEnd(animated = true) {
-      const { all, seen } = heights.current
-      page.current?.scrollTo({ y: Math.max(-top, all - seen + bottom), animated })
-    },
-    fromTop: ({ contentOffset }: NativeScrollEvent) => contentOffset.y + top,
-    fromEnd: ({ contentOffset, contentSize, layoutMeasurement }: NativeScrollEvent) =>
-      contentSize.height + bottom - contentOffset.y - layoutMeasurement.height,
-  }
-}
-
 /** A page that moves up and down. It has to be the first thing in its screen, so that the bars know that it moves. */
-export function Page({ children, under = 0, clear = false, page, contentContainerStyle, ...rest }: PageProps) {
+export function Page({
+  children,
+  under = 0,
+  clear = false,
+  fills = false,
+  page,
+  onLayout,
+  contentContainerStyle,
+  ...rest
+}: PageProps) {
   const look = useLook()
   const { bottom } = useSafeAreaInsets()
+  const bars = useBars()
+  const [seen, setSeen] = useState(0)
   return (
     <ScrollView
       ref={page}
@@ -84,9 +65,15 @@ export function Page({ children, under = 0, clear = false, page, contentContaine
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       {...rest}
+      onLayout={(event) => {
+        if (fills && !ANDROID) setSeen(event.nativeEvent.layout.height)
+        onLayout?.(event)
+      }}
       style={{ flex: 1, backgroundColor: clear && !ANDROID ? 'transparent' : look.ground }}
       contentContainerStyle={[
         { paddingHorizontal: SIDE, paddingTop: 8, paddingBottom: under + 28 + (ANDROID ? bottom : 0), gap: 12 },
+        // The bars of the iPhone stand over the page. A sheet ends where they do below, and all others behind them.
+        fills && (ANDROID ? { flexGrow: 1 } : { minHeight: Math.max(0, seen - bars.top - (clear ? 0 : bars.bottom)) }),
         contentContainerStyle,
       ]}
     >

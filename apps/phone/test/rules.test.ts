@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { afterEach, describe, expect, test } from 'vitest'
 import { isLocked, LONGEST } from '@/lock/when'
-import { grown, lineOf, wordsIn } from '@/look/letters'
+import { grown, isTall, lineOf, longestIn, partsOf, wordsIn } from '@/look/letters'
 import { placeOf } from '@/phone/links'
 import { brief, clock, dayOf, daysAgo, moment } from '@/words/time'
 
@@ -106,6 +106,31 @@ describe('lines', () => {
     expect(lineOf(16, 'Orders page')).toBe(22)
     expect(lineOf(16, 'အော်ဒါ')).toBe(27)
     expect(lineOf(16, 'Orders အော်ဒါ')).toBe(27)
+  })
+  test('have a letter of the Burmese font each, and no other letters in it', () => {
+    const shown = (words: string, last = true) => partsOf(words, last).map(({ text, other }) => (other ? [text] : text))
+    expect(shown('Orders စာမျက်နှာ')).toEqual([['Orders'], ' စာမျက်နှာ'])
+    expect(shown('အော်ဒါ 3 ခု, Shop app')).toEqual(['အော်ဒါ ', ['3'], ' ခု', [','], ' ', ['Shop'], ' ', ['app'], ' '])
+    // What stands behind it goes on in the same line.
+    expect(shown('အော်ဒါ 3', false)).toEqual(['အော်ဒါ ', ['3']])
+    // A line of its own that ends without one, and one that is empty.
+    expect(shown('Mac\n\nစမယ်')).toEqual([['Mac'], ' \n\nစမယ်'])
+    for (const words of ['Orders စာမျက်နှာ', 'က', '', 'abc', 'Mac\nစမယ် 1\n2']) {
+      const parts = partsOf(words, true)
+      expect(parts.map(({ text }) => text).join('')).toMatch(/^$|[^A-Za-z0-9]$/)
+      for (const { text, other } of parts) expect([text, isTall(text) && other]).toEqual([text, false])
+      for (const line of parts
+        .map(({ text, other }) => (other ? '' : text))
+        .join('')
+        .split('\n')) {
+        expect(line === '' && words !== '').toBe(false)
+      }
+    }
+  })
+  test('that nothing could break are found', () => {
+    expect(longestIn('')).toBe(0)
+    expect(longestIn('စမယ်')).toBe(0)
+    expect(longestIn('အော်ဒါ apps/web/orders.tsx မှာ')).toBe('apps/web/orders.tsx'.length)
   })
   test('know the words that stand deeper', () => {
     const words = ['a', 1, null, false, createElement('b', null, 'ကို', createElement('i', null, ['c', 2]))]

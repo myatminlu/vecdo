@@ -28,5 +28,22 @@ xcrun simctl ui "$phone" appearance dark
 xcrun simctl spawn "$phone" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
 xcrun simctl install "$phone" "$app"
 
+# This phone knows a face. It sees it for some seconds each time that a flow asks for that (parts/it-is-me.yaml).
+xcrun simctl spawn "$phone" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+xcrun simctl spawn "$phone" notifyutil -p com.apple.BiometricKit.enrollmentChanged
+node -e '
+  const { execFileSync } = require("node:child_process")
+  const { setTimeout } = require("node:timers/promises")
+  const face = ["simctl", "spawn", process.argv[1], "notifyutil", "-p", "com.apple.BiometricKit_Sim.pearl.match"]
+  require("node:http").createServer(async (_, answer) => {
+    for (let n = 0; n < 4; n += 1) {
+      await setTimeout(1000)
+      execFileSync("xcrun", face)
+    }
+    answer.end()
+  }).listen(8931, "localhost")
+' "$phone" &
+trap "kill $!" EXIT
+
 cd shots
 maestro --device "$phone" test --format junit --output report.xml --debug-output debug --flatten-debug-output ..

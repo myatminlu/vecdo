@@ -6,6 +6,7 @@ import android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 import android.net.Uri
 import android.os.Build
 import android.os.LocaleList
+import android.provider.OpenableColumns.DISPLAY_NAME
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
@@ -54,6 +55,10 @@ class ThisPhoneModule : Module() {
     Function("forgetRights") {
       forgetRights()
     }
+    // What its address ends with may be only a number.
+    Function("nameOf") { file: Uri ->
+      nameOf(file)
+    }
 
     // The system takes its picture of the app for the list of apps by itself, so it is told beforehand not to.
     Function("hideInSwitcher") { hides: Boolean ->
@@ -68,6 +73,13 @@ class ThisPhoneModule : Module() {
   /** Also of a file that another app gave the user to choose. */
   private fun bytesOf(uri: Uri): ByteArray =
     appContext.reactContext?.contentResolver?.openInputStream(uri)?.use { it.readBytes() } ?: throw NoFile()
+
+  /** The name of a file as the app says it from which the user took it. */
+  private fun nameOf(file: Uri): String? = runCatching {
+    appContext.reactContext?.contentResolver?.query(file, arrayOf(DISPLAY_NAME), null, null, null)?.use {
+      if (it.moveToFirst()) it.getString(0) else null
+    }
+  }.getOrNull()
 
   private fun forgetRights() {
     val files = appContext.reactContext?.contentResolver ?: return

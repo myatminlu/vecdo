@@ -90,6 +90,8 @@ const IDEAS: readonly (readonly [project: string, days: number, picture?: Pictur
     ['shop-app', 23],
   ] as const),
 ]
+/** The ids of these. */
+const OF_DEMO = /^idea-\d+$/
 const MINUTE = 60_000
 
 const stagesOf = (letters: string): StageIs[] =>
@@ -283,7 +285,8 @@ export class Demo implements Source {
   async #readDrawer() {
     const { ideas: kept, unopened } = (await this.#drawer?.ideas().catch(() => null)) ?? { ideas: [], unopened: [] }
     if (kept.length === 0 && unopened.length === 0) return
-    this.#unopened = unopened
+    // What was kept of one of the demo is worth nothing without that one, and it is there again.
+    this.#unopened = unopened.filter((id) => !OF_DEMO.test(id))
     const ids = new Set(kept.map(({ id }) => id))
     this.#ideas = [
       // One without words is one of the demo that the user threw away.
@@ -645,6 +648,7 @@ export class Demo implements Source {
     const last = ask === 'report' ? DEMO[this.#language].asks.report.options[2] : null
     task.said = [...task.said, { id: this.#id(), by: 'you', at: now, words: { text }, files: [], read: true }]
     Object.assign(task, { ask: null, at: now, unread: false, beats: 0 })
+    if (this.#first === task.id) this.#first = null
     // "Leave it for now", or a no to what only the computer lets go on.
     if (ask === 'orders' || ask === 'merge' || text === last) this.#pause(task, now)
     else {
@@ -687,6 +691,7 @@ export class Demo implements Source {
       // What was done is looked at once more, from the stage in which it is written.
       if (task.stages[4] === 'done' || task.ask) task.stages = stagesOf('dnooo')
       Object.assign(task, { ask: null, at: now })
+      if (this.#first === task.id) this.#first = null
       this.#runs(task)
     }
     this.#changed()
@@ -725,7 +730,7 @@ export class Demo implements Source {
   dropIdea(id: string) {
     this.#ideas = this.#ideas.filter((idea) => idea.id !== id)
     // One of the demo would be there again when that begins anew, so the drawer has to know that it is gone.
-    if (/^idea-\d+$/.test(id)) this.#drawer?.keep({ id, text: '', project: null, at: this.#clock(), files: [] })
+    if (OF_DEMO.test(id)) this.#drawer?.keep({ id, text: '', project: null, at: this.#clock(), files: [] })
     else this.#drawer?.drop(id)
     this.#changed()
   }

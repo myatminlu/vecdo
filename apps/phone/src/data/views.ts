@@ -120,3 +120,10 @@ export function ideaOfDay(ideas: readonly Idea[], now: number): Idea | null {
 /** What the bot answered to a message, as far as that has come. */
 export const answerTo = (message: string, items: readonly Item[]) =>
   items.filter((item) => item.kind === 'answer').find(({ of }) => of === message)
+
+/** Where the files are that stand anywhere in it. */
+export function urisIn(shown: unknown): string[] {
+  if (typeof shown !== 'object' || shown === null) return []
+  if ('uri' in shown) return typeof shown.uri === 'string' ? [shown.uri] : []
+  return Object.values(shown).flatMap(urisIn)
+}

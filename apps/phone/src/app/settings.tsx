@@ -25,7 +25,7 @@ export default function Settings() {
   }, [])
   // Who finds an open phone could else turn the lock off, or on with a face of their own.
   const turnLock = async (on: boolean) => {
-    if (await isTheUser(t).catch(() => false)) keep({ lock: on })
+    if (await isTheUser(t, on ? t.lock.turnOn : t.lock.turnOff).catch(() => false)) keep({ lock: on })
   }
   return (
     <Form>

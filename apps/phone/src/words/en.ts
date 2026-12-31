@@ -262,9 +262,11 @@ export const en = {
     title: 'Vecdo is locked',
     open: 'Unlock',
     why: 'Unlock Vecdo',
+    turnOn: 'Lock Vecdo from now on',
+    turnOff: 'Do not lock Vecdo any more',
     face: 'Face ID',
     touch: 'Touch ID',
-    finger: 'fingerprint',
+    body: 'fingerprint or face',
     code: 'passcode',
   },
 

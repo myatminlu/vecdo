@@ -12,8 +12,8 @@ import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Composer } from '@/parts/composer'
 import { Doll } from '@/parts/doll'
+import { useEnds } from '@/parts/ends'
 import { Floor } from '@/parts/floor'
-import { useEnds } from '@/parts/page'
 import { File } from '@/parts/pictures'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
@@ -126,7 +126,7 @@ export default function Ideas() {
       <Floor
         {...moves}
         dims={!justKept}
-        contentContainerStyle={{ flexGrow: 1 }}
+        fills
         floor={
           <Composer
             place={IDEAS}
