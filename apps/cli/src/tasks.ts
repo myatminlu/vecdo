@@ -9,6 +9,7 @@ import {
   type Effort,
   type Family,
   GOES_ON_SOON,
+  isOutOfSight,
   newTaskModel,
   newTaskStart,
   type Project,
@@ -63,6 +64,12 @@ export async function listTasks(client: EngineClient): Promise<Task[]> {
     return chat ? [{ workspace, chat }] : []
   })
 }
+
+/**
+ * Those of them that the lists show, as in the app: a task that the user hid is left out until it needs them for something
+ * new (`isOutOfSight`). It is there all the same, so what goes on with everything goes on with it too.
+ */
+export const inSight = (tasks: Task[]): Task[] => tasks.filter(({ workspace, chat }) => !isOutOfSight(workspace, chat))
 
 /** How a task stands in words, as the app shows it by a mark (`stateOf`), and what is left of it in one line. */
 export function standsNow(chat: Chat): { is: string; left: string | null } {

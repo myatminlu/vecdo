@@ -69,6 +69,7 @@ import {
   createTask,
   cutOffTasks,
   defaultModel,
+  inSight,
   leftOf,
   listTasks,
   needsOf,
@@ -223,6 +224,8 @@ class App {
   /** What the checks of the turn wait for, until they start, whatever comes in between, like a message. */
   #checksWait = ''
   #waiting: Decision[] = []
+  /** The chats of the tasks that no list shows, because the user hid them (`inSight`): what waited in them then is known. */
+  #away = new Set<string>()
   #highlighted = 0
   /** While a list is open. */
   #closePicker: (() => void) | null = null
@@ -317,11 +320,11 @@ class App {
       )
       return
     }
-    const tasks = await listTasks(this.#client)
+    const tasks = await this.#listed()
     const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status && !chat.lined).length
     const soon = tasks.filter(({ chat }) => chat.lined).length
     const working = tasks.filter(({ chat }) => stateOf(chat).is === 'works' && !chat.lined).length
-    const waiting = this.#waiting.filter((decision) => !botLooks(decision)).length + needsOf(tasks).length
+    const waiting = this.#waitingElsewhere + needsOf(tasks).length
     const lines = [
       waiting > 0 && `${amber(`${waiting} waiting for you`)}${quiet(' · /decisions')}`,
       working > 0 && `${blue(`${working} working`)}${quiet(' · /tasks')}`,
@@ -410,7 +413,7 @@ class App {
           isPaused(account) && amber('paused'),
         ].filter(Boolean)
       : [usualAccounts(this.#accounts).length ? 'looking for the account with the most left' : 'no account chosen']
-    const others = this.#waiting.filter((d) => d.chatId !== this.#task?.chat.id && !botLooks(d)).length
+    const others = this.#waitingElsewhere
     const task = this.#task ? taskName(this.#task.workspace) : 'new task'
     const right = others ? amber(`${others} waiting · /decisions`) : quiet('? for help')
     return [
@@ -430,6 +433,12 @@ class App {
     if (!known.sure || known.left === null) return 'not sure what is left'
     const left = Math.round(known.left)
     return left <= LOW_LEFT ? amber(`${left}% left`) : `${left}% left`
+  }
+
+  /** How many questions wait for the user in the other tasks. */
+  get #waitingElsewhere(): number {
+    const { chat } = this.#task ?? {}
+    return this.#waiting.filter((d) => d.chatId !== chat?.id && !botLooks(d) && !this.#away.has(d.chatId)).length
   }
 
   /** The question that the open task waits for. */
@@ -694,7 +703,10 @@ class App {
 
   #decided(decision: Decision): void {
     this.#waiting = this.#waiting.filter(({ id }) => id !== decision.id)
-    if (decision.status === 'waiting') this.#waiting.push(decision)
+    if (decision.status === 'waiting') {
+      this.#waiting.push(decision)
+      this.#away.delete(decision.chatId)
+    }
     if (decision.chatId === this.#task?.chat.id) this.#highlighted = 0
     this.#tui.requestRender()
   }
@@ -806,7 +818,7 @@ class App {
       description: 'open another task',
       run: (name) => this.#pickTask(name),
       complete: async (prefix) =>
-        byName((await this.#taskItems()).filter(({ label }) => !prefix || fits(prefix, label))),
+        byName((await this.#taskItems(prefix !== '')).filter(({ label }) => !prefix || fits(prefix, label))),
     },
     { name: 'new', argument: '[what to do]', description: 'start another task', run: (text) => this.#newTask(text) },
     { name: 'decisions', description: 'what waits for you, in all tasks', run: () => this.#pickDecision() },
@@ -979,25 +991,34 @@ class App {
     this.#tui.requestRender()
   }
 
-  /** All tasks, the newest first. */
-  async #taskItems(): Promise<SelectItem[]> {
-    const [tasks, projects] = await Promise.all([listTasks(this.#client), this.#client.request('project.list', {})])
+  /** The tasks that a list shows. What the user hid is left out, and found by its name. */
+  async #listed(all = false): Promise<Task[]> {
+    const tasks = await listTasks(this.#client)
+    const seen = inSight(tasks)
+    this.#away = new Set(tasks.filter((task) => !seen.includes(task)).map(({ chat }) => chat.id))
+    return all ? tasks : seen
+  }
+
+  /** The tasks of a list, or `all`, the newest first. */
+  async #taskItems(all: boolean): Promise<SelectItem[]> {
+    const [tasks, projects] = await Promise.all([this.#listed(all), this.#client.request('project.list', {})])
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
     return newest.map(({ chat, workspace }) => {
       const { is, left } = standsNow(chat)
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
+      const hidden = workspace.hiddenAt ? 'hidden' : null
       return {
         value: chat.id,
         label: taskName(workspace),
-        description: [is, projectOf(workspace), who, left].filter((part) => part !== null).join(' · '),
+        description: [is, hidden, projectOf(workspace), who, left].filter((part) => part !== null).join(' · '),
       }
     })
   }
 
   async #pickTask(name: string): Promise<void> {
-    const items = await this.#taskItems()
-    if (items.length === 0) return this.#transcript.say('No tasks yet.')
+    const items = await this.#taskItems(name !== '')
+    if (items.length === 0) return this.#transcript.say(this.#away.size > 0 ? 'All tasks are hidden.' : 'No tasks yet.')
     const chosen = name
       ? this.#one(name, items, 'task', 'tasks')
       : await this.#pick('Tasks', items, this.#task?.chat.id)
@@ -1019,8 +1040,9 @@ class App {
   }
 
   async #pickDecision(): Promise<void> {
-    const tasks = await listTasks(this.#client)
-    const items = this.#waiting.map(({ chatId, title }) => {
+    const tasks = await this.#listed()
+    const waiting = this.#waiting.filter(({ chatId }) => !this.#away.has(chatId))
+    const items = waiting.map(({ chatId, title }) => {
       const task = tasks.find(({ chat }) => chat.id === chatId)
       return { value: chatId, label: task ? taskName(task.workspace) : 'unknown', description: title }
     })
@@ -1206,7 +1228,7 @@ class App {
       'At a limit',
       autoSwitch ? 'go on with the account of the same agent that has the most left' : 'stop and wait for you',
     ])
-    const others = this.#waiting.filter((d) => d.chatId !== task?.chat.id && !botLooks(d)).length
+    const others = this.#waitingElsewhere
     if (others) rows.push(['Waiting', `${others} in other tasks · /decisions`])
     const width = Math.max(...rows.map(([name]) => name.length)) + 2
     this.#transcript.say(rows.map(([name, value]) => `${quiet(name.padEnd(width))}${value}`).join('\n'), (text) => text)
