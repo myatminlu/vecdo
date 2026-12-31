@@ -12,7 +12,7 @@ type World = Awaited<ReturnType<typeof world>>
 
 async function world() {
   const made = await setup({ goOnRetryMs: 50 })
-  const { client, idOf, chatNamed, plan, task, has, eventsOf } = made
+  const { client, idOf, chatNamed, plan, task, has, eventsOf, working } = made
   const now = async (name: string): Promise<Chat> => {
     const chat = await chatNamed(name)
     if (!chat) throw new Error(`No ${name}`)
@@ -55,6 +55,8 @@ async function world() {
     }
     let first = true
     plan.tasks.set(name, (input, stopped) => {
+      // Whoever goes on with it is told to go on, and not the name of the task again: they work on in its folder too.
+      working.add(input.cwd)
       const which = first ? script : works
       first = false
       return which(input, stopped)
