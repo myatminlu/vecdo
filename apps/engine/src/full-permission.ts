@@ -5,6 +5,7 @@ import {
   CHANGED_GIT,
   type Concern,
   NOT_READ,
+  OWN_PUSH,
   PUSH_ELSEWHERE,
   SHARED,
   TOO_DEEP,
@@ -395,7 +396,7 @@ const COMMANDS: Record<string, Judge> = {
   'Change the main branch?': theirs('main', 'It changes the main branch.'),
   'Work directly on the main branch?': ofRepository('main', 'It would work on the main branch itself.'),
   'Change where git sends the work?': theirs('main', 'Later pushes would go to another place.'),
-  'Push its own branch?': runs,
+  [OWN_PUSH]: runs,
   [PUSH_ELSEWHERE]: ({ apart }) =>
     apart ? RUNS : critical('main', 'Vecdo cannot tell that it stays off the main branch and what goes live.', 'own'),
 

@@ -5496,6 +5496,8 @@ export const CHANGED_GIT = 'Run git with hooks or settings that the line changes
 
 /** The question about a script that Vecdo cannot read before it runs, like curl … | sh or bash <(curl …). */
 export const UNREADABLE = 'Run a script that Vecdo cannot read first?'
+/** The question about a push of the branch of its task alone, to a server that the repository knew before. */
+export const OWN_PUSH = 'Push its own branch?'
 /** The question about a push that reaches more than the branch of its task, or a server that Vecdo does not know. */
 export const PUSH_ELSEWHERE = 'Push to the server?'
 /** The questions of the rule of gh about the merge of a pull request, also in a script that the line runs. */
@@ -11506,7 +11508,7 @@ const ofGit: Rule = (all, start) => {
       if (!targets || !toKnownRemote(named, options, settings, at))
         return { ...push(PUSH_ELSEWHERE), pushes: pushOf(rest, options, settings, at) }
       if (current && targets.every((target) => target === current))
-        return { ...push('Push its own branch?'), own: true, rule: 'git push of its own branch' }
+        return { ...push(OWN_PUSH), own: true, rule: 'git push of its own branch' }
       return {
         ...push(PUSH_ELSEWHERE),
         rule: `git push to ${targets.join(' ')}`,

@@ -4025,6 +4025,23 @@ export class Store {
     return true
   }
 
+  /** What a task was only told in a turn to do in this other way, and nobody set aside, the oldest first. */
+  toldAnotherWay({ id: turnId, chatId }: Pick<Turn, 'id' | 'chatId'>, way: Way): Decision[] {
+    const its = sql`coalesce(${decisions.way}, ${decisions.bot} ->> '$.way') = ${way}`
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(and(eq(decisions.chatId, chatId), eq(decisions.turnId, turnId), isNull(decisions.aside), its))
+      .orderBy(asc(decisions.createdAt))
+      .all()
+      .map((row) => this.#withAccount(row))
+  }
+
+  /** The same was left out after all, from when it was wanted on, because its task did not do it in another way either. */
+  leaveTold({ id, createdAt }: Pick<Decision, 'id' | 'createdAt'>, why: string): void {
+    this.#putAside(id, createdAt, why)
+  }
+
   /** How a chat says what became of a permission that nobody gave: it waits on the list of the user, or it was left out. */
   #asideNow(id: string): 'aside' | 'left' {
     return this.leavesOut(this.getDecision(id).chatId) ? 'left' : 'aside'

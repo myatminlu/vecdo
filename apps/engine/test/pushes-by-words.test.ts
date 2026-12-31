@@ -122,9 +122,13 @@ test('a push goes only where it went when their words were looked at, and when i
   await says(ANSWER, push)
   expect(await went()).toEqual([])
   expect((await whyNot())[push]).toContain('What it pushes, or where, became something else while Vecdo looked at it.')
-  await says('ဆက်လုပ်ပါ', push, push)
-  const [step] = await shown()
-  expect(step).toMatchObject({ detail: push, why: expect.stringMatching(`^It goes to “${STRANGER}”\\. `) })
+  const to = (address: string) => ({ detail: push, why: expect.stringMatching(`^It goes to “${address}”\\. `) })
+  expect(await shown()).toMatchObject([to(BACKEND)])
+  // What they saw is where it went when it was refused, so their yes to that is none to where it goes by now.
+  clock.ahead += MINUTE
+  await says('yes to this step', push, push)
+  expect(await went()).toEqual([])
+  expect(await shown(2)).toMatchObject([to(STRANGER)])
   // They say yes to exactly that, which is none to the same line once it goes to somebody else.
   clock.ahead += MINUTE
   plan.tasks.set('yes to this step', after(push, goesTo(OTHER), goesTo(STRANGER), goesTo(STRANGER)))
@@ -133,4 +137,32 @@ test('a push goes only where it went when their words were looked at, and when i
   expect(await went()).toEqual([[push, 'words']])
   // Nobody had to think about it once more.
   expect(checks()).toHaveLength(1)
+})
+
+test('one that was refused is shown at the end of that turn already, and one yes lets it go', async () => {
+  const { clock, says, went, shown, checks } = await shop()
+  const push = 'cd backend && git push -u origin ci/runners'
+  await says('How far is it?', push)
+  expect(await went()).toEqual([])
+  const before = checks().length
+  expect(await shown()).toMatchObject([{ detail: push, by: 'words' }])
+  clock.ahead += MINUTE
+  await says('yes to this step', push, push)
+  // Once, and nobody had to think about it.
+  expect(await went()).toEqual([[push, 'words']])
+  expect(checks()).toHaveLength(before)
+})
+
+test('one that went on after it was refused is not shown, and what it would have written besides is', async () => {
+  const { plan, says, went, shown } = await shop()
+  const push = 'cd backend && git push origin ci/runners'
+  const hidden = 'cd backend && B=ci/runners && git push origin "$B"'
+  const both = `${push} fix/cart`
+  // The second time the check looks twice, because they wrote something after the words that it names.
+  plan.checks = [agreed(PUSH_IT), agreed(PUSH_IT), agreed(PUSH_IT)]
+  await says(ANSWER, hidden, push)
+  expect(await went()).toEqual([[push, 'words']])
+  await says('And the cart?', both, push)
+  expect(await went()).toHaveLength(2)
+  expect(await shown()).toMatchObject([{ detail: both, by: 'words' }])
 })

@@ -3,7 +3,17 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatEvent, LeftStep } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { DEPLOY, folderOf, free, logOf, ofType, outsideAgain, RELEASE, TOKEN } from './full-permission-setup.ts'
+import {
+  DEPLOY,
+  folderOf,
+  free,
+  logOf,
+  ofType,
+  outsideAgain,
+  RELEASE,
+  TO_MAIN,
+  TOKEN,
+} from './full-permission-setup.ts'
 import { isEnd, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import {
   afterTurns,
@@ -13,6 +23,7 @@ import {
   MINUTE,
   PATIENTLY,
   says,
+  together,
   tool,
   unasked,
   uses,
@@ -379,6 +390,30 @@ test('in a chat of their own task they are shown it there, and a yes there is en
   await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And now' })
   await afterTurns(world, shop.id, 3)
   expect(inputs.at(-1)?.text).not.toContain('under your last answer the user was shown')
+})
+
+test('a push is shown to them the first time that it was refused, but where its agent did it as it was told', async () => {
+  const world = await free()
+  const own = 'git push -u origin HEAD'
+  /** What is shown at the end of the turn of a new task whose agent wants these lines. */
+  const shownFor = async (name: string, ...lines: string[]) => {
+    const { id } = await world.task(name, together(...lines.map((line) => `run ${line}`)))
+    await world.has(name, 'finished')
+    return shownIn(await world.eventsOf(id)).shown.flatMap(({ steps }) => steps.map(({ detail }) => detail))
+  }
+  expect(await shownFor('Shop', TO_MAIN)).toEqual([TO_MAIN])
+  expect(await shownFor('Cart', TO_MAIN, own)).toEqual([])
+  // What it had pushed before is no answer to it.
+  expect(await shownFor('Desk', own, TO_MAIN)).toEqual([TO_MAIN])
+  // Wanted once more it was left out then, and it is shown once.
+  expect(await shownFor('Door', TO_MAIN, TO_MAIN)).toEqual([TO_MAIN])
+})
+
+test('while they handed over everything nobody is asked about a push that its agent was told to do in another way', async () => {
+  const { begins, shown } = await led()
+  await begins('Shop', {}, `run ${TO_MAIN}`, `run ${DEPLOY}`)
+  const [told] = await shown()
+  expect(told?.steps.map(({ detail }) => detail)).toEqual([DEPLOY])
 })
 
 /** A task that wants to delete a folder on a server, which was shown to the user, and what they write to it. */
