@@ -114,7 +114,9 @@ export class StandsLook {
   ): StepNow {
     const isDone = isStepOver(own.is)
     if (isDone && !isPart) return own
-    const state = this.#known.stateOf?.(chat) ?? stateOf(chat)
+    // What shows a task goes by the one of its pull requests that holds it up most, which says nothing of another one.
+    const other = pull && !this.#known.pulls.list.includes(pull) ? pull : undefined
+    const state = (other ? this.#known.stateBy?.(chat, other) : this.#known.stateOf?.(chat)) ?? stateOf(chat)
     if (isDone && state.is === 'done') return own
     // That it still has to hear how its tasks went is work, or something that comes by itself, only where it can hear that.
     // What went wrong in it, or what it asks, it says itself.
@@ -255,7 +257,7 @@ export class StandsLook {
     if (draft) return as('next', `${name} is a draft`)
     const under = this.#under(pull)
     if (under && isOver(under)) {
-      const since = Math.max(at, overAt(under))
+      const since = Math.max(at, under.since)
       // GitHub may still change by itself where it goes, and what goes into that branch now nobody gets.
       const is = this.#now - since < this.#known.stuckMs ? 'next' : 'look'
       return as(is, `${name} still goes into the branch of ${nameOf(under)}, which was ${under.state}`, since)
@@ -312,7 +314,7 @@ export class StandsLook {
     if (known) return known
     this.#waitedFor.set(pull.url, null)
     const chat = this.#store.listChats(pull.workspaceId).at(-1)
-    let stands = chat && this.#isStateOf(pull, chat) ? this.#ofAnother(chat, pull) : undefined
+    let stands = chat && this.#known.stateOf?.(chat) ? this.#ofAnother(chat, pull) : undefined
     if (!stands) stands = this.#goesIn(pull, !chat || !this.#isUnasked(chat.id))
     else if (stands.is === 'look') {
       // What is wrong with the pull request itself it says in fewer words.
@@ -321,18 +323,6 @@ export class StandsLook {
     }
     this.#waitedFor.set(pull.url, stands)
     return stands
-  }
-
-  /**
-   * Whether the state of a task says something of this one of its pull requests. It goes by the one that holds the task up
-   * most, and where that is another one, what is wrong with that or runs there holds this one up in nothing.
-   */
-  #isStateOf({ url, workspaceId }: KnownPull, chat: Chat): boolean {
-    const state = this.#known.stateOf?.(chat)
-    const shown = this.#known.pulls.list.find((one) => one.workspaceId === workspaceId)
-    if (!state || !shown || shown.url === url || chat.status !== 'finished') return state !== undefined
-    if (state.is === 'problem') return shown.state !== 'red' && !shown.conflicts
-    return state.waitsFor !== 'checks' && state.waitsFor !== 'pull'
   }
 
   /** Those that ended, and those that GitHub is still asked about: of a task that was put away nobody asks any more. */
@@ -364,7 +354,8 @@ export class StandsLook {
     }
     const name = nameOf(pull)
     const opens = opensPull(pull)
-    const ended = overAt(pull)
+    // Since Vecdo knows it: GitHub may say it only later, and by a clock that is not the one of this computer.
+    const { since: ended } = pull
     if (pull.state === 'merged') return as('next', `${name} was merged`, { at: ended, opens })
     if (pull.state === 'closed') return as('look', `${name} was closed and not merged`, { at: ended, opens })
     const words = `Waits for ${green ? 'the checks of ' : ''}${name}`
@@ -674,9 +665,6 @@ export function cameWords({ for: waited, since }: Wait, what: string, now: numbe
   const it = 'release' in waited ? 'the next release' : `#${waited.pull}`
   return `Has waited a month for ${it} of ${inLine(waited.repo, NAME)}`
 }
-
-/** Since when Vecdo knows that a pull request is over, which GitHub may have said only later. */
-const overAt = ({ endedAt, since }: KnownPull) => Math.max(endedAt ?? 0, since)
 
 const same = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase()
 

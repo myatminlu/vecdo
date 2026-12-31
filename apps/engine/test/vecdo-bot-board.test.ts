@@ -560,6 +560,8 @@ function pullOfOne() {
     isDraft: false,
     /** The branch into which #7 goes. */
     base: 'main',
+    /** When #7 was merged or closed. */
+    endedAt: undefined as number | undefined,
     repo: 'cafe-app',
     /** The branch that Vecdo made for the task has one, #7. */
     hasFirst: true,
@@ -595,9 +597,9 @@ function pullOfOne() {
             return (there.find((one) => (typeof which === 'number' ? one.number : one.headRefName) === which) ??
               null) as never
           }
-          const { state, sha: headRefOid, mergeable, isDraft, base: baseRefName } = github
+          const { state, sha: headRefOid, mergeable, isDraft, base: baseRefName, endedAt } = github
           const is = { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft, baseRefName }
-          const first = { ...is, headRefName: workspace.branch, isCrossRepository: false }
+          const first = { ...is, headRefName: workspace.branch, isCrossRepository: false, endedAt }
           const all = [...(github.hasFirst ? [first] : []), ...Object.values(github.others)]
           const others = { ...github.others, ...(github.hasFirst ? { [workspace.branch]: first } : {}) }
           const found = typeof which === 'number' ? all.find(({ number }) => number === which) : others[which]
@@ -1010,4 +1012,19 @@ test('since when a pull request is so, and since when GitHub says nothing, is kn
   chat.updatedAt = 16_000
   await back.look(['c'], 17_000)
   expect(back.known().list).toMatchObject([{ state: 'running', sha: 'two', since: 17_000 }])
+})
+
+test('one that was merged before Vecdo knew it is so since then, and never later than Vecdo saw it', async () => {
+  for (const [endedAt, since] of [
+    [6_000, 6_000],
+    // Before its task did something last, and by a clock of GitHub that is ahead.
+    [500, 1_000],
+    [60_000, 9_000],
+  ]) {
+    const { github, open } = pullOfOne()
+    Object.assign(github, { state: 'MERGED', checks: 'pass', endedAt })
+    const pulls = open()
+    await pulls.look(['c'], 9_000)
+    expect(pulls.known().list).toMatchObject([{ state: 'merged', endedAt, since }])
+  }
 })

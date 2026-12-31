@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type { TurnEvent } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { FAILED, NO_BRAKES, PASSED, week, world, worldWithTwo } from './goal-stands-setup.ts'
-import { asks, DAY, FINISHED, failed, HOUR, MINUTE, NOW, REPO, says } from './states-setup.ts'
+import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, NOW, REPO, says } from './states-setup.ts'
 
 // What a goal says and whom it calls while it waits for something elsewhere: for a pull request with the task of that, for
 // the tasks of a main chat, and for an account. What waits there never hides what failed or needs the user behind it.
+
+type Ids = { workspaceId: string; chatId: string }
 
 test('a pull request says what it still needs, and only what is ready to go in is asked of the user', () => {
   const { did, pull, write, line, lines, opens, id, github, told, pass } = world()
@@ -915,6 +917,103 @@ test('a step that waits for one of two pull requests of a task goes by that one,
     pass(21 * MINUTE)
     expect(said()).toEqual([state, more, 'Needs you: merge #12'])
   }
+})
+
+test('what goes on or is wrong in a task holds up each of its pull requests, whatever the other one is like', () => {
+  const stuck = (what: string) => `stuck: Nothing has gone on here for 51 min. ${what}.`
+  const look = (what: string) => `Needs a look: “Announce it” · waits for #12: ${what}`
+  // The other one is shown for the task: it holds that up more, or as much and is the older one.
+  for (const [number, state, more] of [
+    [14, 'red', {}],
+    [14, 'running', {}],
+    [14, 'green', { conflicts: true }],
+    [11, 'green', {}],
+    [11, 'green', { draft: true }],
+  ] as const) {
+    /** What a step says that waits for #12 of a main chat with one task, and what of it calls the user after a while. */
+    const after = (does: (all: ReturnType<typeof world>, shop: Ids, header: Ids) => void) => {
+      const all = world()
+      const shop = all.did('Shop', ...PASSED)
+      all.pull(shop.workspaceId, 12, 'green', { branch: 'vecdo/shop' })
+      all.pull(shop.workspaceId, number, state, more)
+      does(all, shop, all.task('Header', { leadChatId: shop.chatId }))
+      all.write('# News', '- [ ] Announce it (waits: #12)')
+      const line = all.line()?.[0]
+      all.pass(51 * MINUTE)
+      return [number, state, more, line, all.told()]
+    }
+    const is = (line: string, ...told: string[]) => [number, state, more, line, told]
+    // Its task works, so #12 is not ready.
+    expect(after(({ turn }, _, { chatId }) => void turn(chatId))).toEqual(is('“Announce it” waits for #12'))
+    // Its task failed.
+    const broke = look('one of its tasks: failed: “No such model”')
+    expect(after(({ turn }, _, { chatId }) => void turn(chatId, failed('invalid', 'No such model')))).toEqual(
+      is(broke, stuck(broke)),
+    )
+    // Its task asks, which called the user already.
+    const question = says([asks('Which logo?', 'Old', 'New')])
+    expect(after(({ turn }, _, { chatId }) => void turn(chatId, question, FINISHED))).toEqual(
+      is('Needs you: answer “Which logo?”'),
+    )
+    // The pull request of its task goes into #12 first.
+    const merge = 'Needs you: merge #13 into #12'
+    const goesIn = after(({ turn, pull }, _, { chatId, workspaceId }) => {
+      turn(chatId, ...PASSED)
+      pull(workspaceId, 13, 'green', { base: 'vecdo/shop' })
+    })
+    expect(goesIn).toEqual(is(merge, `needs: Nothing has gone on here for 51 min. ${merge}.`))
+    // What went wrong in itself.
+    const own = (event: TurnEvent[], what: string) => {
+      const line = look(what)
+      expect(after(({ turn }, { chatId }) => void turn(chatId, ...event))).toEqual(is(line, stuck(line)))
+    }
+    own(FAILED, 'finished, but its last checks did not pass')
+    own([...PASSED, { type: 'turn.undone' }], 'what it changed was undone')
+    own(
+      [
+        ...[check('test', true), { type: 'review.started', accountId: randomUUID(), model: 'opus' } as TurnEvent],
+        ...[{ type: 'review.finished', ok: false, findings: '- It is wrong' } as TurnEvent],
+        ...[{ type: 'review.started', accountId: randomUUID(), model: 'opus', fixes: true } as TurnEvent],
+        ...[{ type: 'review.finished', ok: false, findings: '- It is wrong' } as TurnEvent, FINISHED],
+      ],
+      'finished, but its review still finds problems',
+    )
+  }
+})
+
+test('by one pull request of a task is told only what waits for that, and the task itself stands as before', () => {
+  const { did, pull, write, lines, steps, id, known, chat } = world()
+  const one = did('Header', ...PASSED)
+  const green = pull(one.workspaceId, 12, 'green')
+  pull(one.workspaceId, 14, 'red')
+  write('# Shop', `- [ ] The header (${id(one)})`, '# News', '- [ ] Announce it (waits: #12)')
+  const all = [
+    ['Needs a look: “The header” · finished, but the checks of its pull request #14 failed'],
+    ['Needs you: merge #12'],
+  ]
+  expect([lines(), lines()]).toEqual([all, all])
+  expect(steps()).toEqual(['Finished, but the checks of its pull request #14 failed'])
+  const shown = { is: 'problem', what: 'Checks failed on #14' }
+  const stands = () => known.stateOf?.(chat(one.chatId))
+  const byGreen = known.stateBy?.(chat(one.chatId), green)
+  expect([stands(), byGreen, stands()]).toMatchObject([shown, { is: 'watches', waitsFor: 'pull' }, shown])
+})
+
+test('what was merged counts from when Vecdo saw it, also when the clock of GitHub is ahead of the one here', () => {
+  const { did, pull, write, line, told, pass, clock } = world()
+  const one = did('Header', ...PASSED)
+  pull(one.workspaceId, 12, 'green')
+  write('# News', '- [ ] Announce it (waits: #12)')
+  pass(DAY)
+  pull(one.workspaceId, 12, 'merged', { endedAt: clock.now + 20 * MINUTE })
+  expect([line(), told()]).toEqual([['Next: “Announce it” · #12 was merged'], []])
+  pass(49 * MINUTE)
+  expect(told()).toEqual([])
+  pass(2 * MINUTE)
+  const look = 'Needs a look: “Announce it” · #12 was merged, and nothing has gone on since'
+  expect(told()).toEqual([`stuck: Nothing has gone on here for 51 min. ${look}.`])
+  pass(DAY)
+  expect(told()).toEqual([])
 })
 
 test('what the user paused calls nobody: an account that a step waits for, and a limit that resets meanwhile', () => {

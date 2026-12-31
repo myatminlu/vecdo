@@ -451,8 +451,10 @@ export class BotPulls {
     const is = await this.#isNow(place, workspace, found, before, now)
     const goesElsewhere = before?.base !== undefined && before.base !== is.base
     const isSame = isAsBefore(is, before) && !goesElsewhere && (before?.conflicts ?? false) === (is.conflicts ?? false)
-    // One of a task of which none was known yet may be so for long: not later than its task last did something.
-    const since = isSame && before ? before.since : known.length > 0 ? now : Math.min(now, chat.updatedAt)
+    // One of a task of which none was known yet may be so for long: not later than its task last did something or, where it
+    // ended after that, than GitHub says that it did.
+    const first = Math.min(now, Math.max(chat.updatedAt, is.endedAt ?? 0))
+    const since = isSame && before ? before.since : known.length > 0 ? now : first
     const covers = is.passed ? await this.#covers(chat.id, is, before) : undefined
     return { ...is, since, ...(covers ? { covers } : {}) }
   }

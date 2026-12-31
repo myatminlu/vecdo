@@ -283,6 +283,26 @@ test('the bot hears that nobody knows why nothing goes on, and says it before th
   expect((await get()).goalNews?.title).toBe('Vecdo Bot: 1 goal needs a look')
 })
 
+test('a clock that was wrong when the engine began calls nobody at the moment that it is put right', async () => {
+  const world = await setup({ delays })
+  const { tell, clock, chat, restart } = world
+  await tell('Plan the sale.', todo('- [ ] Open it (waits: owner)'))
+  // The computer was off for a night, and begins with a clock that is ahead by some hours.
+  clock.ahead += 12 * HOUR + 6 * HOUR
+  await restart()
+  await settled()
+  clock.ahead -= 6 * HOUR
+  await settled()
+  expect(await lineOf(world)).toBe('Needs you: “Open it” · as Vecdo Bot wrote')
+  expect(goalsIn(chat.events)).toEqual([])
+  clock.ahead += 45 * MINUTE
+  await settled()
+  expect(goalsIn(chat.events)).toEqual([])
+  clock.ahead += 10 * MINUTE
+  await vi.waitFor(() => expect(goalsIn(chat.events)).toHaveLength(1), PATIENTLY)
+  expect(goalsIn(chat.events)[0]).toMatchObject({ did: 'stuck', needs: true })
+})
+
 test('a start of the engine is no reason to ask the bot once more why nothing goes on', async () => {
   const { tell, clock, botInputs, wakesOf, restart } = await setup({ delays })
   await tell('Plan the sale.', todo('- [ ] Open it when the prices are in'))

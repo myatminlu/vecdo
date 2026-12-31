@@ -174,6 +174,15 @@ export class TaskStates {
   }
 
   /**
+   * The same if this one of its pull requests were the one that is shown for it, for what waits for that one. It is nothing
+   * that anybody is told.
+   */
+  by(chat: Chat, pull: KnownPull): TaskState | undefined {
+    this.#catchUp()
+    return this.#taskOf(chat) ? new Look({ ...this.#facts([chat]), shown: pull }).of(chat) : undefined
+  }
+
+  /**
    * What is open in a task, in words that go on in a sentence, like "checks run on #12", worked out anew. `null`: nothing,
    * also of a chat in which nobody ever wrote.
    */
@@ -288,6 +297,8 @@ interface Facts extends Omit<StatesParts, 'delays' | 'now'> {
   /** When the engine began. */
   beganAt: number
   ends: () => (chat: Chat) => TurnEvent[]
+  /** By this one of its pull requests a task is looked at, and not by the one that holds it up most. */
+  shown?: KnownPull
 }
 
 /** Read when somebody first asks for it, and then the same. */
@@ -315,7 +326,10 @@ class Look {
   readonly #stops = once(() => this.#store.stoppedByAgent(this.#facts.chats))
   readonly #github = once(() => {
     const { list, silent } = this.#facts.pulls.known()
-    return { silent, pulls: new Map(list.map((pull) => [pull.workspaceId, pull])) }
+    const pulls = new Map(list.map((pull) => [pull.workspaceId, pull]))
+    const { shown } = this.#facts
+    if (shown) pulls.set(shown.workspaceId, shown)
+    return { silent, pulls }
   })
   readonly #steps = once(() => byChat<Decision>(this.#store.listAside(1_000)))
   readonly #plans = once(() => byChat<FollowUp>(this.#store.listFollowUps()))

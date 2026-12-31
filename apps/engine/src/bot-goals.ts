@@ -59,6 +59,8 @@ export interface GoalsKnown {
   stands: (turnId: string) => number | null
   /** How the task of a chat stands for all that shows it (task-states.ts). `undefined`: it was put away. */
   stateOf?: ((chat: Chat) => TaskState | undefined) | undefined
+  /** The same by this one of its pull requests, where what shows it goes by another one. */
+  stateBy?: ((chat: Chat, pull: KnownPull) => TaskState | undefined) | undefined
   waitsToCheck: (turnId: string) => boolean
   brakes: BotBoard['brakes']
   /** Why Vecdo Bot has no login to work on, and when one resets. `null`: it has one. */

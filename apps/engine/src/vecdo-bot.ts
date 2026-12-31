@@ -213,6 +213,7 @@ export class VecdoBot implements BotWakes {
   readonly #pulls: BotPulls
   readonly #looked: (now: number) => Promise<void>
   readonly #stateOf: (chat: Chat) => TaskState | undefined
+  readonly #stateBy: (chat: Chat, pull: KnownPull) => TaskState | undefined
   /** How the goals of its todo list go on (bot-goals.ts). */
   readonly #goals: BotGoals
   readonly #computer: Pick<Computer, 'looks' | 'now' | 'recent'>
@@ -273,6 +274,8 @@ export class VecdoBot implements BotWakes {
     looked?: ((now: number) => Promise<void>) | undefined
     /** How the task of a chat stands, by which it is on the board (task-states.ts). */
     stateOf?: ((chat: Chat) => TaskState | undefined) | undefined
+    /** The same by one of its pull requests, for what waits for that one. */
+    stateBy: (chat: Chat, pull: KnownPull) => TaskState | undefined
     /** What it only reads there of merges, releases and what it waits for. */
     github: Pick<GitHub, 'pullRequestOf' | 'ci' | 'commitOf' | 'releases'>
     /** Whether Vecdo goes on with a task by itself, or still finds out (going-on.ts). */
@@ -292,6 +295,7 @@ export class VecdoBot implements BotWakes {
     this.#pulls = parts.pulls
     this.#looked = parts.looked ?? (async () => {})
     this.#stateOf = parts.stateOf ?? (() => undefined)
+    this.#stateBy = parts.stateBy
     this.#goals = new BotGoals(parts.store)
     this.#rounds = new BotRounds(parts.store, () => {
       return { pulls: this.pulls(), goesOn: parts.goesOn, todo: this.notes.todo }
@@ -458,24 +462,37 @@ export class VecdoBot implements BotWakes {
     return {
       ...{ pulls: this.#pulls.known(), askedAt: (id) => this.#pulls.askedAt(id), brakes, held, stateOf: this.#stateOf },
       ...{ stands: (turnId) => this.#stands(turnId, now), waitsToCheck: (id) => this.#runner.waitsToCheck(id) },
+      stateBy: this.#stateBy,
       problem:
         problem === null
           ? null
           : { what: 'Vecdo Bot has no account to work on', until: botOpensAgainAt(this.#store, now) },
       // Without a login it stays woken and does nothing.
       busy: status === 'running' || status === 'waiting' || (problem === null && isWoken()),
-      awakeSince: Math.max(this.#awakeSince, this.#heldAt),
+      awakeSince: this.#awake(now),
       ...{ stuckMs: this.#delays.stuckMs, tellStuckMs: this.#delays.stuckMs + this.#delays.heartbeatMs },
     }
   }
 
   /**
+   * Since when the computer is awake and the user lets it go on. What was written down of that while the clock was ahead
+   * counts from the first look after it was put right.
+   */
+  #awake(now: number): number {
+    this.#awakeSince = Math.min(this.#awakeSince, now)
+    this.#heldAt = Math.min(this.#heldAt, now)
+    return Math.max(this.#awakeSince, this.#heldAt)
+  }
+
+  /**
    * Its goals for the bot itself. While it looks at them nobody else is told that nothing goes on there, but it has to hear
    * that, so that it goes on or says why before the user is called. Nor does it begin anew with each sleep of the computer
-   * and each start of the engine, or it would be woken for the same thing after every one of them.
+   * and each start of the engine, or it would be woken for the same thing after every one of them. `goals`: those of its
+   * board, which have the task of a step also when the board lists it no more, like one that was over yesterday.
    */
-  #goalsForBot(tasks: BotTask[] = []): BotGoal[] {
+  #goalsForBot(goals: readonly BotGoal[] = []): BotGoal[] {
     const now = this.#now()
+    const tasks = goals.flatMap(({ steps }) => steps.flatMap(({ task }) => task ?? []))
     return this.#goals.board(this.notes.todo, tasks, { ...this.#goalsKnown(now), busy: false, awakeSince: 0 }, now)
   }
 
@@ -1950,7 +1967,7 @@ export class VecdoBot implements BotWakes {
         .join('\n'),
       board: boardText(board, boardTokens),
       memory: cutTo(this.notes.memory, memory),
-      todo: cutTo(todoText(this.notes.todo, all, this.#goalsForBot(all)), todo),
+      todo: cutTo(todoText(this.notes.todo, all, this.#goalsForBot(board.goals)), todo),
       plans: this.notes.plans(),
       said: this.#said(words),
       untrusted: said,

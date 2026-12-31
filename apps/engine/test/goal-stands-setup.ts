@@ -57,6 +57,7 @@ export function world(parts: Partial<GoalsKnown> = {}) {
     askedAt: () => clock.now,
     stands: () => null,
     stateOf: (chat) => all.of(chat),
+    stateBy: (chat, pull) => all.by(chat, pull),
     waitsToCheck: () => false,
     brakes: NO_BRAKES,
     // As the engine knows it (vecdo-bot.ts).
