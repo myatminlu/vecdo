@@ -38,6 +38,7 @@ import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
 import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
+import { DocsOffers } from './docs-offer.ts'
 import { putAllBack } from './doubles.ts'
 import { SaidEnough } from './enough.ts'
 import { notMerged } from './enough-words.ts'
@@ -712,6 +713,9 @@ export async function startEngine(
   runner.useEnough(enough)
   pauses.useEnough(enough)
   followUps.useEnough(enough)
+  // The documents that finished work leaves behind are offered to them once.
+  const docs = new DocsOffers({ store, workspaces, runner })
+  runner.useDocs(docs)
   const taskTools = new TaskTools({
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
@@ -1217,6 +1221,7 @@ export async function startEngine(
       switches,
       inTheirPlace,
       enough,
+      docs,
       computer,
       pauses,
       ideas,

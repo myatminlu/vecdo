@@ -664,6 +664,43 @@ Leave a list empty when there is nothing. Keep each point to a sentence: a statu
 deliver has no points: it is what the user takes away from this turn, so that they find it here, at the end, and not somewhere above in the chat. Name each thing with what it is, in the user's language: a file or a folder that you made or changed for them to use, like a document, a picture, an export or a build, as { "file": its path, "title": "…" }; an address they will open, like the pull request you opened or updated, a page you deployed or a run of CI, as { "link": the address, "title": "…" }; and a page you showed with show_artifact of ${HUB} that they still need, as { "page": its name, "title": "…" }. A path counts from the folder of the task, like docs/guide.pdf, or is a whole one. Name a file also when you showed it earlier in this turn. Vecdo looks at each and shows it with buttons that open it, so name only what is there. A turn has one list: what an earlier answer of this turn handed over stays in it by itself, as it is now, so after a fix name only what is new, or what you want to call something else. Leave out the source files you changed along the way, which Vecdo shows as the changes of the task, and what you only read.`
 
 /**
+ * What an agent does with the documents of the project that its work leaves behind (docs-offer.ts), as the owner asked on
+ * 2026-12-31. `ask`: the user is asked once, at the end. `do`: it is part of the work, because they said so for the project,
+ * because nobody is asked there, or because Vecdo Bot leads the task. `never`: only when they or their rules say so, as they
+ * `said` in this task or set for the project.
+ */
+export type DocsTold =
+  | { how: 'ask' }
+  | { how: 'do'; why: 'always' | 'unasked' | 'led' }
+  | { how: 'never'; why: 'said' | 'setting' }
+
+const DOCUMENTS = 'its README, its docs, a changelog, a log of decisions or a plan'
+
+/** How a document is written, wherever an agent is let or told to do it. */
+const WRITE_DOCS =
+  'in the folder and on the branch of the task, only what the change needs, in the language and the style of the document, true to the files as they are now, and never with a password, a key, a token or what is private to the user'
+
+const DOCS_ARE_WORK = {
+  always: 'the user wants that in this project',
+  unasked: 'the user is not asked here now',
+  led: 'Vecdo Bot leads this task',
+}
+
+function aboutDocs(told: DocsTold): string {
+  const title = '# The documents of the project'
+  if (told.how === 'never')
+    return `${title}
+${told.why === 'said' ? 'The user said in this task that they stay as they are' : 'The user set for this project that they stay as they are'}. Change one only when the user or the rules of the project ask for it, and neither offer nor ask it.`
+  if (told.how === 'do')
+    return `${title}
+They are part of your work, because ${DOCS_ARE_WORK[told.why]}. When it changes something that a document of the project tells, or has to tell, like ${DOCUMENTS}, bring that up to date before you end: ${WRITE_DOCS}. Say in one point under done which one and what. Never ask whether to do it.`
+  return `${title}
+When your work is finished and has changed something that a document of the project tells, or has to tell, like ${DOCUMENTS}, and that document does not say it yet, name it in the block at the end, beside deliver:
+"docs": { "files": ["README.md"], "what": "what would go in, in one sentence, in the user's language" }
+with the paths from the folder of the task. Vecdo then asks the user once whether you bring it up to date, and holds nothing up for it. So never ask that yourself, neither in words nor under decide, and with docs in the block do not ask either whether the task is archived. Leave docs out when no document has to change, while the work is not finished, and once the user said that they do not want it. In your next final answer name it again only when it is still so. What the user or the rules of the project want in a document is part of the work: write it, and offer nothing.`
+}
+
+/**
  * Long work and watching, for an agent whose CLI wakes it when a command of its own ends in the background, which today is
  * Claude Code. Vecdo waits for such commands after the answer, as the owner decided on 2026-12-09, so that the agent goes
  * on by itself, also after the user has done something outside Vecdo, like allowing a dialog or typing a password.
@@ -709,7 +746,8 @@ export interface Repository {
  * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read. `led`:
  * Vecdo Bot leads the task, so that with Full access it works in the minimum guard (`TurnInput.led`), not without one.
  * `unasked`: and the user is not asked there, because they handed over everything. `full`: it works with full permission.
- * `kept`: what the user keeps for themselves there all the same.
+ * `kept`: what the user keeps for themselves there all the same. `docs`: what it does with the documents that its work
+ * leaves behind, `null` where that is nothing of this turn.
  */
 export function instructions(
   notes: Notes | null,
@@ -725,6 +763,7 @@ export function instructions(
   unasked = false,
   full = false,
   kept: string | null = null,
+  docs: DocsTold | null = null,
 ) {
   const free = full && !unasked && fullPermissionNote(!computer)
   const keeps = kept !== null && keptNote(kept, full)
@@ -748,7 +787,8 @@ export function instructions(
     ...[led && ledNote(full), unasked && unaskedNote(full), free, keeps],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
-    ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
+    ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END],
+    ...[docs && aboutDocs(docs), RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
 }
@@ -993,6 +1033,7 @@ export const BEGUN_ASKED = {
   woke: 'In this turn the user wrote nothing. Vecdo began it by itself, to tell the chat which of the tasks it had started finished, asked or failed. Nothing of it is a wish or a yes of the user.',
   letDo:
     'In this turn the user wrote nothing. Vecdo began it, because they let the task do one step that had been set aside for them, once. It is no wish or yes of theirs to anything else.',
+  docs: 'In this turn the user wrote nothing. Vecdo began it, because they let the task bring documents of the project up to date with its finished work. It is no wish or yes of theirs to anything else.',
 }
 
 /** What the agent that started a task is told about hearing of it, so that it neither waits nor polls: only what is true. */
@@ -1497,6 +1538,45 @@ export function letDoWords(
     ? `${what}They have looked at it, and are there now. Look first how things stand. When the step is still needed, do it again now: they are asked about it then, and nothing is allowed before they answer. When it is not, leave it, and close it with step_not_needed of ${HUB}. What you neither do nor close before you end this answer is closed as not done. ${then}`
     : `${what}They have looked at it, and let you do exactly this, once, before you end this answer. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, or is not needed, leave it, and close it with step_not_needed of ${HUB}, which tells the user why. What you neither do nor close before you end this answer is closed as not done. ${then}`
 }
+
+/** Documents by their paths, each in quotes, because an agent chose what is in them. */
+const quotedFiles = (files: readonly string[]) => files.map((file) => JSON.stringify(file)).join(', ')
+
+/** What an agent said would go into the documents, marked as its own words. */
+const wouldGoIn = (what: string) => (what ? ` You said what would go in: ${JSON.stringify(what)}.` : '')
+
+const COMMIT_DOCS =
+  'Commit it as a commit of its own, as you commit in this project, and when the branch of the task is pushed already, push it there too, never to another branch. When its pull request is merged by now, nobody would find it there: take in the newest main branch, open a new pull request for it, and say so.'
+
+/**
+ * What a task is told when the user lets it bring documents up to date (docs-offer.ts). They pressed a button and wrote
+ * nothing, so these are the words of Vecdo.
+ */
+export const docsWords = (files: readonly string[], what: string): string =>
+  `This is from Vecdo, the app: the user wrote nothing. The work of this task left these documents of the project behind, and they let you bring them up to date now, and do nothing else: ${quotedFiles(files)}.${wouldGoIn(what)} Read each one first, and write ${WRITE_DOCS}. Change nothing but documents: then Vecdo runs no checks and no review after it, and you need none either. ${COMMIT_DOCS} When you see that nothing has to change any more, leave it. End with one or two sentences that say what you wrote and where, and with where the task stands: what your last answer asked the user, and they have not answered, stands there again.`
+
+/** For an agent that only named the documents although they are part of its work. */
+export const docsAreWork = (files: readonly string[], what: string, why: 'always' | 'unasked' | 'led'): string =>
+  `This is from Vecdo, the app, not from the user. You named documents of the project that your work leaves behind: ${quotedFiles(files)}.${wouldGoIn(what)} Nobody is asked about that here, because ${DOCS_ARE_WORK[why]}: bring them up to date now, ${WRITE_DOCS}. ${COMMIT_DOCS} Then end your answer again with where the task stands, with all that is in it.`
+
+/** For an agent whose text has something in it that looks like a password or a key. Nobody else has looked at it. */
+export const docsHaveSecret = (files: readonly string[]): string =>
+  `This is from Vecdo, the app, not from the user. What you wrote into ${quotedFiles(files)} has something in it that looks like a password, a key or a token. No document may have one. Take it out, and out of the commit that you made for it too while that one is not pushed, and write in its place what nobody takes for a real one, like <your key>. Then say in one sentence what you took out, without the value.`
+
+/** The same in the chat. */
+export const docsHadSecret = (names: string): string =>
+  `What the agent wrote into ${names} looks like a password or a key, so it takes that out.`
+
+/** In the chat, when it is still there after that. */
+export const docsStillHaveSecret = (names: string): string =>
+  `What was written into ${names} still has something in it that looks like a password or a key. Look at it before you push or merge this.`
+
+/** In the chat, when text alone was changed for the user. */
+export const DOCS_ONLY = 'No checks and no review, because only documents were changed.'
+
+/** In the chat, before an agent goes on with the documents that it only named. */
+export const docsGoOn = (names: string, why: 'always' | 'unasked' | 'led'): string =>
+  `The agent brings ${names} up to date too, because ${{ always: 'you chose that for this project', unasked: 'nobody is asked meanwhile', led: 'Vecdo Bot leads this task' }[why]}.`
 
 /**
  * In the chat of a turn that was told to stop and did not end in time (`Running.leave` of runner.ts), so it ended without

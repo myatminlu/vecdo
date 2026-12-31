@@ -85,6 +85,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Off grants nothing. As in the settings may be on.
   'project.fullPermission': ({ on }) => (on === false ? 'work' : 'authority'),
   'project.hide': 'work',
+  // What becomes of text on the branch of a task, which it may change anyway.
+  'project.docs': 'work',
   'project.remove': 'authority',
   'workspace.create': 'work',
   'workspace.addRepository': 'work',
@@ -146,6 +148,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'turn.stop': 'work',
   // It ends what goes on in a chat, or takes that back, and grants nothing.
   'chat.enough': 'work',
+  'chat.docs': 'work',
   'pause.get': 'read',
   'pause.look': 'read',
   // Like stopping and starting a turn: by hand, from an app or a terminal.

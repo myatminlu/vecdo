@@ -42,6 +42,7 @@ import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { Devices } from './devices.ts'
 import type { DiagnosticsAsk } from './diagnostics.ts'
+import type { DocsOffers } from './docs-offer.ts'
 import type { SaidEnough } from './enough.ts'
 import type { FileFinder } from './find-files.ts'
 import type { FollowUps } from './follow-ups.ts'
@@ -112,6 +113,7 @@ interface Parts {
   switches: BotSwitches
   inTheirPlace: InTheirPlace
   enough: SaidEnough
+  docs: DocsOffers
   computer: Computer
   pauses: Pauses
   ideas: Ideas
@@ -263,6 +265,7 @@ class Connection implements Viewer, Speaker {
       letDo,
       switches,
       enough,
+      docs,
       computer,
       pauses,
       ideas,
@@ -425,6 +428,7 @@ class Connection implements Viewer, Speaker {
       'branch.switch': (params) => workspaces.switchBranch(params),
       'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
       'project.hide': ({ id, hidden }) => store.hideProject(id, hidden),
+      'project.docs': ({ id, docs }) => store.setDocsOf(id, docs),
       'project.access': ({ id, access }) => store.setProjectAccess(id, access),
       'project.frontends': async () => (await webProjects(store)).map(({ projectId, by }) => ({ projectId, by })),
       'project.fullPermission': ({ project, on }) => {
@@ -538,6 +542,7 @@ class Connection implements Viewer, Speaker {
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
       'chat.enough': ({ id, on, asked }) => states.withState(enough.press(id, on, asked)),
+      'chat.docs': (params) => states.withState(docs.answer(params)),
       'pause.get': () => pauses.state(),
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
       'pause.start': (params) => pauses.start(params),

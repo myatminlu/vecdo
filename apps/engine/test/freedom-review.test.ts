@@ -388,6 +388,8 @@ test('P2a: a command of an agent that would answer or decide as the user through
     'vecdo stop my-task',
     'vecdo enough my-task undo',
     'vecdo docs my-task yes',
+    'vecdo docs log-in-page always',
+    'vecdo docs never',
   ]) {
     expect(asked(command), command).toMatchObject([
       { category: 'secret', title: 'Answer or decide as you, through vecdo?' },
@@ -405,6 +407,7 @@ test('P2a: a command of an agent that would answer or decide as the user through
     'vecdo aside 1a2b3c4d',
     'vecdo log my-task deploy',
     'vecdo checks',
+    'vecdo docs',
     'vecdo diff my-task',
     'vecdo notes',
     'vecdo --help',

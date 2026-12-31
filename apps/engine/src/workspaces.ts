@@ -186,6 +186,9 @@ export interface TaskFolder {
   branch: string
 }
 
+/** A file of a folder of the task, for the user: those of other repositories with the name of the repository. */
+export const fileIn = ({ repository, name }: TaskFolder, file: string) => (repository ? `${file} (${name})` : file)
+
 /** The files of each folder of a task as git trees: its own under `null`, the others under their repositories. */
 export type Trees = Map<string | null, string>
 

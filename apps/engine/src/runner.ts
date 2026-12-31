@@ -13,6 +13,7 @@ import {
   CONTINUE,
   chosenWhilePaused,
   type DeviceCode,
+  docsNames,
   dollars,
   type Effort,
   FAMILY_NAMES,
@@ -87,6 +88,7 @@ import type { Decider } from './decider.ts'
 import { type Decisions, IN_SHELL, JudgedAgain, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
 import type { DockerFilter } from './docker-filter.ts'
+import { type ChangedIn, type DocsOffers, type Due, docsTold, type Found } from './docs-offer.ts'
 import type { SaidEnough } from './enough.ts'
 import { FINISH_HERE } from './enough-words.ts'
 import { toolFate } from './full-permission.ts'
@@ -116,8 +118,14 @@ import {
   cutFindings,
   cutOff,
   cutOffBy,
+  DOCS_ONLY,
   DROPPED_WORDS,
   didNotEnd,
+  docsAreWork,
+  docsGoOn,
+  docsHadSecret,
+  docsHaveSecret,
+  docsStillHaveSecret,
   dueFollowUp,
   fixesReviewRequest,
   gaveUp,
@@ -219,7 +227,7 @@ import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
 import { isGuardFailure } from './windows-helper.ts'
-import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
+import { fileIn, gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
 
@@ -332,6 +340,9 @@ type Stopped = 'user' | 'engine' | 'pause' | 'enough'
 /** What says where the user stopped the work, which each turn asks before it begins and before it ends (enough.ts). */
 type Gate = Pick<SaidEnough, 'hears' | 'read' | 'closes' | 'holds' | 'note' | 'stopped' | 'endsAs'>
 
+/** What becomes of the documents of a project that the work of a turn leaves behind (docs-offer.ts). */
+type Docs = Pick<DocsOffers, 'due' | 'isDoing' | 'isText' | 'secretsIn' | 'finds' | 'ends'>
+
 /** The agent that writes the title of a chat. */
 type Titling = { chatId: string; family: Family; run: AgentRun | null; done: Promise<void> }
 
@@ -414,9 +425,6 @@ function openFolder({ path, branch }: TaskFolder, made: string[] = []): string[]
     return []
   }
 }
-
-/** A file of a folder of the task, for the user: those of other repositories with the name of the repository. */
-const fileIn = ({ repository, name }: TaskFolder, file: string) => (repository ? `${file} (${name})` : file)
 
 /** Failures that another account may not have. */
 const UNUSABLE = new Set<Failure['reason']>(['limit', 'auth', 'model_unavailable'])
@@ -594,6 +602,7 @@ export class Runner {
   #services: Pick<ProjectServices, 'lacking' | 'bringUp'> | null = null
   /** Reads whether the user ended the work in a chat, where no agent reads what they write. */
   #enough: Gate | null = null
+  #docs: Docs | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /**
@@ -963,6 +972,11 @@ export class Runner {
   /** What knows where the user stopped the work, so that nothing goes on there before they say so. */
   useEnough(enough: Gate): void {
     this.#enough = enough
+  }
+
+  /** What looks after the documents that work leaves behind, where that work ends. */
+  useDocs(docs: Docs): void {
+    this.#docs = docs
   }
 
   /** What checks need of the project on this computer, like its database, it brings up. */
@@ -1407,11 +1421,17 @@ export class Runner {
     const files = this.#filesOf(event)
     if (text === CONTINUE && !about && !quote && files.length === 0 && folders.length === 0) return null
     if (event.type === 'turn.started' && event.woke) return null
-    if (letDo && this.#store.findDecision(letDo.decisionId)?.aside?.state !== 'allowed') return null
+    if (letDo && !this.#isStillLet(chatId, letDo)) return null
     return (
       this.#noteAgain(chatId, event) +
       this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event), passes })
     )
+  }
+
+  /** Whether the user still lets a task do this: a step of their list, or the documents that it left behind. */
+  #isStillLet(chatId: string, { decisionId, docs }: LetDo): boolean {
+    if (docs) return this.#docs?.isDoing(chatId) === true
+    return decisionId !== undefined && this.#store.findDecision(decisionId)?.aside?.state === 'allowed'
   }
 
   /** What stood before the words of a follow-up or of a run of an automation, as it is now, with what started that run. */
@@ -2368,14 +2388,27 @@ export class Runner {
       Object.assign(running, { stoppedBy: null, clock: null })
       end = { type: 'turn.finished' }
     }
+    const changed = () => this.#changedIn(turn, { workspaceId, folders, trees })
+    /** What becomes of the documents that the work leaves behind, once the turn has ended (docs-offer.ts). */
+    let offer: Found = null
+    let hasDue = false
     for (;;) {
       // What they wrote then opens it again, or not: only then the checks and the review begin, after that is done.
       const wasEnough = isEnough()
       await this.#untilRead(turn.id, running)
       let isChecked = finished() && !isEnough() && !(wasEnough && isUnread())
       if (isChecked) {
-        if (gated) end = await this.#gate(turn, running, ready, place)
-        if (finished()) end = await this.#reviewed(turn, running, ready, place)
+        const due = hasDue ? null : await this.#docs?.due(turn, changed, ready.readOnly)
+        if (due && !running.stoppedBy) {
+          hasDue = true
+          end = await this.#bringsDocs(turn, running, ready, due)
+        }
+        if (finished() && (await this.#docs?.isText(turn.chatId, changed))) this.#notice(turn, DOCS_ONLY)
+        else {
+          if (finished() && gated) end = await this.#gate(turn, running, ready, place)
+          if (finished()) end = await this.#reviewed(turn, running, ready, place)
+        }
+        if (finished()) end = await this.#withoutSecretsInDocs(turn, running, ready, changed)
         await this.#untilRead(turn.id, running)
         isChecked = !isEnough()
       }
@@ -2392,6 +2425,7 @@ export class Runner {
         // This may wait for the env files of other tasks, and what the user writes meanwhile is still in this turn: it is
         // looked for once more after that, and from there on nothing waits until the turn has ended.
         await this.#decisions.settleEnv(turn)
+        if (goesOn() && !isUnread()) offer = (await this.#docs?.finds(turn, changed, ready.readOnly)) ?? null
         // Before anybody hears that it is over, it is known whether they ended the work in it.
         if (goesOn() && !isUnread()) await this.#enough?.closes(turn)
         if (!goesOn() || !isUnread()) break
@@ -2422,6 +2456,7 @@ export class Runner {
     // What the agent wrote down for later tasks is still there for the end of the next turn.
     if (running.left) return
     this.#learn(turn, workspaceId)
+    if (finished()) this.#docs?.ends(turn, offer)
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
     this.#end(turn, running, end)
     await this.#context.refresh(workspaceId).catch((error) => {
@@ -2635,10 +2670,69 @@ export class Runner {
     const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
     const theirs = readOnly ? null : staysTold(this.#store, chatId)
     const place = [access, computer, null] as const
+    const docs = docsTold(this.#store, chatId, readOnly)
     return {
-      instructions: instructions(null, none, checks, folder, [], ...place, skills, led, unasked, free, theirs),
+      instructions: instructions(null, none, checks, folder, [], ...place, skills, led, unasked, free, theirs, docs),
       notes: null,
       writable: [],
+    }
+  }
+
+  /** Has the agent that works on a turn now go on with words of Vecdo. */
+  #goesOnWith(turn: Turn, running: Running, input: TurnInput, text: string): Promise<End> {
+    const account = this.#worker(turn, input)
+    const session = this.#sessionOf(turn, account.family)
+    return this.#agents(turn, running, { ...this.#now(turn, input), ...{ account, session, text, attachments: [] } })
+  }
+
+  /** The agent only named documents that are part of its work here, so it brings them up to date before anything is checked. */
+  #bringsDocs(turn: Turn, running: Running, input: TurnInput, { files, what, why }: Due): Promise<End> {
+    this.#inRound(turn, running)
+    this.#notice(turn, docsGoOn(docsNames(files), why))
+    return this.#goesOnWith(turn, running, input, docsAreWork(files, what, why))
+  }
+
+  /**
+   * No document gets a password or a key: what an agent wrote into them for the user without asking what, nobody else may
+   * have looked at. It takes out what the engine finds, and what is there after that is told.
+   */
+  async #withoutSecretsInDocs(
+    turn: Turn,
+    running: Running,
+    input: TurnInput,
+    changed: () => Promise<ChangedIn[] | null>,
+  ): Promise<End> {
+    const find = async () => (await this.#docs?.secretsIn(turn, changed, input.readOnly)) ?? []
+    const found = await find()
+    if (found.length === 0 || running.stoppedBy) return running.stoppedBy ?? { type: 'turn.finished' }
+    this.#inRound(turn, running)
+    this.#notice(turn, docsHadSecret(docsNames(found)))
+    const end = await this.#goesOnWith(turn, running, input, docsHaveSecret(found))
+    const still = await find()
+    if (still.length > 0) this.#notice(turn, docsStillHaveSecret(docsNames(still)), true)
+    return running.stoppedBy ?? end
+  }
+
+  /**
+   * What a turn has changed itself in each folder, without what came with a merge of another branch, like main, which is
+   * not the agent's work. `null` when it cannot be told, like when the files could not be kept.
+   */
+  async #changedIn(turn: Turn, { workspaceId, folders, trees }: Place): Promise<ChangedIn[] | null> {
+    if (!trees) return null
+    try {
+      const all: ChangedIn[] = []
+      for (const { repository, name, path, branch } of folders) {
+        const start = trees.get(repository)
+        const to = await this.#workspaces.tree(workspaceId, repository)
+        if (!start || to === start) continue
+        const { tree: from } = await this.#ownBase(turn, workspaceId, start, repository)
+        if (to === from) continue
+        const files = await this.#workspaces.changedBetween(workspaceId, from, to, repository)
+        if (files.length > 0) all.push({ folder: { repository, name, path, branch }, from, to, files })
+      }
+      return all
+    } catch {
+      return null
     }
   }
 

@@ -794,7 +794,7 @@ export class TaskTools {
           (woke
             ? `  ${wokeLine(woke)}`
             : letDo
-              ? `  The user let it do a step of their list${quiet ? '' : `: ${short(letDo.what)}`}`
+              ? `  The user let it ${letDo.docs ? 'bring documents up to date' : 'do a step of their list'}${quiet ? '' : `: ${short(letDo.what)}`}`
               : (!quiet || (start && isOwners(start))) && `  Asked: ${short(turn.text)}`),
         turn?.result && !quiet && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,

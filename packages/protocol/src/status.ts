@@ -9,6 +9,9 @@
  */
 export const DELIVER = 'deliver'
 
+/** The part in which it names the documents that its work left behind, which are no points either: see docs.ts. */
+export const DOCS = 'docs'
+
 /** The language of the fenced block that holds the status. */
 export const STATUS_FENCE = 'vecdo-status'
 
@@ -80,7 +83,7 @@ export function readStatus(json: string): StatusSection[] | null {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null
   const all = data as Record<string, unknown>
   // A block that only names what is handed over is a status too, with no points.
-  if (!STATUS_KINDS.some((kind) => kind in all) && !(DELIVER in all)) return null
+  if (![...STATUS_KINDS, DELIVER, DOCS].some((part) => part in all)) return null
   return STATUS_KINDS.flatMap((kind) => {
     const section = all[kind]
     // A list alone is fine too, with the title of the kind.

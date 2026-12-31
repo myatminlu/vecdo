@@ -13653,8 +13653,9 @@ const RULES: Record<string, Rule> = {
   // an agent forgets, not what it hides.
   vecdo: keys(
     'Answer or decide as you, through vecdo?',
-    /^(answer|edit|say|continue|resume|pause|stop|enough|docs)\b/,
+    /^(answer|edit|say|continue|resume|pause|stop|enough)\b/,
     /^(ask|decider|review|checks|ci|nonstop|automations|auto-switch)\s+(?!log\b)\S/,
+    /^docs\s+\S/,
     /^aside\s+(do|drop)\b/,
     /^allowed\s+remove\b/,
     /^accounts\s+(add|budget|key|login|pause|resume|separate|remove)\b/,

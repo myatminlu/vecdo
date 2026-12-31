@@ -5,6 +5,7 @@ import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
+import { DocsAnswer, DocsOffer, DocsSetting, docsNames } from './docs.ts'
 import { Enough, EnoughNote, GoOn } from './enough.ts'
 import { FullAccess } from './full-access.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
@@ -682,7 +683,10 @@ export function wokeTasks({ tasks, waited = [] }: Woke): string {
  * what the engine tells the agent.
  */
 export const LetDo = z.object({
-  decisionId: Id,
+  /** Missing for what was no step of their list (`docs`). */
+  decisionId: Id.optional(),
+  /** The documents that they let it bring up to date (`chat.docs`), and nothing else. */
+  docs: z.array(z.string()).min(1).optional(),
   /** The command, or what the step is, in a line. */
   what: z.string(),
   /** They are asked when the task comes to it, like how much it may spend, so nothing is allowed yet. */
@@ -691,8 +695,10 @@ export const LetDo = z.object({
 export type LetDo = z.infer<typeof LetDo>
 
 /** What clients show instead of the words that Vecdo wrote for the agent, the same in every client. */
-export const letDoLine = ({ what, asks }: LetDo): string =>
-  asks ? `You let this task ask you about this now: ${what}` : `You let this task do this, once: ${what}`
+export const letDoLine = ({ what, asks, docs }: LetDo): string => {
+  if (docs) return `You let this task bring ${docsNames(docs)} up to date`
+  return asks ? `You let this task ask you about this now: ${what}` : `You let this task do this, once: ${what}`
+}
 
 /**
  * What clients say of a question that nobody answered, because the user is not asked now or let the task do it before
@@ -3042,6 +3048,8 @@ export const Project = z.object({
   handedAt: z.int().nullable().optional(),
   /** Until when, `null`: until the user takes it back. */
   handedUntil: z.int().nullable().optional(),
+  /** Whether its documents are brought up to date with what its tasks change (`project.docs`). Older engines do not say it. */
+  docs: DocsSetting.optional().catch(undefined),
 })
 export type Project = z.infer<typeof Project>
 
@@ -3807,6 +3815,11 @@ export const Chat = z.object({
   goOn: GoOn.optional().catch(undefined),
   /** Its last turn answered the user although the work rests (`turn.paused.still`), so it has something new to read. */
   answered: z.literal(true).optional().catch(undefined),
+  /**
+   * Its finished work left documents of the project behind, and the user may let it bring them up to date (`chat.docs`).
+   * One line under its last answer: nothing waits for it. Missing while nothing is offered, and from older engines.
+   */
+  docs: DocsOffer.optional().catch(undefined),
 })
 export type Chat = z.infer<typeof Chat>
 
@@ -5161,6 +5174,8 @@ export const methods = {
   'project.fullPermission': { params: z.object({ project: Id, on: z.boolean().nullable() }), result: Project },
   /** Leaves a project out of the sidebar, or shows it again. Its tasks go on, and their questions still come. */
   'project.hide': { params: z.object({ id: Id, hidden: z.boolean() }), result: Project },
+  /** Whether the documents of a project are brought up to date with what its tasks change: ask, always or never. */
+  'project.docs': { params: z.object({ id: Id, docs: DocsSetting }), result: Project },
   /**
    * Vecdo forgets a project and deletes its tasks like `workspace.delete`, with Vecdo's own copies of the folder. The
    * folder itself, and the rules of the project, stay as they are: adding the folder again brings the project back without
@@ -5541,6 +5556,11 @@ export const methods = {
    * the answer "Leave it as it is" to the question of that time (`Chat.goOn`), which changes nothing else.
    */
   'chat.enough': { params: z.object({ id: Id, on: z.boolean(), asked: z.int().optional() }), result: Chat },
+  /**
+   * What the user says to the offer of a chat (`Chat.docs`), with the time of that offer. `yes` and `always` begin a turn
+   * that does only that, `no` ends the offers in this chat, and `always` is kept for its project as well (`project.docs`).
+   */
+  'chat.docs': { params: z.object({ id: Id, answer: DocsAnswer, asked: z.int() }), result: Chat },
   /** What is paused now. Its changes come as a `change` of the kind `pause`. */
   'pause.get': { params: z.object({}), result: PauseState },
   /**
@@ -6165,6 +6185,7 @@ export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
 export * from './docker.ts'
+export * from './docs.ts'
 export * from './enough.ts'
 export * from './full-access.ts'
 export * from './goals.ts'

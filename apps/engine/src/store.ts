@@ -46,6 +46,8 @@ import {
   type Device,
   type DidStep,
   DOCKER_DEFAULTS,
+  type DocsOffer,
+  type DocsSetting,
   type Effort,
   type Family,
   type FollowUp,
@@ -273,6 +275,11 @@ const CHOSEN = 'chosen'
 const KEYS_CAME = 'keysCame'
 /** And where the user ended the work (`EnoughKept`). */
 const ENOUGH = 'enough'
+/** The documents that the work of a chat left behind (`DocsKept`), and by project what the user set for these. */
+const DOCS = 'docs'
+const DOCS_OF = 'docsOf'
+/** All of these that go with a chat. */
+const OF_CHATS = [CHOSEN, KEYS_CAME, ENOUGH, DOCS]
 /** The key of what the engine keeps of Vecdo Bot, beside the settings, which clients see. */
 const BOT = 'vecdoBotState'
 /** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
@@ -344,6 +351,18 @@ export interface EnoughKept {
   answered?: string | undefined
   /** What they are asked once, because it would have to go on (`Chat.goOn`), and whether that is settled. */
   asks?: (GoOn & { settled?: true | undefined }) | undefined
+}
+
+/** What the engine keeps of the documents of a project that the work of a chat left behind (docs-offer.ts). */
+export interface DocsKept {
+  /** What stands under the last answer, until the user answers it or another turn there has finished. */
+  offer?: DocsOffer | undefined
+  /** When they said no, after which nothing is offered in this chat any more. */
+  no?: number | undefined
+  /** They said yes: what its agent brings up to date now, until a turn there has finished. */
+  doing?: Pick<DocsOffer, 'files' | 'what'> | undefined
+  /** The time of the offer that they answered last, so that the same answer once more does nothing. */
+  answered?: number | undefined
 }
 
 /** What the engine keeps of Vecdo Bot (vecdo-bot.ts). Whether it is on, and its brakes, are in `Settings.vecdoBot`. */
@@ -1622,6 +1641,31 @@ export class Store {
     this.pauseChanged()
   }
 
+  /** What is kept of the documents that the work of a chat left behind. */
+  docsKept(chatId: string): DocsKept {
+    return this.#ofChats<DocsKept>(DOCS)[chatId] ?? {}
+  }
+
+  setDocs(chatId: string, kept: DocsKept): Chat {
+    const isEmpty = Object.values(kept).every((one) => one === undefined)
+    this.#keepOfChat(DOCS, chatId, isEmpty ? null : kept)
+    return this.#chatChanged(chatId)
+  }
+
+  /** What the user set for the documents of a project. */
+  docsOf(projectId: string): DocsSetting {
+    return this.#ofChats<DocsSetting>(DOCS_OF)[projectId] ?? 'ask'
+  }
+
+  setDocsOf(projectId: string, docs: DocsSetting): Project {
+    this.getProject(projectId)
+    this.#keepOfChat(DOCS_OF, projectId, docs === 'ask' ? null : docs)
+    // What was offered in its chats stands there no more, or again.
+    for (const { id } of this.listWorkspaces(projectId))
+      for (const chat of this.listChats(id)) if (this.docsKept(chat.id).offer) this.#chatChanged(chat.id)
+    return this.#projectChanged(projectId)
+  }
+
   /**
    * The user works with an account in a chat themselves. With an API key that the chat did not have (`moves`), or that they
    * had the bot give it, it is theirs from now on. Not with one that Vecdo took there by itself: they only go on with it.
@@ -1630,6 +1674,7 @@ export class Store {
     if (moves || this.keyCame(chatId, accountId) === 'words') this.setKeyCame(chatId, accountId, null)
   }
 
+  /** What is kept under a key, by the id of a chat, or of a project (`DOCS_OF`). */
   #ofChats<T>(key: string): Record<string, T> {
     const known = this.#kept.get(key)
     if (known) return known as Record<string, T>
@@ -2365,12 +2410,12 @@ export class Store {
   /**
    * Adds a folder once: adding it again returns the project it already is. One that Vecdo had forgotten comes back
    * without its tasks and as a new one: nothing that the user had set for it counts any more, like Full access, commands
-   * that are always allowed, checks, linked repositories or what the Decider and Vecdo Bot learned there. Only its rules
-   * and its memory do, which are files that stay (`context.ts`), and that they left it out of Full access for every
-   * project. One that was hidden shows again, since the user asked for it.
+   * that are always allowed, checks, linked repositories, what becomes of its documents or what the Decider and Vecdo Bot
+   * learned there. Only its rules and its memory do, which are files that stay (`context.ts`), and that they left it out
+   * of Full access for every project. One that was hidden shows again, since the user asked for it.
    */
   addProject(
-    project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
+    project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer' | 'docs'> &
       Partial<Pick<Project, 'computer'>>,
   ): Project {
     this.#db
@@ -2389,6 +2434,7 @@ export class Store {
         .run()
       this.removeGranted(accessSubject(forgotten.id).what)
       for (const { id } of this.listAllowed(forgotten.id, true)) this.removeAllowed(id)
+      this.#keepOfChat(DOCS_OF, forgotten.id, null)
       this.#db.delete(learned).where(eq(learned.projectId, forgotten.id)).run()
       this.#db
         .update(deciderLessons)
@@ -2471,8 +2517,8 @@ export class Store {
     const access: ProjectAccess = isOpen ? 'full' : 'guarded'
     const isHanded = !project.handedAt || this.#isProjectHanded(project, now)
     const fullPermission = this.#provenPermission(project)
-    if (access === project.access && isHanded && fullPermission === project.fullPermission) return project
-    return { ...project, access, ...(isHanded ? {} : { handedAt: null, handedUntil: null }), fullPermission }
+    const docs = this.docsOf(project.id)
+    return { ...project, access, ...(isHanded ? {} : { handedAt: null, handedUntil: null }), fullPermission, docs }
   }
 
   /**
@@ -3052,7 +3098,7 @@ export class Store {
       tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
     })
-    for (const chat of ofTask.all()) for (const key of [CHOSEN, KEYS_CAME, ENOUGH]) this.#keepOfChat(key, chat.id, null)
+    for (const chat of ofTask.all()) for (const key of OF_CHATS) this.#keepOfChat(key, chat.id, null)
     this.#changed({ kind: 'removed', what: 'workspace', id })
   }
 
@@ -3503,7 +3549,7 @@ export class Store {
     const next = chosen && { next: { accountId: chosen.accountId, model: chosen.model, effort: chosen.effort } }
     return {
       ...(lined ? { lined } : {}),
-      ...this.#stopFor(chat.id, status, lastTurn?.id),
+      ...this.#asksFor(chat, status, lastTurn?.id),
       ...{
         ...chat,
         ...byUser,
@@ -3533,6 +3579,19 @@ export class Store {
       ...(asks && !settled ? { goOn: goOn as GoOn } : {}),
       ...(status === 'paused' && answered !== undefined && answered === turnId ? { answered: true } : {}),
     }
+  }
+
+  /** What stands in a chat of a stop, and of the documents: never both questions at once, and that one counts more. */
+  #asksFor(chat: { id: string; workspaceId: string }, status: ChatStatus, turnId: string | undefined): Partial<Chat> {
+    const stop = this.#stopFor(chat.id, status, turnId)
+    return stop.goOn ? stop : { ...stop, ...this.#docsFor(chat, status) }
+  }
+
+  /** The offer that stands under the last answer of a chat, while its work is finished and its project lets one stand. */
+  #docsFor({ id, workspaceId }: { id: string; workspaceId: string }, status: ChatStatus): Pick<Chat, 'docs'> {
+    const { offer, no } = status === 'finished' ? this.docsKept(id) : {}
+    if (!offer || no !== undefined || this.docsOf(this.getWorkspace(workspaceId).projectId) !== 'ask') return {}
+    return { docs: offer }
   }
 
   listChats(workspaceId?: string): Chat[] {
@@ -5754,9 +5813,10 @@ export class Store {
   }
 
   /** Whether Vecdo wrote what a turn began with: news that woke the chat, or what the user let its task do. */
-  begunByVecdo(turnId: string): 'woke' | 'letDo' | null {
+  begunByVecdo(turnId: string): 'woke' | 'letDo' | 'docs' | null {
     const { woke, letDo } = this.startOf(turnId) ?? {}
-    return woke ? 'woke' : letDo ? 'letDo' : null
+    if (woke) return 'woke'
+    return letDo ? (letDo.docs ? 'docs' : 'letDo') : null
   }
 
   /** Whether Vecdo Bot started a task: it wrote the first message there. */
