@@ -1,7 +1,7 @@
 import type { BotAside, BotLeft } from '@vecdo/protocol'
 import { memo, type ReactNode, useRef } from 'react'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import { isAway } from '../shell/hiding.ts'
+import { isAway, isHidden } from '../shell/hiding.ts'
 import { boxOf } from '../shell/lead.ts'
 import { useEveryMinute } from '../state/same.ts'
 import { openInPlace } from '../task/at-end.ts'
@@ -53,7 +53,7 @@ export const SideList = memo(function SideList({
   const { columns, all } = boardOf({ tasks: inSight, box: boxOf(data, inSight), aside, left })
   const draw: DrawRow = (card, look) => <SideRow card={card} {...look} {...cards.factsOf(card)} />
   if (all === 0) {
-    const hidden = tasks.some(({ workspace }) => workspace.archivedAt === null)
+    const hidden = tasks.some(isHidden)
     return (
       <div className={styles.nothing}>
         <p className={styles.nothingTitle}>{hidden ? 'All tasks are hidden' : 'No tasks yet'}</p>
