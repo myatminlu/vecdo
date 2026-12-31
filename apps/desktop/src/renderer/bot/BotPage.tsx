@@ -1,4 +1,4 @@
-import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, VecdoBot } from '@vecdo/protocol'
+import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, StandsOpens, VecdoBot } from '@vecdo/protocol'
 import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
@@ -77,6 +77,7 @@ import { useComputer } from './useComputer.ts'
 import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const openLink = (url: string) => (bridge ? void bridge.open(url) : void window.open(url, '_blank', 'noopener'))
 
 /** How close to the end the chat must be shown to follow what comes in, like in a task. */
 const FOLLOW_PX = 48
@@ -239,6 +240,17 @@ export function BotPage(props: PageProps) {
     else onBoard?.(null)
     requestAnimationFrame(then)
   }
+  /** Opens where the user does what a goal needs of them. Nothing is done by that. */
+  const onOpens = (opens: StandsOpens) => {
+    if (opens.kind === 'task') onOpenTask(opens.workspaceId)
+    else if (opens.kind === 'pull') openLink(opens.url)
+    else if (opens.kind === 'accounts') connecting?.openAccounts(false)
+    // While the bot is off there is nobody to write to, and its settings turn it on.
+    else if (opens.kind === 'settings' || !bot.on) onSettings()
+    // In a narrow window the goals lie over the message box.
+    else if (room) inChat(() => focusComposer(false))
+    else close()
+  }
   // The keys stay in reach: from the chat, which goes under the tabs, they go to the button that brings it back.
   useLayoutEffect(() => {
     if (covered && view.current?.contains(document.activeElement))
@@ -332,6 +344,7 @@ export function BotPage(props: PageProps) {
                     <GoalCards
                       goals={bot.board.goals}
                       onOpenTask={onOpenTask}
+                      onOpens={onOpens}
                       onBoard={onOpenBoard}
                       boardHas={boardHas}
                     />

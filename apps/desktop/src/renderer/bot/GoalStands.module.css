@@ -1,0 +1,76 @@
+/*
+ * How a goal of Vecdo Bot stands (GoalStands.tsx): a mark, one sentence below its name, and a button where the user has to
+ * do something. Calm: only what needs somebody has the full colour of the text.
+ */
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+}
+
+/* How many stand in one way, beside each other in the line for many goals. */
+.chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* It begins where the name of the goal does. The words wrap, because all of them count, and the button is below them then. */
+.line {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 12px;
+  margin-left: 20px;
+  padding-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+
+.line[data-is="needs"],
+.line[data-is="look"] {
+  color: var(--text-main);
+}
+
+.words {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+}
+
+.rest {
+  color: var(--text-quiet);
+}
+
+.opens {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--line-card);
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+}
+
+.opens:hover {
+  color: var(--text-main);
+  background: var(--bg-control);
+  border-color: var(--line-focus);
+}
+
+.opens:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* The one thing that only the user does. */
+.line[data-is="needs"] .opens {
+  color: var(--text-main);
+  background: var(--bg-control);
+}

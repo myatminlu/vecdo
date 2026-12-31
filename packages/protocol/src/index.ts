@@ -6,6 +6,7 @@ import { MOST_DELIVERED } from './delivered.ts'
 import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
 import { FullAccess } from './full-access.ts'
+import { type GoalStands, goalStandsWords, type SaysWhen, type StepStands, stepStandsWords } from './goal-stands.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { WentOn } from './goes-on.ts'
 import { NotYet } from './holding.ts'
@@ -1048,12 +1049,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     everything: z.literal(true).optional(),
   }),
   // In the chat of Vecdo Bot, how a goal of the user goes on (`BotGoal`), as the engine knows it, in its words: `step`,
-  // some of its steps are done; `done`, all of them are over; `stuck`, nothing goes on in it any more; `dropped`, the bot
-  // took it off its list before all of it was done. `title`: that of the goal, in the words of the bot. `report`: what
-  // came out of it, with `done` and `dropped`.
+  // some of its steps are done; `done`, all of them are over; `stuck`, nothing goes on in it any more, and it needs a look
+  // or, with `needs`, waits for the user; `dropped`, the bot took it off its list before all of it was done. `title`: that
+  // of the goal, in the words of the bot. `report`: what came out of it, with `done` and `dropped`.
   z.object({
     type: z.literal('goal'),
     did: z.enum(['step', 'done', 'stuck', 'dropped']),
+    needs: z.literal(true).optional().catch(undefined),
     goalId: Id,
     title: z.string(),
     text: z.string(),
@@ -2082,6 +2084,9 @@ export function atTime(at: number, now = Date.now()): string {
   const isNear = at > now && at - now < 6 * DAY_MS
   return `on ${says(isNear ? { weekday: 'long' } : { month: 'short', day: 'numeric' })} ${time}`
 }
+
+/** The same without the time, like "today", "tomorrow", "on Friday" or "on Jan 8". */
+export const onDay = (at: number, now = Date.now()): string => atTime(at, now).replace(/(?:^| )at \d.*$/, '') || 'today'
 
 /** Like "This chat goes on by itself at 3:01 pm.", for a limit that resets at `until`. */
 export function goesOnAt(until: number | null, now = Date.now()): string {
@@ -3981,6 +3986,18 @@ export function whatIsLeft(chat: Stood, now = Date.now()): WhatIsLeft | null {
   return text === '' ? null : { text, more: 0 }
 }
 
+const goesOnWhen =
+  (now: number): SaysWhen =>
+  (at, isDay) =>
+    isDay ? (at + DAY_MS > now ? onDay(at, now) : null) : at > now ? atTime(at, now) : null
+
+/** What a goal of Vecdo Bot waits for, and what goes on there meanwhile, with the times where the user is. */
+export const goalStandsLine = (stands: GoalStands, now = Date.now()): { line: string; rest: string | null } =>
+  goalStandsWords(stands, goesOnWhen(now))
+
+/** The same of one of its steps, in the list of them. */
+export const stepStandsLine = (stands: StepStands, now = Date.now()): string => stepStandsWords(stands, goesOnWhen(now))
+
 /**
  * How a pull request stands in one line, for the mark of one, which only shows it: like "#12 · Checks run · since 3:01 pm".
  */
@@ -4848,8 +4865,8 @@ export const VecdoBot = z.object({
   /** The last summary of a day, for clients to tell once. Older engines do not say it. */
   told: BotTold.nullable().optional(),
   /**
-   * The last time that goals were done or stuck, for clients to tell once, like `told`. `stuck`: one of them needs the
-   * user. Older engines do not say it.
+   * The last time that goals were done, waited for the user or needed a look, for clients to tell once, like `told`.
+   * `stuck`: one of them needs the user. Older engines do not say it.
    */
   goalNews: BotTold.extend({ stuck: z.boolean() }).nullable().optional(),
 })
@@ -6390,6 +6407,7 @@ export * from './delivered.ts'
 export * from './devices.ts'
 export * from './docker.ts'
 export * from './full-access.ts'
+export * from './goal-stands.ts'
 export * from './goals.ts'
 export * from './goes-on.ts'
 export * from './holding.ts'

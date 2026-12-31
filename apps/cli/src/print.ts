@@ -485,8 +485,9 @@ export const movedWords = ({ did, from, to, why }: Omit<Extract<TurnEvent, { typ
     : `Moved to the project ${to.name} from ${from.name}. The app has Undo.`
 
 /** How a goal of Vecdo Bot goes on. What came out of it stands whole in the app, and here what was not done. */
-export function goalLine({ did, title, text, report }: Extract<TurnEvent, { type: 'goal' }>): string {
-  const word = { step: 'Step done', done: 'Goal done', stuck: 'Goal stuck', dropped: 'Goal given up' }[did]
+export function goalLine({ did, needs, title, text, report }: Extract<TurnEvent, { type: 'goal' }>): string {
+  const still = needs ? 'Goal needs you' : 'Goal needs a look'
+  const word = { step: 'Step done', done: 'Goal done', stuck: still, dropped: 'Goal given up' }[did]
   const left = report
     ? [...report.steps.filter(({ is }) => !isStepOver(is)).map((step) => ({ ...step, why: step.what })), ...report.left]
     : []

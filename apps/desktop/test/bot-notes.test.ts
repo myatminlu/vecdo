@@ -187,8 +187,8 @@ test('a goal that is done is told once with a sound, also after a restart, and a
   expect(shown.map(({ id }) => id)).toEqual([`bot:goals:${goalNews.at}`, `bot:day:${told.at}`])
   act(() => answer({ id: `bot:goals:${goalNews.at}`, kind: 'click' }))
   expect(second.went).toEqual([{ kind: 'bot' }])
-  second.says({ goalNews: { ...goalNews, at: NOW, title: 'Vecdo Bot: 1 goal stuck', stuck: true }, told })
-  expect(shown.at(-1)?.title).toBe('Vecdo Bot: 1 goal stuck')
+  second.says({ goalNews: { ...goalNews, at: NOW, title: 'Vecdo Bot: 1 goal needs you', stuck: true }, told })
+  expect(shown.at(-1)?.title).toBe('Vecdo Bot: 1 goal needs you')
 })
 
 test('a step that fails on the way to a goal calls nobody, and a task of no goal still does', async () => {
@@ -216,6 +216,9 @@ test('who turned the notifications of Vecdo Bot off hears of the tasks of a goal
   decides(answered)
   says(goalOf('stuck'), chatOf('failed'))
   // Nothing tells them of the goal itself.
-  says({ ...goalOf('stuck'), goalNews: { at: NOW, title: 'Vecdo Bot: 1 goal stuck', text: 'It is so.', stuck: true } })
+  says({
+    ...goalOf('stuck'),
+    goalNews: { at: NOW, title: 'Vecdo Bot: 1 goal needs you', text: 'It is so.', stuck: true },
+  })
   expect(shown.map(({ title }) => title)).toEqual(['Vecdo answered for you', 'Checkout stopped'])
 })

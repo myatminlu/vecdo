@@ -1356,10 +1356,10 @@ const cutOff = (merge: DeciderMerge): DeciderMerge => ({
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>
 
-/** That nothing goes on in a goal of Vecdo Bot any more. */
+/** That nothing goes on in a goal of Vecdo Bot any more: it waits for the user (`needs`), or it needs a look. */
 export type StuckBlock = Extract<Block, { type: 'goal' }> & { did: 'stuck' }
 
-/** What the chat shows: its blocks, with answers that follow each other in one card, and many goals that got stuck. */
+/** What the chat shows: its blocks, with answers that follow each other in one card, and many such goals in one line. */
 export type Shown =
   | Block
   | { type: 'answers'; key: string; answers: AnswerBlock[] }

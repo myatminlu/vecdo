@@ -4,11 +4,13 @@ import { type BotPull, goalCounts, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { BotGoals, GATHERS_MS, type GoalsKnown } from '../src/bot-goals.ts'
 import { Store } from '../src/store.ts'
+import { TaskStates } from '../src/task-states.ts'
 import { isTheirs } from '../src/whose-goals.ts'
 import { temporaryFolder } from './helpers.ts'
 
-// How the goals of Vecdo Bot stand and what is told of them, straight from the database. That the bot writes them and that
-// the chat and the apps hear of it is in vecdo-bot-goals.test.ts.
+// What became of the steps of the goals of Vecdo Bot and what is told of them, straight from the database. What the line of
+// each goal says is in goal-stands.test.ts, and that the bot writes them and that the chat and the apps hear of it in
+// vecdo-bot-goals.test.ts.
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -32,7 +34,18 @@ function setup(first = '') {
     ...{ pulls: { list: [], silent: null }, askedAt: () => now, stands: () => null, waitsToCheck: () => false },
     brakes: { agents: { used: 0, of: 3 }, tasks: { used: 0, of: 20 }, wakes: { used: 0, of: null } },
     ...{ problem: null, held: null, busy: false, awakeSince: 0, stuckMs: 20 * MINUTE, tellStuckMs: 50 * MINUTE },
+    stateOf: (chat) => states.of(chat),
   }
+  const states = new TaskStates({
+    store,
+    pulls: {
+      known: () => known.pulls,
+      of: (id) => known.pulls.list.filter(({ workspaceId }) => workspaceId === id),
+      ...{ askedAt: () => now, isOnGitHub: () => false, finds: async () => {}, lookAt: async () => {} },
+    },
+    ...{ stands: (id) => known.stands(id), goesOn: () => 'no' },
+  })
+  onTestFinished(() => states.close())
   const project = store.addProject({
     id: randomUUID(),
     name: 'shop',
@@ -97,10 +110,12 @@ function setup(first = '') {
   }
   const board = (at = now) => {
     now = at
+    states.look()
     return goals.it.board(todo, [], known, at)
   }
   const news = (at = now) => {
     now = at
+    states.look()
     return goals.it.follow(todo, known, at, () => wrote)
   }
   const follow = (at?: number) => news(at).say.flatMap((event) => (event.type === 'goal' ? [event] : []))
@@ -262,6 +277,16 @@ test('each step is told once, several together, also after a restart and when it
   expect(said()).toEqual([])
   write(list('x', 'x'))
   expect(said()).toEqual(['step: “First” is done and tested. 2 of 4 steps are over.'])
+
+  // What was said while the clock was ahead does not hold back what is done once that is right again.
+  const ahead = setup()
+  const [four, five] = [ahead.did('Four', BEGAN, ...PASSED), ahead.did('Five', BEGAN, ...PASSED)]
+  const both = (b: string) => `# Shop\n- [x] First (${four.id})\n- [${b}] Second (${five.id})\n- [ ] Third`
+  ahead.write(both(' '))
+  expect(ahead.said(BEGAN + 900 * HOUR)).toHaveLength(1)
+  expect(ahead.said(BEGAN + HOUR)).toEqual([])
+  ahead.write(both('x'))
+  expect(ahead.said(BEGAN + HOUR + GATHERS_MS)).toEqual(['step: “Second” is done and tested. 2 of 3 steps are over.'])
 })
 
 test('the report comes once, when every step is over, and says what was not tested', () => {
@@ -363,7 +388,7 @@ test('what was taken out of a goal stands in its report, and beside the word tha
   expect(news()?.text).toBe('Its report is in the chat. 1 step left out.')
 })
 
-test('only a goal in which nothing goes on is stuck, and that is told once', () => {
+test('only a goal in which nothing goes on needs a look, and that is told once', () => {
   const { did, write, said, board, known, news, turn, store } = setup()
   const { id, chatId } = did('One', BEGAN, failed('invalid', 'It broke'))
   write(`# Shop\n- [ ] First (${id})\n- [ ] Second`)
@@ -382,8 +407,10 @@ test('only a goal in which nothing goes on is stuck, and that is told once', () 
   expect(stuck(BEGAN + 2 * HOUR + MINUTE)).toBe(null)
   known.awakeSince = 0
   expect(said(BEGAN + 30 * MINUTE)).toEqual([])
-  expect(said(BEGAN + 61 * MINUTE)).toEqual(['stuck: Nothing has gone on here for 1 h. Failed.'])
-  expect(news()).toMatchObject({ title: 'Vecdo Bot: 1 goal stuck', stuck: true })
+  expect(said(BEGAN + 61 * MINUTE)).toEqual([
+    'stuck: Nothing has gone on here for 1 h. Needs a look: “First” · failed: “It broke”.',
+  ])
+  expect(news()).toMatchObject({ title: 'Vecdo Bot: 1 goal needs a look', stuck: true })
   expect(said(BEGAN + 5 * HOUR)).toEqual([])
   // What waits for the user calls them by itself.
   turn(chatId, BEGAN + 7 * HOUR)
@@ -392,7 +419,7 @@ test('only a goal in which nothing goes on is stuck, and that is told once', () 
   expect(board()[0]?.now?.why?.what).toBe('Paused by you, until you resume it')
 })
 
-test('a message of the user tells what is stuck once more at most, and only when nothing went on after it', () => {
+test('a message of the user tells what needs a look once more at most, and only when nothing went on after it', () => {
   const { did, write, said, says, known } = setup()
   const { id } = did('One', BEGAN, failed('invalid', 'It broke'))
   write(`# Shop\n- [ ] First (${id})`)
@@ -401,11 +428,59 @@ test('a message of the user tells what is stuck once more at most, and only when
   // Every look in the time after it, like those that a new line in the chat brings itself.
   for (let second = 0; second < 5; second++) expect(said(BEGAN + 2 * HOUR + second * 1_000)).toEqual([])
   expect(said(BEGAN + 2 * HOUR + 49 * MINUTE)).toEqual([])
-  expect(said(BEGAN + 2 * HOUR + 50 * MINUTE)).toEqual(['stuck: Nothing has gone on here for 2 h 49 min. Failed.'])
+  expect(said(BEGAN + 2 * HOUR + 50 * MINUTE)).toEqual([
+    'stuck: Nothing has gone on here for 2 h 49 min. Needs a look: “First” · failed: “It broke”.',
+  ])
   for (let minute = 51; minute < 200; minute += 7) expect(said(BEGAN + 2 * HOUR + minute * MINUTE)).toEqual([])
   // That the computer slept is nothing that went on.
   known.awakeSince = BEGAN + 9 * HOUR
   expect(said(BEGAN + 11 * HOUR)).toEqual([])
+
+  // Also when it was told while the clock was ahead, which is right again since.
+  const ahead = setup()
+  ahead.write(`# Shop\n- [ ] First (${ahead.did('One', BEGAN, failed('invalid', 'It broke')).id})`)
+  expect(ahead.said(BEGAN + 900 * HOUR)).toHaveLength(1)
+  expect(ahead.said(BEGAN + 2 * HOUR)).toEqual([])
+  ahead.says(BEGAN + 2 * HOUR + MINUTE)
+  expect(ahead.said(BEGAN + 2 * HOUR + 50 * MINUTE)).toEqual([])
+  expect(ahead.said(BEGAN + 2 * HOUR + 51 * MINUTE)).toHaveLength(1)
+  expect(ahead.said(BEGAN + 9 * HOUR)).toEqual([])
+})
+
+test('a clock that was wrong and is put right calls nobody twice for the same', () => {
+  // The user wrote while it was some hours ahead, before they were called.
+  const ahead = setup()
+  ahead.write(`# Shop\n- [ ] First (${ahead.did('One', BEGAN, failed('invalid', 'It broke')).id})`)
+  ahead.known.awakeSince = BEGAN + 6 * HOUR
+  ahead.says(BEGAN + 6 * HOUR + MINUTE)
+  expect(ahead.said(BEGAN + 6 * HOUR + 2 * MINUTE)).toEqual([])
+  ahead.known.awakeSince = BEGAN + 5 * MINUTE
+  expect(ahead.said(BEGAN + 5 * MINUTE)).toEqual([])
+  expect(ahead.said(BEGAN + HOUR)).toHaveLength(1)
+  for (let hour = 2; hour < 12; hour++) expect(ahead.said(BEGAN + hour * HOUR)).toEqual([])
+  // What they write after that brings it once more, as always.
+  ahead.says(BEGAN + 12 * HOUR)
+  expect(ahead.said(BEGAN + 12 * HOUR + 49 * MINUTE)).toEqual([])
+  expect(ahead.said(BEGAN + 12 * HOUR + 50 * MINUTE)).toHaveLength(1)
+  expect(ahead.said(BEGAN + 20 * HOUR)).toEqual([])
+
+  // The computer starts a year behind each time, like with an empty battery, until its clock is put right.
+  const behind = setup()
+  const { id, chatId } = behind.did('One', BEGAN, failed('invalid', 'It broke'))
+  behind.write(`# Shop\n- [ ] First (${id})`)
+  behind.says(BEGAN - HOUR)
+  expect(behind.said(BEGAN + HOUR)).toHaveLength(1)
+  const [DAY, YEAR] = [24 * HOUR, 365 * 24 * HOUR]
+  for (let day = 1; day < 4; day++) {
+    behind.at(BEGAN + day * DAY - YEAR)
+    behind.restart()
+    expect(behind.said()).toEqual([])
+    expect(behind.said(BEGAN + day * DAY)).toEqual([])
+    expect(behind.said(BEGAN + day * DAY + 2 * HOUR)).toEqual([])
+  }
+  // What went on since is told all the same.
+  behind.turn(chatId, BEGAN + 4 * DAY, failed('invalid', 'It broke again'))
+  expect(behind.said(BEGAN + 4 * DAY + HOUR)).toHaveLength(1)
 })
 
 test('a goal that stands still again after something went on in it is told again, also one from before Vecdo knew goals', () => {
@@ -561,7 +636,7 @@ function managed(...names: string[]) {
 }
 const BROKE = failed('invalid', 'It broke')
 
-test('a goal is not stuck while one of its tasks works or waits for the user, whatever became of the others', () => {
+test('nobody is called to a goal while one of its tasks works or waits for the user, whatever became of the others', () => {
   const { parts, turn, said, steps, board, store, news } = managed('A', 'B')
   const [a, b] = parts as [(typeof parts)[number], (typeof parts)[number]]
   turn(a.chatId, BEGAN, BROKE)
@@ -597,7 +672,7 @@ test('a goal stands still only since the last of all its tasks did something', (
   expect(said(BEGAN + 2 * HOUR + MINUTE)).toEqual([])
   expect(board(BEGAN + 2 * HOUR + 30 * MINUTE)[0]?.now?.stuck?.at).toBe(BEGAN + 2 * HOUR)
   expect(said(BEGAN + 2 * HOUR + 50 * MINUTE)).toEqual([
-    'stuck: Nothing has gone on here for 50 min. One of its tasks: Failed.',
+    'stuck: Nothing has gone on here for 50 min. Needs a look: “All of it” · one of its tasks: failed: “It broke”.',
   ])
   // Another one of them goes on and fails too: it stands still anew, which is told once more.
   const again = turn(b.chatId, BEGAN + 4 * HOUR)
@@ -625,11 +700,13 @@ test('a main chat that manages its tasks itself works only while one of them doe
   const works = turn(b.chatId, BEGAN + 2 * MINUTE)
   expect(steps(BEGAN + 2 * HOUR)).toEqual(['works: Its tasks go on'])
   expect(board()[0]?.now).toMatchObject({ stuck: null, why: { what: 'One of its tasks: Failed' } })
-  // Nothing moves in it any more, which is as good as nothing that goes on.
+  // Nothing moves in it any more, so it hides no longer that another one failed.
   known.stands = () => BEGAN + 3 * HOUR
   expect(steps(BEGAN + 3 * HOUR + 30 * MINUTE)).toEqual(['stuck: One of its tasks: Failed'])
   expect(said(BEGAN + 3 * HOUR + 30 * MINUTE)).toEqual([])
-  expect(said(BEGAN + 4 * HOUR)).toEqual(['stuck: Nothing has gone on here for 1 h. One of its tasks: Failed.'])
+  expect(said(BEGAN + 4 * HOUR)).toEqual([
+    'stuck: Nothing has gone on here for 1 h. Needs a look: “All of it” · one of its tasks: failed: “It broke”.',
+  ])
   known.stands = () => null
   store.append(works, FINISHED)
   turn(a.chatId, BEGAN + 6 * HOUR, ...PASSED)

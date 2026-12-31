@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { STATUS_FENCE, type TaskState, type TurnEvent } from '@vecdo/protocol'
 import { onTestFinished, vi } from 'vitest'
-import { type KnownPull, Store } from '../src/store.ts'
+import { type KnownPull, type KnownPulls, Store } from '../src/store.ts'
 import { type StatesParts, TaskStates } from '../src/task-states.ts'
+import { inOrder } from '../src/vecdo-bot-pulls.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // Tasks straight in a database, with a clock and a GitHub of the test, for how they stand (task-states.ts) and for what is
@@ -76,6 +77,13 @@ export function setup() {
     onGitHub: false,
     asked: new Map<string, number>(),
   }
+  /** As the engine has them: one is shown for each task, the one that holds it up most, and the others beside. */
+  const knownPulls = (): KnownPulls => {
+    const ids = [...new Set(github.list.map(({ workspaceId }) => workspaceId))]
+    const all = ids.map((id) => inOrder(github.list.filter(({ workspaceId }) => workspaceId === id)))
+    const others = all.flatMap(([, ...more]) => more)
+    return { list: all.flatMap(([shown]) => shown ?? []), others, silent: github.silent }
+  }
   /** The pull request of a task is so since now. */
   const pull = (workspaceId: string, number: number, state: KnownPull['state'], more: Partial<KnownPull> = {}) => {
     const isOver = state === 'merged' || state === 'closed'
@@ -90,7 +98,7 @@ export function setup() {
     const made = new TaskStates({
       store,
       pulls: {
-        known: () => ({ list: github.list, silent: github.silent }),
+        known: knownPulls,
         of: (id) => github.list.filter(({ workspaceId }) => workspaceId === id),
         askedAt: (id) => github.asked.get(id) ?? null,
         isOnGitHub: () => github.onGitHub,
@@ -122,7 +130,23 @@ export function setup() {
     clock.now = now
   }
   return {
-    ...{ store, clock, accountId, project, task, turn, did, bot, handOver, github, pull, states, chat, stands },
+    ...{
+      store,
+      clock,
+      accountId,
+      project,
+      task,
+      turn,
+      did,
+      bot,
+      handOver,
+      github,
+      knownPulls,
+      pull,
+      states,
+      chat,
+      stands,
+    },
     /** What the history of a chat says besides what its agent did. */
     notices: (chatId: string) =>
       store.readEvents(chatId, 0, 1_000).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : [])),

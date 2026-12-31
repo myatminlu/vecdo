@@ -222,5 +222,9 @@ test('a goal of Vecdo Bot is a line in the terminal, and its report says there w
   ])
   const screen = new Transcript(() => 'Parrot')
   screen.show({ event: { ...goal, did: 'stuck', text: 'Nothing goes on.' }, at: 0 })
-  expect(screen.render(80).join('\n')).toContain('Goal stuck: Orders online. Nothing goes on.')
+  screen.show({ event: { ...goal, did: 'stuck', needs: true, text: 'Merge #12.' }, at: 0 })
+  const shown = screen.render(80).join('\n')
+  // Why it calls them: that it waits for them, or that something is wrong there.
+  expect(shown).toContain('Goal needs a look: Orders online. Nothing goes on.')
+  expect(shown).toContain('Goal needs you: Orders online. Merge #12.')
 })

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { GoalStands, StepStands } from './goal-stands.ts'
 
 // How a goal goes on that the user gave Vecdo Bot, as the owner asked on 2026-12-26: beside its chat, where it changes in its
 // place, and a report in it at the end. The steps are the todo list of the bot, and how each stands is what the engine
@@ -27,6 +28,8 @@ export const StepNow = z.object({
   is: StepIs,
   /** How it stands, in the words of the engine. */
   what: z.string(),
+  /** Who or what has to do something next. Missing for one that is over, and of an older engine. */
+  stands: StepStands.optional().catch(undefined),
   /** Since when it is so. `null`: nobody knows. */
   at: z.int().nullable(),
   /** When it goes on by itself, like at the reset of a limit. */
@@ -42,7 +45,12 @@ export const GoalNow = z.object({
   since: z.int(),
   /** Why it takes long, the first reason that counts, in the words of the engine. */
   why: z.object({ what: z.string(), at: z.int().nullable(), until: z.int().nullable() }).nullable(),
-  /** Nothing goes on in it by itself any more, since when, with what is in the way. */
+  /** Its line: what it waits for, who has to do something, and what goes on meanwhile. Of an older engine there is none. */
+  stands: GoalStands.nullish().catch(undefined),
+  /**
+   * It needs a look, and nothing goes on in it by itself any more: since when, with what is in the way. Only for clients
+   * that do not know `stands`.
+   */
   stuck: z.object({ at: z.int(), what: z.string() }).nullable(),
   /** Every step is over, and the chat has its report. */
   reported: z.boolean(),
@@ -104,27 +112,16 @@ export function goalCounts(steps: Steps): GoalCounts {
   return { of: steps.length, done: number('done'), untested: number('untested') }
 }
 
-/** The steps in numbers, like "2 of 5 steps done · 1 not tested". Never more than the engine knows. */
-export function goalWords({ of, done, untested }: GoalCounts): string {
+/** How far a goal is, like "5 of 8": how many of its steps need nothing any more. How many nobody tested is in `goalWords`. */
+export const goalProgress = ({ of, done, untested }: GoalCounts): string => `${done + untested} of ${of}`
+
+/** The same in words, like "5 of 8 steps done, 1 of them not tested". Never more than the engine knows. */
+export function goalWords(counts: GoalCounts): string {
+  const { of, untested } = counts
   if (of === 0) return 'No steps yet'
-  const all =
-    done === of
-      ? of === 1
-        ? 'Its step is done'
-        : `All ${of} steps done`
-      : `${done} of ${of} ${of === 1 ? 'step' : 'steps'} done`
-  return untested > 0 ? `${all} · ${untested} not tested` : all
+  const words = `${goalProgress(counts)} ${of === 1 ? 'step' : 'steps'} done`
+  return untested > 0 ? `${words}, ${untested} of them not tested` : words
 }
-
-const GOES_ON: readonly StepIs[] = ['works', 'checks', 'waits', 'look', 'stuck']
-
-/** The steps that something is happening with now, or should be, those that work first. */
-export const stepsNow = <T extends Steps[number]>(steps: readonly T[]): T[] =>
-  GOES_ON.flatMap((is) => steps.filter(({ now }) => now?.is === is))
-
-/** The first step that nobody has begun. */
-export const stepNext = <T extends Steps[number]>(steps: readonly T[]): T | null =>
-  steps.find(({ now }) => now?.is === 'open') ?? null
 
 /** How to take back what a goal changed, by what the engine knows of it. */
 export function goalBack({ steps, decided }: Pick<GoalReport, 'steps' | 'decided'>): string[] {

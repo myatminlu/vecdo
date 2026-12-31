@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { BotWaits, personTime, type Wait, waitWords } from '../src/bot-waits.ts'
+import { cameWords } from '../src/goal-stands.ts'
 import { Store } from '../src/store.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -120,6 +121,27 @@ test('the same is waited for once, one can be dropped, and what never happens is
   expect(now().drop(id)).toMatchObject({ why: 'Third.' })
   now().tick(NOW + 3 * DAY)
   expect(told).toHaveLength(1)
+})
+
+test('a wait keeps the steps of the todo list that it is for, also when the same is waited for once more', async () => {
+  const { now, again } = setup()
+  const pull = { pull: 7, repo: 'o/shop', is: 'merged' as const }
+  await now().add(pull, 'First.', NOW, 'aaaaaaaa')
+  await now().add(pull, 'Second.', NOW, 'bbbbbbbb')
+  await now().add(pull, 'Third.', NOW)
+  await now().add({ at: NOW + HOUR }, 'Fourth.', NOW)
+  again()
+  const [third, fourth, ...others] = now().list()
+  expect(third).toMatchObject({ why: 'Third.', steps: ['aaaaaaaa', 'bbbbbbbb'] })
+  expect([fourth?.steps, others]).toEqual([undefined, []])
+
+  // What stands at these steps then, in few words.
+  if (!third || !fourth) throw new Error('It waits for two things')
+  expect(cameWords(third, '#7 of o/shop was merged', NOW + DAY)).toBe('#7 of o/shop was merged')
+  expect(cameWords(third, 'Not yet: …', NOW + 31 * DAY)).toBe('Has waited a month for #7 of o/shop')
+  expect(cameWords(fourth, 'Dec 27, 9:00 AM has come', NOW + HOUR)).toBe('Its time has come')
+  const release = { ...third, for: { release: true as const, repo: 'o/shop', tag: 'v1' } }
+  expect(cameWords(release, 'Not yet: …', NOW + 31 * DAY)).toBe('Has waited a month for the next release of o/shop')
 })
 
 test('however many there are, GitHub is asked about some at a time and each comes in turn', async () => {

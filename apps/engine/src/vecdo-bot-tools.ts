@@ -317,8 +317,7 @@ export class BotTools {
         return 'Kept. You read it at every turn.'
       case 'write_todo':
         this.#bot.notes.write('todo', text('text'))
-        this.#bot.wroteTodo(caller.turn.id)
-        return 'Kept. The owner sees it, with how each step really stands.'
+        return `Kept. The owner sees it, with how each step really stands. ${this.#bot.wroteTodo(caller.turn.id)}`.trim()
       case 'write_plan':
         this.#bot.notes.write(`plans/${text('name')}`, text('text'))
         return text('text') ? `Kept the plan "${text('name')}".` : `Deleted the plan "${text('name')}".`
@@ -657,8 +656,18 @@ export class BotTools {
     const why = inLine(text('why'), WHY_LETTERS)
     if (!why) throw new BotRefused('Say in why what you want to do then.')
     hasNoKeys(why)
+    const words = text('step')
+    const step = words ? this.#bot.stepOf(words) : null
+    if (words && !step)
+      throw new BotRefused(
+        `No open step of your todo list has the words "${inLine(words, 80)}". Write it there first, or leave step out.`,
+      )
+    if (step === 'several')
+      throw new BotRefused(
+        `Several open steps of your todo list have the words "${inLine(words, 80)}". Name the one with the id of its task behind it, or write them so that each says something else.`,
+      )
     const asked = await this.#waitFor(args, text)
-    const added = await waits.add(asked, why, this.#now()).catch((error: unknown) => {
+    const added = await waits.add(asked, why, this.#now(), step?.id).catch((error: unknown) => {
       throw new BotRefused(
         `It does not wait: ${error instanceof Error ? inLine(error.message, 300) : 'GitHub says nothing.'}`,
       )
@@ -667,7 +676,8 @@ export class BotTools {
     const { id, for: what } = added.wait
     this.#bot.noteAction('wait', `Waits for this: ${waitWords(what)}. Then: ${why}`)
     this.#bot.changed()
-    return `Kept as [${id}]. Vecdo wakes you once when it happens: ${waitWords(what)}. So take it out of what you look at until then.`
+    const seen = step ? ` The owner sees at "${inLine(step.text, 80)}" that it waits for this.` : ''
+    return `Kept as [${id}]. Vecdo wakes you once when it happens: ${waitWords(what)}. So take it out of what you look at until then.${seen}`
   }
 
   async #waitFor(args: Record<string, unknown>, text: (key: string) => string): Promise<WaitAsked> {

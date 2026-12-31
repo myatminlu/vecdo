@@ -736,6 +736,7 @@ export const Conversation = memo(function Conversation({
                 <GoalSaidLine
                   key={block.key}
                   did={block.did}
+                  needs={block.needs}
                   title={block.title}
                   text={block.text}
                   report={block.report}

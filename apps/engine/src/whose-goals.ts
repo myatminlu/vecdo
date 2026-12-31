@@ -1,5 +1,6 @@
 import { isTheirPhone } from './devices.ts'
 import type { KnownGoal, KnownStep, Store } from './store.ts'
+import type { Mark } from './todo-marks.ts'
 import type { WrittenGoal } from './vecdo-bot-board.ts'
 
 // Whose the goals and steps on the todo list of Vecdo Bot are (bot-goals.ts). In a turn in which the user wrote nothing it
@@ -41,6 +42,7 @@ interface Written {
   text: string
   ticked: boolean
   chatId: string | null
+  mark: Mark | null
 }
 
 /** A goal as it is written now. */

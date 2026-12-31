@@ -217,6 +217,7 @@ import {
   workspaces,
 } from './schema.ts'
 import { hasRefused } from './their-no.ts'
+import type { Mark } from './todo-marks.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
 import { chosenBy, closedFor } from './vecdo-bot-rules.ts'
 import { isOwners, mayAsk, ownWords, typedBy, type Wrote } from './whose-words.ts'
@@ -522,6 +523,11 @@ export interface KnownStep {
   turnId: string | null
   /** The chat said that it is done, which it says once. */
   told: boolean
+  /** What the bot wrote behind it that it waits for, and since when. */
+  mark?: Mark & { since: number }
+  /** By this Vecdo finds the step again for which it waits (`Wait.steps`), and what of that has come last. */
+  id?: string
+  came?: { at: number; what: string }
   /** The phones because of whose words it is there, by their ids (whose-goals.ts). */
   phones?: string[]
 }
@@ -535,12 +541,18 @@ export interface KnownGoal {
   moved: number
   /** When something last went on in its tasks, also in one that was put away or deleted since. */
   wentOn?: number
+  /** The times by which the last look knew that, of which each counts once. */
+  seen?: number[]
   steps: KnownStep[]
   /** Steps that the bot took out before they were done. */
   left: string[]
   /** When its chat last said that a step is done, that it is stuck, and what came out of it. */
   saidAt: number | null
   stuckAt: number | null
+  /** When something had last gone on there, as far as Vecdo knew as its chat said that. Not known of older ones. */
+  stuckOn?: number
+  /** When the user had last written to the bot then. Not known of older ones. */
+  wrote?: number | null
   reportedAt: number | null
   /** The user wrote in the turn in which the bot wrote it first, or they wrote it. Not known of older ones. */
   theirs?: boolean
@@ -555,7 +567,7 @@ export interface KnownGoals {
   list: KnownGoal[]
   news: VecdoBot['goalNews']
   /** What a notification still has to tell, because the last one was only a moment ago. */
-  untold: { done: number; untested: number; out: number; stuck: number; dropped: number }
+  untold: { done: number; untested: number; out: number; stuck: number; needs?: number; dropped: number }
 }
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */

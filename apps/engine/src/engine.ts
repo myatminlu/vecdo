@@ -636,6 +636,7 @@ export async function startEngine(
     },
     github,
     goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
+    stateBy: (chat, pull) => states.by(chat, pull),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // How each task stands, for all that shows it (task-states.ts).

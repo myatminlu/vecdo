@@ -196,6 +196,15 @@ export class TaskStates {
   }
 
   /**
+   * The same if this one of its pull requests were the one that is shown for it, for what waits for that one. It is nothing
+   * that anybody is told.
+   */
+  by(chat: Chat, pull: KnownPull): TaskState | undefined {
+    this.#catchUp()
+    return this.#taskOf(chat) ? new Look({ ...this.#facts([chat]), shown: pull }).of(chat) : undefined
+  }
+
+  /**
    * What is open in a task, in words that go on in a sentence, like "checks run on #12", worked out anew. `null`: nothing,
    * also of a chat in which nobody ever wrote.
    */
@@ -214,6 +223,9 @@ export class TaskStates {
   tick(): void {
     const now = this.#now()
     if (now - this.#last > SLEPT_MS) this.#awakeSince = now
+    // What was written down of that while the clock was ahead counts from the first look after it was put right.
+    this.#awakeSince = Math.min(this.#awakeSince, now)
+    this.#beganAt = Math.min(this.#beganAt, now)
     this.#last = now
     this.look()
   }
@@ -323,6 +335,8 @@ interface Facts extends Omit<StatesParts, 'delays' | 'now'> {
   /** When the engine began. */
   beganAt: number
   ends: () => (chat: Chat) => TurnEvent[]
+  /** By this one of its pull requests a task is looked at, and not by the one that holds it up most. */
+  shown?: KnownPull
 }
 
 /** Read when somebody first asks for it, and then the same. */
@@ -350,7 +364,10 @@ class Look {
   readonly #stops = once(() => this.#store.stoppedByAgent(this.#facts.chats))
   readonly #github = once(() => {
     const { list, silent } = this.#facts.pulls.known()
-    return { silent, pulls: new Map(list.map((pull) => [pull.workspaceId, pull])) }
+    const pulls = new Map(list.map((pull) => [pull.workspaceId, pull]))
+    const { shown } = this.#facts
+    if (shown) pulls.set(shown.workspaceId, shown)
+    return { silent, pulls }
   })
   readonly #steps = once(() => byChat<Decision>(this.#store.listAside(1_000)))
   readonly #plans = once(() => byChat<FollowUp>(this.#store.listFollowUps()))
@@ -539,7 +556,10 @@ class Look {
     return wake ? this.#is('watches', wake.createdAt, 'Hears soon how its tasks went', { waitsFor: 'tasks' }) : null
   }
 
-  /** What is open in the tasks of a main chat that has ended its own turn. `null`: nothing. */
+  /**
+   * What is open in the tasks of a main chat that has ended its own turn, which `waitsFor` says, also where one of them is
+   * stopped by a problem. `null`: nothing.
+   */
   #below(chat: Chat, at: number, more: Partial<TaskState>): TaskState | null {
     const tasks = this.#tasksOf(chat)
     const of = (...is: TaskIs[]) => tasks.filter((task) => is.includes(task.is)).length
@@ -552,8 +572,8 @@ class Look {
       paused > 0 && `${paused} paused`,
     ].filter((part) => part !== false)
     const words = `${goOn > 0 ? '' : `Of its ${count(tasks.length, 'task')}, `}${what.join(', ')}`
-    if (goOn + need > 0) return this.#is('watches', at, words, { waitsFor: 'tasks', ...more })
-    return this.#is(problem > 0 ? 'problem' : 'paused', at, words, more)
+    const is = goOn + need > 0 ? 'watches' : problem > 0 ? 'problem' : 'paused'
+    return this.#is(is, at, words, { waitsFor: 'tasks', ...more })
   }
 
   /**

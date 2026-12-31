@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Account, BOT_DEFAULTS, type BotBoard, type BotPull, type BotTask, type TaskState } from '@vecdo/protocol'
+import {
+  type Account,
+  BOT_DEFAULTS,
+  type BotBoard,
+  type BotGoal,
+  type BotPull,
+  type BotTask,
+  type StandsIs,
+  type TaskState,
+} from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
 import type { KnownPulls, Store } from '../src/store.ts'
@@ -16,12 +25,14 @@ import {
   goalsOf,
   hasOpenSteps,
   MEMORY_LETTERS,
+  marksText,
+  readTodo,
   todoText,
   tokensOf,
 } from '../src/vecdo-bot-board.ts'
 import { inLine } from '../src/vecdo-bot-lines.ts'
 import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
-import { closedFor, opusOf } from '../src/vecdo-bot-rules.ts'
+import { botOpensAgainAt, closedFor, opensAgainAt, opusOf } from '../src/vecdo-bot-rules.ts'
 import { BOT_TOOLS, botInstructions, heldNote, pausedNote, untrusted } from '../src/vecdo-bot-words.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { gate } from './vecdo-bot-setup.ts'
@@ -193,9 +204,95 @@ test('the todo list shows the true state of each task, whatever is ticked', () =
   expect(todoText(todo, [stopped])).toContain('ENGINE: stopped by the owner')
   expect(todoText(todo, [{ ...stopped, stoppedBy: 'bot' }])).toContain('ENGINE: stopped by you')
   expect(todoText(todo, [{ ...stopped, stoppedBy: 'task' }])).toContain('ENGINE: stopped by the agent of another task')
+  // Such a one stands in no list of the board, but it is not gone.
+  expect(todoText(todo, [], goalsOf(todo, [stopped]))).toContain(`(${id}) — ENGINE: stopped by the owner`)
   expect(hasOpenSteps(todo)).toBe(true)
   expect(hasOpenSteps('# Done\n- [x] All')).toBe(false)
   expect(hasOpenSteps('Just words')).toBe(false)
+})
+
+/** The goals of a list with how their steps stand, in its order: a word of `StandsIs` for each, `null` for one that is over. */
+const standing = (todo: string, ...all: ({ is: StandsIs; what: string; by?: 'bot' } | null)[][]): BotGoal[] =>
+  goalsOf(todo, []).map((goal, n) => {
+    const of = (one: { is: StandsIs; what: string; by?: 'bot' }) => ({
+      detail: null,
+      at: null,
+      until: null,
+      opens: null,
+      ...one,
+    })
+    const steps = goal.steps.map((step, index) => {
+      const stands = all[n]?.[index]
+      const now = { what: stands?.what ?? 'Checks passed', at: null, until: null, pull: null }
+      return {
+        ...step,
+        now: { ...now, is: stands ? ('open' as const) : ('done' as const), ...(stands ? { stands: of(stands) } : {}) },
+      }
+    })
+    return { ...goal, steps }
+  })
+
+test('the bot reads what a step waits for no more, and where it never said why nothing goes on', () => {
+  const todo = [
+    ...[
+      '# Shop',
+      '- [ ] The API (waits: #12)',
+      '- [ ] The page (waits: 2027-02-01)',
+      '- [x] The header (waits: owner)',
+    ],
+    ...['# Mail', '- [ ] Write it', '# News', '- [ ] Send it'],
+  ].join('\n')
+  const goals = standing(
+    todo,
+    [{ is: 'next', what: '#12 was merged' }, { is: 'later', what: 'Waits until then', by: 'bot' }, null],
+    [{ is: 'look', what: 'Not begun yet, and Vecdo Bot has not said why' }],
+    [{ is: 'look', what: 'Not begun yet, and Vecdo Bot has not said why' }],
+  )
+  const line = { step: null, works: null, next: null, detail: null, at: null, until: null, also: null }
+  const now = { id: randomUUID(), since: 0, why: null, stuck: null, reported: false }
+  const looks = { ...now, stands: { ...line, is: 'look' as const, what: 'It', opens: null, still: true as const } }
+  const text = todoText(todo, [], [goals[0], { ...goals[1], now: looks }, { ...goals[2], now: looks }] as BotGoal[])
+  const lines = text.split('\n')
+  expect(lines[1]).toBe(
+    '- [ ] The API (waits: #12) — ENGINE: #12 was merged, so go on with it and take "(waits: …)" out',
+  )
+  expect(lines.slice(2, 4)).toEqual(['- [ ] The page (waits: 2027-02-01)', '- [x] The header (waits: owner)'])
+  // The whole of it once, however many goals there are.
+  expect(lines[4]).toContain(`# Mail — ENGINE: nothing goes on here, and the owner sees that you have not said why.`)
+  expect(lines[4]).toContain('(waits: owner), (waits: #12), (waits: account Main), (waits: 2026-12-28) or (put off)')
+  expect(lines[6]).toBe('# News — ENGINE: nothing goes on here either, and you have not said why')
+  // What needs a look because it failed the bot reads at its task.
+  const failed = { ...looks, stands: { ...looks.stands, still: undefined } }
+  expect(todoText('# Mail\n- [ ] Write it', [], [{ title: 'Mail', steps: [], now: failed }])).toBe(
+    '# Mail\n- [ ] Write it',
+  )
+
+  expect(marksText(readTodo(todo), goals)).toBe(
+    'These wait for nothing any more, so go on with them: "The API" (#12 was merged).',
+  )
+  const other = '# Shop\n- [ ] Pay (waits: soon)\n- [ ] Send (waits: me/shop#7)\n- [x] Old (waits: later)'
+  const waits = standing(other, [
+    { is: 'next', what: 'Not started' },
+    { is: 'waits', what: 'Waits for #7', by: 'bot' },
+    null,
+  ])
+  expect(marksText(readTodo(other), waits)).toBe(
+    'Vecdo cannot read (waits: soon): it knows only (waits: owner), (waits: #12), (waits: account Main), (waits: 2026-12-28) or (put off). No task here has me/shop#7, so Vecdo looks for it only with wake_me_when.',
+  )
+  expect(
+    marksText(readTodo('# Shop\n- [ ] Pay'), standing('# Shop\n- [ ] Pay', [{ is: 'next', what: 'Not started' }])),
+  ).toBe('')
+  // An account that Vecdo knows says itself how it stands, and any of them always is one.
+  const accounts =
+    '# Shop\n- [ ] Pay (waits: account Nobody)\n- [ ] Send (waits: account Main)\n- [ ] Tell (waits: account)'
+  const known = standing(accounts, [
+    { is: 'waits', what: 'Waits for the account “Nobody”', by: 'bot' },
+    { is: 'later', what: 'The limit of “Main” resets' },
+    { is: 'needs', what: 'Give Vecdo Bot an account to work on' },
+  ])
+  expect(marksText(readTodo(accounts), known)).toBe(
+    'Vecdo knows no account "Nobody": write its name as your board has it.',
+  )
 })
 
 test('texts are cut to their tokens, and counted rather too long than too short', () => {
@@ -350,6 +447,74 @@ test('a login is closed for the bot for each reason, and open only without one',
   expect(opusOf(account({}, { models: models.slice(0, 1) }))).toBeNull()
 })
 
+test('an account that is closed says when it opens again by itself, and never where somebody has to see to it', () => {
+  const now = Date.now()
+  const [first, then] = [now + 1e8, now + 2e8]
+  const week = (usedPercent: number, resetsAt: number | null = first) => ({
+    limits: [{ period: 'week', model: null, usedPercent, resetsAt, minutes: 10_080 }],
+  })
+  const rules = { ...BOT_DEFAULTS, logins: ['a', 'b'], keys: ['a'], keep: 20 }
+  const at = (more: object, info: object = {}, set: object = {}) =>
+    opensAgainAt(account(more, info), 'opus', { ...rules, ...set }, now)
+  expect(at({}, week(100))).toBe(first)
+  // What is kept for the user is a limit too, and one with more than that is open now.
+  expect(at({}, week(90))).toBe(first)
+  expect(at({}, week(50))).toBeNull()
+  expect(at({}, week(100, null))).toBeNull()
+  expect(at({}, { ...week(100), signedIn: false })).toBeNull()
+  expect(at({ removedAt: 1 }, week(100))).toBeNull()
+  expect(at({}, week(100), { logins: [] })).toBeNull()
+  // All of its limits count, and not only the one that resets first: the other one leaves too little after that.
+  const both = (session: number, all: number, more: object = {}) => ({
+    limits: [
+      { period: 'session', model: null, usedPercent: session, resetsAt: first, minutes: 300 },
+      { period: 'week', model: null, usedPercent: all, resetsAt: then, minutes: 10_080 },
+    ],
+    ...more,
+  })
+  expect(at({}, both(100, 100))).toBe(then)
+  expect(at({}, both(95, 85))).toBe(then)
+  expect(at({}, both(100, 50))).toBe(first)
+  expect(at({}, both(95, 85), { lent: new Map([['a', then]]) })).toBeNull()
+  expect(at({}, both(100, 85), { lent: new Map([['a', then]]) })).toBe(first)
+  // It has reset, and its CLI was not asked since. When its week starts again says nothing of that.
+  const before = { ...both(100, 40), limitsAt: first - 1 }
+  expect(opensAgainAt(account({}, before), 'opus', rules, first - 1)).toBe(first)
+  expect(closedFor(account({}, before), 'opus', rules, first + 1)).toBe('has nothing left now')
+  expect(opensAgainAt(account({}, before), 'opus', rules, first + 1)).toBeNull()
+  // The pause of the user counts beside its limits, also one that has not begun yet: what ends last lets it go on.
+  expect(at({ pause: { from: 0, until: then } }, week(100))).toBe(then)
+  expect(at({ pause: { from: 0, until: first } }, week(100, then))).toBe(then)
+  expect(at({ pause: { from: 0, until: first } }, week(100, null))).toBeNull()
+  expect(at({ pause: { from: first - 1, until: then } }, week(100))).toBe(then)
+  expect(at({ pause: { from: then, until: then + 1 } }, week(100))).toBe(first)
+  expect(at({ pause: { from: 0, until: null } }, week(100))).toBeNull()
+  const key = { kind: 'key', budget: 20, spent: 20, budgetTold: null }
+  expect(at(key, week(100))).toBeNull()
+  expect(at({ ...key, pause: { from: 0, until: then } })).toBeNull()
+  expect(at({ ...key, spent: 1, pause: { from: 0, until: then } })).toBe(then)
+
+  // Those of the bot itself: the first one that comes back, of the logins that it may work on.
+  const of = (...accounts: Account[]) => {
+    const store = {
+      ...{ listAccounts: () => accounts, lentLogins: () => new Map() },
+      getSettings: () => ({ vecdoBot: rules }),
+    }
+    return botOpensAgainAt(store as unknown as Store, now)
+  }
+  const one = (more: object, info: object) => account(more, { models: [{ id: 'opus', name: 'Opus' }], ...info })
+  const paused = one({ pause: { from: 0, until: null } }, week(100))
+  const later = one({ id: 'b' }, week(100, then))
+  expect(of(paused)).toBeNull()
+  expect(of(one({}, { ...week(100), signedIn: false }))).toBeNull()
+  expect(of(paused, later)).toBe(then)
+  expect(of(one({}, week(100)), later)).toBe(first)
+  expect(of(one({ id: 'c' }, week(100)), one({ family: 'codex' }, week(100)))).toBeNull()
+  // The bot never works on one without Opus, whatever comes back of it.
+  expect(of(one({}, { ...week(100), models: [] }), later)).toBe(then)
+  expect(of(one({}, { ...week(100), models: [] }))).toBeNull()
+})
+
 test('what the checks of a commit come to', () => {
   const of = (...states: string[]) => stateOf(states.map((state) => ({ name: state, state })) as unknown as CiCheck[])
   expect(of('pass', 'skipped')).toBe('green')
@@ -395,6 +560,10 @@ function pullOfOne() {
     fails: false,
     mergeable: 'MERGEABLE',
     isDraft: false,
+    /** The branch into which #7 goes. */
+    base: 'main',
+    /** When #7 was merged or closed. */
+    endedAt: undefined as number | undefined,
     repo: 'cafe-app',
     /** The branch that Vecdo made for the task has one, #7. */
     hasFirst: true,
@@ -430,9 +599,9 @@ function pullOfOne() {
             return (there.find((one) => (typeof which === 'number' ? one.number : one.headRefName) === which) ??
               null) as never
           }
-          const { state, sha: headRefOid, mergeable, isDraft } = github
-          const is = { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft }
-          const first = { ...is, headRefName: workspace.branch, isCrossRepository: false }
+          const { state, sha: headRefOid, mergeable, isDraft, base: baseRefName, endedAt } = github
+          const is = { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft, baseRefName }
+          const first = { ...is, headRefName: workspace.branch, isCrossRepository: false, endedAt }
           const all = [...(github.hasFirst ? [first] : []), ...Object.values(github.others)]
           const others = { ...github.others, ...(github.hasFirst ? { [workspace.branch]: first } : {}) }
           const found = typeof which === 'number' ? all.find(({ number }) => number === which) : others[which]
@@ -469,6 +638,20 @@ test('a pull request wakes the bot once for each commit whose checks end, and Gi
   expect(pulls.list(0)).toHaveLength(1)
   workspace.archivedAt = 1
   expect(pulls.list(0)).toEqual([])
+})
+
+test('a pull request stands in another way once it goes into another branch, which wakes nobody', async () => {
+  const { github, heard, open } = pullOfOne()
+  Object.assign(github, { checks: 'pass', base: 'vecdo/header' })
+  const pulls = open()
+  const since = async (at: number) => {
+    await pulls.look(['c'], at)
+    return pulls.known().list[0]?.since
+  }
+  expect([await since(2_000), await since(3_000)]).toEqual([1_000, 1_000])
+  github.base = 'main'
+  expect([await since(4_000), await since(5_000)]).toEqual([4_000, 4_000])
+  expect(heard).toEqual(['c one green'])
 })
 
 test('what GitHub says of a pull request is about the work of a turn only where its folder has nothing more', async () => {
@@ -610,6 +793,8 @@ function pullsOfOne(hasFirst: boolean) {
       await pulls.look(['c'], at++)
       return pulls.known().list.map(({ number, state }) => `${number} ${state}`)
     },
+    /** What else is known of it, as it stands after that look. */
+    others: () => pulls.known().others?.map(({ number, state }) => `${number} ${state}`),
     /** The engine saw that the task made these, the oldest first. */
     makes: (...branches: string[]) => {
       made.splice(0, made.length, ...branches.map((branch, index) => ({ path: '/w', branch, since: index + 1 })))
@@ -688,6 +873,20 @@ test('an older pull request that was merged never takes the place of the one tha
   expect(heard).toEqual(['c sha-9 green', 'c sha-9 merged'])
 })
 
+test('of two that ended between two looks the last one that ended is shown, by when GitHub says that they did', async () => {
+  const { look, others, makes, pull, restart } = pullsOfOne(false)
+  pull(12, 'a')
+  pull(13, 'b')
+  makes('a', 'b')
+  expect(await look()).toEqual(['12 green'])
+  // The newer one was closed, and the other one was merged a minute later.
+  pull(13, 'b', { state: 'CLOSED', endedAt: 60_000 })
+  pull(12, 'a', { ...MERGED, endedAt: 120_000 })
+  expect([await look(), others()]).toEqual([['12 merged'], ['13 closed']])
+  restart()
+  expect([await look(), others()]).toEqual([['12 merged'], ['13 closed']])
+})
+
 test('a newer pull request that was merged before an older one is told once, also after a restart', async () => {
   const { github, heard, look, makes, pull, restart } = pullsOfOne(true)
   pull(5, 'a')
@@ -706,12 +905,12 @@ test('a newer pull request that was merged before an older one is told once, als
 })
 
 test('of pull requests that are open at once each is told, and none hides behind one that ended', async () => {
-  const { github, heard, look, makes, pull } = pullsOfOne(false)
+  const { github, heard, look, others, makes, pull, restart } = pullsOfOne(false)
   pull(8, 'a')
   pull(9, 'b', MERGED)
   makes('a', 'b')
-  // A newer one that was merged does not hide the one that is open.
-  expect(await look()).toEqual(['8 green'])
+  // A newer one that was merged does not hide the one that is open, and is known all the same.
+  expect([await look(), others()]).toEqual([['8 green'], ['9 merged']])
   expect(heard.splice(0)).toEqual(['c sha-8 green'])
   pull(10, 'c')
   // Opened and merged between two looks.
@@ -722,6 +921,8 @@ test('of pull requests that are open at once each is told, and none hides behind
   expect(heard.splice(0)).toEqual(['c sha-10 green', 'c sha-11 merged'])
   // GitHub is asked once for each branch, and for none of these by its number too.
   expect(github.asked - asked).toBe(5)
+  restart()
+  expect(others()?.toSorted()).toEqual(['10 green', '11 merged', '9 merged'])
   pull(8, 'a', MERGED)
   expect(await look()).toEqual(['10 green'])
   pull(10, 'c', { state: 'CLOSED' })
@@ -827,4 +1028,19 @@ test('since when a pull request is so, and since when GitHub says nothing, is kn
   chat.updatedAt = 16_000
   await back.look(['c'], 17_000)
   expect(back.known().list).toMatchObject([{ state: 'running', sha: 'two', since: 17_000 }])
+})
+
+test('one that was merged before Vecdo knew it is so since then, and never later than Vecdo saw it', async () => {
+  for (const [endedAt, since] of [
+    [6_000, 6_000],
+    // Before its task did something last, and by a clock of GitHub that is ahead.
+    [500, 1_000],
+    [60_000, 9_000],
+  ]) {
+    const { github, open } = pullOfOne()
+    Object.assign(github, { state: 'MERGED', checks: 'pass', endedAt })
+    const pulls = open()
+    await pulls.look(['c'], 9_000)
+    expect(pulls.known().list).toMatchObject([{ state: 'merged', endedAt, since }])
+  }
 })
