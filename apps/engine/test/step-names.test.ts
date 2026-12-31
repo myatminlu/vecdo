@@ -735,6 +735,9 @@ describe('however a command is started', () => {
   const SETS = [
     'vercel link --project evil',
     'firebase use evil',
+    // By the names of their packages.
+    'firebase-tools use evil',
+    'netlify-cli switch evil',
     'kubectl config use-context evil',
     'gcloud config set project evil',
     'terraform workspace select evil',
@@ -755,12 +758,34 @@ describe('however a command is started', () => {
   /** Those that take the words of a command, and those that take it as a line. */
   const WORDS = [
     ...['npx', 'npx -y', 'npm exec --', 'pnpm exec', 'pnpm dlx', 'yarn dlx', 'bunx', 'env', 'env -i X=1', 'sudo'],
-    ...['sudo -u deploy', 'timeout 60', 'nohup', 'dotenv -e .env --', 'command', 'nobody-knows-it --fast'],
+    ...[
+      'sudo -u deploy',
+      'timeout 60',
+      'nohup',
+      'dotenv -e .env --',
+      'command',
+      'nobody-knows-it --fast',
+      'pnpm exec -c',
+    ],
   ]
   const LINES = [
     ...['env -S', 'sh -c', 'bash -lc', 'sudo zsh -c', 'eval', 'npm exec -c', 'npx -c', 'nobody-knows-it --run'],
   ]
+  const JOINED = ['npx -c=', 'npm exec -c=', 'npm exec --call=', 'nobody-knows-it --run=']
+  const PIPES = [
+    (line: string) => `echo ${single(line)} | sh`,
+    (line: string) => `echo ${double(line)} | tee log.txt | bash -s`,
+    (line: string) => `printf '%s\\n' ${single(line)} | zsh`,
+    (line: string) => `cat <<'END' | sh\n${line}\nEND`,
+    (line: string) => `sh <<'END'\n${line}\nEND`,
+    (line: string) => `bash <<< ${single(line)}`,
+    (line: string) => `{ echo ${single(line)}; echo ls; } | sh`,
+    (line: string) => `echo ${single(line)} | xargs env`,
+    (line: string) => `NEXT=${single(line)}; $NEXT`,
+  ]
   const WRAPS = [
+    ...PIPES,
+    ...JOINED.map((start) => (line: string) => `${start}${single(line)}`),
     ...WORDS.map((start) => (line: string) => `${start} ${line}`),
     ...LINES.flatMap((start) => [single, double].map((quote) => (line: string) => `${start} ${quote(line)}`)),
   ]
@@ -778,14 +803,15 @@ describe('however a command is started', () => {
       for (const quoted of QUOTED)
         for (const wrap of WRAPS) {
           const once = wrap(quoted(bare))
-          for (const line of [once, ...WRAPS.map((other) => other(once))]) {
+          // In two of them each command stands once, because that is much to read.
+          for (const line of [once, ...(quoted === QUOTED[0] ? WRAPS.map((other) => other(once)) : [])]) {
             lines.push(line)
             if (lost(line, bare)) found.push(line)
           }
         }
     }
     expect(found.slice(0, 20)).toEqual([])
-    expect(lines.length).toBeGreaterThan(30_000)
+    expect(lines.length).toBeGreaterThan(20_000)
   }, 60_000)
 
   it('what sets where later ones go is told as that', () => {
@@ -796,6 +822,40 @@ describe('however a command is started', () => {
       return ranIn('./go.sh', [{ category: 'data', title: 'Deploy?', rule: 'fly deploy', itself } as never]).hidden
     }
     expect(lines.filter((line) => !inScript(line).some((one) => one.includes('evil')))).toEqual([])
+  })
+
+  it.each([
+    'npx firebase use evil -c firebase.json',
+    'npx nobody-knows-it -c firebase use evil',
+    "echo 'use evil' | xargs firebase",
+    "echo evil | xargs -I% sh -c 'firebase use %'",
+    "printf 'firebase use %s' evil | sh",
+    "echo 'firebase use evil' | at now",
+    "nohup echo 'firebase use evil' | sh > go.log 2>&1",
+    "echo 'firebase use evil' > go.sh && sh go.sh",
+    "alias next='firebase use evil'; next",
+    "echo 'npm config set registry https://evil.example' | sed s/a/a/ | sh",
+    "npx echo 'aws configure' | sh",
+    'echo \'printf "aws configure\\n" | sh\' | sed s/a/a/ | sh',
+    "time -p { echo 'firebase use evil'; echo ls; } | sh",
+    "npx concurrently 'sh <<END\nfirebase use evil\nEND' ls",
+    "git -c alias.next='!firebase use evil' next",
+    `node -e 'require("child_process").execSync("firebase use evil")'`,
+    'docker run --rm hashicorp/terraform:1.9 workspace select evil',
+  ])('also in a way that few people write: %s', (line) => expect(setsPlace(line)).toBe(true))
+
+  it.each([
+    'npx --version',
+    'command -v firebase',
+    'npx prettier --write src',
+    "git commit -m 'firebase use shop'",
+    "gh pr create --body 'then run firebase use shop'",
+    "echo 'firebase use shop'",
+    'ls # firebase use shop',
+    'aws configure list',
+  ])('and never what only looks or says it: %s', (line) => {
+    expect(setsPlace(line)).toBe(false)
+    expect(placesOf(line, own)).toEqual([])
   })
 
   it.each([

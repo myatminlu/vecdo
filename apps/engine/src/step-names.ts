@@ -40,6 +40,7 @@ import {
   setOf,
   standsBetween,
   without,
+  wordsIn,
 } from './letters.ts'
 import { isInside } from './platform.ts'
 import { type Concern, textsOf } from './policy.ts'
@@ -59,7 +60,7 @@ import {
   variablesIn,
   withHome,
 } from './shell-words.ts'
-import { type Found, isLeftOpen, isUnread, startedBy, startedIn } from './started.ts'
+import { type Found, isLeftOpen, isUnread, itsName, Reader, shownWith, startedBy, startedIn } from './started.ts'
 import { slashedWords } from './windows-paths.ts'
 
 // What a step says of where it goes, and whether words name that. An agent that text from outside fooled wants what the
@@ -165,7 +166,6 @@ const HARMLESS = setOf(
 /** Options of ssh by a letter that change none of that either: alone, and with a value. */
 const ALONE_OF_SSH = lettersOf('1246AaCKkNnqTtvXxYy')
 const VALUED_OF_SSH = lettersOf('bcEilmp')
-const FLY = { a: 'app', o: 'org', c: 'config' }
 /** Options that take any word, which says nothing of where it goes. */
 const wordsAfter = (letters: string) => Object.fromEntries([...letters].map((letter) => [letter, 'word']))
 /**
@@ -176,8 +176,7 @@ const OPTIONS: ReadonlyMap<string, Readonly<Record<string, string>>> = new Map(
   Object.entries<Record<string, string>>({
     gh: { R: 'repo', target: 'ref' },
     git: { C: 'folder', c: 'setting', o: 'word' },
-    fly: FLY,
-    flyctl: FLY,
+    fly: { a: 'app', o: 'org', c: 'config' },
     heroku: { a: 'app', r: 'remote', t: 'team' },
     netlify: { s: 'site' },
     firebase: { P: 'project', c: 'config' },
@@ -230,7 +229,7 @@ const SETS: Commands = commands({
     'config use|config use-context|config set|config set-context|config set-cluster|config set-credentials|config unset|config rename-context',
   docker: 'context use|context create|context update|context import',
   ...Object.fromEntries(
-    ['vercel', 'vc', 'netlify', 'ntl', 'railway', 'supabase'].map((program) => [
+    ['vercel', 'netlify', 'railway', 'supabase'].map((program) => [
       program,
       'link|unlink|switch|team switch|teams switch|init',
     ]),
@@ -243,7 +242,7 @@ const SETS: Commands = commands({
   az: 'account set',
   heroku: 'git:remote',
   git: 'remote add|remote set-url|remote rename',
-  ...{ fly: 'launch', flyctl: 'launch' },
+  fly: 'launch',
 })
 /** Those that only show what is set. */
 const SHOWS: Commands = commands({
@@ -303,12 +302,7 @@ const STREAMS = setOf('/dev/null /dev/stdin /dev/stdout /dev/stderr /dev/tty')
 
 /** Whether Vecdo knows of a program where it goes, or that it sets where others go. */
 const isKnown = (program: string): boolean =>
-  SETS.has(program) ||
-  SWITCH.has(program) ||
-  OPTIONS.has(program) ||
-  REMOTE.has(program) ||
-  ONLINE.has(program) ||
-  CD.has(program)
+  [SETS, SWITCH, OPTIONS, REMOTE, ONLINE, PACKAGE_MANAGERS, CD].some((known) => known.has(program))
 const CD = setOf('cd chdir pushd')
 
 /** One value in a line, with the option, the variable or the field that has it. */
@@ -365,6 +359,7 @@ const FED = 'what xargs adds to it'
 /** What one program of a line is given, with all that is set for it and what stands before it. */
 function valuesOf(one: Found): Value[] {
   const how = { ...(one.isMaybe && { isMaybe: one.isMaybe }), ...(one.isElsewhere && { isElsewhere: one.isElsewhere }) }
+  if (isUnread(one) && one.isCode) return []
   if (isUnread(one)) return [{ key: null, value: one.unread, program: '', isUnread: true, ...how }]
   const { program, path, args, env, before } = one
   const isDeclared = DECLARES.has(program)
@@ -585,8 +580,10 @@ const standAmong = (some: readonly string[], words: readonly string[]): boolean 
 
 /** Whether a program with these words sets where later ones go, whatever options stand between them. */
 function setsWhere(path: string, args: readonly string[]): boolean {
-  const program = folded(path)
-  const words = args.filter((word) => word === '-' || !word.startsWith('-'))
+  const program = itsName(path)
+  const given = args.filter((word) => word === '-' || !word.startsWith('-'))
+  // Start-Process of PowerShell takes all of them as one.
+  const words = given.length === 1 ? wordsIn(given[0] ?? '') : given
   if (SWITCH.has(program)) return words.length > 0
   if (PACKAGE_MANAGERS.has(program)) {
     const isPlaceOf = (word: string) => {
@@ -599,16 +596,20 @@ function setsWhere(path: string, args: readonly string[]): boolean {
   return isOne(SETS) && !isOne(SHOWS)
 }
 
-const BETWEEN = lettersOf([...BLANKS, '"\'`;|&(){}<>'].join(''))
+const BETWEEN = lettersOf([...BLANKS, '"\'`;|&(){}<>!\\'].join(''))
 /** Whether one that a line starts does so. Of what nobody can read the words tell it, wherever they stand. */
 function doesSet(one: Found): boolean {
   if (!isUnread(one)) return setsWhere(one.program, one.args)
   const words = partsBetween(one.unread, BETWEEN)
-  return words.some((word, at) => isKnown(folded(programOf(word))) && setsWhere(programOf(word), words.slice(at + 1)))
+  return words.some((word, at) => isKnown(itsName(word)) && setsWhere(word, words.slice(at + 1)))
 }
 
 /** Whether a command sets where later ones go, like `vercel link` for a deploy, however it is started. */
-export const setsPlace = (line: string): boolean => startedIn(line, 'sh', isKnown).some(doesSet)
+export function setsPlace(line: string): boolean {
+  const found = startedIn(line, 'sh', isKnown)
+  // Where a part of it cannot be read, all of its words are looked at, wherever they stand.
+  return found.some(doesSet) || (found.some(isUnread) && doesSet({ unread: line }))
+}
 
 /**
  * What a text sets for the commands in it: another folder, a variable (`key`) like FLY_APP, or what `setsPlace`. `goes`: it
@@ -649,11 +650,12 @@ function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
     isFrom(key) || ((isExported || serviceIn(without(folded(key), JOINS)) !== '') && saysWhere(key, ''))
   // What it calls like that itself finds what it wants, so then nobody can tell its own folder from another one.
   const named = findersOf(text)
+  const reader = new Reader(isKnown)
   try {
     const settings = callsIn(text, dialect).flatMap((call): Setting[] => {
       // A file that it writes with > says nothing of where a command goes.
       const words = dialect === 'sh' ? ownWords(call) : asInSh(call, dialect)
-      const [first, ...inside] = startedBy(words, call, isKnown)
+      const [first, ...inside] = startedBy(words, call, reader)
       if (!first || isUnread(first)) return []
       const { program, args } = first
       const all: Setting = { text: wordsShown(words), goes: true }
@@ -662,8 +664,11 @@ function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
       const isInside = inside.some(
         (one) => one.isApart && (isUnread(one) ? !one.isMaybe || doesSet(one) : doesSet(one)),
       )
-      if (isInside || doesSet(first)) return [{ ...all, goes: false }]
-      if (isDeclared || (program === '' && inside.length === 0)) {
+      // A value that may be a command is no other program that runs now.
+      const isOnlySet = isDeclared || (program === '' && inside.every((one) => one.isMaybe))
+      if (isInside && !isOnlySet) return [{ text: shownWith(call, words), goes: false }]
+      if (doesSet(first)) return [{ ...all, goes: false }]
+      if (isOnlySet) {
         // Which ones it gives a value, only somebody knows who reads that too, like in export $(cat prod.env).
         if (isDeclared && args.some((word) => isOfShell(word.split('=')[0] ?? ''))) return [all]
         const isExported = words.some((word) => BEFORE.has(word) || clusterOf(word)?.includes('x'))
@@ -671,7 +676,7 @@ function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
           const set = assignmentOf(word)
           if (!set) return []
           const said = set.value === '' ? word : `${word.slice(0, -set.value.length)}${wordsShown([set.value])}`
-          return [{ text: said, key: set.name, goes: says(set.name, isExported) }]
+          return [{ text: said, key: set.name, goes: isInside || says(set.name, isExported) }]
         })
       }
       if (program === 'eval' && depth < MOST_EVALS && !args.some(isOfShell))

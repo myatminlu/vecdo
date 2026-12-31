@@ -442,7 +442,7 @@ const STARTS =
  * The commands among the texts of code: one that begins with a program, or a program and the texts after it. Also those
  * in a text that is code itself, like of exec("os.system('git push')").
  */
-function commandsInCode(given: string, isPython: boolean, depth = 0): string[] {
+export function commandsInCode(given: string, isPython: boolean, depth = 0): string[] {
   // Python takes the option in front of it for no code, see `codeIn`.
   const code = isPython ? given.replace(/^-\w+\n/, '') : given
   const texts = ((isPython ? textsOfPython(code) : null) ?? textsInCode(code)).map((each) => ({
@@ -769,7 +769,7 @@ const SERVICES = byName<Service>({
   postmark: service(undefined, { kind: 'send' }),
 })
 /** Other names of the same programs. */
-const SAME = byName<string>({
+export const SAME = byName<string>({
   k: 'kubectl',
   oc: 'kubectl',
   kubecolor: 'kubectl',

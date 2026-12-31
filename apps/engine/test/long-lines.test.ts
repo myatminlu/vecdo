@@ -148,9 +148,17 @@ test('a script of nothing but what eval or npx reads once more, or what gives va
     'npx ',
     'npm exec -c ',
     'env -S ',
+    'dotenv -- ',
+    "echo 'env a' | sh; ",
+    'xargs env ',
+    'node -e \'a("env a")\' ',
+    "echo 'env a' > a.sh; ",
   ]
   for (const sign of [...signs, 'npx env -S ', 'env -S "npx a"\n'])
     expect(placesIn(sign.repeat(3_000)), sign).toBeLessThan(5)
+  // Each shell of a group reads all that the other one prints.
+  for (const said of ['echo env a; ', 'ls a; '])
+    expect(placesIn(`( ${said.repeat(2_000)}ls ) | ( ${'sh; '.repeat(2_000)}sh )`), said).toBeLessThan(5)
 })
 
 test('words and lines of nothing but paths as Windows has them, or of moves to another folder', () => {
