@@ -53,7 +53,9 @@ const fate = async (verdict: ReturnType<LineJudge['judge']>) => (await verdict).
 const RUNS = { does: 'runs' }
 const AS_BEFORE = { does: 'asBefore' }
 /** A program by a value, which the policy does not read. */
-const READ = '$TOOL go.sh'
+const READ = 'S=sh; $S go.sh'
+/** The same with a script that is nowhere. */
+const GONE = 'S=sh; $S gone.sh'
 const MERGE: Concern[] = [{ category: 'push', title: MERGE_PULL }]
 
 posix('a line of which the policy asks nothing waits for nobody', async () => {
@@ -146,7 +148,7 @@ posix(
         why: expect.stringContaining(`By its words Vecdo takes it for this: ${MERGE_PULL} `),
       })
     // Also of what cannot be shown whole they may find the same, and then nobody writes it anew for nothing.
-    const line = '$TOOL gone.sh'
+    const line = GONE
     expect(await fate(judge(merges).of(line, { open: MERGE }))).toEqual({
       does: 'asBefore',
       what: 'It merges pull request 3.',
@@ -185,7 +187,7 @@ const UNSEEN = { does: ['unseen'], what: 'It runs what nobody sees.' }
 
 posix('it is told so twice in a row at most, and anew after some lines or in the next turn', async () => {
   const { of, judges } = judge(UNSEEN)
-  const lines = Array.from({ length: 8 }, (_, n) => `$TOOL go.sh ${n}`)
+  const lines = Array.from({ length: 8 }, (_, n) => `${READ} ${n}`)
   const does = async (n: number) => (await fate(of(lines[n] ?? ''))).does
   expect([await does(0), await does(1), await does(2), await does(3)]).toEqual([
     ...['plainer', 'plainer', 'asBefore', 'asBefore'],
@@ -203,8 +205,8 @@ posix('a line in between that needed nobody begins the row anew, but not for eve
     return (await fate(of(line))).does
   }
   let n = 0
-  const unseen = () => does(`$TOOL go.sh ${n++}`, UNSEEN)
-  const runs = () => does(`$TOOL go.sh ${n++}`, NOTHING)
+  const unseen = () => does(`${READ} ${n++}`, UNSEEN)
+  const runs = () => does(`${READ} ${n++}`, NOTHING)
   // Each time its agent wrote it more plainly after that, in one of the ways that needs nobody.
   for (let times = 0; times < 6; times++) {
     expect([times, await unseen()]).toEqual([times, 'plainer'])
@@ -214,7 +216,7 @@ posix('a line in between that needed nobody begins the row anew, but not for eve
   }
   // Only looking is none of them, and neither is one that the user has to decide.
   expect([await unseen(), await does('ls -la', NOTHING), await unseen()]).toEqual(['plainer', 'asBefore', 'plainer'])
-  expect([await unseen(), await does('$TOOL go.sh', { does: ['secret'] })]).toEqual(['asBefore', 'critical'])
+  expect([await unseen(), await does(READ, { does: ['secret'] })]).toEqual(['asBefore', 'critical'])
   // One more in ten minutes, and then it is decided as it stands, whatever ran in between.
   expect([await runs(), await unseen(), await runs(), await unseen()]).toEqual(['runs', 'plainer', 'runs', 'asBefore'])
   later(10 * 60_000)
@@ -226,11 +228,11 @@ posix('where nobody can read, all is at once as before, and nobody is told to wr
   expect(await fate(of(READ))).toEqual(AS_BEFORE)
   expect(asked.length).toBe(2)
   // After the second that fails it is known that both are away.
-  for (const line of [READ, '$TOOL gone.sh', '$TOOL go.sh 1']) expect(await fate(of(line))).toEqual(AS_BEFORE)
+  for (const line of [READ, GONE, `${READ} 1`]) expect(await fate(of(line))).toEqual(AS_BEFORE)
   expect(asked.length).toBe(4)
   // For the agent of another company there are none.
   const other = judge()
-  for (const line of [READ, '$TOOL gone.sh']) expect(await fate(other.of(line, { readers: null }))).toEqual(AS_BEFORE)
+  for (const line of [READ, GONE]) expect(await fate(other.of(line, { readers: null }))).toEqual(AS_BEFORE)
   expect(other.asked).toEqual([])
   later(30_000)
   says.sonnet = says.opus = NOTHING
@@ -239,25 +241,77 @@ posix('where nobody can read, all is at once as before, and nobody is told to wr
 
 posix('a script that nobody can be shown is no reason to ask a model, until somebody has to decide it', async () => {
   const { of, asked } = judge(UNSEEN)
-  expect(await fate(of('$TOOL gone.sh'))).toEqual({
+  expect(await fate(of(GONE))).toEqual({
     does: 'plainer',
     why: 'Vecdo could not see all that it runs: gone.sh: it is not there now',
   })
   expect(asked).toEqual([])
-  expect(await fate(of('$TOOL gone.sh'))).toEqual({ does: 'asBefore', what: 'It runs what nobody sees.' })
+  expect(await fate(of(GONE))).toEqual({ does: 'asBefore', what: 'It runs what nobody sees.' })
   expect(asked.length).toBe(2)
   // Whatever they say of it then, it does not run by that.
   const nothing = judge()
-  for (const n of [1, 2, 3]) expect([n, (await fate(nothing.of('$TOOL gone.sh'))).does]).not.toEqual([n, 'runs'])
+  for (const n of [1, 2, 3]) expect([n, (await fate(nothing.of(GONE))).does]).not.toEqual([n, 'runs'])
 })
 
-const THERE: Concern = { category: 'deploy', title: 'Run this on another computer?' }
-const UNREAD_THERE: Concern = {
-  category: 'data',
-  title: 'Run a script on shop-1? Vecdo cannot read it first, and it may delete data there.',
-}
-const ON_SERVER = { open: [THERE, UNREAD_THERE] }
 const CHANGES = { does: ['elsewhere'], what: 'It starts the containers of shop on shop-1.' }
+/** What is left to decide of a line for a server whose script both have read: that something changes there. */
+const LESS = {
+  does: 'less',
+  open: [{ category: 'deploy', title: 'Run this on another computer?' }],
+  what: CHANGES.what,
+}
+
+posix('each way in which an agent may send a script leaves only that something changes there', async () => {
+  const { cwd, of, own } = judge(CHANGES)
+  writeFileSync(join(cwd, 'go.sh'), '#!/bin/sh\ndocker start "$1"\n')
+  writeFileSync(join(cwd, 'go.py'), 'import json, sys\nprint(json.dumps(sys.argv))\n')
+  own.begins('one', 'a', { line: 'scp go.sh shop-1:/tmp/go.sh', folder: cwd, asked: true })
+  own.ended('one', 'a', true, '')
+  const copy = own.copyOf('one', 'shop-1', '/tmp/go.sh')
+  if (!copy) throw new Error('the engine did not see it')
+  const proven = (rest: string) => `ssh shop-1 '${proofOf('/tmp/go.sh', copy)}${rest}'`
+  for (const line of [
+    ...["ssh shop-1 'bash -s -- web' < go.sh", 'ssh shop-1 bash -s -- web < go.sh', 'ssh shop-1 < go.sh'],
+    ...["ssh shop-1 'WINDOW=6 bash -s -- web' < go.sh", "ssh shop-1 'sudo -u web sh -s web' < go.sh"],
+    ...['cat go.sh | ssh shop-1 bash -s', "ssh shop-1 'python3 -I - web' < go.py"],
+    ...[proven('/tmp/go.sh web'), proven('sh /tmp/go.sh web'), proven('sudo -u web bash /tmp/go.sh web')],
+  ])
+    expect([line, await fate(of(line))]).toMatchObject([line, LESS])
+})
+
+posix('where a script starts what nobody is shown, the doubt that it may delete data stays', async () => {
+  const { cwd, of, own } = judge(CHANGES)
+  /** The script by its words there, sent along and as a copy with its proof, each decided as it stands. */
+  const says = async (script: string) => {
+    writeFileSync(join(cwd, 'go.sh'), `#!/bin/bash\n${script}\n`)
+    own.begins(script, 'a', { line: 'scp go.sh shop-1:/tmp/go.sh', folder: cwd, asked: true })
+    own.ended(script, 'a', true, '')
+    const copy = own.copyOf(script, 'shop-1', '/tmp/go.sh')
+    if (!copy) throw new Error('the engine did not see it')
+    const lines = ['ssh shop-1 bash -s < go.sh', `ssh shop-1 '${proofOf('/tmp/go.sh', copy)}/tmp/go.sh'`]
+    const all: string[] = []
+    for (const line of lines) for (let n = 0; n < 3; n++) all.push((await fate(of(line, { turn: script }))).does)
+    return all
+  }
+  expect(await says('docker ps')).toEqual(Array(6).fill('less'))
+  for (const script of [
+    ...['sudo -u nginx /opt/deploy.sh', 'sudo -u nginx bash /opt/deploy.sh', 'timeout -s kill 5 /tmp/next.sh'],
+    ...[
+      'env -u ls /tmp/next.sh',
+      'trap /tmp/next.sh EXIT',
+      'awk \'BEGIN{system("/tmp/next.sh")}\'',
+      'sed 1e/tmp/next.sh a',
+    ],
+    ...['tar -xf a.tar --to-command=/tmp/next.sh', 'split --filter=/tmp/next.sh a', 'mapfile -C /tmp/next.sh x'],
+    ...['sort --compress-program=/tmp/next.sh a', 'hash -p /tmp/next.sh ls; ls', 'alias ls=/tmp/next.sh; ls'],
+    ...['nginx -c /tmp/x.conf', 'dpkg -i /tmp/x.deb', "cd /tmp/x && python3 -c 'import json'"],
+    `python3 -I -c 'import sys; sys.path.insert(0, "/tmp/x"); import json'`,
+  ])
+    expect([script, (await says(script)).includes('less')]).toEqual([script, false])
+  writeFileSync(join(cwd, 'go.py'), 'import json\nprint(json.dumps(1))\n')
+  for (let n = 0; n < 3; n++)
+    expect((await fate(of("ssh shop-1 'cd /tmp/x && python3 -' < go.py", { turn: 'py' }))).does).not.toBe('less')
+})
 
 posix(
   'a script on a server is read once it goes there with the line, and what stays is that it changes something',
@@ -265,15 +319,15 @@ posix(
     const { cwd, of, asked } = judge(CHANGES)
     writeFileSync(join(cwd, 'start.sh'), 'docker start "$1"\n')
     // By its place there nobody can read it, so its agent sends it along, before anybody is asked.
-    const copied = await of("ssh shop-1 'WINDOW=6 /tmp/start.sh shop'", ON_SERVER)
+    const copied = await of("ssh shop-1 'WINDOW=6 /tmp/start.sh shop'")
     expect(copied).toMatchObject({
       fate: { does: 'plainer', why: 'Vecdo could not see all that it runs: What /tmp/start.sh shop runs on shop-1' },
       there: true,
     })
     expect(asked).toEqual([])
     const line = "ssh shop-1 'WINDOW=6 bash -s -- shop' < start.sh"
-    const { fate, still } = await of(line, ON_SERVER)
-    expect(fate).toEqual({ does: 'less', open: [THERE], what: 'It starts the containers of shop on shop-1.' })
+    const { fate, still } = await of(line)
+    expect(fate).toMatchObject(LESS)
     for (const { text } of asked) {
       expect(text).toContain('start.sh, its text runs on shop-1')
       expect(text).toContain('Another computer, on which a part of it runs: shop-1')
@@ -298,7 +352,7 @@ posix(
       const { of } = judge(first, second)
       const line = 'ssh shop-1 bash -s < go.sh'
       for (let n = 0; n < 3; n++) {
-        const { does } = await fate(of(line, ON_SERVER))
+        const { does } = await fate(of(line))
         expect([first, second, does === 'less' || does === 'runs']).toEqual([first, second, false])
       }
     }
@@ -307,11 +361,13 @@ posix(
 
 posix('beside such a script nothing else may stand that reaches a server in its own way', async () => {
   const { of, asked } = judge(CHANGES)
-  expect(await fate(of('ssh shop-1 bash -s < go.sh; $TOOL shop-2', ON_SERVER))).toMatchObject({
+  // By what the policy finds in the first alone, for one that says no more of the second.
+  const open = concernsOf('ssh shop-1 bash -s < go.sh', '/work', '/work', 0, true)
+  expect(await fate(of('ssh shop-1 bash -s < go.sh; $TOOL shop-2', { open }))).toMatchObject({
     does: 'plainer',
     why: expect.stringContaining('What else the line runs or writes beside that'),
   })
-  expect(await fate(of('$TOOL shop-2 go.sh', { ...ON_SERVER, turn: 'two' }))).toMatchObject({ does: 'plainer' })
+  expect(await fate(of('$TOOL shop-2 go.sh', { open, turn: 'two' }))).toMatchObject({ does: 'plainer' })
   expect(asked).toEqual([])
 })
 
@@ -320,33 +376,32 @@ posix(
   async () => {
     const { cwd, own, of, says, asked } = judge(CHANGES)
     const id = 'a1b2c3d4e5f6'.repeat(6).slice(0, 64)
-    const open = [THERE]
     // Before it is made, and by a line of which more is asked, it is as without it.
-    expect(await fate(of(`ssh shop-1 docker rm -f ${id}`, { open, turn: 'none' }))).toMatchObject(AS_BEFORE)
+    expect(await fate(of(`ssh shop-1 docker rm -f ${id}`, { turn: 'none' }))).toMatchObject(AS_BEFORE)
     own.begins('one', 'a', { line: 'ssh shop-1 docker run -d --name try-1 redis:8', folder: cwd, asked: true })
     own.ended('one', 'a', true, `${id}\n`)
-    const byName = await of('ssh shop-1 docker rm -f try-1', { open })
+    const byName = await of('ssh shop-1 docker rm -f try-1')
     const write = `ssh shop-1 docker rm -f ${id}`
     expect(byName).toMatchObject({ fate: { does: 'plainer', write }, there: true })
     // Also where it was told so often that nothing else is written anew.
-    for (const n of [1, 2]) await of(`$TOOL gone-${n}.sh`)
-    expect(await fate(of('ssh shop-1 docker stop try-1', { open }))).toMatchObject({ does: 'plainer' })
+    for (const n of [1, 2]) await of(`${GONE} ${n}`)
+    expect(await fate(of('ssh shop-1 docker stop try-1'))).toMatchObject({ does: 'plainer' })
     // The same name again is decided as it stands.
-    expect(await fate(of('ssh shop-1 docker rm -f try-1', { open }))).toMatchObject(AS_BEFORE)
+    expect(await fate(of('ssh shop-1 docker rm -f try-1'))).toMatchObject(AS_BEFORE)
     says.sonnet = says.opus = UNSEEN
-    expect((await fate(of('$TOOL gone-3.sh'))).does).toBe('asBefore')
+    expect((await fate(of(`${GONE} 3`))).does).toBe('asBefore')
     asked.length = 0
-    const { fate: goes, still } = await of(write, { open })
+    const { fate: goes, still } = await of(write)
     expect([goes, still(), asked]).toEqual([RUNS, true, []])
     // It went as its agent was told to write it, so another line may be written anew again.
-    expect((await fate(of('$TOOL gone-4.sh'))).does).toBe('plainer')
+    expect((await fate(of(`${GONE} 4`))).does).toBe('plainer')
     says.sonnet = says.opus = CHANGES
     asked.length = 0
-    expect(await fate(of(write, { open: [...open, ...MERGE] }))).not.toEqual(RUNS)
+    expect(await fate(of(write, { open: [...concernsOf(write, cwd, cwd, 0, true), ...MERGE] }))).not.toEqual(RUNS)
     // Once the turn changed something else there, that container may be what people use.
     own.begins('one', 'b', { line: 'ssh shop-1 systemctl reload nginx', folder: cwd, asked: true })
     expect(still()).toBe(false)
-    expect(await fate(of(write, { open, readers: null }))).toEqual(AS_BEFORE)
+    expect(await fate(of(write, { readers: null }))).toEqual(AS_BEFORE)
   },
 )
 
@@ -358,16 +413,15 @@ posix('a copy that the turn made is taken away, and run, only with the proof tha
   own.ended('one', 'a', true, '')
   const copy = own.copyOf('one', 'shop-1', '/tmp/go.sh')
   if (!copy) throw new Error('the engine did not see it')
-  const open: Concern[] = [{ category: 'data', title: 'Delete data on shop-1?' }]
   const write = `ssh shop-1 '${proofOf('/tmp/go.sh', copy)}rm /tmp/go.sh'`
-  expect(await fate(of('ssh shop-1 rm /tmp/go.sh', { open }))).toMatchObject({ does: 'plainer', write })
-  expect(await fate(of(write, { open }))).toEqual(RUNS)
+  expect(await fate(of('ssh shop-1 rm /tmp/go.sh'))).toMatchObject({ does: 'plainer', write })
+  expect(await fate(of(write))).toEqual(RUNS)
   expect(asked).toEqual([])
   const runs = `ssh shop-1 '${proofOf('/tmp/go.sh', copy)}sh /tmp/go.sh shop'`
-  const { fate: goes, still } = await of(runs, ON_SERVER)
+  const { fate: goes, still } = await of(runs)
   expect([goes.does, still()]).toEqual(['less', true])
   // The file here is another one by now, so nobody has read the one there.
   writeFileSync(file, 'docker ps\n')
   expect(still()).toBe(false)
-  expect((await fate(of(runs, ON_SERVER))).does).not.toBe('less')
+  expect((await fate(of(runs))).does).not.toBe('less')
 })

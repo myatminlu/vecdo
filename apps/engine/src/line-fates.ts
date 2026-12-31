@@ -287,4 +287,4 @@ export function plainerWords({ why, write }: { why: string; write?: string }, th
 }
 
 const THERE =
-  "A file on another computer cannot be read here, also one that you copied there a moment ago. Send a script with the line that runs it instead, like `ssh host 'bash -s -- its words' < the/script/here`: then it is read as it is, and nothing has to be copied or removed. Look into a file there with a command of its own."
+  "A file on another computer cannot be read here, also one that you copied there a moment ago. Send a script with the line that runs it instead, like `ssh host 'bash -s -- its words' < the/script/here`, or with `python3 -I -` for one of Python: then it is read as it is, and nothing has to be copied or removed. Look into a file there with a command of its own."

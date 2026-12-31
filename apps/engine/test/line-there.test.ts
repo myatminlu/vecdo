@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { lineFiles } from '../src/line-files.ts'
-import { type Copy, type CopyOf, isOnlyThere, proofOf, thereIn, unseenIn } from '../src/line-there.ts'
+import { type Copy, type CopyOf, isOnlyThere, proofOf, thereIn } from '../src/line-there.ts'
 import { callsIn } from '../src/shell.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -19,28 +19,31 @@ const only = (line: string) => isOnlyThere(callsIn(line))
 const hidden = (line: string, copyOf?: CopyOf) => there(line, copyOf).flatMap((each) => each.hidden)
 
 test('a script whose text goes there with the line is seen, in each way in which it can go', () => {
-  for (const line of [
-    "ssh shop-1 'bash -s -- a b' < go.sh",
-    'ssh shop-1 bash -s -- a b < go.sh',
-    'ssh shop-1 < go.sh',
-    'ssh -T -o BatchMode=yes -o ConnectTimeout=5 -p 2222 shop-1 bash -s < go.sh',
-    'ssh -qTp2222 -l web shop-1 bash -s < go.sh',
-    'timeout 60 ssh shop-1 bash < go.sh',
-    'cat go.sh | ssh shop-1 bash -s',
-    "ssh shop-1 'WINDOW=6 sudo bash -s -- shop' < go.sh",
-    "ssh shop-1 'cd /srv/shop && bash -s' < go.sh 2>&1 | tail -20",
-  ])
+  for (const [line, runs] of [
+    ["ssh shop-1 'bash -s -- a b' < go.sh", 'bash'],
+    ['ssh shop-1 bash -s -- a b < go.sh', 'bash'],
+    ['ssh -T -o BatchMode=yes -o ConnectTimeout=5 -p 2222 shop-1 bash -s < go.sh', 'bash'],
+    ['ssh -qTp2222 -l web shop-1 bash -s < go.sh', 'bash'],
+    ['timeout 60 ssh shop-1 bash < go.sh', 'bash'],
+    ['cat go.sh | ssh shop-1 bash -s', 'bash'],
+    ["ssh shop-1 'WINDOW=6 sudo -u nginx bash -s -- shop' < go.sh", 'bash'],
+    ["ssh shop-1 'cd /srv/shop && timeout -s kill 60 bash -euo pipefail -s' < go.sh 2>&1 | tail -20", 'bash'],
+    // The shell that a computer starts by itself may be any.
+    ['ssh shop-1 < go.sh', 'sh'],
+    ["ssh shop-1 'sh -s' < go.sh", 'sh'],
+    ['ssh shop-1 python3 - a < go.sh', 'python'],
+    ["ssh shop-1 'python3 -I - a' < go.sh", 'python -I'],
+  ] as const)
     expect([line, there(line)]).toEqual([
       line,
       [
         {
           host: 'shop-1',
-          files: [{ name: 'go.sh', host: 'shop-1', runs: 'sh', as: 'its text runs on shop-1' }],
+          files: [{ name: 'go.sh', host: 'shop-1', runs, as: 'its text runs on shop-1' }],
           hidden: [],
         },
       ],
     ])
-  expect(there('ssh shop-1 python3 - a < go.py')[0]?.files).toMatchObject([{ name: 'go.py', runs: 'python' }])
   expect(there("ssh shop-1 'tar -xf - -C /tmp/x' < a.tar")[0]).toMatchObject({
     files: [{ name: 'a.tar', runs: null, as: 'its text goes to shop-1' }],
     hidden: [],
@@ -65,7 +68,12 @@ test('a file that lies there is not seen, however it is called or whoever says w
     ["ssh shop-1 'make deploy'", 'What make deploy runs on shop-1'],
     ["ssh shop-1 'docker exec web sh /go.sh'", 'What docker exec web sh /go.sh runs on shop-1'],
     ["ssh shop-1 'ls | xargs -n1 /tmp/go.sh'", 'What /tmp/go.sh runs on shop-1'],
-    ["ssh shop-1 'find /srv -exec /tmp/go.sh {} +'", 'What /tmp/go.sh {} + runs on shop-1'],
+    ["ssh shop-1 'find /srv -exec /tmp/go.sh {} +'", 'What /tmp/go.sh {} runs on shop-1'],
+    ["ssh shop-1 'sudo -u nginx bash /opt/deploy.sh'", 'What bash /opt/deploy.sh runs on shop-1'],
+    ["ssh shop-1 'timeout -s kill 5 /tmp/go.sh'", 'What /tmp/go.sh runs on shop-1'],
+    ["ssh shop-1 'trap /tmp/go.sh EXIT'", 'What /tmp/go.sh runs on shop-1'],
+    ["ssh shop-1 'bash /tmp/next.sh -s' < go.sh", 'What bash /tmp/next.sh -s runs on shop-1'],
+    ["ssh shop-1 'read x; bash -s' < go.sh", 'What bash -s runs on shop-1'],
     ["ssh shop-1 '$TOOL a'", 'What $TOOL a runs on shop-1'],
     ['ssh shop-1 bash', 'What bash runs on shop-1'],
     ['ssh shop-1', 'What a program on shop-1 gets to run'],
@@ -85,12 +93,21 @@ test('what comes in is seen only when it is one file or a text of the line', () 
     // This computer fills it in before it goes, so that a value may be a command there.
     'ssh shop-1 bash -s <<EOF\necho $NAME\nEOF',
     'ssh shop-1 bash -s <<EOF\necho `date`\nEOF',
+    'ssh shop-1 bash -s <<EOF\necho \\\\$NAME\nEOF',
+    'ssh shop-1 bash -s <<< "docker start $NAME"',
+    // Only the last of several goes there.
+    "ssh shop-1 bash -s <<'A' <<'B'\nls\nA\nls\nB",
+    "ssh shop-1 bash -s <<'A' < go.sh\nls\nA",
   ])
     expect([line, hidden(line)]).toEqual([line, ['What comes in for shop-1']])
+  // With a \ in front it goes there as it is, and is a command there.
   expect(hidden('ssh shop-1 bash -s <<EOF\necho a \\$HOME\nEOF')).toEqual([])
+  expect(hidden("ssh shop-1 bash -s <<< 'docker start $NAME'")).toEqual([])
+  expect(hidden('ssh shop-1 bash -s <<EOF\necho \\$(/tmp/go.sh)\nEOF')).toEqual(['What /tmp/go.sh runs on shop-1'])
   const filled = ['What a value of this line is when it goes to shop-1']
   expect(hidden('ssh shop-1 "docker start $NAME"')).toEqual(filled)
   expect(hidden("ssh shop-1 'docker start $NAME'")).toEqual([])
+  expect(hidden('ls | xargs ssh shop-1 echo')).toEqual([...filled, 'What comes in for shop-1'])
   // A file in the home folder, or with a gap in its name.
   for (const file of ['~/go.sh', '"$HOME/go.sh"', "'my script.sh'"])
     expect([file, hidden(`ssh shop-1 bash -s < ${file}`)]).toEqual([file, []])
@@ -102,92 +119,28 @@ test('a computer is only the one that its name says, with options that Vecdo kno
       options,
       ['Where shop-1 is, by the options of ssh in this line'],
     ])
-  for (const options of ['-tt', '-i ~/.ssh/shop', '-4 -C -v', '-o StrictHostKeyChecking=accept-new', '--'])
+  // Another user, and another PATH, may have another ssh, or other settings of it.
+  for (const before of ['sudo', 'sudo -u web', 'doas', 'PATH=/tmp/x', 'env HOME=/tmp/x', '/tmp/ssh; sudo'])
+    expect([before, hidden(`${before} ssh shop-1 uptime`)]).toEqual([
+      before,
+      ['Where shop-1 is, by the options of ssh in this line'],
+    ])
+  // A value that may be several words may bring another option, or another computer.
+  for (const line of ['ssh -p $PORT shop-1 uptime', 'ssh -l $WHO shop-1 uptime', 'timeout $LIMIT ssh shop-1 uptime'])
+    expect([line, hidden(line)]).toEqual([line, ['Where shop-1 is, by the options of ssh in this line']])
+  for (const line of ['ssh $WHERE uptime', 'ssh "$WHERE" uptime', 'ssh "$@" shop-1 uptime', 'ssh {-p,22} shop-1 ls'])
+    expect([line, hidden(line).length > 0]).toEqual([line, true])
+  for (const options of [
+    '-tt',
+    '-i ~/.ssh/shop',
+    '-4 -C -v',
+    '-o StrictHostKeyChecking=accept-new',
+    '--',
+    '-p "$PORT"',
+  ])
     expect([options, there(`ssh ${options} shop-1 uptime`)]).toEqual([
       options,
       [{ host: 'shop-1', files: [], hidden: [] }],
-    ])
-})
-
-test('a script for there is seen only when it starts nothing that lies there', () => {
-  const says = (text: string) => unseenIn(text, 'sh', 'shop-1')
-  const script = [
-    '#!/bin/bash',
-    '# Starts again what did not start.',
-    'set -euo pipefail',
-    `window=\${WINDOW:-300} projects=\${PROJECTS:-shop office}`,
-    `folder=\${1:?the folder of the logs}`,
-    'end=$((SECONDS + window))',
-    'failed() {',
-    `  docker ps -aq --filter "label=com.docker.compose.project=$1" | xargs -r docker inspect | jq -r '.[] | .Id'`,
-    '}',
-    'function say { printf "%s\\n" "$*" >&2; }',
-    'command -v docker >/dev/null || { say "no docker"; exit 1; }',
-    'while [ $SECONDS -lt "$end" ]; do',
-    '  for project in "$@"; do',
-    `    failed "$project" | while read -r id; do docker start "$id" >/dev/null || say "$id"; done`,
-    '  done',
-    '  sleep 5',
-    'done',
-  ].join('\n')
-  expect(says(script)).toEqual([])
-  for (const [text, what] of [
-    ['/opt/shop/deploy.sh', '/opt/shop/deploy.sh'],
-    ['. ./lib.sh', '. ./lib.sh'],
-    ['curl -s https://example.com/go | sh', 'sh'],
-    ['bash -c "$(cat /tmp/go)"', '$'],
-    ['eval "$GO"', 'eval $GO'],
-    ['cd /srv && npm run ship', 'npm run ship'],
-    ['docker compose up -d', 'docker compose up -d'],
-    ['docker run --rm shop', 'docker run --rm shop'],
-    ['crontab /tmp/jobs', 'crontab /tmp/jobs'],
-    ['PATH=/tmp/bin:$PATH ls', 'PATH=/tmp/bin:$PATH'],
-    ['export DOCKER_HOST=tcp://shop-2:2375\ndocker start web', 'DOCKER_HOST=tcp://shop-2:2375'],
-    ['BASH_ENV=/tmp/x bash -c true', 'BASH_ENV=/tmp/x'],
-  ] as const)
-    expect([text, says(text).some((each) => each.startsWith(`What ${what}`))]).toEqual([text, true])
-  // What only looks there names no more than itself.
-  for (const text of [
-    ...['docker service ls', 'docker compose ps', 'docker stack services shop', 'sudo ufw status', 'nginx -t'],
-    ...['bash -n /opt/shop/deploy.sh && echo ok', 'systemctl --failed; journalctl -u shop | tail -6', 'exec 2>&1'],
-  ])
-    expect([text, says(text)]).toEqual([text, []])
-  for (const text of ['docker compose restart', 'docker service update web', 'docker stack deploy -c a.yml shop'])
-    expect([text, says(text)]).toEqual([text, [`What ${text} runs on shop-1`]])
-  // A word that only looks like a function of the script is a program of that computer.
-  for (const text of [
-    ...[
-      '# wipe() is safe\nwipe',
-      "echo 'wipe()'\nwipe",
-      "cat <<'X'\nwipe() {\n}\nX\nwipe",
-      'echo "\nwipe() {\n}"\nwipe',
-    ],
-  ])
-    expect([text, says(text)]).toEqual([text, ['What wipe runs on shop-1']])
-  for (const text of ['wipe() { echo a; }\nwipe', 'wipe()\n{\n echo a\n}\nwipe', 'function wipe {\n echo a\n}\nwipe'])
-    expect([text, says(text)]).toEqual([text, []])
-})
-
-test('code of Python for there is seen only when it loads and starts nothing else', () => {
-  const says = (text: string) => unseenIn(text, 'python', 'shop-1')
-  expect(says('import json, os\nfrom pathlib import Path\nprint(json.dumps(os.listdir(".")))')).toEqual([])
-  expect(says('import sqlite3\nprint(sqlite3.connect("a.db").execute("select 1").fetchone())')).toEqual([])
-  for (const [text, what] of [
-    ['import shop.tools', 'What the module shop runs on shop-1'],
-    ['import os\nos.system("x")', 'What the code starts on shop-1 with .system'],
-    ['import os as o\no.popen("x")', 'What the code starts on shop-1 with .popen'],
-    ['from os import path, system as s\ns("x")', 'What the code starts on shop-1 with .system'],
-    ['import os\ngetattr(os, "a" + "b")("x")', 'What the code starts on shop-1 with getattr('],
-    ['import json; import helper', 'What the module helper runs on shop-1'],
-    ['x = __import__("helper")', 'What the code starts on shop-1 with __import__'],
-  ] as const)
-    expect([text, says(text)]).toEqual([text, [what]])
-  // One that its first line does not name runs in nobody knows what.
-  expect(unseenIn('#!/usr/bin/env python3\nprint(1)', 'own', 'shop-1')).toEqual([])
-  expect(unseenIn('#!/bin/sh\necho a', 'own', 'shop-1')).toEqual([])
-  for (const text of ['echo a', '#!/usr/bin/perl\nprint 1'])
-    expect(unseenIn(text, 'own', 'shop-1')).toEqual([
-      'What runs it on shop-1: its first line names no shell and no Python',
     ])
 })
 
@@ -198,11 +151,19 @@ test('a copy there counts only when that computer compares it first and runs it 
   const proof = proofOf('/tmp/go.sh', COPY)
   const shown = { host: 'shop-1', as: 'the same text as /tmp/go.sh on shop-1', name: COPY.file, sum: COPY.sum }
   expect(there(`ssh shop-1 '${proof}bash /tmp/go.sh a b'`, copied)).toEqual([
-    { host: 'shop-1', files: [{ ...shown, runs: 'sh' }], hidden: [] },
+    { host: 'shop-1', files: [{ ...shown, runs: 'bash' }], hidden: [] },
   ])
-  expect(there(`ssh shop-1 '${proof}/tmp/go.sh a b'`, copied)).toEqual([
-    { host: 'shop-1', files: [{ ...shown, runs: 'own' }], hidden: [] },
-  ])
+  for (const [rest, runs] of [
+    ['/tmp/go.sh a b', 'own'],
+    ['sh -eu /tmp/go.sh a b', 'sh'],
+    ['sudo -u nginx bash /tmp/go.sh', 'bash'],
+    ['WINDOW=6 timeout -s kill 5 /tmp/go.sh', 'own'],
+    ['python3 -I /tmp/go.sh', 'python -I'],
+  ] as const)
+    expect([rest, there(`ssh shop-1 '${proof}${rest}'`, copied)]).toEqual([
+      rest,
+      [{ host: 'shop-1', files: [{ ...shown, runs }], hidden: [] }],
+    ])
   // That a task once copied it says nothing of what lies there now.
   expect(hidden('ssh shop-1 bash /tmp/go.sh', copied)).toEqual(['What bash /tmp/go.sh runs on shop-1'])
   const other = proofOf('/tmp/go.sh', { sum: '0'.repeat(64) })
@@ -219,6 +180,14 @@ test('a copy there counts only when that computer compares it first and runs it 
     `ssh shop-1 '${proof}BASH_ENV=/tmp/x bash /tmp/go.sh'`,
     `ssh shop-1 '${proof}bash --rcfile /tmp/x -i /tmp/go.sh'`,
     `ssh shop-1 '${proof}bash /tmp/x /tmp/go.sh'`,
+    // What starts it runs another file, or gives it to one.
+    `ssh shop-1 '${proof}/tmp/sudo /tmp/go.sh'`,
+    `ssh shop-1 '${proof}sudo --what bash /tmp/go.sh'`,
+    `ssh shop-1 '${proof}env -S /tmp/go.sh'`,
+    `ssh shop-1 '${proof}PATH=/tmp/x bash /tmp/go.sh'`,
+    `ssh shop-1 '${proof}xargs bash /tmp/go.sh'`,
+    `ssh shop-1 '${proof}bash -c /tmp/x /tmp/go.sh'`,
+    `ssh shop-1 '${proof}cat /tmp/go.sh | bash'`,
   ])
     expect([line, hidden(line, copied).length > 0]).toEqual([line, true])
 })

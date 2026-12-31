@@ -4,9 +4,21 @@ import { homedir } from 'node:os'
 import { basename, dirname, resolve } from 'node:path'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
-import { commandsIn, namedByCalls, namedIn, placesOf, statOf, usualFiles, wholeNames } from './line-names.ts'
+import { type Brought, Trail } from './line-brought.ts'
+import {
+  callsOfScript,
+  commandsIn,
+  namedByCalls,
+  namedIn,
+  placesOf,
+  type RunBy,
+  statOf,
+  usualFiles,
+  wholeNames,
+} from './line-names.ts'
 import type { LineToRead } from './line-reader-words.ts'
-import { type CopyOf, type Goes, isOnlyThere, thereIn, unseenIn as unseenThere } from './line-there.ts'
+import { unseenIn as unseenThere } from './line-runs.ts'
+import { type CopyOf, type Goes, isOnlyThere, thereIn } from './line-there.ts'
 import { unseenIn } from './line-unseen.ts'
 import { withoutSecrets } from './masking.ts'
 import { readItself, refusingLinks } from './own-files.ts'
@@ -26,8 +38,11 @@ import { inLine } from './vecdo-bot-lines.ts'
 // text that goes there from here (line-there.ts). Of an env file, which many lines load, it gets the names and never a
 // value. The mark tells one text from every other: an answer counts only while it is the same.
 
-/** How much of it the reader gets: that many files, and that many letters of all of them, and of the line itself. */
-export const MOST = { files: 14, letters: 60_000, line: 48_000 } as const
+/**
+ * How much of it the reader gets: that many files, that many letters of all of them, and of the line itself. Once it
+ * lacks that many things, nothing more is looked for: it is not shown whole anyway, and the engine has other work.
+ */
+export const MOST = { files: 14, letters: 60_000, line: 48_000, lacks: 40 } as const
 /** A file that is longer is only named, and so is one that would take too long to look through. */
 const LONGEST_FILE = 400_000
 /** How far it follows what a file names: the file that the line runs, its modules, and what those load. */
@@ -82,7 +97,8 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   let whole = command.length <= MOST.line && !hidesMore(line, command)
   /** Something that its reader is told, but does not see. */
   const lacks = (what: string) => {
-    if (!hidden.includes(what)) hidden.push(what)
+    const told = hides(what)
+    if (!hidden.includes(told)) hidden.push(told)
     whole = false
   }
   let letters = 0
@@ -92,11 +108,24 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   const places = [...new Set([folder, ...folders, ...(temporary === undefined ? [] : [temporary])])]
   const named = placesOf(calls, places)
   const called = namedByCalls(calls, line, named)
-  if (!called.all) lacks('The line names too many files to look for all of them')
-  for (const name of called.missing) {
-    const path = name.includes('$') ? null : resolve(folder, name)
-    lacks(`${path ? nameOf(path, folders, temporary) : inLine(name, 200)}: it is not there now`)
+  if (!called.all) lacks(TOO_MANY)
+  /** How the files run that a shell reads, or that run by themselves. */
+  const runBy = new Map<string, RunBy>()
+  const ofLine = new Trail(calls, named)
+  /** The line, and then each script of it. */
+  const trails = [ofLine]
+  /** What was found in the line, or in a script by its name: the files, once all else is told. */
+  const found = (brought: Brought, name?: string): string[] => {
+    const of = name === undefined ? '' : `${name}: `
+    if (!brought.all) lacks(name === undefined ? TOO_MANY : `${of}it names too many files to look for all of them`)
+    for (const missing of brought.missing) lacks(inLine(`${of}${asNamed(missing)}: it is not there now`, 200))
+    for (const what of brought.unseen) lacks(inLine(`${of}${what}`, 200))
+    for (const [path, by] of brought.runBy) runBy.set(path, by)
+    return brought.files
   }
+  const asNamed = (name: string) =>
+    name.includes('$') ? inLine(name, 200) : nameOf(resolve(folder, name), folders, temporary)
+  for (const name of called.missing) lacks(`${asNamed(name)}: it is not there now`)
   const there = thereIn(calls, copyOf)
   /** Files whose text goes to another computer, each file that such a name means here. */
   const goes = new Map<string, Goes[]>()
@@ -119,6 +148,7 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
       named,
     ),
     ...called.files,
+    ...found(ofLine.brought()),
   ]
   const here = new Set(next)
   next.push(...goes.keys())
@@ -127,7 +157,7 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   for (let depth = 0; depth <= DEPTH && next.length > 0; depth++) {
     const further: string[] = []
     for (const path of next) {
-      if (seen.has(path)) continue
+      if (seen.has(path) || hidden.length >= MOST.lacks) continue
       seen.add(path)
       const name = nameOf(path, folders, temporary)
       const stat = statOf(path)
@@ -184,14 +214,23 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
       files.push({ ...own, name: [name, ...sent.map(({ as }) => as)].join(', '), text: seenText })
       for (const { host, runs, sum: copied } of sent) {
         if (copied !== undefined && copied !== sum) lacks(`${name}: it has changed since it was copied to ${host}`)
-        if (runs) for (const what of unseenThere(text, runs, host)) lacks(inLine(what, 200))
+        // What was not copied before goes there with the line, into the shell that runs it.
+        if (runs) for (const what of unseenThere(text, runs, host, copied === undefined)) lacks(inLine(what, 200))
       }
       // What it names lies on the other computer, and a file of that name here is another one.
       if (sent.length > 0 && !here.has(path)) continue
       beside.add(dirname(path))
       const names = namedIn(text, path, places)
-      further.push(...names.files, ...usualFiles(commandsIn(text, path), text, [dirname(path), ...named]))
       if (!names.all) lacks(`${name}: it names too many files to look for all of them`)
+      const commands = callsOfScript(text, path, runBy.get(path))
+      if (!commands) lacks(`${name}: Vecdo cannot take it apart`)
+      const around = [dirname(path), ...named]
+      further.push(...names.files, ...usualFiles(commandsIn(text, commands ?? []), text, around))
+      const script = Trail.ofScript(commands ?? [], around, basename(path), trails)
+      trails.push(script)
+      // What it gets may come from the line, or from a script that starts it, which hear of that only now.
+      for (const trail of trails.toReversed())
+        further.push(...found(trail.brought(), trail === script ? name : undefined))
     }
     next = further
   }
@@ -209,6 +248,8 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   const brings = calls.find(({ words }) => bringsOthers(words))
   if (brings && (files.length > 0 || hidden.length > 0))
     lacks(`${inLine(brings.words.slice(0, 3).join(' '), 60)}: it may put other files in the place of these first`)
+  const more = hidden.length - MOST.lacks
+  if (more > 0) hidden.splice(MOST.lacks, more, `${more} more`)
   return {
     ...{ command: command.slice(0, MOST.line), files, hidden, whole, mark: mark.digest('hex') },
     ...{ there: [...new Set(there.map(({ host }) => inLine(host, 100)))], onlyThere: isOnlyThere(calls) },
@@ -266,6 +307,8 @@ function callsOf(line: string, shell: Dialect): Call[] | null {
     return null
   }
 }
+
+const TOO_MANY = 'The line names too many files to look for all of them'
 
 /** Commands of git that put other files into its folder, by which a script that is shown may be another one. */
 const GIT_BRINGS = new Set([

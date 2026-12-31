@@ -1,6 +1,8 @@
 import { type Stats, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
+import { setBy } from './line-forms.ts'
+import { isStarter, startedBy } from './line-starts.ts'
 import { isInside } from './platform.ts'
 import { type Call, callsIn, programOf } from './shell.ts'
 
@@ -12,6 +14,10 @@ import { type Call, callsIn, programOf } from './shell.ts'
 const LOOKS = 6_000
 /** How many folders of a line count as places where its names may be. */
 const MOST_PLACES = 10
+
+/** The file that a program like node finds by the name of a module without its ending, `null` where none is there. */
+export const whereModuleIs = (path: string): string | null =>
+  ENDINGS.map((ending) => path + ending).find((file) => statOf(file)?.isFile()) ?? null
 
 /** Files by their names. `all`: whether every name was looked for. */
 export interface Named {
@@ -82,7 +88,7 @@ export function namedByCalls(
 }
 
 /** Files that a program runs without being told their names. */
-const USUAL: ReadonlyMap<string, readonly string[]> = new Map([
+export const USUAL: ReadonlyMap<string, readonly string[]> = new Map([
   ['make', ['Makefile', 'makefile', 'GNUmakefile']],
   ['just', ['justfile', 'Justfile', '.justfile']],
   ['rake', ['Rakefile', 'rakefile']],
@@ -101,10 +107,13 @@ export function usualFiles(
 ): string[] {
   const found = new Map<string, string>()
   for (const words of commands) {
-    const [program = '', ...rest] = startedBy(words)
-    const spoken = hasValue(program) ? wordsIn(text, true).filter((word) => USUAL.has(word)) : [programOf(program)]
+    const { words: own } = startedBy(words)
+    const [program = ''] = own
+    // One with an option that Vecdo does not know may start each of its words.
+    const named = isStarter(program) ? own.map(programOf) : [programOf(program)]
+    const spoken = hasValue(program) ? wordsIn(text, true).filter((word) => USUAL.has(word)) : named
     for (const name of new Set(spoken)) {
-      if (name === 'docker' && !rest.some((word) => word === 'build' || word === 'compose')) continue
+      if (name === 'docker' && !own.some((word) => word === 'build' || word === 'compose')) continue
       for (const path of (USUAL.get(name) ?? []).flatMap((file) => places.map((place) => join(place, file)))) {
         const stat = statOf(path)
         const same = `${stat?.dev} ${stat?.ino}`
@@ -118,16 +127,32 @@ export function usualFiles(
 /** Endings of scripts of the shell. */
 const OF_SH = new Set(['.sh', '.bash', '.zsh', '.command'])
 
-/** The commands of a script that may start such a program: of the shell all, of other code what stands between quotes. */
-export function commandsIn(text: string, path: string): (readonly string[])[] {
-  if (![...USUAL.keys()].some((name) => text.includes(name))) return []
-  if (OF_SH.has(extname(path)) || extname(path) === '') {
-    try {
-      return callsIn(text).map(({ words }) => words)
-    } catch {
-      return [] // no script of the shell
-    }
+/** How a file runs: by a shell, or by itself, as its first line says it. */
+export type RunBy = 'shell' | 'itself'
+
+/**
+ * The commands of a file that is a script of the shell, by how it runs, or by its first line or its ending where nobody
+ * knows that: none of any other. `null`: it is one, and Vecdo cannot take it apart.
+ */
+export function callsOfScript(text: string, path: string, by?: RunBy): Call[] | null {
+  const [first = ''] = text.split('\n')
+  const program = first.startsWith('#!') ? first.split(' ').slice(0, 2) : null
+  const isOfShell = program?.some((word) => word.endsWith('sh')) ?? by !== undefined
+  if (by !== 'shell' && !isOfShell && !OF_SH.has(extname(path))) return []
+  try {
+    return callsIn(text)
+  } catch {
+    return null
   }
+}
+
+/**
+ * The commands of a script that may start such a program: of the shell all, of other code what stands between quotes.
+ * `own`: those of the shell.
+ */
+export function commandsIn(text: string, own: readonly Call[]): (readonly string[])[] {
+  if (![...USUAL.keys()].some((name) => text.includes(name))) return []
+  if (own.length > 0) return own.map(({ words }) => words)
   const pieces = ['"', '`'].reduce((all, quote) => all.split(quote).join("'"), text).split("'")
   return pieces.map((piece) => piece.trim().split(' ')).filter(([first = '']) => USUAL.has(first))
 }
@@ -162,7 +187,7 @@ export function placesOf(calls: readonly Call[], known: readonly string[]): stri
   for (const { words } of calls) {
     const isGoing = words[0] === 'cd' || words[0] === 'pushd'
     for (const word of words) {
-      const name = isValue(word) ? word.slice(word.indexOf('=') + 1) : word
+      const name = setBy(word)?.value ?? word
       if (name === word && !isGoing && !word.includes('/')) continue
       for (const each of wordsIn(name, true)) {
         const ends = [...places].flatMap((place) => endsOf(each).map((end) => resolve(place, end)))
@@ -177,7 +202,7 @@ export function placesOf(calls: readonly Call[], known: readonly string[]): stri
 }
 
 /** Looks for the files that names mean, each once. */
-class Search {
+export class Search {
   readonly places: readonly string[]
   readonly #not: string | null
   readonly #found = new Set<string>()
@@ -194,18 +219,46 @@ class Search {
 
   found = (): Named => ({ files: [...this.#found], all: this.#looks <= LOOKS })
 
-  /** One file. `anywhere`: also outside the places, as its whole path was named. `runs`: only one that may be run. */
-  look(file: string, anywhere = false, runs = false): void {
-    if (file === this.#not || this.#found.has(file) || file.includes('/node_modules/')) return
-    if (!anywhere && !this.places.some((place) => isInside(place, file))) return
-    if (++this.#looks > LOOKS) return
+  /**
+   * Looks for one file, and says whether it is there. `anywhere`: also outside the places, as its whole path was named.
+   * `runs`: only one that may be run.
+   */
+  look(file: string, anywhere = false, runs = false): boolean {
+    if (this.#found.has(file)) return true
+    if (file === this.#not || file.includes('/node_modules/')) return false
+    if (!anywhere && !this.places.some((place) => isInside(place, file))) return false
+    if (++this.#looks > LOOKS) return false
     const stat = statOf(file)
-    if (!stat?.isFile() || (runs && (stat.mode & 0o111) === 0)) return
+    if (!stat?.isFile() || (runs && (stat.mode & 0o111) === 0)) return false
     // A disk that does not tell capitals from small letters finds the same file by both.
     const same = `${file.toLowerCase()} ${stat.ino}`
-    if (this.#same.has(same)) return
+    if (!this.#same.has(same)) this.#found.add(file)
     this.#same.add(same)
-    this.#found.add(file)
+    return true
+  }
+
+  add({ files, all }: Named): void {
+    for (const file of files) this.#found.add(file)
+    if (!all) this.#looks = LOOKS + 1
+  }
+
+  /** Those that a text names and that may run by themselves: by the right to it, or as a script of the shell. */
+  runs(text: string): void {
+    for (const word of new Set(wordsIn(text))) {
+      const ends = endsOf(word).flatMap((end) => this.places.map((place) => resolve(place, end)))
+      // Letters of the program may stand right before its place, as in sed 1e/srv/go.sh.
+      const whole = [word, word.slice(Math.max(0, word.indexOf('/')))].flatMap(wholeNames)
+      for (const path of [...whole, ...ends]) this.look(path, true, !OF_SH.has(extname(word)))
+    }
+  }
+
+  /** The files that a word of a command means, whatever they are called. */
+  any(word: string): string[] {
+    const all = [...new Set([word, ...wordsIn(word, true)])].flatMap((name) => [
+      ...wholeNames(name),
+      ...endsOf(name).flatMap((end) => this.places.map((place) => resolve(place, end))),
+    ])
+    return [...new Set(all)].filter((path) => this.look(path, true))
   }
 
   /** The files of all names in a text. `from`: the folder from which the near ones are named, like ./a. */
@@ -223,8 +276,9 @@ class Search {
         for (const each of ENDINGS) this.look(resolve(from, word + each))
         for (const place of this.places) this.look(resolve(place, word))
       } else if (word.includes('/')) {
-        // A program of the project, like bin/look, which only the right to run it tells.
+        // A program, like bin/look, which only the right to run it tells.
         for (const place of this.places) this.look(resolve(place, word), false, true)
+        for (const path of wholeNames(word)) this.look(path, true, true)
       }
     }
   }
@@ -251,42 +305,21 @@ const RUNNERS = new Set([
   ...['poetry', 'pipx'],
 ])
 /** Options after which such a program gets its code in the line. */
-const CODE = new Set(['-c', '-lc', '-ic', '-e', '-p', '-pe', '-ne', '-r', '--eval', '--print', '-Command', '/c'])
-/** Programs that start the command after them. */
-const PREFIXES = new Set([
-  ...['env', 'nice', 'time', 'timeout', 'gtimeout', 'nohup', 'caffeinate', 'command', 'builtin', 'exec', 'xargs'],
-  ...['stdbuf', 'sudo', 'doas', 'ionice', 'taskpolicy', 'arch'],
-])
-/** How many words after such a program may belong to its options. */
+export const CODE = new Set(['-c', '-lc', '-ic', '-e', '-p', '-pe', '-ne', '-r', '--eval', '--print', '-Command', '/c'])
+/** How many words after a program that starts another one may belong to its options. */
 const OPTIONS = 8
 
 /** The words of a call from the first that runs something by a name, without values of variables and programs before it. */
 function afterPrefixes(words: readonly string[]): readonly string[] {
-  const own = withoutValues(words)
-  if (!PREFIXES.has(programOf(own[0] ?? ''))) return own
-  // What stands before it are options, their values and other programs of this kind.
+  const { words: own } = startedBy(words)
+  if (!isStarter(own[0] ?? '')) return own
+  // One with an option that Vecdo does not know: what stands before the next name are options and their values.
   const at = own.slice(1, OPTIONS).findIndex((word) => runsByName([word]))
   return at < 0 ? own : own.slice(at + 1)
 }
 
-/** The words of a call from the program that it starts in the end, whatever that is. */
-export function startedBy(words: readonly string[]): readonly string[] {
-  let own = withoutValues(words)
-  while (PREFIXES.has(programOf(own[0] ?? ''))) {
-    // An amount like 5 or 10s, or the place for a word of xargs, belongs to an option.
-    const isOfOption = (word: string) =>
-      word.startsWith('-') || isValue(word) || isDigit(word[0] ?? '') || word === '{}'
-    const at = own.findIndex((word, n) => n > 0 && !isOfOption(word))
-    if (at < 0) return own
-    own = own.slice(at)
-  }
-  return own
-}
-
-const withoutValues = (words: readonly string[]) => words.slice(words.findIndex((word) => !isValue(word)))
-
 /** Programs that read a file into the shell itself, like one that sets it up. */
-const READS_IN = new Set(['.', 'source'])
+export const READS_IN: ReadonlySet<string> = new Set(['.', 'source'])
 /** Words of the shell itself, after which no program stands. */
 const OF_SHELL = new Set(['for', 'select', 'case', 'function', '[[', '((', '{', '('])
 
@@ -309,7 +342,7 @@ export function saysOf(
   words: readonly string[],
   { shown, places }: { shown: ReadonlySet<string>; places: readonly string[] },
 ): { says: Says; name: string } {
-  const [program = '', ...rest] = startedBy(words)
+  const [program = '', ...rest] = startedBy(words).words
   const isThere = (name: string) =>
     [...places.map((place) => resolve(place, name)), ...wholeNames(name)].some((path) => statOf(path)?.isFile())
   if (READS_IN.has(program)) {
@@ -328,11 +361,6 @@ export function saysOf(
 /** Whether a word is another one each time: a value, what a command prints, or a pattern for names of files. */
 const hasValue = (word: string): boolean => [...'$`*?['].some((sign) => word.includes(sign))
 
-/** Whether a word gives a variable its value, like NAME=x. */
-export const isValue = (word: string): boolean => {
-  const at = word.indexOf('=')
-  return at > 0 && [...word.slice(0, at)].every((letter) => letter === '_' || isLetter(letter) || isDigit(letter))
-}
 const isLetter = (letter: string) => letter.toLowerCase() !== letter.toUpperCase()
 const isDigit = (letter: string) => letter >= '0' && letter <= '9'
 
@@ -340,7 +368,8 @@ const isDigit = (letter: string) => letter >= '0' && letter <= '9'
 const runsByName = ([program = '']: readonly string[]): boolean =>
   program.includes('/') || program.includes('$') || isRunner(program)
 
-function isRunner(program: string): boolean {
+/** Whether a program runs a file by its name. */
+export function isRunner(program: string): boolean {
   const name = programOf(program)
   return RUNNERS.has(name) || name.startsWith('python')
 }

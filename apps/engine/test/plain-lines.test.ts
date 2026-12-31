@@ -49,6 +49,8 @@ test.each([
   'cat /private/tmp/job/out.log',
   `printf '%s %5.2f\\n' total 3.5; printf '%s\\n' "$PWD"`,
   'lsof -nP -iTCP:3000 -sTCP:LISTEN; pmset -g batt',
+  // A $ behind which no name stands is one for the program.
+  'sed -n "/ok$/p" a.txt; sed "s/ *$//" a.txt; awk "/ok$/" a.txt',
 ])('only looks: %s', (line) => {
   expect(onlyLooks(line)).toBe(true)
 })
@@ -175,6 +177,8 @@ test.each([
   `p='1e date'; sed -n "$p" a.txt`,
   `x='BEGIN { system("date") }'; awk "$x"`,
   'sed -n "$p" a.txt',
+  'sed -n "/ok$p/p" a.txt',
+  'sed "s/a$(cat b.txt)/c/" a.txt',
   "sed 's/[/]/p;s/w out.txt/' a.txt",
   // Numbers that the shell works out, with a command in a value.
   'n=$(cat a.txt); [[ $n -eq 1 ]]',

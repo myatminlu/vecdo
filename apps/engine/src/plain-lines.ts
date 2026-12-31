@@ -1,3 +1,17 @@
+import {
+  ANY,
+  beginsWritten,
+  type Form,
+  fits,
+  form,
+  formsOf,
+  IN_NAMES,
+  IN_PLAIN,
+  isName,
+  isNumber,
+  isWritten,
+  split,
+} from './line-forms.ts'
 import { putsInto } from './line-puts.ts'
 import { type Call, callsIn, type Dialect } from './shell.ts'
 
@@ -10,56 +24,10 @@ import { type Call, callsIn, type Dialect } from './shell.ts'
 // its task decides, and what the policy finds in a line is asked as before, whatever stands here. So is what the settings
 // of a repository start, like core.fsmonitor at each git status, which the policy reads in the folder where git runs.
 
-/** The words of a list, which may stand on several lines. */
-function split(words: string): ReadonlySet<string> {
-  const found = new Set<string>()
-  let word = ''
-  for (const letter of `${words} `) {
-    if (letter !== ' ' && letter !== '\n') word += letter
-    else {
-      if (word !== '') found.add(word)
-      word = ''
-    }
-  }
-  return found
-}
-
-/** What may stand after a program, or after a command of it, so that it only looks. */
-interface Form {
-  /** Whole options without a value, like --stat. */
-  alone?: ReadonlySet<string>
-  /** Whole options with a value, after a = or as the next word, like --format, but for one that looks like an option. */
-  valued?: ReadonlySet<string>
-  /** Letters that may stand alone or together after one -, like l and a in -la. */
-  letters?: string
-  /** Letters whose value is the rest of the word, or the next one, like n in -n5 and -n 5. */
-  takes?: string
-  /** -5 for a number of lines. */
-  numbers?: true
-  /** How many other words there may be. */
-  most?: number
-  /** How many words of any kind there have to be: without any, \`set\` prints all variables. */
-  least?: number
-  /** What each other word has to be. Without it, it only may not begin with what the shell puts in. */
-  word?: (word: string) => boolean
-}
-
-/** Any word after it: none of its options writes, runs or sends anything, also one that a variable brings. */
-const ANY = 'any'
 type Known = typeof ANY | Form | ReadonlyMap<string, typeof ANY | Form>
 
-const form = (parts: { [Key in keyof Form]: Key extends 'alone' | 'valued' ? string : Form[Key] }): Form => ({
-  ...parts,
-  alone: split(parts.alone ?? ''),
-  valued: split(parts.valued ?? ''),
-})
-const commands = (entries: Record<string, typeof ANY | Form>): ReadonlyMap<string, typeof ANY | Form> =>
-  new Map(Object.entries(entries))
-
-/** Without $ or `, so that it is what stands there. */
-const isWritten = (word: string): boolean => !word.includes('$') && !word.includes('`')
 /** Which commits, branches or files git looks at: its beginning stands there, so that no value makes it an option. */
-const REVISION = (word: string): boolean => !word.startsWith('$') && !word.startsWith('`')
+const REVISION = beginsWritten
 /** One that the shell reads as a number, in which zsh and bash may run what a value has in it. */
 const isAmount = (word: string): boolean => isNumber(word) || word === '$?'
 
@@ -77,7 +45,7 @@ const HISTORY = {
   word: REVISION,
 } as const
 
-const GIT = commands({
+const GIT = formsOf({
   status: form({
     alone: '--short --branch --porcelain --ignored --long --verbose --ahead-behind --no-ahead-behind --porcelain=v2',
     valued: '--untracked-files --ignore-submodules --porcelain',
@@ -171,7 +139,7 @@ const view = (parts: { alone?: string; valued?: string; letters?: string; takes?
     takes: `Rqt${parts.takes ?? ''}`,
     word: isWritten,
   })
-const GITHUB = commands({
+const GITHUB = formsOf({
   'pr view': view({ alone: '--comments', letters: 'c' }),
   'pr list': view({ valued: `${ON_GITHUB.list} --head --base`, takes: 'LsHBAS' }),
   'pr checks': view({ alone: '--watch --required --fail-fast', valued: '--interval', takes: 'i' }),
@@ -229,8 +197,8 @@ const PROGRAMS: ReadonlyMap<string, Known> = new Map<string, Known>([
   ['read', form({ letters: 'r', takes: 'dnt', word: isOwnName })],
   ['git', GIT],
   ['gh', GITHUB],
-  ['docker', commands({ ps: LISTED, images: LISTED })],
-  ['pmset', commands({ '-g': form({ word: isName }) })],
+  ['docker', formsOf({ ps: LISTED, images: LISTED })],
+  ['pmset', formsOf({ '-g': form({ word: isName }) })],
   ['sysctl', form({ letters: 'na', least: 1, word: (word) => isWritten(word) && !word.includes('=') })],
   // Not -D, which writes a file of what it found.
   ['lsof', form({ letters: 'nPtabl', takes: 'ispcudF', word: isWritten })],
@@ -239,74 +207,11 @@ const PROGRAMS: ReadonlyMap<string, Known> = new Map<string, Known>([
 /** The words of sh around commands, which run nothing themselves. */
 const SYNTAX = split('done fi esac }')
 
-/** Letters, digits and what stands between them in a plain name, like origin, main or fix/cart-2. */
-function isName(word: string): boolean {
-  if (word === '' || word.startsWith('-')) return false
-  for (const letter of word) if (!NAMES.has(letter)) return false
-  return true
-}
-const IN_NAMES = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_')
-const NAMES = new Set([...IN_NAMES, '-', '.', '/'])
-
 /** Names of variables that no program and no shell reads, as agents call values of their own: also one letter alone. */
 const OWN_NAMES = split('file line name dir id sha pr port ref pid url br ms at out')
 function isOwnName(name: string): boolean {
   return (name.length === 1 && isName(name) && !isNumber(name)) || OWN_NAMES.has(name)
 }
-
-/** Whether each word after a program is one that its form knows. */
-function fits(args: readonly string[], known: typeof ANY | Form): boolean {
-  if (known === ANY) return true
-  const {
-    alone,
-    valued,
-    letters = '',
-    takes = '',
-    numbers,
-    most = Number.POSITIVE_INFINITY,
-    least = 0,
-    word: is = REVISION,
-  } = known
-  if (args.length < least) return false
-  let others = 0
-  let options = true
-  /**
-   * The value of an option, when it is the next word. One that looks like an option is judged as one: some take a value
-   * only behind a =, so that in git diff -M --output=x the last word is an option of its own. So may be a variable.
-   */
-  const isValue = (word = '') => word === '-' || (!word.startsWith('-') && REVISION(word))
-  for (let n = 0; n < args.length; n++) {
-    const word = args[n] ?? ''
-    if (!options || word === '-' || !word.startsWith('-')) {
-      others++
-      if (others > most || (options && !is(word))) return false
-      continue
-    }
-    if (word === '--') {
-      options = false
-      continue
-    }
-    if (word.startsWith('--')) {
-      const at = word.indexOf('=')
-      const name = at < 0 ? word : word.slice(0, at)
-      if (at < 0 && alone?.has(name)) continue
-      if (!valued?.has(name)) return false
-      if (at < 0 && isValue(args[n + 1])) n++
-      continue
-    }
-    if (numbers && isNumber(word.slice(1))) continue
-    // -la, or -n5, or -qn 5.
-    const short = word.slice(1)
-    let at = 0
-    while (at < short.length && letters.includes(short[at] ?? '')) at++
-    if (at === short.length) continue
-    if (!takes.includes(short[at] ?? '')) return false
-    if (at === short.length - 1 && isValue(args[n + 1])) n++
-  }
-  return true
-}
-
-const isNumber = (text: string): boolean => text !== '' && [...text].every((letter) => letter >= '0' && letter <= '9')
 
 /** Whether what it reads with < is a file, and no address, which /dev/tcp/… of bash is. */
 const readsFiles = ({ inputs = [] }: Call): boolean =>
@@ -631,7 +536,7 @@ function namesSecret(word: string): boolean {
   for (let at = word.indexOf('$'); at >= 0; at = word.indexOf('$', at + 1)) {
     let end = word[at + 1] === '{' ? at + 2 : at + 1
     const from = end
-    while (end < word.length && NAMES.has(word[end] ?? '') && !'-./'.includes(word[end] ?? '')) end++
+    while (end < word.length && IN_PLAIN.has(word[end] ?? '') && !'-./'.includes(word[end] ?? '')) end++
     const name = word.slice(from, end).toLowerCase()
     if (name !== 'pwd' && name !== 'oldpwd' && SECRETS.some((part) => name.includes(part))) return true
   }
@@ -676,8 +581,17 @@ function listsProcesses(args: readonly string[]): boolean {
 const listsOnly = ([command = '', what = '', ...rest]: readonly string[]): boolean =>
   (command === 'stash' || command === 'worktree') && what === 'list' && fits(rest, LISTS)
 
-/** Whether a script stands in the line as it is, and no variable puts something into it: $p is also the last line of sed. */
-const stands = (script: string, literal: Call['literal']): boolean => isWritten(script) || literal?.get(script) === true
+/**
+ * Whether a script stands in the line as it is, and no variable puts something into it: $p is also the last line of sed,
+ * and $ alone, like in "s/ $/x/", stays a $ between any quotes.
+ */
+export function stands(script: string, literal: Call['literal']): boolean {
+  const parts = script.split('$').slice(1)
+  const isValue = parts.some((after) => IN_NAMES.has(after[0] ?? '') || BEGINS_VALUE.includes(after[0] ?? ''))
+  return literal?.get(script) === true || !(isValue || script.includes('`'))
+}
+/** What makes a value of the $ before it, besides a name: in some shell each of these does. */
+const BEGINS_VALUE = '{([@*#?-!$=~^+:'
 
 /** sed that prints lines, or puts a text in the place of another one in what it prints, and writes no file. */
 function sedPrints(args: readonly string[], literal: Call['literal']): boolean {
@@ -695,7 +609,7 @@ function sedPrints(args: readonly string[], literal: Call['literal']): boolean {
 }
 
 /** A script of sed with only lines to print, to leave out, or with a text put in the place of another. */
-function isPrinting(script: string): boolean {
+export function isPrinting(script: string): boolean {
   let at = 0
   const letter = () => script[at] ?? ''
   const skip = (those: string) => {
@@ -751,10 +665,12 @@ function isPrinting(script: string): boolean {
   }
 }
 
-const FIND_ALONE = split(
+/** Words of find that only look for files and print their names, alone and with a value after them. */
+export const FIND_ALONE = split(
   '-print -print0 -prune -o -or -a -and -not ! ( ) -empty -L -H -P -xdev -quit -true -false -depth -ls',
 )
-const FIND_VALUED = split(`-name -iname -path -ipath -wholename -type -maxdepth -mindepth -size -newer -newermt -mtime
+export const FIND_VALUED =
+  split(`-name -iname -path -ipath -wholename -type -maxdepth -mindepth -size -newer -newermt -mtime
   -mmin -ctime -cmin -atime -perm -user -regex -iregex`)
 
 /** find that only lists: what it may run or delete is not on the list of its words. */

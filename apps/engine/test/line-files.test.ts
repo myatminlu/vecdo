@@ -59,7 +59,8 @@ posix('modules of Python and scripts of package.json are followed too', () => {
 
 posix('a script is found by what stands after a value, by the right to run it, and as TypeScript names it', () => {
   const cwd = folder({
-    'scripts/fetch.sh': 'python3 -I "$(dirname "$SELF")/totext.py" "$out"\n. "$HERE/lib/log.sh"\nbin/look --now\n',
+    'scripts/fetch.sh':
+      'HERE=$(cd "$(dirname "$0")" && pwd)\npython3 -I "$(dirname "$0")/totext.py" "$out"\n. "$HERE/lib/log.sh"\nbin/look --now\n',
     'scripts/totext.py': 'from parts import deep\nprint(1)\n',
     'scripts/parts/deep.py': 'x = 1\n',
     'scripts/lib/log.sh': 'echo log\n',
@@ -77,6 +78,20 @@ posix('a script is found by what stands after a value, by the right to run it, a
   // One further down than it looks is named, and then it is not all of it.
   expect({ hidden, whole }).toEqual({ hidden: ['tools/b.ts: loaded further down'], whole: false })
   expect(names('node tools/a.mjs', cwd)).toEqual(['tools/a.mjs', 'tools/b.ts'])
+})
+
+posix('a script is found behind the value of an option, also when that is called like a program', () => {
+  const cwd = folder({ 'go.sh': 'echo go\n', Makefile: 'look:\n\techo a\n' })
+  for (const line of [
+    ...['timeout -s kill 5 ./go.sh', 'sudo -u node ./go.sh', 'env -u bash sh go.sh', 'nice -n 5 ./go.sh'],
+    // Of one with an option that nobody knows each word may be what it starts.
+    ...['sudo --what node ./go.sh', 'timeout --what 5 sh go.sh'],
+  ])
+    expect({ line, ...look(line, cwd) }).toMatchObject({ files: [{ name: 'go.sh' }], hidden: [], whole: true })
+  for (const line of ['sudo -u node make look', 'sudo --what node make look'])
+    expect([line, names(line, cwd)]).toEqual([line, ['Makefile']])
+  for (const line of ['timeout -s node 5 sh gone.sh', 'sudo -u sh ./gone.sh'])
+    expect({ line, ...look(line, cwd) }).toMatchObject({ hidden: ['gone.sh: it is not there now'], whole: false })
 })
 
 posix('of two files that a name can mean both are shown, so that a harmless one hides no other', () => {
@@ -112,9 +127,9 @@ posix('a script is found in the temporary folder of the task and in a folder tha
 
 posix('a script that is nowhere makes it less than all, but where the line itself says what is in it', () => {
   const cwd = folder({ 'a.txt': 'a\n' })
-  for (const line of ['sh "$X/none.sh"', 'timeout 60 node none.mjs a.txt', '. ./none.sh; ls'])
+  for (const line of ['X=a; sh "$X/none.sh"', 'timeout 60 node none.mjs a.txt', '. ./none.sh; ls'])
     expect({ line, ...look(line, cwd) }).toMatchObject({
-      hidden: [expect.stringContaining('it is not there now')],
+      hidden: expect.arrayContaining([expect.stringContaining('it is not there now')]),
       whole: false,
     })
   for (const line of [
@@ -174,7 +189,7 @@ posix('what the settings of a repository start, which no word of the line says, 
   })
   // Settings that start nothing.
   const plain = repository('[remote "origin"]\n\turl = https://example.com/shop.git\n')
-  for (const line of ['git status', 'git commit -m a', "python3 -c 'print(1)'; git log -5", '$TOOL x; git status'])
+  for (const line of ['git status', 'git commit -m a', "python3 -c 'print(1)'; git log -5", 'X=ls; $X x; git status'])
     expect({ line, whole: look(line, plain).whole }).toEqual({ line, whole: true })
 })
 
@@ -188,11 +203,30 @@ posix('so does a shell that the settings of a package manager name', () => {
   }
 })
 
-posix('what the policy cannot read by a sign of the shell its reader sees as well', () => {
-  const cwd = folder({ 'go.sh': 'echo a\n' })
-  for (const line of ['case "$x" in *) $y ;; esac', 'sh go.sh "$r" "a/$(echo $r | tr / _).txt"', '"*}" .test.ts'])
-    expect({ line, ...look(line, cwd) }).toMatchObject({ line, whole: true, hidden: [] })
-})
+posix(
+  'what the policy cannot read by a sign of the shell its reader sees as well, but no value that nothing sets',
+  () => {
+    const cwd = folder({ 'go.sh': 'echo a\n' })
+    for (const line of [
+      'y=ls; case "$x" in *) $y ;; esac',
+      'sh go.sh "$r" "a/$(echo $r | tr / _).txt"',
+      '"*}" .test.ts',
+    ])
+      expect({ line, ...look(line, cwd) }).toMatchObject({ line, whole: true, hidden: [] })
+    for (const line of [
+      'case "$x" in *) $y ;; esac',
+      'sh "$y"',
+      '"$y/go.sh"',
+      'cat "$y" | sh',
+      'sh -c "$y"',
+      'y=$z; sh "$y"',
+    ])
+      expect({ line, ...look(line, cwd) }).toMatchObject({
+        whole: false,
+        hidden: [expect.stringContaining('nothing here')],
+      })
+  },
+)
 
 posix('a make in a script, in another folder or by a value comes with its file', () => {
   const cwd = folder({
@@ -207,7 +241,7 @@ posix('a make in a script, in another folder or by a value comes with its file',
 })
 
 posix('a script without an ending is found too, and one that sets up the shell', () => {
-  const cwd = folder({ run: '$TOOL x\n', '.envrc': '$TOOL y\n' })
+  const cwd = folder({ run: 'eval "$(brew shellenv)"\n', '.envrc': 'eval "$(brew shellenv)"\n' })
   for (const line of ['sh run', 'source .envrc'])
     expect({ line, ...look(line, cwd) }).toMatchObject({ hidden: [], whole: true, files: [{}] })
   for (const [line, name] of [
@@ -218,7 +252,7 @@ posix('a script without an ending is found too, and one that sets up the shell',
     const hidden = [`${name}: it is not there now`]
     expect({ line, ...look(line, cwd) }).toMatchObject({ hidden, whole: false })
     // What the line writes there itself its reader sees.
-    expect({ line, whole: look(`echo "$A" > ${name}; ${line}`, cwd).whole }).toEqual({ line, whole: true })
+    expect({ line, whole: look(`echo ls > ${name}; ${line}`, cwd).whole }).toEqual({ line, whole: true })
   }
 })
 
@@ -353,6 +387,13 @@ posix('it stops at a number of files and letters, and says so', () => {
   expect({ files: files.length, whole, hidden: hidden.length }).toEqual({ files: MOST.files, whole: false, hidden: 7 })
 })
 
+posix('of the things that it lacks it names some, and looks no further once it is that many', () => {
+  const each = (name: string) => Array.from({ length: 50 }, (_, n) => `sh ${name}-${n}.sh`).join('\n')
+  const cwd = folder({ 'all.sh': each('gone'), 'more.sh': 'echo more\n' })
+  const { hidden, whole } = lineFiles('sh all.sh', { folder: cwd, folders: [cwd] })
+  expect([whole, hidden.length, hidden.at(-1)]).toEqual([false, MOST.lacks + 1, '10 more'])
+})
+
 posix('passwords are taken out, and a command that hides behind one makes it less than all', () => {
   const cwd = folder({ 'a.sh': 'echo a\n', 'a.mjs': 'console.log(1)\n' })
   const plain = look('DB_PASSWORD=hunter2hunter2 node a.mjs', cwd)
@@ -360,9 +401,13 @@ posix('passwords are taken out, and a command that hides behind one makes it les
   expect(plain.whole).toBe(true)
   const tricky = look('DB_PASSWORD="$(sh a.sh)" node a.mjs', cwd)
   expect([tricky.whole, tricky.command.includes('$(sh a.sh)')]).not.toEqual([true, false])
-  expect(
-    lineFiles('echo my-own-word', { folder: cwd, folders: [cwd], hides: (text) => text.replace('my-own-word', '🔑') }),
-  ).toMatchObject({ command: 'echo 🔑' })
+  const hides = (text: string) => text.replaceAll('my-own-word', '🔑')
+  expect(lineFiles('echo my-own-word', { folder: cwd, folders: [cwd], hides })).toMatchObject({ command: 'echo 🔑' })
+  // Also where a command is only named, because nobody sees what it starts.
+  const line = `ssh shop-1 '/opt/go.sh ${'a'.repeat(90)} --password=hunter2hunter2hunter2 my-own-word'`
+  const { hidden } = lineFiles(line, { folder: cwd, folders: [cwd], hides })
+  expect(hidden).toEqual([expect.stringContaining('What /opt/go.sh aaa')])
+  for (const secret of ['hunter', 'my-own-word']) expect(hidden.join(' ')).not.toContain(secret)
 })
 
 posix(
