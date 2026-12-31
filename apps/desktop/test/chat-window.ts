@@ -34,6 +34,10 @@ export function partOf(stored: readonly ChatEvent[], until: number, wanted: Want
 
 /** So much later it is than the clock says, so that the tests need not wait for the user to read. */
 let later = 0
+/** The user had the time to read what is there, so that their next press, tick or key is meant for it. */
+export const reads = (): void => {
+  later += MEANT_MS + 1
+}
 
 /** What jsdom has not, for the window to be drawn in it, and a clock for which the user reads before they press. */
 export function fillPage(): void {
@@ -288,7 +292,7 @@ export async function openWindow(engine: PlayedEngine) {
       }),
     /** What the user presses after they had the time to read it. */
     press: async (words: string, within?: ParentNode) => {
-      later += MEANT_MS + 1
+      reads()
       act(() => button(words, within).click())
       await act(async () => {})
     },

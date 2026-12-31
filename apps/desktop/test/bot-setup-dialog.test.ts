@@ -14,7 +14,6 @@ import { closeSetUp, keepSetUp } from '../src/renderer/bot/setting-up.ts'
 import { SET_UP } from '../src/renderer/bot/setup.ts'
 import { isUnsettled } from '../src/renderer/bot/turn-on.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
-import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { accountsAt } from './bot-accounts.ts'
 import {
   botOf,
@@ -23,6 +22,7 @@ import {
   fillPage,
   openWindow,
   type PlayedEngine,
+  reads,
   SETTINGS,
   settle,
   taskOf,
@@ -36,22 +36,17 @@ import { stands } from './states.ts'
 const NOW = new Date(2026, 11, 31, 15, 0).getTime()
 const { week, account, codex, key, paused, signedOut } = accountsAt(NOW)
 
-/** So much later it is than the clock says, so that no test waits until a press counts (`useMeant`). */
-let later = 0
 beforeAll(async () => {
   fillPage()
   await import('../src/renderer/shell/Shell.tsx')
 }, 60_000)
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
-  const now = performance.now.bind(performance)
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
 })
 afterEach(() => {
   closeSetUp()
   keepSetUp(null)
   localStorage.clear()
-  vi.restoreAllMocks()
   vi.useRealTimers()
   // No test leaves a press behind of which nobody knows how it ended.
   expect(isUnsettled()).toBe(false)
@@ -250,7 +245,7 @@ const find = (name: string, within: ParentNode = box()) => {
 const has = (name: string, within: ParentNode = box()) => buttonsOf(within).some((one) => nameOf(one) === name)
 /** Presses a button of the dialog, like a user who has seen it for a moment. */
 async function press(name: string, within?: ParentNode) {
-  later += MEANT_MS + 1
+  reads()
   await act(async () => find(name, within).click())
 }
 /** The step that is there, by what it asks. */
@@ -265,7 +260,7 @@ const labelOf = (input: Element) => (input.getAttribute('aria-label') ?? '').rep
 const ticked = () => boxes('checkbox').flatMap((one) => (one.checked ? [labelOf(one)] : []))
 const picked = () => boxes('radio').flatMap((one) => (one.checked ? [labelOf(one)] : []))
 async function pick(name: string) {
-  later += MEANT_MS + 1
+  reads()
   await act(async () => [...boxes('checkbox'), ...boxes('radio')].find((one) => labelOf(one) === name)?.click())
 }
 /** What stands in the row of an account, and the marks in it by the words that a screen reader says. */
@@ -794,7 +789,7 @@ test('it was turned on elsewhere meanwhile, like in another window: the dialog c
  */
 async function keys(...pressed: string[]) {
   for (const name of pressed) {
-    later += MEANT_MS + 1
+    reads()
     const at = document.activeElement ?? document.body
     await act(async () => {
       if (!at.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))) return
