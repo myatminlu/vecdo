@@ -283,3 +283,53 @@ test('a yes that they type where an agent asked lets that merge go on, of whatev
   await vi.waitFor(async () => expect(await byWords()).toEqual([other.line, line]), PATIENTLY)
   expect(heard()).toContain(`[to Vecdo Bot] [to this, which an agent wrote: “${asks}”] yes`)
 })
+
+test('what they pick in the card of an agent asks for what that choice says, and for nothing else that stands there', async () => {
+  const world = await goesLive()
+  const { own, plan, github, whole, opened, byWords, heard, checks, clock } = world
+  const other = opened(13)
+  github({ more: [other.pr] })
+  // Its card asks who does it, and the first choice is an order of two steps, which stands in its answer as well.
+  const asked = 'PR #12 ကို merge နဲ့ deploy ဘယ်သူ လုပ်မလဲ? ကျွန်တော့်ကို ခိုင်းရင် deploy အထိ ဆက်လုပ်ပါမယ်။'
+  const DO_IT = 'PR #12 ကို main ထဲ merge လုပ်ပါ။ ပြီးရင် shop မှာ Deploy နှိပ်ပါ။'
+  const MYSELF = 'ကိုယ်တိုင် GitHub မှာ merge လုပ်ပြီး Deploy နှိပ်မယ်'
+  const UNCLEAR = 'အကြံပြုထားတဲ့အတိုင်း ဆက်လုပ်ပါ'
+  const BESIDE = 'PR #12 ကို main ထဲ merge လုပ်ပါ (PR #13 နဲ့ ဆက်စပ်ပါတယ်)။'
+  const items = [{ text: asked, options: [DO_IT, MYSELF, UNCLEAR, BESIDE], recommended: DO_IT }]
+  const status = block('vecdo-status', { decide: { title: 'မေးခွန်း', items } })
+  plan.tasks.set('ဘယ်လိုလဲ', answers(`ဒီစာကို ရေးပေးပါ:\n> ${DO_IT}\n\n${status}`))
+  await writeIn(world, own.id, 'ဘယ်လိုလဲ')
+  clock.ahead += MINUTE
+  const picks = (choice: string, line: string) => writeIn(world, own.id, `${asked} — ${choice}`, [`run ${line}`])
+  const picked = (choice: string) =>
+    `[to this, which an agent wrote: “${asked}”, and they picked what it offered] ${choice}`
+
+  // Neither what they picked nor what it was offered for names the other one, so no check is asked whether they did.
+  const before = checks().length
+  expect(await picks(DO_IT, other.line)).toContain(LEFT_OUT)
+  expect(checks()).toHaveLength(before)
+
+  // That they do it themselves, what says nothing of a merge, and a choice that only mentions the other one: the check
+  // hears each as the choice of an agent, and that Vecdo cannot tell for sure what they agreed to with it.
+  const wanted: [string, string][] = [
+    [MYSELF, whole()],
+    [UNCLEAR, whole()],
+    [BESIDE, other.line],
+  ]
+  for (const [choice, line] of wanted) {
+    plan.checks = [says('no', 'They did not say so.')]
+    expect(await picks(choice, line), choice).toContain(LEFT_OUT)
+    expect(plan.checks, choice).toEqual([])
+    expect(heard()).toContain(picked(choice))
+    expect(heard()).toContain('Where the owner only agreed to what an agent had asked about this merge')
+    expect(heard()).not.toContain('answered an agent that pull request')
+  }
+  expect(await byWords()).toEqual([])
+
+  plan.checks = [agreed(DO_IT)]
+  expect(await picks(DO_IT, whole())).toContain(RAN)
+  expect(heard()).toContain(picked(DO_IT))
+  expect(await byWords()).toEqual([whole()])
+  // The log tells the question of the agent apart from what they picked.
+  expect(await logOf(world, own.id)).toMatchObject([{ by: 'words', words: DO_IT, wordsTo: asked }])
+})
