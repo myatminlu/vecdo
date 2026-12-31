@@ -13,6 +13,15 @@ const fail = (message) => {
   process.stderr.write(`${message}\n`)
   process.exit(1)
 }
+/**
+ * Keeps what this call changed. Another call that reads the plan at this moment finds all of the old one or all of this.
+ * `renameOver` is loaded only here, because that takes as long as a whole call, and few of them change anything.
+ */
+const keep = async () => {
+  const { renameOver } = await import('../../src/own-files.ts')
+  writeFileSync(`${planFile}.${process.pid}`, JSON.stringify(plan))
+  renameOver(`${planFile}.${process.pid}`, planFile)
+}
 const idIn = (path, pattern) => pattern.exec(path)?.[1] ?? ''
 const git = (...words) => execFileSync('git', ['-C', plan.repository, ...words], { encoding: 'utf8' }).trimEnd()
 const main = plan.defaultBranch ?? 'main'
@@ -141,7 +150,7 @@ if (group === 'api' && verb === 'graphql') {
   if (pr.mergesAfter) {
     pr.mergesAfter--
     if (pr.mergesAfter === 0) pr.state = 'MERGED'
-    writeFileSync(planFile, JSON.stringify(plan))
+    await keep()
   }
   say(pr)
 } else if (group === 'pr' && verb === 'merge') {
@@ -160,6 +169,6 @@ if (group === 'api' && verb === 'graphql') {
   if (plan.mergesAfter) pr.mergesAfter = plan.mergesAfter
   else pr.state = 'MERGED'
   if (plan.mergesInto) pr.baseRefName = plan.mergesInto
-  writeFileSync(planFile, JSON.stringify(plan))
+  await keep()
   if (plan.answerLost) fail('unexpected end of JSON input')
 } else fail(`gh: no answer for ${args.join(' ')}`)
