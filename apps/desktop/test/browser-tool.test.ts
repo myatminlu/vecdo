@@ -11,6 +11,9 @@ const calls = {
   go: [] as Array<[string, string]>,
   place: [] as Array<[string | null, unknown]>,
   close: [] as string[],
+  act: [] as Array<[string, string]>,
+  /** The pages that were given the keys. */
+  focus: [] as string[],
 }
 const listeners = new Set<(tab: string, state: BrowserState) => void>()
 const states = new Map<string, BrowserState>()
@@ -29,7 +32,12 @@ beforeAll(async () => {
       go: (tab: string, url: string) => {
         calls.go.push([tab, url])
       },
-      act: () => {},
+      act: (tab: string, action: string) => {
+        calls.act.push([tab, action])
+      },
+      focus: (tab: string) => {
+        calls.focus.push(tab)
+      },
       place: (tab: string | null, bounds: unknown) => {
         calls.place.push([tab, bounds])
       },
@@ -63,9 +71,7 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
-  calls.go.length = 0
-  calls.place.length = 0
-  calls.close.length = 0
+  for (const list of Object.values(calls)) list.length = 0
   listeners.clear()
   states.clear()
   localStorage.clear()
@@ -98,7 +104,7 @@ test('BrowserTool creates, navigates, switches, retains across tasks, clears unr
 
   const render = (task: string, unread = false) =>
     act(async () => {
-      root.render(createElement(BrowserTool, { key: task, task, pages, unread }))
+      root.render(createElement(BrowserTool, { key: task, task, pages, unread, focus: false }))
       await raf()
     })
 
@@ -200,4 +206,88 @@ test('BrowserTool creates, navigates, switches, retains across tasks, clears unr
   expect(tabs()[0]?.textContent).toBe('Green')
   expect(tabs()[0]?.getAttribute('aria-selected')).toBe('true')
   expect(calls.close).not.toContain('shop')
+})
+
+/** The browser beside a message box, in which the user writes. */
+async function beside(focus: boolean, pages = new Browsed()) {
+  const message = document.createElement('textarea')
+  const holder = document.createElement('div')
+  document.body.append(message, holder)
+  message.focus()
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  await act(async () => {
+    root.render(createElement(BrowserTool, { task: 'shop', pages, unread: false, focus }))
+    await raf()
+  })
+  const later = () => act(raf)
+  const address = () => holder.querySelector<HTMLInputElement>('input[aria-label="Address"]') as HTMLInputElement
+  const press = (label: string) =>
+    act(async () => {
+      const button = holder.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+      button?.focus()
+      button?.click()
+      await raf()
+    })
+  const opens = async (url: string) => {
+    await act(async () => {
+      address().focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(address(), url)
+      address().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      address().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await raf()
+    })
+  }
+  return { message, address, press, opens, later }
+}
+
+test('a page that the user opens has the keys once it shows, unless they write elsewhere by then', async () => {
+  const { message, opens, press, later } = await beside(true)
+  await opens('localhost:3000')
+  // Nothing shows yet, so there is nothing to give them to.
+  expect(calls.focus).toEqual([])
+  await emitState('shop', pageState('http://localhost:3000/', 'Shop'))
+  await later()
+  expect(calls.focus).toEqual(['shop'])
+  // Shown already, it has them at once, and a page that changes by itself gets none again.
+  await press('Reload')
+  expect(calls.act).toEqual([['shop', 'reload']])
+  expect(calls.focus).toEqual(['shop', 'shop'])
+  await emitState('shop', pageState('http://localhost:3000/cart', 'Cart'))
+  await later()
+  expect(calls.focus).toEqual(['shop', 'shop'])
+
+  // One that takes a while: the user writes a message meanwhile, and goes on writing it.
+  await emitState('shop', { ...pageState('http://localhost:3000/cart', 'Cart'), problem: 'Nothing answers there.' })
+  await opens('localhost:4000')
+  message.focus()
+  await emitState('shop', pageState('http://localhost:4000/', 'Other'))
+  await later()
+  expect(calls.focus).toEqual(['shop', 'shop'])
+  expect(document.activeElement).toBe(message)
+})
+
+test('the browser that comes with another task leaves the keys in the message box, and one that is opened takes them', async () => {
+  const came = await beside(false)
+  await came.later()
+  expect(document.activeElement).toBe(came.message)
+  // A tab that the user opens there wants an address.
+  await came.press('New browser tab')
+  expect(document.activeElement).toBe(came.address())
+
+  document.body.replaceChildren()
+  const opened = await beside(true)
+  expect(document.activeElement).toBe(opened.address())
+})
+
+test('the last page of a task, which comes back by itself, takes no keys', async () => {
+  localStorage.setItem('vecdo.browser', JSON.stringify({ shop: { url: 'http://localhost:3000/', at: 1 } }))
+  const { message, later } = await beside(true)
+  expect(calls.go).toEqual([['shop', 'http://localhost:3000/']])
+  await emitState('shop', pageState('http://localhost:3000/', 'Shop'))
+  await later()
+  expect(calls.focus).toEqual([])
+  expect(document.activeElement).toBe(message)
 })

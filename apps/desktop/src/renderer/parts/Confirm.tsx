@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useKeysBack } from '../composer/cursor.ts'
 import styles from './Confirm.module.css'
 import { Button } from './parts.tsx'
 import { useMeant } from './useMeant.ts'
@@ -59,6 +60,7 @@ export function Confirm({
   /** Another answer next to it, like "When they are done", which closes the dialog. */
   other?: { label: string; onClick: () => void }
 }) {
+  useKeysBack()
   const text = useId()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)

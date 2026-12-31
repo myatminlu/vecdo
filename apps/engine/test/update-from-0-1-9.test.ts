@@ -101,6 +101,7 @@ test('what waited, was allowed, stood on the list or runs by itself is there as 
   expect(store.getProject(project ?? '')).toMatchObject({ access: 'full', fullPermission: null })
   expect(store.findAutomation(automation ?? '')).toMatchObject({ mode: 'ask', stopped: null })
   expect(store.findIdea(idea ?? '')).toMatchObject({ text: 'A shop' })
+  expect(store.additionsTo(idea ?? '')).toEqual([])
   expect(store.outsideOf(chat ?? '')).toBeNull()
 
   // Then an app turns full permission on: what stood on the list is left out, and what waited there still waits.

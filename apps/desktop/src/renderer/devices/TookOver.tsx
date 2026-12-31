@@ -1,6 +1,7 @@
 import type { Unproven } from '@vecdo/protocol'
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { useKeysBack } from '../composer/cursor.ts'
 import dialog from '../parts/Confirm.module.css'
 import { Button } from '../parts/parts.tsx'
 import { takenOver } from './plan.ts'
@@ -11,6 +12,7 @@ import styles from './TookOver.module.css'
  * is, so that nothing counts that they do not know of.
  */
 export function TookOver({ unproven, onClose }: { unproven: Unproven[]; onClose: () => void }) {
+  useKeysBack()
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()

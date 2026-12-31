@@ -3,9 +3,11 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AccountTile, KeyMark, Tile } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
+import { beganAt, MEANT_MS } from '../voice/presses.ts'
 import { leftLabel } from './choice.ts'
 import styles from './LimitsMenu.module.css'
 import { budgetRow, contextRow, endsWith, limitRow, otherLogins, planOf, type Row, thenOf } from './limits.ts'
+import { composing } from './MessageEditor.tsx'
 
 /**
  * Menu / Limits: what is left of the conversation's context and of the account in use, what the task has spent with a
@@ -58,22 +60,36 @@ export function LimitsMenu({
     }
   }, [account.id, account.kind, account.spent])
 
+  /** Since when it offers what it does now. */
+  const since = useRef(0)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what it offers is what counts
+  useEffect(() => {
+    since.current = performance.now()
+  }, [usedUp])
+
   useEffect(() => {
     const outside = (event: MouseEvent) => {
       const target = event.target as Node
       if (!menu.current?.contains(target) && !anchor.current?.contains(target)) onClose()
     }
-    // Enter sends with the account that is suggested, Escape closes.
+    /** The message box around its button has the keys, or nothing. Search or the Terminal keep theirs. */
+    const isHere = ({ target }: KeyboardEvent) =>
+      target === document.body ||
+      [menu.current, anchor.current?.closest('section')].some((part) => part?.contains(target as Node))
+    // Enter sends with the account that is suggested, Escape closes. The message box hears none of these: Escape would
+    // take away what the message replies to as well.
     const keys = (event: KeyboardEvent) => {
+      if (composing(event) || !isHere(event)) return
+      const other = usedUp ? others[highlighted] : undefined
       if (event.key === 'Escape') onClose()
-      else if (event.key === 'Enter' && usedUp && others[highlighted]) {
-        event.preventDefault()
-        const other = others[highlighted]
-        if (other) onSendWith(other)
-      } else if (usedUp && others.length > 0 && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-        event.preventDefault()
+      else if (event.key === 'Enter' && other) {
+        // Held down since it was pressed to send, or pressed once more before anybody saw this, it was for the box.
+        if (!event.repeat && beganAt(event) - since.current >= MEANT_MS) onSendWith(other)
+      } else if (other && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))
         setHighlighted((highlighted + (event.key === 'ArrowDown' ? 1 : -1) + others.length) % others.length)
-      }
+      else return
+      event.preventDefault()
+      event.stopPropagation()
     }
     document.addEventListener('mousedown', outside)
     document.addEventListener('keydown', keys, true)

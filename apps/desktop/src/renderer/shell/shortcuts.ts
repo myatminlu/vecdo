@@ -86,6 +86,7 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'Search tasks, projects and what was said', keys: '⌘K' },
   { name: 'Decision Box', keys: '⌘I' },
   { name: 'Keep an idea, with the words that are selected', keys: '⇧⌘I' },
+  { name: 'In the box of a new idea, add it to an older one', keys: '⌘F' },
   { name: 'Settings', keys: '⌘,' },
   { name: 'Show or hide the sidebar', keys: '⌘B' },
   { name: 'Open the first to the ninth tab', keys: '⌘1 – ⌘9' },

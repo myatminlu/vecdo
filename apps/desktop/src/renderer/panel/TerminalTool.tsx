@@ -150,7 +150,6 @@ export function TerminalTool({
           ended = false
           opened = false
           state.terminalOf(workspaceId, true)
-          focusOnStart.current = true
           setShell((count) => count + 1)
         } else if (opened) client.request('terminal.write', { id, data }).catch(() => {})
       })
@@ -174,6 +173,8 @@ export function TerminalTool({
       .then(() => !gone && start())
     return () => {
       gone = true
+      // The one that comes in its place, like with a new connection, has the keys only when this one had them.
+      if (shown.current) focusOnStart.current = parent.contains(document.activeElement)
       for (const stop of stops.reverse()) stop()
     }
   }, [state, workspaceId, shell])

@@ -410,6 +410,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'idea.list': looks('List the ideas'),
   // One that is there already is the user's, and what they wrote (`#thing` in in-their-place.ts).
   'idea.save': itself('Keep an idea', 'Remove it, or write what it said before, which the log has'),
+  'idea.append': itself('Add to the end of an idea', 'take it out again, or write what the idea said before'),
+  'idea.undoAppend': itself('Take out again what was added to an idea', 'add it again, which the log has'),
   'idea.use': itself('Mark an idea as used, or not', 'the same again, the other way'),
   'idea.remove': asked('Remove an idea'),
   'preference.list': looks('List how the owner likes to work'),

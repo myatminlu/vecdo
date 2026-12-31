@@ -33,6 +33,18 @@ export interface Sending {
 /** A message that did not go, and why. Its words are in the composer again. */
 export type Returned = Sending & { why: string }
 
+/** Which idea the words of a draft are of, when they are not a new one, and as what they are kept. */
+export interface DraftIdea {
+  /** The older one to whose end they go, by its id. */
+  into?: string
+  /** Which version they are of, by its `changedAt`: of the kept one that they change, or of a new one that is there. */
+  since?: number
+  /** Theirs since somebody tried to keep them (`idOfWords`), */
+  id?: string
+  /** and what went with it last, as the box had it then. */
+  sent?: string
+}
+
 interface Draft {
   text: string
   picked?: Picked | null
@@ -43,6 +55,7 @@ interface Draft {
   sending?: Sending[]
   /** Those that came back, with whose words it begins, in their order. */
   returned?: Returned[]
+  idea?: DraftIdea
   at: number
 }
 
@@ -171,6 +184,9 @@ const tell = (key: string) => {
   for (const watch of [...(watchers.get(key) ?? [])]) watch()
 }
 
+/** Whether a composer shows the words of `key` now. */
+export const isShown = (key: string): boolean => watchers.has(key)
+
 /** Writes the draft of `key` from outside its composer, which shows it at once if it is open. */
 export function saveDraft(key: string, text: string, now = Date.now()): void {
   write(readAll(), key, { text }, now)
@@ -217,8 +233,9 @@ function write(all: Kept, key: string, changed: Partial<Omit<Draft, 'at'>>, now:
   const draft = { ...all[key], ...changed }
   const { picked = null, reply, about, sending = [] } = draft
   const text = typeof draft.text === 'string' ? draft.text : ''
-  // Without words nothing is left of the messages that came back.
+  // Without words nothing is left of the messages that came back, and the box is for a new idea again.
   const returned = text.trim() ? (draft.returned ?? []) : []
+  const idea = text.trim() ? draft.idea : undefined
   if (text.trim() || picked || reply || about || sending.length > 0)
     all[key] = {
       ...{ text, picked, at: now },
@@ -226,6 +243,7 @@ function write(all: Kept, key: string, changed: Partial<Omit<Draft, 'at'>>, now:
       ...(about ? { about } : {}),
       ...(sending.length > 0 ? { sending } : {}),
       ...(returned.length > 0 ? { returned } : {}),
+      ...(idea?.into || idea?.since || idea?.id ? { idea } : {}),
     }
   else delete all[key]
   unsaved.add(key)
@@ -240,6 +258,44 @@ export function changeDraft(key: string, changed: Partial<Omit<Draft, 'at' | 'pi
   write(readAll(), key, changed, at)
   flushSoon(at)
   tell(key)
+}
+
+/** Which idea the words of `key` are of. */
+export function readIdea(key: string): DraftIdea {
+  const { into, since, id, sent } = readAll()[key]?.idea ?? {}
+  return {
+    ...(typeof into === 'string' ? { into } : {}),
+    ...(typeof since === 'number' ? { since } : {}),
+    ...(typeof id === 'string' ? { id } : {}),
+    ...(typeof sent === 'string' ? { sent } : {}),
+  }
+}
+
+/**
+ * The id as which the words of `key` are kept. It stays with them until they are, so that they are kept once, also when
+ * nobody heard that they were and they are sent again. `own`: the one with which this box sent them. In another box,
+ * like after a restart, they have to go on from what was sent: those that do not are others, or lost a picture that a
+ * draft does not keep, and what may be kept with that id already stays beside them.
+ */
+export function idOfWords(key: string, own: string | null): string {
+  const { id, sent } = readIdea(key)
+  const isTheirs = id === own || (sent !== undefined && readDraft(key).startsWith(sent.trimEnd()))
+  return id && isTheirs ? id : crypto.randomUUID()
+}
+
+/**
+ * Keeps with the words of `key` what is known of the idea that they go to, like before they go what that is. No composer
+ * hears of it, because its words are the same: one that lies under the box where the user writes on would take those.
+ */
+export function noteIdea(key: string, known: DraftIdea): void {
+  write(readAll(), key, { idea: { ...readIdea(key), ...known } }, Date.now())
+  flushDrafts()
+}
+
+/** The older idea to whose end the words of `key` go, again when it changes. */
+export function useInto(key: string): string | null {
+  const subscribe = useCallback((listener: () => void) => watchDraft(key, listener), [key])
+  return useSyncExternalStore(subscribe, () => copy()[key]?.idea?.into ?? null)
 }
 
 const NOTHING: never[] = []

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { leavesKeys } from '../composer/cursor.ts'
 import { useStable } from '../state/same.ts'
 import styles from './Shell.module.css'
 
@@ -49,6 +50,7 @@ export function NoteLine({ note, onClose }: { note: WindowNote; onClose: () => v
       onPointerLeave={() => setHeld(false)}
       onFocus={() => setHeld(true)}
       onBlur={() => setHeld(false)}
+      {...leavesKeys}
     >
       {words}{' '}
       {action && (

@@ -244,6 +244,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'automation.save': 'authority',
   'idea.list': 'read',
   'idea.save': 'work',
+  'idea.append': 'work',
+  'idea.undoAppend': 'work',
   'idea.use': 'work',
   'idea.remove': 'work',
   'preference.list': 'read',

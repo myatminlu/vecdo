@@ -4393,6 +4393,14 @@ export const Idea = z.object({
 })
 export type Idea = z.infer<typeof Idea>
 
+/** The words of an idea, with its files, which travel once, and its folders, each in its place. */
+const IdeaWords = z.object({
+  text: z.string().min(1).max(100_000),
+  chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_PLACES),
+  attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
+  folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES),
+})
+
 /** How many follow-ups of one chat may wait at once. */
 export const MOST_FOLLOW_UPS = 5
 
@@ -6154,18 +6162,27 @@ export const methods = {
   },
   /** What the user keeps for later, the newest first. */
   'idea.list': { params: z.object({}), result: z.array(Idea) },
-  /** Keeps an idea, or changes the one with this id, with the files and folders that it has now. */
+  /**
+   * Keeps an idea, or changes the one with this id, with the files and folders that it has now. `since`: its `changedAt`
+   * as whoever changes it read it, or 0 from who makes it, for when that comes once more because the answer was lost. What
+   * was only added at its end since then stays there. When anything else was changed in it, nothing is written and the
+   * error is `conflict`, so that nobody writes over the words of somebody else.
+   */
   'idea.save': {
-    params: z.object({
-      id: Id,
-      text: z.string().min(1).max(100_000),
-      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_PLACES),
-      attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
-      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES),
-      projectId: Id.nullable(),
-    }),
+    params: IdeaWords.extend({ id: Id, projectId: Id.nullable(), since: z.int().optional() }),
     result: Idea,
   },
+  /**
+   * Adds to the end of an idea as it is at that moment, so that nothing of it is lost, whoever changes it meanwhile.
+   * `id`: of what is added, made by the client: the same request adds it once, and once more after it was taken out. An
+   * idea that had gone into a message waits again, because there is something new in it.
+   */
+  'idea.append': { params: IdeaWords.extend({ id: Id, ideaId: Id }), result: Idea },
+  /**
+   * Takes out again what was added, with the files and folders that came with it, and nothing else. Once its words were
+   * changed there it stays, and the error is `conflict`.
+   */
+  'idea.undoAppend': { params: z.object({ id: Id, ideaId: Id }), result: Idea },
   /** It went into a message, or waits again. */
   'idea.use': { params: z.object({ id: Id, used: z.boolean() }), result: Idea },
   /** Deletes an idea with its files. */
@@ -6261,7 +6278,16 @@ export type Result<M extends Method> = z.infer<(typeof methods)[M]['result']>
 
 // ---- Wire format: one JSON object per WebSocket message ----
 
-export const ErrorCode = z.enum(['invalid', 'unauthorized', 'protocol_mismatch', 'not_found', 'busy', 'internal'])
+/** `conflict`: somebody else changed the same thing meanwhile, so nothing was written over it. */
+export const ErrorCode = z.enum([
+  'invalid',
+  'unauthorized',
+  'protocol_mismatch',
+  'not_found',
+  'busy',
+  'conflict',
+  'internal',
+])
 export type ErrorCode = z.infer<typeof ErrorCode>
 
 /**

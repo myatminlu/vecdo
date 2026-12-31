@@ -153,6 +153,7 @@ import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import type { EndedPull } from './ended-pulls.ts'
+import type { IdeaAddition } from './idea-additions.ts'
 import { deciderLeaves, isLeftToAgent } from './instructions.ts'
 import { isKept } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
@@ -5513,16 +5514,28 @@ export class Store {
 
   /** What the user keeps for later, the newest first. */
   listIdeas(): Idea[] {
-    return this.#db.select().from(ideas).orderBy(desc(ideas.createdAt)).all()
+    return this.#ideas().orderBy(desc(ideas.createdAt)).all()
   }
 
   findIdea(id: string): Idea | undefined {
-    return this.#db.select().from(ideas).where(eq(ideas.id, id)).get()
+    return this.#ideas().where(eq(ideas.id, id)).get()
   }
 
-  /** Adds an idea, or puts this in the place of the one with its id. */
-  saveIdea(idea: Idea): Idea {
-    this.#db.insert(ideas).values(idea).onConflictDoUpdate({ target: ideas.id, set: idea }).run()
+  #ideas() {
+    const { additions: _, ...columns } = getTableColumns(ideas)
+    return this.#db.select(columns).from(ideas)
+  }
+
+  /** What was added at the end of an idea, the oldest first. */
+  additionsTo(id: string): IdeaAddition[] {
+    const row = this.#db.select({ all: ideas.additions }).from(ideas).where(eq(ideas.id, id)).get()
+    return row?.all ?? []
+  }
+
+  /** Adds an idea, or puts this in the place of the one with its id. `additions`: those of it by now, when they change. */
+  saveIdea(idea: Idea, additions?: IdeaAddition[]): Idea {
+    const row = additions ? { ...idea, additions } : idea
+    this.#db.insert(ideas).values(row).onConflictDoUpdate({ target: ideas.id, set: row }).run()
     this.#changed({ kind: 'idea', idea })
     return idea
   }

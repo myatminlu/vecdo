@@ -124,6 +124,7 @@ export const SETTINGS = {
   ...{ modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, cliSetupDone: true },
   askBefore: { push: true, publish: true, branch: false },
   decider: { on: false, model: null, pauseOnUnknown: true, maxRunsPerDay: 20 },
+  vecdoBot: { on: true, logins: [account.id], keys: [], worksOn: null },
 }
 
 type Params = Record<string, unknown>
@@ -165,6 +166,7 @@ export function engineOf({
     'project.list': () => [project, computer],
     'workspace.list': () => tasks.map(({ workspace }) => workspace),
     'chat.list': () => [...chats.values()],
+    'chat.search': () => [],
     'decision.list': () => [],
     'workspace.changes': () => ({ files: [], from: null, to: null }),
     'workspace.locate': () => ({ files: [] }),
@@ -182,8 +184,9 @@ export function engineOf({
     if (answer) return answer(params)
     return method.endsWith('.list') ? [] : {}
   }
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>()
   const client = {
-    ...{ level: 'app', device: null, close: () => {}, wrote: () => true },
+    ...{ level: 'app', device: null, close, closed, wrote: () => true },
     onTerminal: () => {},
     onBrowser: () => () => {},
     onConfirming: () => {},

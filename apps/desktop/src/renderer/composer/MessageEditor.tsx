@@ -13,6 +13,7 @@ import {
   textOf,
   withoutSigns,
 } from './chips.ts'
+import { cursorMoved, forgetCursor, giveKeys, useCursorComesBack } from './cursor.ts'
 import {
   type ChipLook,
   type ChipShown,
@@ -27,24 +28,27 @@ import {
 } from './editor.ts'
 
 /**
- * Puts the cursor into the composer of the screen, at the end of its words: into its box of words, or into the field of
- * the answer to a question, which stands in for it then.
+ * Puts the cursor into the composer of the screen, at the end of its words, or with `end: false` where it was last: into
+ * its box of words, or where there is none, into the field of the answer to a question, which stands in for it then. In
+ * the chat of Vecdo Bot both are there, and what is written to the bot never goes into the answer to the question of a
+ * task.
  */
 export function focusComposer(end = true): void {
-  const box = document.querySelector<HTMLElement>('[data-composer]')
-  if (!box) return
-  box.focus()
-  if (!end) return
-  if (box instanceof HTMLTextAreaElement) box.setSelectionRange(box.value.length, box.value.length)
-  else selectEnd(box)
+  const all = [...document.querySelectorAll<HTMLElement>('[data-composer]')]
+  const box = all.find((one) => !(one instanceof HTMLTextAreaElement)) ?? all[0]
+  if (box instanceof HTMLTextAreaElement) {
+    box.focus()
+    if (end) box.setSelectionRange(box.value.length, box.value.length)
+  } else if (box) giveKeys(box, end)
 }
 
 /**
  * Whether a key is part of writing with an input method, like one for Burmese or Japanese: Enter then only ends the word
  * that is being written. Some keyboards say so only with the code 229.
  */
-export function composing(event: KeyboardEvent<HTMLElement>): boolean {
-  return event.nativeEvent.isComposing || event.keyCode === 229
+export function composing(event: KeyboardEvent<HTMLElement> | globalThis.KeyboardEvent): boolean {
+  const { isComposing, keyCode } = 'nativeEvent' in event ? event.nativeEvent : event
+  return isComposing || keyCode === 229
 }
 
 /** Whether the field that has the focus has words in it, where keys like ⌘↓ move in the words and not the screen. */
@@ -62,7 +66,7 @@ export interface Range {
 
 /** What a composer does with its box of words. */
 export interface EditorHandle {
-  /** Puts the cursor into the box, at its end with `end`. */
+  /** Puts the cursor into the box where it was last, at its end with `end`. */
   focus: (end?: boolean) => void
   /** Puts parts in the place of a range, of the selection when there is none, and the cursor after them. Undo takes it back. */
   insert: (parts: Part[], range?: Range | null) => void
@@ -83,6 +87,7 @@ export interface EditorHandle {
 export function MessageEditor({
   ref,
   value,
+  draftKey,
   onChange,
   onCaret,
   placeholder,
@@ -99,6 +104,8 @@ export function MessageEditor({
 }: {
   ref?: Ref<EditorHandle>
   value: string
+  /** What the words are kept under, with which the cursor comes back when the box was gone for a while. */
+  draftKey?: string | undefined
   onChange: (value: string) => void
   /** Where the cursor is in the flat text, for "/" and "@". */
   onCaret: (place: number) => void
@@ -140,8 +147,14 @@ export function MessageEditor({
       shown.current = text
       latest.current.onChange(text)
     }
+    caret(element)
+  }
+  /** Says where the cursor is, when it is in the box. */
+  const caret = (element: HTMLElement) => {
     const at = selectionOf(element)
-    if (at) latest.current.onCaret(at.to)
+    if (!at) return
+    cursorMoved(element, at)
+    latest.current.onCaret(at.to)
   }
 
   // The text from elsewhere is drawn; the box's own is already there.
@@ -150,23 +163,30 @@ export function MessageEditor({
     if (!element || value === shown.current) return
     const focused = document.activeElement === element
     draw(element, value, look, latest.current.shownOf)
+    forgetCursor(element)
     shown.current = value
     // A drag from the words that were here, like those of another task, is copied, not moved.
     dragged.current = null
     element.toggleAttribute('data-empty', value === '')
     if (focused) selectEnd(element)
   }, [value, look])
+  // After the words are drawn, in which it has its place.
+  useCursorComesBack(box, draftKey)
 
-  // Where the cursor goes, also with the arrows and the mouse.
+  // Where the cursor goes, also with the arrows and the mouse. The browser says that it moved only a moment later, and by
+  // then a field may have taken it, like that of Search: so it is looked at when the box loses the keys, too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it only says where the cursor is
   useEffect(() => {
+    const element = box.current
     const moved = () => {
-      const element = box.current
-      if (!element?.contains(document.getSelection()?.anchorNode ?? null)) return
-      const at = selectionOf(element)
-      if (at) latest.current.onCaret(at.to)
+      if (element?.contains(document.getSelection()?.anchorNode ?? null)) caret(element)
     }
     document.addEventListener('selectionchange', moved)
-    return () => document.removeEventListener('selectionchange', moved)
+    element?.addEventListener('blur', moved)
+    return () => {
+      document.removeEventListener('selectionchange', moved)
+      element?.removeEventListener('blur', moved)
+    }
   }, [])
 
   const insert = (parts: Part[], range?: Range | null) => {
@@ -228,10 +248,7 @@ export function MessageEditor({
 
   useImperativeHandle(ref, () => ({
     focus: (end = false) => {
-      const element = box.current
-      if (!element) return
-      element.focus()
-      if (end) selectEnd(element)
+      if (box.current) giveKeys(box.current, end)
     },
     insert,
     remove: (chip) => {

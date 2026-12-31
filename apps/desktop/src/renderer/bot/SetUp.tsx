@@ -49,11 +49,14 @@ type Press = 'none' | 'runs' | 'on' | 'lost' | { why: string }
 export function SetUpBot({
   state,
   data,
+  isConnected,
   onDone,
 }: {
   state: Pick<EngineState, 'client' | 'heardBot'>
   /** All of the engine's data, with the chat of the bot itself. */
   data: EngineData
+  /** It is of the connection of now, and not still of the one before, until a new one has told what there is. */
+  isConnected: boolean
   /** The bot is on, and the user is still here: shows its chat. */
   onDone: () => void
 }) {
@@ -92,7 +95,8 @@ export function SetUpBot({
   // biome-ignore lint/correctness/useExhaustiveDependencies: with each new connection, until one can say it
   useEffect(() => looks(), [client, press])
 
-  const isOn = data.loaded && data.bot?.on === true
+  const isLoaded = data.loaded && isConnected
+  const isOn = isLoaded && data.bot?.on === true
   const ends = useEffectEvent(() => {
     if (!isOn || press === 'runs' || press === 'lost') return
     // Else it was turned on elsewhere, like in another window, and nothing is left to do here.
@@ -112,7 +116,7 @@ export function SetUpBot({
     <SetUpDialog
       {...{ client, bot, press }}
       data={known.current}
-      isLoaded={data.loaded}
+      isLoaded={isLoaded}
       onTurnOn={start}
       onChanged={() => {
         if (typeof press === 'object') setPress('none')
