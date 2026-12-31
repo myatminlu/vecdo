@@ -93,13 +93,7 @@ export function SideRow({
         )}
       </button>
       <span className={styles.actions}>
-        <CardButtons
-          title={chat.title}
-          menuOpen={menuOpen}
-          onMenu={onMenu}
-          onPutAway={onPutAway}
-          className={styles.action}
-        />
+        <CardButtons card={card} menuOpen={menuOpen} onMenu={onMenu} onPutAway={onPutAway} className={styles.action} />
       </span>
     </div>
   )

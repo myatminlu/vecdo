@@ -235,6 +235,11 @@ export function engineOf({
 
 export type PlayedEngine = ReturnType<typeof engineOf>
 
+/** The user looks at what stands there for long enough to mean what they press. The clock of the window runs on for that. */
+export const reads = () => {
+  later += MEANT_MS + 1
+}
+
 /** Until what was begun shows: what the window draws a moment later, and what waits for the next frame. */
 export const settle = (ms = 40) =>
   act(async () => {
@@ -283,7 +288,7 @@ export async function openWindow(engine: PlayedEngine) {
       }),
     /** What the user presses after they had the time to read it. */
     press: async (words: string, within?: ParentNode) => {
-      later += MEANT_MS + 1
+      reads()
       act(() => button(words, within).click())
       await act(async () => {})
     },

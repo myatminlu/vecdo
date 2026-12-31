@@ -6,7 +6,7 @@ import { PullTag } from '../parts/Pull.tsx'
 import { Dot, Icon } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf } from '../parts/task-marks.ts'
-import { isSecondHalf } from '../parts/useMeant.ts'
+import { isSecondHalf, useMeant } from '../parts/useMeant.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { cardBeside } from './keys.ts'
 import { type BoardCard, cardWords, choicesOf, sinceWords } from './plan.ts'
@@ -78,13 +78,7 @@ export function TaskCard({
         )}
       </button>
       <span className={styles.actions}>
-        <CardButtons
-          title={chat.title}
-          menuOpen={menuOpen}
-          onMenu={onMenu}
-          onPutAway={onPutAway}
-          className={styles.action}
-        />
+        <CardButtons card={card} menuOpen={menuOpen} onMenu={onMenu} onPutAway={onPutAway} className={styles.action} />
       </span>
     </div>
   )
@@ -112,30 +106,16 @@ export const Asks = ({ asks }: { asks: NonNullable<BoardCard['asks']> }) =>
 
 /** What can be done with a card besides opening it, in the place of its time while the pointer or the keys are on it. */
 export function CardButtons({
-  title,
+  card,
   menuOpen,
   onMenu,
   onPutAway,
   className,
-}: Pick<CardFacts, 'menuOpen' | 'onMenu' | 'onPutAway'> & { title: string; className: string | undefined }) {
+}: Pick<CardFacts, 'menuOpen' | 'onMenu' | 'onPutAway'> & { card: BoardCard; className: string | undefined }) {
+  const { title } = card.task.chat
   return (
     <>
-      {onPutAway && (
-        <button
-          type="button"
-          className={className}
-          title="Take it out of “Needs you”. It stays in the chat."
-          aria-label={`Take ${title} out of “Needs you”`}
-          onClick={(event) => {
-            if (isSecondHalf(event)) return
-            // This card goes, and with it what has the keyboard.
-            cardBeside(event.currentTarget)?.focus()
-            onPutAway()
-          }}
-        >
-          <Icon src={iconClose} size={12} />
-        </button>
-      )}
+      {onPutAway && <Cross card={card} onPress={onPutAway} className={className} />}
       <button
         type="button"
         className={className}
@@ -147,5 +127,32 @@ export function CardButtons({
         <Icon src={iconMore} size={14} />
       </button>
     </>
+  )
+}
+
+/**
+ * Takes what a task asks out of "Needs you", which does not come back by itself. A new question comes in over the others and
+ * moves them, so a press is only for the card that stood there when the user made up their mind.
+ */
+function Cross({ card, onPress, className }: { card: BoardCard; onPress: () => void; className: string | undefined }) {
+  const { task, asked, line, asks } = card
+  const meant = useMeant(JSON.stringify([asked, line, asks]))
+  return (
+    <span ref={meant}>
+      <button
+        type="button"
+        className={className}
+        title="Take it out of “Needs you”. It stays in the chat."
+        aria-label={`Take ${task.chat.title} out of “Needs you”`}
+        onClick={(event) => {
+          if (isSecondHalf(event)) return
+          // This card goes, and with it what has the keyboard.
+          cardBeside(event.currentTarget)?.focus()
+          onPress()
+        }}
+      >
+        <Icon src={iconClose} size={12} />
+      </button>
+    </span>
   )
 }

@@ -15,6 +15,7 @@ import {
   openWindow,
   type PlayedEngine,
   project,
+  reads,
   settle,
   taskOf,
 } from './chat-window.ts'
@@ -203,9 +204,14 @@ test('a double click puts away the one that it was for, and not the next one, wh
     engine.asked.filter(({ method }) => method === 'bot.dropLeft').map(({ params }) => params.chatId)
   /** Two quick presses at one place, each on what stands there by then, as the system counts them. */
   const twice = async (label: string, within: ParentNode | null, counts = [1, 2]) => {
+    reads()
     for (const detail of counts) {
       const [first] = all(`button[aria-label^="${label}"]`, within)
-      await act(async () => first?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail })))
+      const tell = (name: string) => new MouseEvent(name, { bubbles: true, cancelable: true, detail })
+      await act(async () => {
+        if (detail > 0) first?.dispatchEvent(tell('pointerdown'))
+        first?.dispatchEvent(tell('click'))
+      })
       await settle()
     }
   }

@@ -6,6 +6,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { DEFAULT_BOARD } from '../src/renderer/board/plan.ts'
 import { setBoardView } from '../src/renderer/board/view.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { DAY, dataOf, goal, HOUR, leftOf, NOW, over, pull, task, waits, works } from './board-tasks.ts'
 import { asking, stands } from './states.ts'
 
@@ -27,8 +28,16 @@ beforeAll(async () => {
   window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   HTMLElement.prototype.scrollIntoView ??= () => {}
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
   app = await load()
 }, 60_000)
+
+/** The user looks at what stands there for long enough to mean what they press. The clock of the window runs on for that. */
+let later = 0
+const reads = () => {
+  later += MEANT_MS + 1
+}
 
 const unmounts: (() => void)[] = []
 afterEach(() => {
@@ -164,6 +173,7 @@ test('what an ended answer asks can be taken off, and the keyboard goes on from 
     'Take First out of “Needs you”',
     'Take Second out of “Needs you”',
   ])
+  reads()
   await press(button('Take First out of “Needs you”'))
   expect(putAway).toHaveBeenCalledExactlyOnceWith('c-First', NOW - HOUR)
   expect(focused()).toBe('Second')
@@ -375,6 +385,7 @@ test('what a task asked before it went on stands there too, opens its chat and c
   await press(all('[data-card]')[0])
   expect(open).toHaveBeenCalledExactlyOnceWith('w-Login')
   expect(openStep).not.toHaveBeenCalled()
+  reads()
   await press(button('Take Login out of “Needs you”'))
   expect(putAway).toHaveBeenCalledExactlyOnceWith('c-Login', NOW - HOUR)
 })
