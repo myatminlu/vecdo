@@ -291,7 +291,8 @@ posix('a file that names more others than it looks for does not count as all of 
 })
 
 posix('a program that was on the computer before the task is only named, and never one of its own folders', () => {
-  const cwd = folder({ 'own.bin': 'a\0b' })
+  // As Vecdo makes them, because all that is below the folder of the projects counts as one of a task.
+  const cwd = join(folder({ 'shop/task/own.bin': 'a\0b' }), 'shop', 'task')
   // A file of the repository in the place of a program elsewhere: it was there, and it is no text.
   const elsewhere = fileURLToPath(new URL('../../../docs/brand/app-icon/web/icon-192.png', import.meta.url))
   const line = (path: string, since?: number) => lineFiles(`node ${path}`, { folder: cwd, folders: [cwd], since })
