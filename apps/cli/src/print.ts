@@ -594,7 +594,7 @@ export function describeAsking(settings: Settings, projects: readonly Project[])
       : `They do not ask before deleting or rewriting git history that Vecdo kept and proved first: Undo puts it back for ${BACKUP_DAYS} days. ${dim('Turn it on: vecdo ask kept on')}`,
     askBefore.unread
       ? `They ask before scripts that Vecdo cannot read first. ${dim('Turn it off: vecdo ask unread off')}`
-      : `Scripts that Vecdo cannot read first run in the data guard without asking, and with Full access are asked once for each task. ${dim('Ask every time: vecdo ask unread on')}`,
+      : `Scripts that Vecdo cannot read first run in the data guard without asking. With Full access an AI reads them first, and what that leaves is asked once for each task. ${dim('Ask every time: vecdo ask unread on')}`,
     line(askBefore.push, 'pushing to other branches, merging or deploying', 'push'),
     line(askBefore.publish, 'publishing', 'publish'),
     line(askBefore.branch, 'pushing their own branch or opening its pull request', 'branch'),

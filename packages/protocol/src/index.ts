@@ -750,7 +750,9 @@ export type DecisionCategory = z.infer<typeof DecisionCategory>
  * its own branch. `kept`: Vecdo kept first what it took away of the git history. `here`: it is data of this computer.
  * `green`: Vecdo itself merged the pull request of a task, by the Decider or while the user is not asked (`DeciderMerge`).
  * `words`: only the user decides it, and they asked for it in their own words, which stand beside it. `budget`: it spends
- * with an API key, as far as the budget that the user set for it.
+ * with an API key, as far as the budget that the user set for it. Of what the rules of Vecdo cannot read, `read`: two
+ * models of the login of its agent read all that it runs and found nothing that only the user decides, `looks`: each word
+ * of it is known to only look, and `own`: it takes away only what the same answer of its agent made on another computer.
  */
 export const PassedBy = z.enum([
   'fullPermission',
@@ -765,6 +767,9 @@ export const PassedBy = z.enum([
   'here',
   'green',
   'budget',
+  'read',
+  'looks',
+  'own',
 ])
 export type PassedBy = z.infer<typeof PassedBy>
 

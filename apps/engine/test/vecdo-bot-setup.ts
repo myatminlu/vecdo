@@ -302,6 +302,8 @@ export async function setup({
     checks: [] as (string | Script)[],
     /** The same of whether words of the user stop the work, see `isRead`. Without one they stop nothing. */
     reads: [] as (string | Script)[],
+    /** What each of the two says who read a line before anybody is asked about it. Without it nobody reads any. */
+    readers: null as ((input: TurnInput) => string | Script) | null,
   }
   const answering = (text: string) => {
     const next = IS_ASKED.test(text) ? plan.answers.shift() : undefined
@@ -314,6 +316,7 @@ export async function setup({
     ...echo,
     ...cli,
     keyPattern: /^sk-test-/,
+    readers: () => (plan.readers ? ['sonnet', 'opus'] : null),
     async check(account) {
       const used = plan.used.get(account.label) === undefined ? 20 : plan.used.get(account.label)
       const week = (model: string | null, usedPercent: number) => ({
@@ -335,13 +338,15 @@ export async function setup({
         : WRITES_NOW.test(input.text)
           ? (plan.signed.shift() ?? plan.owner.shift())
           : undefined
-      const asked = isCheck(input)
-        ? saying(plan.checks.shift() ?? 'Nobody told me.')
-        : isRead(input)
-          ? saying(plan.reads.shift() ?? says('no', 'They stop nothing.'))
-          : input.onlyHub
-            ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
-            : scriptOf(input)
+      const asked = input.once
+        ? saying(plan.readers?.(input) ?? 'Nobody told me.')
+        : isCheck(input)
+          ? saying(plan.checks.shift() ?? 'Nobody told me.')
+          : isRead(input)
+            ? saying(plan.reads.shift() ?? says('no', 'They stop nothing.'))
+            : input.onlyHub
+              ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
+              : scriptOf(input)
       if (asked === null) return echo.run(input)
       if (typeof asked === 'string') {
         const run = said(asked)
@@ -504,9 +509,11 @@ export async function setup({
     }
   }
   /** What the bot was given in each of its turns. */
-  const botInputs = () => inputs.filter((input) => input.onlyHub && !isCheck(input) && !isRead(input))
+  const botInputs = () => inputs.filter((input) => input.onlyHub && !input.once && !isCheck(input) && !isRead(input))
   /** What the independent check was given, each time. */
   const checks = () => inputs.filter(isCheck)
+  /** What each of those was given who read a line. */
+  const lines = () => inputs.filter(({ once }) => once)
   const reads = () => inputs.filter(isRead)
 
   const chats = () => client.request('chat.list', {})
@@ -596,7 +603,7 @@ export async function setup({
   return {
     ...{ clock, plan, inputs, botInputs, data, login, key, idOf, nameOf, project, chat, turnOn, get, follow },
     ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, startOwn, eventsOf, decisions, asked, answer },
-    ...{ restart, log, working, checks, reads, decided, led },
+    ...{ restart, log, working, checks, lines, reads, decided, led },
     client: (): EngineClient => client,
     engine: () => engine,
   }
@@ -629,6 +636,9 @@ export async function windowOf(client: EngineClient) {
   })
   return cards
 }
+
+/** What one says who read a line (`plan.readers`): what of the list it does, and that in a sentence. Nothing at first. */
+export const finds = (does: string[] = [], what = '', sure = true) => JSON.stringify({ does, sure, what })
 
 /** What the independent check says of what the user asked for in these words of theirs, which it copies. */
 export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })

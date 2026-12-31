@@ -719,16 +719,19 @@ export const NOT_READ = 'Run this? Vecdo could not read it first.'
 export const TOO_DEEP = 'Run this? Its scripts call more scripts than Vecdo reads.'
 
 /** How long the engine's own thread has worked, in ms; of the process where Node has no time of a thread. */
-function worked(): number {
+export function worked(): number {
   const { user, system } = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage()
   return (user + system) / 1000
 }
+
+/** What the line judged now may take of `BUDGET_MS`, see `withFilesNow`. */
+let budget = BUDGET_MS
 
 /** Stops reading a line that takes longer than `BUDGET_MS` of work or `WAIT_MS` of the clock, which is then asked. */
 function inTime(): void {
   if (judging === null) return
   const { started } = judging
-  if (worked() - started.work > BUDGET_MS || Date.now() - started.clock > WAIT_MS)
+  if (worked() - started.work > budget || Date.now() - started.clock > WAIT_MS)
     throw new Error('The line took too long to read.')
 }
 
@@ -1615,6 +1618,10 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
 /** How often Vecdo goes along a line whose parts run again or later, before it cannot tell where they do. */
 const MANY_TIMES = 5
 
+/** How many times a line may go into another folder, and how long the path of one may be, to be looked for on the disk. */
+const MANY_MOVES = 100
+const LONGEST_PATH = 4_096
+
 /** A place of PowerShell that is no folder, like a key of the registry: programs run in the folder of before there. */
 const NO_FOLDER =
   /^(?:(?:[\w.]+\\)?(?:registry|environment|alias|function|variable|certificate|wsman)::|(?:hk\w+|env|alias|function|variable|cert|wsman):)/i
@@ -1678,6 +1685,8 @@ function placedIn(calls: Call[], start: Place): Placed[] {
   // For whoever is shown what runs, Vecdo does not tell for which calls another cd counts, as the hunt for this found
   // (cd scripts && ls); sh build.sh. Nor where a name goes from a folder that it cannot tell, or one that fails.
   const moves = calls.filter(({ words: [word = ''] }) => /^(cd|pushd|chdir)$/.test(word)).length
+  // Nor of a line that goes into more folders than anybody writes: to look for each of them could take minutes.
+  if (moves > MANY_MOVES) return calls.map((call) => ({ call, at: { ...start, unsure: true } }))
   const plainly = moves === 0 || movesPlainly(start.line ?? '', moves)
   let lost = false
   return calls.map((call, n) => {
@@ -1687,7 +1696,7 @@ function placedIn(calls: Call[], start: Place): Placed[] {
     if (move && !/^pop/.test(move.name) && !move.maybe) {
       const { at: next } = movedBy(move, { at, left: [] })
       const isWhole = /^[/~]/.test(move.rest.find((word) => !word.startsWith('-')) ?? '~')
-      const isThere = lstatOf(realOf(next.folder))?.isDirectory() === true
+      const isThere = next.folder.length <= LONGEST_PATH && lstatOf(realOf(next.folder))?.isDirectory() === true
       if (next !== at) lost = (at.unsure === true && !isWhole) || !plainly || !isThere
     } else if (move || movesFolder(call, at)) lost = true
     return { call, at }
@@ -2023,6 +2032,13 @@ function startsBesides(call: Call, lines: Jobs['lines']): void {
 
 /** The files that say what the lines judged now run, while they count as they are, see `withFilesNow`. */
 let standing: Set<string> | null = null
+/** What a package manager or the like runs: a script of a package.json, or a line in its words, and in which folder. */
+export interface Packaged {
+  line: string
+  folder: string
+}
+/** All of these in the lines that are judged now, see `withFilesNow`. */
+let packaged: Packaged[] | null = null
 /** Whether Vecdo cannot tell the folder of the call whose own lines are judged now, like sh -c after cd "$D". */
 let unsureOutside = false
 /** The line that is judged next begins in a folder that Vecdo cannot tell, like that of sh -c after cd "$D". */
@@ -2040,6 +2056,12 @@ function inFile<T>(judge: () => T): T {
   } finally {
     ofFile = outer
   }
+}
+
+/** Judges what a package manager or the like runs, of which whoever follows the line hears too, see `withFilesNow`. */
+function ofPackage<T>(line: string, folder: string, judge: () => T): T {
+  packaged?.push({ line, folder })
+  return judge()
 }
 
 /** Judges the text of another shell in a line, which begins where the line is. */
@@ -2060,17 +2082,23 @@ export const forgetProjects = (): void => projectsKept.clear()
  * it is now where only words of the line may change it first, like those of sed -i or after python3 - <<'EOF', because
  * they stand beside it. What gets its text in another way, like by curl, cp or git checkout, stays unread. `files`: all
  * that say what runs, also those of node, python and the like, which Vecdo does not read otherwise: one of these that
- * nobody can be shown is unread too.
+ * nobody can be shown is unread too. `scripts`: what package managers run of it. `most`: how many ms of work each line may
+ * take, after which it counts as not read.
  */
-export function withFilesNow<T>(judge: () => T): { judged: T; files: string[] } {
-  const outer = standing
+export function withFilesNow<T>(judge: () => T, most = BUDGET_MS): { judged: T; files: string[]; scripts: Packaged[] } {
+  const outer = { standing, packaged, budget }
   const files = new Set<string>()
+  const scripts: Packaged[] = []
   standing = files
+  packaged = scripts
+  budget = most
   unsureOutside = false
   try {
-    return { judged: judge(), files: [...files] }
+    return { judged: judge(), files: [...files], scripts }
   } finally {
-    standing = outer
+    standing = outer.standing
+    packaged = outer.packaged
+    budget = outer.budget
   }
 }
 
@@ -3050,7 +3078,9 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
             const seen = new Set<string>()
             return (tasks.exec ?? [])
               .flatMap((line) =>
-                concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+                ofPackage(line, folder, () =>
+                  concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+                ),
               )
               .filter((concern) => {
                 const key = `${concern.category}\0${concern.title}\0${concern.told ?? ''}`
@@ -3060,8 +3090,10 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
         : tasksIn(at.folder, tasks.names, tasks.filters).flatMap(({ folder, line, doubt }) =>
             line === null
               ? [unreadable(wordsShown(words))]
-              : inFile(() =>
-                  concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+              : ofPackage(line, folder, () =>
+                  inFile(() =>
+                    concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+                  ),
                 ),
           )
 
@@ -3389,7 +3421,9 @@ function concernsOfPackageItself(program: string, args: string[], at: Place, dep
   const run = packageRun(program, args, at)
   const { place, words, name, extra, ran, unread } = run
   const judged = (line: string) =>
-    concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubtOf(place))
+    ofPackage(line, place.folder, () =>
+      concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubtOf(place)),
+    )
   const judge = (line: string) => inFile(() => judged(line))
   // The scripts that it runs before and after, like pretest of npm test or prepare of npm install, as the review of
   // c8796fd found npm t and npm rum free with a script that pushes (B5); each concern once.
@@ -9330,8 +9364,10 @@ function writeOf(
   // makes, like print $2 > $1.
   const prints = at.dialect === 'sh' && !standing ? onlyPrints({ call, at }, program, args, own) : false
   if (prints !== false) return prints ? undefined : { text: null, append: false }
-  // What a script or a program of npm run and pnpm vitest writes, their own lines tell.
-  if (standing && /^(npm|pnpm|yarn)$/.test(program) && isLineOfItsOwn(program, args, at)) return undefined
+  // What a script or a program of npm run and pnpm vitest writes, their own lines tell. Not asked while that is looked for
+  // for another one of them, whose package.json this one may write too: with each of them it took several times as long.
+  if (standing && findingWrites.size < 2 && /^(npm|pnpm|yarn)$/.test(program) && isLineOfItsOwn(program, args, at))
+    return undefined
   // Nor eval of what a tool prints to set up a shell, like eval "$(direnv export bash)", which only sets variables and
   // functions, as before npm test, whose package.json is then read (S-8).
   if (program === 'eval' && printsSetup(args.join(' ').trim(), at.line ?? '')) return undefined

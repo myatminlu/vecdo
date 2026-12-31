@@ -163,6 +163,9 @@ export const PASSED_WHY: Record<PassedBy, string> = {
   here: 'It is data of this computer',
   green: 'Vecdo merged it itself, as all of it was green',
   budget: 'It is within the budget that you set for the API key',
+  read: 'An AI read all that it runs, and found nothing that only you decide',
+  looks: 'It only looks',
+  own: 'It takes away only what the same task made there a moment ago',
 }
 
 /**

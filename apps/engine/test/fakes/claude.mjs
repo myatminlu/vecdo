@@ -416,7 +416,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   const pictures = Array.isArray(content) ? content.filter((block) => block.type === 'image') : []
   current = message
   lifecycle(message, 'started')
-  appendFileSync(transcript, '') // the real one keeps every message
+  // The real one keeps every message, but where it is told to keep nothing.
+  if (!args.includes('--no-session-persistence')) appendFileSync(transcript, '')
   if (existsSync(join(home, 'token-expired'))) {
     // In the data guard, as seen with Claude Code 2.1.337.
     const why = "Failed to refresh OAuth token: can't save to the Keychain. If locked, run `security unlock-keychain`."

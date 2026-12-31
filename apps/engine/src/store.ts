@@ -175,6 +175,7 @@ import {
   together,
   wasByBot,
 } from './outside-mark.ts'
+import { withoutSaid } from './reader-says.ts'
 import { notTheirs } from './reports.ts'
 import {
   accounts,
@@ -4757,7 +4758,7 @@ export class Store {
   #sameFacts(one: Decision, other: Decision): boolean {
     const factsOf = ({ id, consequence, backup }: Decision) => {
       const { parts = null, exact = null } = this.teachesOf(id) ?? {}
-      return JSON.stringify([consequence, backup ?? null, parts, exact])
+      return JSON.stringify([withoutSaid(consequence), backup ?? null, parts, exact])
     }
     return factsOf(one) === factsOf(other)
   }

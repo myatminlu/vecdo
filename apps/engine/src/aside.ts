@@ -33,11 +33,14 @@ export function allows(decision: Decision, answer: string): boolean {
 export const isUndecided = ({ bot, authority }: Pick<Decision, 'bot' | 'authority'>): boolean =>
   (bot?.why ?? null) === null && (authority?.class === 'A' || authority?.class === 'B')
 
+const REFUSED = 'Vecdo Bot did not allow it'
 /** Why something is on the list of the user that Vecdo Bot said no to: they read its reason before they allow it. */
 export function refusedByBot(why: string | null): string {
   const said = inLine(why ?? '', 300)
-  return `Vecdo Bot did not allow it${said && `: ${said}`}${/\p{P}$/u.test(said) ? '' : '.'}`
+  return `${REFUSED}${said && `: ${said}`}${/\p{P}$/u.test(said) ? '' : '.'}`
 }
+/** Whether that is why it was left to them, and not that nobody has decided it. */
+export const isRefusedByBot = (left: string | null | undefined): boolean => left?.includes(REFUSED) === true
 
 /**
  * How tasks were told to do something in another way first, for which nobody has to be asked: once in a run of their agent
