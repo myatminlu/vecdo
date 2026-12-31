@@ -194,8 +194,8 @@ test('of a line that runs something on another computer the reader is told where
   ])
 })
 
-test('the reader is told each thing of the list, and in which language it writes', () => {
+test('the reader is told each thing of the list, and to write its sentence as people speak the language of the user', () => {
   const told = readerInstructions('Burmese')
   for (const name of Object.keys(DOES)) expect(told).toContain(`- ${name}: `)
-  expect(told).toContain('in Burmese')
+  expect(told).toContain('in Burmese, as people speak it')
 })

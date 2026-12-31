@@ -87,6 +87,7 @@ const isUnasked = (does: Does, asks: Where['asks']): boolean =>
   does === 'public' ? !asks.publish : (does === 'shared' || does === 'elsewhere') && !asks.push
 
 const NOT_SHOWN = 'Vecdo could not see all that it runs'
+const CANNOT_TELL = 'Vecdo cannot tell what it does'
 /** How many of the reasons for that its agent hears, the first ones. */
 const MOST_REASONS = 4
 
@@ -102,7 +103,7 @@ export function sayOf(reading: Reading | null, seen: Pick<LineFiles, 'whole' | '
   if (its) return { ...critical(its[0], its[1], reading.sure ? undefined : 'plain'), what: reading.what, finds }
   const what = reading.what === '' ? {} : { what: reading.what }
   if (named.includes('unseen') || !reading.sure || named.some((does) => isUnasked(does, where.asks)))
-    return { does: 'untold', why: reading.what || 'Vecdo cannot tell what it does', ...what }
+    return { does: 'untold', why: reading.what || CANNOT_TELL, ...what }
   return seen.whole ? { does: 'runs' } : { ...notShown, ...what }
 }
 
@@ -181,20 +182,26 @@ export function ofBoth(first: Say, second: Say): Say {
   if (finds.length + untold.length === 0) return first
   // The worse of what they find is what the user has to hear, and it is sure only where both of them are.
   const [worst] = finds.toSorted((a, b) => rankOf(a) - rankOf(b))
+  const what =
+    fuller(finds.filter((find) => worst && rankOf(find) === rankOf(worst))) ||
+    fuller(both.map((say) => (say.does === 'runs' ? {} : say)))
   if (worst && finds.length === both.length) {
     const way = finds.find((find) => find.way)?.way
-    return way ? { ...worst, way } : worst
+    return { ...worst, what, ...(way ? { way } : {}) }
   }
-  const [one] = finds
-  if (one)
-    return one.what === ''
+  if (worst)
+    return what === ''
       ? { does: 'untold', why: 'Two who read it do not say the same of it' }
-      : { does: 'untold', why: one.what, what: one.what }
+      : { does: 'untold', why: what, what }
   // What its agent can do something about, before that somebody was away.
   return untold.find((say) => !say.away) ?? untold[0] ?? first
 }
 
 const rankOf = ({ finds: [first] }: { finds: Does[] }): number => (first ? ORDER.indexOf(first) : ORDER.length)
+
+/** The one of their sentences that says more, because of a step that the other leaves out nobody would hear. */
+const fuller = (both: readonly ({ what?: string } | null)[]): string =>
+  both.reduce((most, one) => (one?.what && one.what.length > most.length ? one.what : most), '')
 
 /** What becomes of a line. */
 export type LineFate =
@@ -234,7 +241,7 @@ export function lessOf(open: readonly Concern[], both: readonly (Reading | null)
   // Who does not want to be asked about changes elsewhere has nothing left to decide.
   if (rest.length === 0) return { does: 'runs' }
   if (!told && both.every((one) => one?.does.length === 0)) return { does: 'plainer', why: ONLY_LOOKS }
-  return { does: 'less', open: rest, what: both.find((one) => one?.what)?.what ?? '' }
+  return { does: 'less', open: rest, what: fuller(both) }
 }
 
 /**
@@ -261,7 +268,7 @@ const NONE_OF_THAT = 'Who read it found none of that'
 
 /** Why nobody can tell what a line does, where its agent can do something about it. */
 const unclearIn = (say: Exclude<Say, { does: 'runs' }>): string | null =>
-  say.does === 'untold' ? (say.away ? null : say.why) : say.way === 'plain' ? say.what : null
+  say.does === 'untold' ? (say.away ? null : say.why) : say.way === 'plain' ? say.what || CANNOT_TELL : null
 
 /**
  * What the agent is told that writes a line once more. Its line has not run, and nobody was asked. `there`: something of

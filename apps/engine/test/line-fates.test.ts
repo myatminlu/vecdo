@@ -215,6 +215,32 @@ test('no reader changes anything alone: only what both say counts', () => {
   for (const both of [ofBoth(AWAY, RUNS), ofBoth(RUNS, AWAY), ofBoth(AWAY, AWAY)]) expect(both).toEqual(AWAY)
 })
 
+test('of two who find the same the user reads the sentence that says more', () => {
+  const short = sayOf(reads(['loses'], { what: 'It deletes the emulator.' }), SEEN, PROJECT)
+  const long = sayOf(
+    reads(['loses'], { what: 'It deletes the emulator and stops the server on port 8081.' }),
+    SEEN,
+    PROJECT,
+  )
+  for (const both of [ofBoth(short, long), ofBoth(long, short)])
+    expect(both).toMatchObject({ kind: 'unkept', what: 'It deletes the emulator and stops the server on port 8081.' })
+  // The worse of what they find goes before that, however much the other one says.
+  for (const both of [ofBoth(FINDS, long), ofBoth(long, FINDS)])
+    expect(both).toMatchObject({ kind: 'deploy', what: 'It deploys the shop.' })
+})
+
+test('where one of them wrote no sentence, that of the other one is what the user reads', () => {
+  const silent = (does: Does, sure = true) => sayOf(reads([does], { what: '', sure }), SEEN, PROJECT)
+  for (const both of [ofBoth(silent('rights'), FINDS), ofBoth(FINDS, silent('rights'))])
+    expect(both).toMatchObject({ does: 'critical', kind: 'outside', what: 'It deploys the shop.' })
+  for (const both of [ofBoth(silent('loses'), UNTOLD), ofBoth(UNTOLD, silent('loses'))])
+    expect(both).toEqual({ does: 'untold', why: 'It runs what a server sends.', what: 'It runs what a server sends.' })
+  // Where neither wrote one its agent hears so all the same, and never an empty reason.
+  const none = ofBoth(silent('loses', false), silent('elsewhere'))
+  expect(none).toMatchObject({ does: 'critical', way: 'plain', what: '' })
+  expect(together([UNREAD], none, false)).toEqual({ does: 'plainer', why: 'Vecdo cannot tell what it does' })
+})
+
 test('an agent that writes a line once more hears why, and that nothing has run', () => {
   const words = plainerWords({ why: 'It may deploy the shop.' })
   expect(words).toContain('Nothing of this has run yet, and nobody was asked. It may deploy the shop. Write it')
