@@ -73,6 +73,7 @@ import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
 import { readItself } from './own-files.ts'
 import { addedIn } from './reports.ts'
+import { staysTheirs } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { askedIn } from './wakes.ts'
 
@@ -491,7 +492,7 @@ export class Decider {
       before,
       this.#lessons(turn.chatId),
       this.#style(),
-      this.#mayMerge(),
+      this.#mayMerge(turn.chatId),
       pictureAt ?? undefined,
     )
     // The pictures of the choices, as the user sees them, so that the model sees them too.
@@ -517,9 +518,10 @@ export class Decider {
     // The agent marked the option it recommends; the Decider found its answer on its own.
     const recommended = decision.options.find(({ label }) => /\(recommended\)/i.test(label))?.label
     const agrees = recommended !== undefined && sameAnswer(answer, recommended, decision) === true
-    let left = mode === 'on' ? this.#leftToUser(topic, read.confidence, trace.evidence, sure, read.leave) : null
+    const leave = read.leave ?? this.#keptMerge(turn, topic, read.merges)
+    let left = mode === 'on' ? this.#leftToUser(topic, read.confidence, trace.evidence, sure, leave) : null
     const byAgreement =
-      left !== null && !read.leave && agrees && this.#agreesEnough(topic, read.confidence, trace.evidence, sure)
+      left !== null && !leave && agrees && this.#agreesEnough(topic, read.confidence, trace.evidence, sure)
     if (byAgreement) left = null
     // Something big is questioned first, or everything when it thinks deeply, and what the council leaves open goes
     // to the user.
@@ -539,7 +541,7 @@ export class Decider {
     let decides = mode === 'on' && left === null && this.#store.getDecision(decision.id).status === 'waiting'
     // A merge it decided, as the user allowed: the engine verifies everything first, and merges only when all is green.
     let merged: Merged = { kind: 'other' }
-    if (decides && topic === 'merge' && read.merges && this.#store.getSettings().decider.merge) {
+    if (decides && topic === 'merge' && read.merges && this.#mayMerge(turn.chatId)) {
       const still = () =>
         this.#store.getDecision(decision.id).status === 'waiting' ? null : 'The question was answered meanwhile.'
       merged = await this.#merge(turn, id, 'question', still)
@@ -594,7 +596,7 @@ export class Decider {
       withoutSecrets(ended.result ?? ''),
       this.#lessons(ended.chatId),
       this.#style(),
-      this.#mayMerge(),
+      this.#mayMerge(ended.chatId),
       points.map(withoutSecrets),
       earlier,
     )
@@ -610,14 +612,15 @@ export class Decider {
       this.#store.changeDeciderRun(id, { status: 'skipped', leftToUser: 'The agent asked nothing.', items: [] })
       return
     }
-    const verifies = this.#store.getSettings().decider.merge
+    const verifies = this.#mayMerge(ended.chatId)
     /** The places of those that were left to the user before, and are shown to them already. */
     const shown = new Set<number>()
     let items: DeciderItem[] = read.map(({ merges, point, again, ...item }, n) => {
       const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
       const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
       const named = point === null ? null : (points[point - 1] ?? null)
-      let left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, item.leave) : null
+      const leave = item.leave ?? this.#keptMerge(ended, topic, merges)
+      let left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, leave) : null
       // What was left to the user stays theirs however often and in whatever words it is asked. What it answered is not
       // answered again where nothing was done since, but for a merge, which the engine verifies anew each time.
       const before =
@@ -657,7 +660,7 @@ export class Decider {
     const merging = items.findIndex(
       (item, n) => mode === 'on' && item.leftToUser === null && item.topic === 'merge' && read[n]?.merges === true,
     )
-    if (merging >= 0 && this.#store.getSettings().decider.merge) {
+    if (merging >= 0 && verifies) {
       const still = () => {
         const latest = this.#store.getChat(ended.chatId).lastTurn
         return latest?.id === ended.id && latest.status !== 'running'
@@ -878,9 +881,15 @@ export class Decider {
     return confidence >= Math.min(sure, AGREED_SURE)
   }
 
-  /** Whether the user allowed it to merge the pull request of a task into the main branch. */
-  #mayMerge(): boolean {
-    return this.#merging !== null && this.#store.getSettings().decider.merge
+  /** Whether the user allowed it to merge the pull request of this task into the main branch. */
+  #mayMerge(chatId: string): boolean {
+    if (this.#merging === null || !this.#store.getSettings().decider.merge) return false
+    return staysTheirs(this.#store, chatId, ['merge']) === null
+  }
+
+  /** Why a merge is not its own to decide, whatever it is sure of: the user keeps it for themselves there. */
+  #keptMerge({ chatId }: Pick<Turn, 'chatId'>, topic: DeciderTopic, merges: boolean): string | null {
+    return topic === 'merge' || merges ? staysTheirs(this.#store, chatId, ['merge']) : null
   }
 
   /** What the user taught the Decider for the project of a chat, the newest first, without passwords and keys. */

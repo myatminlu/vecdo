@@ -13,6 +13,15 @@ const fail = (message) => {
   process.stderr.write(`${message}\n`)
   process.exit(1)
 }
+/**
+ * Keeps what this call changed. Another call that reads the plan at this moment finds all of the old one or all of this.
+ * `renameOver` is loaded only here, because that takes as long as a whole call, and few of them change anything.
+ */
+const keep = async () => {
+  const { renameOver } = await import('../../src/own-files.ts')
+  writeFileSync(`${planFile}.${process.pid}`, JSON.stringify(plan))
+  renameOver(`${planFile}.${process.pid}`, planFile)
+}
 const idIn = (path, pattern) => pattern.exec(path)?.[1] ?? ''
 const git = (...words) => execFileSync('git', ['-C', plan.repository, ...words], { encoding: 'utf8' }).trimEnd()
 const main = plan.defaultBranch ?? 'main'
@@ -85,6 +94,11 @@ function said(path) {
   if (what === 'actions/permissions/workflow') return 'read'
   const [, branch] = /^activity\?ref=refs%2Fheads%2F([^&]+)&activity_type=branch_creation/.exec(what) ?? []
   if (branch) return plan.made?.[decodeURIComponent(branch)] ?? []
+  const [, pushedTo] = /^activity\?ref=refs%2Fheads%2F([^&]+)&per_page/.exec(what) ?? []
+  if (pushedTo) {
+    const known = plan.pushes?.[decodeURIComponent(pushedTo)]
+    return known ?? [{ timestamp: '2026-12-24T09:00:00Z', after: pullOf(decodeURIComponent(pushedTo))?.headRefOid }]
+  }
   const [, number] = /^pulls\/(\d+)$/.exec(what) ?? []
   if (number) return asks('.created_at') ? pullOf(number)?.createdAt : { created_at: pullOf(number)?.createdAt }
   const [, ref] = /^commits\/([^/?]+)$/.exec(what) ?? []
@@ -95,6 +109,13 @@ function said(path) {
   if (what.startsWith('hooks?')) return plan.hooks === null ? undefined : (plan.hooks ?? 0)
   if (what.startsWith('keys?')) return plan.keys ?? 0
   if (what.startsWith('deployments?')) return plan.deployments ?? []
+  if (from && args[args.indexOf('--jq') + 1].startsWith('[.commits[]')) {
+    const lines = git('log', '--reverse', '--format=%H%x09%P%x09%s', `${from}..${to}`).split('\n').filter(Boolean)
+    return lines.map((line) => {
+      const [sha, parents, title] = line.split('\t')
+      return { sha, title, parents: parents.split(' ').filter(Boolean) }
+    })
+  }
   if (from) {
     const commit = git('merge-base', from, to)
     const tip = git('rev-parse', to)
@@ -141,7 +162,7 @@ if (group === 'api' && verb === 'graphql') {
   if (pr.mergesAfter) {
     pr.mergesAfter--
     if (pr.mergesAfter === 0) pr.state = 'MERGED'
-    writeFileSync(planFile, JSON.stringify(plan))
+    await keep()
   }
   say(pr)
 } else if (group === 'pr' && verb === 'merge') {
@@ -160,6 +181,6 @@ if (group === 'api' && verb === 'graphql') {
   if (plan.mergesAfter) pr.mergesAfter = plan.mergesAfter
   else pr.state = 'MERGED'
   if (plan.mergesInto) pr.baseRefName = plan.mergesInto
-  writeFileSync(planFile, JSON.stringify(plan))
+  await keep()
   if (plan.answerLost) fail('unexpected end of JSON input')
 } else fail(`gh: no answer for ${args.join(' ')}`)

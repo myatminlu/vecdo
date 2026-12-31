@@ -25,6 +25,9 @@ export function quoteOfBlock(block: Block, chatId: string): Quote | null {
     const text = shownOf(block.text, block.chips ?? []).trim()
     return { chatId, seq: Number(block.key), who: block.by ?? 'user', at: block.at, text: text.slice(0, SHOWN) }
   }
+  // What Vecdo showed as left out, or the words of it that were selected.
+  if (block.type === 'steps')
+    return { chatId, seq: block.seq, who: 'vecdo', at: block.at, text: block.text.slice(0, SHOWN) }
   if (block.type === 'member' && (block.line.kind === 'said' || block.line.kind === 'to')) {
     const { line } = block
     const text = line.kind === 'said' ? wordsOfAnswer(line.text) : line.text
@@ -66,7 +69,9 @@ export function placeOf(quote: Pick<Quote, 'chatId' | 'seq'>, blocks: Block[], c
     const said = blocks.filter(
       (block) => (block.type === 'user' && !block.woke && !block.letDo) || block.type === 'text',
     )
-    const exact = said.find(({ key }) => Number(key) === quote.seq)
+    const exact = [...said, ...blocks.filter(({ type }) => type === 'steps')].find(
+      ({ key }) => Number(key) === quote.seq,
+    )
     return (exact ?? said.findLast(({ key }) => Number(key) < quote.seq))?.key ?? null
   }
   const lines = blocks.flatMap((block) =>

@@ -8,7 +8,7 @@ import { dayLabel } from './plan.ts'
 // here, so that tests can check it.
 
 /** What the chat and the log both know of one step. */
-export type DoneStep = Pick<Passed, 'id' | 'category' | 'title' | 'detail' | 'by' | 'unread' | 'words'> & {
+export type DoneStep = Pick<Passed, 'id' | 'category' | 'title' | 'detail' | 'by' | 'unread' | 'words' | 'wordsTo'> & {
   folder?: string | null | undefined
   backupId?: string | null | undefined
 }
@@ -18,12 +18,11 @@ export const doneTitle = asideTitle
 
 /** Why nobody was asked, where it ran when that is not the folder of its task, and what Vecdo could not see. */
 export const doneFacts = ({
-  by,
-  words,
   unread,
   folder,
-}: Pick<DoneStep, 'by' | 'words' | 'unread' | 'folder'>): string =>
-  [passedWhy({ by, words }), folder ? `ran in ${folder}` : '', unread ? 'Vecdo could not read all of it first' : '']
+  ...why
+}: Pick<DoneStep, 'by' | 'words' | 'wordsTo' | 'unread' | 'folder'>): string =>
+  [passedWhy(why), folder ? `ran in ${folder}` : '', unread ? 'Vecdo could not read all of it first' : '']
     .filter(Boolean)
     .join(' · ')
 

@@ -7,6 +7,7 @@ import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, logoColour, Toggle } from '../parts/parts.tsx'
+import { FullAccessEverywhere } from '../permission/FullAccess.tsx'
 import { PermissionHere, Risk, TurnOn, Ways } from '../permission/FullPermission.tsx'
 import { OwnWordRow } from '../permission/OwnWordRow.tsx'
 import { beganWords, knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
@@ -652,21 +653,22 @@ function AskMeFirst({ ask, change }: { ask: Settings['askBefore']; change: (chan
 
 /** What agents do while nothing of it is asked: the risk first, then what is done, left out and never done. */
 function WithFullPermission({
-  ask,
+  settings,
   projects,
   change,
 }: {
-  ask: Settings['askBefore']
+  settings: Settings
   projects: readonly Project[]
   change: (changes: Partial<Settings>) => void
 }) {
   const here = useContext(PermissionHere)
+  const { askBefore: ask, fullAccess } = settings
   return (
     <>
       <SettingsHeading title="The risk" />
-      <Risk projects={projects} />
+      <Risk projects={projects} fullAccess={fullAccess} />
       <SettingsHeading title="What happens" />
-      <Groups groups={withFullPermission(ask)} />
+      <Groups groups={withFullPermission(ask, fullAccess)} />
       <SettingsList>
         <SettingsRow
           name="Push to main, merge and deploy only when I ask for it"
@@ -789,11 +791,12 @@ export function WhenToAskPage({
           />
         )}
         {full ? (
-          <WithFullPermission ask={ask} projects={projects} change={change} />
+          <WithFullPermission settings={settings} projects={projects} change={change} />
         ) : (
           <AskMeFirst ask={ask} change={change} />
         )}
         {knows && <InOneProject settings={settings} projects={projects} />}
+        <FullAccessEverywhere client={state.client} settings={settings} projects={projects} />
         <SettingsHeading title="Questions about the work" />
         <SettingsList>
           <SettingsRow

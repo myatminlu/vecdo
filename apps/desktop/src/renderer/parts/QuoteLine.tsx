@@ -1,4 +1,5 @@
 import { type Quote, quotedWho, quoteLine } from '@vecdo/protocol'
+import type { ReactNode } from 'react'
 import iconRemove from '../assets/icon-close-12.svg'
 import { sentAt } from '../task/transcript.ts'
 import { Icon } from './parts.tsx'
@@ -11,19 +12,26 @@ import styles from './QuoteLine.module.css'
 export function QuoteLine({
   quote,
   agent,
+  mark,
+  who = quotedWho(quote, agent),
   onOpen,
   onRemove,
 }: {
   quote: Quote
   /** What the agent of this chat is called, like Vecdo Bot in its own chat. */
   agent?: string | undefined
+  /** An icon before who said it, where the quote is more than that. */
+  mark?: ReactNode
+  /** Who said it, where that needs more words, like to whom. */
+  who?: string
   onOpen?: (() => void) | undefined
   onRemove?: () => void
 }) {
   const words = (
     <span className={styles.words}>
       <span className={styles.who}>
-        {quotedWho(quote, agent)} · {sentAt(quote.at)}
+        {mark}
+        {who} · {sentAt(quote.at)}
       </span>
       <span className={styles.text}>{quoteLine(quote.text)}</span>
     </span>

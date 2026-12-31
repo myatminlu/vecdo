@@ -61,6 +61,7 @@ import type { Service } from './service.ts'
 import type { Asker } from './sign-ins.ts'
 import type { SkillInstaller } from './skill-install.ts'
 import type { Skills } from './skills.ts'
+import { webProjects } from './stays-yours.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
@@ -422,6 +423,7 @@ class Connection implements Viewer, Speaker {
       'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
       'project.hide': ({ id, hidden }) => store.hideProject(id, hidden),
       'project.access': ({ id, access }) => store.setProjectAccess(id, access),
+      'project.frontends': async () => (await webProjects(store)).map(({ projectId, by }) => ({ projectId, by })),
       'project.fullPermission': ({ project, on }) => {
         const changed = store.setFullPermission(project, on)
         decisions.judgeAgain()

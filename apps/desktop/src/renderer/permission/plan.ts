@@ -1,4 +1,11 @@
-import { ASK_ME_FIRST, FULL_PERMISSION, hasFullPermission, type Project, type Settings } from '@vecdo/protocol'
+import {
+  ASK_ME_FIRST,
+  FULL_PERMISSION,
+  hasFullPermission,
+  type Project,
+  type Settings,
+  staysList,
+} from '@vecdo/protocol'
 import type { EngineData } from '../state/engine-state.ts'
 
 // Where the app shows full permission, and what each place says of a project, as the owner decided on 2026-12-25. The
@@ -78,28 +85,45 @@ export function wordsFor(
 export const withOwnWord = (projects: readonly Project[]): Project[] =>
   projects.filter((project) => project.computer || ownWordOf(project) !== 'settings')
 
+/** Of what agents do with Full access: that some of it stays the user's own. Empty where nothing does. */
+const butYours = (settings: Pick<Settings, 'fullAccess'> | null): string =>
+  staysList(settings?.fullAccess, null) && ', but for what stays yours in Settings › When to ask'
+
 /** What full permission says of a project on its page. */
-export function detailOf(settings: Pick<Settings, 'fullPermission'>, project: Project): string {
+export function detailOf(settings: Pick<Settings, 'fullPermission' | 'fullAccess'>, project: Project): string {
   if (!hasFullPermission(settings, project))
     return project.computer
       ? 'Its agents stop and ask you before they change or delete something. What is deleted here is yours and not a task’s, so it is off unless you turn it on here.'
       : 'Its agents stop and ask you before what cannot be undone.'
   return project.access === 'full'
-    ? 'Its agents never stop for a permission. It has Full access as well, so no data guard holds them, and they also merge, deploy and publish. Deleting what Vecdo cannot keep first, passwords and money are left out.'
+    ? `Its agents never stop for a permission. It has Full access as well, so no data guard holds them, and they also merge, deploy and publish${butYours(settings)}. Deleting what Vecdo cannot keep first, passwords and money are left out.`
     : 'Its agents never stop for a permission. What cannot be undone they do only when you asked for it in your own words. They work in the data guard.'
 }
 
-/** What Full access means of a project: no data guard, whether its agents stop for a permission or not. */
-export function fullAccessIs(settings: Pick<Settings, 'fullPermission'> | null, project: Project): string {
+/**
+ * What Full access means of a project: no data guard, whether its agents stop for a permission or not. Where every project
+ * has it, this one says so, and that turning it off here leaves out this one alone.
+ */
+export function fullAccessIs(
+  settings: Pick<Settings, 'fullPermission' | 'fullAccess'> | null,
+  project: Project,
+): string {
   const { computer } = project
+  const all = settings?.fullAccess?.all === true && !computer
   if (project.access === 'full') {
     const work = computer
       ? 'Its agents work without the data guard, as in your own terminal: they change what you ask for without asking first.'
       : 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal.'
-    return hasFullPermission(settings, project)
-      ? `${work} They also merge, deploy and publish. With full permission nothing is asked either: Vecdo keeps first what it can, and deleting the rest, passwords and money are left out.`
-      : `${work} Deleting ${computer ? 'something' : 'data'}, rewriting git history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are still asked.`
+    const but = butYours(settings)
+    const says = hasFullPermission(settings, project)
+      ? `${work} They also merge, deploy and publish${but}. With full permission nothing is asked either: Vecdo keeps first what it can, and deleting the rest, passwords and money are left out.`
+      : `${work} Deleting ${computer ? 'something' : 'data'}, rewriting git history that Vecdo could not keep first, spending money${but ? ', showing passwords, keys or tokens, and what stays yours in Settings › When to ask' : ' and showing passwords, keys or tokens'} are still asked.`
+    return all
+      ? `Every project has it, as you set it in Settings › When to ask. Off: only this one is left out. ${says}`
+      : says
   }
+  if (all)
+    return 'You left this project out: its agents work in the data guard, while every other project has Full access. On: as in your own terminal, without the guard.'
   if (hasFullPermission(settings, project))
     return computer
       ? 'Off: agents read everything, and the data guard keeps them from changing what is not in their own folder. On: as in your own terminal, without the guard.'
@@ -117,10 +141,11 @@ export const onComputerWords = (settings: Pick<Settings, 'fullPermission'> | nul
 
 /**
  * What agents do with it, in the groups of Settings › When to ask. `ask`: what the user does not want to be asked about
- * either way is not left out, but done, so it does not stand there.
+ * either way is not left out, but done, so it does not stand there. `fullAccess`: what stays their own all the same.
  */
 export const withFullPermission = (
   ask: Pick<Settings['askBefore'], 'push' | 'publish'>,
+  fullAccess?: Settings['fullAccess'],
 ): { look: 'done' | 'words' | 'left' | 'never'; title: string; items: string[] }[] => [
   {
     look: 'done',
@@ -136,7 +161,7 @@ export const withFullPermission = (
   },
   {
     look: 'words',
-    title: 'Only when you asked for it in your own words, else left out and told at the end',
+    title: 'Only when you asked for it in your own words, else left out and shown to you once',
     items: [
       ...(ask.push
         ? [
@@ -145,6 +170,9 @@ export const withFullPermission = (
           ]
         : []),
       ...(ask.publish ? ['Publishing and releasing.'] : []),
+      ...(staysList(fullAccess, null)
+        ? [`What you keep for yourself, also with Full access: ${staysList(fullAccess, null)}.`]
+        : []),
       'Deleting what Vecdo cannot keep first, like a database elsewhere or a repository on GitHub.',
       'Tools that delete, publish or send, as their name or their server says, and buttons on sites that say so, like “Merge pull request”.',
     ],

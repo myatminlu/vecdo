@@ -1,11 +1,12 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { fateOfLine } from '../src/full-permission.ts'
 import { wayWords } from '../src/instructions.ts'
-import { asShellsRead, doneThere, doneWith } from '../src/over-there.ts'
+import { asShellsRead, doneThere, doneWith, isDataFile, isDataName } from '../src/over-there.ts'
 import { type Concern, concernsOf } from '../src/policy.ts'
+import { saysSecret } from '../src/secret-paths.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What a command does on another computer, as the owner asked on 2026-12-29, after 48 steps were refused in one day:
@@ -371,6 +372,209 @@ test('an agent hears how the same needs nobody, where it may', () => {
     'scp dist/app.js shop-1:/var/www/',
   ])
     expect(words(line), line).toBeNull()
+})
+
+test('their own words may ask for a copy of one file as it stands, and for nothing else that has a better way', () => {
+  const elsewhere = realpathSync(temporaryFolder())
+  for (const name of ['folder.gz', 'dumps', '.hidden']) mkdirSync(join(folder, name))
+  mkdirSync(join(elsewhere, 'deep'))
+  for (const name of ['a.gz', 'dumps/a.gz', '.hidden/a.gz']) writeFileSync(join(folder, name), 'data')
+  for (const name of ['a.gz', 'deep/a.gz', 'b.gz']) writeFileSync(join(elsewhere, name), 'not of the task')
+  linkSync(join(elsewhere, 'b.gz'), join(folder, 'hard.gz'))
+  const sent = (line: string) => asked(line).flatMap(({ sends }) => sends ?? [])
+  const mayAsk = (line: string) => sent(line).length > 0
+  const to = 'shop-1:/srv/backups/'
+  // By its whole path, so that no other file is taken for it that is called the same.
+  for (const [line, file] of [
+    [`scp a.gz ${to}`, 'a.gz'],
+    [`scp not-there-yet.gz ${to}b.gz`, 'not-there-yet.gz'],
+    [`scp ~/a.gz ${to}`, join(homedir(), 'a.gz')],
+    [`scp -Cp -P 2222 -i ~/.ssh/id_ed25519 ./a.gz ${to}`, 'a.gz'],
+    [`rsync -vz --progress a.gz ${to}`, 'a.gz'],
+    [`scp dumps/a.gz ${to}`, 'dumps/a.gz'],
+    [`cd dumps && scp a.gz ${to}`, 'dumps/a.gz'],
+    [`cd dumps && scp ../a.gz ${to}`, 'a.gz'],
+    [`scp monkeys-by-passenger.sql ${to}`, 'monkeys-by-passenger.sql'],
+  ] as const)
+    expect(sent(line), line).toEqual([resolve(folder, file)])
+  // Behind a link nobody sees which file goes, also of a folder on the way to it, and where a shell goes back from one.
+  const links = process.platform === 'win32' ? [] : ['link.gz', 'd/a.gz', 'd/deep/a.gz', 'e/../a.gz']
+  if (links.length > 0) {
+    symlinkSync(join(elsewhere, 'a.gz'), join(folder, 'link.gz'))
+    symlinkSync(elsewhere, join(folder, 'd'))
+    symlinkSync(join(elsewhere, 'deep'), join(folder, 'e'))
+    for (const [from, file] of [
+      ...[['d', 'a.gz'] as const, ['d/deep', 'a.gz'] as const, ['e', '../a.gz'] as const, ['e/..', 'a.gz'] as const],
+      ...[['-P e/..', 'a.gz'] as const, ['-P e', '../a.gz'] as const, ['dumps && cd ../e/..', 'a.gz'] as const],
+    ])
+      expect(mayAsk(`cd ${from} && scp ${file} ${to}`), `${from} ${file}`).toBe(false)
+  }
+  for (const line of [
+    // Passwords and keys, and where there may be some that nobody sees.
+    ...['.env', '.env.local', '~/.ssh/id_rsa', '~/.aws/credentials'].map((file) => `scp ${file} ${to}`),
+    ...['server.pem', 'prod-key.json', 'apiKey.txt', 'db_passwords.csv', 'keys/prod.json', 'team.kdbx'].map(
+      (file) => `scp ${file} ${to}`,
+    ),
+    // Settings and what tools keep, in which there often is one, and what is no data by what it is called.
+    ...['.npmrc', '.git/config', '.hidden/a.gz', 'terraform.tfstate', 'terraform.tfstate.backup', 'npmrc.gz'].map(
+      (file) => `scp ${file} ${to}`,
+    ),
+    ...['wp-config.php.bak', 'config.json', 'docker-compose.yml.gz', 'service-account.json', 'rootkey.csv'].map(
+      (file) => `scp ${file} ${to}`,
+    ),
+    ...['KEYs.csv', 'DB_KEYs.csv', 'CREDs.csv', 'CERTs.csv', 'CONFig.gz', 'keyS/a.csv', 'cReds.csv'].map(
+      (file) => `scp ${file} ${to}`,
+    ),
+    ...['session.csv', 'private/a.gz', 'webhooks/a.csv', 'my.cnf.gz', 'kubeconf.gz', 'စကားဝှက်.csv'].map(
+      (file) => `scp ${file} ${to}`,
+    ),
+    ...['notes.txt', 'server.log', 'setup.sh', 'a.gz.sh', 'README'].map((file) => `scp ${file} ${to}`),
+    ...['folder.gz', '.', '..', 'dumps/', '*.gz', 'a?.gz', '{a,.env}', '"$FILE"', '$(ls)', ...links].map(
+      (file) => `scp ${file} ${to}`,
+    ),
+    // A file with another name elsewhere, and whatever a shell reads otherwise than it looks.
+    ...['hard.gz', '"~/a.gz"', "'~'/a.gz", '=a.gz', '^a.gz'].map((file) => `scp ${file} ${to}`),
+    // What lies in a file is nowhere, and no file that comes later, on each system.
+    ...['a.gz/b.gz', 'a.gz/dumps/b.gz', 'dumps/a.gz/b.gz'].map((file) => `scp ${file} ${to}`),
+    `cd a.gz && scp b.gz ${to}`,
+    ...[`cd .hidden && scp a.gz ${to}`, `cd .git && scp config ${to}`],
+    ...[`cd - && scp a.gz ${to}`, `cd && scp a.gz ${to}`, `CDPATH=/tmp cd dumps && scp a.gz ${to}`],
+    ...[`cd "$X" && scp a.gz ${to}`, `cd nowhere; scp a.gz ${to}`, `pushd dumps && scp a.gz ${to}`],
+    ...[`scp -r a.gz ${to}`, `rsync -a a.gz ${to}`, `rsync --files-from=list a.gz ${to}`, `scp a.gz .env ${to}`],
+    // What these programs can do besides, or start.
+    ...['-S ./way', '-F ./settings', '-o ProxyCommand=./way', '-J evil.example', '-D ./way'].map(
+      (option) => `scp ${option} a.gz ${to}`,
+    ),
+    ...["-e './way'", '--rsh=./way', '--rsync-path=./way', '--delete', '--remove-source-files'].map(
+      (option) => `rsync ${option} a.gz ${to}`,
+    ),
+    `RSYNC_RSH=./way rsync a.gz ${to}`,
+    // What takes a word after it with scp takes none with rsync, which sends that word too.
+    ...['-P server.pem', '-P 22', '-i ~/.ssh/id_ed25519', '-l b.gz'].map((more) => `rsync ${more} a.gz ${to}`),
+    ...[`scp -P a.gz ${to}`, `scp -i a.gz ${to}`, `scp a.gz -C ${to}`, `scp ~bob/a.gz ${to}`, `scp ~ ${to}`],
+    `scp other:/srv/a.gz ${to}`,
+    // Whatever else is in the line.
+    ...[`scp a.gz ${to} && ls`, `ls; scp a.gz ${to}`, `scp a.gz ${to} | sh`, `scp a.gz ${to} & ls`],
+    ...[`scp a.gz ${to}$(ls)`, `for f in a b; do scp a.gz ${to}; done`, `sh -c 'scp a.gz ${to}'`],
+    // What may be done in a better way too, and stays as it was.
+    `${over('cat > /srv/backups/a.sql.gz')} < a.sql.gz`,
+    'ssh shop-1 "ls $(cat list.txt)"',
+  ])
+    expect(mayAsk(line), line).toBe(false)
+  // Where a line runs its CLI does not always say, like after a cd of an earlier one: only a whole path is one file then.
+  const lost = (line: string) => concernsOf(line, folder, null).flatMap(({ sends }) => sends ?? [])
+  const whole = join(folder, 'a.gz').replaceAll('\\', '/')
+  for (const line of [`scp a.gz ${to}`, `scp ./a.gz ${to}`, `cd dumps && scp a.gz ${to}`]) {
+    expect(lost(line), line).toEqual([])
+    expect(concernsOf(line, folder, null).map(({ title }) => title)).toEqual(asked(line).map(({ title }) => title))
+  }
+  expect(lost(`scp ~/a.gz ${to}`)).toEqual([join(homedir(), 'a.gz')])
+  if (process.platform !== 'win32')
+    for (const line of [`scp ${whole} ${to}`, `cd ${folder} && scp a.gz ${to}`]) expect(lost(line)).toEqual([whole])
+})
+
+test.runIf(process.platform === 'win32')(
+  'on Windows a copy sends the file that Git Bash finds, and nothing where only that shell knows it',
+  () => {
+    for (const name of ['dumps', 'other']) mkdirSync(join(folder, name))
+    for (const name of ['a.gz', 'dumps/a.gz']) writeFileSync(join(folder, name), 'data')
+    linkSync(join(folder, 'dumps/a.gz'), join(folder, 'hard.gz'))
+    const sent = (line: string, dialect?: 'powershell') =>
+      concernsOf(line, folder, null, 0, false, dialect).flatMap(({ sends }) => sends ?? [])
+    const inBash = folder.replaceAll('\\', '/').replace(/^([A-Z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+    const to = 'shop-1:/srv/backups/'
+    for (const line of [
+      `scp ${inBash}/a.gz ${to}`,
+      `cd ${inBash} && scp a.gz ${to}`,
+      `cd ${inBash}/dumps && scp ../a.gz ${to}`,
+    ])
+      expect(sent(line), line).toEqual([join(folder, 'a.gz')])
+    // The same file under another name, and /tmp, which is a folder of Git Bash and none of the drive.
+    for (const line of [
+      `scp ${inBash}/hard.gz ${to}`,
+      `cd ${inBash} && scp hard.gz ${to}`,
+      `scp ${inBash}/a.gz/b.gz ${to}`,
+    ])
+      expect(sent(line), line).toEqual([])
+    for (const line of [`scp /tmp/a.gz ${to}`, `cd /tmp && scp a.gz ${to}`]) expect(sent(line), line).toEqual([])
+    // PowerShell knows no such folder of a drive.
+    expect(sent(`scp ${inBash}/a.gz ${to}`, 'powershell')).not.toContain(join(folder, 'a.gz'))
+  },
+)
+
+test('a file has only data by what it is called, also when it is packed', () => {
+  for (const name of [
+    ...['backup.dump', 'shop.sql', 'shop.sql.gz', 'orders.csv', '2026-12-30.gz', 'shop.bak', 'site.tar.gz', 'site.tgz'],
+    ...['shop.sqlite3', 'a.sql.bak', 'photo.JPG', 'dump.rdb', 'files.7z', 'shop.v2.sql.zst'],
+  ])
+    expect(isDataFile(name), name).toBe(true)
+  for (const name of [
+    ...['terraform.tfstate', 'terraform.tfstate.backup', 'config.json', 'site.yml.bak', 'server.pem', 'id_ed25519'],
+    ...['notes.txt', 'server.log', 'setup.sh', 'app.js.gz', 'README', '', 'dump', 'sql', `${'a'.repeat(300)}.sql`],
+  ])
+    expect(isDataFile(name), name).toBe(false)
+})
+
+test('a copy that goes by itself and one that somebody asked for go by the same names', () => {
+  for (const name of ['shop.sql.gz', 'orders.csv', 'site.tar.gz', 'photo.JPG', '2026-12-30.gz', 'shop.sql.gz.sha256'])
+    expect(isDataName(name) && !saysSecret(name), name).toBe(true)
+  for (const name of [
+    'notes.txt',
+    'notes.txt.gz',
+    'app.log.zst',
+    'a.json.bak',
+    'site.yml.backup',
+    'setup.sh.gz',
+    'README',
+  ])
+    expect(isDataName(name), name).toBe(false)
+  for (const name of [
+    ...[
+      'private',
+      'myPrivateKeys',
+      'wallets',
+      'gnupg',
+      'kubeconf',
+      'confs',
+      'pypirc',
+      'yarnrc',
+      'gitrc',
+      'prod.tfvars',
+    ],
+    ...['my.cnf', 'id_rsa', 'db-pass', 'awsCreds', 'license-key', 'deployKeys', 'htpasswd', 'env', 'settings'],
+  ])
+    expect(saysSecret(name), name).toBe(true)
+  for (const name of ['monkeys-by-passenger', 'orders', 'shop-2026', 'privateer', 'compass'])
+    expect(saysSecret(name), name).toBe(false)
+})
+
+test('a name says that it is of passwords, keys or settings however large and small letters stand in it', () => {
+  const words = `pass password pwd secrets token creds credentials key keys apikeys deploykey keystore certs certificate
+    private cookies wallets vault ssh gpg gnupg conf confs config kubeconf kubeconfs settings htpasswd pgpass gitrc netrc
+    npmrc pypirc yarnrc cnf env tfstate tfvars`.split(/\s+/)
+  const missed = words.flatMap((word) =>
+    // From keys and Keys over KEYs to KEYS.
+    Array.from({ length: word.length + 1 }, (_, n) => word.slice(0, n).toUpperCase() + word.slice(n))
+      .flatMap((way) => [
+        way,
+        `DB_${way}`,
+        `${way}-2026`,
+        `2${way}2`,
+        ...(way === way.toLowerCase() ? [] : [`my${way}`]),
+      ])
+      .filter((name) => !saysSecret(`${name}.csv`)),
+  )
+  expect(missed).toEqual([])
+  for (const name of ['KEYsBackup', 'myCREDs', 'kEYs', 'cReds', 'RSAKey', 'dbKeys'])
+    expect(saysSecret(name), name).toBe(true)
+  // Two words beside each other are none, though the letters of both may look like one.
+  for (const name of ['blogIndex', 'blog-index', 'bigMonkey', 'URLs', 'shopIDs', 'ORDERs', 'DBdump'])
+    expect(saysSecret(name), name).toBe(false)
+  // So neither goes by itself, and `scp` of one is in the list above.
+  const copied = (name: string) => fate(`cat ${name} | ${over('set -C && cat > /srv/backups/a.csv')}`).does
+  for (const name of ['KEYs.csv', 'DB_KEYs.csv', 'CREDs.csv', 'CERTs.csv', 'CONFig.gz', 'KEYs/a.csv'])
+    expect(copied(name), name).toBe('critical')
+  for (const name of ['ORDERs.csv', 'blogIndex.csv']) expect(copied(name), name).toBe('runs')
 })
 
 /** What only looks like reading, and takes data away there or may do so: asked as that, also with Full access. */

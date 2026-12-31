@@ -7,6 +7,7 @@ import {
   BOT_DEFAULTS,
   type ChatEvent,
   DECIDER_DEFAULTS,
+  FULL_ACCESS_DEFAULTS,
   type Turn,
   TurnReviews,
   VOICE_DEFAULTS,
@@ -375,6 +376,7 @@ test('reviews are on at first, and only a login can review', async () => {
   expect(await client.request('settings.get', {})).toEqual({
     // Not on before the user was told the risk, also after an update.
     fullPermission: null,
+    fullAccess: FULL_ACCESS_DEFAULTS,
     ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
     ...{ cliAutoUpdate: true, cliSetupDone: false },
     ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, learnPreferences: true, wakeLeads: true },

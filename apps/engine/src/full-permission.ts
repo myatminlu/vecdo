@@ -1,4 +1,4 @@
-import { Way } from '@vecdo/protocol'
+import { type DoneBy, Way } from '@vecdo/protocol'
 import { readFromOutside, wordsOf } from './authority.ts'
 import { DELETES_IN_CODE, MORE, type MoreKind, STARTS_LATER } from './full-permission-lines.ts'
 import {
@@ -48,12 +48,16 @@ export type Critical =
   /** It decides or agrees as the user. */
   | 'asUser'
 
-/** What is the user's: the kind, why in words for them, and how the agent can do it so that it needs nobody. */
+/**
+ * What is the user's: the kind, why in words for them, and how the agent can do it so that it needs nobody. `by`: what
+ * gets it done all the same, where that is another thing than its kind says (`doneBy`).
+ */
 export interface IsTheirs {
   does: 'critical'
   kind: Critical
   why: string
   way?: Way
+  by?: DoneBy
 }
 
 /**
@@ -85,6 +89,19 @@ export const critical = (kind: Critical, why = WHY[kind], way?: Way): IsTheirs =
   ...{ does: 'critical', kind, why },
   ...(way ? { way } : {}),
 })
+
+/**
+ * What gets done what stays the user's, by its kind: their own words, where these may ask for it, and else what they do
+ * themselves. What runs outside every guard their words let only in the ways that `Decisions.outsideGuard` knows.
+ */
+export const DONE_BY: Record<Critical, DoneBy> = {
+  ...{ deploy: 'words', publish: 'words', main: 'words', unkept: 'words', send: 'words' },
+  ...{ outside: 'terminal', secret: 'secret', signIn: 'signIn', spend: 'spend', hidden: 'agent', asUser: 'self' },
+}
+
+/** The same for one thing that was found to be theirs. What its agent can do in another way it has to do so first. */
+export const doneBy = ({ kind, way, by }: IsTheirs): DoneBy =>
+  by ?? (way === 'plain' || way === 'alone' ? 'agent' : DONE_BY[kind])
 
 // ---- Commands ----
 
@@ -547,10 +564,7 @@ export function outsideFate(where: {
       'Every guard keeps closed what this needs, like Docker or the Simulator. Only you let it run without any.',
     )
   if (where.unguarded)
-    return critical(
-      'outside',
-      'The task works in the minimum guard already, and only you let something run without any.',
-    )
+    return critical('outside', 'The task works in the minimum guard already, and no agent gets out of that one.')
   if (!where.minimum)
     return critical('outside', 'This computer has no minimum guard, in which alone something runs outside without you.')
   if (where.outside) return critical('outside', readFromOutside(where.outside))

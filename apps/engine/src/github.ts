@@ -379,6 +379,18 @@ export class GitHub {
     return at ? { at, by: textOf(asRecord(actor).login) } : null
   }
 
+  /**
+   * To which commits a branch on the server was moved and when, the newest first, by the clock of GitHub: the date of a
+   * commit says whoever makes it.
+   */
+  async pushesTo(repo: string, branch: string): Promise<{ at: number; to: string }[]> {
+    const ref = encodeURIComponent(`refs/heads/${branch}`)
+    return listOf(await this.#api(repo, `activity?ref=${ref}&per_page=100`))
+      .flatMap(({ timestamp, after }) => ({ at: Date.parse(textOf(timestamp)) || 0, to: textOf(after) }))
+      .filter(({ at, to }) => at > 0 && to !== '')
+      .toSorted((a, b) => b.at - a.at)
+  }
+
   /** The files that a pull request changes: how many, and the first hundred of them, which is all that `gh` says. */
   async filesOf(repo: string, number: number): Promise<{ count: number; paths: string[] }> {
     const said = await this.#gh(['pr', 'view', String(number), '--repo', repo, '--json', 'changedFiles,files'])

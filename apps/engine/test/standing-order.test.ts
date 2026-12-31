@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { FULL_ACCESS_DEFAULTS, type FullAccess } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
 import { Backups } from '../src/backups.ts'
@@ -65,6 +66,8 @@ function setup({
   written = [] as string[],
   check = 'yes' as 'yes' | 'no' | 'unsure',
   meanwhile = () => {},
+  /** What they keep for themselves. */
+  kept = {} as Partial<FullAccess>,
 } = {}) {
   const state = {
     bot: { chatId: BOT, stopped: null, halted: null, order, ordered: [], ...bot },
@@ -80,6 +83,7 @@ function setup({
     getBot: () => state.bot,
     changeBot: (changes: object) => Object.assign(state.bot, changes),
     getSettings: () => ({ fullPermission: full }),
+    fullAccess: () => ({ ...FULL_ACCESS_DEFAULTS, ...kept }),
     handedEverything: () => (everythingAt === null ? null : { at: everythingAt, until: null, kept: [] }),
     isGranted: () => signed,
     withoutAsking: (id: string) => !mine.includes(id),
@@ -196,6 +200,17 @@ test('it covers what goes out from the main branch, and nothing that a line send
   // What is no deploy and no release, or more than that, it says nothing of: money, a password, history, mails.
   for (const kinds of [['spend'], ['secret'], ['unkept'], ['send'], ['main'], ['signIn'], ['deploy', 'send'], []])
     expect(await look(DEPLOY, kinds), kinds.join()).toBeNull()
+})
+
+test('what they keep for themselves no order opens, because it names nothing', async () => {
+  for (const kept of [{ deploy: 'all' }, { all: true, deploy: 'all', merge: 'web' }] as Partial<FullAccess>[]) {
+    const { look } = setup({ kept })
+    expect(await look(DEPLOY)).toEqual({
+      why: 'You keep deploying for yourself, in every project. Your word to finish everything does not cover that.',
+    })
+  }
+  // The rest goes on by it.
+  expect(await setup({ kept: { publish: 'all' } }).look(DEPLOY)).toMatchObject(covers)
 })
 
 test('a line has to name the repository that was looked at, as gh may take that of another remote or folder', async () => {

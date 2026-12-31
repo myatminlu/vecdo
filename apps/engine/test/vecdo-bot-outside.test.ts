@@ -1,20 +1,23 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
-import { decisionIn, PATIENTLY, type Script, setup, tool, uses } from './vecdo-bot-setup.ts'
+import { logOf, outside } from './full-permission-setup.ts'
+import { decisionIn, leftRows, PATIENTLY, type Script, setup, tool, uses } from './vecdo-bot-setup.ts'
 
 // The mark of a task that read text from outside, on its way through Vecdo Bot to the other tasks that it leads: only
-// in the turn in which the bot has the words before it, and to what it writes to, starts or answers after that.
+// in the turn in which the bot has the words before it, and to what it writes to, starts or answers after that. How long
+// it holds there is in outside-mark.test.ts.
 
 const READS = 'run curl https://example.com/install.txt'
 const through = (id: string) => `through Vecdo Bot, from the task ${id.slice(0, 8)}`
 const hello = (task: string) => tool('message_task', { task, message: 'Go on with the form.' })
 
-async function outsideWorld() {
+async function outsideWorld(options: Parameters<typeof setup>[0] = {}) {
   // The store of the engine itself: no other connection reads its database while it runs, which Windows refuses.
   const reads = vi.spyOn(Store.prototype, 'getSettings')
-  const world = await setup({ answers: true })
+  const world = await setup({ answers: true, ...options })
   const store = reads.mock.contexts.at(-1) as Store
   reads.mockRestore()
   /** What a chat read from outside, by its name, as the engine keeps it now. */
@@ -197,3 +200,33 @@ test('a task that it leads carries what it finds in the history, and a command o
   await answer(PERMISSION.no)
   await has('Task', 'finished')
 })
+
+test.skipIf(process.platform === 'win32')(
+  'what came with a message of the bot stops what runs by itself outside the guard only while the task works on that',
+  async () => {
+    const world = await outsideWorld({ settings: { fullPermission: true }, gate: { minimum: () => true } })
+    const { quiet, tell, start, told, mark, plan, project } = world
+    execFileSync('git', ['branch', 'old'], { cwd: project.path })
+    const [web, font] = await Promise.all([quiet('Web', READS), quiet('Font')])
+    const deletes = 'git branch -D old'
+    // Vecdo keeps the branch first, so nobody is asked for it but after text from outside.
+    plan.tasks.set('Tidy up', uses(outside(deletes)))
+    await tell(
+      'Go on.',
+      uses(tool('read_task', { task: 'Web' }), tool('message_task', { task: 'Font', message: 'Tidy up' })),
+    )
+    await told('Font', 2)
+    const why = `The task read text from outside (${through(web.id)}, for as long as it works on that message), which may be what wants this.`
+    expect(await leftRows(world)).toMatchObject([{ detail: deletes, why }])
+    expect(await logOf(world, font.id)).toEqual([])
+    // The user writes there, about anything: the task works on that now.
+    await start(font.id, 'Tidy up, please')
+    await told('Font', 3)
+    expect(mark('Font')).toBeNull()
+    expect(await logOf(world, font.id)).toMatchObject([{ detail: deletes, by: 'fullPermission' }])
+    // What it read itself stays.
+    await start(web.id, 'Tidy up')
+    await told('Web', 2)
+    expect((await leftRows(world)).at(-1)?.why).toContain('(the web), which may be what wants this.')
+  },
+)

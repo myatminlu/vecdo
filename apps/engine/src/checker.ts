@@ -5,6 +5,8 @@ import { filesText, type Script } from './bot-scripts.ts'
 import { run } from './decider.ts'
 import { cliMaintenance } from './install.ts'
 import { withoutSecrets } from './masking.ts'
+import { outsideTold } from './outside-mark.ts'
+import { taskGoesBy } from './references.ts'
 import type { Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
@@ -38,9 +40,12 @@ const CHECK_MS = 2 * 60_000
 /** How much of what the user wrote it reads, of the chat of the bot and of the task: the newest. */
 const WORDS = 12
 const LETTERS = 8_000
-/** All that they wrote since an order of theirs to finish everything has to fit into this (standing-order.ts). */
+/**
+ * All that they wrote since an order of theirs to finish everything has to fit into this (standing-order.ts), and what may
+ * ask for a step, what may only take it back and what they said have so much each (`asked`).
+ */
 const LETTERS_SINCE = 24_000
-const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
+export const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
 /** Who gives a task its work, for the check, and how many tokens of each message it reads. */
 const GAVE: Partial<Record<ReturnType<typeof writerOf>, string>> = {
   user: 'The owner',
@@ -146,13 +151,17 @@ export class Checker {
    * sees these words, what they answered with them, and what would be done as the engine says it, and nothing of what the
    * agent read or why it wants it. A yes has to name the words that ask for it, which the engine finds in what they wrote.
    * `own` of a message: only what they may have asked for, where the words of an agent are in it (whose-words.ts).
-   * `from`: all that they wrote since then has to fit, as with an order of theirs that is no more specific.
+   * `mayAsk` of one: `false` where it asks for nothing here and may only take back, like an order for another task. Such a
+   * one has room of its own, so that it never pushes out what asks, and nothing is left out without a sign: what asks for
+   * it has to be newer than all that did not fit. `beside` of one: it stands apart from their words, because it may be no
+   * word of theirs, or was for another task (`onlyBack` in their-words.ts). `from`: all that they wrote since then has to fit, as with an order of
+   * theirs that is no more specific.
    * `own`: the login of the task that wants it, for when Vecdo Bot has none. Never fails: what goes wrong is unsure.
    */
   async asked(
     turn: Turn,
-    told: Omit<AskedTold, 'words' | 'heard'> & {
-      words: (Written & { id: string; own?: string })[]
+    told: Omit<AskedTold, 'words' | 'heard' | 'beside'> & {
+      words: (Written & { id: string; own?: string; mayAsk?: boolean; beside?: boolean })[]
       heard: Written[]
       from?: number | null
     },
@@ -161,16 +170,29 @@ export class Checker {
     const { signal } = new AbortController()
     const worker = this.#worker(signal, own)
     if ('says' in worker) return { ...worker, from: null }
-    const text = (words: Written[]) =>
-      wordsIn(
-        words.map((one) => this.#store.quoted(turn.chatId, one)),
-        told.from ?? null,
-      )
-    const [words, heard] = [text(told.words), text(told.heard)]
-    if (words === null || heard === null) return { ...unsure(TOO_MUCH), from: null }
-    if (!words) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
-    const given = askedText({ ...told, words, heard })
-    return this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words)
+    const read = (words: (Written & { beside?: boolean })[]) =>
+      wholeOf(words.map((one) => this.#store.quoted(turn.chatId, one)))
+    const asking = read(told.words.filter(({ mayAsk }) => mayAsk !== false))
+    const others = read(told.words.filter(({ mayAsk }) => mayAsk === false))
+    const heard = read(told.heard)
+    const all = [...asking.parts, ...others.parts]
+    const words = all.filter(({ beside }) => !beside)
+    const newest = Math.max(...words.map(({ at }) => at))
+    const besides = all.flatMap((one) =>
+      one.beside
+        ? [{ ...one, part: `[${one.at < newest ? 'before' : 'after'} the newest words under OWNER] ${one.part}` }]
+        : [],
+    )
+    // Nobody knows what stands in what did not fit, like "wait": only what they wrote after that can ask for it.
+    const unread = Math.max(asking.unread, others.unread, heard.unread)
+    const isAfter = ({ at, mayAsk }: { at: number; mayAsk?: boolean }) => mayAsk !== false && at > unread
+    const tooMuch = { ...unsure(TOO_MUCH), from: null }
+    if (told.words.length === 0) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
+    if (unread >= (told.from ?? Number.POSITIVE_INFINITY) || !told.words.some(isAfter)) return tooMuch
+    const given = askedText({ ...told, words: inOrder(words), beside: inOrder(besides), heard: inOrder(heard.parts) })
+    const check = await this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words)
+    const asks = told.words.find(({ id }) => id === check.from)
+    return asks && asks.at <= unread ? tooMuch : check
   }
 
   /**
@@ -195,14 +217,16 @@ export class Checker {
     worker: Works,
     instructions: string,
     given: string,
-    words: readonly (Written & { id: string; own?: string })[],
+    words: readonly (Written & { id: string; own?: string; mayAsk?: boolean })[],
   ): Promise<AskedCheck> {
     let said = ''
     const { signal } = new AbortController()
     const check = await this.#ask(turn, worker, instructions, given, signal, (answer) => (said = answer))
     if (check.says !== 'yes') return { ...check, from: null }
     const asks = plainly(wordsOf(said))
-    const from = words.findLast((one) => asks !== '' && plainly(one.own ?? one.text).includes(asks))
+    const has = (one: Written & { own?: string }) => asks !== '' && plainly(one.own ?? one.text).includes(asks)
+    // The same words may stand in a newer message that asks for nothing here. Alone there, they only say why it is not done.
+    const from = words.findLast((one) => one.mayAsk !== false && has(one)) ?? words.findLast(has)
     if (!from) return { ...unsure('It did not say which words of yours ask for it.'), from: null }
     return { ...check, from: from.id }
   }
@@ -349,10 +373,11 @@ export class Checker {
       kinds: [decision, ...decision.also].map(({ category, title }) => `${category}: ${title}`),
       project: this.#store.getProject(projectId).name,
       branch,
+      task: taskGoesBy(this.#store, decision.chatId),
       access,
       // Where Vecdo keeps nothing, its words only say why.
       backup: decision.backup?.kept ? decision.backup.text : null,
-      outside: this.#store.outsideOf(decision.chatId)?.what ?? null,
+      outside: outsideTold(this.#store.outsideOf(decision.chatId)),
       rule,
       script: script && {
         work: this.#work(decision, words.written),
@@ -387,7 +412,7 @@ export function fitting<T extends Written>(words: readonly T[], from: number | n
   const parts: (T & { part: string })[] = []
   const letters = { since: 0, before: 0 }
   for (const one of words.toSorted((a, b) => b.at - a.at)) {
-    const part = `(${clock(one.at)}) ${withoutSecrets(one.text).trim()}`
+    const part = partOf(one)
     if (from !== null && one.at >= from) {
       letters.since += part.length
       if (letters.since > LETTERS_SINCE) return null
@@ -400,6 +425,27 @@ export function fitting<T extends Written>(words: readonly T[], from: number | n
   }
   return parts
 }
+
+const partOf = ({ at, text }: Written): string => `(${clock(at)}) ${withoutSecrets(text).trim()}`
+
+/** The newest messages that fit, each whole, and when they wrote the newest of those that do not. */
+function wholeOf<T extends Written>(words: readonly T[]): { parts: (T & { part: string })[]; unread: number } {
+  const parts: (T & { part: string })[] = []
+  let letters = 0
+  for (const one of words.toSorted((a, b) => b.at - a.at)) {
+    const part = partOf(one)
+    letters += part.length
+    if (letters > LETTERS_SINCE) return { parts, unread: one.at }
+    parts.push({ ...one, part })
+  }
+  return { parts, unread: Number.NEGATIVE_INFINITY }
+}
+
+const inOrder = (parts: readonly { at: number; part: string }[]): string =>
+  parts
+    .toSorted((a, b) => a.at - b.at)
+    .map(({ part }) => part)
+    .join('\n\n')
 
 /** What they wrote, the oldest first, as much as fits (`fitting`). */
 const wordsIn = (words: readonly Written[], from: number | null = null): string | null =>

@@ -27,7 +27,7 @@ Only the newest [release](https://github.com/myatminlu/vecdo/releases/latest). A
 - A program in the sandbox does what the [page about it](docs/sandbox.md#what-it-blocks) says that it blocks.
 - A well-known tool keeps a password, a key or a sign-in in a file that the page does not name. The page says that an agent can read such a file, so it is no surprise that it can. Please report it privately all the same: that is how the list of closed files gets longer.
 - What an agent wrote in the sandbox runs outside it later, without you starting it.
-- Something other than you gives a permission that only you can give, like a budget for an API key, turns on Full access or full permission, or answers as you.
+- Something other than you gives a permission that only you can give, like a budget for an API key, turns on Full access or full permission, or answers as you. That is also so when Vecdo takes the text of a page, a file or an agent for your own words.
 - Another computer or another user of this one can talk to the engine of Vecdo.
 - Vecdo installs an update that is not from its releases.
 
