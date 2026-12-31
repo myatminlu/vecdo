@@ -5,6 +5,7 @@ import {
   type Decision,
   type FollowUp,
   GOES_ON_SOON,
+  goesOnWithAll,
   notesIn,
   pullIs,
   STATE_NAMES,
@@ -19,6 +20,7 @@ import {
 } from '@vecdo/protocol'
 import { asksLeft, isLooked, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
 import type { EndedPulls } from './ended-pulls.ts'
+import type { Late } from './late-asks.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, isOver, nameOf } from './vecdo-bot-pulls.ts'
@@ -64,6 +66,8 @@ export interface StatesParts {
   stands: (turnId: string) => number | null
   /** Whether Vecdo goes on with a task by itself, or still finds that out (going-on.ts). */
   goesOn: (chatId: string) => 'yes' | 'finding' | 'no'
+  /** When a chat goes on with what its agent recommends of what it asks, and why the rest waits (late-asks.ts). */
+  late?: ((chat: Chat, log: ReadonlyMap<string, Standing>) => Late | null) | undefined
   /** How often it looks at all tasks, and how long what changed gathers before it does. */
   delays?: { tickMs?: number | undefined; soonMs?: number | undefined } | undefined
   now?: (() => number) | undefined
@@ -558,18 +562,23 @@ class Look {
    */
   #asks(chat: Chat): TaskState | null {
     const left = asksLeft(this.#store, chat, this.#log())
-    if (!left) return null
+    const [first] = left?.asks ?? []
+    if (!left || !first) return null
     const { at, asks, turnId, kept, hands } = left
-    const [first] = asks
     // What only stands in the log of the bot any more has its choices behind it there.
-    const detail = first ? (asks.length === kept ? withoutChoices(first.text) : first.text) : null
+    const lineOf = ({ text, n } = first) => (n === undefined ? withoutChoices(text) : text)
     const who = kept === 0 && turnId !== null ? this.#looksFirst(chat, turnId, at) : null
     if (who === 'passed') return this.#is('done', at, null, { notes: asks.length })
-    if (who) return this.#said(chat.id, this.#is('watches', at, LOOKS_FIRST[who], { waitsFor: who, detail }))
+    if (who) return this.#said(chat.id, this.#is('watches', at, LOOKS_FIRST[who], { waitsFor: who, detail: lineOf() }))
     const what = hands ? 'Waits for something that only you can do' : asksWords(asks.length)
     const waitsFor: WaitsFor = hands ? 'you' : 'answer'
-    const how = { waitsFor, detail, asks: { count: asks.length, at } }
-    return this.#said(chat.id, this.#is('needs', at, what, how))
+    // They may answer, and nothing stands still until they do, but for what says why it waits. That is said first.
+    const late = this.#facts.late?.(chat, this.#log()) ?? {}
+    const { goesOn } = late
+    const waits = goesOn && asks.find(({ n }) => n === undefined || !goesOn.asks.includes(n))
+    const how = { waitsFor, detail: lineOf(waits), asks: { count: asks.length, at }, ...late }
+    const until = goesOn && goesOnWithAll(how) ? { until: goesOn.at } : {}
+    return this.#said(chat.id, this.#is('needs', at, what, { ...how, ...until }))
   }
 
   /**

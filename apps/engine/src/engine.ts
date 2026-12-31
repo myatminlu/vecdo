@@ -75,6 +75,7 @@ import {
   needGit,
   wasCancelled,
 } from './install.ts'
+import { LateAsks } from './late-asks.ts'
 import { LeftSteps } from './left-steps.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
@@ -211,6 +212,8 @@ interface Options {
   startLine?: LineTimes
   /** For how long what agents start waits at most until this computer has room for it. Shorter in tests. */
   roomMs?: number
+  /** How often it is looked for what goes on without an answer of the user (late-asks.ts), and the clock. In tests. */
+  lateAsks?: { tickMs?: number; now?: () => number }
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -630,7 +633,13 @@ export async function startEngine(
   const states: TaskStates = new TaskStates({
     ...{ store, pulls, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
     goesOn: (chatId) => goingOn.goesOn(chatId),
-    ...{ delays: options.states, now: options.vecdoBot?.now },
+    ...{ late: (chat, log) => lateAsks.stands(chat, log), delays: options.states, now: options.vecdoBot?.now },
+  })
+  // What tasks ask at the end of an answer and nobody answers goes on with what their agents recommend (late-asks.ts).
+  const lateAsks: LateAsks = new LateAsks({
+    ...{ store, stateOf: (chat) => states.of(chat), changed: () => states.lookSoon() },
+    goOn: (ended, text, wentOn) => runner.goOnBy(ended, text, 'vecdo', wentOn),
+    ...{ minuteMs: options.minuteMs, now: options.vecdoBot?.now, ...options.lateAsks },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
   // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
@@ -1213,6 +1222,7 @@ export async function startEngine(
       storage,
       automations,
       followUps,
+      lateAsks,
       vecdoBot,
       cards,
       letDo,
@@ -1266,6 +1276,7 @@ export async function startEngine(
   store.onEvent((event) => letDo.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onEvent((event) => moves.heard(event))
+  store.onEvent((event) => lateAsks.heard(event))
   store.onEvent((event) => states.heard(event))
   // The last, because it writes into the chat of the turn that ended.
   store.onEvent((event) => leftSteps.heard(event))
@@ -1286,6 +1297,7 @@ export async function startEngine(
   // After all that says which task goes on by itself.
   states.onChange(() => vecdoBot.changed())
   states.begin()
+  lateAsks.begin()
 
   // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
   // failed download can be retried immediately from Accounts.
@@ -1398,6 +1410,7 @@ export async function startEngine(
       accountPauses.close()
       automations.close()
       followUps.close()
+      lateAsks.close()
       vecdoBot.close()
       states.close()
       settledAsks.close()

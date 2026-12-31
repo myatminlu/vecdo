@@ -280,6 +280,13 @@ test('what the tasks did comes into the main chat in the order it happened, with
   expect(lines[4]).toMatchObject({ question: 'Push the branch to GitHub?', order: 0 })
   expect(screen.chat.title).toBe('Login screen')
 
+  // That a task went on because nobody answered is a line of Vecdo there too, and no message of the user.
+  const wentOn = { asks: [{ text: 'Which green?', answer: 'Light' }], stays: [], minutes: 15 }
+  const alone = [...events, at(12, 200, { type: 'turn.started', text: 'For the agent', byVecdo: true, wentOn })]
+  expect(familyLines(third, alone, new Map()).at(-1)).toMatchObject({
+    ...{ kind: 'letDo', text: 'Went on without you · Which green? → Light' },
+  })
+
   // Among the blocks of the main chat by time, with the card of each split where it happened.
   const own: Block[] = [
     { type: 'user', key: '1', text: 'Add login, split it if you like', about: null, at: 50 },

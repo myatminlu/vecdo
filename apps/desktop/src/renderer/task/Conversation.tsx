@@ -6,6 +6,7 @@ import {
   type DeciderRun,
   type Decision,
   EFFORT_NAMES,
+  type GoesOn,
   type Job,
   type Lined,
   letDoLine,
@@ -20,6 +21,7 @@ import {
   type SharedFolder,
   stoppedBy,
   type TextChip,
+  type WaitsYours,
   type Worked,
   waitsWords,
   workedUntil,
@@ -111,7 +113,8 @@ import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
-import { LeftCard, type SignsIn } from './LeftCard.tsx'
+import { WentOnLine } from './GoesOn.tsx'
+import { type HoldsAsks, LeftCard, type SignsIn } from './LeftCard.tsx'
 import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
@@ -236,6 +239,9 @@ export const Conversation = memo(function Conversation({
   onPassed,
   onYes,
   onJump,
+  goesOn = null,
+  stays = null,
+  onHold,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -324,6 +330,11 @@ export const Conversation = memo(function Conversation({
   onYes?: SendsYes | undefined
   /** The chat is about to show a message further up, so that it follows its end no longer. */
   onJump?: () => void
+  /** When the task goes on without the user, with what its last answer asks (`TaskState.goesOn`), and what holds that. */
+  goesOn?: GoesOn | null
+  /** What of it waits for them all the same, with why (`TaskState.stays`). */
+  stays?: WaitsYours | null
+  onHold?: HoldsAsks | undefined
 }) {
   // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
   const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
@@ -492,6 +503,16 @@ export const Conversation = memo(function Conversation({
                 )
               // What the user let the task do, as Vecdo told it: they pressed a button and wrote nothing.
               if (block.letDo) return <VecdoLine key={block.key} words={letDoLine(block.letDo)} at={block.at} />
+              if (block.wentOn)
+                return (
+                  <WentOnLine
+                    key={block.key}
+                    went={block.wentOn}
+                    at={block.at}
+                    shows={block.onlyHere ?? false}
+                    onReply={onReply}
+                  />
+                )
               const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
               return (
                 <div key={block.key} data-message={block.key}>
@@ -814,6 +835,9 @@ export const Conversation = memo(function Conversation({
                   onSignIn={onSignIn}
                   page={block.page ?? null}
                   onPage={openArtifact}
+                  goesOn={block.open && goesOn?.turnId === block.turnId ? goesOn : null}
+                  stays={block.open && stays?.turnId === block.turnId ? stays : null}
+                  onHold={onHold}
                 />
               )
             case 'steps':

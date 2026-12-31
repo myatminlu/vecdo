@@ -319,6 +319,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'bot.takeBack': asked('Take back what Vecdo Bot learned to do by itself'),
   // What a task asked them is lost for them once it is dropped.
   'bot.dropLeft': askedNow('Drop what a task left for the owner to decide'),
+  'asks.wait': asked('Let what a task asks wait until the owner answers it'),
+  'asks.goOn': asked('Let a task go on now with what it recommends of what it asks'),
   'bot.switchBack': askedNow('Give tasks back the account, model and effort from before a switch'),
   // What a card says is between Vecdo and the owner: the bot only hears what became of it.
   'bot.cards': inside('Read the cards that wait for the owner'),

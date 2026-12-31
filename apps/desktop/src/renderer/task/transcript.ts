@@ -32,6 +32,7 @@ import {
   type ToolKind,
   type TurnEvent,
   TurnReviews,
+  type WentOn,
   type Woke,
   WorkClock,
   writerOf,
@@ -139,6 +140,10 @@ export type Block =
       woke?: Woke
       /** Vecdo told the task what the user lets it do from their list, for its agent. The user wrote none of it. */
       letDo?: LetDo
+      /** Nobody had answered what the task asked, so Vecdo let it go on with this. The user wrote none of it. */
+      wentOn?: WentOn
+      /** Something that this left to the user is asked nowhere after it, so that its line is where they find it. */
+      onlyHere?: true
       /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
       followUp?: string
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
@@ -517,6 +522,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...repliesOf(event),
           ...(event.woke ? { woke: event.woke } : {}),
           ...(event.letDo ? { letDo: event.letDo } : {}),
+          ...(event.wentOn ? { wentOn: event.wentOn } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
           ...(event.followUp ? { followUp: event.followUp.title } : {}),
           ...(event.news?.length ? { news: event.news } : {}),
@@ -927,13 +933,26 @@ export function transcript(events: ChatEvent[]): Block[] {
       }
     }
     if (block.source !== 'agent') continue
-    // Its points stay out of the report while its card shows them, or the Decider's card took them on.
+    // Its points stay out of the report while its card shows them, or the Decider's card took them on, and once the task
+    // went on without the user: that line has each of them, with what it went on with.
+    const went = reply?.type === 'user' && reply.wentOn !== undefined
     const report = blocks.slice(0, n).findLast((other) => other.type === 'text' && other.card?.id === block.id)
     if (report?.type === 'text' && report.card) {
       report.card = {
-        ...{ id: block.id, apart: block.open || later !== undefined },
+        ...{ id: block.id, apart: block.open || later !== undefined || went },
         ...(block.replyId ? { replyId: block.replyId } : {}),
       }
+    }
+  }
+  // What a task left to the user when it went on without them, its agent asks again in its next answer, which has a card for
+  // it. Where none does, the line that says so is the one place in the chat that has it.
+  if (endedAt.has(events.at(-1)?.turnId ?? '')) {
+    const since = blocks.slice(blocks.findLastIndex(isOwnWords) + 1)
+    for (const [n, line] of since.entries()) {
+      if (line.type !== 'user' || !line.wentOn) continue
+      const after = since.slice(n + 1)
+      const isAsked = (text: string) => after.some((other) => asksStill(other, text))
+      if (!line.wentOn.stays.every(isAsked)) line.onlyHere = true
     }
   }
   // The cards that each card took on, the oldest first, as they came in the chat, and not as they gave way, which a card
@@ -950,6 +969,12 @@ export function transcript(events: ChatEvent[]): Block[] {
     )
   }
   return blocks
+}
+
+/** Whether this asks the user something, by its words: an open card of theirs, or a line of what was left to them. */
+function asksStill(block: Block, text: string): boolean {
+  if (block.type === 'left') return block.open && (block.left?.items.some(({ point }) => point === text) ?? false)
+  return block.type === 'user' && (block.wentOn?.stays.includes(text) ?? false)
 }
 
 /** The event that a block starts with: every key begins with it. */

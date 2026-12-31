@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
+  type Ask,
   asksIn,
   type DeciderAgent,
   type DeciderCouncil,
@@ -28,6 +29,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
 import { isSameAsk } from './asked-again.ts'
+import { noteDecided } from './asks.ts'
 import { isOfUser, onlyLooking } from './decisions.ts'
 import { cliMaintenance } from './install.ts'
 import {
@@ -41,6 +43,7 @@ import {
   DECIDER_SAME_AGAIN,
   DECIDER_SKEPTIC_INSTRUCTIONS,
   type DeciderAnswer,
+  type DeciderNextAnswer,
   deciderAdvises,
   deciderAnswered,
   deciderChallengeRequest,
@@ -97,8 +100,8 @@ const COMMANDS = 10
 const WORDS = 1_500
 /** How many lessons of the user it reads each time. */
 const LESSONS = 30
-/** How often it goes on by itself in a chat before it waits for the user. */
-const GOING_ON = 10
+/** How often it goes on by itself in a chat before it waits for the user, and so does what goes on late (late-asks.ts). */
+export const GOING_ON = 10
 /** Whether the end of a turn asks the user something or offers what to do next. Only then the Decider reads it. */
 const ASKS =
   /[?？]|\b(let me know|should i|shall i|do you want|would you like|next steps?|which one|your call)\b|လား|မလဲ|ရမလဲ/i
@@ -108,6 +111,9 @@ const END = 2_000
 const VERY_SURE = 90
 /** Why the user answers when the council could not question an answer. */
 const UNQUESTIONED = 'the council could not question it.'
+/** Why the user answers what they said that they want to choose themselves, and how the Decider reads that. */
+const CHOOSES = 'you want to choose this yourself.'
+const CHOOSES_NOTE = ' (the user said that they want to choose this one themselves)'
 
 interface Thinking {
   run: AgentRun | null
@@ -130,7 +136,7 @@ export class Decider {
   readonly #runAgent: RunAgent
   readonly #style: () => string
   #answer: (decisionId: string, answer: string) => void = () => {}
-  #goOn: (after: Turn, text: string) => void = () => {}
+  #goOn: (after: Turn, text: string) => boolean = () => false
   #tellAgent: (after: Turn, text: string) => void = () => {}
   readonly #thinking = new Map<string, Thinking>()
   /** Running adapter calls, including council and comparison runs, each with the kind of agent that it runs. */
@@ -203,8 +209,8 @@ export class Decider {
     this.#answer = answer
   }
 
-  /** How it goes on after a turn, in the place of the user. The runner owns the turns. */
-  useGoOn(goOn: (after: Turn, text: string) => void): void {
+  /** How it goes on after a turn, in the place of the user, and whether that began. The runner owns the turns. */
+  useGoOn(goOn: (after: Turn, text: string) => boolean): void {
     this.#goOn = goOn
   }
 
@@ -277,7 +283,8 @@ export class Decider {
     if (this.#store.listDecisions({ status: 'waiting', chatId: ended.chatId }).length > 0) return
     if (mode === 'on') {
       const turns = this.#turnsOf(ended.chatId)
-      const streak = turns.length - 1 - turns.findLastIndex((turn) => !turn.byDecider)
+      const alone = turns.slice(turns.findLastIndex((turn) => !this.#isAlone(turn)) + 1)
+      const streak = alone.filter(({ byDecider }) => byDecider).length
       if (streak >= GOING_ON) {
         this.#tell(ended.id, deciderWaits(streak), true)
         return
@@ -587,7 +594,8 @@ export class Decider {
     const { depth, sure } = this.#store.getSettings().decider
     // What the agent left to the user in its status, which the Decider names, so that the user can reply to it there.
     // Only what asks them: a note under it is nothing to decide, here as in the Decision Box.
-    const points = asksIn(ended.result).map(({ text }) => text)
+    const asks = asksIn(ended.result)
+    const points = asks.map(({ text }) => text)
     // What it answered already, so that the agent is not started again and again for the same.
     const earlier = mode === 'on' ? this.#answeredBefore(ended) : []
     const worked = this.#store.readTurn(ended.id).some(({ type }) => type === 'tool.started')
@@ -597,7 +605,7 @@ export class Decider {
       this.#lessons(ended.chatId),
       this.#style(),
       this.#mayMerge(ended.chatId),
-      points.map(withoutSecrets),
+      asks.map((one) => withoutSecrets(one.text) + (one.theirs ? CHOOSES_NOTE : '')),
       earlier,
     )
     const input = this.#input(ended, by, DECIDER_NEXT_INSTRUCTIONS, text)
@@ -613,25 +621,31 @@ export class Decider {
       return
     }
     const verifies = this.#mayMerge(ended.chatId)
+    const chooses = chosenByThem(asks, read)
     /** The places of those that were left to the user before, and are shown to them already. */
     const shown = new Set<number>()
     let items: DeciderItem[] = read.map(({ merges, point, again, ...item }, n) => {
       const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
       const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
       const named = point === null ? null : (points[point - 1] ?? null)
-      const leave = item.leave ?? this.#keptMerge(ended, topic, merges)
+      const leave = item.leave ?? this.#keptMerge(ended, topic, merges) ?? (chooses.has(n) ? CHOOSES : null)
       let left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, leave) : null
+      let unsure = left !== null && !this.#isTheirs(topic, leave)
       // What was left to the user stays theirs however often and in whatever words it is asked. What it answered is not
       // answered again where nothing was done since, but for a merge, which the engine verifies anew each time.
       const before =
         (again === null ? undefined : earlier[again - 1]) ??
         earlier.find((one) => (one.leftToUser !== null || !worked) && isSameAsk(one, { ask: item.ask, point: named }))
       if (before && before.leftToUser !== null) shown.add(n)
-      if (left === null && before) {
+      // Also where it would only doubt now: what is theirs does not go on without them for that (late-asks.ts).
+      const wasTheirs = before !== undefined && before.leftToUser !== null && !before.unsure
+      if (before && (left === null || (unsure && wasTheirs))) {
         const merging = topic === 'merge' && merges && verifies
         left = before.leftToUser ?? (item.now && !merging ? ANSWERED_BEFORE : null)
+        unsure = before.unsure === true
       }
-      return { ...item, topic, evidence, leftToUser: left, user: null, agreed: null, point: named }
+      const why = unsure ? { unsure } : {}
+      return { ...item, topic, evidence, leftToUser: left, ...why, user: null, agreed: null, point: named }
     })
     // What it would do itself and is big is questioned first, all together. Thinking deeply, all of it.
     let council: DeciderCouncil | null = null
@@ -650,9 +664,13 @@ export class Decider {
         claims,
         null,
       )
-      const open = council
-      const left = (n: number) => (open.verdict === UNQUESTIONED ? UNQUESTIONED : openFor(open, n))
-      items = items.map((item, n) => (big.includes(item) ? { ...item, leftToUser: left(n + 1) } : item))
+      const said = council
+      const left = (n: number): Pick<DeciderItem, 'leftToUser' | 'unsure'> => {
+        const why = said.verdict === UNQUESTIONED ? UNQUESTIONED : openFor(said, n)
+        // What only the user can answer is theirs. All else that it finds is a doubt of its own.
+        return { leftToUser: why, ...(why !== null && !onlyTheyKnow(said, n) ? { unsure: true } : {}) }
+      }
+      items = items.map((item, n) => (big.includes(item) ? { ...item, ...left(n + 1) } : item))
     }
     // A merge it decided, as the user allowed: the engine verifies everything first, and merges only when all is green.
     // What is to be fixed first goes to the agent, and it decides again at the end of that turn.
@@ -705,7 +723,15 @@ export class Decider {
       if (isThere && !goesOn && decided.length > 0) this.#tell(ended.id, deciderNotNow(decided))
       if (left.length > 0 && (!goesOn || isNew)) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
     }
-    if (goesOn) this.#goOn(ended, message)
+    if (!goesOn || !this.#goOn(ended, message)) return
+    // What stood on their list since the task went on without them (late-asks.ts) is answered by that.
+    const isIn = ({ text }: Ask) => decided.some((item) => isSameAsk(item, { ask: text, point: text }))
+    noteDecided(this.#store, ended.chatId, asks.filter(isIn))
+  }
+
+  /** Whether nobody wrote what a turn began with: the Decider went on, or Vecdo, because nobody answered (late-asks.ts). */
+  #isAlone({ id, byDecider }: Turn): boolean {
+    return byDecider || this.#store.begunByVecdo(id) === 'wentOn'
   }
 
   /**
@@ -718,7 +744,7 @@ export class Decider {
       0,
       turns.findIndex(({ id }) => id === ended.id),
     )
-    const since = ended.byDecider ? before.findLastIndex((turn) => !turn.byDecider) : before.length
+    const since = this.#isAlone(ended) ? before.findLastIndex((turn) => !this.#isAlone(turn)) : before.length
     const those = new Set(before.slice(Math.max(0, since)).map(({ id }) => id))
     const answered: DeciderItem[] = []
     for (const { kind, turnId, items } of this.#store.listDeciderRuns({ chatId: ended.chatId }).toReversed()) {
@@ -857,15 +883,21 @@ export class Decider {
     sure: number,
     leave: string | null = null,
   ): string | null {
-    if (NEVER.has(topic)) return 'production, deleting, money and access are always yours.'
-    if (this.#store.topicStates().find((state) => state.topic === topic)?.paused)
-      return 'you asked it to leave this kind of question to you.'
-    // The user said or decided that this one is theirs, which the Decider judged itself.
-    if (leave) return leave
+    const theirs = this.#isTheirs(topic, leave)
+    if (theirs) return theirs
     if (confidence < sure) return `it is ${confidence}% sure, and you asked for ${sure}%.`
     if (evidence.length === 0) return 'it gave no reasons that can be checked.'
     if (evidence.some(({ checked }) => checked === false)) return 'not all of its reasons could be found.'
     return null
+  }
+
+  /** Why only the user answers, however sure it is. `null`: it may, once it is. */
+  #isTheirs(topic: DeciderTopic, leave: string | null): string | null {
+    if (NEVER.has(topic)) return 'production, deleting, money and access are always yours.'
+    if (this.#store.topicStates().find((state) => state.topic === topic)?.paused)
+      return 'you asked it to leave this kind of question to you.'
+    // The user said or decided that this one is theirs, which the Decider judged itself.
+    return leave
   }
 
   /**
@@ -982,15 +1014,37 @@ function isBig(answer: string, confidence: number, trace: DeciderTrace, decision
  * that only the user can answer. For one thing of the end of a turn with `item`, `null` for all. `null` when nothing.
  */
 function openFor(council: DeciderCouncil, item: number | null): string | null {
-  const about = <T extends { item: number | null }>(list: T[]) =>
-    list.filter((entry) => item === null || entry.item === null || entry.item === item)
   if (item === null && council.second?.agreed === false)
     return `a second opinion answered differently: ${council.second.answer}.`
-  const wrong = about(council.checks).find(({ holds }) => holds === false)
+  const wrong = aboutItem(council.checks, item).find(({ holds }) => holds === false)
   if (wrong) return `a claim did not hold when it was checked: ${wrong.claim}`
-  const open = about(council.questions).find((question) => question.open)
-  if (open) return `only you can answer this: ${open.question}`
-  return null
+  const open = onlyTheyKnow(council, item)
+  return open ? `only you can answer this: ${open.question}` : null
+}
+
+const aboutItem = <T extends { item: number | null }>(list: readonly T[], item: number | null): T[] =>
+  list.filter((entry) => item === null || entry.item === null || entry.item === item)
+
+/** A question of the council about it that nobody but the user can answer. */
+const onlyTheyKnow = (council: DeciderCouncil, item: number | null) =>
+  aboutItem(council.questions, item).find(({ open }) => open)
+
+/**
+ * The places of what the user said that they want to choose themselves, as the agent marked it (`theirs`). Where the
+ * Decider names none of what it answers as that one, each that it names as no point may be it.
+ */
+function chosenByThem(asks: readonly Ask[], read: readonly DeciderNextAnswer[]): ReadonlySet<number> {
+  const theirs = asks.filter((ask) => ask.theirs)
+  const isIt = ({ ask, point }: DeciderNextAnswer, { text }: Ask) => {
+    const named = point === null ? null : (asks[point - 1]?.text ?? null)
+    return isSameAsk({ ask, point: named }, { ask: text, point: text })
+  }
+  const isMissing = theirs.some((ask) => !read.some((item) => isIt(item, ask)))
+  return new Set(
+    read.flatMap((item, n) =>
+      theirs.some((ask) => isIt(item, ask)) || (isMissing && !asks[(item.point ?? 0) - 1]) ? [n] : [],
+    ),
+  )
 }
 
 /** The label without the mark of the recommended option, to compare. */

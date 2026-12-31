@@ -320,7 +320,7 @@ export const Sidebar = memo(function Sidebar({
         >
           <span className={styles.dot}>
             <Lead>
-              <TaskMark is={left === undefined ? 'needs' : 'asks'} colour={colourOf(chat)} />
+              <TaskMark is={left === undefined ? 'needs' : markOf(chat)} colour={colourOf(chat)} />
             </Lead>
           </span>
           <span className={styles.boxText}>

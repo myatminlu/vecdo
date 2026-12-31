@@ -49,6 +49,7 @@ import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import type { Because, InTheirPlace } from './in-their-place.ts'
+import type { LateAsks } from './late-asks.ts'
 import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
@@ -108,6 +109,7 @@ interface Parts {
   storage: StorageOfData
   automations: Automations
   followUps: FollowUps
+  lateAsks: LateAsks
   vecdoBot: VecdoBot
   cards: Cards
   letDo: LetDo
@@ -264,6 +266,7 @@ class Connection implements Viewer, Speaker {
       storage,
       automations,
       followUps,
+      lateAsks,
       vecdoBot,
       cards,
       letDo,
@@ -579,6 +582,17 @@ class Connection implements Viewer, Speaker {
       'bot.away': () => vecdoBot.away(),
       'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
       'bot.dropLeft': (params) => vecdoBot.dropLeft(params),
+      'asks.wait': (params) => {
+        const chat = lateAsks.wait(params)
+        // Whoever else watches hears it first: of a chat that only one client got nobody is told again.
+        states.look()
+        return states.withState(chat)
+      },
+      'asks.goOn': (params) => {
+        const chat = lateAsks.goOn(params)
+        states.look()
+        return states.withState(chat)
+      },
       'bot.handOver': (params) => vecdoBot.handOver(params),
       'bot.takeBack': (params) => vecdoBot.takeBack(params),
       'bot.notes': () => vecdoBot.notes.list(),

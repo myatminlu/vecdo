@@ -46,6 +46,7 @@ import {
   type Turn,
   type TurnEvent,
   triggerWords,
+  type WentOn,
   type Woke,
   type WordsPlace,
 } from '@vecdo/protocol'
@@ -502,8 +503,11 @@ type Stored = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
 type Now = { text: string; told: string; again: string | undefined }
 
 /** Who wrote such a message, as far as its agent is told. */
-const byOf = ({ byBot, byVoice, letDo, byTask }: Stored): TurnBy =>
-  byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
+function byOf(event: Stored): TurnBy {
+  const { byBot, byVoice, letDo, byTask } = event
+  if (event.type === 'turn.started' && event.wentOn) return 'vecdo'
+  return byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
+}
 
 /** Who spends with a key, for its budget. */
 /** What a reviewer hears when it would change something: it may only look. */
@@ -983,6 +987,7 @@ export class Runner {
    * `letDo`: Vecdo tells the task that the user lets it do a step of their list (`let-do.ts`), with which one. They wrote
    * nothing, so nothing takes it for their words, and it may do no more than what was before it there.
    * `passes`: which messages of the user Vecdo Bot passes on with it (`passed-on.ts`), whose words count in this chat too.
+   * `wentOn`: nobody answered what the task asked, so Vecdo lets it go on with what its agent recommended (`late-asks.ts`).
    */
   start(
     params: Params<'turn.start'>,
@@ -995,6 +1000,7 @@ export class Runner {
     passes: readonly PassedOn[] = [],
     /** The user themselves lets it work with the account, so also with an API key that they did not tick. */
     pressed = BY_HAND.has(by),
+    wentOn: WentOn | null = null,
   ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
@@ -1133,7 +1139,8 @@ export class Runner {
         told
     const text = before(session) + words
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo, passes)
+    const began = [files.map(meta), by, shared, news, chips, woke, quote, letDo, passes, wentOn] as const
+    const turn = this.#store.startTurn(params, ...began)
     carries()
     if (login) this.#notice(turn, leavesKey(key, login))
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
@@ -1243,7 +1250,8 @@ export class Runner {
       goOnWithout()
       this.#tellEnded()
     }
-    const inLine = !byHand && (by === 'bot' || by === 'task' || typeof by === 'object')
+    const goesOnLate = wentOn !== null && !wentOn.pressed
+    const inLine = !byHand && (by === 'bot' || by === 'task' || typeof by === 'object' || goesOnLate)
     const work = () => gitIsRead.then(() => this.#work(turn, running, turnInput))
     running.done = (inLine ? this.#untilRoom(turn, running).then(work) : work())
       .catch((error) => {
@@ -1422,8 +1430,8 @@ export class Runner {
    * the user, or Vecdo Bot in what it writes to a task.
    */
   #mentions(text: string, cwd: string, by: TurnBy): string {
-    // A command that Vecdo names in its own words chooses nothing.
-    if (by === 'letDo' || !/(^|\s)[/@]\w/.test(text)) return ''
+    // What stands in words of Vecdo chooses nothing: a command that it names, or what an agent had asked, which it quotes.
+    if (by === 'letDo' || by === 'vecdo' || !/(^|\s)[/@]\w/.test(text)) return ''
     const servers = this.#store.listMcpServers().map(({ name }) => name)
     return mentionsIn(text, this.#skills.list(cwd), servers, by === 'bot' ? 'Vecdo Bot' : 'The user')
   }
@@ -2098,7 +2106,7 @@ export class Runner {
     const goOn = this.#goOnAfter.get(turn.id)
     this.#goOnAfter.delete(turn.id)
     const ended = this.#store.findTurn(turn.id) ?? turn
-    if (goOn && !this.#closing && ended.status === 'finished') return this.goOnBy(ended, goOn, 'vecdo')
+    if (goOn && !this.#closing && ended.status === 'finished') return void this.goOnBy(ended, goOn, 'vecdo')
     if (this.#closing) return
     // While the task is held the Decider does not look at it either: it would start the task again.
     // The Decider answers for the user in their tasks, never in the chat of Vecdo Bot, which is told by them alone.
@@ -2111,20 +2119,27 @@ export class Runner {
    * Goes on by itself after a turn that has ended, with its account, model and effort: Vecdo, like after a repository was
    * opened for the task, or the Decider. Not while the task is held, after "Pause all" or because it is paused: nothing
    * starts by itself then, so it waits until the hold ends (`released`). When it cannot, like with an account that the
-   * user paused meanwhile, the chat says why.
+   * user paused meanwhile, the chat says why. `wentOn`: with what nobody answered, see `start`. Gives whether it began.
    */
-  goOnBy(ended: Turn, text: string, by: 'vecdo' | 'decider'): void {
-    if (this.#closing) return
+  goOnBy(ended: Turn, text: string, by: 'vecdo' | 'decider', wentOn: WentOn | null = null): boolean {
+    if (this.#closing) return false
     const { chatId, accountId, model, effort } = this.#store.goesOnAs(ended)
-    if (this.#store.held(chatId)) return void this.#heldAfter.set(chatId, { ended, text, by })
+    if (this.#store.held(chatId)) {
+      // What nobody answered is looked at again once nothing holds it (late-asks.ts).
+      if (!wentOn) this.#heldAfter.set(chatId, { ended, text, by })
+      return false
+    }
     try {
       // The same work, which the user began with that account although it was paused.
       const byHand = by === 'vecdo' && chosenWhilePaused(this.#store.getAccount(accountId), ended)
-      this.start({ id: randomUUID(), chatId, accountId, model, effort, text }, by, '', [], null, byHand)
+      const message = { id: randomUUID(), chatId, accountId, model, effort, text }
+      this.start(message, by, '', [], null, byHand, null, [], undefined, wentOn)
+      return true
     } catch (error) {
       console.error(`Turn ${ended.id} could not go on`, error)
       const who = by === 'decider' ? 'The Decider' : 'Vecdo'
       this.#notice(ended, `${who} could not go on by itself: ${(error as Error).message}`, true)
+      return false
     }
   }
 

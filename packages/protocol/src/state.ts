@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { GoesOn, WaitsYours } from './goes-on.ts'
 import type { BotPull } from './index.ts'
 
 // How a task stands, worked out in one place, the engine (apps/engine/src/task-states.ts), as the owner asked on
@@ -62,10 +63,25 @@ export const TaskState = z.object({
    * (`bot.dropLeft`). Missing for what its agent waits for in the middle of its work.
    */
   asks: z.object({ count: z.int().positive(), at: z.int() }).optional(),
+  /**
+   * Of one that needs the user: it does not stand still until they answer, because it goes on with what its agent
+   * recommends then, all of what it asks or a part of it. Where nothing waits for them (`goesOnWithAll`), `until` is the
+   * same time. Missing where all of it waits.
+   */
+  goesOn: GoesOn.optional().catch(undefined),
+  /**
+   * The other way round: what waits for them of what it asks, with why, also beside others that go on. Only in a task that
+   * goes on without them at all: missing where agents ask first, and in an answer from before that was so.
+   */
+  stays: WaitsYours.optional().catch(undefined),
   /** How many things its answer only mentions, which nobody has to do. */
   notes: z.int().positive().optional(),
 })
 export type TaskState = z.infer<typeof TaskState>
+
+/** Whether a task goes on without the user with all that it asks, so that nothing in it stands still until they answer. */
+export const goesOnWithAll = ({ goesOn, asks }: Pick<TaskState, 'goesOn' | 'asks'>): boolean =>
+  goesOn !== undefined && goesOn.asks.length >= (asks?.count ?? 0)
 
 /** What each state is called, the same everywhere. */
 export const STATE_NAMES: Record<TaskIs, string> = {

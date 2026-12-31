@@ -1,6 +1,9 @@
 import {
+  atTime,
   type Chat,
   GOES_ON_SOON,
+  goesOnPart,
+  goesOnWithAll,
   STATE_NAMES,
   type Stood,
   stateOf,
@@ -16,9 +19,11 @@ import { urlIn, withoutUrl } from '../task/left.ts'
 
 /**
  * What the mark in front of a task shows: how it stands, with two of these told apart. `asks`: it needs the user, but it
- * holds no agent up, like a question at the end of an answer. `next`: it works in a moment, at its turn (`Chat.lined`).
+ * holds no agent up, like a question at the end of an answer. `later`: the same, and it goes on by itself with all of it
+ * where nobody answers (`goesOnWithAll`), so nothing there waits for them. `next`: it works in a moment, at its turn
+ * (`Chat.lined`).
  */
-export type MarkIs = TaskIs | 'asks' | 'next'
+export type MarkIs = TaskIs | 'asks' | 'later' | 'next'
 
 /** What each mark says, for the pointer that rests on it and for who hears the screen: the mark itself has no words. */
 export const NAME_OF_MARK: Record<MarkIs, string> = {
@@ -26,6 +31,7 @@ export const NAME_OF_MARK: Record<MarkIs, string> = {
   // Told apart in words too, like by the two marks.
   needs: `${STATE_NAMES.needs} now`,
   asks: STATE_NAMES.needs,
+  later: `${STATE_NAMES.needs}, or goes on by itself`,
   next: GOES_ON_SOON,
 }
 
@@ -33,7 +39,7 @@ export const NAME_OF_MARK: Record<MarkIs, string> = {
 export type MarkTone = 'waiting' | 'running' | 'failed' | 'done' | 'quiet'
 
 export function toneOfMark(is: MarkIs): MarkTone {
-  if (is === 'needs' || is === 'asks') return 'waiting'
+  if (is === 'needs' || is === 'asks' || is === 'later') return 'waiting'
   if (is === 'works') return 'running'
   if (is === 'problem') return 'failed'
   return is === 'done' ? 'done' : 'quiet'
@@ -47,7 +53,7 @@ export const holdsUp = (chat: Stood): boolean => isHeldUp(stateOf(chat), chat)
 
 /** The mark of a state as the engine says it, also of a task of which only the board of Vecdo Bot tells here. */
 export function markOfState(state: TaskState, task: Pick<Stood, 'status' | 'lined'>): MarkIs {
-  if (state.is === 'needs') return isHeldUp(state, task) ? 'needs' : 'asks'
+  if (state.is === 'needs') return isHeldUp(state, task) ? 'needs' : goesOnWithAll(state) ? 'later' : 'asks'
   return state.is === 'works' && task.lined ? 'next' : state.is
 }
 
@@ -75,10 +81,13 @@ export function leftLine(chat: Stood, now = Date.now()): WhatIsLeft | null {
 /** The same in words with the name of its state, like "Watching: Checks run on #12", for where no line shows it. */
 export function standsWords(chat: Stood, now = Date.now()): string {
   const left = leftLine(chat, now)
-  const { is, what } = stateOf(chat)
+  const { is, what, goesOn, asks } = stateOf(chat)
   const says = left ? `${left.text}${left.more > 0 ? ` +${left.more}` : ''}` : is === 'works' ? null : what
-  const name = NAME_OF_MARK[markOf(chat)]
-  return says ? `${name}: ${says}` : name
+  const mark = markOf(chat)
+  const when = goesOn && goesOn.at > now ? atTime(goesOn.at, now) : null
+  if (when && mark === 'later') return `${STATE_NAMES.needs}, or goes on ${when}${says ? `: ${says}` : ''}`
+  const part = when && goesOn && asks ? ` · ${goesOnPart(goesOn.asks.length, asks.count)} ${when}` : ''
+  return (says ? `${NAME_OF_MARK[mark]}: ${says}` : NAME_OF_MARK[mark]) + part
 }
 
 /** Whether the last answer of a task that is done only mentions something, which nobody has to do: how many things. */

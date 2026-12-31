@@ -1,6 +1,7 @@
 import { ago, atTime, type Project, stateOf } from '@vecdo/protocol'
 import { HiddenMark } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { markOf } from '../parts/task-marks.ts'
 import { isSecondHalf } from '../parts/useMeant.ts'
 import { hiddenWords } from '../shell/hiding.ts'
 import type { BoxEntry } from '../shell/lead.ts'
@@ -44,7 +45,7 @@ export function NeedsYou({
               title={[chat.title, project?.name, need, `Since ${since}`].filter(Boolean).join('\n')}
               onClick={() => onOpen(workspace.id)}
             >
-              <TaskMark is={left === undefined ? 'needs' : 'asks'} colour="var(--status-waiting)" />
+              <TaskMark is={left === undefined ? 'needs' : markOf(chat)} colour="var(--status-waiting)" />
               <span className={styles.twoLines}>
                 <span className={styles.whatNeeds}>{chat.title}</span>
                 <span className={styles.whatAsks}>

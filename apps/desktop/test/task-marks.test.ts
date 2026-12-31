@@ -71,7 +71,7 @@ function task(title: string, state: TaskState | undefined, fields: Partial<Chat>
   return { workspace, chat }
 }
 
-const MARKS: MarkIs[] = ['works', 'next', 'needs', 'asks', 'watches', 'problem', 'paused', 'stopped', 'done']
+const MARKS: MarkIs[] = ['works', 'next', 'needs', 'asks', 'later', 'watches', 'problem', 'paused', 'stopped', 'done']
 
 test('each mark has a shape of its own and no word on it, and says what it is to the pointer and a screen reader', async () => {
   const shapes = new Set<string>()
@@ -117,6 +117,19 @@ test('what is left of a task is one line under its title, and nothing where its 
   expect([markOf(stood('waiting')), markOf(stood('finished', { state: merge }))]).toEqual(['needs', 'asks'])
   expect(markOf(stood('finished', { state: stands('needs', { waitsFor: 'step' }) }))).toBe('asks')
   expect(markOf(stood('failed', { state: stands('needs', { waitsFor: 'you' }) }))).toBe('needs')
+  // One that goes on by itself where nobody answers has another mark, and says when.
+  const at = new Date(2026, 11, 30, 11, 12).getTime()
+  const goes = (...asks: number[]) => stood('finished', { state: { ...merge, goesOn: { at, turnId: 't', asks } } })
+  const later = goes(1, 2, 3)
+  expect([markOf(later), leftLine(later, now)]).toEqual(['later', { text: 'PR သေးသေး ဖွင့်မလား?', more: 2 }])
+  expect(standsWords(later, now)).toBe('Needs you, or goes on at 11:12 am: PR သေးသေး ဖွင့်မလား? +2')
+  expect(standsWords(later, at)).toBe('Needs you, or goes on by itself: PR သေးသေး ဖွင့်မလား? +2')
+  // Where something of it waits for them, a clock would say that nobody is needed. What goes on is only said.
+  const [part, more] = [goes(1), goes(1, 2)]
+  expect([markOf(part), markOf(more)]).toEqual(['asks', 'asks'])
+  expect(standsWords(part, now)).toBe('Needs you: PR သေးသေး ဖွင့်မလား? +2 · 1 of 3 goes on at 11:12 am')
+  expect(standsWords(more, now)).toBe('Needs you: PR သေးသေး ဖွင့်မလား? +2 · 2 of 3 go on at 11:12 am')
+  expect(standsWords(part, at)).toBe('Needs you: PR သေးသေး ဖွင့်မလား? +2')
 })
 
 /** A sidebar with these tasks. `led`: those that Vecdo Bot leads. */

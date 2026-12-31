@@ -479,7 +479,9 @@ export function taskWord(task: Pick<BotTask, 'status' | 'state' | 'asksBot' | 'l
 }
 
 /** Which mark of a main chat and its tasks shows for all of them: what needs someone first. */
-const FIRST: readonly MarkIs[] = ['needs', 'asks', 'problem', 'works', 'next', 'watches', 'paused', 'stopped', 'new']
+const FIRST: readonly MarkIs[] = [
+  ...(['needs', 'asks', 'later', 'problem', 'works', 'next', 'watches', 'paused', 'stopped', 'new'] as const),
+]
 
 /** How a main chat stands with all of its tasks: like "1 / 3 done", with the mark of what needs someone first. */
 export function familyWord({ main, tasks, done, of }: BotFamily): { is: MarkIs; text: string } {

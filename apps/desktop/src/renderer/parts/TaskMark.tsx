@@ -1,3 +1,4 @@
+import iconClock from '../assets/icon-clock-12.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import iconNext from '../assets/icon-next-12.svg'
 import iconPause from '../assets/icon-pause-12.svg'
@@ -11,9 +12,10 @@ import { type MarkIs, NAME_OF_MARK } from './task-marks.ts'
 /**
  * How a task is, in front of it in the lists of tasks, by the mark and its colour alone, as the owner chose on 2026-12-30:
  * Pixel V in the colour of its agent while it works, a triangle when it goes on soon, a dot while it holds an agent up
- * until the user answers and an empty ring when it only asks them something, an eye while it waits for something that
- * needs nobody, a ring with a stroke when a problem stopped it, two bars while it is paused, a square when it was stopped,
- * and a check when it is done. Each has a shape of its own, so that no two differ by their colour alone.
+ * until the user answers and an empty ring when it only asks them something, a clock when it goes on by itself with all
+ * that it asks where nobody answers, an eye while it waits for something that needs nobody, a ring with a stroke when a
+ * problem stopped it, two bars while it is paused, a square when it was stopped, and a check when it is done. Each has a
+ * shape of its own, so that no two differ by their colour alone.
  *
  * The check has the colour of the account that worked on the task last too, as the owner asked on 2026-12-23; `done` is
  * another colour for it, where no account stands behind it. `says`: what it says in words, where that is more than its name,
@@ -39,6 +41,7 @@ export function TaskMark({
       {is === 'next' && <Icon src={iconNext} size={12} colour="var(--status-running)" />}
       {is === 'needs' && <span className={styles.needs} />}
       {is === 'asks' && <span className={styles.asks} />}
+      {is === 'later' && <Icon src={iconClock} size={12} colour="var(--status-waiting)" />}
       {is === 'watches' && <Icon src={iconWatching} size={12} colour="var(--status-running)" />}
       {is === 'problem' && <Icon src={iconProblem} size={12} colour="var(--status-danger)" />}
       {is === 'paused' && <Icon src={iconPause} size={12} colour="var(--text-quiet)" />}

@@ -188,6 +188,10 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'bot.awaySeen': 'work',
   // Only their no to a question of a task: it takes one off a list, and allows nothing.
   'bot.dropLeft': 'work',
+  // The first only holds back what would go on without them, and the second only ends the wait for it: neither allows
+  // anything.
+  'asks.wait': 'work',
+  'asks.goOn': 'work',
   'bot.notes': 'read',
   // Its notes are what it goes by the next time, like those of an automation.
   'bot.note': 'authority',

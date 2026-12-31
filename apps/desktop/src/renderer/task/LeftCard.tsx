@@ -1,4 +1,4 @@
-import { LEFT_TITLE, type LeftOption, OLD_LEFT } from '@vecdo/protocol'
+import { type GoesOn, LEFT_TITLE, type LeftOption, OLD_LEFT, type WaitsYours, waitsWhyWords } from '@vecdo/protocol'
 import { type KeyboardEvent, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconDecider from '../assets/icon-decider.svg'
@@ -8,6 +8,8 @@ import iconPrevious from '../assets/icon-previous.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { bridge } from '../engine.ts'
 import { Icon, StateMark } from '../parts/parts.tsx'
+import { GoesOnLine, GoesOnMark, type WhatNext } from './GoesOn.tsx'
+import { goesOnWhen, type Unanswered, unanswered } from './goes-on.ts'
 import styles from './LeftCard.module.css'
 import {
   type Answers,
@@ -45,6 +47,9 @@ const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.sli
 
 /** Signs in to an MCP server, by its name. It ends once that has ended, also when the signal says so. */
 export type SignsIn = (server: string, signal: AbortSignal) => Promise<void>
+
+/** Lets what the answer of a turn asks wait for the user, or go on now, see `TaskState.goesOn`. */
+export type HoldsAsks = (what: 'wait' | 'goOn', turnId: string) => Promise<void>
 
 /** What marks the Decider's own answer among the options, with how sure it is. */
 const recommendedOf = (item: CardItem) => `Recommended${item.sure === null ? '' : ` · ${item.sure}% sure`}`
@@ -108,6 +113,9 @@ export const LeftCard = memo(function LeftCard({
   onSignIn,
   page = null,
   onPage,
+  goesOn = null,
+  stays = null,
+  onHold,
 }: {
   id: string
   left: CardLeft | null
@@ -135,6 +143,11 @@ export const LeftCard = memo(function LeftCard({
   /** The page that the things are about, like mock-ups to choose from, and what previews it beside the chat. */
   page?: PageBeside | null
   onPage?: ((page: ShownPage) => void) | undefined
+  /** When the task goes on without the user with some of these things, or with all, and what holds or hurries that. */
+  goesOn?: GoesOn | null
+  /** Why others wait for them all the same. Neither: nothing goes on there without them at all. */
+  stays?: WaitsYours | null
+  onHold?: HoldsAsks | undefined
 }) {
   if (left === null) return <Words text={text} open={open} />
   return (
@@ -153,6 +166,9 @@ export const LeftCard = memo(function LeftCard({
       onSignIn={onSignIn}
       page={page}
       onPage={onPage}
+      goesOn={goesOn}
+      stays={stays}
+      onHold={onHold}
     />
   )
 })
@@ -219,6 +235,9 @@ function Things({
   onSignIn,
   page,
   onPage,
+  goesOn,
+  stays,
+  onHold,
 }: {
   id: string
   left: CardLeft
@@ -234,6 +253,9 @@ function Things({
   onSignIn?: SignsIn | undefined
   page: PageBeside | null
   onPage?: ((page: ShownPage) => void) | undefined
+  goesOn: GoesOn | null
+  stays: WaitsYours | null
+  onHold?: HoldsAsks | undefined
 }) {
   const { decisionId } = left
   // A point of the agent that the Decider left to the user keeps its link and its sign-in.
@@ -251,7 +273,14 @@ function Things({
   // The message with its answers came after it, also when the app did not hear back that it went.
   const wentOut = kept?.sent === true || (replyId !== null && kept?.message === replyId)
   const [handed] = useState(() => (open && carry.length > 0 ? focusFrom(left.items, carry) : null))
-  const [at, setAt] = useState(() => handed?.at ?? nextOpen(answers, count, -1) ?? 0)
+  /** With what the task goes on without the user, and why the rest waits for them, by the places of the things. */
+  const alone = useMemo(
+    () => unanswered({ goesOn, stays }, items, source, carry),
+    [goesOn, stays, items, source, carry],
+  )
+  /** What waits for them is first where the rest goes on without them: they came for that. */
+  const waitsFirst = goesOn === null ? undefined : [...alone.stays.keys()].find((n) => isOpen(answers, n))
+  const [at, setAt] = useState(() => handed?.at ?? waitsFirst ?? nextOpen(answers, count, -1) ?? 0)
   // Words written there to change an answer are written on here.
   const [changing, setChanging] = useState<number | null>(() =>
     handed?.field && !isOpen(answers, handed.at) ? handed.at : null,
@@ -262,6 +291,8 @@ function Things({
   /** The sign-ins that are open in the browser now, with what ends each, and why one did not work, by their places. */
   const [signing, setSigning] = useState<ReadonlyMap<number, AbortController>>(new Map())
   const [signProblems, setSignProblems] = useState<Record<number, string>>({})
+  /** The turn whose things wait for the user now, because they said so or began to answer here. */
+  const [holds, setHolds] = useState<string | null>(null)
   const card = useRef<HTMLElement>(null)
   /** What a sign-in that ends later needs to know then: that the card is there, still asks, and which thing it shows. */
   const alive = useRef(true)
@@ -364,6 +395,33 @@ function Things({
 
   const state = cardState(answers, count, false)
   const canAnswer = decisionId ? onAnswerQuestion !== undefined : onAnswers !== undefined
+  const goesAlone = goesOn !== null && holds !== goesOn.turnId ? goesOn : null
+  /** Nothing goes on here any more until the user has answered. */
+  const wait = async () => {
+    if (!goesAlone || !onHold) return
+    setHolds(goesAlone.turnId)
+    try {
+      await onHold('wait', goesAlone.turnId)
+    } catch (error) {
+      // Then it still goes on, and the card says so.
+      if (alive.current) setHolds(null)
+      throw error
+    }
+  }
+  /**
+   * What the line under the things says. While nothing goes on, why the thing that is shown waits, but for one that only
+   * they can do: its button says that already. `null`: in a task that asks first, where all waits, nothing is said of it.
+   */
+  const why = alone.stays.get(at) ?? null
+  const goesWith = goesAlone ? (alone.goes.get(at) ?? null) : null
+  const named = item.options.some(({ label }) => label === goesWith) ? null : goesWith
+  const next: WhatNext | null = goesAlone
+    ? { is: 'goes', at: goesAlone.at, went: alone.goes.size, all: count, named }
+    : holds !== null || (why !== null && why !== 'hands')
+      ? { is: 'waits', why: why ?? 'said' }
+      : null
+  /** Who has begun to answer wants to end it: the task does not go on under their hands. */
+  const begins = () => void wait().catch(() => {})
   /** Keeps the focus in the card when what had it is gone with the thing before, like a button of its options. */
   const keepFocus = () =>
     requestAnimationFrame(() => {
@@ -385,6 +443,7 @@ function Things({
         .finally(() => setBusy(false))
       return
     }
+    begins()
     // From the store, which a second click in the same moment already sees.
     const before = keptOf(id)
     const all = Array.from({ length: count }, (_, n) => (n === place ? answer : (before?.answers[n] ?? null)))
@@ -432,6 +491,7 @@ function Things({
     setSigning((now) => new Map(now)) // which shows it
   }
   const draft = (words: string) => {
+    begins()
     const drafts = [...(keptOf(id)?.drafts ?? [])]
     drafts[at] = words
     keep(id, { drafts })
@@ -477,14 +537,21 @@ function Things({
             <button type="button" className={styles.pagerButton} aria-label="Previous" onClick={() => move(-1)}>
               <Icon src={iconPrevious} size={14} />
             </button>
-            <Dots items={items} answers={answers} at={at} onGo={go} />
+            <Dots items={items} answers={answers} at={at} alone={goesAlone ? alone : null} onGo={go} />
             <button type="button" className={styles.pagerButton} aria-label="Next" onClick={() => move(1)}>
               <Icon src={iconNext} size={14} />
             </button>
           </span>
         )}
       </Head>
-      <p className={styles.what}>{item.what}</p>
+      <p className={styles.what}>
+        {goesAlone && alone.stays.has(at) && (
+          <span className={styles.waits} data-copy="skip">
+            <GoesOnMark is="waits" says={waitsWhyWords(alone.stays.get(at) ?? null)} />
+          </span>
+        )}
+        {item.what}
+      </p>
       {item.why && (
         <p className={styles.why}>
           <Linked text={`Why it is yours: ${item.why}`} />
@@ -534,6 +601,7 @@ function Things({
             onDraft={draft}
             onChoose={(answer, how) => answerAt(at, answer, how)}
             onSkip={optional ? () => answerAt(at, SKIPPED, 'picked') : null}
+            goesWith={goesAlone && goesWith !== null ? { answer: goesWith, at: goesAlone.at } : null}
           />
         </>
       )}
@@ -541,6 +609,19 @@ function Things({
         <p className={styles.problem} role="alert" data-copy="skip">
           {problem}
         </p>
+      )}
+      {!decisionId && state !== 'ready' && next && onHold && (
+        <GoesOnLine
+          next={next}
+          onWait={() => {
+            // Its button is gone with what it holds.
+            keepFocus()
+            return wait()
+          }}
+          onGoOn={async () => {
+            if (goesAlone) await onHold('goOn', goesAlone.turnId)
+          }}
+        />
       )}
       {!decisionId && state === 'ready' && !busy && (
         // Every thing has its answer, but they have not gone yet: they go with this, also again after a problem. At the
@@ -708,13 +789,21 @@ function Dots({
   items,
   answers,
   at,
+  alone,
   onGo,
 }: {
   items: CardItem[]
   answers: Answers
   at: number
+  /** What becomes of the things that nobody answers. `null`: nothing goes on without the user. */
+  alone: Unanswered | null
   onGo: (to: number) => void
 }) {
+  const open = (n: number) => {
+    const answer = alone?.goes.get(n)
+    if (answer) return `Goes on with ${answer}`
+    return alone?.stays.has(n) ? 'Waits for you' : 'No answer yet'
+  }
   const { start, end } = dotsOf(items.length, at)
   return (
     <fieldset className={styles.dots} aria-label={`${at + 1} of ${items.length}`}>
@@ -722,7 +811,7 @@ function Dots({
       {items.slice(start, end).map((item, offset) => {
         const n = start + offset
         const answer = isOpen(answers, n) ? null : (answers[n] ?? null)
-        const state = answer !== null ? answerWords(answer) : n === at ? 'Shown now' : 'No answer yet'
+        const state = answer !== null ? answerWords(answer) : n === at ? 'Shown now' : open(n)
         return (
           <button
             key={n}
@@ -763,6 +852,7 @@ function Choices({
   onDraft,
   onChoose,
   onSkip,
+  goesWith,
 }: {
   item: CardItem
   disabled: boolean
@@ -771,6 +861,8 @@ function Choices({
   onDraft: (words: string) => void
   onChoose: (answer: string, how: 'picked' | 'written') => void
   onSkip: (() => void) | null
+  /** With which option the task goes on without the user, and when. */
+  goesWith: { answer: string; at: number } | null
 }) {
   const [words, setWords] = useState(draft)
   const own = () => {
@@ -799,6 +891,9 @@ function Choices({
               <span className={styles.optionTop}>
                 <span className={styles.optionLabel}>{option.label}</span>
                 {option.leaning && <span className={styles.recommended}>{recommendedOf(item)}</span>}
+                {option.label === goesWith?.answer && (
+                  <GoesOnMark is="goes" says={`Goes on with this ${goesOnWhen(goesWith.at)}`} />
+                )}
               </span>
               {option.means && <span className={styles.means}>{option.means}</span>}
             </button>

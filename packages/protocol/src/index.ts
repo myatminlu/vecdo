@@ -7,6 +7,7 @@ import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } fro
 import { DockerSettings, ServiceNote } from './docker.ts'
 import { FullAccess } from './full-access.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
+import { WentOn } from './goes-on.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DidStep, DoneBy, LeftStep } from './left-out.ts'
@@ -850,6 +851,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
     woke: Woke.optional().catch(undefined),
     /** Vecdo tells the task that the user lets it do a step of their list. The turn is `byVecdo` too. */
     letDo: LetDo.optional().catch(undefined),
+    /**
+     * Nobody had answered what the turn before it asked, so Vecdo lets the task go on with what its agent recommended. The
+     * turn is `byVecdo` too, and its `text` is what the agent was told: clients show this instead.
+     */
+    wentOn: WentOn.optional().catch(undefined),
     /** Written by the agent of another task, like the one that split this task off. */
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
@@ -2616,6 +2622,11 @@ export const DeciderItem = z.object({
   evidence: DeciderTrace.shape.evidence,
   /** Why the user answers this one. `null` when the Decider may. */
   leftToUser: z.string().nullable(),
+  /**
+   * It is left to them only because the Decider was not sure enough, and not because it is theirs, so that it does not hold
+   * its task up for good (apps/engine/src/late-asks.ts). Older engines do not say it.
+   */
+  unsure: z.literal(true).optional().catch(undefined),
   /** What the user answered to it, and whether that is the same. `null` when they did not answer it. */
   user: z.string().nullable(),
   agreed: z.boolean().nullable(),
@@ -5832,6 +5843,16 @@ export const methods = {
    * so that nothing goes that came there since. Not listed again until they write in that chat.
    */
   'bot.dropLeft': { params: z.object({ chatId: Id, at: z.int() }), result: VecdoBot },
+  /**
+   * What the last answer of a chat asks waits for the user until they answer it: nothing of it goes on with what its agent
+   * recommends (`TaskState.goesOn`). `turnId`: of the answer that they saw. It only holds back, so nothing asks for more.
+   */
+  'asks.wait': { params: z.object({ chatId: Id, turnId: Id }), result: Chat },
+  /**
+   * The same goes on now, and not only at its time: as if that had come, so it answers nothing and allows nothing. What
+   * waits for the user keeps waiting. Asked again, or once that answer is not the last any more, it does nothing.
+   */
+  'asks.goOn': { params: z.object({ chatId: Id, turnId: Id }), result: Chat },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
   'bot.notes': { params: z.object({}), result: z.array(BotNote) },
   /** Changes a note. An empty `text` deletes it. */
@@ -6347,6 +6368,7 @@ export * from './devices.ts'
 export * from './docker.ts'
 export * from './full-access.ts'
 export * from './goals.ts'
+export * from './goes-on.ts'
 export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
