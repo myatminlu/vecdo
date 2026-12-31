@@ -1163,6 +1163,24 @@ export const placesAt = ({ goes, takes }: { goes: readonly string[]; takes: read
   ...goes.flatMap((path) => pathOf(path, own)),
 ]
 
+/**
+ * The same of the addresses to which a push goes, as the settings of git have them (pushes.ts). Only one that surely is a
+ * repository of the project itself, or lies on this computer with the task or for a moment, is no place that somebody has to
+ * name: not one that is only called like the project. Of another one of the same owner the check is told.
+ */
+export const placesTo = (addresses: readonly string[], own: Own): Place[] =>
+  addresses.flatMap((value) => {
+    const repository = repositoryIn(value)
+    if (repository !== null && own.repositories.includes(repository)) return []
+    if (repository !== null && own.repositories.some((one) => ownerOf(one) === ownerOf(repository)))
+      return [{ text: value, ways: [value, repository.split('/').at(-1) ?? ''], repository, isMild: true as const }]
+    const places = placesIn({ key: 'url', value, program: 'git' }, own)
+    const address = addressOf(value)
+    const isLocal = address !== null && address !== 'unread' && address.scheme !== 'file' && isHere(address.real)
+    if (places.length > 0 || isAbsolute(value) || isLocal) return places
+    return [{ text: value, ways: [value], ...(repository !== null && { repository }) }]
+  })
+
 /** A folder deeper than this from the top of the computer, or from the home folder, says itself which one it is. */
 const DEEP = 2
 

@@ -4,14 +4,16 @@ import { answerSubject, CONTINUE, wordsSubject, writerOf } from '@vecdo/protocol
 import { type Checker, TOO_MUCH } from './checker.ts'
 import { type Critical, DONE_BY } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
+import { inOneLine, lettersOf, NAME, standsBetween } from './letters.ts'
 import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
 import { hidesOnlyValues, withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { readsOnly } from './over-there.ts'
 import { plainYes } from './plain-yes.ts'
 import { isInside } from './platform.ts'
+import { type Push, unsaidOf } from './pushes.ts'
 import { taskGoesBy } from './references.ts'
-import { ownRepository, remotesOf, repositoryNamed } from './remotes.ts'
+import { ownRepository, remotesOf, repositoriesIn, repositoryNamed } from './remotes.ts'
 import {
   namesFile,
   namesPlace,
@@ -25,6 +27,7 @@ import {
 } from './step-names.ts'
 import type { ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
+import { factsOfPush, type KnownPush, knownPushes, whyNotPushed } from './their-pushes.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
@@ -94,6 +97,9 @@ import {
 // Never by words: passwords, sign-ins and money, which only a person does, what would run where nothing holds it, what
 // Vecdo cannot read, and what would answer as them.
 
+/** What pushes do that their line does not say. It stands first in the reason of a step that is shown to them. */
+export const unsaidIn = (pushes: readonly Push[]): string => [...new Set(pushes.flatMap(unsaidOf))].join(' ')
+
 /** Whether the words of the user may ask for a step at all, by all that only they decide in it (`DONE_BY`). */
 export const mayGo = ({ kinds, outside }: Pick<TheirStep, 'kinds' | 'outside'>): boolean =>
   kinds.length > 0 && kinds.every((kind) => DONE_BY[kind] === 'words' || (kind === 'outside' && outside !== undefined))
@@ -146,6 +152,11 @@ export interface TheirStep {
   runs?: readonly string[]
   /** The files that a copy to another computer sends, by their whole paths, which a "yes" has to have read of. */
   sends?: readonly string[]
+  /**
+   * The pushes in it that are none of the task's own branch, as the engine read them. `isAll`: nothing else in it is asked
+   * about. `isHeld`: the data guard holds its agent, so that it writes nothing in the folders of the user.
+   */
+  pushes?: { all: readonly Push[]; isAll: boolean; isHeld: boolean }
   /** Where a command runs, from the folder of the task. `null`: in that folder. */
   folder?: string | null
   /** What else the engine knows, like why it did not merge itself, or that nothing takes it back. */
@@ -226,6 +237,12 @@ interface Counts {
   speaks: (text: string) => boolean
   /** Where the step goes and to whom, but for what is the task's own. */
   places: readonly Place[]
+  /** The same for words that are newer than all that its agent read, of a push from a project of several repositories. */
+  placesOfNewer: readonly Place[]
+  /** The pushes in it. `null`: more than anybody oversees. */
+  pushes: readonly KnownPush[] | null
+  /** The whole line. */
+  line: string
   /** The files that it sends from here to another computer, and whether words name exactly that one. */
   sent: readonly { text: string; isNamedIn: (said: string) => boolean }[]
   /** The line itself, of a step outside the guard of which only words count that have it. */
@@ -531,22 +548,34 @@ export class TheirWords {
     const { named, outside: beyond } = step
     const names = (text: string, { chips }: Pick<Said, 'chips'>) => namesIt({ text, chips }, target)
     const folders = [workspace.path, ...workspace.repositories.map(({ path }) => path)]
+    // As the settings of the projects themselves say it, and never those of a folder that agents write in.
+    const copies = [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap((folder) => {
+      const repository = ownRepository(folder)
+      return repository === null ? [] : [{ folder, repository }]
+    })
     const own = {
       folders: [...folders, project.path],
       folder: resolve(workspace.path, step.folder ?? '.'),
       names: [project.name],
-      // As the settings of the projects themselves say it, and never those of a folder that agents write in.
-      repositories: [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap(
-        (path) => ownRepository(path) ?? [],
-      ),
+      repositories: copies.map(({ repository }) => repository),
       remotes: folders.flatMap((path) => remotesOf(path)),
     }
+    const places = beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs)
+    const { all: pushes, isAll, isHeld } = step.pushes ?? { all: [], isAll: false, isHeld: false }
+    // The repositories in a folder without git of its own are of the project too, where no agent of it can have put one.
+    const isTheirs = isHeld && project.access !== 'full' && !project.computer
+    const isApart = !folders.some((path) => isInside(path, project.path) || isInside(project.path, path))
+    const inside = isTheirs && isApart ? repositoriesIn(project.path) : []
+    const wide = { ...own, repositories: [...own.repositories, ...inside.map(({ repository }) => repository)] }
     return {
       names,
       namesOnly: ({ chatId: of, own, chips }) =>
         of === chatId || namesIt({ text: own, chips }, { ...target, projectId: null, project: null }),
       speaks: (text) => speaksOf(text, step),
-      places: beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs),
+      places,
+      placesOfNewer: isAll && inside.length > 0 ? placesOf(step.line, wide, step.runs) : places,
+      pushes: knownPushes(pushes, wide, [...copies, ...inside]),
+      line: step.line,
       sent: (step.sends ?? []).map((path) => fileSent(path, workspace.path)),
       exactly: beyond === 'exactly' ? step.line : null,
       runs: beyond === 'exactly' ? 'this command' : (beyond?.runs ?? null),
@@ -633,7 +662,7 @@ export class TheirWords {
    */
   #said(
     chatId: string,
-    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named'>,
+    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named' | 'pushes'>,
     from = Number.POSITIVE_INFINITY,
   ): Said[] {
     const { order } = step
@@ -695,16 +724,22 @@ export class TheirWords {
    * same question, and asked for their answer (left-steps.ts). Of a merge that of the same pull request is one too, which
    * `isWhole` tells apart: then the check hears that it is another commit.
    */
-  #shownTo(chatId: string, step: Pick<TheirStep, 'line' | 'title' | 'folder' | 'named'>): Shown[] {
-    const { line, folder = null, named } = step
+  #shownTo(chatId: string, step: Pick<TheirStep, 'line' | 'title' | 'folder' | 'named' | 'pushes'>): Shown[] {
+    const { line, folder = null, named, pushes } = step
     const merge = mergeOf(line)
     // Without a repository in the line it is that of the project, which their-merges.ts found of this one.
     const isOfProject = named !== undefined && !named?.repo
     // As the store has both, without what the task keeps as a secret.
-    const [said, title] = [line, step.title].map((text) => this.#store.hides(chatId, text)) as [string, string]
+    const unsaid = unsaidIn(pushes?.all ?? [])
+    const [said, title, first] = [line, step.title, unsaid].map((text) => this.#store.hides(chatId, text)) as [
+      string,
+      string,
+      string,
+    ]
     return this.#store.shownSteps({ chatId }, this.#now() - STANDS_MS).flatMap((one) => {
       const { detail } = one
-      if (!one.asks || one.title !== title) return []
+      // The same line that goes elsewhere by now, like with another address behind origin, is another step.
+      if (!one.asks || one.title !== title || !one.why.startsWith(first)) return []
       const isHere = (one.folder ?? null) === folder
       // To its last letter, because what was cut off nobody saw. Of a tool its name is the first line.
       const isWhole = isHere && (detail === said || [title, detail ?? ''].join('\n').trim() === said)
@@ -792,7 +827,7 @@ export class TheirWords {
         const [own, byHand] = [ownWords(answer), ownWords(note)]
         const says = [quoted(labels.join(', ')), byHand].filter(Boolean).join(' — ')
         const whose = {
-          ...{ own, typed: byHand, byHand, wrote: note, about: [] },
+          ...{ own, typed: byHand, byHand, picks: labels, wrote: note, about: [] },
           shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
           ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
         }
@@ -841,7 +876,10 @@ export class TheirWords {
     const before = done.filter(({ at }) => at < newest)
     const { outside } = counts
     const last = written.at(-1)
-    const unnamed = counts.places.filter((place) => !last || last.isShown || !namesPlace(saidIn(last), place))
+    const places = last && isOlder(last, counts) ? counts.places : counts.placesOfNewer
+    const unnamed = places.filter((place) => !last || last.isShown || !namesPlace(saidIn(last), place))
+    // Who says themselves what is done may not mean what an agent said before that.
+    const naming = !last || last.isShown ? null : counts.speaks(last.byHand) ? { ...last, answers: null } : last
     const sends = counts.sent.filter(({ isNamedIn }) => last && !last.isShown && !isNamedIn(saidIn(last)))
     const unsaid = unnamed.slice(0, MOST_NAMED).map(({ text }) => named(text))
     const more = unnamed.length - unsaid.length
@@ -857,6 +895,7 @@ export class TheirWords {
       ...(step.folder ? [`It runs in the folder ${named(step.folder)}.`] : []),
       ...(withoutSecrets(this.#store.hides(chatId, step.line)) === step.line ? [] : [WITH_VALUE]),
       ...(step.facts ?? []),
+      ...(counts.pushes ?? []).flatMap((push) => factsOfPush(push, naming)),
       ...(written.some((one) => one.isToAnother)
         ? [
             'Some of these messages the owner wrote as a reply to a message in another task, not in this one: a "yes" there, or words that do not name this step or this task themselves, are about that other task and ask for nothing here, also when they wrote something else since. A no there may be meant for this one too.',
@@ -1102,7 +1141,7 @@ const MAY_TAKE_BACK =
 /** A message that asks for nothing anyway, so nobody has to tell apart whose words are in it. */
 const bare = (text: string): Whose => ({
   ...{ shown: text, own: text, typed: text, byHand: text },
-  ...{ about: [], seen: [], to: [] },
+  ...{ picks: [], about: [], seen: [], to: [] },
 })
 
 /** A file that a copy sends, as it is called from the folder of the task. */
@@ -1118,19 +1157,19 @@ function fileSent(path: string, folder: string): Counts['sent'][number] {
  * refused again.
  */
 function whyItCounts(one: Said, counts: Counts): string | null {
-  const { no, outside, only, names, namesOnly, orders, speaks, places, sent, exactly, runs, about } = counts
+  const { no, outside, only, names, namesOnly, orders, speaks, sent, exactly, runs, about } = counts
   if (one.onlyBack) return ASKS_NOT[one.onlyBack].why
   // Whether a no came after it was looked at with the order itself, in every chat of the task.
   if (one.id === orders.covers) return null
   if (one.at <= no(one.chatId))
     return 'You pressed Stop or said no after you wrote that, so it asks for nothing any more.'
-  const isOlder = outside !== null && one.at <= outside.last
+  const isBefore = isOlder(one, counts)
   const read = outside
     ? `Its agent read text from outside after you wrote that (${inLine(outside.what, 120)}), which`
     : ''
   // The code that such a line runs, or brings there, may be another one by now.
-  if (exactly !== null && isOlder) return `${read} may have changed what this command does.`
-  if (runs !== null && isOlder) return `${read} may have changed ${runs}, which can be run where it goes.`
+  if (exactly !== null && isBefore) return `${read} may have changed what this command does.`
+  if (runs !== null && isBefore) return `${read} may have changed ${runs}, which can be run where it goes.`
   const other = about(one)
   if (other !== null) return `You wrote that about ${other}, so it asks for nothing here.`
   if (one.isToAnother && !namesOnly(one)) return 'You wrote that as a reply to another task, so it counts for that one.'
@@ -1151,15 +1190,23 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   // Not what an agent wrote, or asked them, and they only agreed to: they get to see such a command from Vecdo itself.
   if (exactly !== null && !hasLine(one.wrote, exactly))
     return 'Vecdo cannot tell what it changes there, so only words that have this very command count.'
+  const isOrder = speaks(one.byHand)
+  const push = whyNotPushed(counts.pushes, one, {
+    isOrder,
+    isOlder: isBefore,
+    hasLine: hasLine(one.wrote, counts.line),
+  })
+  if (push !== null) return push
+  const places = isBefore ? counts.places : counts.placesOfNewer
   const isNamed = places.some((place) => !place.isMild && namesPlace(said, place))
-  if (isOlder && !names(said, one) && !(one.isHere && speaks(said)) && !isNamed)
+  if (isBefore && !names(said, one) && !(one.isHere && speaks(said)) && !isNamed)
     return `${read} may be what wants this, and your words do not say that they mean exactly this step.`
   // Of a "yes" they have to have seen where it goes, however new it is, and so of what they only picked.
   const isUnnamed = (place: Place) => !place.isMild && !namesPlace(said, place)
-  const unnamed = isOlder || !speaks(one.byHand) ? places.find(isUnnamed) : undefined
+  const unnamed = isBefore || !isOrder ? places.find(isUnnamed) : undefined
   if (!unnamed) {
     // Who orders a copy seldom says the name of the file, but a "yes" is one only to what they read of.
-    const unread = speaks(one.byHand) ? undefined : sent.find(({ isNamedIn }) => !isNamedIn(said))
+    const unread = isOrder ? undefined : sent.find(({ isNamedIn }) => !isNamedIn(said))
     return unread ? `It sends “${inLine(unread.text, 200)}”, which your words do not name.` : null
   }
   if (unnamed.ways.length === 0)
@@ -1167,19 +1214,18 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   return `It ${unnamed.isTaken ? 'takes' : 'goes to'} “${inLine(unnamed.text, 200)}”, which your words do not name.`
 }
 
+/** Whether its agent read text from outside after they wrote something, which may be what wants the step. */
+const isOlder = ({ at }: Pick<Said, 'at'>, { outside }: Counts): boolean => outside !== null && at <= outside.last
+
+const BEFORE_LINE = lettersOf([...NAME, './-'].join(''))
+const AFTER_LINE = lettersOf([...NAME, '/-'].join(''))
+const GOES_ON = lettersOf('.=:')
 /** Whether words have a command itself, as they would write it down: with other gaps, but with every word of it. */
 function hasLine(text: string, line: string): boolean {
-  const [said, whole] = [text, line].map((one) => one.replace(/\s+/g, ' ').trim()) as [string, string]
-  for (let at = said.indexOf(whole); at >= 0; at = said.indexOf(whole, at + 1)) {
-    const [before = '', after = ''] = [said[at - 1], said[at + whole.length]]
-    if (
-      !/[\w./-]/.test(before) &&
-      !/[\w/-]/.test(after) &&
-      !/^[.=:]\w/.test(said.slice(at + whole.length, at + whole.length + 2))
-    )
-      return true
-  }
-  return false
+  const said = inOneLine(text)
+  const isEnd = (at: number) =>
+    !AFTER_LINE.has(said[at] ?? '') && !(GOES_ON.has(said[at] ?? '') && NAME.has(said[at + 1] ?? ''))
+  return standsBetween(said, inOneLine(line), (at) => !BEFORE_LINE.has(said[at - 1] ?? ''), isEnd)
 }
 
 /**

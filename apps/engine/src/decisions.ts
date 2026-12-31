@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { basename, isAbsolute, relative } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   accessSubject,
   allowedSubject,
@@ -89,6 +90,7 @@ import {
   UNREADABLE,
 } from './policy.ts'
 import { arePublic, type Lookup, systemLookup } from './public-address.ts'
+import type { Push } from './pushes.ts'
 import type { Teaches } from './schema.ts'
 import { isOnlyUnread, scriptsIn } from './script-for-task.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
@@ -102,7 +104,7 @@ import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirMerges } from './their-merges.ts'
 import { hasRefused } from './their-no.ts'
-import { mayGo, type TheirStep, type TheirWords } from './their-words.ts'
+import { mayGo, type TheirStep, type TheirWords, unsaidIn } from './their-words.ts'
 import { bytesInWords, TRASH, totalOf, trashLines } from './trash.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
@@ -785,7 +787,9 @@ export class Decisions {
     }
     // What could be kept, but was not, is the user's too. Why it was not stands beside it, in `backup`.
     const itsFate = fate && (theirsOf(fate) ?? critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE))
-    let theirs = itsFate && withReason(itsFate, first, line.stays, unmerged)
+    // What a push does that its line does not say stands before all else, by which a yes to it is known (`#shownTo`).
+    const unsaid = unsaidIn(open.flatMap(({ pushes }) => pushes ?? []))
+    let theirs = itsFate && saying(unsaid, withReason(itsFate, first, line.stays, unmerged))
     const itsWhy = theirs?.why ?? ''
     // What they said of such a copy lets nothing else go, so its agent does each in a line of its own.
     const isBeside = open.length > 1 && open.some(({ title, way }) => way !== undefined && title === COPY_THERE)
@@ -841,9 +845,11 @@ export class Decisions {
         })
         const isAsked = asked !== null && 'words' in asked
         const isOther = async () => {
-          if (!runsScript(found) && !step.sends?.length) return null
+          if (!runsScript(found) && !step.sends?.length && !step.pushes) return null
           const { concerns } = await this.#concernsOf(turn, command, workspace, said, shell)
           if (runsScript(found) && !isSameRun(found, concerns)) return CHANGED_SCRIPT
+          const isSamePush = (push: Push) => concerns.some(({ pushes }) => isDeepStrictEqual(pushes, push))
+          if (step.pushes?.all.every(isSamePush) === false) return CHANGED_PUSH
           return step.sends?.every((file) => concerns.some(({ sends }) => sends === file)) === false
             ? CHANGED_FILE
             : null
@@ -869,7 +875,7 @@ export class Decisions {
       if (!made || 'backup' in made || 'nothing' in made)
         return letRun(false, goes, made && 'backup' in made ? made.backup : null, asked)
       this.#words?.goesNot(turn, detail)
-    } else if (asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
+    } else if (asked && theirs) theirs = withWarns(theirs, [asked.why])
     if (goes) this.#taken.set(id, { goes, taking })
     // What Vecdo Bot may do about it. Only files, and a database that is a file of the project, which the engine would
     // keep, and prove, are kept without the user: git history that it keeps is not even asked, but where the user wants
@@ -887,7 +893,7 @@ export class Decisions {
       const others = rest.length > 0 ? ('alone' as const) : undefined
       const itself = theirsOf(fateOf(concern, guarded)) ?? { ...theirs, why: itsWhy, way: others }
       // Whichever of them is told, with all that they have to know of the line before they say yes to it.
-      const told = `${why ?? itself.why}${addedTo(itsWhy, theirs)}`
+      const told = saying(unsaid, { ...itself, why: why ?? itself.why }).why + addedTo(itsWhy, theirs)
       const way = isBeside || (step && theirs.way === 'plain') ? theirs.way : itself.way
       return { ...part, way, why: told }
     })
@@ -2220,9 +2226,11 @@ function stepOf(
     backup ? `${backup.kept ? 'Vecdo keeps it first.' : 'Vecdo keeps nothing of it first.'} ${backup.text}` : '',
   ]
   const titles = open.map(({ title }) => title)
+  const pushes = open.flatMap((concern) => concern.pushes ?? [])
   return {
     ...{ line, folder, kinds, titles, title: titles[0] ?? '', facts: [...new Set(facts.filter(Boolean))] },
     sends: open.flatMap(({ sends }) => sends ?? []),
+    ...(pushes.length > 0 ? { pushes: { all: pushes, isAll: pushes.length === open.length, isHeld: held } } : {}),
     ...(ran && ran.all.length > 0 ? { runs: ran.all, warns: ran.told } : {}),
   }
 }
@@ -2258,6 +2266,8 @@ const isSameRun = (before: readonly Concern[], now: readonly Concern[]): boolean
 const CHANGED_SCRIPT = 'What it runs changed while Vecdo looked at it.'
 /** The same of the file that a copy sends, like with a link in its place. */
 const CHANGED_FILE = 'The file that it sends became something else while Vecdo looked at it.'
+/** And of a push, by the settings and the branches of its repository. */
+const CHANGED_PUSH = 'What it pushes, or where, became something else while Vecdo looked at it.'
 const INTO_MAIN =
   'What goes into the main branch goes there only by an ordinary command of its task, where Vecdo looks at exactly what goes in, and never outside the data guard.'
 
@@ -2288,6 +2298,12 @@ function withReason(
 const keptByThem = (theirs: IsTheirs, stays: string): IsTheirs => ({
   ...theirs,
   why: theirs.kind === 'hidden' || theirs.why.startsWith('Vecdo cannot tell') ? `${theirs.why} ${stays}` : stays,
+})
+
+/** A reason with something that the line does not say before it. */
+const saying = <T extends IsTheirs>(first: string, theirs: T): T => ({
+  ...theirs,
+  why: [first, theirs.why].filter(Boolean).join(' '),
 })
 
 /** What speaks against a step the user reads with it, each once, so that their yes is one to all of that. */

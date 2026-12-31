@@ -29,6 +29,8 @@ export interface Whose {
   typed: string
   /** The same without what they only picked of what was offered, whose words are of an agent too. */
   byHand: string
+  /** What they only picked, each as it was offered, for who has to know what they read last before they sent it. */
+  picks: string[]
   /** What of the message an agent wrote, as it stands there: what they answer, with what they picked of it. */
   about: string[]
   /** What the app had shown them of each of these, with what was said of what they picked. */
@@ -528,14 +530,14 @@ export function whoseWords(
     })
     .join('\n')
   // What they only picked is all of an answer, or a line of it, where a line that nobody knows stands below.
-  let picks = 0
+  const picks: string[] = []
   rest = rest.replace(ANSWERS, (all, sign: string, answer: string) => {
     const { n = 0, choices } = answers.get(sign) ?? {}
     const lines = [answer.trim(), answer.trimStart().split('\n', 1).join().trimEnd()]
     const choice = choices?.get(lines.find((one) => choices.has(one)) ?? '')
     if (!choice) return all
-    picks++
     const { label, means, seen: what } = choice
+    picks.push(label)
     const at = answer.indexOf(label)
     about[n] += `${BETWEEN}${answer.slice(0, at)}${label}`
     seen[n] = [what, label, means].join('\n').trim()
@@ -546,7 +548,7 @@ export function whoseWords(
   })
   const runs = runsIn(rest, before)
   const isAll =
-    runs.length === 1 && picks === 0 && plainly(rest.slice(0, runs[0]?.from) + rest.slice(runs[0]?.to)) === ''
+    runs.length === 1 && picks.length === 0 && plainly(rest.slice(0, runs[0]?.from) + rest.slice(runs[0]?.to)) === ''
   for (const { from, to } of runs.toReversed()) {
     const copy = rest.slice(from, to)
     const words = isAll ? copy : ' '
@@ -560,7 +562,7 @@ export function whoseWords(
   const filled = (which: keyof Held) => kept.replace(SIGNS, (sign) => held.get(sign)?.[which] ?? ' ').trim()
   return {
     ...{ shown: filled('shown'), own: filled('own'), typed: filled('typed'), byHand: filled('byHand') },
-    ...{ about, seen, to },
+    ...{ picks, about, seen, to },
   }
 }
 

@@ -31,7 +31,7 @@ test('an answer to a point of an agent is told apart from the point, as cards an
   const said = [answer([MERGE, 'Delete the old branch — and its tag?'])]
   expect(whoseWords(`${MERGE} — ခွင့်ပြုတယ်`, said)).toEqual({
     shown: `[to this, which an agent wrote: “${MERGE}”] ခွင့်ပြုတယ်`,
-    ...{ own: 'ခွင့်ပြုတယ်', typed: 'ခွင့်ပြုတယ်', byHand: 'ခွင့်ပြုတယ်' },
+    ...{ own: 'ခွင့်ပြုတယ်', typed: 'ခွင့်ပြုတယ်', byHand: 'ခွင့်ပြုတယ်', picks: [] },
     ...{ about: [MERGE], seen: [MERGE], to: [MERGE] },
   })
   // Each line has its own, also where the point or the answer has the sign between them itself.
@@ -95,12 +95,13 @@ test('what they pick in a card they want, but nobody takes it for written by the
     const picked = whoseWords(`Shall I? — ${label}`, [asks], ownWords)
     expect(picked, label).toEqual({
       shown: `[to this, which an agent wrote: “Shall I?”, and they picked what it offered] ${label.replace('\n', ' ')}`,
-      ...{ own: label, typed: label, byHand: '' },
+      ...{ own: label, typed: label, byHand: '', picks: [label] },
       ...{ about: [`Shall I? — ${label}`], seen: [`Shall I?\n${label}`], to: ['Shall I?'] },
     })
   }
   // The same words with one more are written by them, and so is what stands around it.
-  expect(whoseWords(`Shall I? — ${run} now`, [asks])).toMatchObject({ byHand: `${run} now`, about: ['Shall I?'] })
+  const added = whoseWords(`Shall I? — ${run} now`, [asks])
+  expect(added).toMatchObject({ byHand: `${run} now`, picks: [], about: ['Shall I?'] })
   const more = whoseWords(`Good.\nShall I? — Not yet\nAnd tell me.`, [asks])
   expect(more.byHand).toMatch(/^Good\.\n +\nAnd tell me\.$/)
   expect(more.typed).toBe('Good.\n Not yet\nAnd tell me.')
@@ -114,8 +115,11 @@ test('what they pick in a card they want, but nobody takes it for written by the
   expect(two.shown).toBe(
     '[to this, which an agent wrote: “PR #68”, and they picked what it offered, of which it says “It goes live at once.”] Merge လုပ်ပါ\n[to this, which an agent wrote: “PR #56”, and they picked what it offered] Later on',
   )
-  expect(two).toMatchObject({ byHand: '', seen: ['PR #68\nMerge လုပ်ပါ\nIt goes live at once.', 'PR #56\nLater on'] })
-  expect(whose('PR #56 — Later', [left]).byHand).toBe('Later')
+  expect(two).toMatchObject({
+    ...{ byHand: '', picks: ['Merge လုပ်ပါ', 'Later on'] },
+    seen: ['PR #68\nMerge လုပ်ပါ\nIt goes live at once.', 'PR #56\nLater on'],
+  })
+  expect(whose('PR #56 — Later', [left])).toMatchObject({ byHand: 'Later', picks: [] })
   // A sign that nobody writes hides nothing, wherever an agent puts it.
   const hidden = answer([{ text: 'Shall \u{f8000}I?', options: [`${run}\u{f8001}`] }])
   const sent = `Shall \u{f8000}I? — ${run}\u{f8001}`

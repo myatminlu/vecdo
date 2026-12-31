@@ -1535,7 +1535,7 @@ const THIS_WAY: Record<Way, string> = {
     'Do the same with plain commands, one after the other, each with its program and its paths written out, so that Vecdo can read each of them first: no script that is made or fetched on the way, no eval, and no variable in the place of a command or of the statements for a database, nor anywhere in what only the user decides, like a deploy, a release or a merge. Each is looked at by itself. What does not go that way, leave out, go on with the rest, and say so in your final answer.',
   alone:
     'Do each thing in a line of its own, with nothing else in it but cd, and with its paths or names written out. What one command takes away at once, like several files that one rm names, is one thing. Then Vecdo keeps first what goes, where it can, and each is looked at by itself.',
-  own: 'Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use changes only when the user asked for it, so say in your final answer what was left out.',
+  own: 'Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. Where the user asked for another push themselves, run that alone in its line, after cd or with git -C, with the server and each branch written out, so that Vecdo can tell that it is the one that they asked for. What others use changes only when the user asked for it, so say in your final answer what was left out.',
 }
 
 /** What the questions of a > and of a copy to another computer say (policy.ts), and how a new file needs neither. */

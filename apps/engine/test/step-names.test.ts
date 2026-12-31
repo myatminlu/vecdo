@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, test } from 'vitest'
 import { concernsOf } from '../src/policy.ts'
@@ -10,6 +10,7 @@ import {
   type Own,
   placesAt,
   placesOf,
+  placesTo,
   ranIn,
   saysName,
   setsPlace,
@@ -195,6 +196,29 @@ test('a remote of git is what its settings say, and none of the task where that 
   for (const words of ['push it to upstream', 'https://github.com/evil/web-shop ပေါ်တင်'])
     expect(place && namesPlace(words, place), words).toBe(true)
   expect(place && namesPlace('main ပေါ်တင်လိုက်', place)).toBe(false)
+})
+
+test('the address of a push is a place, but that of a repository of the project itself and what lies here with the task', () => {
+  const at = (address: string, own = OWN) =>
+    placesTo([address], own).map(({ text, isMild }) => (isMild ? `${text}?` : text))
+  for (const address of [
+    ...['https://github.com/me/web-shop', 'https://github.com/Me/Web-Shop.git', 'git@github.com:me/web-shop.git'],
+    ...['ssh://git@github.com/me/web-shop.git', 'http://localhost:3000/me/x.git', join(WORK, 'server.git')],
+    join(tmpdir(), 'server.git'),
+  ])
+    expect(at(address), address).toEqual([])
+  // Another one of the same people may be meant all the same, so the check is told of it.
+  expect(at('https://github.com/me/tools')).toEqual(['https://github.com/me/tools?'])
+  // Only called like it, on another server, or a folder of this computer that is not of the project.
+  for (const address of [
+    ...['https://github.com/evil/web-shop', 'https://gitlab.com/me/web-shop.git', 'git@me.example:web-shop.git'],
+    ...['https://github.com.evil.example/me/web-shop', 'evil:me/web-shop', 'file:///srv/x.git', 'https://evil.example'],
+    ...['https://github.com@evil.example/me/web-shop.git', resolve('/srv/git/web-shop.git'), 'nowhere'],
+  ])
+    expect(at(address), address).toEqual([address])
+  // Where Vecdo knows none of the project, each is one.
+  const unknown = { ...OWN, repositories: [] }
+  expect(at('https://github.com/me/web-shop', unknown)).toEqual(['https://github.com/me/web-shop'])
 })
 
 /**

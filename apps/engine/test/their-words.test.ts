@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { type BotCheck, type LeftToYou, leftText, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { Critical } from '../src/full-permission.ts'
+import { concernsOf } from '../src/policy.ts'
 import type { Outside } from '../src/schema.ts'
 import type { ShownStep } from '../src/store.ts'
 import { namesIt, type TheirStep, TheirWords } from '../src/their-words.ts'
@@ -14,6 +15,7 @@ import { WIDENS_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { TO_ANOTHER } from '../src/whose-words.ts'
 import { NAMED } from '../src/widens.ts'
 import { askedOf, DEPLOY, free, logOf, MERGE, RELEASE, TO_MAIN, TOKEN } from './full-permission-setup.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
 import {
   afterTurns,
   leftRows,
@@ -100,6 +102,9 @@ function setup({
   hides = (text: string) => text,
   /** The other projects, by their names. */
   projects = [] as string[],
+  /** The project of the task and its own checkout, where a test has real folders. */
+  project = { path: '/home/me/Shop' } as { path: string; access?: 'full' },
+  checkout = '/work/checkout',
   /** When the task began, and with which login and model it works. */
   begun = NOW - 3 * HOUR,
   lastTurn = null as { accountId: string; model: string } | null,
@@ -126,15 +131,14 @@ function setup({
     getWorkspace: (id: string) => {
       const [chat, name] = [id.slice('of '.length), id === `of ${CHAT}` ? 'Checkout' : 'Prices']
       const leadChatId = leads[chat] === undefined ? MAIN : leads[chat]
-      const path = '/work/checkout'
-      return { id, name, branch: 'vecdo/checkout', projectId: 'p', leadChatId, path, repositories: [] }
+      return { id, name, branch: 'vecdo/checkout', projectId: 'p', leadChatId, path: checkout, repositories: [] }
     },
     listProjects: () => [{ id: 'p', name: 'Shop' }, ...projects.map((name) => ({ id: name, name }))],
     passedOn: (id: string) => (id === MAIN ? toMain : passes).map((seq) => ({ chatId: BOT, seq })),
     ownerWordAt: (id: string, seq: number) => (words[id] ?? []).find((one) => one.seq === seq) ?? null,
     shownSteps: () => steps,
     readTurn: (id: string) => turns[id] ?? [],
-    getProject: () => ({ name: 'Shop', path: '/home/me/Shop' }),
+    getProject: () => ({ name: 'Shop', ...project }),
     ownerWords: (id: string, most: number, since: number | null = null) => {
       const all = words[id] ?? []
       const newer = since === null ? 0 : all.filter(({ at }) => at >= since).length
@@ -422,6 +426,149 @@ test('a "yes" is one to what they saw: a place that nobody named to them is not 
   expect(order.told()?.facts.join('\n')).toContain(
     'do not name these parts of the step, which are not the task\'s own: "root@db.example.com:/root/drill/", "/root/drill/"',
   )
+})
+
+const BACKEND = 'https://github.com/acme/shop_backend'
+const STRANGER = 'https://github.com/evil/shop_backend'
+
+/**
+ * A project whose folder has no git of its own but two repositories in it, and the copy of a task, into which its agent
+ * cloned one of them. `push`: what is behind `git push` in that clone, as Vecdo reads its line.
+ */
+function severalInOne() {
+  const shop = join(temporaryFolder(), 'Shop')
+  const checkout = temporaryFolder()
+  const gitIn = (folder: string, ...args: string[]) => execFileSync('git', ['-C', folder, ...args], { stdio: 'pipe' })
+  for (const name of ['backend', 'app']) {
+    mkdirSync(join(shop, name), { recursive: true })
+    gitIn(temporaryRepository(join(shop, name)), 'remote', 'add', 'origin', `https://github.com/acme/shop_${name}`)
+  }
+  gitIn(checkout, 'clone', '--quiet', join(shop, 'backend'), 'backend')
+  const git = (...args: string[]) => gitIn(join(checkout, 'backend'), ...args)
+  for (const name of ['ci/runners', 'feature/archive', 'dev']) git('branch', name)
+  const push = (words: string, folder = 'backend', isHeld = true): TheirStep => {
+    const line = `git -C ${folder} push ${words}`
+    const found = concernsOf(line, checkout, checkout)
+    const all = found.flatMap(({ pushes }) => pushes ?? [])
+    const title = 'Push to the server?'
+    return step('main', { line, title, titles: [title], pushes: { all, isAll: all.length === found.length, isHeld } })
+  }
+  return { world: { project: { path: shop }, checkout }, git, gitIn, push }
+}
+
+test('what they agreed to on a card goes to the repositories in the folder of the project, and nowhere else', async () => {
+  const { world, git, gitIn, push } = severalInOne()
+  const options = [{ label: 'Let the agent push it' }, { label: 'I do it myself' }]
+  const question = answered('How shall the fix on ci/runners go to GitHub?', 'Let the agent push it', { options })
+  const card = () => setup({ answered: { [CHAT]: [question] }, ...world })
+  const goes = card()
+  expect(await goes.ask(push(`${BACKEND} ci/runners`))).toMatchObject({ words: 'Let the agent push it' })
+  // The check reads exactly what that writes, and where.
+  expect(goes.told()?.facts).toContain(
+    `This push writes the branch “ci/runners”, and nothing else. It goes to “${BACKEND}”. That is the repository of “backend”, a folder of this project.`,
+  )
+  /** Why nothing goes, and that no check was asked about it. */
+  const why = async (...of: Parameters<typeof push>) => {
+    const { ask, asked } = card()
+    const answer = await ask(push(...of))
+    expect(asked, of.join()).not.toHaveBeenCalled()
+    return answer
+  }
+  const shared = { why: 'It writes the branch “dev”, which others work on too, and you did not name it yourself.' }
+  expect(await why(`${BACKEND} ci/runners:dev`)).toEqual(shared)
+  expect(await why(`${BACKEND} ci/runners && git -C backend push ${BACKEND} dev`)).toEqual(shared)
+  expect(await why(`${BACKEND} feature/archive`)).toEqual({
+    why: 'It writes the branch “feature/archive”, which your words do not name.',
+  })
+  expect(await why(`${BACKEND} --all`)).toEqual({
+    why: 'Vecdo cannot tell from the line which branches it writes, and where.',
+  })
+  // Only called like it, whatever its agent wrote into the settings of the clone, or cloned besides.
+  const elsewhere = { why: `It goes to “${STRANGER}”, which your words do not name.` }
+  expect(await why(`${STRANGER} ci/runners`)).toEqual(elsewhere)
+  git('remote', 'set-url', 'origin', STRANGER)
+  expect(await why('origin ci/runners')).toEqual(elsewhere)
+  git('remote', 'set-url', 'origin', BACKEND)
+  expect(await card().ask(push('origin ci/runners'))).toHaveProperty('words')
+  git('remote', 'set-url', '--push', 'origin', STRANGER)
+  expect(await why('origin ci/runners')).toEqual(elsewhere)
+  git('config', `url.${STRANGER}.insteadOf`, BACKEND)
+  expect(await why(`${BACKEND} ci/runners`)).toEqual({
+    why: 'Vecdo cannot tell from the line which branches it writes, and where.',
+  })
+  const cloned = join(world.checkout, 'shop_backend')
+  mkdirSync(cloned)
+  gitIn(temporaryRepository(cloned), 'remote', 'add', 'origin', STRANGER)
+  expect(await why('origin ci/runners', 'shop_backend')).toEqual(elsewhere)
+})
+
+test('whose the repositories in the folder of a project are counts only where no agent can have put them there', async () => {
+  const { world, push } = severalInOne()
+  const options = [{ label: 'Push it' }]
+  const agreed = (question: string) => ({ [CHAT]: [answered(question, 'Push it', { options })] })
+  const of = (more: Parameters<typeof setup>[0] = {}) =>
+    setup({ answered: agreed('Push ci/runners?'), ...world, ...more })
+  const line = `${BACKEND} ci/runners`
+  const unnamed = { why: `It goes to “${BACKEND}”, which your words do not name.` }
+  expect(await of().ask(push(line))).toHaveProperty('words')
+  // One that nothing holds can write there, and so may one have done in a project with Full access.
+  expect(await of().ask(push(line, 'backend', false))).toEqual(unnamed)
+  expect(await of({ project: { ...world.project, access: 'full' } }).ask(push(line))).toEqual(unnamed)
+  // And each does in its own copy, also where that is the folder of the project.
+  expect(await of({ project: { path: world.checkout } }).ask(push(line))).toEqual(unnamed)
+  // Nor of a line that does something else as well, of which nobody looked where that goes.
+  const { all } = push(line).pushes ?? { all: [] }
+  expect(await of().ask({ ...push(line), pushes: { all, isAll: false, isHeld: true } })).toEqual(unnamed)
+  // After a text from outside the words have to say it whole.
+  const outside = { at: NOW, last: NOW, what: 'the web', lastWhat: 'the web' }
+  expect(await of({ outside }).ask(push(line))).toHaveProperty('why')
+  expect(await of({ outside, answered: agreed(`Push ci/runners to ${BACKEND}?`) }).ask(push(line))).toHaveProperty(
+    'words',
+  )
+})
+
+test('who types a push says onto which branch, and one that others work on goes only by its name', async () => {
+  const { world, push } = severalInOne()
+  const ask = (text: string, branch: string, more: Parameters<typeof setup>[0] = {}) => {
+    const made = setup({ words: { [CHAT]: [word(text, NOW - HOUR, { seq: 7 })] }, ...world, ...more })
+    return { ...made, answer: made.ask(push(`${BACKEND} ${branch}`)) }
+  }
+  for (const text of ['ci/runners ကို push လုပ်လိုက်', 'push it', 'Push the fix of the CI.'])
+    expect(await ask(text, 'ci/runners').answer, text).toHaveProperty('words')
+  expect(await ask('ci/runners ကို push လုပ်လိုက်', 'feature/archive').answer).toEqual({
+    why: 'It writes the branch “feature/archive”, and you named “ci/runners”.',
+  })
+  for (const branch of ['dev', 'main', 'ci/runners:main']) {
+    const { answer, asked } = ask('ci/runners ကို push လုပ်လိုက်', branch)
+    expect(await answer, branch).toEqual({ why: expect.stringContaining('you did not name it yourself') })
+    expect(asked, branch).not.toHaveBeenCalled()
+  }
+  const named = ask('ci/runners ကို dev ပေါ် တန်း push လုပ်လိုက်', 'ci/runners:dev')
+  expect(await named.answer).toHaveProperty('words')
+  expect(named.told()?.facts.join('\n')).toContain('Others work on “dev” too.')
+  // What only an agent said before that names nothing for them, and the check hears that.
+  const after = ask('push it', 'feature/archive', { said: { [CHAT]: ['I would push `feature/archive` now.'] } })
+  expect(await after.answer).toHaveProperty('words')
+  expect(after.told()?.facts.join('\n')).toContain('do not name “feature/archive”, which it writes')
+})
+
+test('a yes to a push that Vecdo showed is one only while it still goes where it went then', async () => {
+  const { world, git, push } = severalInOne()
+  git('remote', 'set-url', 'origin', BACKEND)
+  const { line, title } = push('origin')
+  const why = `It goes to “${BACKEND}”. It writes the branch “main”. The main branch is yours.`
+  const shown = [{ chatId: CHAT, seq: 5, title, detail: line, why }]
+  const yes = () => setup({ words: { [CHAT]: [word('yes', NOW - 5, { seq: 7 })] }, shown, ...world })
+  const same = yes()
+  expect(await same.ask(push('origin'))).toEqual({ words: 'yes', at: NOW - 5 })
+  expect(same.asked).not.toHaveBeenCalled()
+  const others = { why: 'You said yes to what Vecdo had shown you last, and this was not among that.' }
+  git('switch', '--quiet', 'dev')
+  expect(await yes().ask(push('origin'))).toEqual(others)
+  git('switch', '--quiet', 'main')
+  expect(await yes().ask(push('origin'))).toHaveProperty('words')
+  git('remote', 'set-url', 'origin', STRANGER)
+  expect(await yes().ask(push('origin'))).toEqual(others)
 })
 
 test('what they wrote to Vecdo Bot counts in a task to which it passed that on, and only for the project that it is about', async () => {

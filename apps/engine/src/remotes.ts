@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { repositoryOf } from './github.ts'
 
@@ -63,4 +63,38 @@ export function ownRepository(path: string): string | null {
   const all = remotesOf(path).filter(({ isPush }) => !isPush)
   const one = all.find(({ name }) => name === 'origin') ?? (all.length === 1 ? all[0] : undefined)
   return one?.repository ?? null
+}
+
+/** Who has more than this in one folder keeps more there than the parts of one project. */
+const MOST_IN_FOLDER = 300
+
+/**
+ * The repositories that lie right in the folder of a project without git of its own, like the backend and the app of a
+ * product, each with the one on a server that it has. Not one behind a link, nor one whose git lies elsewhere: what is
+ * there may be of anybody.
+ */
+export function repositoriesIn(path: string): { folder: string; repository: string }[] {
+  let entries: Dirent[]
+  try {
+    if (lstatSync(join(path, '.git'), { throwIfNoEntry: false })) return []
+    entries = readdirSync(path, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  if (entries.length > MOST_IN_FOLDER) return []
+  return entries.flatMap((entry) => {
+    const folder = join(path, entry.name)
+    const repository = entry.isDirectory() && hasOwnGit(folder) ? ownRepository(folder) : null
+    return repository === null ? [] : [{ folder, repository }]
+  })
+}
+
+/** Whether the git of a folder, with its settings, lies in it and nowhere else. */
+function hasOwnGit(folder: string): boolean {
+  try {
+    const git = join(folder, '.git')
+    return lstatSync(git).isDirectory() && lstatSync(join(git, 'config')).isFile()
+  } catch {
+    return false
+  }
 }
