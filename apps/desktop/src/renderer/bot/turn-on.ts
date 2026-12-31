@@ -34,17 +34,11 @@ const set = async (client: Client, choices: Choices): Promise<void> => {
  */
 export async function turnOn(
   client: Client,
-  {
-    own,
-    draft,
-    ids,
-  }: {
-    /** The settings as they are now. */
-    own: BotSettings | null | undefined
-    draft: Draft
-    ids: Pick<Params<'bot.switch'>, 'projectId' | 'workspaceId' | 'chatId'>
-  },
+  { draft, ids }: { draft: Draft; ids: Pick<Params<'bot.switch'>, 'projectId' | 'workspaceId' | 'chatId'> },
 ): Promise<void> {
+  // From the engine itself, because the window can be a moment behind, like after its connection came back: what is taken
+  // for there already is not written, and then the bot would be on without it.
+  const { vecdoBot: own } = await client.request('settings.get', {})
   const changes = changesOf(own, draft)
   owed = before(own, changes)
   await set(client, changes).catch((error: unknown) => {

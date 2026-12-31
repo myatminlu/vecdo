@@ -74,7 +74,7 @@ export function SetUpBot({
     )
   const start = (draft: Draft) => {
     setPress('runs')
-    turnOn(client, { own: settings?.vecdoBot, draft, ids: ids.current }).then(
+    turnOn(client, { draft, ids: ids.current }).then(
       () => setPress('on'),
       (error: unknown) => look(whyNot(error)),
     )

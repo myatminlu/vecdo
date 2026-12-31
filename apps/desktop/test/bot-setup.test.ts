@@ -4,8 +4,6 @@ import {
   type BotSettings,
   type Effort,
   FULL_ACCESS_DEFAULTS,
-  type LimitWindow,
-  type Model,
   type Project,
   RequestError,
   type VecdoBot,
@@ -37,6 +35,7 @@ import {
   worksOnOf,
 } from '../src/renderer/bot/setup.ts'
 import { isUnsettled, settle, turnOn, whyNot } from '../src/renderer/bot/turn-on.ts'
+import { accountsAt, type Info, OLD_OPUS, OPUS, SONNET } from './bot-accounts.ts'
 
 // What the dialog "Set up Vecdo Bot" chooses beforehand, which of its steps ask something, what it says of the accounts
 // and of what the bot may do, and what "Turn on" asks of the engine. Where the engine has a rule for it, the two are
@@ -45,38 +44,7 @@ import { isUnsettled, settle, turnOn, whyNot } from '../src/renderer/bot/turn-on
 const NOW = new Date(2026, 11, 31, 15, 0).getTime()
 const HOUR = 3_600_000
 
-const model = (id: string, name: string, more: Partial<Model> = {}): Model =>
-  ({ id, name, isDefault: false, efforts: ['low', 'high'], defaultEffort: null, ...more }) as Model
-const OPUS = model('opus', 'Opus 5.6')
-const OLD_OPUS = model('claude-opus-4-9', 'Opus 4.9', { older: true })
-const SONNET = model('sonnet', 'Sonnet 5.6', { isDefault: true })
-const week = (usedPercent: number, more: Partial<LimitWindow> = {}): LimitWindow => ({
-  ...{ period: 'week', model: null, usedPercent, resetsAt: NOW + 4 * HOUR, minutes: 10_080 },
-  ...more,
-})
-
-type Info = NonNullable<Account['info']>
-/** An account of a plan with this much used, or `null` when its agent has not said it. */
-const account = (
-  label: string,
-  used: number | null = 0,
-  { info, ...more }: Partial<Omit<Account, 'info'>> & { info?: Partial<Info> } = {},
-): Account => ({
-  ...{ id: label, family: 'claude', label, home: null, kind: 'login', budget: null, spent: 0, keyHint: null },
-  ...{ email: `${label}@example.com`, createdAt: 0, checkedAt: 0, removedAt: null },
-  info: {
-    ...{ signedIn: true, email: `${label}@example.com`, plan: 'Max', limitsAt: used === null ? null : NOW },
-    ...{ models: [SONNET, OPUS], limits: used === null ? [] : [week(used)] },
-    ...info,
-  },
-  ...more,
-})
-const codex = (label: string, used = 0) =>
-  account(label, used, { family: 'codex', info: { models: [model('gpt', 'GPT 5.6', { isDefault: true })] } })
-const key = (label: string, more: Partial<Account> = {}) =>
-  account(label, 0, { kind: 'key', budget: 20, spent: 7.6, ...more } as never)
-const paused = (label: string) => account(label, 10, { pause: { from: 1, until: null } })
-const signedOut = (label: string) => account(label, 10, { info: { signedIn: false } })
+const { week, account, codex, key, paused, signedOut } = accountsAt(NOW)
 
 const own = (more: Partial<BotSettings> = {}): BotSettings => ({ ...BOT_DEFAULTS, ...more })
 const BOT = { on: false, chatId: null } as VecdoBot
@@ -471,9 +439,11 @@ const LOST = new Error('The connection to the engine was closed')
 /** An engine that keeps the settings of the bot, whose requests can be refused or lost, before or after it did them. */
 function engine(first: Partial<BotSettings> = {}) {
   const state = { own: own(first), on: false }
+  /** All that it was asked, but what its settings are, which each press looks at first. */
   const asked: [string, unknown][] = []
   const fails = new Map<string, { error: Error; done: boolean }>()
   const does: Record<string, (params: never) => unknown> = {
+    'settings.get': () => ({ vecdoBot: state.own }),
     'settings.set': ({ vecdoBot }: { vecdoBot: Partial<BotSettings> }) => {
       state.own = { ...state.own, ...vecdoBot }
     },
@@ -484,7 +454,7 @@ function engine(first: Partial<BotSettings> = {}) {
     'bot.get': () => ({ on: state.on }),
   }
   const request = vi.fn(async (method: string, params: unknown) => {
-    asked.push([method, params])
+    if (method !== 'settings.get') asked.push([method, params])
     const failure = fails.get(method)
     fails.delete(method)
     if (failure && !failure.done) throw failure.error
@@ -508,7 +478,7 @@ afterEach(async () => {
 test('Turn on keeps the choices first and only what is new of them, and turns the bot on after that', async () => {
   const at = engine({ keep: 35, agents: 4 })
   const worksOn = { accountId: 'Work', model: 'opus', effort: null }
-  await turnOn(at.client, { own: at.state.own, draft: draft(['Work'], { worksOn }), ids: IDS })
+  await turnOn(at.client, { draft: draft(['Work'], { worksOn }), ids: IDS })
   expect(at.asked).toEqual([
     ['settings.set', { vecdoBot: { logins: ['Work'], worksOn } }],
     ['bot.switch', { on: true, ...IDS, answers: true }],
@@ -518,7 +488,7 @@ test('Turn on keeps the choices first and only what is new of them, and turns th
 
   // Nothing is new: one request, and no word of a key, which an older engine would not know.
   const same = engine({ logins: ['Work'] })
-  await turnOn(same.client, { own: same.state.own, draft: draft(['Work'], { answers: false }), ids: IDS })
+  await turnOn(same.client, { draft: draft(['Work'], { answers: false }), ids: IDS })
   expect(same.asked).toEqual([['bot.switch', { on: true, ...IDS, answers: false }]])
   expect(changesOf(null, draft([]))).toEqual({})
   expect(changesOf(own({ worksOn }), draft([]))).toEqual({ worksOn: null })
@@ -528,7 +498,7 @@ test('it does not get on: the settings have again what they had, and nothing els
   const before = { logins: ['Personal'], keys: ['Key'], keep: 35 }
   const at = engine(before)
   at.fail('bot.switch', new RequestError('internal', 'No room on the disk'))
-  const choices = { own: at.state.own, draft: draft(['Work', 'Personal'], { keys: ['Key'] }), ids: IDS }
+  const choices = { draft: draft(['Work', 'Personal'], { keys: ['Key'] }), ids: IDS }
   await expect(turnOn(at.client, choices)).rejects.toThrow('No room on the disk')
   expect(isUnsettled()).toBe(true)
   expect(await settle(at.client)).toBe(false)
@@ -543,10 +513,24 @@ test('it does not get on: the settings have again what they had, and nothing els
   expect(at.state.on).toBe(true)
 })
 
+test('what is new is told from the settings as they are at the press, also when somebody changed them a moment before', async () => {
+  const at = engine({ logins: ['Work', 'Personal'] })
+  // The window still shows both as ticked, and in this moment one of them is not any more.
+  at.state.own = { ...at.state.own, logins: ['Personal'] }
+  await turnOn(at.client, { draft: draft(['Work', 'Personal']), ids: IDS })
+  expect(at.state).toMatchObject({ on: true, own: { logins: ['Work', 'Personal'] } })
+  // Before that is known nothing is written, so nothing has to be given back.
+  const away = engine({ logins: ['Personal'] })
+  away.fail('settings.get', LOST)
+  await expect(turnOn(away.client, { draft: draft(['Work']), ids: IDS })).rejects.toBe(LOST)
+  expect(isUnsettled()).toBe(false)
+  expect(away.asked).toEqual([])
+})
+
 test('the choices are refused: nothing was changed, so the bot is not turned on and nothing is given back', async () => {
   const at = engine({ logins: ['Personal'] })
   at.fail('settings.set', new RequestError('invalid', '"Work" was removed'))
-  await expect(turnOn(at.client, { own: at.state.own, draft: draft(['Work']), ids: IDS })).rejects.toThrow('removed')
+  await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toThrow('removed')
   expect(await settle(at.client)).toBe(false)
   expect(at.methods()).toEqual(['settings.set'])
 })
@@ -559,7 +543,7 @@ test('the connection is lost at any moment: once it is back Vecdo looks how it e
   ] as const) {
     const at = engine({ logins: ['Personal'] })
     at.fail(lost, LOST, done)
-    await expect(turnOn(at.client, { own: at.state.own, draft: draft(['Work']), ids: IDS })).rejects.toBe(LOST)
+    await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toBe(LOST)
     // It is still away, and then away once more in the middle.
     at.fail('bot.get', LOST)
     await expect(settle(at.client)).rejects.toBe(LOST)
@@ -572,7 +556,7 @@ test('the connection is lost at any moment: once it is back Vecdo looks how it e
   // Only the answer was lost: it is on, and what was chosen stays.
   const at = engine({ logins: ['Personal'] })
   at.fail('bot.switch', LOST, true)
-  await expect(turnOn(at.client, { own: at.state.own, draft: draft(['Work']), ids: IDS })).rejects.toBe(LOST)
+  await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toBe(LOST)
   expect(await settle(at.client)).toBe(true)
   expect(at.state).toMatchObject({ on: true, own: { logins: ['Work'] } })
 })
@@ -580,7 +564,7 @@ test('the connection is lost at any moment: once it is back Vecdo looks how it e
 test('what cannot be given back, like an account that was removed meanwhile, is not tried again and again', async () => {
   const at = engine({ logins: ['Personal'] })
   at.fail('bot.switch', new RequestError('internal', 'No'))
-  await expect(turnOn(at.client, { own: at.state.own, draft: draft(['Work']), ids: IDS })).rejects.toThrow('No')
+  await expect(turnOn(at.client, { draft: draft(['Work']), ids: IDS })).rejects.toThrow('No')
   at.fail('settings.set', new RequestError('invalid', '"Personal" was removed'))
   expect(await settle(at.client)).toBe(false)
   expect(isUnsettled()).toBe(false)

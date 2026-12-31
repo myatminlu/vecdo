@@ -359,7 +359,7 @@ function KeysPart({
             ))}
           </div>
           <p className={styles.keysNote}>
-            A ticked account always comes first. A task gets a key only when you write so to the bot
+            A ticked account always comes first. A task gets an API key only when you write so to the bot
             {own?.keysAtLimit ? ', or by itself once no account is left, as you set it in Settings.' : '.'}
           </p>
         </div>

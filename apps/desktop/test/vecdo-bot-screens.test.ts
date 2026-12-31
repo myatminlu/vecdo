@@ -22,6 +22,7 @@ import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import { HandOvers } from '../src/renderer/bot/hand-overs.ts'
+import { closeSetUp, isSetUpOpen } from '../src/renderer/bot/setting-up.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
@@ -67,6 +68,7 @@ afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
   setSideView(DEFAULT_SIDE)
+  closeSetUp()
   localStorage.clear()
 })
 
@@ -402,15 +404,16 @@ const pageOf = (data: EngineData, client: EngineClient, more: Record<string, unk
     ...more,
   })
 
-test('never turned on, its page says what it is and leads to its settings, with nothing to write in', async () => {
-  const onSettings = vi.fn()
-  const never = { on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null }
-  const holder = await draw(pageOf(world(never).data, engine().client, { onSettings }))
+const NEVER = { on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null }
+
+test('never turned on, its page says what it is and opens its setup, with nothing to write in', async () => {
+  const holder = await draw(pageOf(world(NEVER).data, engine().client))
   expect(holder.textContent).toContain('One chat for all your projects')
   expect(holder.textContent).toContain('answers for you only what can be undone')
   expect(holder.querySelector('[contenteditable], textarea')).toBeNull()
-  await click(button('Set it up', holder))
-  expect(onSettings).toHaveBeenCalledOnce()
+  expect(isSetUpOpen()).toBe(false)
+  await click(button('Set up Vecdo Bot', holder))
+  expect(isSetUpOpen()).toBe(true)
 })
 
 test('its page brings the questions of its tasks together, one after another, and the user answers them there', async () => {
@@ -451,6 +454,8 @@ test('while it is stopped or off, its page says so and what goes on, and an off 
   expect(off.querySelector('[data-bot="stopped"]')).toBeNull()
   expect(off.textContent).toContain('Vecdo Bot is off. Nothing wakes it, and its tasks work on as your own.')
   expect(off.querySelector('[contenteditable], textarea')).toBeNull()
+  await click(button('Set up Vecdo Bot', off))
+  expect(isSetUpOpen()).toBe(true)
 
   // It is on, but no login can carry it: said at the composer, with the way to its settings.
   const onSettings = vi.fn()
@@ -788,7 +793,7 @@ test('after a trip wire its page says why it answers nothing any more, and only 
   }
 })
 
-test('its settings have a switch of their own for its answers, which is part of turning it on', async () => {
+test('its settings have a switch of their own for its answers, and one that only turns it off', async () => {
   const { client, of } = engine()
   const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
   const page = (data: EngineData, answers: boolean | null) => {
@@ -805,18 +810,34 @@ test('its settings have a switch of their own for its answers, which is part of 
   await click(answers(before))
   expect(of('settings.set')).toEqual([{ vecdoBot: { answers: true } }])
 
-  // Turning it on lets it answer, and what the user took away stays away.
-  const never = { on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null }
-  const fresh = await draw(page(world(never).data, null))
-  expect(answers(fresh).getAttribute('aria-checked')).toBe('true')
-  await click(fresh.querySelector('[role="switch"]') as HTMLElement)
-  const taken = await draw(page(world(never).data, false))
-  expect(answers(taken).getAttribute('aria-checked')).toBe('false')
-  await click(taken.querySelector('[role="switch"]') as HTMLElement)
-  expect(of('bot.switch')).toEqual([
-    expect.objectContaining({ on: true, answers: true }),
-    expect.objectContaining({ on: true, answers: false }),
-  ])
+  // While it is off that shows what turning it on will do, unless the user took it away.
+  expect(answers(await draw(page(world({ on: false }).data, null))).getAttribute('aria-checked')).toBe('true')
+  expect(answers(await draw(page(world({ on: false }).data, false))).getAttribute('aria-checked')).toBe('false')
+
+  await click(before.querySelector('[role="switch"][aria-label="Vecdo Bot"]') as HTMLElement)
+  expect(of('bot.switch')).toEqual([expect.objectContaining({ on: false })])
+  expect(of('bot.switch')[0]).not.toHaveProperty('answers')
+  // It is turned on in its setup alone, where the user sees with what: nothing here does it with one press.
+  for (const off of [{ on: false }, NEVER]) {
+    const holder = await draw(page(world(off).data, null))
+    expect(holder.querySelector('[role="switch"][aria-label="Vecdo Bot"]')).toBeNull()
+    await click(button('Set up Vecdo Bot', holder))
+    expect(isSetUpOpen()).toBe(true)
+    closeSetUp()
+  }
+  expect(of('bot.switch')).toHaveLength(1)
+})
+
+test('never turned on, its settings have what it may do and the setup, and nothing of a bot that is not there', async () => {
+  const { client } = engine()
+  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const settings = { vecdoBot: BOT_DEFAULTS, askBefore } as unknown as Settings
+  const holder = await draw(createElement(app.VecdoBotPage, { ...props, data: world(NEVER).data, settings }))
+  expect(holder.textContent).toContain('Off. Choose the accounts it may use, and turn it on.')
+  expect(holder.textContent).toContain('What it may do')
+  expect(holder.querySelector('input, [role="switch"]')).toBeNull()
+  for (const name of ['Open its chat', 'Stop everything']) expect(has(name, holder), name).toBe(false)
+  expect(holder.textContent).not.toContain('Its notes')
 })
 
 test('its settings say what becomes of each kind of step, with full permission and without it', async () => {
@@ -877,8 +898,8 @@ test('its settings say what becomes of each kind of step, with full permission a
   }
 })
 
-test('its settings tick only logins, send only what changed, and turn it on with ids of the window', async () => {
-  const { data, saya, own } = world({ on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null })
+test('its settings tick only accounts of a plan, also while it is off, and send only what changed', async () => {
+  const { data, saya } = world({ on: false, worksOn: null })
   const { client, of } = engine()
   const settings = { vecdoBot: BOT_DEFAULTS, askBefore } as unknown as Settings
   const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
@@ -887,9 +908,8 @@ test('its settings tick only logins, send only what changed, and turn it on with
   const holder = await draw(page(data, BOT_DEFAULTS))
   expect(holder.textContent).toContain('0 of 1 ticked')
   expect(holder.textContent).not.toContain('Key of the shop')
-  // Off: there is nothing to stop yet, and no notes.
+  // Off: there is nothing to stop.
   expect(has('Stop everything', holder)).toBe(false)
-  expect(holder.textContent).not.toContain('Its notes')
 
   await click(holder.querySelector<HTMLElement>(`[id="bot-${saya.id}"]`) as HTMLElement)
   // Nothing limits how often it is woken, so there is nothing to set.
@@ -908,15 +928,7 @@ test('its settings tick only logins, send only what changed, and turn it on with
   await type('many')
   await act(async () => keep.blur())
   expect(of('settings.set')).toEqual([{ vecdoBot: { logins: [saya.id] } }, { vecdoBot: { keep: 90 } }])
-
-  const toggle = holder.querySelector<HTMLElement>('[role="switch"]') as HTMLElement
-  await click(toggle)
-  await click(toggle)
-  const turned = of('bot.switch')
-  expect(turned[0]).toMatchObject({ on: true, chatId: expect.any(String) })
-  // The same ids with every click of this page, so that a request sent twice makes one chat.
-  expect(new Set(turned.map(({ chatId }) => chatId)).size).toBe(1)
-  expect(own.chat.id).not.toBe(turned[0]?.chatId)
+  expect(of('bot.switch')).toEqual([])
 })
 
 /** Its settings in a window that hears of what the engine keeps only when the test says so. */
