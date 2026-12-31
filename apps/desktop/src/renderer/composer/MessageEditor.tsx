@@ -28,10 +28,13 @@ import {
 
 /**
  * Puts the cursor into the composer of the screen, at the end of its words: into its box of words, or into the field of
- * the answer to a question, which stands in for it then.
+ * the answer to a question, which stands in for it then. In the chat of Vecdo Bot the question of a task stands above the
+ * composer: what the user writes to the bot must never end up as an answer to that one.
  */
 export function focusComposer(end = true): void {
-  const box = document.querySelector<HTMLElement>('[data-composer]')
+  const box =
+    document.querySelector<HTMLElement>('[data-composer]:not(textarea)') ??
+    document.querySelector<HTMLElement>('[data-composer]')
   if (!box) return
   box.focus()
   if (!end) return
