@@ -1034,9 +1034,10 @@ export class Backups {
     const items = row.items as Items
     if (row.status !== 'kept') return []
     if (items.kind === 'files') {
-      return items.tops
-        .filter(({ path }) => lstatSync(path, { throwIfNoEntry: false }))
-        .map(({ path }) => `${path} is there again`)
+      // What the command made goes, and nobody has to hear of the files that it wrote over: that is what the Undo is for.
+      const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined
+      if (items.made) return items.made.filter(isThere).map((path) => `${path} goes again`)
+      return items.tops.filter(({ path }) => isThere(path)).map(({ path }) => `${path} is there again`)
     }
     if (items.kind === 'database') return databaseInTheWay(items, this.#find)
     const cwd = cwdOf(items)
@@ -1433,13 +1434,14 @@ export class Backups {
     const roots = keeping.foldersOf(taking.projectId).flatMap((folder) => realOf(folder) ?? [])
     if (roots.length === 0) throw new NotKept('it is in no folder of a project on this computer')
     const data = realOf(dirname(this.#root)) ?? dirname(this.#root)
+    const made = this.#madeBy(goes, data)
     const named: { path: string; type: TreeEntry['type'] }[] = []
     for (const word of goes.paths) {
       const parent = realOf(dirname(resolve(word)))
       const path = parent && join(parent, basename(resolve(word)))
       const seen = path ? lstatSync(path, { throwIfNoEntry: false }) : undefined
       if (!path || !seen) continue // not there, so it does not go
-      const root = roots.find((folder) => isInside(folder, path))
+      const root = roots.find((folder) => isInside(folder, path)) ?? (goes.anywhere ? parent : undefined)
       if (!root) throw new NotKept(`it is in no folder of this project (${word})`)
       // The folder of a task may be in the folder of Vecdo's data: what is in it is the task's, not Vecdo's own.
       const inTask = roots.some((folder) => isInside(folder, path) && isInside(data, folder) && folder !== data)
@@ -1457,7 +1459,7 @@ export class Backups {
       ({ path }, n) =>
         !named.some((other, m) => m !== n && isInside(other.path, path) && (other.path !== path || m < n)),
     )
-    if (tops.length === 0) throw new NothingThere('nothing of it is there')
+    if (tops.length === 0 && !made) throw new NothingThere('nothing of it is there')
     let bytes = 0
     let entries = 0
     let folders = 0
@@ -1470,12 +1472,14 @@ export class Backups {
     }
     const [only] = tops
     const files = folders === 0 ? plural(entries, 'file') : `${entries.toLocaleString('en')} files and folders`
+    const words = made && { ...madeInWords(made, tops), makes: true }
     return {
       kind: 'files',
       what: tops.length === 1 && only ? `${only.type === 'folder' ? 'Folder' : 'File'} ${basename(only.path)}` : files,
       // Without its size, which every backup has beside this (`bytes`): what is in a folder, or the names of several.
       detail: tops.length > 1 ? namesOf(tops.map(({ path }) => basename(path))) : only?.type === 'folder' ? files : '',
       where: tops.length === 1 && only ? dirname(only.path) : commonFolder(tops.map(({ path }) => path)),
+      ...words,
       bytes,
       make: async (_id, folder) => {
         const all: TreeEntry[] = []
@@ -1490,9 +1494,21 @@ export class Backups {
           took += read.reduce((sum, { size }) => sum + size, 0)
           all.push(...read.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
         }
-        return { items: { kind: 'files', tops, entries: all.length, digest: digestOf(all) }, bytes: took }
+        const items: FilesItems = { kind: 'files', tops, entries: all.length, digest: digestOf(all) }
+        const more = { ...(made ? { made } : {}), ...(goes.anywhere ? { anywhere: true as const } : {}) }
+        return { items: { ...items, ...more }, bytes: took }
       },
     }
+  }
+
+  /** What a command makes that is not there yet, by its real paths, which an Undo takes away again. `null`: nothing. */
+  #madeBy({ made = [] }: Extract<Goes, { kind: 'files' }>, data: string): string[] | null {
+    if (made.length === 0) return null
+    for (const path of made) {
+      if (isInside(data, path) || isInside(path, data)) throw new NotKept("it holds Vecdo's own files")
+      if (lstatSync(path, { throwIfNoEntry: false })) throw new NotKept(`something is at ${path} already`)
+    }
+    return made
   }
 
   async #filesBack(row: KeptRow, items: FilesItems, first: (goes: Goes) => Promise<void>): Promise<void> {
@@ -1506,15 +1522,18 @@ export class Backups {
     // What was kept is still what was proven, before anything is written over.
     const all = kept.flatMap(({ list }, n) => list.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
     if (all.length !== items.entries || digestOf(all) !== items.digest) throw new NotKept('what was kept has changed')
-    for (const { path } of kept) {
+    const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined
+    // What the command made goes again. Its folder may be gone by now, and then there is nothing of it.
+    const made = (items.made ?? []).filter(isThere)
+    for (const path of [...kept.map(({ path }) => path), ...made]) {
       // Only where it was, in a folder of the project that is still itself: a link put on the way leads nowhere else.
-      if (realOf(dirname(path)) !== dirname(path) || !roots.some((root) => isInside(root, path))) {
+      const isPlace = items.anywhere || roots.some((root) => isInside(root, path))
+      if (realOf(dirname(path)) !== dirname(path) || !isPlace)
         throw new NotKept(`the folder ${dirname(path)} is not there as it was`)
-      }
     }
-    const inTheWay = kept.filter(({ path }) => lstatSync(path, { throwIfNoEntry: false })).map(({ path }) => path)
+    const inTheWay = [...kept.map(({ path }) => path).filter(isThere), ...made]
     if (inTheWay.length > 0) {
-      await first({ kind: 'files', paths: inTheWay })
+      await first({ kind: 'files', paths: inTheWay, ...(items.anywhere ? { anywhere: true } : {}) })
       for (const path of inTheWay) await removeTree(path)
     }
     for (const { path, copy, list } of kept) {
@@ -2146,6 +2165,8 @@ interface Prepared extends Sized {
   what: string
   detail: string
   where: string
+  /** The command makes something new there, which an Undo takes away. */
+  makes?: boolean
   /** Why it is the user's to answer although it is kept, like for a worktree that no task made. */
   asked?: string
   /** The repository whose copy gets its commits, which go again when it cannot be proven. */
@@ -2170,6 +2191,10 @@ interface FilesItems {
   digest: string
   /** The turn that began when an env file was kept (`keepEnv`), until `settleEnv` knows whether it changed. */
   turnId?: string
+  /** What the command made, which the Undo takes away again: kept first like all that is in its way. */
+  made?: string[]
+  /** It may be outside the folders of the project, where the user asked for it in their own words. */
+  anywhere?: true
 }
 interface BranchItems {
   kind: 'branches'
@@ -2345,11 +2370,11 @@ const onDisk = (kind: Backup['kind'], bytes: number): number =>
   kind === 'files' || kind === 'database' ? bytes : bytes * 2
 
 /** What is kept and for how long, in the words of a question. */
-function wordsOf({ kind, what, detail, bytes }: Prepared): string {
+function wordsOf({ kind, what, detail, bytes, makes }: Prepared): string {
   // The size of files is what the user weighs; of git history it is small and says little.
-  const size = kind === 'files' || kind === 'database' ? bytesInWords(bytes) : ''
+  const size = (kind === 'files' && !(makes && bytes === 0)) || kind === 'database' ? bytesInWords(bytes) : ''
   const about = [detail, size].filter(Boolean).join(', ')
-  return `${what}: ${about}. Undo puts it back, for ${BACKUP_DAYS} days.`
+  return `${what}: ${about}. Undo ${makes ? 'takes' : 'puts'} it back, for ${BACKUP_DAYS} days.`
 }
 
 /** How often the room of the disk is looked at while a server sends. */
@@ -2375,6 +2400,22 @@ function realOf(path: string): string | null {
     return realpathSync(path)
   } catch {
     return null
+  }
+}
+
+/** What an Undo takes back of a command that makes files, and may write over some that are there (`over`). */
+function madeInWords(
+  made: readonly string[],
+  over: readonly { path: string }[],
+): Pick<Prepared, 'what' | 'detail' | 'where'> {
+  const paths = [...made, ...over.map(({ path }) => path)]
+  const [only] = paths
+  const some = (count: number, how: string) =>
+    count === 0 ? [] : [paths.length === 1 ? how : `${count.toLocaleString('en')} ${how}`]
+  return {
+    what: paths.length === 1 && only ? basename(only) : `${paths.length.toLocaleString('en')} files and folders`,
+    detail: [...some(over.length, 'written over'), ...some(made.length, 'new there')].join(', '),
+    where: paths.length === 1 && only ? dirname(only) : commonFolder(paths),
   }
 }
 

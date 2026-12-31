@@ -52,7 +52,9 @@ export type Step = Pick<Decision, 'chatId' | 'category' | 'title' | 'detail'> &
 export const asksThen = ({ category, also }: Pick<Decision, 'category' | 'also'>, teaches: Teaches | null): boolean =>
   // What teaches nothing has no reading of the engine to compare with, like files that go to the Trash, and of what is
   // cut nobody read all.
-  !teaches || teaches.cut === true || [category, ...also.map((one) => one.category)].some((one) => ASKS.has(one))
+  !teaches?.parts.length ||
+  teaches.cut === true ||
+  [category, ...also.map((one) => one.category)].some((one) => ASKS.has(one))
 
 /** Whether a yes is over that an older version let count for a day. A newer one has no such time. */
 const isOver = (aside: Aside | null | undefined, now: number): boolean =>

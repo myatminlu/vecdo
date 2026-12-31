@@ -12,6 +12,7 @@ import {
   linedWords,
   mayContinue,
   type News,
+  type PassedOn,
   pausedBy,
   problemsIn,
   type Quote,
@@ -115,6 +116,7 @@ import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { MovedLine } from './MovedLine.tsx'
 import { PagePreview } from './PagePreview.tsx'
+import { PassedWords } from './PassedWords.tsx'
 import { copyOfPermission, PermissionAnswer } from './Permission.tsx'
 import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
@@ -123,7 +125,9 @@ import { partOf, placeOf, quoteOfBlock, showLater, shownLater } from './replies.
 import { type SecretActions, SecretCard } from './Secret.tsx'
 import { SelectionReply } from './SelectionReply.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
+import { DidLine, StepsCard } from './StepsCard.tsx'
 import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
+import type { SendsYes } from './steps-card.ts'
 import {
   type Added,
   type AnswerBlock,
@@ -223,6 +227,8 @@ export const Conversation = memo(function Conversation({
   agent,
   onReplyTo,
   onQuote,
+  onPassed,
+  onYes,
   onJump,
 }: {
   blocks: Block[]
@@ -304,6 +310,10 @@ export const Conversation = memo(function Conversation({
   onReplyTo?: ((quote: Quote) => void) | undefined
   /** Shows a quoted message that is not among these blocks, like one of another task. */
   onQuote?: (quote: Quote) => void
+  /** Shows what the user wrote in the chat of Vecdo Bot, where that passed it on to this task. */
+  onPassed?: ((passed: PassedOn) => void) | undefined
+  /** Sends the yes of the user to what Vecdo shows as left out. Without it, like in an archived task, none. */
+  onYes?: SendsYes | undefined
   /** The chat is about to show a message further up, so that it follows its end no longer. */
   onJump?: () => void
 }) {
@@ -318,7 +328,9 @@ export const Conversation = memo(function Conversation({
   // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
   // Vecdo, like why its task stays paused.
   const lastKey = blocks.findLast(
-    (block) => block.type !== 'left' && !(block.type === 'note' && /^(notice|docker)$/.test(block.note.kind)),
+    (block) =>
+      !['left', 'steps', 'did'].includes(block.type) &&
+      !(block.type === 'note' && /^(notice|docker)$/.test(block.note.kind)),
   )?.key
   // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user. So does
   // what nobody answered.
@@ -465,6 +477,8 @@ export const Conversation = memo(function Conversation({
                     byAutomation={block.byAutomation ?? false}
                     news={block.news}
                     quote={block.quote}
+                    passes={block.passes}
+                    onPassed={onPassed}
                     agent={agent}
                     onQuote={openQuote}
                     messageKey={block.key}
@@ -762,6 +776,14 @@ export const Conversation = memo(function Conversation({
                   onPage={openArtifact}
                 />
               )
+            case 'steps':
+              return (
+                <div key={block.key} data-message={block.key}>
+                  <StepsCard shown={block} onYes={onYes} />
+                </div>
+              )
+            case 'did':
+              return block.steps.map((step) => <DidLine key={`${block.key}:${step.log ?? step.id}`} step={step} />)
             case 'worked':
               return (
                 <EndOfTurn
@@ -1371,6 +1393,8 @@ const UserMessage = memo(function UserMessage({
   byAutomation = false,
   news = [],
   quote,
+  passes = [],
+  onPassed,
   agent,
   onQuote,
   messageKey = '',
@@ -1406,6 +1430,9 @@ const UserMessage = memo(function UserMessage({
   news?: News[] | undefined
   /** The message that it replies to, and what shows that where it was said. */
   quote?: Quote | undefined
+  /** What the user wrote to Vecdo Bot, which passed it on with this. */
+  passes?: PassedOn[] | undefined
+  onPassed?: ((passed: PassedOn) => void) | undefined
   agent?: string | undefined
   onQuote?: ((quote: Quote) => void) | undefined
   messageKey?: string
@@ -1472,6 +1499,7 @@ const UserMessage = memo(function UserMessage({
             )}
           </p>
         </div>
+        {passes.length > 0 && <PassedWords passes={passes} onOpen={onPassed} />}
         <div className={styles.metadata} data-copy="skip">
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {byBot && (

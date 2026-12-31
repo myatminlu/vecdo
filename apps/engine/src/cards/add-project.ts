@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { FULL_ACCESS_MEANS, type ProjectAccess, staysWords } from '@vecdo/protocol'
 import { z } from 'zod'
 import { realOrNull, wholePath } from '../locate.ts'
 import { isNamed } from '../named-folders.ts'
 import { isWindows } from '../platform.ts'
 import { folderAt, lookAtFolder, onDisk, type Places, type ProjectFound, placesOf } from '../project-folder.ts'
+import type { Store } from '../store.ts'
 import { clock } from '../vecdo-bot-board.ts'
 import { inLine } from '../vecdo-bot-lines.ts'
 import { alike } from '../vecdo-bot-named.ts'
@@ -25,9 +27,11 @@ import { type CardAt, CardRefused, cardKind } from './kind.ts'
 //   looking at it starts nothing.
 // - It is more than one project, like the home folder, or holds what no agent may read, like keys, the logins of the
 //   accounts or Vecdo's own data (`closedPlace`).
-// - It comes with more than a new project has. It has the default permissions, never Full access, and one that was
-//   removed before comes back with nothing that was set for it (`Store.addProject`) but its rules and its memory, which
-//   agents read from the first task on, so the card says that they count again.
+// - It comes with more than a new project has. It has the default permissions, or Full access where the user gave that to
+//   every project, also to those that are added later: the card says which, with what it means, and the press adds
+//   nothing when that is otherwise by then. One that was removed before comes back with nothing that was set for it
+//   (`Store.addProject`) but its rules and its memory, which agents read from the first task on, so the card says that
+//   they count again, and that the user had left it out of Full access, which counts still.
 // - It comes under Vecdo Bot at once, and nobody asks the user there: they handed over everything, which is every project
 //   that is added later too. The card says so, and until when, and the press adds nothing when that is otherwise by then.
 
@@ -38,7 +42,15 @@ interface Change extends ProjectFound {
   goesOn: boolean
   /** Until when Vecdo Bot leads it from the start, because everything is handed over (`Store.leadsFrom`). */
   led?: { until: number | null } | null
+  /** How freely its agents work from the start (`Store.accessFrom`), and what stays the user's own there, in words. */
+  may?: { access: ProjectAccess; isLeftOut: boolean; stays: string }
 }
+
+/** The same for a folder now. */
+const mayFrom = (store: Store, path: string): NonNullable<Change['may']> => ({
+  ...store.accessFrom(path),
+  stays: staysWords(store.fullAccess(), null),
+})
 
 /** The kind, with the places of a computer. Other ones only in tests, whose folders are all temporary. */
 export const addProjectAt = (placesFor: (data: string) => Places) => {
@@ -70,7 +82,8 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
       const real = onDisk(path)
       if (real === null) throw new CardRefused('There is no folder with this path.')
       const found = await look(real, at)
-      return { ...found, id: randomUUID(), goesOn, led: at.parts.store.leadsFrom(found.path) }
+      const { store } = at.parts
+      return { ...found, id: randomUUID(), goesOn, led: store.leadsFrom(found.path), may: mayFrom(store, found.path) }
     },
 
     of: ({ path }) => path,
@@ -86,9 +99,12 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
       const [led, was] = [at.parts.store.leadsFrom(change.path), change.led ?? null]
       if ((led === null) !== (was === null) || led?.until !== was?.until)
         throw new CardRefused('What you handed over to Vecdo Bot is not as the card says any more.')
+      const [may, said] = [mayFrom(at.parts.store, change.path), change.may]
+      if (may.access !== (said?.access ?? 'guarded') || (may.access === 'full' && may.stays !== said?.stays))
+        throw new CardRefused('What agents may do in a new project is not as the card says any more.')
     },
 
-    describe: ({ path, name, git, servers: [server, ...more], goesOn, led }, { parts: { store } }) => {
+    describe: ({ path, name, git, servers: [server, ...more], goesOn, led, may }, { parts: { store } }) => {
       const twins = store.listProjects().filter((project) => alike(project.name) === alike(name))
       const end = led && (led.until === null ? 'until you take it back' : `until ${clock(led.until)}`)
       return {
@@ -103,7 +119,13 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
             : []),
           {
             label: 'Permissions',
-            will: 'The default ones: agents work in the data guard, and ask when it blocks something. Not Full access.',
+            will:
+              may?.access === 'full'
+                ? ['Full access, as you gave it to every project.', FULL_ACCESS_MEANS, may.stays]
+                    .filter(Boolean)
+                    .join(' ')
+                : `The default ones: agents work in the data guard, and ask when it blocks something. Not Full access${may?.isLeftOut ? ', because you left this project out of it' : ''}.`,
+            ...(may?.access === 'full' ? { long: true } : {}),
           },
         ],
         notes: [
@@ -135,7 +157,7 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
       })
       const name = inLine(project.name, 200)
       return {
-        said: `“${name}” is a project now.`,
+        said: `“${name}” is a project now${project.access === 'full' ? ', with Full access' : ''}.`,
         ...(goesOn ? { tells: `The project “${name}” is there now, with the id ${project.id}.` } : {}),
       }
     },

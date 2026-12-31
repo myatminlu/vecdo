@@ -56,7 +56,7 @@ export function AllHandOvers({
 }
 
 /** What the press does by the words there, besides until when, like that a bot which Vecdo stopped answers again. */
-const saysOf = ({ way, merges, full }: EverythingNow) => [way, merges, ...full].join()
+const saysOf = ({ way, merges, full, stays }: EverythingNow) => [way, merges, stays, ...full].join()
 
 /**
  * Whether it stands there for long enough that a press is meant for it, and not for what was there before, like a row of
@@ -100,6 +100,7 @@ function Rows({ here, picked }: { here: EverythingNow; picked: ReactNode }) {
       <HandRow name="It allows">{ALLOWS}</HandRow>
       {here.merges && <HandRow name="Also">{MERGES}</HandRow>}
       <HandRow name="Never does">{neverWords(here.merges)}</HandRow>
+      {here.stays && <HandRow name="You keep">{here.stays}</HandRow>}
       {full && <HandRow name="Full access">{full}</HandRow>}
     </dl>
   )

@@ -76,6 +76,7 @@ import {
   needGit,
   wasCancelled,
 } from './install.ts'
+import { LeftSteps } from './left-steps.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
@@ -628,7 +629,7 @@ export async function startEngine(
     store,
     start: (params, woke) => {
       // What it is told has words of its tasks, also of one that read text from outside.
-      for (const { chatId } of woke.tasks) authority.spreads(chatId, params.chatId)
+      for (const { chatId } of woke.tasks) if (store.outsideOf(chatId, 'said')) authority.spreads(chatId, params.chatId)
       runner.start(params, 'vecdo', '', [], woke)
     },
     goesOn: (chatId) => (goingOn.waitsForUser(chatId) ? 'no' : goingOn.goesOn(chatId)),
@@ -710,7 +711,7 @@ export async function startEngine(
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
-    ...{ trash: options.trash, network: options.network, bot: vecdoBot, services, enough },
+    ...{ trash: options.trash, network: options.network, bot: vecdoBot, guard, services, enough },
   })
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({
@@ -726,6 +727,11 @@ export async function startEngine(
   const order = new StandingOrder({
     ...{ store, github, workspaces, checker, bot: vecdoBot, now: options.vecdoBot?.now },
   })
+  // What was left out is shown to them once, with the reason and what gets it done.
+  const leftSteps = new LeftSteps({ store, now: options.vecdoBot?.now })
+  store.onDecision((decision) => leftSteps.changed(decision))
+  vecdoBot.useSteps(leftSteps)
+  runner.useSteps(leftSteps)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
@@ -733,6 +739,7 @@ export async function startEngine(
       ...{ computer, attachments, skills, cards, switches },
       place: inTheirPlace,
       ...{ order, services, enough },
+      steps: leftSteps,
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,
     }),
@@ -1251,6 +1258,8 @@ export async function startEngine(
   store.onEvent((event) => wakes.heard(event))
   store.onEvent((event) => moves.heard(event))
   store.onEvent((event) => states.heard(event))
+  // The last, because it writes into the chat of the turn that ended.
+  store.onEvent((event) => leftSteps.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })

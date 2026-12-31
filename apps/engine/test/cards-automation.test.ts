@@ -1038,13 +1038,13 @@ async function withIssue() {
   await start(issue.id, READS)
   await has('Read the issue', 'finished')
   const news = { ...MONDAYS, project: project.name, name: 'News' }
-  /** How often the end of a task woke the bot. */
-  const ends = (id: string) =>
-    wakesOf().filter(({ tasks }) => tasks.some(({ kind, chatId }) => kind === 'task.finished' && chatId === id)).length
-  /** The end of a task woke the bot so often, and it has said all that it says about it. */
-  const woken = (id: string, times = 1) =>
+  /** How often this of a task woke the bot, like its end. */
+  const wokeBy = (id: string, what = 'task.finished') =>
+    wakesOf().filter(({ tasks }) => tasks.some(({ kind, chatId }) => kind === what && chatId === id)).length
+  /** It woke the bot so often, and the bot has said all that it says about it. */
+  const woken = (id: string, times = 1, what = 'task.finished') =>
     vi.waitFor(() => {
-      expect(ends(id)).toBeGreaterThanOrEqual(times)
+      expect(wokeBy(id, what)).toBeGreaterThanOrEqual(times)
       const count = (type: string) => chat.events.filter(({ event }) => event.type === type).length
       expect([count('turn.finished'), plan.bot]).toEqual([count('turn.started'), []])
     }, PATIENTLY)
@@ -1072,15 +1072,17 @@ async function withIssue() {
       await tell(LONG, 'Fine.')
       await tell(LONG, 'Fine.')
     },
-    /** The bot leads this task from now on. */
-    leads: async ({ workspaceId }: { workspaceId: string }) => {
-      const before = wakesOf().length
+    /**
+     * The bot leads this task from now on, and has said all that it says about that: a turn that still began would take
+     * what the test has it say when the next thing wakes it.
+     */
+    leads: async ({ id, workspaceId }: { id: string; workspaceId: string }) => {
       await client().request('bot.hand', { workspaceId, to: true })
-      await vi.waitFor(() => expect(wakesOf().length).toBeGreaterThan(before), PATIENTLY)
+      await woken(id, 1, 'task.handed')
     },
     /** The agent of a task that the bot leads works again, and the bot is woken with what it said and says this of it. */
     wakes: async (led: { id: string }, says: string, does = READS) => {
-      const before = ends(led.id)
+      const before = wokeBy(led.id)
       plan.bot.push(says)
       await start(led.id, does)
       await woken(led.id, before + 1)

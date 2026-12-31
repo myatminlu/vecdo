@@ -357,7 +357,7 @@ export class Pauses {
     const params = { id: turnOf(id, chatId), chatId, accountId: next.id, model, effort, text: CONTINUE }
     try {
       // What nobody pressed for this task asks before each run whether its key is ticked, also when that changes meanwhile.
-      this.#runner.start(params, 'resume', '', [], null, true, null, byHand)
+      this.#runner.start(params, 'resume', '', [], null, true, null, [], byHand)
     } catch (error) {
       stays(own.removedAt ? 'login' : 'other', error instanceof Error ? error.message : String(error))
       return

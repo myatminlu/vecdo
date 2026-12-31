@@ -1,14 +1,22 @@
 // @vitest-environment jsdom
-import { type Chat, type ChatEvent, CONTINUE, type Decision, type TurnEvent, waitsWords } from '@vecdo/protocol'
+import {
+  type Chat,
+  type ChatEvent,
+  CONTINUE,
+  type Decision,
+  type LeftStep,
+  type TurnEvent,
+  waitsWords,
+} from '@vecdo/protocol'
 import { act, createElement, createRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
-import { longChat } from '../../engine/test/long-chat.ts'
+import { longChat, numbers } from '../../engine/test/long-chat.ts'
 import { MESSAGES } from '../src/renderer/state/feed.ts'
 import { KeepsPlace } from '../src/renderer/task/Earlier.tsx'
 import { familyLines } from '../src/renderer/task/family.ts'
 import { blocksAfter, knownOf, transcript } from '../src/renderer/task/transcript.ts'
-import { account, engineOf, fillPage, openWindow, partOf, settle, taskOf } from './chat-window.ts'
+import { account, botTask, engineOf, fillPage, openWindow, partOf, settle, taskOf } from './chat-window.ts'
 
 // A long chat shows its last part, and what is before that when the user scrolls up: nothing of it is lost, doubled, out
 // of order or shown otherwise than in the whole chat, and what waits for the user is there however far up it was asked.
@@ -44,6 +52,53 @@ test('each part of a chat shows exactly what the whole chat shows from there on'
       expect(shown).toEqual(blocksAfter(whole, start))
     }
     expect(blocksAfter(transcript(read), 0)).toEqual(whole)
+  }
+})
+
+/** The notes of a chat as what Vecdo tells of steps: what was left out, some of it again, and what went on since. */
+function tellsOfSteps(events: ChatEvent[], seed: number): ChatEvent[] {
+  const random = numbers(seed)
+  const shown: LeftStep[] = []
+  return events.map((one) => {
+    if (one.event.type !== 'notice') return one
+    const did = shown.filter(() => random(3) === 0)
+    if (did.length > 0 && random(2) === 0)
+      return { ...one, event: { ...one.event, did: did.map((step) => ({ ...step, ended: 'well', byWords: true })) } }
+    const steps = Array.from(
+      { length: 1 + random(3) },
+      (): LeftStep => ({
+        ...{
+          id: crypto.randomUUID(),
+          chatId: one.chatId,
+          workspaceId: 'w',
+          task: 'Task',
+          project: 'shop',
+          by: 'words',
+        },
+        ...{ title: 'Push?', detail: `step ${random(5)}`, why: 'Your words do not ask for it.' },
+      }),
+    )
+    shown.push(...steps)
+    const asks = steps.filter(() => random(3) > 0).map(({ id }) => id)
+    return { ...one, event: { ...one.event, steps, asks } }
+  })
+}
+
+test('what was left out, and what came of it, shows in each part of a chat as in the whole chat', () => {
+  for (const seed of [1, 2, 3]) {
+    const events = tellsOfSteps(longChat(`chat-${seed}`, 121, seed), seed)
+    const whole = transcript(events)
+    const cards = whole.flatMap((block) => (block.type === 'steps' ? [block] : []))
+    // Cards of which something went on, came again or is not the newest any more, and lines of what was done.
+    expect(cards.filter(({ did }) => Object.keys(did).length > 0).length).toBeGreaterThan(3)
+    expect(cards.filter(({ again }) => again.length > 0).length).toBeGreaterThan(3)
+    expect(cards.at(-1)?.again).toEqual([])
+    expect(whole.filter(({ type }) => type === 'did').length).toBeGreaterThan(3)
+    let read: ChatEvent[] = []
+    for (const { start, before, events: some } of partsOf(events)) {
+      read = [...some, ...read]
+      expect(blocksAfter(transcript(knownOf({ before, events: read })), start)).toEqual(blocksAfter(whole, start))
+    }
   }
 })
 
@@ -203,6 +258,33 @@ test('a main chat does not wait for a task of which nothing comes', async () => 
   await window.open('main')
   await vi.waitFor(() => expect(window.holder.textContent).toContain('Question 20'))
   expect(window.messages().length).toBeGreaterThan(20)
+})
+
+test('the words of the user that Vecdo Bot passed on open its chat where they wrote them, also far above its last part', async () => {
+  const bot = longChat('bot', 90)
+  const passes = [{ chatId: 'bot', seq: 1, at: bot[0]?.at ?? 0, text: 'Question 1' }]
+  const told = { type: 'turn.started', accountId: account.id, model: 'opus', effort: null, text: 'Go on' } as const
+  const engine = engineOf({
+    tasks: [taskOf('prices', 'Prices', {}, 'bot'), botTask()],
+    events: {
+      bot,
+      prices: [
+        { chatId: 'prices', seq: 1, turnId: 'told', at: 2, event: { ...told, byTask: true, byBot: true, passes } },
+      ],
+    },
+  })
+  const window = await openWindow(engine)
+  onTestFinished(window.close)
+  const goesTo = vi.spyOn(Element.prototype, 'scrollIntoView')
+  onTestFinished(() => goesTo.mockRestore())
+  const shows = () => (goesTo.mock.contexts.at(-1) as Element | undefined)?.getAttribute('data-message')
+  await window.open('Prices')
+  expect(window.holder.textContent).toContain('You, to Vecdo Bot')
+  await window.press('Show where it was said')
+  await vi.waitFor(() => expect(shows()).toBe('1'))
+  // The bot has the whole of it, and what came before the end of its chat is there now.
+  expect(window.messages()[0]).toBe('1')
+  expect(window.holder.textContent).toContain('Question 90')
 })
 
 test('an engine from before the parts gives the window all of a chat, and nothing says that there is more', async () => {

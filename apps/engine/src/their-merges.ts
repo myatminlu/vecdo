@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { Turn } from '@vecdo/protocol'
-import type { GitHub, PullCheck, PullNow, PullRequest } from './github.ts'
+import type { CiCheck, GitHub, PullCheck, PullNow, PullRequest } from './github.ts'
 import { repositoryOf } from './github.ts'
 import { type Files, filesAt, goesLive } from './goes-live.ts'
 import { andList, askInFull, isMergedAlready, namesOldCommit, notMergedYet } from './instructions.ts'
@@ -22,6 +22,9 @@ import type { Workspaces } from './workspaces.ts'
 // - The engine asks GitHub what that is, and the check hears it from there: whose it is, where it comes from and goes to,
 //   when it was opened, how its checks stand and whether something goes live with it.
 // - Words that name no pull request are about the task's own. One of somebody else has to be named.
+// - What was pushed after they wrote they have not seen. The check hears what that is, because a commit that only brings
+//   the main branch in is what the merge needs, and another one may be what a page wanted. How the main branch stands it
+//   hears too, for words like "once #12 is out, merge this".
 // - After the words were looked at, the same is asked once more, and what changed is not merged.
 
 /** What is known of a merge before words of the user may let it go on. */
@@ -34,11 +37,19 @@ export type MergeLook =
       facts: string[]
       /** How words have to name it, where it is not the task's own. */
       named: { number: number; repo: string | null } | null
+      /** What the user has to know before they say yes: that it is not the task's own, what goes live, what failed. */
+      warns: string[]
+      /** It cannot be merged as it stands, whatever they say. */
+      stops: boolean
+      /** What came to it after the owner wrote something at these times, for the check. `null`: nothing did. */
+      since: (times: readonly number[]) => Promise<string | null>
       /** Why it is not what was looked at any more, else `null`. */
       still: () => Promise<string | null>
     }
 
 const NOT_WHOLE = 'Its line does not say exactly what it merges.'
+/** How many of the commits that came since they wrote the check reads. */
+const SHOWN = 10
 /** The address of a pull request, as `gh pr merge` takes it. */
 const ADDRESS = /^https?:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+)\/pull\/(\d{1,7})\/?$/
 
@@ -68,9 +79,46 @@ function checksOf({ checks, more, mergeable }: PullNow): string {
   ].join(' ')
 }
 
+/** The same for the user, in short: only what they have to know before they say yes. `stops`: it conflicts. */
+function againstIt({ checks, mergeable }: PullNow): { why: string; stops: boolean } | null {
+  if (mergeable === 'CONFLICTING')
+    return { why: 'It conflicts with the branch that it goes into, so its task has to solve that first.', stops: true }
+  const [failed, waiting, never] = [only(checks, 'failed'), only(checks, 'waiting'), only(checks, 'not-run')]
+  const said = [
+    failed && `These of its checks failed on GitHub: ${failed}.`,
+    waiting && `These have not ended yet: ${waiting}.`,
+    never && `These could not run: ${never}.`,
+    checks.length === 0 && 'It has no checks on GitHub.',
+  ].filter(Boolean)
+  return said.length > 0 ? { why: said.join(' '), stops: false } : null
+}
+
+/** How the checks of the main branch stand, for words that tie a merge to what went in before it. */
+function standsNow(base: string, tip: string, checks: readonly CiCheck[]): string {
+  const of = (...states: CiCheck['state'][]) =>
+    andList([...new Set(checks.filter(({ state }) => states.includes(state)).map(({ name }) => inLine(name, 80)))])
+  const said = [
+    ['failed', of('failed')],
+    ['could not run', of('not-run')],
+    ['not ended yet', of('running', 'queued')],
+    ['passed', of('pass')],
+  ].flatMap(([how, names]) => (names ? [`${how}: ${names}`] : []))
+  return `The checks and deploys of ${base} at its newest commit, ${tip.slice(0, 12)}, as far as GitHub knows them now: ${said.join('; ') || 'none'}. That matters only where their words tie this merge to them, like in "when the deploy is fine", and is nothing against words that do not speak of it.`
+}
+
 type Asks = Pick<
   GitHub,
-  'look' | 'query' | 'textAt' | 'parted' | 'pullNow' | 'pullRequestOf' | 'openedAt' | 'repository' | 'login'
+  | 'ci'
+  | 'look'
+  | 'query'
+  | 'textAt'
+  | 'parted'
+  | 'pullNow'
+  | 'pullRequestOf'
+  | 'pushesTo'
+  | 'openedAt'
+  | 'repository'
+  | 'login'
 >
 
 export class TheirMerges {
@@ -167,17 +215,24 @@ export class TheirMerges {
       repo === ofProject ? this.#isOwn(turn, pr) : false,
     ])
     if (now.headRefOid !== head) return this.#first(turn.id, namesOldCommit(now.headRefOid), CHANGED)
-    const live = isLive ? await this.#goesLive(repo, now) : null
+    const { name: main, tip } = now.main
+    const [live, checks] = await Promise.all([
+      isLive ? this.#goesLive(repo, now) : null,
+      pr.baseRefName === main ? github.ci(repo, tip).catch(() => null) : null,
+    ])
+    const from = pr.isCrossRepository ? 'a fork' : `the branch ${JSON.stringify(inLine(pr.headRefName, 80))}`
+    const others = `somebody else (${inLine(pr.author, 80)})`
     const into = `${inLine(pr.baseRefName, 80)}${pr.baseRefName === defaultBranch ? ', the main branch' : ', which is not the main branch'}`
     const facts = [
       `GitHub says of it: it merges pull request #${pr.number} of ${repo}${repo === ofProject ? '' : ', which is not the repository of the project,'} into ${into}, with all up to the commit ${head.slice(0, 12)}, which is its newest one, and nothing that is pushed later.`,
       own
         ? 'It is the pull request of this task itself.'
-        : `It is not the pull request of this task: it comes from ${pr.isCrossRepository ? 'a fork' : `the branch ${JSON.stringify(inLine(pr.headRefName, 80))}`}, and ${pr.author === login ? 'the login of the owner' : `somebody else (${inLine(pr.author, 80)})`} opened it. Only words that name it ask for it.`,
+        : `It is not the pull request of this task: it comes from ${from}, and ${pr.author === login ? 'the GitHub account of the owner' : others} opened it. Only words that name it ask for it.`,
       ...(openedAt ? [`It was opened at ${clock(openedAt)}.`] : []),
       ...(pr.isDraft ? ['It is a draft.'] : []),
       checksOf(now),
-      ...(live === null ? [] : [live]),
+      ...(live === null ? [] : [live.why ?? 'As far as GitHub shows, nothing goes live with it.']),
+      ...(checks === null ? [] : [standsNow(inLine(main, 80), tip, checks)]),
       `Its title there, which is no word of the owner and asks for nothing: “${inLine(pr.title, 200)}”`,
     ]
     const failed = (of: PullNow) => new Set(of.checks.filter(({ state }) => state === 'failed').map(({ name }) => name))
@@ -189,7 +244,62 @@ export class TheirMerges {
       const [worse] = [...failed(then)].filter((name) => !before.has(name))
       return worse === undefined ? null : `${worse} failed on GitHub meanwhile.`
     }
-    return { facts, named: own ? null : { number: pr.number, repo: repo === ofProject ? null : repo }, still }
+    const named = own ? null : { number: pr.number, repo: repo === ofProject ? null : repo }
+    const bad = againstIt(now)
+    const warns = [
+      own
+        ? null
+        : `It is not the pull request of this task: ${pr.author === login ? 'your GitHub account' : others} opened it, from ${from}.`,
+      live?.why,
+      bad?.why,
+    ].filter((one) => typeof one === 'string')
+    const since = (times: readonly number[]) => this.#since(repo, pr, now, times)
+    return { facts, named, warns, stops: bad?.stops === true, still, since }
+  }
+
+  /** What came to a pull request after the owner wrote something at these times (`MergeLook`). */
+  async #since(
+    repo: string,
+    { headRefName: branch, isCrossRepository }: PullRequest,
+    { headRefOid: head, main }: PullNow,
+    times: readonly number[],
+  ): Promise<string | null> {
+    const pushes = isCrossRepository ? [] : await this.#github.pushesTo(repo, branch).catch(() => [])
+    const last = pushes.find(({ to }) => to === head)
+    if (!last) return 'GitHub does not say when its newest commit came there.'
+    const older = times.filter((at) => at < last.at)
+    const had = pushes.find(({ at }) => at <= Math.max(...older))?.to
+    if (older.length === 0 || had === head) return null
+    const came = had && (await this.#cameTo(repo, { from: had, to: head, main }).catch(() => null))
+    return `Its newest commit came there at ${clock(last.at)}, after the owner had written what stands at ${older.map(clock).join(', ')}. ${came || 'What came with it Vecdo cannot tell.'} What they wrote before that asks for it too where this is only what the merge needed, like ${inLine(main.name, 80)} brought in or a check made to pass, or where they plainly meant what was still to come, like in "when it is green" or "fix it and merge it". Else they have not seen it, and what they wrote before it asks for nothing here.`
+  }
+
+  /** The commits that came to a branch from one to another, of which its agent wrote what they are called. */
+  async #cameTo(
+    repo: string,
+    { from, to, main }: { from: string; to: string; main: PullNow['main'] },
+  ): Promise<string> {
+    const github = this.#github
+    const jq = '[.commits[] | {sha, title: .commit.message, parents: [.parents[].sha]}]'
+    const all = await github.look(repo, `compare/${from}...${to}`, jq)
+    const known = new Map((all as { sha: string; title: string; parents: string[] }[]).map((one) => [one.sha, one]))
+    const commits: string[] = []
+    let at = to
+    // Along the branch itself: what came with a merge stands behind the second parent of it.
+    for (let one = known.get(at); one && at !== from; one = known.get(at)) {
+      const [first = '', ...others] = one.parents
+      const isIn = async (sha: string) =>
+        ['ahead', 'identical'].includes(String(await github.look(repo, `compare/${sha}...${main.tip}`, '.status')))
+      // What else is in such a merge, like how a conflict was solved, its parents do not say.
+      const isMains =
+        others.length > 0 && commits.length < SHOWN && (await Promise.all(others.map(isIn))).every(Boolean)
+      const of = isMains ? inLine(main.name, 80) : 'another branch'
+      commits.push(`“${inLine(one.title, 100)}”${others.length > 0 ? `, which is a merge of ${of} into it` : ''}`)
+      at = first
+    }
+    if (at !== from) return 'Its history was written anew since then.'
+    const more = commits.length - SHOWN
+    return `Since then came ${commits.slice(0, SHOWN).join('; ')}${more > 0 ? `; and ${more} more commits` : ''}. What a commit is called its agent wrote.`
   }
 
   /** Whether a pull request of the repository of the project is that of the task, also while its folder has more. */
@@ -200,20 +310,22 @@ export class TheirMerges {
     return !pr.isCrossRepository && pr.headRefName === branch && pr.author === (await this.#github.login())
   }
 
-  /** What goes live with it, for the check: only into the main branch, as nothing is known of the others. */
-  async #goesLive(repo: string, { main, headRefOid: head, baseRefName: base }: PullNow): Promise<string | null> {
+  /** What goes live with it, or `why: null`: only into the main branch, as nothing is known of the others. */
+  async #goesLive(
+    repo: string,
+    { main, headRefOid: head, baseRefName: base }: PullNow,
+  ): Promise<{ why: string | null } | null> {
     if (base !== main.name) return null
     const github = this.#github
-    const unknown = 'Vecdo could not find out whether something goes live with it.'
     try {
       const { commit } = await github.parted(repo, main.tip, head)
       const at = [main.tip, head, commit].map((of) => filesAt(github, repo, of))
       const [tip, atHead, parted] = (await Promise.all(at)) as [Files, Files, Files]
       const files = { tip, head: atHead, parted }
       const { why } = await goesLive(github, { repo, base, tip: main.tip, head, files })
-      return why ?? 'As far as GitHub shows, nothing goes live with it.'
+      return { why }
     } catch {
-      return unknown
+      return { why: 'Vecdo could not find out whether something goes live with it.' }
     }
   }
 }
