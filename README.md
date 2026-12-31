@@ -435,13 +435,11 @@ The same works without the screen, for scripts: `vecdo new "Fix the login error"
 ```bash
 pnpm check      # lint, types, tests
 pnpm check:all  # the same here and in a slow Linux container, like the computers of GitHub, needs Docker
+pnpm phone:check # types and tests of the app for phones, after `pnpm --dir apps/phone install`
 pnpm dev        # the engine, with its data in .data/
 pnpm app        # the desktop app, which downloads its Electron the first time
-pnpm phone:check # types and tests of the app for phones, after `pnpm --dir apps/phone install`
 pnpm dmg        # Vecdo.dmg in apps/desktop/dist, for Apple silicon; VECDO_ARCH=x64 makes Vecdo-Intel.dmg
 ```
-
-`apps/phone` is the app for iPhone and Android, made with [Expo](https://expo.dev), and no release has it yet. It cannot be connected to a computer so far: **Try it without a Mac** shows all of it with projects, tasks and ideas that are made up, marked "Demo", and nothing leaves the phone. It has packages and a lockfile of its own, so that nobody has to install them for the rest: `pnpm --dir apps/phone install`, then `pnpm --dir apps/phone exec expo run:android` or `expo run:ios`. [Maestro](https://maestro.dev) presses its way through the app with the flows in `apps/phone/e2e`. The workflow Phone, which runs only when something in `apps/phone` changed, does that on an iPhone of GitHub, with pictures, and looks at what the APK asks of Android (`apps/phone/scripts/apk.mts`).
 
 The Linux container of `pnpm check:slow` and `pnpm check:linux` is named after its worktree and run, like `vecdo-check-ankara-4242`, with the label `vecdo.check.worktree`, and only the worktree that started it stops it: the script does, when the checks end, also after Ctrl+C or when it is stopped.
 
@@ -453,6 +451,8 @@ A release is made by the workflow Release of GitHub Actions (`.github/workflows/
 
 The desktop app is a client of the engine, like `vecdo`, and both use the same one. It starts the engine when it does not run: the packaged app with its own Node.js, `pnpm app` with the `node` in your `PATH`, and both with `VECDO_NODE` when it is set. `VECDO_HOME=/tmp/x pnpm app` shows the first launch with a new data folder. For tests and trying out, `VECDO_NET_PROBE=host:port` names what the engine connects to in order to know whether the internet is there (`off`: it always is), instead of the provider of each agent, and `VECDO_RETRY_MS` is the first wait before it tries again after an error, in milliseconds. To compare a screen with the design, `VECDO_CAPTURE=/tmp/screen.png` saves a picture of the window without showing it (after `VECDO_CAPTURE_WAIT` milliseconds, 4000 by default) and ends. `VECDO_CAPTURE_SCRIPT` runs JavaScript in the window before the picture, like a click that opens a menu: `document.querySelector('[aria-label^=Branch]').click()`. Words that it gives back are printed. During a capture, `VECDO_CAPTURE_FOLDER` is what the dialog to open a folder answers.
 
+`apps/phone` is the app for iPhone and Android, made with [Expo](https://expo.dev), and no release has it yet. It cannot be connected to a computer so far: **Try it without a Mac** shows all of it with projects, tasks and ideas that are made up, marked "Demo", and nothing leaves the phone. It has packages and a lockfile of its own, so that nobody has to install them for the rest: `pnpm --dir apps/phone install`, then `pnpm --dir apps/phone exec expo run:android` or `expo run:ios`. [Maestro](https://maestro.dev) presses its way through the app with the flows in `apps/phone/e2e`. The workflow Phone, which runs only when something in `apps/phone` changed, does that on an iPhone of GitHub, with pictures, and looks at what the APK asks of Android (`apps/phone/scripts/apk.mts`).
+
 `apps/engine/test/live.test.ts` runs real accounts. It explains how to start it. Do that after a CLI was updated.
 
 ## Layout
@@ -462,10 +462,10 @@ The desktop app is a client of the engine, like `vecdo`, and both use the same o
 | `apps/engine` | Runs the agents and stores everything. Plain Node, no Electron. |
 | `apps/cli` | The `vecdo` command and the interactive screen. Starts the engine when it is not running. |
 | `apps/desktop` | The desktop app: Electron and React. Its window talks to the engine only through `packages/client`. |
-| `apps/phone` | The app for iPhone and Android: Expo and React Native. On its own, outside the workspace. No release has it yet. |
 | `packages/protocol` | Messages between the engine and its clients, as Zod schemas. |
 | `packages/client` | Connects to an engine. Web APIs only, for desktop and mobile. |
 | `npm/vecdo` | The small package `vecdo` for npm, which opens the app or shows where to download it. On its own, outside the workspace. [More](docs/npm.md) |
+| `apps/phone` | The app for iPhone and Android: Expo and React Native. On its own, outside the workspace. No release has it yet. |
 
 The engine listens on this computer only. It writes its address and a one-time token to `engine.json` in its data folder (`~/vecdo`, or `VECDO_HOME`).
 
