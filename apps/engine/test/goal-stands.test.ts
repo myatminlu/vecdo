@@ -807,6 +807,27 @@ test('what goes on by itself at a time hides nothing that failed or needs the us
   expect(store.unaskedChats(clock.now).has(asked.chatId)).toBe(true)
 })
 
+test('a task that goes on at a time also without an answer is told as that, and calls nobody', () => {
+  const { did, write, line, told, pass, id, known } = world()
+  const asked = did('Asks', says([asks('Which runner?', 'Vitest', 'Jest')]), FINISHED)
+  write('# Shop', `- [ ] The runner (${id(asked)})`)
+  expect(line()).toEqual(['Needs you: answer “Which runner?”'])
+  const { stateOf } = known
+  known.stateOf = (chat) => {
+    const state = stateOf?.(chat)
+    return state && { ...state, until: NOW + 2 * HOUR }
+  }
+  expect(line()).toEqual([expect.stringMatching(/^“The runner” goes on by itself .* · asks you/)])
+  pass(100 * MINUTE)
+  expect(told()).toEqual([])
+  // What failed in it counts more than that it goes on.
+  const red = did('Red', check('test', false), says([asks('Which runner?', 'Vitest', 'Jest')]), FINISHED)
+  write('# Shop', `- [ ] The tests (${id(red)})`)
+  expect(line()).toEqual(['Needs a look: “The tests” · finished, but its last checks did not pass'])
+  known.stateOf = stateOf
+  expect(line()?.[0]).toMatch(/^Needs you: finished, but its last checks did not pass, and asks you “Which runner\?”$/)
+})
+
 test('a task that has two pull requests is known by both, and one that was put away is not asked about any more', () => {
   const { store, did, pull, write, line, steps, id, clock, pass, told } = world()
   const one = did('Header', ...PASSED)

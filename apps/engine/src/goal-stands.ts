@@ -124,7 +124,8 @@ export class StandsLook {
       return { ...{ is: now, what: words, detail: null, at: state.at, until: null, opens }, ...more }
     }
     const wrong = isWrong(own)
-    if (is === 'needs') return as('needs', ...asksOf(state, wrong ? own.what : null))
+    // What goes on at a time also without an answer holds nothing up.
+    if (is === 'needs' && state.until === undefined) return as('needs', ...asksOf(state, wrong ? own.what : null))
     if (own.is === 'checks') return as('waits', (waitsFor === 'checks' && what) || own.what, { at: own.at })
     if (is === 'works' || waitsFor === 'command' || (own.is === 'works' && is !== 'problem')) {
       const still = this.#stillSince(chat, state)
@@ -136,7 +137,7 @@ export class StandsLook {
     if (is === 'stopped') return as('paused', own.what)
     if (is === 'paused') return as('paused', what ?? own.what)
     if (waitsFor === 'pull' && pull) return this.#goesIn(pull, !this.#isUnasked(chat.id), above)
-    if (is === 'watches' || own.is === 'waits') {
+    if (is === 'watches' || is === 'needs' || own.is === 'waits') {
       const until = state.until ?? own.until
       if (until === null || until <= this.#now) return as('waits', what ?? own.what)
       return as('later', waitsFor === 'time' ? AS_PLANNED : (what ?? own.what), { until })
