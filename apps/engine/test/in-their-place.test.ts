@@ -369,10 +369,12 @@ test('what they write on a phone asks for nothing that somebody has to want, how
   // As good as every request takes one of these. What of them says what a request is about is that of the user.
   const about = { projectId: SHOP, workspaceId: THEIRS.workspace, chatId: THEIRS.chat, accountId: LOGIN }
   const more = { chatIds: null, access: 'full', on: true, to: true, until: null, pause: null, fullPermission: true }
+  // For what is done to many at once, where none loses a file.
+  const many = { tasks: [{ id: THEIRS.workspace }] }
   const wanted = Object.entries(REQUESTS).flatMap(([method, row]) => {
     const { place, does, stops } = row as { place: Place | ((params: object) => Place); does: string; stops?: true }
     const id = /^(?:workspace|turn|pause|chat|followup)\./.test(method) ? THEIRS.workspace : HOME
-    const params = { id, ...about, ...more }
+    const params = { id, ...about, ...more, ...many }
     const is = typeof place === 'function' ? place(params) : place
     return ['looks', 'inside', 'person'].includes(is) || stops ? [] : [{ method, params, does, is }]
   })
