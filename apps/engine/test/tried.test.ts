@@ -78,6 +78,14 @@ test('a try counts only in its folder, and with what goes into the command', () 
   }
 })
 
+test('an agent is told once in a turn to try a command in the guard, and the next run of it is told anew', () => {
+  const tried = new Tried()
+  const isNew = (turn: string) => tried.isNew(turn, COMMIT, SHOP)
+  expect([isNew('one'), isNew('one'), isNew('other')]).toEqual([true, false, true])
+  tried.runEnded('one')
+  expect([isNew('one'), isNew('one'), isNew('other')]).toEqual([true, false, false])
+})
+
 test('a try in a folder that nobody says shows nothing, but where the line says it', () => {
   const stateOf = (line: string, asked: string, folder: string | null = null) => {
     const tried = new Tried()

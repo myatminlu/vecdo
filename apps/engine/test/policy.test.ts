@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { wantsAsked } from '../src/decisions.ts'
@@ -183,6 +183,7 @@ test('Codex and Claude on Windows wrap commands in PowerShell or cmd, which the 
 test('its own branch is the one its worktree is on, unless others work on it too', () => {
   const repository = withServer()
   const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' })
+  const server = git('remote', 'get-url', 'origin').toString().trim()
   const worktree = (branch: string) => {
     const path = join(temporaryFolder(), 'task')
     git('worktree', 'add', '--quiet', '-b', branch, path)
@@ -203,6 +204,11 @@ test('its own branch is the one its worktree is on, unless others work on it too
     title: 'Push to the server?',
     rule: 'git push to main',
     itself: { command: 'git push origin main', texts: ['git push origin main'] },
+    // With what it writes and where, which is compared with the words of the user.
+    pushes: {
+      ...{ folder: realpathSync(task), isOfTask: true, to: [server], by: 'origin', remotes: [server] },
+      writes: [{ name: 'main' }],
+    },
   })
   expect(push('git push origin feat/T-1-login main')?.own).toBeUndefined()
   expect(push('git push --tags')?.own).toBeUndefined()

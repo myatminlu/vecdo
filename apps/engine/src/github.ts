@@ -137,6 +137,13 @@ export function repositoryOf(remote: string): string | null {
   return host === 'github.com' || host === 'www.github.com' ? `${owner}/${name}` : `${host}/${owner}/${name}`
 }
 
+/** How a branch came to be on the server. `commit` is empty where GitHub does not say which one it began with. */
+export interface BranchMade {
+  at: number
+  by: string
+  commit: string
+}
+
 /** All of a pull request at one moment, so that nothing changes between two of its parts. */
 const PULL_NOW = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -370,13 +377,13 @@ export class GitHub {
     return Date.parse(textOf(asRecord(await this.#api(repo, `pulls/${number}`)).created_at)) || null
   }
 
-  /** When a branch was made on the server last, and by whom. `null`: GitHub does not say it. */
-  async branchMade(repo: string, branch: string): Promise<{ at: number; by: string } | null> {
+  /** When a branch was made on the server last, by whom, and with which commit. `null`: GitHub does not say it. */
+  async branchMade(repo: string, branch: string): Promise<BranchMade | null> {
     const ref = encodeURIComponent(`refs/heads/${branch}`)
     const made = await this.#api(repo, `activity?ref=${ref}&activity_type=branch_creation&per_page=1`)
-    const [{ timestamp, actor } = {}] = listOf(made)
+    const [{ timestamp, actor, after } = {}] = listOf(made)
     const at = Date.parse(textOf(timestamp))
-    return at ? { at, by: textOf(asRecord(actor).login) } : null
+    return at ? { at, by: textOf(asRecord(actor).login), commit: textOf(after) } : null
   }
 
   /**

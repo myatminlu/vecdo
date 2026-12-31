@@ -4,8 +4,10 @@ import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { textOf } from './helpers.ts'
 import {
+  cutAfter,
   decide,
   does,
+  GOES_ON,
   linesOf,
   listOf,
   PATIENTLY,
@@ -75,6 +77,17 @@ test('what the guard stopped goes to who decides, with what the engine saw', asy
   // The list of the user keeps it, and the bot reads that it was tried, but never what a program printed.
   expect(await stateOf(world, await rowOf(world, COMMIT))).toMatchObject({ state: 'open' })
   for (const { text } of world.botInputs()) expect(text).not.toContain('index.lock')
+})
+
+test('one that was cut off is told to try it there once more in the run that goes on, and then it is asked as it is', async () => {
+  const world = await unasked()
+  world.plan.tasks.set('Do Shop', cutAfter(outside(COMMIT)))
+  world.plan.tasks.set(GOES_ON, uses(outside(COMMIT), outside(COMMIT)))
+  const shop = await world.task('Shop', 'Do Shop')
+  await world.has('Shop', 'finished')
+  const said = await wordsOf(world, shop.id)
+  expect([times(said, NOT_TRIED), times(said, SET_ASIDE)]).toEqual([2, 1])
+  expect(await guarded(world)).toHaveLength(1)
 })
 
 test('an agent that only says that it tried is not believed, and evidence allows nothing', async () => {

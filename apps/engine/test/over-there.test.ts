@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { fateOfLine } from '../src/full-permission.ts'
 import { wayWords } from '../src/instructions.ts'
-import { asShellsRead, doneThere, doneWith, isDataFile, isDataName } from '../src/over-there.ts'
+import { asShellsRead, doneThere, doneWith, isDataFile, isDataName, readsOnly } from '../src/over-there.ts'
 import { type Concern, concernsOf } from '../src/policy.ts'
 import { saysSecret } from '../src/secret-paths.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -836,4 +836,30 @@ test('kubectl gives a command its words as they are, with no shell between', () 
   expect(doneWith(['sh', '-c', 'cat a > b'])).toMatchObject({ reads: false, over: 'cat a > b' })
   expect(doneWith(['ls', '$(rm -rf /srv)'])).toMatchObject({ reads: true })
   expect(doneWith(['sh', '-c', 'ls $(rm -rf /srv)'])).toMatchObject({ reads: false, deletes: 'rm -rf /srv' })
+})
+
+test('a command of this computer that only looks at a server through ssh only reads', () => {
+  for (const line of [
+    ...['ls -la', 'git status', "ssh shop-1 'ls -la /srv/app'", 'ssh me@shop-1 uptime', 'ssh -p 22 -n shop-1 df -h'],
+    ...["ssh -o ConnectTimeout=5 -T shop-1 'docker ps | head -3'", "timeout 20 ssh shop-1 'tail -50 /var/log/app.log'"],
+    ...["ssh shop-1 'cat /srv/app/version' | head -1", 'cd /tmp && ssh shop-1 date', "bash -lc 'ssh shop-1 uptime'"],
+    ...['for h in shop-1 shop-2; do ssh $h uptime; done', "ssh shop-1 sh <<'EOF'\nls /srv\ndf -h\nEOF"],
+  ])
+    expect(readsOnly(line), line).toBe(true)
+  for (const line of [
+    // What it does there.
+    ...["ssh shop-1 'rm -rf /srv/app/old'", "ssh shop-1 'ls; systemctl restart app'", "ssh shop-1 'echo a > /srv/a'"],
+    ...["ssh shop-1 'cat ~/.ssh/id_ed25519'", "ssh shop-1 './deploy.sh'", "ssh shop-1 'docker context use other'"],
+    ...["ssh shop-1 sh <<'EOF'\nls /srv\nrm -rf /srv/app\nEOF", "bash -lc 'ssh shop-1 reboot'"],
+    // A shell, a tunnel, another way to the host, or another host than it says.
+    ...['ssh shop-1', 'ssh -N -L 5432:db:5432 shop-1', 'ssh -L 5432:db:5432 shop-1 uptime', 'ssh -D 1080 shop-1 ls'],
+    ...['ssh -F other.conf shop-1 ls', 'ssh -J jump shop-1 ls', 'ssh -o HostName=shop-2 shop-1 ls'],
+    ...["ssh -o ProxyCommand='nc shop-2 22' shop-1 ls", 'ssh -o PermitLocalCommand=yes -o LocalCommand=id shop-1 ls'],
+    ...['ssh -E log.txt shop-1 ls', 'ssh -I lib.so shop-1 ls', 'ssh -S /tmp/other shop-1 ls'],
+    // What nobody can tell, what comes in, and what it does here besides.
+    ...['ssh "$HOST" ls', 'ssh $(cat host) ls', "echo 'rm -rf /srv' | ssh shop-1", 'ssh shop-1 sh < script.sh'],
+    ...['ssh shop-1 ls > files.txt', "ssh shop-1 'cat install.sh' | sh", 'ssh shop-1 ls; vercel link --yes'],
+    ...['docker exec app ssh shop-1 ls', "ssh shop-1 'ssh shop-2 ls'", 'scp a.txt shop-1:/srv/a.txt'],
+  ])
+    expect(readsOnly(line), line).toBe(false)
 })

@@ -603,6 +603,8 @@ interface WroteIn {
 }
 /** So many of the last steps of an agent are looked through for what it did since something (`didSince`). */
 const DID_STEPS = 400
+/** For so long at most a command ran before the time at which somebody wants to know what ran, and after it. */
+const RAN_MS = 6 * 60 * 60_000
 /** So many orders to finish everything are remembered, more than are given while their words count. */
 const ORDERS_KEPT = 50
 /** A little longer than words of the user count (their-words.ts), and of so many older turns the answers, in as many chats. */
@@ -4031,12 +4033,15 @@ export class Store {
     else this.#db.insert(passed).values(row).run()
   }
 
-  /** The steps of all tasks that went on because the user had asked for them in their own words, the newest first. */
+  /**
+   * The steps of all tasks that went on because the user had asked for them in their own words, the newest first. Known by
+   * these words: a line that does more is in the log for the most severe of it, which may have needed none (`by`).
+   */
   passedByWords(from: number): Passed[] {
     return this.#db
       .select()
       .from(passed)
-      .where(and(gte(passed.at, from), eq(passed.by, 'words')))
+      .where(and(gte(passed.at, from), isNotNull(passed.words)))
       .orderBy(desc(passed.at), desc(sql`rowid`))
       .all()
       .map(passedOf)
@@ -4225,6 +4230,23 @@ export class Store {
     const turn = found('turn', turnId, this.findTurn(turnId))
     this.append(turn, { type: 'decision.answered', decisionId: id, answer, instead: this.#asideNow(id) })
     return true
+  }
+
+  /** What a task was only told in a turn to do in this other way, and nobody set aside, the oldest first. */
+  toldAnotherWay({ id: turnId, chatId }: Pick<Turn, 'id' | 'chatId'>, way: Way): Decision[] {
+    const its = sql`coalesce(${decisions.way}, ${decisions.bot} ->> '$.way') = ${way}`
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(and(eq(decisions.chatId, chatId), eq(decisions.turnId, turnId), isNull(decisions.aside), its))
+      .orderBy(asc(decisions.createdAt))
+      .all()
+      .map((row) => this.#withAccount(row))
+  }
+
+  /** The same was left out after all, from when it was wanted on, because its task did not do it in another way either. */
+  leaveTold({ id, createdAt }: Pick<Decision, 'id' | 'createdAt'>, why: string): void {
+    this.#putAside(id, createdAt, why)
   }
 
   /** How a chat says what became of a permission that nobody gave: it waits on the list of the user, or it was left out. */
@@ -4953,6 +4975,39 @@ export class Store {
         ? [{ kind: event.kind, title: event.title }]
         : [],
     )
+  }
+
+  /**
+   * The commands of the agents of a task that ran at some moment between two times, and ended well, as the engine saw each
+   * begin and end. One that did not end well may not have run at all, like after a no of the user or Stop.
+   */
+  ranBetween(workspaceId: string, from: number, until: number): string[] {
+    const isOf = (type: TurnEvent['type']) => sql`${events.event} like ${`{"type":"${type}"%`}`
+    const steps = this.#db
+      .select({ chatId: events.chatId, at: events.at, event: events.event })
+      .from(events)
+      .innerJoin(chats, eq(events.chatId, chats.id))
+      .where(
+        and(
+          eq(chats.workspaceId, workspaceId),
+          gte(events.at, from - RAN_MS),
+          lte(events.at, until + RAN_MS),
+          or(and(isOf('tool.started'), lte(events.at, until)), isOf('tool.finished')),
+        ),
+      )
+      .orderBy(asc(events.chatId), asc(events.seq))
+      .all()
+    // Another run of a CLI may name its steps the same, so an end is that of the last one of its name before.
+    const begun = new Map<string, string>()
+    return steps.flatMap(({ chatId, at, event }) => {
+      if (event.type !== 'tool.started' && event.type !== 'tool.finished') return []
+      const step = JSON.stringify([chatId, event.id])
+      const line = begun.get(step)
+      begun.delete(step)
+      if (event.type === 'tool.finished') return line !== undefined && event.ok && at >= from ? [line] : []
+      if (event.kind === 'command') begun.set(step, event.title)
+      return []
+    })
   }
 
   /** What a chat says already that went on because the user had asked for it (`did` of a notice), since a time. */
@@ -6248,7 +6303,7 @@ export class Store {
     }
     const kinds = 'text.delta turn.started message.added decision.asked decision.answered notice card.asked'.split(' ')
     const rows = this.#db
-      .select({ seq: events.seq, turnId: events.turnId, event: events.event })
+      .select({ seq: events.seq, at: events.at, turnId: events.turnId, event: events.event })
       .from(events)
       .where(
         and(
@@ -6263,13 +6318,13 @@ export class Store {
     return known.all.filter((one) => one.seq < seq)
   }
 
-  #addWrote(known: WroteIn, { seq, turnId, event }: Pick<ChatEvent, 'seq' | 'turnId' | 'event'>): void {
+  #addWrote(known: WroteIn, { seq, at, turnId, event }: Pick<ChatEvent, 'seq' | 'at' | 'turnId' | 'event'>): void {
     known.last = seq
     if (event.type === 'text.delta') {
       // One text until the next message, in one that is new, as what was read of the one before counts no more.
       const last = known.goesOn === null ? undefined : known.all[known.goesOn]
-      if (known.goesOn !== null && last) known.all[known.goesOn] = { ...last, text: last.text + event.text }
-      else known.goesOn = known.all.push({ seq, by: 'agent', text: event.text }) - 1
+      if (known.goesOn !== null && last) known.all[known.goesOn] = { ...last, at, text: last.text + event.text }
+      else known.goesOn = known.all.push({ seq, at, by: 'agent', text: event.text }) - 1
       return
     }
     if (event.type === 'decision.asked') {
@@ -6296,7 +6351,7 @@ export class Store {
       if (left?.decisionId) known.all.push({ seq, by: 'agent', text: event.text, left, asked: true })
       if (left?.decisionId === null) {
         known.goesOn = null
-        known.all.push({ seq, by: 'agent', text: event.text, left })
+        known.all.push({ seq, at, by: 'agent', text: event.text, left })
       }
       if (!event.steps?.length && !event.asks?.length && !event.did?.length) return
       known.goesOn = null

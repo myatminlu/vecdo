@@ -29,12 +29,28 @@ export interface Whose {
   typed: string
   /** The same without what they only picked of what was offered, whose words are of an agent too. */
   byHand: string
+  /** What they only picked, each as it was offered, for who has to know what they read last before they sent it. */
+  picks: string[]
   /** What of the message an agent wrote, as it stands there: what they answer, with what they picked of it. */
   about: string[]
   /** What the app had shown them of each of these, with what was said of what they picked. */
   seen: string[]
   /** The same without what they picked: only what an agent had asked or said, to which they answer. */
   to: string[]
+  /** All of the message: each of these with what they answered to it, and first what stands before them. */
+  exchanges: Exchange[]
+}
+
+/** What an agent had asked, as the app showed it, and what they said to that: in words of their own, or only picked. */
+export interface Exchange {
+  /** Nothing where it stands before all that they answered. */
+  asked: string[]
+  typed: string
+  picks: string[]
+  /** What was said there of what they picked. */
+  means?: string | undefined
+  /** What agents wrote there after it and before the answer, which that may be to instead. */
+  after?: string | undefined
 }
 
 /**
@@ -198,6 +214,8 @@ function withoutTags(text: string): string {
  */
 export interface Wrote {
   seq: number
+  /** When the last of it was written, of a text or a card that a message there may answer. */
+  at?: number
   by: 'user' | 'agent' | 'phone'
   text: string
   /** A card in which the Decider left something to them, in words of its own. */
@@ -224,15 +242,10 @@ export interface SaidLast {
   shown?: { steps: readonly string[]; isNew: boolean; isClear: boolean }
 }
 
-/**
- * What an agent had written last when the user wrote in a chat, which their "yes" may be about. `null`: nobody knows,
- * because an agent asked something meanwhile that they never answered themselves, however that ended: by a pause, after
- * its time or by somebody in their place. Only what an agent wrote after that is what they had read last.
- */
-export function saidLast(all: readonly Wrote[]): SaidLast | null {
+/** What was written in a chat as they had it before them, with where the last text of an agent is, and all since theirs. */
+function readLast(all: readonly Wrote[]): { before: Wrote[]; at: number; since: Wrote[] } | null {
   // A message of Vecdo with steps that no yes gets done asks them nothing.
   const before = all.filter(({ steps }) => steps?.length !== 0)
-  const isText = ({ by, asked }: Wrote) => by === 'agent' && !asked
   const at = before.findLastIndex(isText)
   const from = before[at]?.seq ?? 0
   // One of which nobody wrote down when it was over counts until they wrote something, and an agent after that.
@@ -240,9 +253,21 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
   const isOpen = before.some(
     ({ waits }, n) => waits && !waits.theirs && (waits.until === null ? n > wrote : waits.until > from),
   )
-  if (isOpen) return null
-  const since = before.slice(wrote + 1)
-  const isAgents = (one: Wrote) => isText(one) && !one.steps
+  return isOpen ? null : { before, at, since: before.slice(wrote + 1) }
+}
+
+const isText = ({ by, asked }: Wrote): boolean => by === 'agent' && !asked
+const isAgents = (one: Wrote): boolean => isText(one) && !one.steps
+
+/**
+ * What an agent had written last when the user wrote in a chat, which their "yes" may be about. `null`: nobody knows,
+ * because an agent asked something meanwhile that they never answered themselves, however that ended: by a pause, after
+ * its time or by somebody in their place. Only what an agent wrote after that is what they had read last.
+ */
+export function saidLast(all: readonly Wrote[]): SaidLast | null {
+  const found = readLast(all)
+  if (!found) return null
+  const { before, at, since } = found
   // What an agent wrote before Vecdo showed these, but not what they had answered by then.
   const last = before[at]?.steps ? since.findLast(isAgents) : before[at]
   // Of a card of the Decider they had the answer above it before them too, but not what the card asks in its place.
@@ -327,6 +352,100 @@ export function answersTo(
   return said && !store.waitedAt(chatId, at) ? { ...said, chatId } : null
 }
 
+/** Who says yes so soon after something came up was answering what stood there before. */
+export const READ_MS = 3_000
+
+/** What an agent asked last in a chat, as the app showed it. */
+export interface AskedThere {
+  /** Each thing that it asked: a point under their decision, and what of its text reads as a question. */
+  asked: string[]
+  /** All that it wrote with these, in its parts. */
+  all: string[]
+  /** What agents wrote there after that. */
+  after?: string | undefined
+}
+
+/** How the status at the end of an answer begins. */
+const STATUS = '```vecdo-status'
+/** The answers in what an agent wrote, as one that goes on after an answer writes the next one behind it. */
+function answersIn(text: string): { words: string; status: StatusSection[] }[] {
+  const all: { words: string; status: StatusSection[] }[] = []
+  let words = ''
+  for (const [n, rest] of text.split(STATUS).entries()) {
+    const part = n === 0 ? rest : STATUS + rest
+    const found = findStatus(part)
+    words += part.slice(0, found?.start)
+    if (!found) continue
+    all.push({ words, status: found.status ?? [] })
+    words = found.end === null ? '' : part.slice(found.end)
+  }
+  return words.trim() ? [...all, { words, status: [] }] : all
+}
+
+/** The parts of a text between which a line has no word in it. */
+function partsOf(text: string): string[] {
+  const parts: string[][] = [[]]
+  for (const line of text.split('\n')) {
+    if (line.trim()) parts.at(-1)?.push(line)
+    else parts.push([])
+  }
+  return parts.flatMap((lines) => (lines.length > 0 ? [lines.join('\n').trim()] : []))
+}
+
+/** What the last of these texts of agents asks that asks anything, the oldest first. */
+function lastAsked(texts: readonly Pick<Wrote, 'by' | 'text' | 'left' | 'asked'>[]): AskedThere | null {
+  const answers = texts.flatMap((one) => {
+    // A card waits for a press, and a question for its own answer: what they write there may be meant for it.
+    if (one.asked) return [{ asked: [], all: [asShown(one.text)] }]
+    if (one.left) {
+      const asked = pointsOf(one).map(({ seen }) => seen)
+      return [{ asked, all: asked }]
+    }
+    return answersIn(one.text).map(({ words, status }) => {
+      const said = partsOf(asShown(words))
+      const points = status.map(({ kind, ...section }) =>
+        pointsIn({ ...section, kind }).map((point) => ({ kind, text: asShown(inCard(point)) })),
+      )
+      const decide = points.flat().filter(({ kind }) => kind === 'decide')
+      const asked = [...said.filter((part) => asksUser(part, null)), ...decide.map(({ text }) => text)]
+      return { asked, all: [...said, ...points.flat().map(({ text }) => text)] }
+    })
+  })
+  const at = answers.findLastIndex(({ asked }) => asked.length > 0)
+  const last = answers[at]
+  if (!last) return null
+  const after = answers.slice(at + 1).flatMap(({ all }) => all)
+  return { asked: last.asked.map(endOf), all: last.all, ...(after.length > 0 ? { after: after.join('\n\n') } : {}) }
+}
+
+/** Of a long part only its end is told, where its question stands, so nothing else of it counts as read. */
+const endOf = (part: string): string => (part.length > SHOWN ? `…${part.slice(1 - SHOWN)}` : part)
+
+/**
+ * What an agent had asked in a chat when the user wrote there, for words that only agree to something: what they replied
+ * to, or else the last that was asked since the message that they wrote before what an agent wrote there last. `null`:
+ * nobody asked anything, or nobody knows what they answered, like where Vecdo had shown them steps meanwhile, or an agent
+ * wrote something in the moment in which they did.
+ */
+export function askedThere(
+  store: Pick<Store, 'quoteAt' | 'wroteBefore' | 'waitedAt'>,
+  { chatId, seq, at }: { chatId: string; seq: number; at: number },
+): AskedThere | null {
+  const quote = store.quoteAt(chatId, seq)
+  if (quote) {
+    if (quote.who === 'user' || quote.who === 'vecdo') return null
+    const all = partsOf(asShown(quote.text))
+    // They chose it themselves, so it is what they answer, however it reads.
+    return lastAsked([{ by: 'agent', text: quote.text }]) ?? { asked: [endOf(all.join('\n\n'))], all }
+  }
+  const since = readLast(store.wroteBefore(chatId, seq))?.since ?? []
+  const isNew = (one: Wrote) => one.at !== undefined && at - one.at < READ_MS
+  if (since.some((one) => one.steps || isNew(one)) || store.waitedAt(chatId, at)) return null
+  // What they wrote on a phone answers nothing, but a "yes" after it is no longer to what stood above it.
+  const onPhone = since.findLastIndex(({ by }) => by === 'phone')
+  return lastAsked(since.slice(onPhone + 1).filter(asksThem))
+}
+
 /** What a check is told where `answersTo` knows nothing. */
 const NOBODY_KNOWS =
   'An agent asked something in that chat before the owner wrote their newest words, and they never answered that itself. Whether these words answer it, or something else, nobody knows: a "yes" alone, or words that do not name this step themselves, ask for nothing here.'
@@ -373,10 +492,13 @@ const PART = COPIED / 2
 /** So many lines are looked for in all that agents wrote, as a paste may have thousands. */
 const MOST_LINES = 200
 /** How much of what an agent wrote is shown again. */
-const SHOWN = 600
+export const MOST_READ = 600
+const SHOWN = MOST_READ
 /** Signs that nobody writes, which hold the places: not those of vecdo-bot-owner.ts, which stand in the same text. */
 const FIRST = 0xf8000
 const SIGNS = /[\u{f8000}-\u{ffffd}]/gu
+/** The same for the parts of a text, each sign as one of them. */
+const EACH_SIGN = /([\u{f8000}-\u{ffffd}])/u
 
 /** Letters and digits alone, small, with where each stands in the text. A place that is held is one of them. */
 function lettersOf(text: string): { plain: string; at: number[] } {
@@ -409,7 +531,7 @@ interface Point {
 /** What could be picked, with what the app showed of the point to which it was. */
 type Choice = Offered & { seen: string }
 
-function pointsOf({ by, text, left }: Wrote): Point[] {
+function pointsOf({ by, text, left }: Pick<Wrote, 'by' | 'text' | 'left'>): Point[] {
   if (by !== 'agent') return []
   const point = (text: string, seen: string, choices: Offered[]): Point => ({
     ...{ key: keyOf(text), text: withoutSigns(text).trim(), seen },
@@ -555,25 +677,28 @@ export function whoseWords(
     })
     .join('\n')
   // What they only picked is all of an answer, or a line of it, where a line that nobody knows stands below.
-  let picks = 0
+  const picks: string[] = []
+  /** What they picked, by the sign that holds it. */
+  const picked = new Map<string, Offered>()
   rest = rest.replace(ANSWERS, (all, sign: string, answer: string) => {
     const { n = 0, choices } = answers.get(sign) ?? {}
     const lines = [answer.trim(), answer.trimStart().split('\n', 1).join().trimEnd()]
     const choice = choices?.get(lines.find((one) => choices.has(one)) ?? '')
     if (!choice) return all
-    picks++
     const { label, means, seen: what } = choice
+    picks.push(label)
     const at = answer.indexOf(label)
     about[n] += `${BETWEEN}${answer.slice(0, at)}${label}`
     seen[n] = [what, label, means].join('\n').trim()
     held.set(sign, toThis(what, pickedOf([choice])))
     const words = other(label)
-    const picked = hold({ shown: quoted(words), own: words, typed: words, byHand: ' ' })
-    return `${sign}${answer.slice(0, at)}${picked}${answer.slice(at + label.length)}`
+    const pick = hold({ shown: quoted(words), own: words, typed: words, byHand: ' ' })
+    picked.set(pick, choice)
+    return `${sign}${answer.slice(0, at)}${pick}${answer.slice(at + label.length)}`
   })
   const runs = runsIn(rest, before)
   const isAll =
-    runs.length === 1 && picks === 0 && plainly(rest.slice(0, runs[0]?.from) + rest.slice(runs[0]?.to)) === ''
+    runs.length === 1 && picks.length === 0 && plainly(rest.slice(0, runs[0]?.from) + rest.slice(runs[0]?.to)) === ''
   for (const { from, to } of runs.toReversed()) {
     const copy = rest.slice(from, to)
     const words = isAll ? copy : ' '
@@ -585,9 +710,23 @@ export function whoseWords(
   }
   const kept = other(rest)
   const filled = (which: keyof Held) => kept.replace(SIGNS, (sign) => held.get(sign)?.[which] ?? ' ').trim()
+  const exchanges: Exchange[] = [{ asked: [], typed: '', picks: [] }]
+  for (const part of kept.split(EACH_SIGN)) {
+    const n = answers.get(part)?.n
+    if (n !== undefined) exchanges.push({ asked: [to[n] ?? ''], typed: '', picks: [] })
+    const last = exchanges.at(-1)
+    if (!last || n !== undefined) continue
+    const pick = picked.get(part)
+    if (!pick) last.typed += held.get(part)?.own ?? part
+    else {
+      last.picks.push(pick.label)
+      if (pick.means.trim()) last.means = [last.means ?? '', pick.means].join(' ').trim()
+    }
+  }
   return {
     ...{ shown: filled('shown'), own: filled('own'), typed: filled('typed'), byHand: filled('byHand') },
-    ...{ about, seen, to },
+    ...{ picks, about, seen, to },
+    exchanges: exchanges.filter((one, n) => n > 0 || one.typed.trim() !== ''),
   }
 }
 

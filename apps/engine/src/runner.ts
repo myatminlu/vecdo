@@ -1203,6 +1203,7 @@ export class Runner {
         about?: string | null,
         shell?: Dialect,
       ): Promise<Permission> => {
+        const isThere = this.#decisions.whileThere(turn)
         // Where nobody says it, it is judged as in the folder of the task, but counts as nothing that ran there.
         const folder = said ?? undefined
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
@@ -1210,7 +1211,7 @@ export class Runner {
         if (instead) return { allowed: false, message: instead.message }
         const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
-        return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded)
+        return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded, isThere)
       },
     }
     const attachments = [...late, ...files].map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
@@ -4333,6 +4334,11 @@ export class Runner {
     running.makeWay = null
     running.safe = null
     running.settle = null
+    // One that ended well has read each answer that it waited for.
+    if (end.type !== 'turn.finished') {
+      this.#decisions.runEnded(turn.id)
+      this.#tried.runEnded(turn.id)
+    }
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
     // What the answer hands over shows with it, before the checks and the review, which may take long.
