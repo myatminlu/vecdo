@@ -1174,6 +1174,8 @@ export const placesTo = (addresses: readonly string[], own: Own): Place[] =>
     if (repository !== null && own.repositories.includes(repository)) return []
     if (repository !== null && own.repositories.some((one) => ownerOf(one) === ownerOf(repository)))
       return [{ text: value, ways: [value, repository.split('/').at(-1) ?? ''], repository, isMild: true as const }]
+    // A folder stands there as its system writes it, on Windows with other strokes than in a line.
+    if (isAbsolute(value) && !isOfShell(value) && !isOfCmd(value)) return pathOf(value, own)
     const places = placesIn({ key: 'url', value, program: 'git' }, own)
     const address = addressOf(value)
     const isLocal = address !== null && address !== 'unread' && address.scheme !== 'file' && isHere(address.real)

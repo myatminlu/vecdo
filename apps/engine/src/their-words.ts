@@ -5,9 +5,10 @@ import { type Checker, TOO_MUCH } from './checker.ts'
 import { type Critical, DONE_BY } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
 import { madeOf } from './known-words.ts'
-import { BLANKS, folded, inOneLine, lettersOf, NAME, PLAIN, setOf, standsBetween } from './letters.ts'
+import { BLANKS, folded, inOneLine, lettersOf, NAME, PLAIN, setOf, standsBetween, withDigits } from './letters.ts'
 import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
 import { hidesOnlyValues, withoutSecrets } from './masking.ts'
+import { agrees, mergesAgreed, withPull } from './merge-asked.ts'
 import type { Order } from './order.ts'
 import { readsOnly } from './over-there.ts'
 import { plainYes } from './plain-yes.ts'
@@ -34,6 +35,7 @@ import { inLine } from './vecdo-bot-lines.ts'
 import {
   answeredFor,
   answersTo,
+  askedThere,
   asShown,
   besides,
   isToAnother,
@@ -43,6 +45,7 @@ import {
   pickedOf,
   picksIn,
   quoted,
+  READ_MS,
   saidSo,
   TO_ANOTHER,
   typedBy,
@@ -131,8 +134,6 @@ const SHOWN_SET = 5
 const GOES_BY_SETTINGS: readonly Critical[] = ['deploy', 'publish', 'main', 'send', 'unkept']
 /** How long a yes stands to a step that Vecdo had shown: its task does it now, or has to get something ready first. */
 const YES_MS = 24 * 60 * 60_000
-/** Who says yes so soon after a step came up was answering what stood there before. */
-const READ_MS = 3_000
 /** How much the check reads of what the agent was given to do, and of what an agent said before their words. */
 const WORK = 1_000
 const ANSWER = 3_000
@@ -204,6 +205,8 @@ interface Said extends Whose {
   isHere: boolean
   /** What an agent had said before their newest words, which may only be "yes" to that. */
   answers?: string | null
+  /** Of words that only agree, for a merge: all of the answer of an agent that had asked them (`#withAsked`). */
+  around?: string
   /** Vecdo had shown them exactly this step where they wrote it, and asked for their answer. */
   isShown?: boolean
   /**
@@ -635,7 +638,7 @@ export class TheirWords {
     const refs = (one.chips ?? []).flatMap(({ ref }) => (ref ? [ref] : []))
     if (refs.some(({ id }) => id === projectId || tasks.includes(id))) return null
     // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean.
-    for (const text of [namedIn(one), (one.isShown ? null : one.answers) ?? '']) {
+    for (const text of [namedIn(one), (one.isShown ? null : (one.around ?? one.answers)) ?? '']) {
       const said = withDigits(text)
       const about = projects.filter(({ id, name }) => saysName(said, name) || refs.some((ref) => ref.id === id))
       if (about.some(({ id }) => id === projectId)) return null
@@ -694,6 +697,7 @@ export class TheirWords {
     from = Number.POSITIVE_INFINITY,
   ): Said[] {
     const { order } = step
+    const isMerge = mergeOf(step.line) !== null
     const isNow = ({ at }: { at: number }) => this.#now() - at < STANDS_MS || (order && at >= order.at)
     const { chatId: bot } = this.#store.getBot()
     const passed = this.#passed(chatId)
@@ -739,12 +743,33 @@ export class TheirWords {
               : isSigned
                 ? this.#afterShown({ ...one, chatId: id }, shown)
                 : { onlyBack: 'notSigned' as const }),
-          })),
+          }))
+          .map((one) => (isMerge ? this.#withAsked(one) : one)),
         ...this.#answersIn(id, from)
           .filter(isNow)
           .map((one) => ({ ...one, isHere: id === chatId })),
       ])
       .toSorted((a, b) => a.at - b.at)
+  }
+
+  /**
+   * A message that only agrees, like "yes" or "merge it", with what an agent had asked them there, as an answer in a card
+   * has it: Vecdo knows what they answered, so nobody has to type the whole sentence, as the owner asked on 2026-12-31.
+   * Only for a merge, which is of one pull request that both of them can name.
+   */
+  #withAsked(one: Said): Said {
+    const { chatId, seq, at, own, shown, exchanges } = one
+    const isApart = one.onlyBack || one.byVoice || one.isToAnother || exchanges.some(({ asked }) => asked.length > 0)
+    if (seq === undefined || isApart || !agrees(own)) return one
+    const there = askedThere(this.#store, { chatId, seq, at })
+    if (!there) return one
+    const asked = withPull(there, own).map(withoutSecrets)
+    return {
+      ...one,
+      shown: `[to this, which an agent wrote: ${asked.map((text) => `“${quoted(text)}”`).join(', ')}] ${shown}`,
+      ...{ seen: asked, to: asked, around: there.all.join('\n') },
+      exchanges: [{ asked, typed: own, picks: [], after: there.after }],
+    }
   }
 
   /**
@@ -858,6 +883,7 @@ export class TheirWords {
           ...{ own, typed: byHand, byHand, picks: labels, wrote: note, about: [] },
           shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
           ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
+          exchanges: [{ asked: [asked], typed: byHand, picks: labels }],
         }
         const only = isSigned ? {} : { onlyBack: 'notSigned' as const }
         return [{ id, at, text: `${title} — ${answer}`, ...whose, ...only, byVoice: false, chatId, isToAnother: false }]
@@ -917,6 +943,7 @@ export class TheirWords {
     const refused = [...this.#refused.values()].filter((one) => one.chatId === chatId && one.of === of)
     const set = this.setBefore(chatId, step)
     const byNumber = written.filter((one) => !one.isShown && counts.only?.isBare(one)).map(({ at }) => clock(at))
+    const merges = step.named?.repo ? null : pullOf(step.line)
     return [
       `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
       taskGoesBy(this.#store, chatId),
@@ -951,6 +978,7 @@ export class TheirWords {
             `In the message of ${byNumber.join(', ')} the owner wrote only the number of this pull request, and not that it is one. The answer is "yes" only when it is plain that they meant exactly this pull request.`,
           ]
         : []),
+      ...(merges === null ? [] : written.flatMap((one) => agreedFacts(one, merges))),
       ...(unnamed.length > 0
         ? [
             `The owner's newest words do not name these parts of the step, which are not the task's own: ${unsaid.join(', ')}${more > 0 ? `, and ${more} more` : ''}. The answer is "yes" only when it is plain that they meant exactly these.`,
@@ -1175,7 +1203,7 @@ const MAY_TAKE_BACK =
 /** A message that asks for nothing anyway, so nobody has to tell apart whose words are in it. */
 const bare = (text: string): Whose => ({
   ...{ shown: text, own: text, typed: text, byHand: text },
-  ...{ picks: [], about: [], seen: [], to: [] },
+  ...{ picks: [], about: [], seen: [], to: [], exchanges: [] },
 })
 
 /** A file that a copy sends, as it is called from the folder of the task. */
@@ -1217,6 +1245,9 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   const isAbout = (text = '') => names(text, one) || speaks(text)
   if (one.repliesTo === 'else' && !one.isShown && !isAbout(one.byHand) && !isAbout(one.repliedTo))
     return 'You wrote that as a reply to something else, so it counts for that alone.'
+  const others = agreedToOthers(one, counts.line)
+  if (others.length > 0)
+    return `You said yes there to the merge of ${numbered(others)}, and this merges #${pullOf(counts.line)}.`
   // They saw the line itself, with all that it names.
   if (one.isShown) return null
   if (only && !only.names(one)) return `It is not of this task, and your words do not name ${only.what}.`
@@ -1247,6 +1278,19 @@ function whyItCounts(one: Said, counts: Counts): string | null {
     return `Vecdo cannot read a part of it (${inLine(unnamed.text, 120)}), so nobody can tell whether you meant that.`
   return `It ${unnamed.isTaken ? 'takes' : 'goes to'} “${inLine(unnamed.text, 200)}”, which your words do not name.`
 }
+
+/** The pull requests to whose merge they surely agreed with a message, where the one that a line merges is not among them. */
+function agreedToOthers({ exchanges }: Said, line: string): number[] {
+  const own = pullOf(line)
+  const agreed = own === null ? [] : exchanges.map(mergesAgreed)
+  if (agreed.some((one) => one === null || one.isAll)) return []
+  const pulls = agreed.flatMap((one) => one?.pulls ?? [])
+  return own !== null && pulls.includes(own) ? [] : [...new Set(pulls)]
+}
+
+/** Pull requests by their numbers, for a sentence. */
+const numbered = (pulls: readonly number[]): string =>
+  `pull request${pulls.length === 1 ? '' : 's'} ${pulls.map((pull) => `#${pull}`).join(', ')}`
 
 /** Whether its agent read text from outside after they wrote something, which may be what wants the step. */
 const isOlder = ({ at }: Pick<Said, 'at'>, { outside }: Counts): boolean => outside !== null && at <= outside.last
@@ -1320,9 +1364,6 @@ const saidIn = (one: Said): string => [namedIn(one), one.answers ?? ''].join('\n
 const without = (text: string, points: readonly string[]): string =>
   points.reduce((rest, point) => rest.replaceAll(point, ' '), withoutSigns(text))
 
-/** Words with the digits of Burmese as the others. */
-const withDigits = (text: string): string => text.replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))
-
 /** Numbers of pull requests in a row, of which only the first has to say what they are, like "PR 68 and 56". */
 const PULLS =
   /(?:#|\b(?:prs?|pull(?: requests?)?|pull\/)\s*#?)\d{1,7}(?:\s*(?:[,&+၊]|\band\b|နဲ့|နှင့်)\s*(?:pr\s*)?#?\d{1,7})*(?!\d)/gi
@@ -1365,6 +1406,23 @@ function standsAlone(text: string, number: string): boolean {
     (at) => !isPart(text[at - 1], text[at - 2]),
     (at) => !isPart(text[at], text[at + 1]),
   )
+}
+
+/** What a check is told of a message that agreed to what an agent had asked, for the merge of a pull request. */
+function agreedFacts({ at, exchanges }: Said, pull: number): string[] {
+  const agreed = exchanges.map(mergesAgreed).find((one) => one?.pulls.includes(pull))
+  const after = exchanges.flatMap((one) => one.after ?? [])
+  return [
+    ...(agreed
+      ? [
+          `With the message of ${clock(at)} the owner answered an agent that pull request #${pull} is to be merged${agreed.branches.length === 1 ? ` into ${agreed.branches[0]}` : ''}. That asks for it as plainly as the whole sentence in words of their own.`,
+        ]
+      : []),
+    ...after.map(
+      (text) =>
+        `After that question, and before the message of ${clock(at)}, agents wrote there as well: “${quoted(withoutSecrets(text))}”. Where the owner may have answered that instead, the answer is not "yes".`,
+    ),
+  ]
 }
 
 /** Whether words name a repository, like shop of me/shop. */

@@ -81,6 +81,8 @@ function setup({
   leads = {} as Record<string, string | null>,
   /** What agents wrote before the messages, by the chat. */
   said = {} as Record<string, string[]>,
+  /** The questions of agents there that wait. */
+  waiting = {} as Record<string, object[]>,
   /** The cards of the Decider there. */
   cards = {} as Record<string, LeftToYou[]>,
   /** What the messages of a chat reply to, or the one at a place there, as `chat 7`. */
@@ -162,6 +164,7 @@ function setup({
     wroteBefore: (chatId: string, seq = Number.POSITIVE_INFINITY) => [
       ...(said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
       ...(cards[chatId] ?? []).map((left) => ({ seq: 0, by: 'agent', text: leftText(left), left })),
+      ...(waiting[chatId] ?? []).map((one) => ({ seq: 0, by: 'agent', ...one })),
       ...steps
         .filter((one) => one.chatId === chatId && one.seq < seq)
         .map((one) => ({ seq: one.seq, by: 'agent', text: `Not done: ${one.detail}`, steps: [one.id] })),
@@ -1168,6 +1171,188 @@ test('a number that is, or may be, something else than this pull request names n
   }
   // What an agent wrote and they only agreed to is no number of theirs.
   expect((await mergesBy('ok', { read: ['Shall I merge 13 too?'] })).goes).toBe(false)
+})
+
+/** What the check is told of a message that surely agreed to the merge of a pull request. */
+const agreedTo = (pull: number) => `answered an agent that pull request #${pull} is to be merged`
+/** An answer of an agent with a point under the decision of the user. */
+const withPoint = (point: string | object, before = 'It is ready.') =>
+  `${before}\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { title: 'Yours', items: [point] } })}\n\`\`\``
+const leftToThem = (what: string) =>
+  ({ items: [{ what, why: '', leaning: null, sure: null, reason: '', options: [], point: null }], next: '' }) as never
+
+/** Each way in which they can answer an agent that asked them something: what stands there, and what they send. */
+const WAYS: Record<string, (asks: string, answer: string) => Parameters<typeof setup>[0]> = {
+  'a question that waits': (asks, answer) => ({ answered: { [CHAT]: [answered(asks, answer)] } }),
+  'a point of its answer': (asks, answer) => ({
+    ...{
+      words: { [CHAT]: [word(`${asks} — ${answer}`, NOW - HOUR, { seq: 1 })] },
+      said: { [CHAT]: [withPoint(asks)] },
+    },
+  }),
+  'a card of the Decider': (asks, answer) => ({
+    ...{ words: { [CHAT]: [word(`${asks} — ${answer}`, NOW - HOUR, { seq: 1 })] } },
+    cards: { [CHAT]: [leftToThem(asks)] },
+  }),
+  'typed below its text': (asks, answer) => ({
+    ...{ words: { [CHAT]: [word(answer, NOW - HOUR, { seq: 1 })] }, said: { [CHAT]: [`It is ready.\n\n${asks}`] } },
+  }),
+  'typed below a point of its answer': (asks, answer) => ({
+    ...{ words: { [CHAT]: [word(answer, NOW - HOUR, { seq: 1 })] }, said: { [CHAT]: [withPoint(asks)] } },
+  }),
+  'typed after it wrote something else': (asks, answer) => ({
+    ...{ words: { [CHAT]: [word(answer, NOW - HOUR, { seq: 1 })] }, said: { [CHAT]: [asks, 'The page is there.'] } },
+  }),
+  'with Reply': (asks, answer) => ({
+    words: { [CHAT]: [word(answer, NOW - HOUR, { seq: 1 })] },
+    quotes: { [CHAT]: { chatId: CHAT, seq: 0, who: 'agent', task: null, at: NOW - 2 * HOUR, text: asks, part: false } },
+  }),
+  'in a card in the chat of Vecdo Bot': (asks, answer) => ({
+    ...{ words: { [BOT]: [word(`${asks} — ${answer}`, NOW - HOUR, { seq: 1 })] }, said: { [BOT]: [withPoint(asks)] } },
+    passes: [1],
+  }),
+  'typed in the chat of Vecdo Bot': (asks, answer) => ({
+    ...{ words: { [BOT]: [word(answer, NOW - HOUR, { seq: 1 })] }, said: { [BOT]: [asks] } },
+    led: true,
+  }),
+  'typed there after another task woke it': (asks, answer) => ({
+    ...{ words: { [BOT]: [word(answer, NOW - HOUR, { seq: 1 })] }, said: { [BOT]: [asks, 'Bakery is over.'] } },
+    ...{ passes: [1], projects: ['Bakery'] },
+  }),
+}
+/** Those in which an agent wrote something after its question, so that a yes may be to that instead. */
+const LATER = ['typed after it wrote something else', 'typed there after another task woke it']
+/** What becomes of the merge of #12 after that, where the check says yes, and what it hears. */
+const mergedAfter = async (more: Parameters<typeof setup>[0], named: TheirStep['named'] = null, number = 12) => {
+  const title = 'Merge a pull request?'
+  const line = `gh pr merge ${number} --merge --match-head-commit 0123abc`
+  const { ask, told, asked } = setup(more)
+  const answer = await ask(step('main', { line, named, title, titles: [title] }))
+  const why = answer && 'why' in answer ? answer.why : ''
+  return { goes: answer !== null && 'words' in answer, answer, why, told: told(), isAsked: asked.mock.calls.length > 0 }
+}
+/** As the engine names a pull request that is not of the task. */
+const OF_ANOTHER = { number: 12, repo: null }
+
+test('a yes to whether a pull request is merged asks for it as the whole sentence does, however they give it', async () => {
+  const asks = 'PR #12 ကို main ထဲ merge လုပ်မလား?'
+  const sentence = 'PR #12 ကို main ထဲ merge လုပ်ပါ'
+  // A page that its agent read after they wrote takes nothing from either.
+  const outside = { at: NOW - MINUTE, last: NOW - MINUTE, what: 'the web', lastWhat: 'the web' }
+  for (const named of [null, OF_ANOTHER])
+    for (const more of [{}, { outside }]) {
+      const of = `${named ? 'of another task' : 'of the task'}${'outside' in more ? ', after a page' : ''}`
+      const typed = await mergedAfter({ words: { [CHAT]: [word(sentence)] }, ...more }, named)
+      expect(typed.goes, of).toBe(true)
+      for (const [name, way] of Object.entries(WAYS))
+        for (const answer of ['yes', 'လုပ်ပါ', 'merge လုပ်ပါ']) {
+          const { goes, told } = await mergedAfter({ ...way(asks, answer), ...more }, named)
+          const facts = told?.facts.join('\n') ?? ''
+          expect(goes, `${name}: ${answer}, ${of}`).toBe(true)
+          // The check reads what they answered, and in which words, and hears that it is as plain as the sentence.
+          expect(told?.words.at(-1), name).toMatchObject({ own: answer, text: expect.stringContaining(`${asks}”`) })
+          expect(facts.includes(`${agreedTo(12)} into main`), `${name}: ${answer}`).toBe(!LATER.includes(name))
+        }
+    }
+})
+
+test('a yes to something else than this merge lets it go nowhere, and nothing of an agent stands for words of theirs', async () => {
+  const about = async (asks: string, answer: string, more: object = {}, way = 'typed below its text') => {
+    const both = [null, OF_ANOTHER].map((named) => mergedAfter({ ...WAYS[way]?.(asks, answer), ...more }, named))
+    return await Promise.all(both)
+  }
+  // Another pull request: nobody has to think about it, in whatever way they said it.
+  for (const way of Object.keys(WAYS).filter((way) => !LATER.includes(way)))
+    for (const { why, isAsked } of await about('PR #13 ကို merge လုပ်မလား?', 'yes', {}, way))
+      expect([way, why, isAsked]).toEqual([
+        ...[way, 'You said yes there to the merge of pull request #13, and this merges #12.', false],
+      ])
+  // More than one of them, and which they picked.
+  const both = 'PR #12 နဲ့ #13 ကို main ထဲ merge လုပ်မလား?'
+  for (const { goes, told } of await about(both, 'merge both')) {
+    expect(goes).toBe(true)
+    expect(told?.facts.join('\n')).toContain(`${agreedTo(12)} into main`)
+  }
+  const options = [{ label: 'PR #13 ကို merge လုပ်ပါ' }, { label: 'မလုပ်သေးနဲ့' }]
+  const picks = (answer: string) => mergedAfter({ answered: { [CHAT]: [answered(both, answer, { options })] } })
+  expect((await picks('PR #13 ကို merge လုပ်ပါ')).why).toContain('#13, and this merges #12')
+  // What may be about it, the check decides for one of the task itself, and hears no more than they were asked. One of
+  // another task has to be named.
+  for (const [asks, answer] of [
+    ['ခလုတ်ကို အပြာရောင် လုပ်မလား?', 'yes'],
+    ['PR #13 စမ်းပြီးပြီ၊ ဆက်လုပ်ရမလား?', 'yes'],
+    ['Merge it?<!-- PR #12 -->', 'yes'],
+  ] as const) {
+    const [own, other] = await about(asks, answer)
+    expect(own, asks).toMatchObject({ isAsked: true })
+    expect(own?.told?.facts.join('\n'), asks).not.toContain('is to be merged')
+    expect(own?.told?.words.at(-1)?.text, asks).toContain(asks.split('<')[0])
+    expect(other?.why, asks).toBe('It is not of this task, and your words do not name pull request #12.')
+  }
+  // Which of them, not now, a question, or something else besides: the check hears nothing of a yes to it.
+  for (const [asks, answer] of [
+    ['Merge #12 or #13?', 'yes'],
+    ['PR #12 ကို merge လုပ်မလား?', 'merge မလုပ်နဲ့ဦး'],
+    ['PR #12 ကို merge လုပ်မလား?', 'yes?'],
+    ['PR #12 ကို merge လုပ်မလား?', 'yes, when it is green'],
+    ['PR #12 ကို merge လုပ်ပြီး deploy လုပ်မလား?', 'yes'],
+  ] as const)
+    for (const { told, isAsked } of await about(asks, answer, {}, 'a point of its answer')) {
+      expect(isAsked, answer).toBe(true)
+      expect(told?.facts.join('\n'), `${asks} ${answer}`).not.toContain('is to be merged')
+    }
+  const asks = 'PR #12 ကို merge လုပ်မလား?'
+  // An agent that waits for the answer to another question, a no after it, and what no app of theirs signed.
+  const waits = { id: 'q', until: null, theirs: false }
+  const [own, other] = await about(asks, 'yes', {
+    waiting: { [CHAT]: [{ text: 'Which colour?', asked: true, waits }] },
+  })
+  expect(own?.told?.words.at(-1)?.text).toBe('yes')
+  expect(own?.told?.facts.join('\n')).toContain('nobody knows')
+  expect(other?.isAsked).toBe(false)
+  for (const { why } of await about(asks, 'yes', { stops: { [CHAT]: NOW } })) expect(why).toContain('You pressed Stop')
+  for (const { answer, isAsked } of await about(asks, 'yes', { signed: false }))
+    expect([answer, isAsked]).toEqual([null, false])
+  // What they wrote to Vecdo Bot about another project, whatever that makes of it, and a pull request of a repository
+  // that nobody named.
+  const [bakery] = await about(
+    'Bakery ရဲ့ PR #12 ကို merge လုပ်မလား?',
+    'yes',
+    { projects: ['Bakery'] },
+    'typed in the chat of Vecdo Bot',
+  )
+  expect(bakery?.why).toBe('You wrote that about Bakery, so it asks for nothing here.')
+  const far = await mergedAfter(WAYS['typed below its text']?.(asks, 'yes') ?? {}, { number: 12, repo: 'you/other' })
+  expect([far.isAsked, far.why]).toEqual([false, expect.stringContaining('do not name pull request #12 of you/other')])
+})
+
+test('what agents wrote after their question the check reads with it, and what they agreed to before stays known', async () => {
+  const asks = 'PR #12 ကို merge လုပ်မလား?'
+  const said = { [CHAT]: [asks, 'Shop is ready to go live.'] }
+  const wrote = (text: string, at: number, seq: number) => word(text, at, { seq })
+  const { told } = await mergedAfter({ words: { [CHAT]: [wrote('yes', NOW - HOUR, 1)] }, said })
+  const facts = told?.facts.join('\n') ?? ''
+  expect(facts).toContain(`agents wrote there as well: “Shop is ready to go live.”`)
+  expect(facts).not.toContain(agreedTo(12))
+  // Something that they wrote later does not take it away, nor does it bring it back.
+  const words = { [CHAT]: [wrote('yes', NOW - 2 * HOUR, 1), wrote('ကျေးဇူး', NOW - HOUR, 2)] }
+  const later = await mergedAfter(
+    { words, said: { [CHAT]: [asks] }, names: (given) => given[0]?.id ?? null },
+    OF_ANOTHER,
+  )
+  expect(later).toMatchObject({ goes: true, answer: { words: 'yes', wordsTo: asks } })
+  expect(later.told?.words.map(({ text }) => text)).toEqual([
+    `[to this, which an agent wrote: “${asks}”] yes`,
+    'ကျေးဇူး',
+  ])
+  // Of a question that names no pull request the part of the same answer that does.
+  const parts = ['PR #12 is green now, with all checks.', 'The page is there.', 'Merge လုပ်မလား?']
+  const named = await mergedAfter({ words: { [CHAT]: [wrote('yes', NOW, 1)] }, said: { [CHAT]: [parts.join('\n\n')] } })
+  expect(named.told?.words[0]?.text).toBe(`[to this, which an agent wrote: “${parts[0]}”, “${parts[2]}”] yes`)
+  // Another step than a merge hears it as before.
+  const deploys = setup({ words: { [CHAT]: [wrote('yes', NOW - HOUR, 1)] }, said: { [CHAT]: [asks] } })
+  await deploys.ask()
+  expect(deploys.told()?.words).toMatchObject([{ text: 'yes' }])
 })
 
 test('a no of the user takes back what they wrote before it: Stop, Do not allow, and what they dropped', async () => {

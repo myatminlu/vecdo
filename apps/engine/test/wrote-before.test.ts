@@ -361,13 +361,16 @@ test('a "yes" after a question that somebody else answered, or that a pause took
 })
 
 test('what is read of a chat grows with it, and nothing after a message counts as before it', () => {
-  const { store, chatId, turn, add } = setup()
+  const { store, chatId, turn, add, later } = setup()
   const runs = turn('One', text('a'), text('b'))
   expect(store.wroteBefore(chatId, 99).map(({ by, text: words }) => [by, words])).toEqual([
     ['user', 'One'],
     ['agent', 'ab'],
   ])
+  later(MINUTE)
   store.append(runs, text('c'))
+  // It was there to be read only once the last of it was written.
+  expect(store.wroteBefore(chatId, 99).at(-1)).toMatchObject({ text: 'abc', at: Date.now() })
   add(runs, 'Two')
   store.append(runs, text('d'))
   const [first, second] = store.ownerWords(chatId, 5)
