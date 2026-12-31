@@ -81,6 +81,15 @@ const MODELS = ['opus', 'sonnet'].map((id) => ({
   ...{ id, name: id, isDefault: id === 'opus', efforts: [], defaultEffort: null },
 }))
 
+/**
+ * What a key has spent in the month of the clock, once that went on and nothing more was spent. In the last hours of a
+ * month the clock goes on into the next one, in which nothing is spent yet.
+ */
+function inThisMonth(spent: number, { ahead }: { ahead: number }): number {
+  const monthOf = (at: number) => new Date(at).getMonth()
+  return monthOf(Date.now()) === monthOf(Date.now() - ahead) ? spent : 0
+}
+
 async function world({
   folder = temporaryFolder(),
   logins = {} as Record<string, Login>,
@@ -1195,7 +1204,7 @@ test('once the user turned that on, a task of the bot goes on with a ticked key 
   expect(chat.notes().at(-1)?.text).toBe(
     'Saya has something left again, so this chat goes on with it and spends nothing more with "Paid".',
   )
-  expect(await spentOf('Paid')).toBe(4)
+  expect(await spentOf('Paid')).toBe(inThisMonth(4, clock))
 })
 
 test('what the budget of a key ended waits for a login only where another account may take over, and else for the user', async () => {
@@ -1305,7 +1314,7 @@ test('a key without a tick, and no login with anything left: the task of the bot
   await chat.done()
   expect(chat.started().at(-1)).toMatchObject({ accountId: idOf('Saya') })
   expect(ran()).toEqual(['Paid', 'Saya'])
-  expect(await spentOf('Paid')).toBe(1)
+  expect(await spentOf('Paid')).toBe(inThisMonth(1, clock))
 })
 
 test.each(['the engine starts again', 'everything is resumed'])(
