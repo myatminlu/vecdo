@@ -107,6 +107,7 @@ export function Menu({
   search,
   sections,
   width,
+  fits = false,
   searchEnd,
   status,
   pinLast = false,
@@ -121,6 +122,8 @@ export function Menu({
   sections: MenuSection[]
   /** 300 when not given, like the menus of folders and branches. */
   width?: number
+  /** At least `width`, and wider where the name of a row needs it, like "Change account of 24 tasks…". */
+  fits?: boolean
   /** At the end of the search field, like Sync in the menu of branches. */
   searchEnd?: ReactNode
   /** Between the search field and the rows, like the line of Sync in the menu of branches. */
@@ -185,6 +188,7 @@ export function Menu({
         box={menu}
         place={overDialog ? { ...placement, style: { ...placement.style, zIndex: 21 } } : placement}
         width={width}
+        fits={fits}
         search={search}
         searchEnd={searchEnd}
         status={status}
@@ -268,6 +272,7 @@ function Panel({
   box,
   place,
   width,
+  fits = false,
   search,
   searchEnd,
   status,
@@ -287,6 +292,7 @@ function Panel({
   box: RefObject<HTMLDivElement | null>
   place: { style: CSSProperties; 'data-popup'?: string }
   width?: number
+  fits?: boolean
   search?: string
   searchEnd?: ReactNode
   status?: ReactNode
@@ -474,9 +480,9 @@ function Panel({
   return (
     <div
       ref={box}
-      className={styles.menu}
+      className={`${styles.menu} ${fits ? styles.fits : ''}`}
       {...place}
-      style={{ ...place.style, width }}
+      style={{ ...place.style, [fits ? 'minWidth' : 'width']: width }}
       role="menu"
       aria-activedescendant={search === undefined && at >= 0 ? rowId(at) : undefined}
       tabIndex={-1}

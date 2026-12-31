@@ -181,6 +181,15 @@ test('a dialog between the pick and the end does not lose the place', async () =
   expect(has()).toBe('Icons')
 })
 
+test('the menu is as wide as its longest name needs, and never narrower than it was asked for', async () => {
+  const { openMenu } = await list(NAMES, () => [row('Hide'), row('Change account of 24 tasks…')])
+  await openMenu('Login')
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')
+  // No layout is worked out here: with a width of its own, the name would be cut in the app.
+  expect(menu?.style).toMatchObject({ minWidth: '230px', width: '' })
+  expect(menu?.className).toContain('fits')
+})
+
 test('with the pointer nothing gets the keys, and a second press on the same button closes the menu', async () => {
   const { openMenu, point, now, has, menus, button } = await list(NAMES, () => [row('Hide')])
   await openMenu('Login')

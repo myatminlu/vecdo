@@ -192,6 +192,7 @@ export function ProjectHome({
             anchor={anchor}
             align="right"
             width={264}
+            fits
             sections={[
               {
                 key: 'actions',

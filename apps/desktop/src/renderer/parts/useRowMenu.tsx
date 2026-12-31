@@ -31,6 +31,7 @@ export function useRowMenu(
       anchor={anchor}
       align={align}
       width={width}
+      fits
       sections={[
         {
           key: 'actions',
