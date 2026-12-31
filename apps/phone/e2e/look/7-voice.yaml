@@ -12,11 +12,11 @@ name: The big button
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-7-voice
-- inputText: "The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- inputText: "${LONG}"
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-7-voice-long
-- inputText: " The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- inputText: " ${LONG}"
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-7-voice-longer

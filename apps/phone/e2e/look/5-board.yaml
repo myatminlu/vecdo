@@ -66,7 +66,7 @@ name: The board
     duration: 400
 - tapOn:
     optional: true
-    text: "${SEARCH}"
+    text: "Search|${SEARCH}"
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-5-search

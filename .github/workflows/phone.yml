@@ -20,6 +20,47 @@ env:
   APP: apps/phone/ios/build/Build/Products/Release-iphonesimulator/Vecdo.app
 
 jobs:
+  # Its types, its rules and its words. The tests run with what the root installed.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            apps/phone/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/phone install --frozen-lockfile
+      - run: pnpm phone:check
+
+  # As users would get it, but signed with the key for tests that is the same everywhere.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: apps/phone/pnpm-lock.yaml
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: pnpm --dir apps/phone install --frozen-lockfile
+      - working-directory: apps/phone
+        run: pnpm exec expo prebuild --platform android --no-install
+      - working-directory: apps/phone/android
+        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain
+      - run: node apps/phone/scripts/apk.mts apps/phone/android/app/build/outputs/apk/release/app-release.apk
+
   ios:
     runs-on: xcode-27
     timeout-minutes: 100

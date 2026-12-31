@@ -15,6 +15,7 @@ name: The lock
 - takeScreenshot: ${NAME}-9-lock-off
 - tapOn:
     text: "Open with Face ID"
+    point: 92%, 50%
 - takeScreenshot: ${NAME}-9-lock-asks
 - tapOn:
     optional: true
@@ -45,7 +46,7 @@ name: The lock
     timeout: 12000
 - inputText: "Add gift cards"
 - swipe:
-    start: 50%, 99.5%
+    start: 50%, 99%
     end: 50%, 45%
     duration: 1500
 - waitForAnimationToEnd:

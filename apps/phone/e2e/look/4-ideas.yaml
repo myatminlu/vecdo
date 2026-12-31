@@ -8,7 +8,7 @@ name: Ideas
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-ideas
-- inputText: "The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- inputText: "${LONG}"
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-ideas-long
@@ -39,8 +39,42 @@ name: Ideas
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-idea-keyboard
-- inputText: " The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- inputText: " ${LONG}"
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-idea-long
 - stopRecording
+- hideKeyboard
+- swipe:
+    start: 50%, 70%
+    end: 50%, 25%
+    duration: 400
+- swipe:
+    start: 50%, 70%
+    end: 50%, 25%
+    duration: 400
+- tapOn:
+    id: "add-files"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea-files
+- tapOn:
+    optional: true
+    text: "${PHOTOS}"
+- extendedWaitUntil:
+    visible: never on any page
+    timeout: 4000
+    optional: true
+- takeScreenshot: ${NAME}-4-idea-photos
+- tapOn:
+    point: 16%, 45%
+- tapOn:
+    optional: true
+    text: "Add|Done"
+- extendedWaitUntil:
+    visible: never on any page
+    timeout: 3000
+    optional: true
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea-photo
