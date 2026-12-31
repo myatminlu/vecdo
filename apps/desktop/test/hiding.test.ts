@@ -111,9 +111,13 @@ test('what is said afterwards names one task, with those that it split off, and 
   expect(hidNote([one], 1, true)).toBe('“Pay” is hidden.')
   expect(hidNote([one], 2, true)).toBe('“Pay” and its task are hidden.')
   expect(hidNote([one], 4, true)).toBe('“Pay” and its 3 tasks are hidden.')
-  expect(hidNote([one], 1, false)).toBe('“Pay” is in the lists again.')
+  expect(hidNote([hide(one)], 1, false)).toBe('“Pay” is in the lists again.')
   expect(hidNote([one, two], 5, true)).toBe('5 tasks are hidden.')
-  expect(hidNote([one, two], 5, false)).toBe('5 tasks are in the lists again.')
+  expect(hidNote([hide(one), hide(two)], 5, false)).toBe('5 tasks are in the lists again.')
+  // One that newly needed the user was there already, but not the tasks that it split off.
+  const back = hide(waits('Back', 'Which?'), NOW - HOUR)
+  expect(hidNote([back], 1, false)).toBe('“Back” stays in the lists.')
+  expect(hidNote([back], 3, false)).toBe('“Back” and its 2 tasks are in the lists again.')
 })
 
 describe('what counts them', () => {

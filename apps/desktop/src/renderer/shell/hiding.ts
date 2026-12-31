@@ -30,9 +30,16 @@ const inWords = (picked: readonly Pick<Task, 'chat'>[], all: number): string => 
   return `“${one.chat.title}”${its > 0 ? ` and its ${its === 1 ? 'task' : `${its} tasks`}` : ''}`
 }
 
-/** Said after tasks were hidden or are in the lists again. `all`: to how many it was done, with the tasks of main chats. */
-export const hidNote = (picked: readonly Pick<Task, 'chat'>[], all: number, hidden: boolean): string =>
-  `${inWords(picked, all)} ${all === 1 ? 'is' : 'are'} ${hidden ? 'hidden' : 'in the lists again'}.`
+/**
+ * Said after tasks were hidden or are in the lists again, where those that newly needed the user were already. `all`: to
+ * how many it was done, with the tasks of main chats.
+ */
+export function hidNote(picked: readonly Pick<Task, 'workspace' | 'chat'>[], all: number, hidden: boolean): string {
+  const [is, stays] = all === 1 ? ['is', 'stays'] : ['are', 'stay']
+  const were = picked.length === all && !picked.some(isAway)
+  const how = hidden ? `${is} hidden` : were ? `${stays} in the lists` : `${is} in the lists again`
+  return `${inWords(picked, all)} ${how}.`
+}
 
 /** What the filter can be set to. With nothing chosen a list has all but the hidden tasks. */
 const CHOICES = [{ id: 'hidden' }, { id: 'shown' }] as const

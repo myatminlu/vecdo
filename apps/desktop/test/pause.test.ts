@@ -274,7 +274,9 @@ async function show(
   const value = answers.notListed ?? new Set<string>()
   await act(async () => root.render(createElement(NotListedContext, { value }, createElement(Window, { of, hand }))))
   const button = (words: string) => {
-    const found = [...document.querySelectorAll('button')].find(({ textContent }) => textContent?.trim() === words)
+    const found = [...document.querySelectorAll('button')].find(
+      (one) => one.textContent?.trim() === words || one.getAttribute('aria-label') === words,
+    )
     if (!found) throw new Error(`no button "${words}" in: ${document.body.textContent}`)
     return found
   }
@@ -298,13 +300,13 @@ test('the row: what works with Select and Pause all, what is selected, and what 
   expect(window.text('banner')).toBeNull()
 
   await window.press('Select')
-  expect(window.text('selecting')).toBe('0 selectedCancelHidePause')
+  expect(window.text('selecting')).toBe('0 selectedHidePause')
   expect([window.button('Hide').disabled, window.button('Pause').disabled]).toEqual([true, true])
   await window.select(build.workspace.id)
-  expect(window.text('selecting')).toBe('1 selectedCancelHidePause')
+  expect(window.text('selecting')).toBe('1 selectedHidePause')
   // One that does not work can be selected too, to hide it: the button says how many of them it pauses.
   await window.select(done.workspace.id)
-  expect(window.text('selecting')).toBe('2 selectedCancelHidePause 1')
+  expect(window.text('selecting')).toBe('2 selectedHidePause 1')
   await window.press('Pause 1')
   expect(window.sent('pause.start')).toEqual([{ id: expect.any(String), chatIds: [build.chat.id], except: [] }])
   expect(window.hid).toEqual([])
@@ -348,12 +350,12 @@ test('what is selected is hidden all at once, also where nothing works, and hidd
   // Nothing works, so there is no row until the menu of the heading begins to select.
   expect(window.text('working')).toBeNull()
   await window.begin()
-  expect(window.text('selecting')).toBe('0 selectedCancelHidePause')
+  expect(window.text('selecting')).toBe('0 selectedHidePause')
   await window.select(one.workspace.id)
   await window.select(two.workspace.id)
   // One that was archived meanwhile is in no list, so it is not among what is selected.
   await window.select(archived.workspace.id)
-  expect(window.text('selecting')).toBe('2 selectedCancelHidePause')
+  expect(window.text('selecting')).toBe('2 selectedHidePause')
   expect([window.button('Pause').disabled, window.button('Pause').title]).toEqual([true, 'None of them works now'])
   await window.press('Hide')
   expect(window.hid).toEqual([[['One', 'Two'], true]])
@@ -366,7 +368,7 @@ test('what is selected is hidden all at once, also where nothing works, and hidd
   const again = await show([hidden, two], NO_PAUSE)
   await again.begin()
   await again.select(hidden.workspace.id)
-  await again.press('Show again')
+  await again.press('Show')
   expect(again.hid).toEqual([[['One'], false]])
   // With another one that is not hidden, both are hidden then.
   await again.begin()

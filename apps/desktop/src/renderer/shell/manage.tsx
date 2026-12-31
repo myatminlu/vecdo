@@ -93,6 +93,22 @@ export function useManage({
   const hiddenProjects = new Set(projects.filter(({ hiddenAt }) => hiddenAt !== null).map(({ id }) => id))
   const visibleUnread = unreadTasks.filter(({ workspace }) => !hiddenProjects.has(workspace.projectId))
 
+  /** Says that a task is there again, or why the sidebar still does not show it, when its whole project is hidden. */
+  const noteBack = (words: string, projectId: string, action?: WindowNote['action']) => {
+    const project = hiddenProjects.has(projectId) && projects.find(({ id }) => id === projectId)
+    onNote(
+      project
+        ? {
+            words: `${words} The sidebar does not show it, because its project ${project.name} is hidden.`,
+            action: {
+              name: 'Show the project',
+              onPick: () => run(client.request('project.hide', { id: projectId, hidden: false })),
+            },
+          }
+        : { words, ...(action ? { action } : {}) },
+    )
+  }
+
   const setHidden = async (ids: string[], hidden: boolean): Promise<string[]> => {
     const changed = await client.request('workspace.hide', { workspaceIds: ids, hidden })
     return changed.map(({ id }) => id)
@@ -112,7 +128,10 @@ export function useManage({
         if (hidden && open) onOpen?.(open)
       }
       const words = hidNote(picked, ids.length, hidden)
-      onNote({ words, action: { name: 'Undo', onPick: () => run(undo()) } })
+      const action = { name: 'Undo', onPick: () => run(undo()) }
+      const [one] = picked
+      if (!hidden && picked.length === 1 && one) noteBack(words, one.workspace.projectId, action)
+      else onNote({ words, action })
     }
     run(done())
   }
@@ -143,18 +162,8 @@ export function useManage({
   }
   const restore = async ({ workspace: { id, projectId }, chat }: Task) => {
     await client.request('workspace.restore', { id })
-    const project = projects.find((one) => one.id === projectId)
-    const words = `“${chat.title}” is restored`
-    // It is there again, and the sidebar still does not show it.
-    if (project && hiddenProjects.has(projectId))
-      return onNote({
-        words: `${words}. The sidebar does not show it, because its project ${project.name} is hidden.`,
-        action: {
-          name: 'Show the project',
-          onPick: () => run(client.request('project.hide', { id: projectId, hidden: false })),
-        },
-      })
-    onNote({ words: `${words}.`, ...(onOpen ? { action: { name: 'Open', onPick: () => onOpen(id) } } : {}) })
+    const open = onOpen && { name: 'Open', onPick: () => onOpen(id) }
+    noteBack(`“${chat.title}” is restored.`, projectId, open)
   }
 
   /** Moves a task to another project, with the tasks of its chat that are in the same one and have no work of their own. */
@@ -201,7 +210,11 @@ export function useManage({
     })
     return [
       ...(hidden
-        ? [row(here ? 'Keep in the lists' : 'Show again', false, 'The sidebar and the Board have it again.')]
+        ? [
+            here
+              ? row('Keep in the lists', false, 'Also when it does not need you any more.')
+              : row('Show again', false, 'The sidebar and the Board have it again.'),
+          ]
         : []),
       ...(!hidden || here
         ? [

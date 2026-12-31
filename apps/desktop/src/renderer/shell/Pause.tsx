@@ -1,11 +1,12 @@
 import type { EngineClient } from '@vecdo/client'
 import type { PauseLook, PauseState, Resumed } from '@vecdo/protocol'
 import { createContext, type ReactNode, useCallback, useContext, useState } from 'react'
+import iconClose from '../assets/icon-close-12.svg'
 import iconPause from '../assets/icon-pause.svg'
 import iconResume from '../assets/icon-resume.svg'
 import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
-import { Button } from '../parts/parts.tsx'
+import { Button, Icon } from '../parts/parts.tsx'
 import { isHidden } from './hiding.ts'
 import styles from './Pause.module.css'
 import {
@@ -239,11 +240,18 @@ export function usePause({
         </div>
       )}
       {chosen ? (
-        <div className={styles.row} data-pause="selecting">
-          <span className={styles.words}>{selected.length} selected</span>
-          <button type="button" className={styles.action} onClick={() => setChosen(null)}>
-            Cancel
+        <div className={`${styles.row} ${styles.selecting}`} data-pause="selecting">
+          {/* A mark and not a word, so that how many are selected has room beside both of the others. */}
+          <button
+            type="button"
+            className={`${styles.action} ${styles.cancel}`}
+            aria-label="Cancel"
+            title="Select none"
+            onClick={() => setChosen(null)}
+          >
+            <Icon src={iconClose} size={12} />
           </button>
+          <span className={styles.words}>{selected.length} selected</span>
           <button
             type="button"
             className={`${styles.action} ${styles.secondary}`}
@@ -254,7 +262,7 @@ export function usePause({
               onHide(selected, !allHidden)
             }}
           >
-            {allHidden ? 'Show again' : 'Hide'}
+            {allHidden ? 'Show' : 'Hide'}
           </button>
           <button
             type="button"

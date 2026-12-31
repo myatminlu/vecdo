@@ -209,6 +209,17 @@ describe('Hide', () => {
     expect(sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ['w-Pay'], hidden: true })
   })
 
+  test('of a task whose project is hidden too says why the sidebar still has it not, with the way to change that', async () => {
+    const away = hide(works('Pay', { in: 'app' }))
+    const { pick, press, sent, note } = await windowWith([away])
+    await pick(away, 'Show again')
+    expect(note()).toBe(
+      '“Pay” is in the lists again. The sidebar does not show it, because its project mobile-app is hidden. Show the projectOK',
+    )
+    await press('Show the project')
+    expect(sent('project.hide')).toEqual([{ id: 'app', hidden: false }])
+  })
+
   test('says what went wrong, and nothing where the task is gone meanwhile', async () => {
     const one = works('Pay')
     const refused = await windowWith([one], { refuses: { 'workspace.hide': 'The engine is not there' } })
