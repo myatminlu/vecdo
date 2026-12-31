@@ -14,8 +14,8 @@ import {
   whyTheirs,
 } from '../src/line-fates.ts'
 import { DOES, type Does, type Reading } from '../src/line-reader-words.ts'
-import { inQuotes, withoutSaid } from '../src/line-says.ts'
 import { CHANGED_GIT, type Concern, concernsOf, MERGE_PULL, UNREADABLE } from '../src/policy.ts'
+import { inQuotes, withoutSaid } from '../src/reader-says.ts'
 
 // What becomes of a line by what its reader says: one table, in which no model decides. The one thing that has to hold
 // here is that the reader opens nothing that the policy found, and nothing of what is only the user's.

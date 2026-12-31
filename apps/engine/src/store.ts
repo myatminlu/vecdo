@@ -152,7 +152,6 @@ import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import { deciderLeaves, isLeftToAgent } from './instructions.ts'
-import { withoutSaid } from './line-says.ts'
 import { isKept } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
@@ -167,6 +166,7 @@ import {
   together,
   wasByBot,
 } from './outside-mark.ts'
+import { withoutSaid } from './reader-says.ts'
 import { notTheirs } from './reports.ts'
 import {
   accounts,

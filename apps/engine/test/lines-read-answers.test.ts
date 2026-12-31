@@ -119,7 +119,7 @@ posix('what did not show what it is is asked each time, also where only one of t
   expect((await toldOf(world, disk.id)).ran).toBe(2)
 })
 
-posix('after a no all is asked as without a reader, also what they had let go for the task', async () => {
+posix('after a no what both find is asked each time, also what they had let go for the task before', async () => {
   const { world, disk, runs } = await chat({})
   const other = 'T=sh; $T go.sh'
   world.plan.readers = () => finds(['elsewhere'], 'It starts the shop anew.')
@@ -129,7 +129,9 @@ posix('after a no all is asked as without a reader, also what they had let go fo
   expect(await asked(world)).toMatchObject({ title: CHANGES, detail: other })
   expect((await toldOf(world, disk.id)).ran).toBe(2)
   await world.answer(PERMISSION.no)
-  expect(await asked(world)).toMatchObject({ title: UNREADABLE, detail: READ })
+  const card = await asked(world)
+  expect(card).toMatchObject({ title: CHANGES, detail: READ, also: [] })
+  expect(optionsOf(card)).toEqual([PERMISSION.once, PERMISSION.no])
   await world.answer(PERMISSION.no)
   await world.has('Disk', 'finished')
   expect((await toldOf(world, disk.id)).ran).toBe(2)

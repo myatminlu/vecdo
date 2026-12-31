@@ -8,9 +8,9 @@ import { isDoubt, isOnServer, needOf, plainerWords, type Where, whyTheirs } from
 import { LineJudge, type LineToJudge, type LineVerdict } from './line-judge.ts'
 import { statOf } from './line-names.ts'
 import { LineReader, type ReadsWith } from './line-reader.ts'
-import { BY_AI, FOUND_NOTHING, inQuotes } from './line-says.ts'
 import { OwnThere } from './own-there.ts'
 import type { Concern } from './policy.ts'
+import { BY_AI, FOUND_NOTHING, inQuotes } from './reader-says.ts'
 import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
 import { temporaryOf } from './temporaries.ts'
@@ -41,10 +41,7 @@ export interface LineLook {
   passes: ReadonlyMap<Concern, NeedsNobody>
   /** What the readers found in it that only the user decides, one for each thing, the worst first. */
   finds: readonly Concern[]
-  /**
-   * The doubts of the policy in whose place these stand (`asRead`): none while something of the line was not shown, or
-   * once the user said no to such a question.
-   */
+  /** The doubts of the policy in whose place these stand (`asRead`): none while something of the line was not shown. */
   gone: readonly Concern[]
   /** They read all of it and are sure, so nobody tells its agent any more to write it in plainer words. */
   whole: boolean
@@ -231,8 +228,9 @@ export class LinesRead {
     if (fate.does === 'plainer') return { ...look, told: plainerWords(fate, there) }
     const isRefused = by !== 'looks' && this.#isRefused(turn.chatId, line)
     if (by === 'own' && isRefused) return null
+    const counts = this.#counts(turn.chatId, full)
     // Whether anything of the policy goes by what both have read: a no of the user counts more.
-    const may = by === 'own' || by === 'looks' || (this.#counts(turn.chatId, full) && !isRefused)
+    const may = by === 'own' || by === 'looks' || (counts && !isRefused)
     if (fate.does === 'runs') {
       if (!may) return { ...look, says: FOUND_NOTHING }
       return { ...look, passes: new Map(open.map((concern) => [concern, by ?? 'read'])) }
@@ -252,8 +250,9 @@ export class LinesRead {
         {
           title,
           // With full permission the table says what becomes of each kind. A card shows some of them in a way of their
-          // own, like an amount, so without it they are asked as strictly as a password.
-          category: full || lasts || category === 'data' ? category : 'secret',
+          // own, like an amount, so without it they are asked as strictly as a password, and after a no so are all: then
+          // no answer for longer from before it lets one go.
+          category: full || (lasts && !isRefused) || category === 'data' ? category : 'secret',
           consequence: whyTheirs(does, where),
           ...(way === 'plain' ? { varies: true } : {}),
           ...(does === 'push' ? { own: true } : {}),
@@ -262,7 +261,7 @@ export class LinesRead {
       ]
     })
     // Only in the place of a doubt that stands for what they found, so that no line is ever left with nothing to ask.
-    const gone = finds.length > 0 && whole && may ? open.filter(isDoubt) : []
+    const gone = finds.length > 0 && whole && counts ? open.filter(isDoubt) : []
     return {
       ...look,
       ...{ finds, gone, same: gone.length > 0 ? same : null, says: said(what) },

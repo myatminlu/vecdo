@@ -745,7 +745,7 @@ export class Decisions {
     }
     const { worst, open, detail, fate } = line
     const stays = keptIn(line)
-    const isOther = () => [read, late].some((look) => look?.still() === false)
+    const becameOther = () => [read, late].some((look) => look?.still() === false)
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
     const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null, words?: SaidSo) => {
       // Done now, however it was allowed, it waits for the user no more.
@@ -754,7 +754,7 @@ export class Decisions {
       await this.#local?.before(turn.chatId, reached, taken)
       const databases = await this.#keepDatabases(turn, detail, taken, goes)
       // It was read, or allowed, as it stood then. What it runs may be another thing by now: then nothing of it is done.
-      if (isOther()) {
+      if (becameOther()) {
         for (const id of used()) this.#letDo?.isOther(id)
         if (words) this.#words?.goesNot(turn, detail)
         return again()
@@ -873,7 +873,7 @@ export class Decisions {
           },
         })
         const isAsked = asked !== null && 'words' in asked
-        const otherNow = async () => {
+        const isOther = async () => {
           if (!runsScript(found) && !step.sends?.length) return null
           const { concerns } = await this.#concernsOf(turn, command, workspace, said, shell)
           if (runsScript(found) && !isSameRun(found, concerns)) return CHANGED_SCRIPT
@@ -881,7 +881,7 @@ export class Decisions {
             ? CHANGED_FILE
             : null
         }
-        const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes()) ?? (await otherNow())) : null
+        const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes()) ?? (await isOther())) : null
         if (changed) asked = { why: changed }
         // They may have stopped it, or taken it back, while it was looked at.
         const still = covers && this.#order?.forTask(turn.chatId)
@@ -902,8 +902,9 @@ export class Decisions {
       if (this.#setAs(turn) !== set) return again()
     }
     if (late?.told) return { allowed: false, message: late.told, instead: 'way' }
-    // It became another one while it was read, so nobody is asked about what it was, and nothing is said to go on.
-    if (isOther()) return again()
+    // It became another one while it was read, so nobody is asked about what it was, and nothing is said to go on. What
+    // their words let go is looked at right before it runs, which also takes these back.
+    if (!(asked && 'words' in asked) && becameOther()) return again()
     const says = read?.says ?? late?.says ?? null
     if (asked && 'words' in asked) {
       const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null

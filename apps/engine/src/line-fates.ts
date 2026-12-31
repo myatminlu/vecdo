@@ -1,8 +1,8 @@
 import { type Critical, critical, type IsTheirs } from './full-permission.ts'
 import type { LineFiles } from './line-files.ts'
 import { DOES, DOES_THERE, type Does, type Reading } from './line-reader-words.ts'
-import { BY_AI, inQuotes } from './line-says.ts'
 import { CHANGED_GIT, type Concern, NOT_READ, TOO_DEEP, TOO_LONG, UNREADABLE } from './policy.ts'
+import { BY_AI, inQuotes } from './reader-says.ts'
 
 // What becomes of a command line by what its reader says that it does (line-reader.ts). This is the one table of it, and
 // it is pure: no model decides here, and what it goes by is only which things of a fixed list the reader named.
