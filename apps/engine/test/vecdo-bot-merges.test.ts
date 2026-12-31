@@ -26,8 +26,10 @@ import {
 import {
   afterTurns,
   agreed,
+  cutOff,
   decide,
   does,
+  GOES_ON,
   gate,
   HOUR,
   hands,
@@ -145,22 +147,6 @@ test('what its agent can do something about it is told, once for the same commit
   expect(await listOf(world)).toEqual([])
 })
 
-/** An agent that asks for this line and is cut off, once this is over, and what came of its question in the end. */
-function cutOff(line: () => string, until: () => unknown) {
-  const asked = { heard: Promise.resolve('Nothing was asked yet.') }
-  const script: Script = async function* (input) {
-    yield { type: 'tool.started', id: 'cut', kind: 'command', title: line() }
-    asked.heard = input.permit(line(), undefined, null, 'sh', 'cut').then(
-      (answer) => (answer.allowed ? 'It may run.' : answer.message),
-      (error: Error) => error.message,
-    )
-    await until()
-    yield { type: 'turn.failed', reason: 'crashed', message: 'It lost its connection' }
-  }
-  return { asked, script }
-}
-/** The first words that the next run of the same turn is told. */
-const GOES_ON = 'You were cut off because'
 /** When a run ends that asked for something. */
 const ENDS = [
   { ends: 'while Vecdo looks at what it asked', atOnce: false },

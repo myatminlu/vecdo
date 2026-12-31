@@ -757,12 +757,24 @@ export class Decisions {
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
     const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null, words?: SaidSo) => {
       // Done now, however it was allowed, it waits for the user no more.
-      this.#store.settleRun(turn.chatId, detail, at)
-      await this.#local?.before(turn.chatId, reached, taken)
-      const databases = await this.#keepDatabases(turn, detail, taken, goes)
-      const told = this.#passed(turn, line, { asked, folder: at, backup: kept ?? databases.first, words })
-      const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: at }, since, 'guard', true)
-      return allowedWith(databases.tell(told), used)
+      const settle = () => this.#store.settleRun(turn.chatId, detail, at)
+      const used = () => this.#store.usedSince({ chatId: turn.chatId, detail, folder: at }, since, 'guard', true)
+      settle()
+      try {
+        await this.#local?.before(turn.chatId, reached, taken)
+        const databases = await this.#keepDatabases(turn, detail, taken, goes)
+        // A database may take minutes to keep, and whoever asked may be gone by then.
+        if (!isThere()) throw new TurnEnded()
+        // The run before this one may have wanted the same, and put it back only now.
+        settle()
+        const told = this.#passed(turn, line, { asked, folder: at, backup: kept ?? databases.first, words })
+        return allowedWith(databases.tell(told), used())
+      } catch (error) {
+        // What nobody runs did not go on: it waits for the user as before, and uses up nothing that they wrote.
+        for (const id of used()) this.#store.changeAside(id, { state: 'open' })
+        if (words) this.#words?.goesNot(turn, detail, isThere)
+        throw error
+      }
     }
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
@@ -896,22 +908,19 @@ export class Decisions {
         if (out && 'why' in out && !(asked && 'words' in asked))
           asked = { why: [out.why, asked?.why ?? ''].join(' ').trim() }
         const goesOn = asked !== null && 'words' in asked
-        if (isAsked && !goesOn) this.#words.goesNot(turn, detail)
+        if (isAsked && !goesOn) this.#words.goesNot(turn, detail, isThere)
         if (theirs && !goesOn) theirs = { ...withWarns(theirs, warns), ...(merge?.stops ? { by: 'agent' } : {}) }
       }
     }
     if (asked && 'words' in asked) {
       const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null
       this.#mustRun(turn)
-      if (!isThere()) {
-        this.#words?.goesNot(turn, detail)
-        throw new TurnEnded()
-      }
+      if (!isThere()) throw new TurnEnded()
       if (made && 'backup' in made) this.#kept(turn, made.backup, false)
       // What was to be kept first and could not be is another thing than what they were understood to ask for.
       if (!made || 'backup' in made || 'nothing' in made)
         return letRun(false, goes, made && 'backup' in made ? made.backup : null, asked)
-      this.#words?.goesNot(turn, detail)
+      this.#words?.goesNot(turn, detail, isThere)
     } else if (asked && theirs) theirs = withWarns(theirs, [asked.why])
     if (goes) this.#taken.set(id, { goes, taking })
     // What Vecdo Bot may do about it. Only files, and a database that is a file of the project, which the engine would

@@ -269,8 +269,8 @@ export class TheirWords {
   readonly #now: () => number
   /** What the check did not say yes to, until they write something, by the step and their newest words. */
   readonly #refused = new Map<string, { at: number; why: string; chatId: string; line: string; of: string }>()
-  /** What it let go on a moment ago, which the log may not have yet. */
-  #goes: { at: number; turnId: string; chatId: string; line: string }[] = []
+  /** What it let go on a moment ago, which the log may not have yet, with whether somebody still waits to run it. */
+  #goes: ({ at: number; turnId: string; chatId: string } & Pick<TheirStep, 'line' | 'isThere'>)[] = []
   /** The messages of theirs in which the words of agents are told apart, by their ids. */
   readonly #apart = new Map<string, Whose>()
   /** What is looked at now, by the chats whose words it hears. */
@@ -334,14 +334,19 @@ export class TheirWords {
     return { why: 'You wrote something each time that Vecdo looked for it.' }
   }
 
-  #letGo({ id: turnId, chatId }: Turn, { line }: TheirStep): void {
+  #letGo({ id: turnId, chatId }: Turn, { line, isThere }: TheirStep): void {
     const at = this.#now()
-    this.#goes = [...this.#goes.filter((one) => at - one.at < GOES_MS), { at, turnId, chatId, line }]
+    this.#goes = [...this.#goes.filter((one) => at - one.at < GOES_MS), { at, turnId, chatId, line, isThere }]
   }
 
-  /** What their words let go on did not after all, like because what it would write over could not be kept first. */
-  goesNot({ id: turnId, chatId }: Turn, line: string): void {
-    const at = this.#goes.findLastIndex((one) => one.turnId === turnId && one.chatId === chatId && one.line === line)
+  /**
+   * What their words let go on did not after all, like because what it would write over could not be kept first.
+   * `isThere`: as it was asked with, because the next run of the same turn may have asked for the same meanwhile.
+   */
+  goesNot({ id: turnId, chatId }: Turn, line: string, isThere?: TheirStep['isThere']): void {
+    const at = this.#goes.findLastIndex(
+      (one) => one.turnId === turnId && one.chatId === chatId && one.line === line && one.isThere === isThere,
+    )
     if (at >= 0) this.#goes.splice(at, 1)
   }
 
@@ -351,7 +356,8 @@ export class TheirWords {
       done.some((one) => one.at >= at && one.chatId === chatId && this.#isLogged(one, chatId, line))
     return this.#goes.filter((one) => {
       const turn = this.#store.findTurn(one.turnId)
-      return this.#now() - one.at < GOES_MS && (!turn || turn.status === 'running') && !isKnown(one)
+      const mayRun = (!turn || turn.status === 'running') && one.isThere?.() !== false
+      return this.#now() - one.at < GOES_MS && mayRun && !isKnown(one)
     })
   }
 

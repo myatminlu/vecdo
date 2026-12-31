@@ -165,6 +165,23 @@ export const uses = (...lines: string[]): Script =>
     yield { type: 'turn.finished' }
   }
 
+/** An agent that asks for this line and is cut off, once this is over, and what came of its question in the end. */
+export function cutOff(line: () => string, until: () => unknown) {
+  const asked = { heard: Promise.resolve('Nothing was asked yet.') }
+  const script: Script = async function* (input) {
+    yield { type: 'tool.started', id: 'cut', kind: 'command', title: line() }
+    asked.heard = input.permit(line(), undefined, null, 'sh', 'cut').then(
+      (answer) => (answer.allowed ? 'It may run.' : answer.message),
+      (error: Error) => error.message,
+    )
+    await until()
+    yield { type: 'turn.failed', reason: 'crashed', message: 'It lost its connection' }
+  }
+  return { asked, script }
+}
+/** The first words that the next run of the same turn is told. */
+export const GOES_ON = 'You were cut off because'
+
 /**
  * An agent that wants a command to run outside the guard and did not try it in it. Where Vecdo tells it to do that first,
  * nothing is asked, and it asks for the same again, which is asked as it is (tried.ts).

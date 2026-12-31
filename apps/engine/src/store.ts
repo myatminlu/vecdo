@@ -3831,12 +3831,15 @@ export class Store {
     else this.#db.insert(passed).values(row).run()
   }
 
-  /** The steps of all tasks that went on because the user had asked for them in their own words, the newest first. */
+  /**
+   * The steps of all tasks that went on because the user had asked for them in their own words, the newest first. Known by
+   * these words: a line that does more is in the log for the most severe of it, which may have needed none (`by`).
+   */
   passedByWords(from: number): Passed[] {
     return this.#db
       .select()
       .from(passed)
-      .where(and(gte(passed.at, from), eq(passed.by, 'words')))
+      .where(and(gte(passed.at, from), isNotNull(passed.words)))
       .orderBy(desc(passed.at), desc(sql`rowid`))
       .all()
       .map(passedOf)

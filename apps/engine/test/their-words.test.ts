@@ -15,9 +15,14 @@ import { WIDENS_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { TO_ANOTHER } from '../src/whose-words.ts'
 import { NAMED } from '../src/widens.ts'
 import { askedOf, DEPLOY, free, logOf, MERGE, RELEASE, TO_MAIN, TOKEN } from './full-permission-setup.ts'
-import { temporaryFolder, temporaryRepository } from './helpers.ts'
+import { notOnWindowsYet, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { answers } from './merges-setup.ts'
+import { everyPortIsPostgres, Pretend } from './pretend-databases.ts'
 import {
   afterTurns,
+  cutOff,
+  GOES_ON,
+  LEFT_OUT,
   leftRows,
   listOf,
   MINUTE,
@@ -1457,6 +1462,77 @@ test('a main chat is looked at with what its own task did already with its words
   expect(checks()[2]?.text).toContain('asks for it anew, unless that did not work:')
   expect(checks()[2]?.text).toContain(ended)
   expect(await logOf(world, main.id)).toEqual([])
+})
+
+notOnWindowsYet('a run that ends while a database is kept first uses up no words of theirs', async () => {
+  everyPortIsPostgres()
+  const server = new Pretend()
+  server.databases.set('shop', { customer: ['Aye'] })
+  const world = await free({ servers: server.find })
+  const { plan, checks, client, idOf, start } = world
+  const line = `psql -h localhost -p 5499 -U app -d shop -c "drop table customer" && ${DEPLOY}`
+  plan.checks = [REFUSED]
+  const shop = await writes(world, 'Shop', 'Fix the login.', [`run ${line}`])
+  expect(await wordsOf(world, shop.id)).toContain(LEFT_OUT)
+  const isLeft = [expect.objectContaining({ detail: line })]
+  expect(await leftRows(world)).toEqual(isLeft)
+
+  /** With this text its agent asks for it, and that run ends while the copy is made, until which the next one does this. */
+  const isCutOff = (text: string, next: (copied: () => void, heard: () => Promise<string>) => Script) => {
+    const [copies, copied] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    server.databases.set('shop', { customer: [text] })
+    server.meanwhile = () => {
+      copies.resolve()
+      return copied.promise
+    }
+    const { asked, script } = cutOff(
+      () => line,
+      () => copies.promise,
+    )
+    plan.tasks.set(text, script)
+    plan.tasks.set(
+      GOES_ON,
+      next(copied.resolve, () => asked.heard),
+    )
+    return () => asked.heard
+  }
+
+  // The check has said yes, and nobody is there any more once the copy is made. Then it stands where it stood.
+  const text = 'Empty the table of customers and deploy it to production.'
+  const heard = isCutOff(
+    text,
+    (copied, first) =>
+      async function* (input, stopped) {
+        copied()
+        await first()
+        yield* uses('Nothing more.')(input, stopped)
+      },
+  )
+  plan.checks = [agreed(text)]
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  await afterTurns(world, shop.id, 2)
+  expect(await heard()).toContain('The turn has ended')
+  expect(await logOf(world, shop.id)).toEqual([])
+  expect(await leftRows(world)).toEqual(isLeft)
+
+  // By the same words the next run gets it, also when it asks for it while that copy is still made.
+  const again = isCutOff('Once more.', (copied) => {
+    plan.checks = [agreed(text), answers(agreed(text), copied)]
+    return uses(`run ${line}`)
+  })
+  await start(shop.id, 'Once more.')
+  expect(await afterTurns(world, shop.id, 3)).toContain(RAN)
+  expect(await again()).toContain('The turn has ended')
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: line, words: text }])
+  expect(await leftRows(world)).toEqual([])
+
+  // Only from then on the check takes it for done.
+  plan.checks = [REFUSED]
+  await start(shop.id, `run ${line}`)
+  await afterTurns(world, shop.id, 4)
+  const isDone = checks().map((check) => /went on already|let go on by what they wrote/.test(check.text))
+  expect(isDone).toEqual([false, false, false, false, true])
+  expect(await logOf(world, shop.id)).toHaveLength(1)
 })
 
 test('words from before anybody knew that a merge changes what agents may do are told to the check as that', async () => {
