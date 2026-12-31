@@ -26,6 +26,9 @@ export interface QuietBlock {
   tasks: string[]
 }
 
+/** What a chat shows that folds them. */
+export type Folded = Shown | QuietBlock
+
 /** What an answer is about: the tasks for which Vecdo woke the chat. `folded`: its line and its steps stand behind them. */
 export interface Lead {
   wake: Wake
@@ -66,8 +69,8 @@ function isQuiet(block: Shown | undefined): block is Step {
 /** Its turn ended by itself, without a review that found something. */
 const isOver = (block: Shown | undefined): boolean => block?.type === 'worked' && block.review === undefined
 
-export function withWakesFolded(blocks: readonly Shown[]): { shown: Shown[]; leads: ReadonlyMap<string, Lead> } {
-  const shown: Shown[] = []
+export function withWakesFolded(blocks: readonly Shown[]): { shown: Folded[]; leads: ReadonlyMap<string, Lead> } {
+  const shown: Folded[] = []
   const leads = new Map<string, Lead>()
   /** Where each task woke the chat last. */
   const last = new Map<string, string>()

@@ -159,7 +159,7 @@ import {
 import { UnreadLine } from './UnreadLine.tsx'
 import { AboutAnswer, QuietWakes, toldOf } from './WakeFold.tsx'
 import { VecdoLine, WakeLine } from './WakeLine.tsx'
-import { type Lead, type Wake, withWakesFolded } from './wakes.ts'
+import { type Folded, type Lead, type Wake, withWakesFolded } from './wakes.ts'
 
 /** The same while a chat folds no wake-ups. */
 const NO_LEADS: ReadonlyMap<string, Lead> = new Map()
@@ -351,7 +351,9 @@ export const Conversation = memo(function Conversation({
     block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
   const together = withStuckTogether(withAnswersTogether(blocks, notOfUser))
-  const { shown, leads } = foldsWakes ? withWakesFolded(together) : { shown: together, leads: NO_LEADS }
+  const folded = foldsWakes ? withWakesFolded(together) : null
+  const shown: readonly Folded[] = folded?.shown ?? together
+  const leads = folded?.leads ?? NO_LEADS
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(

@@ -43,7 +43,6 @@ import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
 import { type PageBeside, PagesShown } from './shown.ts'
-import type { QuietBlock } from './wakes.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -1297,15 +1296,11 @@ export type AnswerBlock = Extract<Block, { type: 'answer' }>
 /** That nothing goes on in a goal of Vecdo Bot any more. */
 export type StuckBlock = Extract<Block, { type: 'goal' }> & { did: 'stuck' }
 
-/**
- * What the chat shows: its blocks, with answers that follow each other in one card, many goals that got stuck, and in the
- * chat of Vecdo Bot the times that it was woken for nothing.
- */
+/** What the chat shows: its blocks, with answers that follow each other in one card, and many goals that got stuck. */
 export type Shown =
   | Block
   | { type: 'answers'; key: string; answers: AnswerBlock[] }
   | { type: 'stuck'; key: string; goals: StuckBlock[] }
-  | QuietBlock
 
 /**
  * Answers that follow each other, like those to the questions an agent asked at once, become one card, as the owner
