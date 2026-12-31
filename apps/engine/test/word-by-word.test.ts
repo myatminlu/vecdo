@@ -90,7 +90,11 @@ notOnWindowsYet('a link counts as the file to which it leads', () => {
   symlinkSync(join(folder, 'd.csv'), join(folder, 'e.csv'))
   writeFileSync(join(folder, 'creds.csv'), '')
   symlinkSync(join(folder, 'creds.csv'), join(folder, 'f.csv'))
-  const lines = ['a.csv', './b.csv', 'c/hosts', 'f.csv'].flatMap(sent)
+  // The line names nothing of the folder of keys.
+  mkdirSync(join(folder, '.gnupg'))
+  writeFileSync(join(folder, '.gnupg/a.csv'), '')
+  symlinkSync(join(folder, '.gnupg/a.csv'), join(folder, 'g.csv'))
+  const lines = ['a.csv', './b.csv', 'c/hosts', 'f.csv', 'g.csv'].flatMap(sent)
   expect(lines.filter((line) => goes(line, true) || goes(line, false))).toEqual([])
   expect(sent('e.csv').filter((line) => !goes(line, true))).toEqual([])
 })

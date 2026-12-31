@@ -49,6 +49,12 @@ export const ASKED: Record<string, string[]> = {
       'cat .en?',
       'cat .e*',
       'cat "$F"',
+      // The same of names that end like data.
+      'cat *.csv',
+      'cat a.cs?',
+      'cat a[12].csv',
+      'cat "$F.csv"',
+      'gzip -c $F/a.sql',
       'sh dump.sh',
       'gzip -c .env',
       'cat a.sql | tee b',
@@ -132,10 +138,18 @@ export const ASKED: Record<string, string[]> = {
       '.env',
     ],
     ...['config.prod', 'dbconfig', 'appsettings', 'user-settings', 'app.cfg', 'prefs', 'စကားဝှက်', 'пароль'],
-  ].flatMap((name) => [
-    ...sent(`"${name}.csv"`),
-    `cat "${name}/a.sql" | ssh shop-1 'set -C && cat > /srv/backups/x.sql'`,
-  ]),
+  ]
+    .flatMap((name) => [
+      ...sent(`"${name}.csv"`),
+      `cat "${name}/a.sql" | ssh shop-1 'set -C && cat > /srv/backups/x.sql'`,
+    ])
+    // Folders of keys and sign-ins that Vecdo knows by their place.
+    .concat(['.gnupg/a.csv', '.aws/cli/cache/a.sql'].flatMap(sent)),
+  'a line that names an env file or a key beside the data that it sends': [
+    'ls .env',
+    'stat .env.production',
+    'ls ~/.ssh/id_ed25519',
+  ].flatMap((names) => sent('a.csv').map((line) => `${names}; ${line}`)),
   'a file that is none of the disk, or of a folder that Vecdo does not know': [
     ...['/proc/self/environ', '/proc/self/../self/environ', '//proc/self/environ', '/dev/fd/3', '/DEV/fd/3'],
     ...[
@@ -171,22 +185,28 @@ export const ASKED: Record<string, string[]> = {
       ].flatMap((goes) => sent('a.csv').map((line) => `${goes}; ${line}`)),
     ),
   'a file that the line itself writes with what nobody knows': [
-    'env > a.txt',
+    'env > a.csv',
     'PATH=.',
     'export PATH=.',
-    'X=$(env > a.txt)',
-    'printenv > a.txt',
-    'env | tee a.txt',
-    'env | gzip > a.txt',
-    'cp .env a.txt',
-    'node dump.js > a.txt',
+    'X=$(env > a.csv)',
+    'printenv > a.csv',
+    'env | tee a.csv',
+    'env | gzip > a.csv',
+    'cp .env a.csv',
+    'node dump.js > a.csv',
     'sh dump.sh',
-    'echo "$API_KEY" > a.txt',
-    'cat .env > a.txt',
+    'echo "$API_KEY" > a.csv',
+    'cat .env > a.csv',
+    // Without a name in the line that says it is a secret.
+    'cp notes a.csv',
+    'cat notes > a.csv',
+    'ln -sf notes a.csv',
+    'curl -s https://shop.example/a > a.csv',
+    'psql -h db.example.com -c "select 1" > a.csv',
   ].flatMap((writes) =>
     [
-      "ssh shop-1 'set -C && cat > /srv/backups/a.txt' < a.txt",
-      "cat a.txt | ssh shop-1 'set -C && cat > /srv/backups/a.txt'",
+      "ssh shop-1 'set -C && cat > /srv/backups/a.csv' < a.csv",
+      "cat a.csv | ssh shop-1 'set -C && cat > /srv/backups/a.csv'",
     ].flatMap((sends) => [`${writes}; ${sends}`, `${writes} && ${sends}`, `${writes}; sh -c "${sends}"`]),
   ),
   'a folder of a server that a page may show': [
