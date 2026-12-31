@@ -303,6 +303,31 @@ test('of many names the first show, and beside how many more there are stands wh
   expect(names()).toBe(6)
 })
 
+test('what was left out stands in this chat between the wake-ups, opens its task, and takes the yes of the user', async () => {
+  const [id, chatId, workspaceId] = [crypto.randomUUID(), 'a', 'w-a']
+  const step = { id, chatId, workspaceId, task: 'Login', project: 'shop', title: 'Publish the page', by: 'agent' }
+  const more = { steps: [{ ...step, detail: 'gh workflow run deploy.yml', why: 'It goes live.' }], asks: [id] }
+  const left = { type: 'notice', text: 'A step was left out.', ...more } as unknown as TurnEvent
+  const quiet: Turn = { woke: { tasks: [news('a')] }, does: read() }
+  const { chat, button, press, engine, holder } = await window(
+    [quiet, { woke: { tasks: [news('a')] }, does: [...read(), left] }, quiet],
+    [task('a', 'Login')],
+  )
+  const card = chat().querySelector<HTMLElement>('[data-message]') as HTMLElement
+  expect(card.textContent).toContain('Publish the page')
+  expect(
+    [...chat().querySelectorAll('button')].filter((one) => one.textContent?.includes('nothing to tell you')),
+  ).toHaveLength(2)
+  const yes = [...card.querySelectorAll('button')].filter((one) => !one.title.includes('Open this task'))
+  // In the first moment nobody has read what the button says.
+  await settle(600)
+  await press(yes.at(-1) as HTMLElement)
+  const [sent] = engine.turns()
+  expect([sent?.chatId, String(sent?.text).length > 0]).toEqual(['bot', true])
+  await press(button('shop · Login', card))
+  expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Login')
+})
+
 test('two tasks of the same name are told apart, and a passage has the names of whose pull requests it links to', async () => {
   const url = (n: number) => `https://github.com/acme/shop/pull/${n}`
   const pull = (n: number) => ({ number: n, url: url(n), title: 'x', is: 'green' as const, at: SEVEN })
