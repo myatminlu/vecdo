@@ -1,4 +1,5 @@
 import {
+  type Account,
   type BotCheck,
   type Chat,
   canonical,
@@ -86,7 +87,7 @@ interface Thing {
   id: string
   /** The id that stands in the request, like that of the chat of a task. */
   given: string
-  kind: 'task' | 'project' | 'login' | 'automation' | 'idea' | 'other'
+  kind: 'task' | 'project' | 'login' | 'API key' | 'automation' | 'idea' | 'other'
   name: string
   /** Whether Vecdo Bot leads it. `null`: nobody leads such a thing. */
   led: boolean | null
@@ -442,7 +443,7 @@ export class InTheirPlace {
     }
     const none = { id, led: null, projectId: null, chatId: null }
     const login = store.listAccounts().find((one) => one.id === id)
-    if (login) return { ...none, kind: 'login', name: login.label }
+    if (login) return { ...none, kind: login.kind === 'key' ? 'API key' : 'login', name: login.label }
     const automation = store.findAutomation(id)
     if (automation) return { ...none, kind: 'automation', name: automation.name, projectId: automation.projectId }
     // Theirs, whoever wrote it down: they send it later as their own words.
@@ -509,7 +510,7 @@ export class InTheirPlace {
 
   /**
    * Which of the tasks that it can be done to now it takes, and which it leaves alone, the newest first. Each with what the
-   * words of the user may go by, like "started today", "on YEC" or "all but those that I paused".
+   * words of the user may go by, like "started today", "on YEC", "that cost nothing" or "all but those that I paused".
    */
   #taken({ takes, toAll }: Row<never>, params: unknown): string[] {
     const store = this.#store
@@ -529,7 +530,7 @@ export class InTheirPlace {
         `- ${id.slice(0, 8)} ${quote(name)} in ${quote(store.getProject(projectId).name)}`,
         `led by ${led.has(id) ? 'Vecdo Bot' : 'the owner'}`,
         `begun ${clock(createdAt)}`,
-        ...(turn ? [`with ${loginName(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
+        ...(turn ? [`with ${worksOn(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
         ...(turn ? [`last turn ${clock(turn.createdAt)} to ${turn.endedAt ? clock(turn.endedAt) : 'now'}`] : []),
         ...(pause ? [`paused by ${pausedBy}`] : []),
       ].join(', ')
@@ -628,6 +629,9 @@ const OTHERS = 40
 const DONE = 8
 /** How many of their sentences the bot hears again, when these may mean fewer than all: it has the whole message. */
 const FEWER = 5
+
+/** The account of a task, for the check: with an API key it costs money, which their words may be about. */
+const worksOn = (account: Account) => `${account.kind === 'key' ? 'the API key ' : ''}${loginName(account)}`
 
 /** The times in a request as the clock of the user shows them, for the check: it cannot compare a number with "tomorrow". */
 function timesIn(params: unknown): string[] {

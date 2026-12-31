@@ -22,6 +22,7 @@ import { keptFile, type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly 
 import { activeChoice, type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { readPick, savePick, useDraft, useDraftAbout, useDraftPick, useDraftReply } from '../composer/drafts.ts'
+import { spentWithKeys } from '../composer/limits.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { hasMessage, send as sendAway, usePressOnce, useSending } from '../composer/sending.ts'
 import { useMentions } from '../composer/useMentions.ts'
@@ -49,10 +50,10 @@ import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
+import { markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
 import { PermissionChip } from '../permission/FullPermission.tsx'
-import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
@@ -74,7 +75,7 @@ import { LatestTab } from './LatestTab.tsx'
 import { LimitCard } from './LimitCard.tsx'
 import { signInProblem } from './left.ts'
 import { Moving } from './MovedLine.tsx'
-import { differs, limitMove } from './moving.ts'
+import { differs, limitMove, saysOfKey } from './moving.ts'
 import { useNames } from './names.ts'
 import { sendingBlocks } from './on-its-way.ts'
 import { Locator } from './paths.ts'
@@ -389,6 +390,7 @@ export function TaskView({
   )
   const moveKey = move ? move.stopped.map(({ chatId }) => chatId).join() + (chat.lastTurn?.id ?? '') : ''
   const [movedAway, setMovedAway] = useState('')
+  const limitCard = movedAway !== moveKey && task.workspace.archivedAt === null && !decision ? move : null
   // Pixel V of a running turn takes the colour of the agent of its account, the colour of running when it is gone.
   const worker = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
   const workingColour = worker ? accountColour(worker) : 'var(--status-running)'
@@ -1050,6 +1052,7 @@ export function TaskView({
                     secrets={secrets}
                     skills={data.skills}
                     onOpenSkill={openSkill}
+                    limitCard={limitCard !== null && saysOfKey(limitCard, chat.id)}
                     chatId={chat.id}
                     // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
                     onReplyTo={decision || task.workspace.archivedAt !== null ? undefined : beginReply}
@@ -1128,12 +1131,12 @@ export function TaskView({
                   )
                 ) : (
                   <>
-                    {move && data.settings && movedAway !== moveKey && (
+                    {limitCard && data.settings && (
                       <LimitCard
                         key={moveKey}
                         state={state}
                         settings={data.settings}
-                        move={move}
+                        move={limitCard}
                         onClose={() => setMovedAway(moveKey)}
                       />
                     )}
@@ -1205,6 +1208,7 @@ export function TaskView({
                               context: chat.context,
                               accounts: data.accounts,
                               settings: data.settings,
+                              spent: () => spentWithKeys(client, task.workspace.id),
                               onSendWith: (other) => void send(other),
                             }
                           : undefined
@@ -1260,7 +1264,7 @@ export function TaskView({
                         rows: members.map((member) => ({
                           key: member.task.workspace.id,
                           name: `${member.number} · ${member.task.chat.title}`,
-                          detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
+                          detail: NAME_OF_MARK[markOf(member.task.chat)],
                           selected: toMember === member,
                           onPick: () => chooseTo(member.task.workspace.id),
                         })),

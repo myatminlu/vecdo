@@ -841,6 +841,11 @@ test('what a request grants comes from its own words, and a signature covers exa
     { what: 'setting vecdoBot.logins', value: '["a"]' },
     { what: 'setting vecdoBot.keep', value: '0' },
   ])
+  // Which API keys its tasks may spend is signed as exactly those, and never stands for the logins.
+  expect(covers('settings.set', { vecdoBot: { keys: ['a'], keysAtLimit: true } })).toEqual([
+    { what: 'setting vecdoBot.keys', value: '["a"]' },
+    { what: 'setting vecdoBot.keysAtLimit', value: 'true' },
+  ])
   expect(covers('bot.stop', { id })).toEqual([])
   // The same text whatever the order of the keys, which is what is signed.
   expect(canonical({ b: 1, a: [{ d: null, c: undefined }] })).toBe('{"a":[{"d":null}],"b":1}')

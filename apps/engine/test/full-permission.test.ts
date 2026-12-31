@@ -444,10 +444,9 @@ test('the Trash, and what Vecdo does itself outside every guard, needs nobody un
   }
 })
 
-test('money runs while something is left of the budget that the user set for the key', () => {
-  expect(inWords(spendFate('Key', 3, 5))).toBe('runs')
-  expect(spendFate('Key', 0, 5)).toEqual(
-    critical('spend', 'Nothing is left of the $5 that you set for "Key" this month.'),
+test('money of a key without a budget is the user’s, and one with a budget asks nobody (keys.test.ts)', () => {
+  expect(spendFate('Key')).toEqual(
+    critical('spend', 'You set no budget for a month for "Key", so only you decide how much it may spend.'),
   )
 })
 

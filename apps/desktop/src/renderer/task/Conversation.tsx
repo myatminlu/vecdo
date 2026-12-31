@@ -56,7 +56,8 @@ import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
 import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
 import { isAboutAll } from '../bot/everything.ts'
-import { GoalSaidLine } from '../bot/GoalSaid.tsx'
+import { GoalSaidLine, StuckGoals } from '../bot/GoalSaid.tsx'
+import { withStuckTogether } from '../bot/goals.ts'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
@@ -79,12 +80,13 @@ import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
-import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { AccountTile, Button, Icon } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile, pictureType } from '../parts/viewer.ts'
-import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { BackupLine } from './BackupLine.tsx'
@@ -215,6 +217,7 @@ export const Conversation = memo(function Conversation({
   secrets = null,
   skills = null,
   onOpenSkill,
+  limitCard = false,
   onRef,
   chatId = '',
   agent,
@@ -289,6 +292,8 @@ export const Conversation = memo(function Conversation({
   skills?: { name: string; description: string }[] | null
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill?: (name: string) => void
+  /** The card above the composer says why the chat does not go on after a limit, so its note does not say it once more. */
+  limitCard?: boolean
   /** Opens what the user picked with "@" or "/" in a message to Vecdo Bot. */
   onRef?: (ref: Reference) => void
   /** Which chat it is, for replies to its messages. */
@@ -321,7 +326,7 @@ export const Conversation = memo(function Conversation({
     block.byBot === true ||
     block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
-  const shown = withAnswersTogether(blocks, notOfUser)
+  const shown = withStuckTogether(withAnswersTogether(blocks, notOfUser))
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
@@ -356,9 +361,6 @@ export const Conversation = memo(function Conversation({
     blocks.findLast((block) => block.type === 'lead.asked' && block.everything)?.key,
     blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
   ])
-
-  // Of the reports of its goals the last one is open.
-  const lastReport = blocks.findLast((block) => block.type === 'goal' && block.report)?.key
 
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
@@ -650,16 +652,16 @@ export const Conversation = memo(function Conversation({
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
                 />
               )
+            case 'stuck':
+              return <StuckGoals key={block.key} goals={block.goals} />
             case 'goal':
               return (
                 <GoalSaidLine
                   key={block.key}
-                  id={block.key}
                   did={block.did}
                   title={block.title}
                   text={block.text}
                   report={block.report}
-                  last={lastReport === block.key}
                   picture={({ file, title }) => (
                     <AgentFile file={file} title={title} from={null} read={readAttachment} />
                   )}
@@ -739,7 +741,7 @@ export const Conversation = memo(function Conversation({
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
               // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
-              if (block.superseded || block.left?.decisionId) return null
+              if (block.superseded || block.left?.decisionId || (limitCard && block.atLimit && block.open)) return null
               return (
                 <LeftCard
                   key={block.id}
@@ -895,7 +897,8 @@ export const Conversation = memo(function Conversation({
               }
               if (note.kind === 'waits') {
                 const go = block.key === lastKey ? onContinue : null
-                return <AtLimit key={block.key} note={note} name={nameOf(note.accountId).name} onGo={go} copy={copy} />
+                const id = note.over ? (note.reached ?? note.accountId) : note.accountId
+                return <AtLimit key={block.key} note={note} name={nameOf(id).name} onGo={go} copy={copy} />
               }
               if (note.kind === 'paused') {
                 const who = `${pausedBy(note)}${note.by === 'account' ? ',' : ''}`
@@ -1729,11 +1732,7 @@ function Note({ account = null, children }: { account?: Account | null; children
   const [open, setOpen] = useState(false)
   const [first = '', ...rest] = children.split('\n')
   const more = rest.join('\n').trim()
-  const icon = (
-    <span className={styles.noteIcon}>
-      {account ? <Tile name={account.label} family={account.family} /> : <StillV />}
-    </span>
-  )
+  const icon = <span className={styles.noteIcon}>{account ? <AccountTile account={account} /> : <StillV />}</span>
   if (!more) {
     return (
       <div className={styles.note}>
@@ -1868,7 +1867,7 @@ function Ended({
 
 /**
  * The line of a chat that a limit stopped and that goes on by itself: for which login it waits and until when, and what
- * the user can do. Once it has gone on, only that the limit was reached.
+ * the user can do. Once it has gone on, only that the limit was reached. `name`: of the account that this is about.
  */
 function AtLimit({
   note,
@@ -2241,17 +2240,12 @@ function FolderCard({ folder }: { folder: SharedFolder }) {
 }
 
 /** The number of a task of a main chat, in the colour of how it is now. */
-function TaskNumber({ member, tone }: { member: number; tone: 'waiting' | 'running' | 'failed' | 'done' | 'quiet' }) {
+function TaskNumber({ member, tone }: { member: number; tone: MarkTone }) {
   return (
     <span className={`${styles.number} ${styles[tone]}`} data-copy="skip">
       {member}
     </span>
   )
-}
-
-const toneOf = (task: Member['task']): 'waiting' | 'running' | 'failed' | 'done' | 'quiet' => {
-  const { tone } = stateOf(task)
-  return task.chat.status === 'finished' ? 'done' : tone
 }
 
 /** In a main chat: the tasks it split off at one time, each with how it is now. A click opens one. */
@@ -2271,20 +2265,20 @@ function SplitCard({
         {ofBot ? `by ${BOT_NAME}` : 'from here'}
       </p>
       {members.map((member) => {
-        const tone = toneOf(member.task)
-        const { text } = stateOf(member.task)
+        const { chat } = member.task
+        const is = markOfTask(chat)
         return (
           <button
             key={member.task.workspace.id}
             type="button"
             className={styles.splitRow}
             title="Open this task by itself"
-            data-copy-text={`${member.task.chat.title} · ${tone === 'done' ? 'Done' : text}`}
+            data-copy-text={`${chat.title} · ${NAME_OF_MARK[is]}`}
             onClick={() => onOpen?.(member.task.workspace.id)}
           >
-            <TaskNumber member={member.number} tone={tone} />
-            <span className={styles.splitTitle}>{member.task.chat.title}</span>
-            <span className={`${styles.splitState} ${styles[tone]}`}>{tone === 'done' ? 'Done' : text}</span>
+            <TaskNumber member={member.number} tone={toneOfMark(is)} />
+            <span className={styles.splitTitle}>{chat.title}</span>
+            <TaskMark is={is} colour="var(--status-running)" done="var(--status-done)" says={standsWords(chat)} />
           </button>
         )
       })}

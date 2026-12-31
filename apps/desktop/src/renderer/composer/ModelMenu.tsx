@@ -5,11 +5,12 @@ import {
   FAMILY_NAMES,
   type Family,
   isPaused,
+  isUsedUp,
   type Settings,
 } from '@vecdo/protocol'
 import { createContext, type KeyboardEvent, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { resetOf } from '../accounts/plan.ts'
+import { resetOf, usedUpWords } from '../accounts/plan.ts'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconDrag from '../assets/icon-drag.svg'
 import iconKey from '../assets/icon-key.svg'
@@ -18,7 +19,7 @@ import iconSearch from '../assets/icon-search-14.svg'
 import modelAntigravity from '../assets/model-antigravity.svg'
 import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
-import { Icon, logoColour, PauseMark, Tile } from '../parts/parts.tsx'
+import { AccountTile, Icon, KeyMark, logoColour, PauseMark, WarnMark } from '../parts/parts.tsx'
 import { MARGIN, usePlacement, useSidePlacement } from '../parts/placement.ts'
 import { useSortable } from '../parts/sortable.ts'
 import { onMac } from '../where.ts'
@@ -332,8 +333,9 @@ export function ModelMenu({
                     disabled={!canChooseAccount(account)}
                     onClick={() => chooseAccount(account)}
                   >
-                    <Tile name={account.label} family={account.family} />
+                    <AccountTile account={account} />
                     <span className={styles.name}>{account.label}</span>
+                    {account.kind === 'key' && <KeyMark />}
                     {isPaused(account) && <PauseMark />}
                     {lastModelOf(account, settings) && (
                       <span className={styles.quiet}>{lastModelOf(account, settings)}</span>
@@ -689,6 +691,7 @@ function AccountList({
   const row = (account: Account) => {
     const left = leftLabel(account, model)
     const resets = resetOf(account, model)
+    const key = account.kind === 'key'
     const why = whyNot(account)
     return (
       <button
@@ -700,16 +703,25 @@ function AccountList({
         disabled={!canChoose(account)}
         onClick={() => onPick(account)}
       >
-        <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
+        <AccountTile account={account} />
         <span className={styles.name}>{account.label}</span>
         {isPaused(account) && <PauseMark />}
         <span className={styles.space} />
         {why ? (
           <span className={styles.why}>{why.short}</span>
         ) : (
-          <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
+          <>
+            {isUsedUp(account) && <WarnMark words={usedUpWords()} />}
+            {/* The amounts of a key need the room, and every key starts again on the same day. */}
+            <span
+              className={left.low ? styles.low : styles.soft}
+              title={key && resets !== '—' ? `Starts again on ${resets}` : undefined}
+            >
+              {left.text}
+            </span>
+          </>
         )}
-        {!why && resets !== null && (
+        {!why && !key && resets !== null && (
           <span className={styles.resets} title={resets === '—' ? undefined : `Resets ${resets}`}>
             {resets}
           </span>

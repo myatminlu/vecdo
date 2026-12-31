@@ -1,16 +1,24 @@
-import type { Family } from '@vecdo/protocol'
+import type { Account } from '@vecdo/protocol'
 import { type DragEvent, useEffect, useRef, useState } from 'react'
 import iconChevron from '../assets/icon-chevron-down-14.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { CLIP_TYPE } from '../composer/chips.ts'
 import { Confirm } from '../parts/Confirm.tsx'
-import { type CloseQuestion, type CloseWhat, chatCloseQuestion, closeCounts, tabsToClose } from '../parts/closing.ts'
-import { PixelV } from '../parts/PixelV.tsx'
-import { Dot, Icon, Tile } from '../parts/parts.tsx'
+import {
+  type CloseQuestion,
+  type CloseWhat,
+  chatCloseQuestion,
+  closeCounts,
+  type NewsKind,
+  tabsToClose,
+} from '../parts/closing.ts'
+import { AccountTile, Dot, Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { AllTabs, TabMenu } from '../parts/TabMenus.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
 import { useTabStrip } from '../parts/tabStrip.ts'
+import { NAME_OF_MARK } from '../parts/task-marks.ts'
 import { onMac } from '../where.ts'
 import type { TabMark } from './plan.ts'
 import { keysOf } from './shortcuts.ts'
@@ -28,16 +36,20 @@ export interface TabItem {
   id: string
   title: string
   /** The account of the last turn, as a letter tile. */
-  account: { label: string; family: Family } | null
+  account: Pick<Account, 'label' | 'family' | 'kind'> | null
   /** What it shows after its title, until the pointer is on it and its × takes that place. */
-  mark: TabMark
+  mark: TabMark | null
 }
 
-/** What each mark means, for those who hear the screen. */
-export const MARK_NAMES = { working: 'Working', answer: 'Something new', question: 'Waits for you' } as const
+/** What the mark of a tab means, for those who hear the screen. */
+export const nameOfTabMark = ({ is }: TabMark): string => (is === 'fresh' ? 'Something new' : NAME_OF_MARK[is])
 
-/** What each mark means in the question before tabs close together. */
-const NEWS_WORDS = { working: 'Working', answer: 'New answer', question: 'Waits for you' } as const
+/** What the news of a tab is in the question before tabs close together. */
+const NEWS_WORDS: Record<NewsKind, string> = {
+  working: NAME_OF_MARK.works,
+  answer: 'New answer',
+  question: NAME_OF_MARK.needs,
+}
 
 /** How many tabs with news the question names; the rest it counts. */
 const NAMED = 5
@@ -46,16 +58,16 @@ const NAMED = 5
 const CLOSING_NOTE = 'Tasks keep working. Closing only hides the tab; the sidebar still has it.'
 
 /**
- * What a tab has that the user has not seen: Pixel V in the colour of its agent while it works, else a dot. Also on Back
- * to the chat, while the panel lies over the whole window.
+ * What the mark of a tab looks like: a blue dot for something that the user has not read yet, else the mark that its task
+ * has in the sidebar. Also on Back to the chat, while the panel lies over the whole window.
  */
-export function TabMarkIcon({ mark }: { mark: NonNullable<TabMark> }) {
+export function TabMarkIcon({ mark }: { mark: TabMark }) {
   return (
-    <span className={styles.mark} role="img" aria-label={MARK_NAMES[mark.kind]}>
-      {mark.kind === 'working' ? (
-        <PixelV colour={mark.colour} size={12} />
+    <span className={styles.mark}>
+      {mark.is === 'fresh' ? (
+        <Dot colour="var(--status-running)" size={7} label={nameOfTabMark(mark)} />
       ) : (
-        <Dot colour={mark.kind === 'question' ? 'var(--status-waiting)' : 'var(--status-running)'} size={7} />
+        <TaskMark is={mark.is} colour={mark.colour} />
       )}
     </span>
   )
@@ -124,8 +136,8 @@ export function TabBar({
   }, [overflows])
 
   const keys = tabs.map(({ id }) => id)
-  const markOf = (id: string) => tabs.find((tab) => tab.id === id)?.mark ?? null
-  const seen = (id: string) => markOf(id) === null
+  const newsOf = (id: string) => tabs.find((tab) => tab.id === id)?.mark?.news ?? null
+  const seen = (id: string) => newsOf(id) === null
 
   // A menu goes with its tab, like one of another project.
   useEffect(() => {
@@ -166,13 +178,12 @@ export function TabBar({
       return focusShown()
     }
     const closing = tabs.filter(({ id }) => ids.includes(id))
-    const question =
-      what === 'seen' ? null : chatCloseQuestion(closing.map(({ id, mark }) => ({ key: id, news: mark?.kind ?? null })))
+    const question = what === 'seen' ? null : chatCloseQuestion(ids.map((key) => ({ key, news: newsOf(key) })))
     if (!question) return finish(ids, at)
     setAsking({ ids, at, question, named: closing.filter(({ id }) => question.keep.includes(id)) })
   }
 
-  const allAsk = chatCloseQuestion(tabs.map(({ id, mark }) => ({ key: id, news: mark?.kind ?? null }))) !== null
+  const allAsk = chatCloseQuestion(keys.map((key) => ({ key, news: newsOf(key) }))) !== null
 
   return (
     <div className={styles.tabs}>
@@ -219,7 +230,7 @@ export function TabBar({
               }}
               onDrop={letGo}
             >
-              {account && <Tile name={account.label} family={account.family} />}
+              {account && <AccountTile account={account} />}
               <span className={styles.tabTitle}>{title}</span>
               <span className={styles.slot}>
                 {mark && <TabMarkIcon mark={mark} />}
@@ -288,7 +299,7 @@ export function TabBar({
           tabs={tabs.map(({ id, title, account, mark }) => ({
             key: id,
             name: title,
-            lead: account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />,
+            lead: account ? <AccountTile account={account} /> : <span className={styles.noTile} />,
             end: mark ? <TabMarkIcon mark={mark} /> : undefined,
           }))}
           shown={selected}
@@ -334,7 +345,7 @@ export function TabBar({
               <li key={id} className={styles.newsRow}>
                 <span className={styles.newsMark}>{mark && <TabMarkIcon mark={mark} />}</span>
                 <span className={styles.newsTitle}>{title}</span>
-                <span className={styles.newsWhat}>{mark ? NEWS_WORDS[mark.kind] : ''}</span>
+                <span className={styles.newsWhat}>{mark?.news ? NEWS_WORDS[mark.news] : ''}</span>
               </li>
             ))}
             {asking.named.length > NAMED && <li className={styles.newsMore}>and {asking.named.length - NAMED} more</li>}

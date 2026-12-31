@@ -144,6 +144,7 @@ export const PASSED_WHY: Record<PassedBy, string> = {
   kept: 'Vecdo kept first what went',
   here: 'It is data of this computer',
   green: 'Vecdo merged it itself, as all of it was green',
+  budget: 'It is within the budget that you set for the key',
 }
 
 /** The same for one step, with the words of the user that asked for it, on one line and not longer than a sentence or two. */

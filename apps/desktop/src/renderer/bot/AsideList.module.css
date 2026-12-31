@@ -52,13 +52,12 @@
   white-space: nowrap;
 }
 
-/* With full permission: only told, so it is no card. */
+/* With full permission: only told, so it is no card, and begins where the words of the chat do. */
 .quiet {
   container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 0 14px;
 }
 
 .quietHeading {

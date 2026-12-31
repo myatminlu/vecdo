@@ -159,8 +159,8 @@ export function useBotActions({
             void resume(id, { keys: false, offline: true }).catch((error: unknown) => onProblem(messageOf(error))),
         }}
       >
-        An API key costs money for what the agent uses. Vecdo Bot itself never works with one.{' '}
-        {tasks.map(({ title, account }) => `${title}: ${account}`).join(', ')}
+        An API key costs money for what the agent uses. With a monthly budget, in Settings › Accounts, Vecdo does not
+        ask this. {tasks.map(({ title, account }) => `${title}: ${account}`).join(', ')}
       </Confirm>
     )
   } else if (asking?.kind === 'project') {

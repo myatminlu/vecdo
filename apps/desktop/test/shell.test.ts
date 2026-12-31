@@ -23,7 +23,8 @@ import {
   toggleAlso,
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
-import { stateOf, tasksByDay } from '../src/renderer/project/plan.ts'
+import { markOf } from '../src/renderer/parts/task-marks.ts'
+import { tasksByDay } from '../src/renderer/project/plan.ts'
 import { branchRows, since, syncLine } from '../src/renderer/shell/branches.ts'
 import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import {
@@ -453,10 +454,10 @@ test('the page of a project has its tasks by the day they last did something, an
     ['Yesterday', ['Yesterday']],
     ['Dec 6', ['Older']],
   ])
-  expect(tasks.map((one) => stateOf(one).text)).toEqual(['', 'Waits for you', 'Stopped by a problem', 'Working'])
+  expect(tasks.map((one) => markOf(one.chat))).toEqual(['done', 'needs', 'problem', 'works'])
   const [, , failed] = tasks
   const lined = { since: now, before: 2, waitsFor: 'turn' as const }
-  expect(failed && stateOf({ ...failed, chat: { ...failed.chat, lined } }).text).toBe('Goes on soon')
+  expect(failed && markOf({ ...failed.chat, lined })).toBe('next')
 })
 
 test('the projects of the sidebar go by the one used last, when they were made, by name, or as dragged, either way', () => {
@@ -650,9 +651,10 @@ test('the tasks of the sidebar can go by day, by what they do, or in one list, o
     ['Dec 6', ['Archive']],
     ['Dec 1', ['Coupons']],
   ])
+  // What went wrong is first: it is the one that nobody goes on with.
   expect(shown({ group: 'status' })).toEqual([
-    ['Working', ['Coupons']],
     ['Stopped by a problem', ['Login']],
+    ['Working', ['Coupons']],
     ['Done', ['Translate']],
     ['Stopped', ['Archive']],
   ])

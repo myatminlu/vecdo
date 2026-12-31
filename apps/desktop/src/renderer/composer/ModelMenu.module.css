@@ -215,6 +215,11 @@
   flex: 1;
 }
 
+/* What a row opens is said whole: what it is now is cut first, like a long name. */
+.opens > .name {
+  flex: none;
+}
+
 /* What is left of an account stays whole: its name is cut first. */
 .account > .soft,
 .account > .low {

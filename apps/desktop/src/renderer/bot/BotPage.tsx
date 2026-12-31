@@ -69,7 +69,6 @@ import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
 import { askerName, botQuestions, haltedWords, ledByBot, listedAside, stoppedWords } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
-import { lastReportOf, useReportBegins } from './useReport.ts'
 import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -242,7 +241,7 @@ export function BotPage(props: PageProps) {
           <ul className={styles.emptyList}>
             <li>It changes no code itself, and answers for you only what can be undone.</li>
             <li>Money, passwords, releases and the main branch stay yours.</li>
-            <li>It and its tasks use only the accounts you tick, never an API key.</li>
+            <li>It and its tasks use only the accounts you tick, and a task an API key only when you tick that too.</li>
             <li>One button stops it and everything it started.</li>
           </ul>
           <Button look="ember" onClick={onSettings}>
@@ -465,7 +464,6 @@ function BotChat({
   )
   const card = useRef<HTMLElement>(null)
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
-  useReportBegins(scroller, following, lastReportOf(blocks), happened.away !== null && !happened.folded)
   const nothing = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
   const empty = nothing && !listed && !happened.away && goals.length === 0
 

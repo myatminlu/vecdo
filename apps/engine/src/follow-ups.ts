@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   type Account,
   type Chat,
+  FAMILY_NAMES,
   type FollowUp,
   isPaused,
   leftNow,
@@ -14,15 +15,15 @@ import {
 import { dueFollowUp } from './instructions.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { goesOnWith, isFull, keptFrom, ofBot } from './vecdo-bot-rules.ts'
+import { closedKeyIn, goesOnWith, isFull, keptFrom, ofBot } from './vecdo-bot-rules.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // Follow-ups: what an agent looks at again at a time to come, like the logs a week after a release, as the owner chose on
 // 2026-12-17. At its time Vecdo goes on in the same chat, where everything about it was said, so there is no inbox: the
 // answer is in the chat and a notification, and a question is in the Decision Box. One that only reads is planned without
 // a question and works like an automation that only reports, so it can also plan no other. Any other was allowed by the
-// user. Only logins of the same agent run them, never an API key. Times that passed while the computer was off start when
-// it is back.
+// user. Only logins of the same agent run them, or the API key of the chat as far as its budget. Times that passed while
+// the computer was off start when it is back.
 
 /** How often the engine looks whether a time has come. Its timers stop while a Mac sleeps, so it compares the clock. */
 const TICK_MS = 30_000
@@ -94,9 +95,10 @@ export class FollowUps {
     }
     // Said now, while somebody can do something about it.
     const { lastTurn } = this.#store.getChat(chatId)
-    const family = lastTurn && this.#store.getAccount(lastTurn.accountId).family
-    if (!this.#store.listAccounts().some((account) => account.kind === 'login' && account.family === family)) {
-      throw invalid('Follow-ups work with logins, never with an API key, and this agent has no login here.')
+    if (!this.#hasAccount(lastTurn)) {
+      throw invalid(
+        'Follow-ups work with an account that you sign in to, or with the API key of this chat when it has a budget for a month. This agent has neither here.',
+      )
     }
     return at
   }
@@ -166,8 +168,15 @@ export class FollowUps {
       if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of Vecdo Bot work as you allow.')
       const atLimit = chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit'
       const by = this.#login(chat)
-      if (!by || (atLimit && this.#store.getSettings().goOnAtReset))
-        return waits('It waits for an account with something left.')
+      // Waiting for one would never end, and nobody would hear of it.
+      if (!by && chat.lastTurn && !this.#hasAccount(chat.lastTurn)) {
+        const { family } = this.#store.getAccount(chat.lastTurn.accountId)
+        const reason = `No account of ${FAMILY_NAMES[family]} is left that it may use. Add one, and start it again.`
+        return this.#store.changeFollowUp(id, { status: 'failed', reason })
+      }
+      // What the budget of a key stopped does not go on by itself, so nothing comes before this.
+      const goesOn = atLimit && by?.account.kind === 'login' && this.#store.getSettings().goOnAtReset
+      if (!by || goesOn) return waits('It waits for an account with something left.')
       // Often done with and put away by then: it comes back, with its branch and all it had.
       if (this.#store.getWorkspace(chat.workspaceId).archivedAt !== null)
         await this.#workspaces.restore(chat.workspaceId)
@@ -186,16 +195,27 @@ export class FollowUps {
     }
   }
 
+  /** Whether an account is left here that the follow-ups of a chat may use: a login of its agent, or its own key with a budget. */
+  #hasAccount(lastTurn: Turn | null): boolean {
+    if (!lastTurn) return false
+    const own = this.#store.getAccount(this.#store.goesOnAs(lastTurn).accountId)
+    const works = ({ id, kind, family, budget }: Account) =>
+      family === own.family && (kind === 'login' || (id === own.id && budget !== null))
+    return this.#store.listAccounts().some(works)
+  }
+
   /**
-   * Who works on it: the login that worked in the chat last, with its model, else another login of the same agent with
-   * something left. `null` when there is none now. Never another agent or a key, which only the user chooses.
+   * Who works on it: who worked in the chat last, with its model, else another login of the same agent with something
+   * left. `null` when there is none now. Never another agent, nor another key, which only the user chooses: the one of
+   * the chat only as far as its budget.
    */
   #login({ id: chatId, lastTurn }: Chat): { account: Account; model: string; effort: Turn['effort'] } | null {
     if (!lastTurn) return null
     const { accountId, model, effort } = this.#store.goesOnAs(lastTurn)
     const last = this.#store.getAccount(accountId)
     const works = (account: Account) => {
-      if (account.kind !== 'login' || account.removedAt !== null || isPaused(account, this.#now())) return false
+      if (account.removedAt !== null || isPaused(account, this.#now())) return false
+      if (closedKeyIn(this.#store, chatId, account)) return false
       const { left, sure } = leftNow(account, model)
       return !sure || left !== 0
     }

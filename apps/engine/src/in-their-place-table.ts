@@ -70,11 +70,15 @@ const inside = (does: string): Row => ({ place: 'inside', does })
 const ARCHIVE = wordsOf('archive|put (?:it |them |all )?away|clean (?:it |them |all )?up', 'သိမ်း(?:လိုက်|ပေး|ပါ)|archive')
 const RESTORE = wordsOf('restore|unarchive|bring (?:it |them )?back', 'ပြန်(?:ယူ|ထုတ်)')
 
-/** Tasks that work with an API key cost money when they go on, so only they themselves say yes to those. */
+/** Tasks with an API key that has no budget for a month cost any money when they go on, so only they say yes to those. */
 const WITH_KEYS = {
   place: ({ keys }: { keys?: boolean | undefined }): Place => (keys ? 'person' : 'askedNow'),
   where: 'the button Resume of the app',
 }
+
+/** Which API keys the tasks of the bot may spend, and when. No words of theirs let it change that itself: they tick them. */
+const SPENDS = ({ vecdoBot }: Params<'settings.set'>): boolean =>
+  vecdoBot?.keys !== undefined || vecdoBot?.keysAtLimit !== undefined
 
 /** Every request of a client. */
 export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
@@ -99,8 +103,9 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'settings.get': looks('Read the settings'),
   // How the app looks can be taken back and lets nobody do more. All else says what agents may do.
   'settings.set': {
-    place: (params) => (Object.keys(params).some(isGoverning) ? 'askedNow' : 'asked'),
+    place: (params) => (SPENDS(params) ? 'person' : Object.keys(params).some(isGoverning) ? 'askedNow' : 'asked'),
     does: 'Change settings',
+    where: 'Settings › Vecdo Bot, for the API keys that its tasks may use',
     back: 'the values from before, which the log has',
   },
   'permission.begin': inside('Turn full permission on once after an update, and tell the user'),
@@ -384,13 +389,15 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
 }
 
 /**
- * What only the app itself does and no request reaches, so that a tool gives the work (`InTheirPlace.do`). A name is added
- * here with the tool that brings it.
+ * What only the app itself does and no request reaches, or no request says by itself, so that a tool gives the work
+ * (`InTheirPlace.do`). A name is added here with the tool that brings it.
  */
 export const APP = {
   'app.open': looks('Open a place in the app'),
   'app.update': askedNow('Update Vecdo and start it again'),
   'app.settings': asked('Change how the app looks and notifies, like its theme', 'Undo in the chat'),
+  // `new_task` with a key that it names: which one is spent only they say, now.
+  'task.withKey': askedNow('Start a new task with an API key, which costs money', 'Stop the task'),
 } satisfies Record<string, Row>
 
 export type AppThing = keyof typeof APP

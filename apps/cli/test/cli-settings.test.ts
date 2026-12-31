@@ -144,7 +144,9 @@ test('when agents ask, and what is always allowed', async () => {
 test('work goes on while the user is away, until the user says otherwise', async () => {
   const { vecdo } = setup()
   const at = (await vecdo('nonstop')).output
-  expect(at).toContain('goes on with the same login when the limit resets. Never with an API key.')
+  expect(at).toContain(
+    'goes on with the same login when the limit resets. At the end of the budget of an API key it waits',
+  )
   expect(at).toContain('goes on when Vecdo runs again.')
   expect(at).toContain('The computer stays awake while agents work or wait for a limit')
   expect((await vecdo('nonstop', 'reset', 'off')).output).toContain('A task that a limit stopped waits for you.')

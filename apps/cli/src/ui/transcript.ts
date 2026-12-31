@@ -52,6 +52,10 @@ import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './
  */
 export class Transcript extends Container {
   readonly #accountName: (id: string) => string
+  /** Whether an account is an API key. */
+  readonly #isKey: (id: string) => boolean
+  /** Who works on the turn of now. */
+  #accountId = ''
   /** What the agent says now, and the checklist of its status once that is whole. */
   #text: { component: Markdown; text: string; status: Text | null } | null = null
   #last: 'tool' | 'other' = 'other'
@@ -72,9 +76,10 @@ export class Transcript extends Container {
   /** What went without asking in the turn of now, for one line at its end: every command is in the log. */
   readonly #done = new DoneCount()
 
-  constructor(accountName: (id: string) => string) {
+  constructor(accountName: (id: string) => string, isKey: (id: string) => boolean = () => false) {
     super()
     this.#accountName = accountName
+    this.#isKey = isKey
   }
 
   /** Starts again with nothing, after the screen was cleared. */
@@ -123,6 +128,7 @@ export class Transcript extends Container {
     switch (event.type) {
       case 'turn.started': {
         this.#cost = 0
+        this.#accountId = event.accountId
         this.#skills.clear()
         this.#done.clear()
         if (event.movedFrom)
@@ -196,6 +202,7 @@ export class Transcript extends Container {
         this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))
         break
       case 'account.switched':
+        this.#accountId = event.to
         if (event.by) {
           const how = event.by === 'bot' ? ', as you wrote to Vecdo Bot' : ''
           this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}${how}.`, quiet)
@@ -410,7 +417,11 @@ export class Transcript extends Container {
       this.say(`Failed: ${event.message}`, red)
       // Whether and when it goes on by itself is said under it, once Vecdo has found that out.
       if (event.reason === 'limit')
-        this.say('To go on now, choose another account or agent with /account, then /continue')
+        this.say(
+          this.#isKey(this.#accountId)
+            ? 'Give the key a larger budget with /budget, or choose another account or agent with /account, then /continue'
+            : 'To go on now, choose another account or agent with /account, then /continue',
+        )
       else if (retriesOf(event.reason) > 0) this.say('To go on when it works again: /continue')
     } else if (event.by === 'user') this.say(`Stopped after ${took}`, amber)
     else this.say('Cut off, because the engine was stopped. To go on: /continue', amber)

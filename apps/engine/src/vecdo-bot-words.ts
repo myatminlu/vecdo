@@ -720,7 +720,7 @@ export const BOT_TOOLS: Tool[] = [
         name: words('A short name, as the owner sees it'),
         task: words('What to do, complete, for an agent that knows nothing of this chat'),
         login: words(
-          'The id of the login, or its name, only when there is a reason, like that the owner named it. Without it: the one with the most left',
+          'The id of the login, or its name, only when there is a reason, like that the owner named it. Without it: the one with the most left. Of an API key only when the owner wrote in this turn that the task is to work with it: Vecdo checks their words itself',
         ),
         model: words('The id of the model, only when there is a reason. Without it: the one the owner set'),
         effort: words('low, medium, high, xhigh or max. Without it the owner’s choice or the default'),
@@ -863,7 +863,7 @@ export const BOT_TOOLS: Tool[] = [
           description: 'true when they mean only those that work now or go on by themselves. Else finished ones too',
         },
         from: words('The login that they said the tasks come from, when they mean only those'),
-        login: words('To which login, by its name or id. Leave it out when they named none'),
+        login: words('To which login or API key, by its name or id. Leave it out when they named none'),
         model: words('The model that they named, like Opus 5.6. Leave it out when they named none'),
         effort: words('The effort that they named: low, medium, high, xhigh or max. Leave it out when they named none'),
         back: {
