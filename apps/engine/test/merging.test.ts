@@ -10,7 +10,15 @@ import { startEngine } from '../src/engine.ts'
 import { GitHub, repositoryOf } from '../src/github.ts'
 import { DECIDER_INSTRUCTIONS, DECIDER_NEXT_INSTRUCTIONS, REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
 import { Workspaces } from '../src/workspaces.ts'
-import { addAccount, collect, connect, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  memorySecrets,
+  temporaryFolder,
+  temporaryRepository,
+  writeWhole,
+} from './helpers.ts'
 import { container, PretendDocker } from './pretend-docker.ts'
 
 // The Decider may merge the pull request of a task into the main branch when the user allowed it, as the owner decided
@@ -210,7 +218,7 @@ async function setup({
   const changePlan = (changes: Partial<Plan>) => {
     const now = JSON.parse(readFileSync(planFile, 'utf8')) as Plan
     const pr = changes.pr === undefined ? now.pr : changes.pr && now.pr ? { ...now.pr, ...changes.pr } : changes.pr
-    writeFileSync(planFile, JSON.stringify({ ...now, ...changes, pr }))
+    writeWhole(planFile, JSON.stringify({ ...now, ...changes, pr }))
   }
   const started = () => events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
   return { client, answers, told, events, say, runs, thought, calls, merges, changePlan, started, sha, workspace }
