@@ -60,7 +60,7 @@ import {
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
-import { holdsSecrets, namesSecret, ROOT_CERTIFICATES, secretWords, USES_KEYS } from './secret-paths.ts'
+import { holdsSecrets, namesSecret, ROOT_CERTIFICATES, saysSecret, secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   ASSIGNMENT,
   type Call,
@@ -13033,8 +13033,8 @@ const PACKS_WITH = new Set('cdkfnqvT0123456789')
 /** Programs that write out a database, whatever their other words say. */
 const DUMPS = new Set(['pg_dump', 'mysqldump', 'mariadb-dump', 'mongodump'])
 
-/** Folders at home in which programs keep what is theirs, like sign-ins, beside all that is hidden there. */
-const OF_APPS = new Set(['library', 'appdata'])
+/** Folders at home in which programs, and Vecdo, keep what is theirs, like sign-ins, beside all that is hidden there. */
+const OF_APPS = new Set(['library', 'appdata', 'vecdo'])
 /** The names on the way from a folder to a file in it, where links lead, `null` for one that is not in it. */
 function namesBelow(path: string, folder: string): string[] | null {
   const whole = real(path)
@@ -13043,29 +13043,29 @@ function namesBelow(path: string, folder: string): string[] | null {
 }
 
 /**
- * Whether a file is where a task has its data: in one of its folders but in their git, in a temporary one, or in the home
- * folder of the user but in what is hidden or of programs there. The innermost of these counts. A file anywhere else may
- * show what a program or the system has, like /proc/self/environ and /dev/fd/3, which Git Bash has on Windows too.
+ * The names on the way to a file from where a task has its data: from one of its folders, a temporary one, or the home
+ * folder of the user, by the innermost of these. `null` in the git of one, in what is hidden or of programs at home, and
+ * anywhere else, where a file may show what a program or the system has, like /proc/self/environ and /dev/fd/3, which Git
+ * Bash has on Windows too.
  */
-function isAmongData(path: string, at: Place): boolean {
-  const isHidden = (names: readonly string[]) =>
-    OF_APPS.has(names[0]?.toLowerCase() ?? '') || names.some((name) => name.startsWith('.'))
-  const places: { folder: string; closes: (names: readonly string[]) => boolean }[] = [
-    ...at.workspace.map((folder) => ({ folder, closes: (names: readonly string[]) => names.includes('.git') })),
-    ...[...temporaryFolders(), placeOf('/tmp', at)].map((folder) => ({ folder, closes: () => false })),
+function namesAmongData(path: string, at: Place): string[] | null {
+  const isGit = (name: string) => name.toLowerCase() === '.git'
+  const isHidden = (name: string, n: number) => name.startsWith('.') || (n === 0 && OF_APPS.has(name.toLowerCase()))
+  const places = [
+    ...[...at.workspace, ...temporaryFolders(), placeOf('/tmp', at)].map((folder) => ({ folder, closes: isGit })),
     { folder: homedir(), closes: isHidden },
   ]
   let own: { names: string[]; isClosed: boolean } | undefined
   for (const { folder, closes } of places) {
     const names = namesBelow(path, folder)
-    if (names && (!own || names.length < own.names.length)) own = { names, isClosed: closes(names) }
+    if (names && (!own || names.length < own.names.length)) own = { names, isClosed: names.some(closes) }
   }
-  return own !== undefined && !own.isClosed
+  return own && !own.isClosed ? own.names : null
 }
 
 /**
  * Whether a word is the whole name of one file with data, and none with passwords or keys, also not where a link leads:
- * by its name, and by where it is.
+ * by its name, by those of the folders on its way, and by where it is.
  */
 function isNamedFile(word: string, at: Place): boolean {
   const rest = word.startsWith('~/') ? word.slice(2) : word
@@ -13073,9 +13073,12 @@ function isNamedFile(word: string, at: Place): boolean {
   // After cd "$X" a name may be any file.
   if (at.unsure && rest === word && !isAbsolute(onDrive(word, at))) return false
   const path = placeOf(word, at)
-  const names = [path, real(path)]
-  if (!isAmongData(path, at) || !names.every((name) => isDataName(basename(name)))) return false
-  return ![word, ...names].some(
+  const names = namesAmongData(path, at)
+  if (names === null) return false
+  // Its own name, and that of the file to which it leads.
+  const files = [basename(path), names.at(-1) ?? '']
+  if (!files.every(isDataName) || [...files, ...names].some(saysSecret)) return false
+  return ![word, path, real(path)].some(
     (name) => isEnvFile(name) || namesSecret(name) || secretWords([name], at.folder, { onDisk: false }).length > 0,
   )
 }

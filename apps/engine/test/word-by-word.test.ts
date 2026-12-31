@@ -71,7 +71,14 @@ test('from the home folder of the user goes what is data, and nothing that is hi
   writeFileSync(join(home, '.ssh/known_hosts'), 'shop-1,203.0.113.7 ssh-ed25519 AAAA\n')
   for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, home)
   expect(['~/a.sql', '~/dumps/a.sql.gz'].flatMap(sent).filter((line) => !goes(line, true))).toEqual([])
-  const hidden = ['~/.config/a.csv', '~/.a.csv', '~/shop/.state/a.sql', '~/Library/shop/a.csv', '~/AppData/a.csv']
+  const hidden = [
+    '~/.config/a.csv',
+    '~/.a.csv',
+    '~/shop/.state/a.sql',
+    '~/Library/shop/a.csv',
+    '~/AppData/a.csv',
+    '~/vecdo/logs/a.log',
+  ]
   expect(hidden.flatMap(sent).filter((line) => goes(line, true) || goes(line, false))).toEqual([])
 })
 

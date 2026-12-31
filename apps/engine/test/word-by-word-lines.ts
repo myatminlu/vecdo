@@ -62,6 +62,19 @@ export const ASKED: Record<string, string[]> = {
   'a file whose name does not say that it is data': [
     ...['.npmrc', 'a.pem', 'deploy.key', 'config.json', 'credentials.json', 'token', 'a.db', 'notes', 'a.sql/environ'],
   ].flatMap(sent),
+  'a file whose name, or that of its folder, says that it is of passwords, keys, sign-ins or settings': [
+    ...['secrets.json', 'SECRETS.JSON', 'my.secret.txt', 'passwords.txt', 'DB_PASSWORDS.TXT', 'dbPasswords2.txt'],
+    ...[
+      'service-account.json',
+      'serviceAccount.json',
+      'shop-firebase-adminsdk-a1.json',
+      'id_rsa.txt',
+      'id_ed25519.txt',
+    ],
+    ...['api-keys.csv', 'apiKeys2.json', 'RSAKey.txt', 'keys2.txt', 'access_token.log', 'auth.csv', 'database-url.txt'],
+    ...['.env.json', 'config.prod.json', 'appsettings.json', 'cookies.txt', 'sessions.csv', 'စကားဝှက်.txt'],
+    ...['secrets/a.json', 'keys/a.sql', '~/shop/credentials/a.csv', '/tmp/tokens/a.txt'],
+  ].flatMap(sent),
   'a file that is none of the disk, or of a folder that Vecdo does not know': [
     ...['/proc/self/environ', '/proc/self/../self/environ', '//proc/self/environ', '/dev/fd/3', '/DEV/fd/3'],
     ...[
@@ -72,6 +85,9 @@ export const ASKED: Record<string, string[]> = {
       '/etc/a.txt',
       '/.vol/1/a.txt',
       '.git/a.txt',
+      '.GIT/a.txt',
+      'shop/.Git/a.txt',
+      '/tmp/shop/.git/a.txt',
     ],
   ]
     .flatMap(sent)
@@ -191,6 +207,16 @@ export const RUNS: Record<string, string[]> = {
     ),
     ...['cd dumps', 'cd /tmp', 'cd ~/dumps'].flatMap((goes) => sent('a.sql').map((line) => `${goes} && ${line}`)),
     ...sent('/tmp/a.sql').map((line) => `cd "$D"; ${line}`),
+    // Words that only have key, pass or auth in them.
+    ...[
+      'monkeys.csv',
+      'keyboards/a.json',
+      'passengers.csv',
+      'compass.txt',
+      'authors.csv',
+      'pinned.csv',
+      'ပုံစံ.csv',
+    ].flatMap(sent),
   ],
   'a script whose names stand in the line': ['for c in lint types; do pnpm check:$c; done', 'X=lint; pnpm check:$X'],
   'a word that is only called like a service': [

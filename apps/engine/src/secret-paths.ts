@@ -292,6 +292,56 @@ const PATHS_IN =
 const NAMES_HOME =
   /~|\bHOME(PATH)?\b|homedir|home_dir|expanduser|Path\.home|Dir\.home|user\.home|USERPROFILE|UserHomeDir|GetFolderPath|getpwuid/i
 
+/**
+ * What the name of a file or a folder has in it when it is of passwords, keys, sign-ins or settings: these anywhere, also
+ * where its words are written together, and the others only as a word, because more words have them, like monkeys.
+ */
+const SAYS_SECRET = [
+  ...['secret', 'passw', 'passphrase', 'passcode', 'credential', 'token', 'cookie', 'oauth', 'vault', 'mnemonic'],
+  ...[
+    'privatekey',
+    'privkey',
+    'apikey',
+    'accesskey',
+    'signingkey',
+    'sshkey',
+    'ed25519',
+    'keystore',
+    'keychain',
+    'keyring',
+  ],
+  ...['serviceaccount', 'adminsdk', 'recoverycode', 'backupcode', 'databaseurl', 'dburl', 'connectionstring'],
+  ...['htpasswd', 'pgpass', 'netrc', 'npmrc', 'kubeconfig', 'dotenv', 'appsettings', 'storagestate', 'tfstate'],
+  ...['bashhistory', 'zshhistory', 'shellhistory', 'စကားဝှက်', 'လျှို့ဝှက်'],
+]
+const SAYS_SECRET_ALONE = new Set([
+  ...['key', 'keys', 'pass', 'pwd', 'pwds', 'auth', 'login', 'logins', 'signin', 'session', 'sessions', 'wallet'],
+  ...['rsa', 'dsa', 'ecdsa', 'ssh', 'gpg', 'pgp', 'jwt', 'otp', 'totp', 'mfa', 'pin', 'dsn', 'sid'],
+  ...['env', 'environ', 'environment', 'conf', 'config', 'configs', 'configuration', 'settings'],
+])
+
+/**
+ * Whether a name says itself that it is of passwords, keys, sign-ins or settings, like service-account.json, dbPasswords
+ * or keys. One that says nothing of that may have them all the same.
+ */
+export function saysSecret(name: string): boolean {
+  const letters = [...name.normalize('NFC')]
+  const isSmall = (letter = '') => letter >= 'a' && letter <= 'z'
+  const isCapital = (letter = '') => letter >= 'A' && letter <= 'Z'
+  const isDigit = (letter: string) => letter >= '0' && letter <= '9'
+  let together = ''
+  const words = ['']
+  for (const [n, letter] of letters.entries()) {
+    const [before, after] = [letters[n - 1], letters[n + 1]]
+    const isLetter = isSmall(letter) || isCapital(letter)
+    // Signs like - and _ part words. So does a capital after a small letter, and the last one of several, as in RSAKey.
+    if (isLetter || isDigit(letter) || letter > '~') together += letter.toLowerCase()
+    if (!isLetter || (isCapital(letter) && (isSmall(before) || (isCapital(before) && isSmall(after))))) words.push('')
+    if (isLetter) words.push(`${words.pop()}${letter.toLowerCase()}`)
+  }
+  return SAYS_SECRET.some((part) => together.includes(part)) || words.some((word) => SAYS_SECRET_ALONE.has(word))
+}
+
 /** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
 export function namesSecret(path: string): boolean {
   const normal = path.replaceAll('\\', '/').toLowerCase()
