@@ -131,9 +131,10 @@ type Word = Whose & { id: string; at: number; seq: number; added: boolean; answe
  */
 type Newest = Pick<Word, 'id' | 'seq' | 'added' | 'answers'> & { isRead?: boolean }
 
-/** What the newest words of the user say of a chat. */
+/** What the newest words of the user say of a chat, and which of them say it: they may have thanked after that. */
 interface Read {
   newest: Word
+  said: Word
   check: EndsCheck
 }
 
@@ -400,16 +401,16 @@ export class SaidEnough {
   async ofOther(turn: Turn, chatId: string, cuts = false): Promise<Found | null> {
     const read = await this.#read(turn, chatId)
     if (!read) return null
-    const { newest, check } = read
+    const { newest, said, check } = read
     const { more, all, why } = check
     if (this.#wentOn(chatId, newest.at)) return { how: null, more: false, why: NEWER_THERE, below: 0 }
-    const how = meant(check, newest, true)
+    const how = meant(check, said, true)
     const last = how && this.#store.getChat(chatId).lastTurn
     if (last) await this.#outdates(last)
     if (how && !this.#closed && !this.#isDone(turn, chatId, newest)) {
       this.#done.set(keyOf(turn.id, chatId), newest.seq)
       const toBot = this.#parts.bot.is(turn.chatId)
-      this.#ends(chatId, { at: newest.at, how, words: newest.typed, more, all, toBot, cuts })
+      this.#ends(chatId, { at: newest.at, how, words: said.typed, more, all, toBot, cuts })
       // It tells the task that itself, in this turn.
       if (more) this.#let.set(chatId, { turnId: turn.id, what: 'more' })
     }
@@ -544,8 +545,9 @@ export class SaidEnough {
         this.#known.set(key, known)
       }
       const check = await known.check
+      const said = words.find(({ id }) => id === check.from) ?? newest
       // They may have written more while it was read.
-      if (this.#closed || (this.#newest(turn)?.seq ?? 0) <= newest.seq) return { newest, check }
+      if (this.#closed || (this.#newest(turn)?.seq ?? 0) <= newest.seq) return { newest, said, check }
     }
   }
 
@@ -660,9 +662,9 @@ export class SaidEnough {
     const { chatId } = turn
     const read = await this.#read(turn, chatId)
     if (!read) return null
-    const { newest, check } = read
+    const { newest, said, check } = read
     const { more, all, why } = check
-    const how = meant(check, newest, who === 'agent')
+    const how = meant(check, said, who === 'agent')
     if (how) await this.#outdates(turn)
     // Not of a chat in which something else began meanwhile.
     const isLast = this.#store.findChat(chatId)?.lastTurn?.id === turn.id
@@ -672,8 +674,16 @@ export class SaidEnough {
       if (how || !check.failed) this.#done.set(keyOf(turn.id, chatId), newest.seq)
       else this.#fails(turn, newest)
       if (how) {
-        const { at, typed: words } = newest
-        this.#ends(chatId, { at, how, words, message: check.from, here: true, more, all, itself })
+        this.#ends(chatId, {
+          at: newest.at,
+          how,
+          words: said.typed,
+          message: check.from,
+          here: true,
+          more,
+          all,
+          itself,
+        })
       } else if (!itself) this.#opens(turn)
     }
     return { how, more, why, below: this.#working(chatId).length }
@@ -682,6 +692,8 @@ export class SaidEnough {
   // ---- What stops ----
 
   #ends(chatId: string, ends: Ends): void {
+    // Vecdo Bot itself goes on until they stop it or turn it off, whatever is taken for a stop of its chat.
+    if (this.#parts.bot.is(chatId)) return
     const { at, how, words, all, toBot, cuts } = ends
     if (how === 'good') this.#finishes(chatId, ends)
     else this.#rests(chatId, ends)
@@ -882,8 +894,14 @@ export class SaidEnough {
    * how it stands: asked now, or already and not answered or left so. `null`: they stopped nothing there.
    */
   wants(chatId: string, why: string, how: Pick<GoOn, 'followUp' | 'opens'> = {}): 'asked' | 'waits' | 'left' | null {
-    const kept = this.#store.enoughKept(chatId)
+    let kept = this.#store.enoughKept(chatId)
     if (!holdsStill(kept)) return null
+    // What they wrote there since came to nothing, and nobody could tell what they want: it is as they had stopped it, so
+    // that they see the question.
+    if (how.followUp && kept.is === 'asked') {
+      kept = { ...kept, is: 'stands', from: undefined }
+      this.#store.setEnough(chatId, kept)
+    }
     if (kept.asks) return kept.asks.settled ? 'left' : 'waits'
     this.#store.setEnough(chatId, { ...kept, asks: { why, at: this.#clock(), ...how } })
     return 'asked'
@@ -919,7 +937,11 @@ export class SaidEnough {
     // They had stopped it before they ended it, and so it is again.
     if (was) this.#store.setEnough(id, { ...{ is: 'stands', how: was, at: kept.at, left: [], followUps: [] }, no })
     else if (how === 'stop') this.#lets(id, kept)
-    else this.#store.setEnough(id, no ? { is: 'over', at: no, left: [], followUps: [] } : null)
+    else {
+      // The turn that it ended says that they stopped it, which the next start would take for a Stop (`stoppedBefore`).
+      const isCut = lastTurn?.status === 'stopped'
+      this.#store.setEnough(id, no || isCut ? { is: 'over', at: no ?? 0, left: [], followUps: [] } : null)
+    }
     for (const one of followUps) {
       const known = this.#store.listFollowUps().find((followUp) => followUp.id === one)
       if (known?.status === 'cancelled') this.#store.changeFollowUp(one, { status: 'waiting', reason: null })
@@ -1067,16 +1089,16 @@ export class SaidEnough {
 
   /**
    * Right before a turn that finished is written down as ended, so that nobody is woken by its end before it is known
-   * whether the user stopped the work in it. Never fails.
+   * whether the user stopped the work in it. Never fails. Where the turn does not wait for that, because they stop it or
+   * write more, it is read all the same, and who would begin there waits for it (`read`).
    */
-  async closes(turn: Turn): Promise<void> {
-    try {
+  closes(turn: Turn): Promise<void> {
+    this.#reads(turn, async () => {
       await this.#weighs(turn, true)
       if (await this.#isMissed(turn)) await this.#takes(turn, 'end')
       await this.#tells(turn.chatId)
-    } catch (error) {
-      console.error(`Whether the user stopped the work in turn ${turn.id} could not be found out`, error)
-    }
+    })
+    return this.read(turn.id) ?? Promise.resolve()
   }
 
   /**
@@ -1107,9 +1129,14 @@ export class SaidEnough {
     const { id, chatId } = turn
     const newest = this.#newest(turn)
     if (!newest || this.#parts.bot.is(chatId) || this.#isFirst(chatId, newest)) return false
-    if (this.#isDone(turn, chatId, newest) || (this.#work.get(id) ?? -1) >= newest.seq) return false
+    if (this.#isDone(turn, chatId, newest) || this.#asksForWork(id, newest)) return false
     const goesOn = this.#store.stopOf(chatId) ? this.#hasOthers(chatId) : this.#isFollowed(chatId)
     return goesOn && (newest.added || !(await this.#did(turn)))
+  }
+
+  /** Whether it was found already that these words ask for work where they had stopped it, so that they stop nothing. */
+  #asksForWork(turnId: string, { seq }: Pick<Newest, 'seq'>): boolean {
+    return (this.#work.get(turnId) ?? -1) >= seq
   }
 
   /** Whether a main chat has tasks that the user did not stop. */
@@ -1140,7 +1167,7 @@ export class SaidEnough {
     // Whoever is woken because a turn failed would begin there again. One at a limit says that it waits.
     const isLeft = event.type === 'turn.failed' && event.reason !== 'limit' && this.#isFollowed(chatId)
     this.#reads(turn, async () => {
-      await (event.type === 'turn.waits' ? this.#waits(turn, true) : this.#settles(turn))
+      await (event.type === 'turn.waits' ? this.#waits(turn, true) : this.#settles(turn, isLeft))
       if (isLeft) await this.#waits(turn, false)
       this.#forgets(turnId)
     })
@@ -1156,6 +1183,7 @@ export class SaidEnough {
     const { id, chatId } = turn
     const newest = this.#newest(turn)
     if (!newest || this.#waited.get(chatId) === newest.seq || this.#isFirst(chatId, newest)) return
+    if (this.#parts.bot.is(chatId) || this.#asksForWork(id, newest)) return
     if (newest.isRead || isTakenIn(this.#store.eventsOf(id), newest)) return
     this.#waited.set(chatId, newest.seq)
     try {
@@ -1165,7 +1193,7 @@ export class SaidEnough {
         this.#waited.delete(chatId)
         this.#fails(turn, read.newest)
       }
-      if (read && !read.check.more && meant(read.check, read.newest, false)) await this.#takes(turn, 'beside')
+      if (read && !read.check.more && meant(read.check, read.said, false)) await this.#takes(turn, 'beside')
     } catch (error) {
       console.error(`What the user wrote in turn ${id}, which waits for a limit, could not be read`, error)
     }
@@ -1221,12 +1249,12 @@ export class SaidEnough {
     if (turn && !isSaid(event)) this.#opens(turn, from)
   }
 
-  /** A turn is over, or the engine began anew after one. */
-  async #settles(turn: Turn): Promise<void> {
+  /** A turn is over, or the engine began anew after one. `isLeft`: it failed, and somebody may begin there after it. */
+  async #settles(turn: Turn, isLeft = false): Promise<void> {
     // One that failed, paused or broke off may go on: nobody knows yet what it would have done.
     const isOver = turn.status === 'finished' || turn.status === 'stopped'
     try {
-      await this.#weighs(turn, isOver)
+      await this.#weighs(turn, isOver, isLeft)
       if (isOver || !this.#store.enoughOf(turn.chatId)?.more) await this.#tells(turn.chatId)
     } catch (error) {
       console.error(`How the work in ${turn.chatId} stopped could not be written down`, error)
@@ -1237,13 +1265,14 @@ export class SaidEnough {
    * The user wrote in a chat after they had stopped the work, and its agent `isOver` with that, or did something already.
    * Where their words ask for work there, or nobody can tell and it did something, the work goes on as in any chat, and of
    * the stop only their no to what they had wanted before is left. Else it is still stopped, and where its agent did more
-   * than answer, the line of the chat says anew what is left.
+   * than answer, the line of the chat says anew what is left. `isLeft`: it failed before that, and who may go on there by
+   * themselves does so only where these words let them.
    */
-  async #weighs(turn: Turn, isOver: boolean): Promise<void> {
+  async #weighs(turn: Turn, isOver: boolean, isLeft = false): Promise<void> {
     const kept = this.#store.enoughKept(turn.chatId)
     if (kept?.is !== 'asked') return
     const did = await this.#did(turn)
-    if (!did && !isOver) return
+    if (!did && !isOver && !isLeft) return
     const wants = await this.#wantsWork(turn, kept)
     const now = this.#store.enoughKept(turn.chatId)
     if (this.#closed || now?.is !== 'asked' || now.at !== kept.at) return

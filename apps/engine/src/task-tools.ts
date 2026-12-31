@@ -1195,6 +1195,7 @@ export class TaskTools {
     const task = which ? this.#task(caller, which) : null
     if (!task || task.chat.id === turn.chatId) return this.#enough.itself(turn)
     const { workspace, chat } = task
+    if (this.#bot.is(chat.id)) throw new Refused(NOT_THE_BOT)
     if (!chat.lastTurn) throw new Refused(`Nothing was done in "${workspace.name}" yet.`)
     const found = await this.#enough.ofOther(turn, chat.id)
     if (!found) throw new Refused(ONLY_THEY)

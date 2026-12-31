@@ -133,6 +133,22 @@ test('after the words in the chat of a task the bot is woken for nothing of it, 
   await vi.waitFor(async () => expect(await wordsOf(world, id)).toContain('The footer is there.'), PATIENTLY)
 })
 
+test('the agent of a task cannot stop the bot itself with what they wrote there', async () => {
+  const world = await begun()
+  const { plan, id, get, tell } = world
+  plan.tasks.set('Vecdo Bot ကို', does(tool('user_stops_work', { task: 'Vecdo Bot' })))
+  // Of the chat of the bot they would say that it is to stop, and of this task nothing.
+  const read: Script = (input, stopped) => {
+    const ofBot = input.text.includes('The task: "Vecdo Bot"')
+    return answers(ofBot ? restsWith('ရပ်ထား') : says('no', 'They mean the bot.'))(input, stopped)
+  }
+  plan.reads.push(read, read)
+  await writesIn(world, id, 'Vecdo Bot ကို ရပ်ထား')
+  expect(await wordsOf(world, id)).toContain('This is Vecdo Bot, to which only the user writes.')
+  expect(await chatOf(world, (await get()).chatId ?? '')).not.toHaveProperty('enough')
+  expect(await tell('How is it?', 'All is well.')).toContain('All is well.')
+})
+
 test('words to the bot end a task that rests, also one of their own, and one that they may have meant rests until they say so', async () => {
   const world = await begun()
   const { plan, task, has, reads, log, id, eventsOf, client } = world

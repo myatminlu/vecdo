@@ -122,12 +122,24 @@ export async function accountWithMostLeft(client: EngineClient, accounts: Accoun
 
 /**
  * The tasks that were cut off and go on only when the user says so. `soon`: how many go on by themselves, one after the
- * other.
+ * other. `stopped`: those that the user stopped or ended besides, which go on only by their names.
  */
-export function cutOffTasks(tasks: Task[]): { cutOff: Task[]; soon: number } {
+export function cutOffTasks(tasks: Task[]): { cutOff: Task[]; soon: number; stopped: Task[] } {
   const all = tasks.filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
-  const cutOff = all.filter(({ chat }) => !chat.lined)
-  return { cutOff, soon: all.length - cutOff.length }
+  const stopped = all.filter(({ chat }) => chat.enough)
+  const rest = all.filter(({ chat }) => !chat.enough)
+  const cutOff = rest.filter(({ chat }) => !chat.lined)
+  return { cutOff, soon: rest.length - cutOff.length, stopped }
+}
+
+/** How those go on that a general "go on" left, because the user stopped them. `null`: there are none. */
+export function leftStopped(stopped: readonly Task[], screen = false): string | null {
+  if (stopped.length === 0) return null
+  const names = stopped.map(({ workspace }) => taskName(workspace))
+  const how = screen
+    ? 'open it with /tasks, then /continue'
+    : `vecdo continue ${names.length === 1 ? names[0] : '<task>'}`
+  return `Left as it is, because you stopped it: ${names.join(', ')}. Go on with it: ${how}`
 }
 
 /**
@@ -249,8 +261,16 @@ export async function endTask(
   { on, screen = false }: { on: boolean; screen?: boolean },
 ): Promise<string> {
   const name = taskName(workspace)
-  const { enough } = await client.request('chat.enough', { id: chat.id, on })
+  // As it is now: an open one may have changed since it was opened.
+  const now =
+    (await client.request('chat.list', { workspaceId: workspace.id })).find(({ id }) => id === chat.id) ?? chat
+  if (!on && !now.enough && !now.goOn && !['stopped', 'paused'].includes(now.status))
+    return `The work of ${name} is open already.`
+  // To the question whether it goes on that is the other answer, as "Leave it as it is" in the app.
+  const asked = on ? now.goOn?.at : undefined
+  const { enough } = await client.request('chat.enough', { id: chat.id, on, ...(asked === undefined ? {} : { asked }) })
   if (!on) return `The work of ${name} is open again. What was cut off does not start by itself.`
+  if (asked !== undefined) return `${name} stays as it is. It goes on only when you write there what you want.`
   const left = enough?.left.length ? ` Left as it is: ${enough.left.join('; ')}.` : ''
   const back = screen ? '/enough undo' : `vecdo enough ${name} undo`
   return `Ended the work of ${name}.${left} It goes on only when you write there what you want. Take it back: ${back}`

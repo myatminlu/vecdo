@@ -259,7 +259,7 @@ Going on after a limit, going on after a restart and staying awake are on at fir
 You decide when work is over, also when something is left. Say it in the chat of the task, also when its agent asks you something else, or to Vecdo Bot, in your own words and in any language: a check in a clean session reads what you mean, and no list of words does. It ends in one of two ways.
 
 - **For good**, like "good, I like it, stop here", "no more review" or "not needed any more". Its checks, its review and the fixes for it end, also those that run, its follow-ups are cancelled, and nobody is woken for what is left. Code, branch and pull request stay as they are, and a line of the chat says what was not checked, reviewed or merged, with **Undo**. A goal of Vecdo Bot shows that you ended it, not that it failed. The small button with the check mark beside the message box does the same, wherever something would go on there without you.
-- **For now**, with Stop, **Pause**, "hold on" or "leave it till tomorrow", or with **Stop and leave it as it is** where its checks go on failing. The step that runs ends first, and the rest waits.
+- **For now**, with Stop, **Pause**, "hold on" or "leave it till tomorrow", or with **Stop and leave it as it is** where its checks go on failing. Stop ends at once what runs, the others let that step end first, and the rest waits.
 
 Nobody goes on with either but you: not Vecdo Bot, not another task, no follow-up, no red check on GitHub, no limit that resets and no restart. It goes on when you ask for work in that task, press **Continue** or **Resume** there, or tell Vecdo Bot to go on with this one. **Resume all** and words like "go on with everything" leave it as it is, and a question of yours there is only answered. What you write while a limit or a restart holds the task up counts too: it is read before anything goes on there. With an end or a Stop, what you had allowed before counts no more, like to merge it once it is green.
 
@@ -443,7 +443,7 @@ Write what should be done and press enter. What the screen shows of a task while
 | `/account`, `/model`, `/effort` | choose with a list, or name it: `/model opus`, `/effort high` |
 | `/status`, `/diff` | where the task is, and what it has changed, also what is not committed |
 | `/stop`, `/retry`, `/continue`, `/undo` | stop the agent, send the last message again, go on after an interruption, put the files back |
-| `/pause`, `/unpause` | hold the task once the step that runs has ended, or everything that works with `/pause all`, and go on with all that is paused |
+| `/pause`, `/unpause` | hold the task once the step that runs has ended, or everything that works with `/pause all`, and go on with it, after `/pause all` with everything but what you stopped or paused by itself |
 | `/enough` | it is good as it is: end the work here, or take that back with `/enough undo` |
 | `/docs` | answer whether documents are brought up to date with finished work: `/docs yes`, `no` or `always` |
 | `/decisions` | what needs you, in all tasks |

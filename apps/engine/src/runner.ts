@@ -275,6 +275,8 @@ type Running = {
   settle: (() => void) | null
   /** Ends the waiting for the next try, or for the network. */
   wake: (() => void) | null
+  /** Ends the waiting before the turn ends until their words are read, so that what they write now need not wait for it. */
+  closing?: (() => void) | null
   /** When its agent could begin, after it had waited until this computer has room for it (`#untilRoom`). */
   begunAt?: number
   /** It waited for that by itself, maybe for long, so before its agent begins its login is looked at once more. */
@@ -324,6 +326,8 @@ type Running = {
   goesAlong: string[]
   /** Its agent has done its work, and Vecdo has it checked, reviewed or fixed: nobody reads what the user writes now. */
   rounds?: boolean
+  /** What its agent fixes now is the last that the user wants of it, with the one more thing that they told it. */
+  isLast?: boolean
   /** Its agent has answered and only waits for its commands. */
   resting?: boolean
 }
@@ -1512,6 +1516,7 @@ export class Runner {
     // Nobody else reads it before the checks, the review and the fixes are over, or before the turn has ended.
     const isTheirs = by === 'user' || by === 'voice'
     if (isTheirs && (running.rounds || this.#store.stopOf(turn.chatId))) this.#enough?.hears(turn)
+    if (isTheirs) running.closing?.()
     return turn
   }
 
@@ -1582,13 +1587,17 @@ export class Runner {
   /**
    * The same while Vecdo has the work of a turn checked, reviewed or fixed. An agent that fixes something ends what is half
    * done first, or takes it back, so that nothing is left broken, for as long as a pause waits for a step. `goesOn`: they
-   * want something first that it has read itself, so it does that.
+   * want something first that it has read itself, so it does that as any work, also after a limit or an error, and only
+   * then nothing follows.
    */
   #endRounds(turnId: string, running: Running, itself: boolean, goesOn: boolean): void {
     const { worker } = running
     if (!worker || running.run !== worker) return void this.#cut(turnId, running)
+    if (goesOn) {
+      running.isLast = true
+      return
+    }
     running.stoppedBy = 'enough'
-    if (goesOn) return
     this.#decisions.cancel(turnId)
     const hears = itself || (worker.say?.({ id: randomUUID(), text: FINISH_HERE, attachments: [] }) ?? false)
     const until = Date.now() + (hears ? this.#pauseGraceMs : 0)
@@ -1620,6 +1629,19 @@ export class Runner {
       await Promise.race([reads, woken])
       if (running.wake === resolve) running.wake = null
     }
+  }
+
+  /**
+   * Before anybody hears that a turn is over, it is known whether the user ended the work in it. To read that may take
+   * minutes, so neither a stop or a pause of theirs waits for it, nor what they write meanwhile.
+   */
+  async #untilClosed(turn: Turn, running: Running): Promise<void> {
+    const { promise: woken, resolve } = Promise.withResolvers<void>()
+    running.wake = resolve
+    running.closing = resolve
+    await Promise.race([this.#enough?.closes(turn), woken])
+    running.closing = null
+    if (running.wake === resolve) running.wake = null
   }
 
   /**
@@ -2387,7 +2409,7 @@ export class Runner {
     const settles = () => {
       if (running.stoppedBy !== 'enough') return
       if (running.clock) clearTimeout(running.clock)
-      Object.assign(running, { stoppedBy: null, clock: null })
+      Object.assign(running, { stoppedBy: null, clock: null, isLast: false })
       end = { type: 'turn.finished' }
     }
     const changed = () => this.#changedIn(turn, { workspaceId, folders, trees })
@@ -2430,8 +2452,7 @@ export class Runner {
         // looked for once more after that, and from there on nothing waits until the turn has ended.
         await this.#decisions.settleEnv(turn)
         if (goesOn() && !isUnread()) offer = (await this.#docs?.finds(turn, changed, ready.readOnly)) ?? null
-        // Before anybody hears that it is over, it is known whether they ended the work in it.
-        if (goesOn() && !isUnread()) await this.#enough?.closes(turn)
+        if (goesOn() && !isUnread()) await this.#untilClosed(turn, running)
         if (!goesOn() || !isUnread()) break
         await keepEnv()
       }
@@ -3970,6 +3991,8 @@ export class Runner {
       // It got somewhere: errors that pass are counted anew after that. Not those of no known kind, and not all of the
       // turn, or an error that comes back after every step would be tried without end.
       if (attempt.progressed) running.tries.row = 0
+      // It has done the last that the user wanted, so nobody checks, reviews or fixes anything after it.
+      if (running.isLast && takesMessages && end.type === 'turn.finished') running.stoppedBy ??= 'enough'
       // A stopped agent often reports a failure. The stop is the real reason.
       if (running.stoppedBy) return end.type === 'turn.finished' ? end : running.stoppedBy
       // It was stopped for the one that the user chose, or could not go on before that.
@@ -4545,8 +4568,8 @@ export class Runner {
         // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later. Also
         // one after which the agent goes on because they have just ended: its next answer has only its own list.
         if (event.type === 'jobs' && event.waiting) handedUntil = await this.#delivery.note(turn, handedUntil)
-        // It has answered that the user ended the work, and what it waited for is not wanted any more either.
-        if (running.resting && !running.stoppedBy && this.#store.isAtRest(turn.chatId)) this.#cut(turn.id, running)
+        // It has answered that the user stopped the work, and what it waits for is not wanted either, or not now.
+        if (running.resting && !running.stoppedBy && this.#store.isStopped(turn.chatId)) this.#cut(turn.id, running)
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

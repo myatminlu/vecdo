@@ -76,6 +76,7 @@ import {
   endTask,
   goOnAsAsked,
   leftOf,
+  leftStopped,
   listTasks,
   needsOf,
   ONLY_KEYS,
@@ -1426,8 +1427,11 @@ class App {
       const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
       return this.#transcript.say(lines.join('\n'))
     }
-    const { cutOff, soon } = cutOffTasks(await listTasks(this.#client))
+    const { cutOff, soon, stopped } = cutOffTasks(await listTasks(this.#client))
+    const left = leftStopped(stopped, true)
+    if (left) this.#transcript.say(left)
     if (cutOff.length === 0) {
+      if (left && soon === 0) return
       const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
       return this.#transcript.say(`${what} Open a task with /tasks to go on with it now.`)
     }

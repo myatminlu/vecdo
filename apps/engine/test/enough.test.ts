@@ -29,7 +29,7 @@ const WRITERS = Object.keys(BEGIN) as Exclude<TurnBy, object>[]
 const OTHERS = WRITERS.filter((by) => !BEGIN[by])
 
 /** `until`: it takes that long. */
-type Says = Partial<Omit<EndsCheck, 'from'>> & { until?: Promise<void> }
+type Says = Partial<EndsCheck> & { until?: Promise<void> }
 
 function world() {
   const made = setup()
@@ -675,6 +675,65 @@ test('a stop that no agent has read before its turn failed is read then, where s
   expect(mayBegin(chatId)).toEqual([])
 })
 
+test('work that they ask for where they had stopped it counts also when its turn failed before anything was done', async () => {
+  const { worked, wrote, enough, says, read, after, mayBegin, handOver } = world()
+  const [first, second] = [(await worked()).chatId, (await worked('Mail')).chatId]
+  for (const chatId of [first, second]) enough().press(chatId, true)
+  handOver()
+  says.asked.push({ says: 'yes' }, { says: 'no' })
+  await after(wrote(first, 'Now add a footer'), failed('invalid'))
+  expect(mayBegin(first)).toEqual(ALL)
+  // It is known what they want, so nobody looks whether the same words stop it.
+  expect([read.asked, read.ends]).toEqual([[['Now add a footer']], []])
+  // What only asks something opens nothing, and is answered once it goes on.
+  await after(wrote(second, 'What did you change?'), failed('invalid'))
+  expect(read.asked).toHaveLength(2)
+  expect(mayBegin(second)).toEqual(['vecdo', 'resume', 'moved'])
+})
+
+test('which words stopped it, and whether a program heard them, is of those that say so and not of what came after', async () => {
+  const { worked, wrote, enough, says, ends, store } = world()
+  const stop = 'ကောင်းပြီ၊ ဒီမှာပဲ ရပ်တော့'
+  const stops = async (by: TurnBy, after: TurnBy) => {
+    const { chatId } = await worked()
+    const turn = wrote(chatId, stop, by)
+    store.addMessage(turn.id, { id: randomUUID(), text: 'thanks', about: null, attachments: [], by: after })
+    says.ends.push({ ...good, from: turn.id })
+    await enough().itself(turn)
+    await ends(turn)
+    const { how, words } = store.enoughKept(chatId) ?? {}
+    return { how, words }
+  }
+  expect(await stops('voice', 'user')).toEqual({ how: 'pause', words: stop })
+  expect(await stops('user', 'voice')).toEqual({ how: undefined, words: stop })
+})
+
+test('a pause while something runs that they let it do there is one, and no answer that left it stopped', async () => {
+  const { worked, wrote, enough, after, answers, store } = world()
+  const { chatId } = await worked()
+  const turn = wrote(chatId, 'Build more')
+  enough().stopped(turn.id)
+  await after(turn, { type: 'turn.stopped', by: 'user' })
+  const endOf = ({ id }: Turn) => store.eventsOf(id).at(-1)?.event
+  const step = wrote(chatId, 'Do that step', 'letDo')
+  enough().paused([chatId])
+  store.pauseTurn(step, 'user', true)
+  expect(endOf(step)).toEqual({ type: 'turn.paused', by: 'user', kept: 0, cut: true })
+  expect(endOf(await answers(chatId, 'What did you do?'))).toMatchObject({ type: 'turn.paused', still: 'stopped' })
+})
+
+test('an end that they take back is no stop for the next start either, where it had cut its agent off', async () => {
+  const { worked, wrote, enough, after, mayBegin, restart } = world()
+  const { chatId } = await worked()
+  const turn = wrote(chatId, 'Build more')
+  enough().press(chatId, true)
+  await after(turn, { type: 'turn.stopped', by: 'user' })
+  expect(mayBegin(chatId)).toEqual([])
+  enough().press(chatId, false)
+  await restart()
+  expect(mayBegin(chatId)).toEqual(ALL)
+})
+
 /** Where the user writes something that a limit then cuts off. */
 type Writes = (world: World, chatId: string, text: string) => Promise<Turn>
 const intoTheWork: Writes = async ({ wrote, after, store }, chatId, text) => {
@@ -785,6 +844,21 @@ test.each(CUT_OFF)('what they wrote %s counts no more once they let it go on aft
   says.ends.push({ says: 'no', how: null })
   await enough().itself(next)
   expect(read.ends.at(-1)?.words).toEqual(['Add a footer'])
+})
+
+test('no words stop Vecdo Bot itself, also where its turn waits for a limit or an agent takes them for that', async () => {
+  const made = world()
+  const { worked, wrote, answers, enough, says, ends, mayBegin, botId } = made
+  await answers(botId, 'How is the shop?')
+  says.ends.push(now)
+  await atLimit(made, botId, whileItWaits)
+  expect(mayBegin(botId)).toEqual(ALL)
+  const { chatId } = await worked()
+  const turn = wrote(chatId, 'Vecdo Bot ကို ရပ်ထား')
+  says.ends.splice(0, 1, good)
+  await enough().ofOther(turn, botId)
+  await ends(turn)
+  expect(mayBegin(botId)).toEqual(ALL)
 })
 
 test('what a limit left unread the bot hears with its next turn, and it counts for the task that they meant', async () => {
@@ -1096,6 +1170,21 @@ test('something for which it would have to go on asks them once, and it stays st
   expect(enough().note(chatId, 'resume', { text: '' })).toContain('The shop is down')
   await answers(chatId, 'Go on')
   expect(enough().note(chatId, 'user', { text: 'And more' })).toBe('')
+})
+
+test('they are asked once its agent has ended its step, because until then nothing rests that could go on', async () => {
+  const { worked, wrote, enough, says, rounds, store } = world()
+  const { chatId } = await worked()
+  const turn = wrote(chatId, 'Build more')
+  rounds.add(turn.id)
+  says.ends.push({ says: 'unsure' })
+  store.addMessage(turn.id, { id: randomUUID(), text: 'ရပြီထင်တယ်', about: null, attachments: [] })
+  enough().hears(turn)
+  await enough().read(turn.id)
+  expect(store.enoughKept(chatId)?.asks).toBeDefined()
+  expect(store.getChat(chatId).goOn).toBeUndefined()
+  store.pauseTurn(turn, 'user', false)
+  expect(store.getChat(chatId).goOn?.why).toContain('ရပြီထင်တယ်')
 })
 
 test('nobody is asked while they handed over everything: then it is one line of what is left to them', async () => {

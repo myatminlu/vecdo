@@ -29,6 +29,10 @@ interface Does {
   until?: Promise<void>
   /** Whether it takes in what it is told while it waits, and ends when Vecdo says that the work is over. */
   hears?: boolean
+  /** It has ended its answer, and waits for this command of its own. */
+  rests?: string
+  /** It breaks off in the place of an answer. */
+  fails?: 'crashed' | 'limit'
 }
 const NEVER = new Promise<void>(() => {})
 
@@ -61,6 +65,7 @@ async function world(
       const role = roleOf(input)
       const { promise: stopped, resolve: stop } = Promise.withResolvers<void>()
       const heard: string[] = []
+      const taken: string[] = []
       told.push({ role, text: input.text, heard })
       const found =
         role === 'reads'
@@ -69,12 +74,14 @@ async function world(
             ? (wants.shift() ?? says('no', 'They only thank.'))
             : plan[role]
       const it = typeof found === 'function' ? found(input) : typeof found === 'string' ? { say: found } : found
-      const { files = {}, uses = [], say = role === 'works' ? 'Done.' : 'VERDICT: OK', until, hears } = it ?? {}
+      const { files = {}, uses = [], say = role === 'works' ? 'Done.' : 'VERDICT: OK' } = it ?? {}
+      const { until, hears, rests, fails } = it ?? {}
       return {
         stop,
-        say({ text }) {
+        say({ id, text }) {
           if (!hears) return false
           heard.push(text)
+          taken.push(id)
           if (text === FINISH_HERE) stop()
           return true
         },
@@ -86,7 +93,10 @@ async function world(
           }
           for (const line of [uses].flat())
             for await (const event of does(line)(input, stopped)) if (event.type !== 'turn.finished') yield event
+          if (rests) yield { type: 'jobs', jobs: [{ id: 'job-1', title: rests, since: Date.now() }], waiting: true }
           if (until) await Promise.race([until, stopped])
+          for (const id of taken) yield { type: 'message.read', id }
+          if (fails) return yield { type: 'turn.failed', reason: fails, message: 'Pretended' }
           yield { type: 'text.delta', text: say }
           yield { type: 'turn.finished' }
         })(),
@@ -101,7 +111,7 @@ async function world(
       { claude: adapter, codex: adapter, echo: adapter, antigravity: adapter },
       {
         ...{ guard: (command: string[]) => command, secrets, goOnRetryMs: 50, startLine: { gapMs: 0 } },
-        ...{ pauseGraceMs: 2_000, checkQueue: { crowded, lookMs: 20 } },
+        ...{ pauseGraceMs: 2_000, checkQueue: { crowded, lookMs: 20 }, retryWait: () => 5 },
       },
     )
   let engine = await open()
@@ -340,6 +350,96 @@ test('one more thing that they want with the same words is still done, and nothi
     ...['check.started', 'check passed', 'review.started', 'wrote', 'read', 'ENDED', 'turn.finished'],
   ])
   expect(await now()).toMatchObject({ enough: { left: ['its review was cut off', expect.any(String)] } })
+})
+
+/** An agent fixes what a review found and has heard that the footer is the last that they want of it. */
+async function lastThing(fixes: Does) {
+  const made = await world(
+    {
+      works: ({ text }) => ({ files: { [text.includes('Write it') ? 'a.txt' : 'footer.txt']: 'x' } }),
+      reviews: { say: FOUND },
+      fixes: { ...fixes, hears: true },
+    },
+    { checks: ['true'], reads: [endsWith('No more review', { more: true })] },
+  )
+  await made.writes('Write it')
+  await made.runs('fixes')
+  await made.writes('No more review, just add the footer')
+  await made.runs('reads')
+  await settled()
+  return made
+}
+test.each([
+  ['an error', 'crashed', []],
+  ['a limit', 'limit', ['turn.failed']],
+] as const)(
+  'that one more thing is done after %s too, where an agent does it with what it fixes',
+  async (_, fails, ends) => {
+    const { opened, open } = gate()
+    const { roles, events, now } = await lastThing({ until: opened, fails })
+    open()
+    await ended(events, ends.length + 1)
+    expect(roles()).toEqual(['works', 'reviews', 'fixes', 'reads', 'works'])
+    expect(kinds(events).slice(3)).toEqual(['problems', 'wrote', 'read', ...ends, 'ENDED', 'turn.finished'])
+    expect(await now()).toMatchObject({ enough: { left: expect.any(Array) }, state: { is: 'done', what: ENDED_HERE } })
+  },
+)
+
+test('Pause holds an agent at once also while it does that one more thing with what it fixes', async () => {
+  const { roles, events, now, client, chatId } = await lastThing({ until: NEVER })
+  await client().request('pause.start', { id: randomUUID(), chatIds: [chatId] })
+  await ended(events)
+  expect(kinds(events).at(-1)).toBe('turn.paused')
+  expect(await now()).toMatchObject({ status: 'paused' })
+  expect(roles()).toHaveLength(4)
+})
+
+test('neither Stop nor what they write next waits until Vecdo has read what they said before', async () => {
+  const when = new Date(Date.now() + 48 * 60 * 60_000).toISOString().slice(0, 10)
+  const { opened, open } = gate()
+  const { told, roles, runs, events, writes, now, client } = await world(
+    {
+      works: ({ text }) =>
+        text === 'Plan it' ? { uses: tool('follow_up', { when, title: 'Look', task: 'cat README.md' }) } : {},
+    },
+    { reads: [{ until: opened, say: says('no', 'They only thank.') }, says('no'), { until: NEVER }] },
+  )
+  await writes('Plan it')
+  await ended(events)
+  // Something goes on there later, so it is read before the turn has ended.
+  await writes('Thanks')
+  await runs('reads')
+  await writes('Is it there?')
+  await runs('works', 3)
+  expect(told.at(-1)?.text).toContain('Is it there?')
+  open()
+  await ended(events, 2)
+
+  await writes('Thank you')
+  await runs('reads', roles().filter((role) => role === 'reads').length + 1)
+  const began = Date.now()
+  await client().request('turn.stop', { id: (await now()).lastTurn?.id ?? '' })
+  await ended(events, 3)
+  expect(Date.now() - began).toBeLessThan(10_000)
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.stopped', by: 'user' })
+  expect(events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))).toEqual([])
+})
+
+test('"hold on" ends also what an agent only waits for, once it has answered them', async () => {
+  const { roles, events, writes, now } = await world(
+    {
+      works: ({ text }) =>
+        text.includes('ခဏနေဦး') ? { uses: tool('user_stops_work'), rests: 'the build', until: NEVER } : {},
+    },
+    { reads: [restsWith('ခဏနေဦး')] },
+  )
+  await writes('Write it')
+  await ended(events)
+  await writes('ခဏနေဦး')
+  await ended(events, 2)
+  expect(kinds(events).at(-1)).toBe('turn.paused')
+  expect(await now()).toMatchObject({ status: 'paused', state: { is: 'paused' } })
+  expect(roles()).toEqual(['works', 'works', 'reads'])
 })
 
 test('what they asked for during a review is still done when they end the work right after it, and nothing follows', async () => {

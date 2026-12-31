@@ -3579,9 +3579,11 @@ export class Store {
     const isSaid =
       how !== undefined && (status === 'paused' || status === 'running' || (how === 'stop' && status === 'stopped'))
     const { settled, ...goOn } = asks ?? {}
+    // Not while its agent still ends its step: only what rests can go on, and a "Go on" of before that would be lost.
+    const isAsked = asks && !settled && status !== 'running' && status !== 'waiting'
     return {
       ...(isSaid ? {} : { enough: { at, left, ...(how ? { now: true as const } : {}) } }),
-      ...(asks && !settled ? { goOn: goOn as GoOn } : {}),
+      ...(isAsked ? { goOn: goOn as GoOn } : {}),
       ...(status === 'paused' && answered !== undefined && answered === turnId ? { answered: true } : {}),
     }
   }
@@ -4191,12 +4193,15 @@ export class Store {
     this.append(turn, { type: 'turn.paused', by, kept, ...(cut ? { cut } : {}), ...as })
   }
 
-  /** The words with which the user paused a turn, or that they had stopped the work there before it, which it left so. */
+  /**
+   * The words with which the user paused a turn, or that they had stopped the work there before it, which only answered
+   * them (`SaidEnough.endsAs`). One that they paused while it did something there is a pause like any other.
+   */
   #pausedAs({ id, chatId }: Pick<Turn, 'id' | 'chatId'>): Pick<PausedAs, 'said' | 'still'> {
     const stop = this.stopOf(chatId)
     if (!stop?.how || stop.more) return {}
-    if (stop.at < (this.findTurn(id)?.createdAt ?? 0)) return { still: stop.how === 'stop' ? 'stopped' : 'paused' }
-    return stop.words ? { said: stop.words } : {}
+    if (stop.answered === id) return { still: stop.how === 'stop' ? 'stopped' : 'paused' }
+    return stop.words && stop.at >= (this.findTurn(id)?.createdAt ?? 0) ? { said: stop.words } : {}
   }
 
   /** Clients hear about the decision before anything that names it. */

@@ -150,6 +150,15 @@ test('a task that is done or stops says so, but not one that the user stopped', 
   expect(changesOf(running, seen({ chats: [broken] }), prefs()).show).toHaveLength(1)
   const left = { ...broken, enough: { at: 5, left: [], now: true as const }, state: stands('paused') }
   expect(changesOf(running, seen({ chats: [left] }), prefs()).show).toEqual([])
+  // What they ask there after that is answered as anywhere, and so is said when it could not be.
+  const asked = (more: Partial<Chat>) => changesOf(running, seen({ chats: [chat(more)] }), prefs()).show
+  const later = turn({ status: 'finished', result: 'Three files.', createdAt: 6 })
+  const since = { enough: { at: 5, left: [] }, state: stands('done') }
+  expect(asked({ status: 'finished', lastTurn: later, ...since })).toMatchObject([
+    { title: 'Login page has answered', body: 'Three files.' },
+  ])
+  const unanswered = { status: 'failed' as const, lastTurn: { ...later, status: 'failed' as const, failure: limit } }
+  expect(asked({ ...unanswered, ...since })).toMatchObject([{ body: limit.message }])
   const rests = chat({ status: 'paused', lastTurn: turn({ status: 'paused', result: 'Three files.' }) })
   expect(changesOf(running, seen({ chats: [rests] }), prefs()).show).toEqual([])
   const answered = changesOf(running, seen({ chats: [{ ...rests, answered: true, state: stands('paused') }] }), prefs())

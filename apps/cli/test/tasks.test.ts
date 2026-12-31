@@ -5,6 +5,7 @@ import {
   cutOffTasks,
   endTask,
   goOnAsAsked,
+  leftStopped,
   needsOf,
   pauseTasks,
   resumeTasks,
@@ -133,9 +134,22 @@ test('going on with everything that was cut off leaves out what goes on by itsel
   const waits = { since: 0, before: 0, waitsFor: 'turn' }
   const mine = task('interrupted')
   expect(cutOffTasks([task('finished'), mine, task('interrupted', waits), task('failed', waits)])).toEqual({
-    ...{ cutOff: [mine], soon: 1 },
+    ...{ cutOff: [mine], soon: 1, stopped: [] },
   })
-  expect(cutOffTasks([])).toEqual({ cutOff: [], soon: 0 })
+  expect(cutOffTasks([])).toEqual({ cutOff: [], soon: 0, stopped: [] })
+})
+
+test('nor does it go on with one that the user stopped or ended, but says how that goes on', () => {
+  const cut = (name: string, enough?: Chat['enough']) => {
+    const task = stands(name, 'interrupted')
+    return { ...task, chat: { ...task.chat, lastTurn: { status: 'interrupted' }, enough } } as unknown as Task
+  }
+  const [mine, ended, rests] = [cut('mine'), cut('a', { at: 1, left: [] }), cut('b', { at: 1, left: [], now: true })]
+  expect(cutOffTasks([mine, ended, rests])).toEqual({ cutOff: [mine], soon: 0, stopped: [ended, rests] })
+  expect(leftStopped([])).toBeNull()
+  expect(leftStopped([ended])).toBe('Left as it is, because you stopped it: a. Go on with it: vecdo continue a')
+  expect(leftStopped([ended, rests])).toContain('a, b. Go on with it: vecdo continue <task>')
+  expect(leftStopped([ended], true)).toContain('open it with /tasks, then /continue')
 })
 
 /** A task as the engine says that it stands. */
@@ -240,14 +254,25 @@ test('"vecdo enough" ends the work of one task, says what stays as it is, and ta
   expect(await endTask(client, task, { on: true })).toBe(
     'Ended the work of login. Left as it is: The review was cut off. It goes on only when you write there what you want. Take it back: vecdo enough login undo',
   )
-  const open = engine({ 'chat.enough': {} })
-  expect(await endTask(open.client, task, { on: false, screen: true })).toBe(
-    'The work of login is open again. What was cut off does not start by itself.',
-  )
-  expect([...asked, ...open.asked]).toEqual([
-    ['chat.enough', { id: 'login', on: true }],
-    ['chat.enough', { id: 'login', on: false }],
-  ])
+  const says = async (on: boolean, now: Partial<Chat>) => {
+    const { client, asked } = engine({ 'chat.enough': {}, 'chat.list': [{ ...task.chat, ...now }] })
+    const said = await endTask(client, task, { on, screen: true })
+    return { said, asked: asked.flatMap(([method, params]) => (method === 'chat.enough' ? [params] : [])) }
+  }
+  const enough = { at: 1, left: [] }
+  expect(await says(false, { enough })).toEqual({
+    said: 'The work of login is open again. What was cut off does not start by itself.',
+    asked: [{ id: 'login', on: false }],
+  })
+  expect(await says(false, { status: 'stopped' })).toMatchObject({ asked: [{ id: 'login', on: false }] })
+  // Where nothing was ended, nothing is taken back.
+  expect(await says(false, {})).toEqual({ said: 'The work of login is open already.', asked: [] })
+  // To the question whether it goes on it is the other answer, which the terminal recommends there.
+  expect(await says(true, { enough, goOn: { why: 'The checks of #12 failed.', at: 7 } })).toEqual({
+    said: 'login stays as it is. It goes on only when you write there what you want.',
+    asked: [{ id: 'login', on: true, asked: 7 }],
+  })
+  expect(asked.at(-1)).toEqual(['chat.enough', { id: 'login', on: true }])
 })
 
 test('"vecdo continue" goes on with what was stopped as the question about it says', async () => {

@@ -7,6 +7,10 @@ import type { Task } from './plan.ts'
 // `pause.resume`); this only reads what it says. What the user paused by itself goes on only by its name, as they asked on
 // 2026-12-31: "Resume all" leaves it, and the banner says so before it is pressed.
 
+/** Paused, and not ended for good since: a button for all of them lets nothing go on that they are done with. */
+const isResting = ({ status, enough }: Pick<Chat, 'status' | 'enough'>) =>
+  status === 'paused' && (enough === undefined || enough.now === true)
+
 /** Until the engine has said what is paused. */
 export const NO_PAUSE: PauseState = { all: null, pausing: [], kept: 0 }
 
@@ -45,7 +49,7 @@ export function pauseView(
 ): PauseView {
   const live = tasks.filter(({ workspace }) => workspace.archivedAt === null)
   const pausing = live.filter(({ chat }) => pause.pausing.includes(chat.id) && isWorking(chat))
-  const paused = live.filter(({ workspace, chat }) => chat.status === 'paused' && !withBot.has(workspace.id))
+  const paused = live.filter(({ workspace, chat }) => isResting(chat) && !withBot.has(workspace.id))
   // Tasks that were paused one by one before "Pause all" are paused since then, not since "Pause all".
   const times = [
     ...paused.flatMap(({ chat }) => chat.lastTurn?.endedAt ?? []),
@@ -76,15 +80,19 @@ export interface ResumeButton {
   tasks: Task[]
 }
 
+/** Whether it is "Resume all", which leaves what the user had paused by itself: something else is paused, or all is held. */
+const isForAll = ({ paused, own, held }: Pick<PauseView, 'paused' | 'own' | 'held'>) =>
+  held || own.length < paused.length
+
 /**
- * What that button does. After "Pause all" it ends that, and leaves what the user had paused by itself. Without it they
- * paused each of them themselves, so it lets go on by name exactly those that the banner counts.
+ * What that button does. Only where they paused each of these themselves, it lets go on by name exactly those that the
+ * banner counts. What an account that they paused took along does not go on by its name with that very account.
  */
-export function resumeButton({ paused, own, held }: PauseView): ResumeButton {
-  if (held)
+export function resumeButton(view: PauseView): ResumeButton {
+  const { paused, own } = view
+  if (isForAll(view))
     return { words: RESUME_ALL, counted: false, chatIds: null, tasks: paused.filter((task) => !own.includes(task)) }
-  const chatIds = paused.map(({ chat }) => chat.id)
-  return { words: 'Resume', counted: paused.length > 1, chatIds, tasks: paused }
+  return { words: 'Resume', counted: own.length > 1, chatIds: own.map(({ chat }) => chat.id), tasks: own }
 }
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -106,14 +114,15 @@ export function pausedWords({ paused, since }: PauseView): string {
  * The banner: what is paused, in strong words, and what follows from it, like "since 2:02 pm · follow-ups and
  * automations are held too · 1 question is kept".
  */
-export function bannerWords({ paused, own, since, held, kept }: PauseView): { strong: string; rest: string } {
+export function bannerWords(view: PauseView): { strong: string; rest: string } {
+  const { paused, own, since, held, kept } = view
   const strong = paused.length > 0 ? `${count(paused.length, 'task')} paused` : 'Paused'
   const rest = [
     since === null ? '' : `since ${timeOfDay(since)}`,
     held ? 'follow-ups and automations are held too' : 'their follow-ups are held too',
     kept === 0 ? '' : kept === 1 ? '1 question is kept' : `${kept} questions are kept`,
     // Only while the button beside it leaves them.
-    !held || own.length === 0
+    !isForAll(view) || own.length === 0
       ? ''
       : own.length === 1
         ? 'the one you paused by itself stays so'

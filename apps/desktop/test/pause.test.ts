@@ -109,7 +109,7 @@ test('what works can be paused, and what is paused says since when and what is h
     rest: 'since 2:02 pm · follow-ups and automations are held too · 1 question is kept',
   })
   // Only some were paused: nothing else is held, and the time is that of the first.
-  const some = pauseView([one, done], { all: null, pausing: [], kept: 2 })
+  const some = pauseView([one, done], { all: null, pausing: [], kept: 2, own: [one.chat.id] })
   expect(some.since).toBe(AT + 5_000)
   expect(bannerWords(some)).toEqual({
     strong: '1 task paused',
@@ -143,6 +143,16 @@ test('what works can be paused, and what is paused says since when and what is h
     ...{ words: 'Resume', counted: true, chatIds: [one.chat.id, two.chat.id], tasks: [one, two] },
   })
   expect(resumeButton(some)).toMatchObject({ words: 'Resume', counted: false, chatIds: [one.chat.id] })
+  // One that an account took along when they paused that is not named: by its name it would go on with that account.
+  const mixed = pauseView([one, two], { all: null, pausing: [], kept: 0, own: [one.chat.id] })
+  expect(resumeButton(mixed)).toEqual({ words: 'Resume all', counted: false, chatIds: null, tasks: [two] })
+  expect(bannerWords(mixed).rest).toBe(
+    'since 2:02 pm · their follow-ups are held too · the one you paused by itself stays so',
+  )
+  // One whose work they ended since is no more to go on with, but one that only rests is.
+  const over = { ...one, chat: { ...one.chat, enough: { at: AT, left: [] } } }
+  const rests = { ...two, chat: { ...two.chat, enough: { at: AT, left: [], now: true as const } } }
+  expect(pauseView([over, rests], NO_PAUSE).paused).toEqual([rests])
   // An archived task is not counted.
   const archived = { ...one, workspace: { ...one.workspace, archivedAt: 1 } }
   expect(pauseView([archived], NO_PAUSE).paused).toEqual([])

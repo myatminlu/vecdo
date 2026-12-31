@@ -12,6 +12,7 @@ import { ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { terminalSigner } from '../../engine/src/device-key.ts'
 import { startEngine } from '../../engine/src/engine.ts'
+import { ASKED_INSTRUCTIONS } from '../../engine/src/vecdo-bot-words.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { openApp } from '../src/ui/app.ts'
 import { FakeTerminal } from './screen.ts'
@@ -59,10 +60,31 @@ function fakeClaude(): ClaudeAdapter {
   return new ClaudeAdapter({ guard: (words) => words, ...folders, command })
 }
 
+/**
+ * The echo agent. Where Vecdo has it read whether the user asks for more in work that they had stopped, it says at once
+ * that they do not: it would repeat all that it reads there, which is much longer than what they wrote.
+ */
+function parrot(delayMs: number): AgentAdapter {
+  const echo = echoAdapter({ delayMs })
+  return {
+    ...echo,
+    run(input) {
+      if (input.instructions !== ASKED_INSTRUCTIONS) return echo.run(input)
+      return {
+        stop() {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: JSON.stringify({ says: 'no', why: 'They ask for no work.' }) }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+}
+
 async function setup({
   delayMs = 0,
   accounts = ['Parrot', 'Magpie'],
-  claude = echoAdapter({ delayMs }) as AgentAdapter,
+  claude = parrot(delayMs),
   crowded = (): boolean => false,
   startLine = {} as { gapMs?: number },
 } = {}) {
@@ -75,7 +97,7 @@ async function setup({
   git('add', '-A')
   git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First')
 
-  const echo = echoAdapter({ delayMs })
+  const echo = parrot(delayMs)
   const secrets = {
     save: async () => {},
     remove: async () => {},

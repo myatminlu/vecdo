@@ -74,6 +74,7 @@ import {
   endTask,
   findTask,
   goOnAsAsked,
+  leftStopped,
   listTasks,
   needsOf,
   pauseTasks,
@@ -453,10 +454,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       return run(client, accounts, chat, workspace, turn)
     }
     // Not those that go on by themselves, one after the other: all of them at once would slow the computer down.
-    const { cutOff, soon } = cutOffTasks(await listTasks(client))
+    const { cutOff, soon, stopped } = cutOffTasks(await listTasks(client))
+    const left = leftStopped(stopped)
+    if (left) console.log(left)
     if (cutOff.length === 0) {
       const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
-      return console.log(`${what} To go on with a task now: vecdo continue <task>`)
+      return left && soon === 0 ? undefined : console.log(`${what} To go on with a task now: vecdo continue <task>`)
     }
     for (const { chat, workspace } of cutOff) {
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
