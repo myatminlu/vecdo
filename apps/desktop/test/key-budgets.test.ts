@@ -579,7 +579,7 @@ test('the user ticks API keys for the tasks of Vecdo Bot like logins, but none t
   expect(holder.querySelector(`[id="bot-${key.id}"]`)).toBeNull()
   const byItself = () =>
     holder.querySelector(
-      '[role="switch"][aria-label="Use a key by itself when no account is left"]',
+      '[role="switch"][aria-label="Use an API key by itself when no account is left"]',
     ) as HTMLButtonElement
   // What the switch does and may cost is read after its name.
   const costs = () => document.getElementById(byItself().getAttribute('aria-describedby') ?? '')?.textContent

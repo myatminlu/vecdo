@@ -278,7 +278,7 @@ export function VecdoBotPage({
                 />
               ))}
               <SettingsRow
-                name="Use a key by itself when no account is left"
+                name="Use an API key by itself when no account is left"
                 wrap
                 detail={
                   <span id="bot-keys-cost">
@@ -294,7 +294,7 @@ export function VecdoBotPage({
                 control={
                   <Toggle
                     on={own.keysAtLimit ?? false}
-                    label="Use a key by itself when no account is left"
+                    label="Use an API key by itself when no account is left"
                     about="bot-keys-cost"
                     disabled={tickedKeys === 0 && !own.keysAtLimit}
                     onChange={(keysAtLimit) => void change({ keysAtLimit })}
