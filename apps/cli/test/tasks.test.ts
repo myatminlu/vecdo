@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import type { Account, Chat, Family, Model, TaskState } from '@vecdo/protocol'
+import { type Account, type Chat, type Family, goesOnAt, type Model, type TaskState } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { cutOffTasks, inSight, needsOf, standsNow, startingFamilies, startWith, type Task } from '../src/tasks.ts'
+import {
+  cutOffTasks,
+  inSight,
+  needsOf,
+  resumeTasks,
+  standsNow,
+  startingFamilies,
+  startWith,
+  type Task,
+} from '../src/tasks.ts'
 
 /** A login that is signed in, with this much left of its plan. */
 function login(label: string, left: number, family: Family = 'claude'): Account {
@@ -199,4 +208,30 @@ test('what the user hid is out of the lists until it needs them for something ne
   const cut = { ...hidden(stands('cut off', 'interrupted')) }
   const ended = { ...cut, chat: { ...cut.chat, lastTurn: { status: 'interrupted' } as Chat['lastTurn'] } }
   expect(cutOffTasks([ended]).cutOff).toEqual([ended])
+})
+
+test('going on with paused tasks says which of them wait first, for what and until when', async () => {
+  const until = Date.now() + 3 * 60 * 60_000
+  const pause = { all: null, pausing: [], kept: 0 }
+  const answer = {
+    ...{ pause, offline: false, keys: [], resumed: ['shop', 'mail', 'pay'], workOn: ['map'] },
+    waits: [
+      { chatId: 'mail', title: 'Mail', reason: 'limit', why: 'Saya is at its limit', until },
+      { chatId: 'pay', title: 'Pay', reason: 'card', why: 'It waits for your answer' },
+    ],
+    failed: [{ chatId: 'blog', title: 'Blog', why: 'Its account was removed' }],
+  }
+  const lines = async (of: object) => {
+    const request = async (method: string) =>
+      method === 'pause.get' ? pause : method === 'pause.resume' ? { ...answer, ...of } : []
+    return resumeTasks({ request } as never, null, { anyway: false, keys: false })
+  }
+  expect(await lines({})).toEqual([
+    'Going on: map, shop.',
+    `Mail goes on later: Saya is at its limit. ${goesOnAt(until)}`,
+    'Pay goes on later: It waits for your answer.',
+    'Blog could not go on: Its account was removed',
+  ])
+  // An engine from before it says neither.
+  expect(await lines({ waits: undefined, workOn: undefined, failed: [] })).toEqual(['Going on: shop, mail, pay.'])
 })
