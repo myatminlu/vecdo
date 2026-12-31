@@ -128,8 +128,8 @@ export function AutomationsPage({
           <div className={styles.note}>
             <Icon src={iconClock} />
             <p className={styles.noteText}>
-              Automations run while Vecdo runs. Turn on <b>Start when you log in</b>, so that they also run after your
-              computer restarts.
+              Automations run while Vecdo runs. Turn on <b>Start with your computer</b>, so that they also run after a
+              restart.
             </p>
             <Button look="secondary" onClick={() => void act(startAtLogin(true))}>
               Turn on

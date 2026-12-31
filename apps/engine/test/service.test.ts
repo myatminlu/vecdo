@@ -58,7 +58,7 @@ test('macOS: it is set up and taken out with launchctl, in a home of the test', 
   // On Windows the app does it, and a terminal is told where.
   const windows = hostService(program, { home, platform: 'win32' })
   expect(windows.get()).toEqual({ supported: false, on: false })
-  await expect(windows.set(true)).rejects.toThrow('Settings › General › Start when you log in')
+  await expect(windows.set(true)).rejects.toThrow('Settings › General › Start with your computer')
 })
 
 test('the app and the terminal ask the engine whether it starts with the session, and change it', async () => {
