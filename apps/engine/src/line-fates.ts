@@ -14,10 +14,10 @@ import { CHANGED_GIT, type Concern, NOT_READ, TOO_DEEP, TOO_LONG, UNREADABLE } f
 // Each model is wrong once in a while, but two of them seldom about the same line. So what one of them says changes nothing
 // alone: a second one reads the line too, at the same time, and only what both say counts.
 //
-// It is read only where that can spare a question: where the user would be asked or a step be left out, and all that it
-// runs can be shown. And before they are asked about what nobody can tell, or about what the policy finds and no reader
-// sees, its agent writes the line once more in plainer words. What it writes then is read in any case, so that no word of
-// why helps anybody past the policy.
+// It is read only where that can spare a question, or say what is asked: where the user would be asked, or a step be left
+// out. And before they are asked about what nobody can tell, or about what the policy finds and the readers do not, its
+// agent writes the line once more in plainer words. So a question that comes at once is one that both of them would ask
+// too. What the agent writes then is read in any case, so that no word of why helps anybody past the policy.
 //
 // Of a script that runs on another computer the policy says two things: that something changes there, and that it cannot
 // read it, so that it may delete data. Of the first no reader takes anything away. The second is only a doubt, and where
@@ -42,8 +42,11 @@ export type Say =
    * `way`: it only may do that, so written more plainly it may need nobody.
    */
   | (IsTheirs & { what: string; finds: Does[] })
-  /** The reader cannot tell, so it changes nothing. `why`: for its agent. `away`: nobody could read it, however it is written. */
-  | { does: 'untold'; why: string; away?: true }
+  /**
+   * The reader cannot tell, so it changes nothing. `why`: for its agent. `what`: what it makes of it all the same, for
+   * whoever decides. `away`: nobody could read it, however it is written.
+   */
+  | { does: 'untold'; why: string; what?: string; away?: true }
 
 /** All that a reader may name, the worst first: that something there is deleted before that something changes there. */
 const ORDER = Object.keys(DOES).flatMap((does) =>
@@ -97,9 +100,10 @@ export function sayOf(reading: Reading | null, seen: Pick<LineFiles, 'whole' | '
   const [first] = finds
   const its = first && theirsHere(first, where)
   if (its) return { ...critical(its[0], its[1], reading.sure ? undefined : 'plain'), what: reading.what, finds }
+  const what = reading.what === '' ? {} : { what: reading.what }
   if (named.includes('unseen') || !reading.sure || named.some((does) => isUnasked(does, where.asks)))
-    return { does: 'untold', why: reading.what || 'Vecdo cannot tell what it does' }
-  return seen.whole ? { does: 'runs' } : notShown
+    return { does: 'untold', why: reading.what || 'Vecdo cannot tell what it does', ...what }
+  return seen.whole ? { does: 'runs' } : { ...notShown, ...what }
 }
 
 /** The titles by which the policy says no more than that it cannot read something. */
@@ -153,11 +157,21 @@ export function needOf(open: readonly Concern[]): Need {
 
 /**
  * Whether a line is given to the readers. Not where nobody is asked: of 1,500 lines of a real computer they took more for
- * the user's than were, and each line would wait for them. Nor one that cannot be shown whole, which they cannot let run.
- * `isNew`: its agent wrote it because it was told to write another one more plainly (`plainer`).
+ * the user's than were, and each line would wait for them. One that cannot be shown whole they cannot let run, so its
+ * agent hears that without them. But they say what they see of it, where it is decided as it stands, and where they may
+ * find the same as the policy: then nobody has to write anew what stays the user's however it is written.
+ *
+ * `isNew`: its agent wrote it because it was told to write another one more plainly (`plainer`). `isLast`: it is not told
+ * so of this one.
  */
-export const isRead = (open: readonly Concern[], { whole }: Pick<LineFiles, 'whole'>, isNew: boolean): boolean =>
-  isNew || (whole && needOf(open) !== 'watches')
+export function isRead(
+  open: readonly Concern[],
+  { whole }: Pick<LineFiles, 'whole'>,
+  { isNew, isLast }: { isNew: boolean; isLast: boolean },
+): boolean {
+  const need = needOf(open)
+  return isNew || (need !== 'watches' && (whole || isLast || need === 'words'))
+}
 
 /** What two readers make of a line. Where they do not say the same, nobody can tell what it does. */
 export function ofBoth(first: Say, second: Say): Say {
@@ -165,11 +179,17 @@ export function ofBoth(first: Say, second: Say): Say {
   const finds = both.filter((say) => say.does === 'critical')
   const untold = both.filter((say) => say.does === 'untold')
   if (finds.length + untold.length === 0) return first
-  // The worse of what they find is what the user has to hear.
+  // The worse of what they find is what the user has to hear, and it is sure only where both of them are.
   const [worst] = finds.toSorted((a, b) => rankOf(a) - rankOf(b))
-  if (worst && finds.length === both.length) return worst
+  if (worst && finds.length === both.length) {
+    const way = finds.find((find) => find.way)?.way
+    return way ? { ...worst, way } : worst
+  }
   const [one] = finds
-  if (one) return { does: 'untold', why: one.what || 'Two who read it do not say the same of it' }
+  if (one)
+    return one.what === ''
+      ? { does: 'untold', why: 'Two who read it do not say the same of it' }
+      : { does: 'untold', why: one.what, what: one.what }
   // What its agent can do something about, before that somebody was away.
   return untold.find((say) => !say.away) ?? untold[0] ?? first
 }
@@ -186,10 +206,16 @@ export type LineFate =
    * exactly, where Vecdo knows that.
    */
   | { does: 'plainer'; why: string; write?: string }
-  /** As without a reader: a question or a step that is left out, and where nobody is asked it runs. */
-  | { does: 'asBefore' }
+  /**
+   * As without a reader: a question or a step that is left out, and where nobody is asked it runs. `what`: what they made
+   * of it, in a sentence for whoever decides.
+   */
+  | { does: 'asBefore'; what?: string }
 
 const AS_BEFORE: LineFate = { does: 'asBefore' }
+
+const asBefore = (say: Say): LineFate =>
+  say.does === 'runs' || !say.what ? AS_BEFORE : { does: 'asBefore', what: say.what }
 
 /** Why an agent writes a script for another computer as commands of the line, which the policy knows by their names. */
 const ONLY_LOOKS =
@@ -220,15 +246,22 @@ export function together(open: readonly Concern[], say: Say, told: boolean): Lin
   if (need === 'watches') return say.does === 'critical' ? say : AS_BEFORE
   if (need === 'words') {
     // The rules of the policy go by words, which also stand in a text that nothing runs. No reader lets it run by that.
-    if (say.does !== 'runs' || told) return AS_BEFORE
+    const why = say.does === 'runs' ? NONE_OF_THAT : unclearIn(say)
     const titles = [...new Set(open.map(({ title }) => title))].join(' ')
-    return { does: 'plainer', why: `By its words Vecdo takes it for this: ${titles} Who read it found none of that` }
+    if (why !== null && !told) return { does: 'plainer', why: `By its words Vecdo takes it for this: ${titles} ${why}` }
+    return asBefore(say)
   }
   if (say.does === 'runs') return need === 'opens' ? say : AS_BEFORE
-  const why = say.does === 'untold' ? (say.away ? null : say.why) : say.way === 'plain' ? say.what : null
+  const why = unclearIn(say)
   if (why !== null && !told) return { does: 'plainer', why }
-  return say.does === 'critical' ? say : AS_BEFORE
+  return say.does === 'critical' ? say : asBefore(say)
 }
+
+const NONE_OF_THAT = 'Who read it found none of that'
+
+/** Why nobody can tell what a line does, where its agent can do something about it. */
+const unclearIn = (say: Exclude<Say, { does: 'runs' }>): string | null =>
+  say.does === 'untold' ? (say.away ? null : say.why) : say.way === 'plain' ? say.what : null
 
 /**
  * What the agent is told that writes a line once more. Its line has not run, and nobody was asked. `there`: something of

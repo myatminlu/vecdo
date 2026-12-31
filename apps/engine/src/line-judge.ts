@@ -29,8 +29,13 @@ import type { Concern } from './policy.ts'
 
 /** How many lines of an agent are read after it was told to write one more plainly, but for those that only look. */
 const READ_AFTER = 3
-/** How often it is told so before that many went by in between. After that a line is decided as it stands. */
-const MOST_TOLD = 2
+/**
+ * How often it is told so in a row, with none of these lines in between that needed nobody, and how often in ten minutes,
+ * so that nobody tries one way after the other without an end. After that a line is decided as it stands. By the lines of
+ * 11 days on a real computer that is one of 200 of those that nobody could tell.
+ */
+const MOST_TOLD = { inARow: 2, lately: 15 } as const
+const LATELY_MS = 10 * 60_000
 /** Of how many turns it is kept what their agents were told. The oldest goes first. */
 const TURNS = 500
 
@@ -67,8 +72,10 @@ export interface LineVerdict {
 interface Told {
   /** The lines that it was to write more plainly. */
   lines: Set<string>
-  /** How often, without `READ_AFTER` lines in between. */
-  times: number
+  /** How often in a row (`MOST_TOLD`). */
+  inARow: number
+  /** When, the last one last. */
+  when: number[]
   /** How many of its next lines are read in any case. */
   next: number
 }
@@ -76,12 +83,14 @@ interface Told {
 export class LineJudge<By extends ReadsWith = ReadsWith> {
   readonly #reader: Pick<LineReader<By>, 'read' | 'isAway'>
   readonly #own: Own | null
+  readonly #now: () => number
   readonly #told = new Map<string, Told>()
 
   /** `own`: without it nothing counts as made by the turn itself. */
-  constructor(reader: Pick<LineReader<By>, 'read' | 'isAway'>, own: Own | null = null) {
+  constructor(reader: Pick<LineReader<By>, 'read' | 'isAway'>, own: Own | null = null, now: () => number = Date.now) {
     this.#reader = reader
     this.#own = own
+    this.#now = now
   }
 
   /** Forgets a turn that is over. */
@@ -96,12 +105,15 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
     const place = { ...given.place, copyOf: (host: string, path: string) => own?.copyOf(turn, host, path) ?? null }
     const told = this.#told.get(turn)
     const isNew = told !== undefined && told.next > 0 && !told.lines.has(line)
-    const wasTold = told !== undefined && (told.lines.has(line) || told.times >= MOST_TOLD)
+    const isLast = told !== undefined && (told.lines.has(line) || this.#isEnough(told))
     const need = needOf(open)
     const looks = onlyLooks(line, place.shell)
     if (need === 'watches' && (!isNew || looks)) return AS_BEFORE
     const takes = open.length > 0 && open.every(isOnServer) ? own?.takes(turn, line) : null
-    if (takes === 'own') return { fate: { does: 'runs' }, there: true, still: () => own?.takes(turn, line) === 'own' }
+    if (takes === 'own') {
+      if (told) told.inARow = 0
+      return { fate: { does: 'runs' }, there: true, still: () => own?.takes(turn, line) === 'own' }
+    }
     // How to write it is known here, so it needs only one more try, however often others were told so.
     if (takes && !told?.lines.has(line)) {
       this.#tells(turn, line)
@@ -122,14 +134,23 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
     }
     if (isPlain && seen.whole) return { fate: { does: 'runs' }, there, still }
     if (isAway) return AS_BEFORE
-    const { say, readings } = isRead(open, seen, isNew)
+    const { say, readings } = isRead(open, seen, { isNew, isLast })
       ? await this.#both({ ...given, place }, seen)
       : { say: sayOf(null, seen, where), readings: [] }
-    const less = seen.whole && readings.length > 0 ? lessOf(open, readings, wasTold) : null
-    const fate = less ?? together(open, say, wasTold)
+    const less = seen.whole && readings.length > 0 ? lessOf(open, readings, isLast) : null
+    const fate = less ?? together(open, say, isLast)
     if (fate.does === 'plainer') this.#tells(turn, line)
-    else if (told && isNew && --told.next === 0) told.times = 0
+    else if (told && isNew) {
+      const needsNobody = fate.does === 'runs' || (fate.does === 'asBefore' && need === 'watches')
+      if (--told.next === 0 || needsNobody) told.inARow = 0
+    }
     return { fate, there, still }
+  }
+
+  /** Whether its agent was told so often that a line is decided as it stands. */
+  #isEnough({ inARow, when }: Told): boolean {
+    const since = this.#now() - LATELY_MS
+    return inARow >= MOST_TOLD.inARow || when.filter((at) => at > since).length >= MOST_TOLD.lately
   }
 
   /** What two readers make of it, who read it at the same time and hear nothing of each other. */
@@ -148,9 +169,10 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
   }
 
   #tells(turn: string, line: string): void {
-    const told = this.#told.get(turn) ?? { lines: new Set(), times: 0, next: 0 }
+    const told: Told = this.#told.get(turn) ?? { lines: new Set(), inARow: 0, when: [], next: 0 }
     told.lines.add(line)
-    told.times++
+    told.inARow++
+    told.when = [...told.when, this.#now()].slice(-MOST_TOLD.lately)
     told.next = READ_AFTER
     this.#told.delete(turn)
     this.#told.set(turn, told)

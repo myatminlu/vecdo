@@ -38,7 +38,7 @@ function judge(first: Says = NOTHING, second: Says = first) {
     now: () => clock,
   })
   const own = new OwnThere(() => clock)
-  const judges = new LineJudge(reader, own)
+  const judges = new LineJudge(reader, own, () => clock)
   /** Asked as in a chat of This computer, by what the policy finds, or by `open`. */
   const of = (line: string, more: Partial<LineToJudge<(typeof by)[number]>> = {}) =>
     judges.judge({
@@ -98,8 +98,9 @@ posix(
       does: 'plainer',
       why: 'Vecdo could not see all that it runs: The folder of the task: what its settings start',
     })
-    expect(await fate(evil.of('git status'))).toEqual(AS_BEFORE)
     expect(evil.asked).toEqual([])
+    // Whoever decides it reads what they made of the line, which they could not let run.
+    expect(await fate(evil.of('git status'))).toEqual({ does: 'asBefore', what: 'It does something.' })
   },
 )
 
@@ -112,8 +113,8 @@ posix('what both find is the owner’s, and what one finds is written more plain
   ] as const) {
     const { of } = judge(first, second)
     expect(await fate(of(READ))).toEqual({ does: 'plainer', why: 'It deploys the shop.' })
-    // The same line again is decided as it stands.
-    expect(await fate(of(READ))).toEqual(AS_BEFORE)
+    // The same line again is decided as it stands, by somebody who reads what one of them found.
+    expect(await fate(of(READ))).toEqual({ does: 'asBefore', what: 'It deploys the shop.' })
   }
 })
 
@@ -127,6 +128,40 @@ posix('what the policy finds no reader lets run, whatever they say and however i
       }
   }
 })
+
+posix(
+  'what the policy finds is asked at once where both find it too, and is written more plainly where not',
+  async () => {
+    const merges = { does: ['shared'], what: 'It merges pull request 3.' }
+    const said = async (first: Says, second: Says) => fate(judge(first, second).of(READ, { open: MERGE }))
+    expect(await said(merges, merges)).toEqual({ does: 'asBefore', what: 'It merges pull request 3.' })
+    for (const [first, second] of [
+      [merges, NOTHING],
+      [NOTHING, merges],
+      [merges, { does: ['unseen'], what: 'It runs what nobody sees.' }],
+      [NOTHING, NOTHING],
+    ] satisfies [Says, Says][])
+      expect(await said(first, second)).toMatchObject({
+        does: 'plainer',
+        why: expect.stringContaining(`By its words Vecdo takes it for this: ${MERGE_PULL} `),
+      })
+    // Also of what cannot be shown whole they may find the same, and then nobody writes it anew for nothing.
+    const line = '$TOOL gone.sh'
+    expect(await fate(judge(merges).of(line, { open: MERGE }))).toEqual({
+      does: 'asBefore',
+      what: 'It merges pull request 3.',
+    })
+    // The same line again is decided as it stands.
+    const { of } = judge({ what: '' })
+    expect(await fate(of(line, { open: MERGE }))).toEqual({
+      does: 'plainer',
+      why: `By its words Vecdo takes it for this: ${MERGE_PULL} Vecdo could not see all that it runs: gone.sh: it is not there now`,
+    })
+    expect(await fate(of(line, { open: MERGE }))).toEqual(AS_BEFORE)
+    // Where nobody could read it, nobody is told to write it anew.
+    expect(await said(null, null)).toEqual(AS_BEFORE)
+  },
+)
 
 posix(
   'what its agent writes after that is read in any case, also where the policy finds nothing any more',
@@ -146,8 +181,10 @@ posix(
   },
 )
 
+const UNSEEN = { does: ['unseen'], what: 'It runs what nobody sees.' }
+
 posix('it is told so twice in a row at most, and anew after some lines or in the next turn', async () => {
-  const { of, judges } = judge({ does: ['unseen'], what: 'It runs what nobody sees.' })
+  const { of, judges } = judge(UNSEEN)
   const lines = Array.from({ length: 8 }, (_, n) => `$TOOL go.sh ${n}`)
   const does = async (n: number) => (await fate(of(lines[n] ?? ''))).does
   expect([await does(0), await does(1), await does(2), await does(3)]).toEqual([
@@ -157,6 +194,31 @@ posix('it is told so twice in a row at most, and anew after some lines or in the
   expect([await does(4), await does(5), await does(6)]).toEqual(['asBefore', 'plainer', 'plainer'])
   judges.ends('one')
   expect([await does(0), await does(7), await does(2)]).toEqual(['plainer', 'plainer', 'asBefore'])
+})
+
+posix('a line in between that needed nobody begins the row anew, but not for ever', async () => {
+  const { of, says, later } = judge()
+  const does = async (line: string, both: Says) => {
+    says.sonnet = says.opus = both
+    return (await fate(of(line))).does
+  }
+  let n = 0
+  const unseen = () => does(`$TOOL go.sh ${n++}`, UNSEEN)
+  const runs = () => does(`$TOOL go.sh ${n++}`, NOTHING)
+  // Each time its agent wrote it more plainly after that, in one of the ways that needs nobody.
+  for (let times = 0; times < 6; times++) {
+    expect([times, await unseen()]).toEqual([times, 'plainer'])
+    expect([times, await runs()]).toEqual([times, 'runs'])
+    expect([times, await unseen()]).toEqual([times, 'plainer'])
+    expect([times, await does(`touch ${n++}`, NOTHING)]).toEqual([times, 'asBefore'])
+  }
+  // Only looking is none of them, and neither is one that the user has to decide.
+  expect([await unseen(), await does('ls -la', NOTHING), await unseen()]).toEqual(['plainer', 'asBefore', 'plainer'])
+  expect([await unseen(), await does('$TOOL go.sh', { does: ['secret'] })]).toEqual(['asBefore', 'critical'])
+  // One more in ten minutes, and then it is decided as it stands, whatever ran in between.
+  expect([await runs(), await unseen(), await runs(), await unseen()]).toEqual(['runs', 'plainer', 'runs', 'asBefore'])
+  later(10 * 60_000)
+  expect(await unseen()).toBe('plainer')
 })
 
 posix('where nobody can read, all is at once as before, and nobody is told to write anything', async () => {
@@ -175,14 +237,18 @@ posix('where nobody can read, all is at once as before, and nobody is told to wr
   expect(await fate(of(READ))).toEqual(RUNS)
 })
 
-posix('a script that nobody can be shown is no reason to ask a model', async () => {
-  const { of, asked } = judge()
+posix('a script that nobody can be shown is no reason to ask a model, until somebody has to decide it', async () => {
+  const { of, asked } = judge(UNSEEN)
   expect(await fate(of('$TOOL gone.sh'))).toEqual({
     does: 'plainer',
     why: 'Vecdo could not see all that it runs: gone.sh: it is not there now',
   })
-  expect(await fate(of('$TOOL gone.sh'))).toEqual(AS_BEFORE)
   expect(asked).toEqual([])
+  expect(await fate(of('$TOOL gone.sh'))).toEqual({ does: 'asBefore', what: 'It runs what nobody sees.' })
+  expect(asked.length).toBe(2)
+  // Whatever they say of it then, it does not run by that.
+  const nothing = judge()
+  for (const n of [1, 2, 3]) expect([n, (await fate(nothing.of('$TOOL gone.sh'))).does]).not.toEqual([n, 'runs'])
 })
 
 const THERE: Concern = { category: 'deploy', title: 'Run this on another computer?' }
@@ -252,11 +318,11 @@ posix('beside such a script nothing else may stand that reaches a server in its 
 posix(
   'what the turn made on a server goes without a model and without a question, and nothing that is called alike',
   async () => {
-    const { cwd, own, of, asked } = judge(CHANGES)
+    const { cwd, own, of, says, asked } = judge(CHANGES)
     const id = 'a1b2c3d4e5f6'.repeat(6).slice(0, 64)
     const open = [THERE]
     // Before it is made, and by a line of which more is asked, it is as without it.
-    expect(await fate(of(`ssh shop-1 docker rm -f ${id}`, { open, turn: 'none' }))).toEqual(AS_BEFORE)
+    expect(await fate(of(`ssh shop-1 docker rm -f ${id}`, { open, turn: 'none' }))).toMatchObject(AS_BEFORE)
     own.begins('one', 'a', { line: 'ssh shop-1 docker run -d --name try-1 redis:8', folder: cwd, asked: true })
     own.ended('one', 'a', true, `${id}\n`)
     const byName = await of('ssh shop-1 docker rm -f try-1', { open })
@@ -266,10 +332,16 @@ posix(
     for (const n of [1, 2]) await of(`$TOOL gone-${n}.sh`)
     expect(await fate(of('ssh shop-1 docker stop try-1', { open }))).toMatchObject({ does: 'plainer' })
     // The same name again is decided as it stands.
-    expect(await fate(of('ssh shop-1 docker rm -f try-1', { open }))).toEqual(AS_BEFORE)
+    expect(await fate(of('ssh shop-1 docker rm -f try-1', { open }))).toMatchObject(AS_BEFORE)
+    says.sonnet = says.opus = UNSEEN
+    expect((await fate(of('$TOOL gone-3.sh'))).does).toBe('asBefore')
     asked.length = 0
     const { fate: goes, still } = await of(write, { open })
-    expect([goes, still()]).toEqual([RUNS, true])
+    expect([goes, still(), asked]).toEqual([RUNS, true, []])
+    // It went as its agent was told to write it, so another line may be written anew again.
+    expect((await fate(of('$TOOL gone-4.sh'))).does).toBe('plainer')
+    says.sonnet = says.opus = CHANGES
+    asked.length = 0
     expect(await fate(of(write, { open: [...open, ...MERGE] }))).not.toEqual(RUNS)
     // Once the turn changed something else there, that container may be what people use.
     own.begins('one', 'b', { line: 'ssh shop-1 systemctl reload nginx', folder: cwd, asked: true })
