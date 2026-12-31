@@ -240,6 +240,66 @@
   margin: 0;
 }
 
+/* The title of a new one, where an older one is chosen that the words go to. Its words stand where a title without a
+   button has them. */
+.target {
+  display: flex;
+  min-width: 0;
+  max-width: 64%;
+  margin: -4px 0 -4px -8px;
+  font: inherit;
+}
+
+.choose {
+  composes: uiStrong main from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.choose:hover,
+.choose[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.chosen {
+  composes: cut from "../type.module.css";
+  padding-block: 4px;
+}
+
+/* What the older one says already, above the words that go to its end. */
+.already {
+  composes: ui soft from "../type.module.css";
+  max-height: 96px;
+  padding: 0 10px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-card) transparent;
+  border-left: 2px solid var(--line-card);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* In the box, what went to an older one last, and Undo right beside it. */
+.offered {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.offered .boxAbout {
+  flex: 0 1 auto;
+}
+
 /* The box over the other apps fills its window, and its head moves it. */
 .alone {
   display: flex;
@@ -275,14 +335,44 @@
 
 .said {
   composes: uiMedium main from "../type.module.css";
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   height: 100vh;
   margin: 0;
+  padding: 0 24px;
   background: var(--bg-raised);
 }
 
+/* Into which older one the words went, at the top of the window of the app */
+.note {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 16px 0;
+}
+
+.noteWords {
+  composes: cut from "../type.module.css";
+  padding-block: 4px;
+}
+
+.noteButton {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  text-decoration: underline;
+}
+
 .project:focus-visible,
+.choose:focus-visible,
+.noteButton:focus-visible,
 .used:focus-visible,
 .more:focus-visible,
 .picture:focus-visible {

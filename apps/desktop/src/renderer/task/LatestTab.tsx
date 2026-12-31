@@ -1,4 +1,5 @@
 import iconArrowDown from '../assets/icon-arrow-down-12.svg'
+import { leavesKeys } from '../composer/cursor.ts'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Icon } from '../parts/parts.tsx'
 import styles from './TaskView.module.css'
@@ -27,6 +28,7 @@ export function LatestTab({
       className={styles.latest}
       title="Go to the latest message"
       data-shortcut="⌘↓"
+      {...leavesKeys}
       onClick={onClick}
     >
       {working && <PixelV colour={colour} waiting={waiting} size={12} />}

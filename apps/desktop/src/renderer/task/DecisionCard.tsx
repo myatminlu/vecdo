@@ -606,7 +606,8 @@ function PictureChoices({
 /**
  * The frame of every decision: who asks, and what under it. Folded while the user reads, as the owner chose on
  * 2026-12-10, it is one line in place of the head, and what it asks stays in the page, hidden, so that nothing picked or
- * typed in it is lost. Escape in it folds it; a click on the line, Show, ⌘L or a new decision opens it.
+ * typed in it is lost. Escape in it folds it; a click on the line, Show, ⌘L or a new decision opens it. To somebody who
+ * writes in the message box a new one comes as that line, over the box (box-stays.ts).
  */
 function Card({
   decision,

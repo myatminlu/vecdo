@@ -309,7 +309,8 @@ test('⌘L and ⌘↓ bring the chat back from under the tabs first, and then do
     await press('l', { ...command, code: 'KeyL' })
     await flush()
     expect(covered()).toBe(false)
-    expect(document.activeElement).toBe(holder.querySelector('[data-composer]'))
+    // What is written goes to the bot, and never into the answer to the question of a task, which waits above it.
+    expect(document.activeElement).toBe(holder.querySelector('[data-composer][contenteditable]'))
 
     await cover()
     scrolled.mockClear()

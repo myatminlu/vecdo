@@ -113,6 +113,7 @@ const SETTINGS = {
   ...{ modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, cliSetupDone: true },
   askBefore: { push: true, publish: true, branch: false },
   decider: { on: false, model: null, pauseOnUnknown: true, maxRunsPerDay: 20 },
+  vecdoBot: { on: true, logins: [account.id], keys: [], worksOn: null },
 }
 
 type Params = Record<string, unknown>
@@ -154,6 +155,7 @@ export function engineOf({
     'project.list': () => [project, computer],
     'workspace.list': () => tasks.map(({ workspace }) => workspace),
     'chat.list': () => [...chats.values()],
+    'chat.search': () => [],
     'decision.list': () => [],
     'workspace.changes': () => ({ files: [], from: null, to: null }),
     'workspace.locate': () => ({ files: [] }),
@@ -171,8 +173,9 @@ export function engineOf({
     if (answer) return answer(params)
     return method.endsWith('.list') ? [] : {}
   }
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>()
   const client = {
-    ...{ level: 'app', device: null, close: () => {}, wrote: () => true },
+    ...{ level: 'app', device: null, close, closed, wrote: () => true },
     onTerminal: () => {},
     onBrowser: () => () => {},
     onConfirming: () => {},
@@ -241,7 +244,8 @@ export async function openWindow(engine: PlayedEngine) {
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
-  act(() => root.render(createElement(Shell, { client: engine.client })))
+  const over = ({ client }: PlayedEngine) => act(() => root.render(createElement(Shell, { client })))
+  over(engine)
   await settle()
   const button = (words: string, within: ParentNode = holder) => {
     const found = [...within.querySelectorAll('button')].find(
@@ -260,6 +264,8 @@ export async function openWindow(engine: PlayedEngine) {
   }
   return {
     ...{ holder, button, composer, editor },
+    /** The same window over another connection, like after the one before was lost. */
+    over,
     /** Opens a task from the sidebar, also from the Decision Box there, or the chat of Vecdo Bot. */
     open: async (title: string) => {
       // The tooltip of a row begins with the title of its task, and says below that how it stands.

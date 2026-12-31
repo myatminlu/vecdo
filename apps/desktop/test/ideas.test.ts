@@ -1,4 +1,4 @@
-import { type Idea, MESSAGE_FILES, MESSAGE_PLACES } from '@vecdo/protocol'
+import { type Idea, MESSAGE_FILES, MESSAGE_PLACES, RequestError } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { chipsIn, keepFile, keptFile, outgoing, textOf } from '../src/renderer/composer/chips.ts'
 import {
@@ -57,6 +57,19 @@ test('a text of a composer becomes an idea with its files in their places, and a
   const [chip] = chipsIn(used)
   expect(chip?.k === 'file' && chip.id !== FILE && keptFile(chip.id)?.name).toBe('shot.png')
   expect(outgoing(used).words).toBe('The button in shot.png is too small')
+})
+
+test('a file that is gone is its name, and one that cannot be read now opens no idea, which would lose it', async () => {
+  const text = 'The button in shot.png is too small'
+  const idea = {
+    ...{ id: 'i', text, chips: [{ at: 14, length: 8, attachment: 'gone' }], folders: [], projectId: null },
+    ...{ attachments: [{ id: 'gone', name: 'shot.png', mediaType: 'image/png', size: 3 }] },
+    ...{ createdAt: 1, changedAt: 1, usedAt: null },
+  } satisfies Idea
+  const failing = (error: Error) => ({ readSent: () => Promise.reject(error) })
+  expect(await composerOf(idea, failing(new RequestError('not_found', 'No attachment gone')), false)).toBe(text)
+  const lost = failing(new Error('The connection to the engine was closed'))
+  await expect(composerOf(idea, lost, false)).rejects.toThrow('The connection to the engine was closed')
 })
 
 test('an idea has the name of a secret, never where its file is, since every task may use it', () => {

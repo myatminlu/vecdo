@@ -1,14 +1,21 @@
-import type { Project } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import type { Idea, Project } from '@vecdo/protocol'
+import { type ReactNode, useEffect, useState } from 'react'
 import { bridge, connectEngine } from '../engine.ts'
 import { useSteady } from '../parts/steady.ts'
+import { AddedNote } from './AddedNote.tsx'
 import { IdeaBox, useEscape } from './IdeaBox.tsx'
-import type { IdeaClient } from './IdeaEditor.tsx'
 import styles from './Ideas.module.css'
-import { lazyClient } from './plan.ts'
+import type { AddedTo, Kept } from './keeping.ts'
+import { type IdeaClient, lazyClient } from './plan.ts'
 
 /** How long it says that the idea was kept, before the user is back in the app they were in. */
 const SAID_MS = 700
+
+/** So often it asks for the ideas while it could not read them yet, like while the engine starts anew. */
+const LOOK_MS = 3_000
+
+/** Where its words stay until they are kept. */
+const DRAFT = 'idea:anywhere'
 
 /** The engine, asked for only once something is needed, so that the box is there at once and words can be written. */
 const client: IdeaClient = lazyClient(connectEngine)
@@ -20,31 +27,63 @@ const client: IdeaClient = lazyClient(connectEngine)
  */
 export function IdeaWindow() {
   const [projects, setProjects] = useState<Project[]>([])
+  const [ideas, setIdeas] = useState<Idea[] | null>(null)
   const [opened, setOpened] = useState(0)
-  const [said, setSaid] = useState(false)
-  const kept = useRef(false)
+  /** What became of the words, while the window says it. */
+  const [said, setSaid] = useState<Kept | null>(null)
+  /** What went to an older idea last, which the next box offers to take back. */
+  const [last, setLast] = useState<AddedTo | null>(null)
+  const load = useSteady(() => {
+    // Without the engine the words are kept as a draft, and keeping them says why it does not work.
+    client.request('project.list', {}).then(
+      (all) => setProjects(all.filter(({ hiddenAt, computer }) => hiddenAt === null && !computer)),
+      () => undefined,
+    )
+    client.request('idea.list', {}).then(setIdeas, () => undefined)
+  })
+  const open = useSteady(() => {
+    setOpened((count) => count + 1)
+    setSaid(null)
+    load()
+  })
+  const hide = useSteady(() => {
+    bridge?.idea.hide()
+    setSaid(null)
+  })
   useEffect(() => {
-    const load = () =>
-      client.request('project.list', {}).then(
-        (all) => setProjects(all.filter(({ hiddenAt, computer }) => hiddenAt === null && !computer)),
-        // Without the engine the words are kept as a draft, and keeping them says why it does not work.
-        () => undefined,
-      )
-    void load()
-    return bridge?.idea.onOpen(() => {
-      setOpened((count) => count + 1)
-      setSaid(false)
-      void load()
-    })
-  }, [])
+    load()
+    return bridge?.idea.onOpen(open)
+  }, [load, open])
+  const isKnown = ideas !== null
+  useEffect(() => {
+    if (isKnown) return
+    const timer = setInterval(load, LOOK_MS)
+    return () => clearInterval(timer)
+  }, [isKnown, load])
   useEffect(() => {
     if (!said) return
-    const timer = setTimeout(() => {
-      bridge?.idea.hide()
-      setSaid(false)
-    }, SAID_MS)
-    return () => clearTimeout(timer)
-  }, [said])
+    // The key of the box, pressed while it still says that: another one.
+    const off = bridge?.idea.onClose(open)
+    const timer = said.added ? undefined : setTimeout(hide, SAID_MS)
+    return () => {
+      off?.()
+      clearTimeout(timer)
+    }
+  }, [said, hide, open])
+  if (said?.added)
+    return (
+      <AddedNote
+        alone
+        client={client}
+        added={said.added}
+        draftKey={DRAFT}
+        onUndone={() => {
+          setLast(null)
+          open()
+        }}
+        onDone={hide}
+      />
+    )
   if (said)
     return (
       <p className={styles.said} role="status">
@@ -56,15 +95,19 @@ export function IdeaWindow() {
       key={opened}
       client={client}
       projects={projects}
+      ideas={ideas}
       idea={null}
-      draftKey="idea:anywhere"
-      onKept={() => {
-        kept.current = true
+      draftKey={DRAFT}
+      last={last}
+      onKept={({ added }) => setLast(added)}
+      onUndone={() => {
+        setLast(null)
+        // This window does not follow the ideas, and shows what that one says now.
+        load()
       }}
-      onClose={() => {
-        if (kept.current) setSaid(true)
+      onClose={(kept) => {
+        if (kept) setSaid(kept)
         else bridge?.idea.hide()
-        kept.current = false
       }}
       frame={Alone}
     />

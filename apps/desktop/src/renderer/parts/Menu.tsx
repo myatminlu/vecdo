@@ -12,6 +12,8 @@ import { createPortal } from 'react-dom'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconSearch from '../assets/icon-search-14.svg'
+import { useKeysBack } from '../composer/cursor.ts'
+import { composing } from '../composer/MessageEditor.tsx'
 import styles from './Menu.module.css'
 import { Icon } from './parts.tsx'
 import { usePlacement, useSidePlacement } from './placement.ts'
@@ -31,6 +33,8 @@ export interface MenuRow {
   under?: string
   /** Quiet, on the right, like the branch of a repository, "No git", or what a row that opens a menu is set to now. */
   detail?: string
+  /** All that it stands for, like every word of an idea, in which the search looks for each of its words too. */
+  finds?: string
   selected?: boolean
   /** A row that is turned on and off, like one of several choices: the menu stays open after it. */
   toggles?: boolean
@@ -82,6 +86,16 @@ const HOVER_MS = 120
 /** In the place of the row that is lit: the first that the search found, whatever comes and goes meanwhile. */
 const FOUND = -2
 
+/** The same letters however they were typed: a Burmese keyboard may write the signs of one in another order. */
+const plain = (text: string) => text.normalize('NFC').toLowerCase()
+
+function isFound({ name, under, finds }: MenuRow, wanted: string): boolean {
+  if (plain(`${name}\n${under ?? ''}`).includes(wanted)) return true
+  if (finds === undefined) return false
+  const all = plain(finds)
+  return wanted.split(/\s+/).every((word) => all.includes(word))
+}
+
 /**
  * What Enter means after a search: the first row that it found, or else one under them that can be done instead, like
  * "Add a folder…". Never one above them that always stays, like "All projects", which nobody searched for.
@@ -132,6 +146,7 @@ export function Menu({
   /** `keys`: with Escape, after which the keys belong to the button that opened it again. */
   onClose: (by?: 'keys') => void
 }) {
+  useKeysBack()
   const menu = useRef<HTMLDivElement>(null)
   const sideBox = useRef<HTMLDivElement>(null)
   /**
@@ -321,14 +336,11 @@ function Panel({
     if (search === undefined && autoFocus && !onBack) box.current?.focus()
   }, [])
 
-  const wanted = words.trim().toLowerCase()
+  const wanted = plain(words.trim())
   const shown = sections
     .map((section) => ({
       ...section,
-      rows:
-        section.searched && wanted
-          ? section.rows.filter((r) => `${r.name}\n${r.under ?? ''}`.toLowerCase().includes(wanted))
-          : section.rows,
+      rows: section.searched && wanted ? section.rows.filter((row) => isFound(row, wanted)) : section.rows,
     }))
     .filter((section) => section.rows.length > 0 || (section.note && !wanted))
   const nothing = wanted !== '' && !shown.some((section) => section.searched && section.rows.length > 0)
@@ -361,7 +373,9 @@ function Panel({
     return -1
   }
 
-  const keys = (event: KeyboardEvent) => {
+  const keys = (event: KeyboardEvent<HTMLElement>) => {
+    // Enter then ends the word that is being written in the search, like one in Burmese, and picks nothing.
+    if (composing(event)) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (rows.length === 0) return

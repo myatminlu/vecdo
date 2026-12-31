@@ -23,6 +23,10 @@ import { after, canDrop, composerOf, droppedOf, ideasOf, NEW_IDEA, opensCard, te
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+/** Said when somebody else changed an idea while the user did, like in another window. */
+const BESIDE =
+  'This idea was changed somewhere else while you wrote. Both are here now: what you wrote is an idea of its own.'
+
 /**
  * Ideas: cards that the user keeps for later, like feedback to send once an agent is done, as the owner chose on
  * 2026-12-17. A card goes into a new task or into the chat of one, where it can still be changed before it is sent, and
@@ -75,6 +79,8 @@ export function IdeasPage({
     then()
   }
   const edit = async (idea: Idea) => setEditing({ idea, text: await composerOf(idea, reads, false) })
+  /** As it is now: somebody may have added to it since it was opened, or since a task was looked for. */
+  const newest = (idea: Idea) => data.ideas.find(({ id }) => id === idea.id) ?? idea
 
   const card = (idea: Idea) => {
     return (
@@ -192,13 +198,18 @@ export function IdeasPage({
           idea={editing.idea}
           first={editing.text}
           actions={{
-            onStart: (idea) => void act(use(idea, 'new', () => onStart(idea.projectId))),
+            // One that was changed in the box is the newest, also before the window hears of it.
+            onStart: (kept) => {
+              const idea = kept === editing.idea ? newest(kept) : kept
+              void act(use(idea, 'new', () => onStart(idea.projectId)))
+            },
             onAdd: (idea) => {
               // The box is gone: the list opens at the card, like from its own button.
               addAnchor.current = document.querySelector<HTMLElement>(`[data-idea="${idea.id}"] [data-add]`)
               setAdding(idea)
             },
           }}
+          onKept={({ beside }) => setProblem(beside ? BESIDE : null)}
           onClose={() => setEditing(null)}
         />
       )}
@@ -218,7 +229,7 @@ export function IdeasPage({
                 detail: data.projects.find(({ id }) => id === workspace.projectId)?.name ?? '',
                 onPick: () => {
                   setAdding(null)
-                  void act(use(adding, `chat:${chat.id}`, () => onOpenTask(workspace.id)))
+                  void act(use(newest(adding), `chat:${chat.id}`, () => onOpenTask(workspace.id)))
                 },
               })),
             },

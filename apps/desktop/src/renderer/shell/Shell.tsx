@@ -63,14 +63,17 @@ import { Connecting } from '../composer/ConnectAccount.tsx'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
+import { leavesKeys } from '../composer/cursor.ts'
 import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
 import { onReturned } from '../composer/sending.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
 import { bridge, pathOfFile } from '../engine.ts'
+import { AddedNote } from '../ideas/AddedNote.tsx'
 import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
+import type { AddedTo } from '../ideas/keeping.ts'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
@@ -114,8 +117,9 @@ import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
 import { VecdoBotPage } from '../settings/VecdoBotPage.tsx'
 import { VoicePage } from '../settings/VoicePage.tsx'
-import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
+import { type EngineData, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
+import { useSteadyState } from '../state/steady-state.ts'
 import { FollowUps } from '../task/follow-ups.ts'
 import { answeredSince, skippedHere, useAllKept } from '../task/left-answers.ts'
 import { NewTab } from '../task/NewTab.tsx'
@@ -240,8 +244,17 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
 }
 
 /** The app after the first launch: the sidebar, and the title bar and the panel of what is open. */
-export function Shell({ client }: { client: EngineClient }) {
-  const state = useMemo(() => new EngineState(client), [client])
+export function Shell({
+  client: newest,
+  onShown,
+}: {
+  client: EngineClient
+  /** What the window shows is of this connection now. */
+  onShown?: (client: EngineClient) => void
+}) {
+  const state = useSteadyState(newest)
+  const { client } = state
+  useEffect(() => onShown?.(client), [client, onShown])
   const everything = useEngineData(state)
   // Vecdo Bot has its own place and its own page: its chat is no task, so nothing else shows it as one.
   const data = useWithoutBot(everything)
@@ -264,6 +277,8 @@ export function Shell({ client }: { client: EngineClient }) {
   /** The pages of each task opened beside its chat, as tabs of the panel, by its workspace. */
   const [pages, setPages] = useState<ReadonlyMap<string, TaskPages>>(new Map())
   const [capturing, setCapturing] = useState(false)
+  /** What went to the end of an older idea last, which its note and the box take back. `said`: the note is there. */
+  const [added, setAdded] = useState<{ last: AddedTo; said: boolean } | null>(null)
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   /** Something to know after an action that is no problem, like a branch that stays after a delete. */
@@ -1357,12 +1372,25 @@ export function Shell({ client }: { client: EngineClient }) {
                 {pausing.banner}
                 {problem && <p className={styles.problem}>{problem}</p>}
                 {note && (
-                  <p className={styles.note} role="status">
+                  <p className={styles.note} role="status" {...leavesKeys}>
                     {note}{' '}
                     <button type="button" className={styles.noteClose} onClick={() => setNote(null)}>
                       OK
                     </button>
                   </p>
+                )}
+                {added?.said && (
+                  <AddedNote
+                    key={added.last.id}
+                    client={client}
+                    added={added.last}
+                    draftKey={NEW_IDEA}
+                    onUndone={() => {
+                      setAdded(null)
+                      setCapturing(true)
+                    }}
+                    onDone={() => setAdded({ ...added, said: false })}
+                  />
                 )}
                 {manage.dialog}
                 {pausing.dialog}
@@ -1686,9 +1714,15 @@ export function Shell({ client }: { client: EngineClient }) {
                   <IdeaBox
                     client={client}
                     projects={data.projects}
+                    ideas={data.loaded ? data.ideas : null}
                     idea={null}
                     project={project?.id ?? null}
-                    onKept={() => setNote(IDEA_KEPT)}
+                    last={added?.last ?? null}
+                    onKept={(kept) => {
+                      setNote(kept.added ? null : IDEA_KEPT)
+                      setAdded(kept.added && { last: kept.added, said: true })
+                    }}
+                    onUndone={() => setAdded(null)}
                     onClose={() => setCapturing(false)}
                   />
                 )}
