@@ -365,7 +365,7 @@ function valuesIn(line: string): { values: Value[] | null; isOpen: boolean } {
   const isNone = found.length === 1 && found.every((one) => isUnread(one) && !one.isApart)
   if (isNone) return { values: null, isOpen }
   // Of commands that are the same the reader gives the same, and so do these.
-  const known = new Map<Found, Value[]>()
+  const known = new Map<Found, readonly Value[]>()
   for (const one of found) if (!known.has(one)) known.set(one, valuesOf(one))
   return { values: found.flatMap((one) => known.get(one) ?? []), isOpen }
 }
@@ -602,13 +602,14 @@ export function isWrittenOut(line: string): boolean {
   }
 }
 
-/** Whether some words stand among others, one right after the other. `*`: any word. */
-const standAmong = (some: readonly string[], words: readonly string[]): boolean =>
-  words.some(
-    (_, at) => at + some.length <= words.length && some.every((word, n) => word === '*' || word === words[at + n]),
-  )
+/** Whether some words stand among others from a place on, one right after the other. `*`: any word. */
+const standAt = (some: readonly string[], words: readonly string[], at: number): boolean =>
+  at + some.length <= words.length && some.every((word, n) => word === '*' || word === words[at + n])
 
-/** Whether a program with these words sets where later ones go, whatever options stand between them. */
+/**
+ * Whether a program with these words sets where later ones go, whatever options stand between them. More words never take
+ * that back: one that only shows what is set, like `configure list`, is none itself, and says nothing of the others.
+ */
 function setsWhere(path: string, args: readonly string[]): boolean {
   const program = itsName(path)
   const given = args.filter((word) => word === '-' || !word.startsWith('-'))
@@ -620,10 +621,10 @@ function setsWhere(path: string, args: readonly string[]): boolean {
       const [name = ''] = folded(word).split('=')
       return name.endsWith('registry') || name.includes('_auth')
     }
-    return standAmong(['config', 'set'], words) && words.some(isPlaceOf)
+    return words.some((_, at) => standAt(['config', 'set'], words, at)) && words.some(isPlaceOf)
   }
-  const isOne = (all: Commands) => all.get(program)?.some((some) => standAmong(some, words)) === true
-  return isOne(SETS) && !isOne(SHOWS)
+  const isOne = (all: Commands, at: number) => all.get(program)?.some((some) => standAt(some, words, at)) === true
+  return words.some((_, at) => isOne(SETS, at) && !isOne(SHOWS, at))
 }
 
 const BETWEEN = lettersOf([...BLANKS, '"\'`;|&(){}<>!\\'].join(''))
@@ -631,7 +632,7 @@ const BETWEEN = lettersOf([...BLANKS, '"\'`;|&(){}<>!\\'].join(''))
 function doesSet(one: Found): boolean {
   if (!isUnread(one)) return setsWhere(one.program, one.args)
   const words = partsBetween(one.unread, BETWEEN)
-  // Behind the first of a name stands all that stands behind the next one too.
+  // Behind the first of a name stands all that stands behind the next one too, and more words never make less of it.
   const looked = new Set<string>()
   return words.some((word, at) => {
     const name = itsName(word)
@@ -730,9 +731,9 @@ function settingsIn({ text, dialect }: ShellText, depth = 0): Setting[] {
     return (MOVES.has(program) ? !stays : isGiven || isRenamed) ? all(true) : []
   }
   /** The same command sets the same, however often it stands there. */
-  const known = new Map<string, Setting[]>()
+  const known = new Map<string, readonly Setting[]>()
   try {
-    const settings = callsIn(text, dialect).flatMap((call): Setting[] => {
+    const settings = callsIn(text, dialect).flatMap((call): readonly Setting[] => {
       const key = isAlone(call) ? JSON.stringify(call.words) : null
       const found = (key === null ? undefined : known.get(key)) ?? settingsOf(call)
       if (key !== null) known.set(key, found)
@@ -1135,7 +1136,7 @@ export function placesOf(line: string, own: Own, ran: readonly string[] = []): P
   const add = (place: Place) => {
     if (!place.isMild || !places.has(place.text)) places.set(place.text, place)
   }
-  const known = new Map<Value, Place[]>()
+  const known = new Map<Value, readonly Place[]>()
   const look = (value: Value, isInside: boolean) => {
     const found =
       known.get(value) ??

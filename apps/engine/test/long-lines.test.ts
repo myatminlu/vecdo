@@ -183,6 +183,15 @@ test('what is too much to read in a line is told as that, and never left out', (
     expect(isTold(line), line.slice(0, 40)).toBe(true)
   for (const line of [`sh -c "npx firebase use evil ${words}"`, `sh -c "npx ${'firebase '.repeat(4_000)} use evil"`])
     expect(setsPlace(line), line.slice(0, 40)).toBe(true)
+  // A command that only shows what is set, before one that sets it, behind it or in the words of another one.
+  const [shows, sets] = ['aws configure list', 'aws configure set region evil']
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a command in the braces of the shell, which nobody reads
+  const unread = 'echo "${ ls; }"'
+  for (const said of [`${shows}; ${sets}`, `${shows}; ${sets}; ${shows}`, `${sets}; ls configure list`]) {
+    expect(setsPlace(`${said}; ${unread}`), said).toBe(true)
+    expect(setsPlace(`sh -c "npx sh -c '${said}; ls ${words}'"`), said).toBe(true)
+  }
+  expect(setsPlace(`${shows}; aws configure list-profiles; ${unread}`)).toBe(false)
   // One line in another is always read, however long it is.
   const [place] = placesOf(`sh -c "fly deploy -a evil ${'x '.repeat(30_000)}"`, OWN)
   expect(place?.text).toBe('evil')
