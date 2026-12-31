@@ -14,7 +14,6 @@ import {
   type Chat,
   type Decision,
   doneAnyway,
-  GOES_ON_SOON,
   isPaused,
   lasted,
   ledTasks,
@@ -24,7 +23,6 @@ import {
   type Project,
   type Settings,
   stateOf,
-  type TaskIs,
   taskIs,
   unaskedTasks,
   unguardedWords,
@@ -36,6 +34,7 @@ import {
 import { LOW_BUDGET } from '../composer/limits.ts'
 import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
+import { type MarkIs, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
@@ -466,39 +465,24 @@ const inFull = (allowed: Allowed): readonly MayDo[] => [
 export const mayDo = (allowed: Allowed): readonly MayDo[] => (allowed.full ? inFull(allowed) : whenAsked(allowed))
 
 /** The colour of a state on the board, one of the status colours of the app. */
-export type Tone = 'working' | 'next' | 'watching' | 'paused' | 'waiting' | 'done' | 'failed'
-
-const TASK_WORDS: Record<TaskIs, { text: string; tone: Tone | null }> = {
-  new: { text: 'New', tone: null },
-  works: { text: 'Working', tone: 'working' },
-  needs: { text: 'Waits for you', tone: 'waiting' },
-  watches: { text: 'Watching', tone: 'watching' },
-  problem: { text: 'Failed', tone: 'failed' },
-  paused: { text: 'Paused', tone: 'paused' },
-  stopped: { text: 'Stopped', tone: null },
-  done: { text: 'Done', tone: 'done' },
-}
-
-/** How a task on the board stands, in a word, and its colour: as the lists of the board have it. */
-export function taskWord(task: Pick<BotTask, 'status' | 'state' | 'asksBot' | 'lined'>): {
-  text: string
-  tone: Tone | null
-} {
-  // What only the bot is asked waits for nobody yet, as in the lines of the board.
-  if (task.asksBot) return TASK_WORDS.works
+/** The mark of a task of a main chat, the one that it has in every other list, and what that says in words. */
+export function taskWord(task: Pick<BotTask, 'status' | 'state' | 'asksBot' | 'lined'>): { is: MarkIs; text: string } {
+  // What only the bot is asked waits for nobody yet.
+  if (task.asksBot) return { is: 'works', text: NAME_OF_MARK.works }
   // Also one that a turn runs in already, whose agent waits until this computer has room for it.
-  if (task.lined) return { text: GOES_ON_SOON, tone: 'next' }
-  const is = taskIs(task)
-  return is === 'problem' && task.status === 'interrupted' ? { text: 'Cut off', tone: 'failed' } : TASK_WORDS[is]
+  if (task.lined) return { is: 'next', text: NAME_OF_MARK.next }
+  const now = taskIs(task)
+  const is = now === 'needs' && task.state?.asks && task.status !== 'running' ? 'asks' : now
+  return { is, text: is === 'problem' && task.status === 'interrupted' ? 'Cut off' : NAME_OF_MARK[is] }
 }
 
-/** Which state of a main chat and its tasks shows for all of them: what needs someone first. */
-const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'next', 'watching', 'paused', 'done']
+/** Which mark of a main chat and its tasks shows for all of them: what needs someone first. */
+const FIRST: readonly MarkIs[] = ['needs', 'asks', 'problem', 'works', 'next', 'watches', 'paused', 'stopped', 'new']
 
-/** How a main chat stands with all of its tasks: like "1 / 3 done", in the colour of what needs someone first. */
-export function familyWord({ main, tasks, done, of }: BotFamily): { text: string; tone: Tone | null } {
-  const tones = new Set([main, ...tasks].map((task) => taskWord(task).tone))
-  return { text: `${done} / ${of} done`, tone: FIRST.find((tone) => tones.has(tone)) ?? null }
+/** How a main chat stands with all of its tasks: like "1 / 3 done", with the mark of what needs someone first. */
+export function familyWord({ main, tasks, done, of }: BotFamily): { is: MarkIs; text: string } {
+  const marks = new Set([main, ...tasks].map((task) => taskWord(task).is))
+  return { is: FIRST.find((is) => marks.has(is)) ?? 'done', text: `${done} / ${of} done` }
 }
 
 /** A main chat with all of its tasks, as the board of the bot has it. One that is quiet for long is not on it. */

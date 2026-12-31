@@ -1,6 +1,6 @@
 import { type AwayTrouble, awayWords, type BotAway, lasted, pullWords, stillFor, troubleWords } from '@vecdo/protocol'
 import type { LogPart } from '../decisions/plan.ts'
-import { type Tone, untilWord } from './plan.ts'
+import { untilWord } from './plan.ts'
 
 // "While you were away", as the owner chose it on 2026-12-24 (page "vecdo-bot-do-not-ask", scene 3): what its card says.
 // The engine counts all of it (`bot.away`), and nothing here makes it sound better than it is: what went wrong or stands
@@ -58,7 +58,7 @@ export const awaySpan = ({ from, to, open }: Pick<BotAway, 'from' | 'to' | 'open
 export interface TroubleRow {
   key: string
   /** The colour of its mark: red for what failed, amber for the rest. */
-  tone: Extract<Tone, 'failed' | 'waiting'>
+  tone: 'failed' | 'waiting'
   name: string
   project: string | null
   /** How it stands, in the words of the engine. */

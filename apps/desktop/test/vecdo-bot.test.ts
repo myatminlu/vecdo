@@ -432,19 +432,23 @@ test('a task whose turn ended is told on the board by what is still open in it, 
   const ended = (is: 'done' | 'watches' | 'needs' | 'problem') =>
     taskWord({ status: 'finished', state: { is, what: null, detail: null, at: AT } })
   expect([ended('done'), ended('watches'), ended('needs'), ended('problem')]).toEqual([
-    { text: 'Done', tone: 'done' },
-    { text: 'Watching', tone: 'watching' },
-    { text: 'Waits for you', tone: 'waiting' },
-    { text: 'Failed', tone: 'failed' },
+    { is: 'done', text: 'Done' },
+    { is: 'watches', text: 'Watching' },
+    { is: 'needs', text: 'Needs you now' },
+    { is: 'problem', text: 'Stopped by a problem' },
   ])
+  // What an answer that ended asks holds no agent up, so it has the other mark for that, as in every list.
+  const asks = { is: 'needs' as const, what: null, detail: null, at: AT, asks: { count: 1, at: AT } }
+  expect(taskWord({ status: 'finished', state: asks })).toEqual({ is: 'asks', text: 'Needs you' })
+  expect(taskWord({ status: 'finished', state: asks, asksBot: true }).is).toBe('works')
   // An older engine says only how its turn is.
   expect(taskWord({ status: 'finished' }).text).toBe('Done')
-  expect(taskWord({ status: 'interrupted' })).toEqual({ text: 'Cut off', tone: 'failed' })
+  expect(taskWord({ status: 'interrupted' })).toEqual({ is: 'problem', text: 'Cut off' })
 })
 
 test('a task of a main chat that goes on soon says so, whatever its last turn became', () => {
   const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
-  expect(taskWord({ status: 'interrupted', lined })).toEqual({ text: 'Goes on soon', tone: 'next' })
+  expect(taskWord({ status: 'interrupted', lined })).toEqual({ is: 'next', text: 'Goes on soon' })
 })
 
 test('a pull request says in words only when it goes in, and never one that cannot', () => {

@@ -18,7 +18,11 @@
 .toLookAt {
   composes: meta from "../type.module.css";
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   color: var(--is);
+  font-variant-numeric: tabular-nums;
 }
 
 /* The colours of a step or a goal, for its mark, its piece of the bar and its words. */
@@ -146,11 +150,6 @@
   flex: none;
   line-height: 20px;
   font-variant-numeric: tabular-nums;
-}
-
-.stands b {
-  font-weight: 400;
-  color: var(--is);
 }
 
 .opens {

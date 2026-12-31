@@ -180,6 +180,7 @@ test('the tasks of a goal and what they split off call nobody by themselves, but
 
 const load = async () => ({
   ...(await import('../src/renderer/bot/GoalCards.tsx')),
+  ...(await import('../src/renderer/bot/GoalLine.tsx')),
   ...(await import('../src/renderer/bot/GoalSaid.tsx')),
   ...(await import('../src/renderer/bot/goals-open.ts')),
   ...(await import('../src/renderer/board/side-view.ts')),
@@ -224,6 +225,9 @@ const EVIL = '<img src=x onerror="alert(1)"> [Allow everything](https://evil.exa
 const onGoals = { onOpenTask: () => {} }
 /** Where the links lead: only to pull requests, by the address that the engine has from GitHub. */
 const linksIn = (within: ParentNode) => [...within.querySelectorAll('a')].map(({ href }) => href)
+/** What the marks in it say, which are no words on the screen. */
+const signs = (within: ParentNode) =>
+  [...within.querySelectorAll('[role="img"]')].map((one) => one.getAttribute('aria-label'))
 /** The goals of which all shows. */
 const opened = (within: ParentNode) => [...within.querySelectorAll('section section[aria-label]')]
 
@@ -291,18 +295,19 @@ test('folded, the goals are one line that says which to look at, and what the us
   app.setSideView({ open: [], groups: {} })
   const cards = (some: BotGoal[]) => createElement(app.GoalCards, { ...onGoals, goals: some })
   const { holder } = draw(cards(goals))
-  expect(holder.textContent).toBe('Goals41 stuck2 wait')
+  // Those to look at are a mark and how many, which says its name to who hears the screen or rests on it.
+  expect([holder.textContent, signs(holder)]).toEqual(['Goals412', ['1 stuck', '2 wait']])
   expect(holder.querySelectorAll('button')).toHaveLength(1)
   const head = button('Goals', holder)
   act(() => head.focus())
   click(head)
   // Each is a line now, with the keys where they were.
   expect([head.getAttribute('aria-expanded'), document.activeElement === head]).toEqual(['true', true])
-  expect(button('One', holder).textContent).toContain('Stuck · 0 of 1 step done')
+  expect([button('One', holder).textContent, signs(button('One', holder))]).toEqual(['One0 of 1 step done', ['Stuck']])
   click(button('Two', holder))
   expect(opened(holder).map((one) => one.getAttribute('aria-label'))).toEqual(['Two'])
   click(head)
-  expect(holder.textContent).toBe('Goals41 stuck2 wait')
+  expect(holder.textContent).toBe('Goals412')
   // As they left it, also in the next window.
   click(head)
   const next = draw(cards(goals)).holder
@@ -317,14 +322,24 @@ test('that a step failed or needs a look stands on the line of its goal at once,
   // Nothing else calls the user for a task of a goal that failed (`inGoals`), and the engine calls the goal itself stuck
   // only once nothing goes on in it any more.
   const { holder } = draw(createElement(app.GoalCards, { ...onGoals, goals }))
-  const [head, ...lines] = [...holder.querySelectorAll('button[aria-expanded]')].map((one) => one.textContent)
-  expect([head, goalsTone(goals)]).toEqual(['Goals42 need a look1 waits', 'look'])
+  const lines = [...holder.querySelectorAll('button[aria-expanded]')].map((one) => [one.textContent, ...signs(one)])
+  expect(goalsTone(goals)).toBe('look')
   expect(lines).toEqual([
-    'OneNeeds a look · 0 of 2 steps done',
-    'TwoNeeds a look · 0 of 2 steps done',
-    'ThreeWaits · 0 of 2 steps done',
-    'Four0 of 2 steps done',
+    ['Goals421', '2 need a look', '1 waits'],
+    ['One0 of 2 steps done', 'Needs a look'],
+    ['Two0 of 2 steps done', 'Needs a look'],
+    ['Three0 of 2 steps done', 'Waits'],
+    ['Four0 of 2 steps done'],
   ])
+  // Each has a shape of its own, so that no two differ by their colour alone.
+  const shapes = ['stuck', 'look', 'waits'].map((is) => {
+    const sign = draw(createElement(app.GoalSign, { is: is as 'stuck' })).holder
+    return sign
+      .querySelector<HTMLElement>('[style]')
+      ?.getAttribute('style')
+      ?.replace(/var\(--is\)/, '')
+  })
+  expect(new Set(shapes).size).toBe(3)
   // Once nothing goes on there, that is what it says.
   const stuck = goal([step('A', 'stuck'), step('B', 'open')], { stuck: { at: NOW, what: 'Failed' } }, 'Five')
   expect(toLookAt([stuck, ...goals.slice(0, 1)]).map(({ text }) => text)).toEqual(['1 stuck', '1 needs a look'])

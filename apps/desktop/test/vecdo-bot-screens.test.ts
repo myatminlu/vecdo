@@ -509,10 +509,13 @@ test('beside its chat stands a main chat with its numbered tasks, and the user s
   const holder = await draws()
   const part = holder.querySelector('[aria-label="Main chats · 1"]') as HTMLElement
   expect(part.textContent).toBe(
-    'Main chats · 1Checkout1 / 2 done1ဆောင်ရွက်ပြီး အလုပ်Done2Checkout testsFailedManaged byMain chatVecdo Bot',
+    'Main chats · 1Checkout1 / 2 done1ဆောင်ရွက်ပြီး အလုပ်2Checkout testsManaged byMain chatVecdo Bot',
   )
   // What needs someone first is the colour of the whole, although the main chat itself works.
-  expect(part.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('failed')
+  const marks = [...part.querySelectorAll('[role="img"]')].map((one) => one.getAttribute('aria-label'))
+  expect(marks.filter((one) => one !== 'Led by Vecdo Bot')).toEqual([
+    ...['Stopped by a problem', 'Done', 'Stopped by a problem'],
+  ])
   expect(button('Main chat', part).getAttribute('aria-pressed')).toBe('true')
   expect(button('Main chat', part).title).toContain('may change this until you choose')
   await click(button('Vecdo Bot', part))
@@ -534,7 +537,7 @@ test('beside its chat stands a main chat with its numbered tasks, and the user s
   // One that the user took back alone is its main chat's, also while the bot manages the others.
   const kept = await draws({ tasks: [{ ...failed, led: false, number: 1 }], of: 1, done: 0, manages: 'bot' })
   const own = kept.querySelector('[aria-label="Main chats · 1"] button[title*="You took it back"]')
-  expect(own?.textContent).toBe('1Checkout testsFailed · yours')
+  expect(own?.textContent).toBe('1Checkout testsyours')
 })
 
 test('the menu of a main chat that the bot leads says who manages its tasks', async () => {

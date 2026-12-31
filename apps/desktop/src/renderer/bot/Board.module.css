@@ -68,42 +68,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-quiet);
-}
-
-.dot[data-tone="working"] {
-  background: var(--status-running);
-}
-
-.dot[data-tone="waiting"] {
-  background: var(--status-waiting);
-}
-
-.dot[data-tone="done"] {
-  background: var(--status-done);
-}
-
-.dot[data-tone="failed"] {
-  background: var(--status-danger);
-}
-
-/* They go on by themselves at their turn: a ring in the colour of what works. */
-.dot[data-tone="next"] {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--status-running);
-}
-
-/* Paused: an empty ring, like the mark of a paused task. */
-.dot[data-tone="paused"] {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--text-quiet);
-}
-
 /* The tasks of a main chat that is open (Families.tsx). */
 .tasks {
   display: flex;

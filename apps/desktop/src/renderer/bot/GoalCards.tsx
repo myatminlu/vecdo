@@ -56,6 +56,7 @@ export function GoalCards({
   const all = goals.map((goal, place) => ({ goal, id: goal.now?.id ?? `${place} ${goal.title}` }))
   const going = all.filter(({ goal }) => !isGoalOver(goal))
   const over = all.filter(({ goal }) => isGoalOver(goal))
+  const look = toLookAt(goals)
   const line = ({ goal, id }: (typeof all)[number]) => (
     <GoalLine
       key={id}
@@ -78,11 +79,13 @@ export function GoalCards({
   )
   return (
     <section data-part="goals" aria-label="Goals">
-      <SideHead part="goals" mark={<GoalSign is={goalsTone(goals)} />} name="Goals">
+      <SideHead part="goals" mark={<GoalSign is={look.length > 0 ? null : goalsTone(goals)} />} name="Goals">
         {going.length > 0 && <span className={styles.number}>{going.length}</span>}
-        {toLookAt(goals).map(({ is, text }) => (
-          <span key={is} className={styles.toLookAt} data-is={is}>
-            {text}
+        {/* Each with its mark, so that the one in front is only that of the goals. */}
+        {look.map(({ is, count, text }) => (
+          <span key={is} className={styles.toLookAt} data-is={is} role="img" aria-label={text} title={text}>
+            <GoalSign is={is} />
+            {count}
           </span>
         ))}
       </SideHead>

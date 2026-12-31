@@ -148,14 +148,16 @@ export function goalsTone(goals: readonly BotGoal[]): GoalIs {
   return first === undefined ? 'done' : first
 }
 
-/** What stands beside how many there are: those that the user should look at. */
-export function toLookAt(goals: readonly BotGoal[]): { is: ToSee; text: string }[] {
+/** What stands beside how many there are: those that the user should look at, `text` for the mark of these. */
+export function toLookAt(goals: readonly BotGoal[]): { is: ToSee; count: number; text: string }[] {
   const number = (is: ToSee) => goals.filter((goal) => goalTone(goal) === is).length
   const [stuck, look, waits] = [number('stuck'), number('look'), number('waits')]
   return [
-    ...(stuck > 0 ? [{ is: 'stuck' as const, text: `${stuck} stuck` }] : []),
-    ...(look > 0 ? [{ is: 'look' as const, text: look === 1 ? '1 needs a look' : `${look} need a look` }] : []),
-    ...(waits > 0 ? [{ is: 'waits' as const, text: waits === 1 ? '1 waits' : `${waits} wait` }] : []),
+    ...(stuck > 0 ? [{ is: 'stuck' as const, count: stuck, text: `${stuck} stuck` }] : []),
+    ...(look > 0
+      ? [{ is: 'look' as const, count: look, text: look === 1 ? '1 needs a look' : `${look} need a look` }]
+      : []),
+    ...(waits > 0 ? [{ is: 'waits' as const, count: waits, text: waits === 1 ? '1 waits' : `${waits} wait` }] : []),
   ]
 }
 
