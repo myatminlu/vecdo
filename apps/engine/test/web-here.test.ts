@@ -40,16 +40,14 @@ test('words that stand there only where a variable has a value are words like ot
   )
 })
 
-test('a name that the line itself puts on this computer is this computer', () => {
+test('a name that the line itself puts on this computer is not known to be it, as a proxy may find another', () => {
   for (const line of [
-    `H=x.localhost; curl --resolve "$H:33972:127.0.0.1" -X PUT ${key} "http://$H:33972/v1/x"`,
     `curl --resolve shop.example:443:127.0.0.1 -X PUT ${key} https://shop.example/v1/x`,
     `curl -k --resolve=+Shop.example:8443:[::1] -X PUT ${key} https://shop.example:8443/v1/x`,
     `curl --connect-to shop.example:443:localhost:8443 -X PUT ${key} https://shop.example/v1/x`,
     `curl --connect-to ::127.0.0.1:8443 -X PUT ${key} https://shop.example/v1/x`,
-    `curl -X PUT ${key} http://x.localhost:33972/v1/x`,
   ])
-    expect(kindsOf(line), line).toEqual([])
+    expect(kindsOf(line), line).toEqual([elsewhere])
   for (const line of [
     `curl --resolve shop.example:443:10.0.0.4 -X PUT ${key} https://shop.example/v1/x`,
     `curl --resolve shop.example:443:$IP -X PUT ${key} https://shop.example/v1/x`,

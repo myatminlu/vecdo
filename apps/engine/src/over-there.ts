@@ -1156,8 +1156,9 @@ const KEEPS_FILES = /^\s*(?:umask\s+0?[0-7]{3}\s*(?:&&|;|\n)\s*)?set\s+-C\s*&&/
 /** Folders in which something runs, serves or reads what is put there. */
 const USED =
   /^(www|html|htdocs|public\w*|static|sites?\S*|web|webroot|webapps?|cron\S*|spool|systemd|etc|init\S*|\S+\.d|s?bin|lib\d*|conf\S*|migrations?|docker-entrypoint\S*|plugins?|modules?|scripts?|hooks|templates?|views|functions?|jobs?|queue|inbox|imports?|incoming|uploads?|media)$/i
-/** Folders for copies, wherever they are. */
-const FOR_COPIES = /^(backups?|dumps?|exports?|archives?|snapshots?)$/i
+/** Folders for copies, by their name, and where one of them is known to be served to nobody. */
+const FOR_COPIES = new Set(['backup', 'backups', 'dump', 'dumps', 'snapshot', 'snapshots'])
+const HOLDS_COPIES = new Set(['srv', 'var', 'opt'])
 /** Files that no system runs, loads or serves by itself: packed ones, and in a folder for copies plain ones too. */
 const PACKED = /\.(dump|bak|backup|tar|tgz|tbz2?|txz|gz|bz2|xz|zst|zip|7z|png|jpe?g|webp|mp4)$/i
 const PLAIN = /\.(sql|csv|tsv|parquet|sqlite3?|rdb|txt|log|json|jsonl|md5|sha256|sha512)$/i
@@ -1185,9 +1186,16 @@ export function isForData(path: string): boolean {
   if ([...folders, name].some((part) => part === '' || /^\.|\.$/.test(part))) return false
   if (folders.some((part) => USED.test(part))) return false
   const [top = '', second = ''] = folders
-  const isTemporary = home === undefined && (top === 'tmp' || (top === 'var' && second === 'tmp'))
-  if (isTemporary || folders.some((part) => FOR_COPIES.test(part))) return PACKED.test(name) || PLAIN.test(name)
-  return PACKED.test(name) && (home !== undefined || top === 'root' || (top === 'home' && folders.length > 1))
+  const isPacked = PACKED.test(name)
+  const isData = isPacked || PLAIN.test(name)
+  // In a home folder only itself and a folder for copies in it: what else is there may be a site.
+  const inHome = (own: readonly string[]) => (own.length === 0 ? isPacked : FOR_COPIES.has(own[0] ?? '') && isData)
+  if (home !== undefined) return inHome(folders)
+  if (top === 'tmp' || (top === 'var' && second === 'tmp') || FOR_COPIES.has(top)) return isData
+  // No server of pages may read what is in the home folder of root.
+  if (top === 'root') return isPacked || (isData && folders.some((part) => FOR_COPIES.has(part)))
+  if (top === 'home') return folders.length > 1 && inHome(folders.slice(2))
+  return HOLDS_COPIES.has(top) && FOR_COPIES.has(second) && isData
 }
 
 /** Whether a file that a call writes with > is one for data, by every name that it may have. */

@@ -231,7 +231,7 @@ class Reader {
       const [first = ''] = word.trim().split(/\s+/)
       const mayRun = isText
         ? isKnown(programOf(first).toLowerCase()) || /[;&|\n]/.test(word)
-        : isKnown(name) && !/^--./.test(args[n - 1] ?? '') && !(isOtherWord(name, args[n + 1]) && !isLoop)
+        : isKnown(name) && !/^--./.test(args[n - 1] ?? '') && !(isOtherWord(name, args.slice(n + 1)) && !isLoop)
       if (!mayRun) continue
       // What a loop goes over are names, and what stands in it says whether one of them runs.
       if (isLoop && this.#onlyNames(args[0] ?? '')) return
@@ -848,8 +848,17 @@ const OTHER_WORDS = byName<RegExp>({
     /^(?:deploys?|services?|jobs?|restart|login|logout|blueprints?|psql|pgcli|kv-cli|ssh|workspaces?|environments?|projects?|postgres|workflows?|logs|ea|skills|custom-domains?|config|regions|repl)$/,
 })
 /** This word after a program that Vecdo does not know is a command of that one, like render of remotion render. */
-const isOtherWord = (name: string, next: string | undefined): boolean =>
-  OTHER_WORDS.has(name) && !OTHER_WORDS.get(name)?.test(next ?? '')
+function isOtherWord(name: string, rest: readonly string[]): boolean {
+  const meant = OTHER_WORDS.get(name)
+  if (!meant) return false
+  // A word behind an option may be its value, so the one after it may be the command too: -o json deploys.
+  for (const [n, word] of rest.entries()) {
+    if (word.startsWith('-')) continue
+    if (meant.test(word) || word.includes('$') || word.includes('`')) return false
+    if (!(rest[n - 1] ?? '').startsWith('-')) return true
+  }
+  return true
+}
 
 const signsIn = (words: readonly string[]): boolean =>
   SIGNS_IN.test(words[0] ?? '') ||
