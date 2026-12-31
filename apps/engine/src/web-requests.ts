@@ -189,7 +189,7 @@ function ofCurl({ given, words }: Line): WebRequest[] {
     if (long === 'next') parts.push([])
     else parts.at(-1)?.push({ name: long, value })
   }
-  const addresses = [...words.map(({ text }) => text), ...urlsOf(given)].map((address) => broughtHere(address, given))
+  const addresses = [...words.map(({ text }) => text), ...urlsOf(given)]
   const requests = parts.map((options) => {
     const value = (name: string) => options.findLast((one) => one.name === name)?.value
     const has = (pattern: RegExp) => options.some(({ name }) => pattern.test(name))
@@ -204,32 +204,6 @@ function ofCurl({ given, words }: Line): WebRequest[] {
   return eachOnce(requests)
 }
 const urlsOf = (given: readonly Given[]) => given.flatMap(({ name, value }) => (name === 'url' ? [value] : []))
-
-const THIS_COMPUTER = /^(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)$/i
-
-/**
- * An address of curl as it is where --resolve or --connect-to says that its name is this computer, and nothing else that
- * it is another one. Not through another server, which finds the name itself, nor with settings from a file.
- */
-function broughtHere(address: string, given: readonly Given[]): string {
-  const [all = '', scheme = '', name = '', port = /^https$/i.test(scheme) ? '443' : '80'] =
-    /^["']?(https?):\/\/([\w.-]+)(?::(\d+))?(?=[/?#]|$)/i.exec(address) ?? []
-  if (all === '' || given.some(({ name }) => /^(?:[xK]|config|(?:pre)?proxy|socks.*|doh-url)$/.test(name)))
-    return address
-  const isIt = (host: string, at: string) =>
-    (host === '*' || host.toLowerCase() === name.toLowerCase()) && (at === '*' || at === port)
-  const places = given.flatMap(({ name: option, value }) => {
-    if (option === 'resolve') {
-      const [, host = '', at = '', to = ''] = /^\+?([^:]+):(\d+):(.+)$/.exec(value) ?? []
-      return isIt(host, at) ? to.split(',') : []
-    }
-    if (option !== 'connect-to') return []
-    const [, host = '', at = '', to = ''] = /^([^:]*):(\d*):(\[[^\]]*\]|[^:]*):\d*$/.exec(value) ?? []
-    return to !== '' && isIt(host || '*', at || '*') ? [to] : []
-  })
-  const isHere = places.length > 0 && places.every((place) => THIS_COMPUTER.test(place))
-  return isHere ? `${scheme}://localhost:${port}${address.slice(all.length)}` : address
-}
 
 function ofWget(args: readonly string[]): WebRequest[] {
   // -nv, -nH and the like are options of their own.

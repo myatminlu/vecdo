@@ -42,14 +42,34 @@ const ALWAYS = split(
 /** Whether a program only shows something whatever words it gets, also those that nobody can read first. */
 export const showsAlways = (program: string) => ALWAYS.has(program)
 
-/** Programs of which one option alone tells their version. */
-const VERSIONS = split(
-  `node nodejs npm npx pnpm yarn bun deno python python3 pip pip3 ruby gem bundle go java javac php composer perl nginx
-  caddy traefik psql pg_dump mysql mysqldump mariadb mongod mongosh redis-server redis-cli sqlite3 docker docker-compose
-  podman git curl wget openssl rsync tar make gcc cc cargo rustc helm kubectl terraform tofu ffmpeg certbot pm2
-  systemctl supervisorctl bash zsh dash sudo ssh sshd ufw jq awk gawk sed grep restic rclone borg age sops wg k3s nft
-  iptables`,
-)
+/**
+ * With which one word alone a program tells its version and ends. Not the same for all: after -v python and mysql say more
+ * of what they do, and go on with what comes in, and a make or a node with the word version does what is called so.
+ */
+const VERSIONS = new Map<string, Set<string>>()
+for (const [word, programs] of [
+  [
+    '--version',
+    `node nodejs npm npx pnpm yarn bun deno python python3 pip pip3 ruby gem bundle java javac php composer perl traefik psql
+    pg_dump mysql mysqldump mariadb mongod mongosh redis-server redis-cli sqlite3 docker docker-compose podman git curl wget
+    rsync tar make gcc cc cargo rustc terraform tofu certbot pm2 systemctl bash zsh sudo ufw jq awk gawk sed grep borg age
+    sops wg k3s nft iptables`,
+  ],
+  [
+    '-v',
+    'node nodejs npm npx pnpm yarn bun gem php perl nginx docker docker-compose podman redis-server redis-cli pm2 sops nft',
+  ],
+  [
+    '-V',
+    'python python3 pip pip3 composer deno cargo rustc nginx psql pg_dump mysql mysqldump mariadb curl wget grep gawk sudo ssh sshd borg jq',
+  ],
+  ['-version', 'java javac sqlite3 ffmpeg terraform tofu'],
+  [
+    'version',
+    'go docker docker-compose podman helm kubectl terraform tofu openssl caddy traefik rclone restic supervisorctl ufw',
+  ],
+] as const)
+  for (const program of split(programs)) VERSIONS.set(program, (VERSIONS.get(program) ?? new Set()).add(word))
 
 // ---- Containers ----
 
@@ -340,7 +360,8 @@ const ip: Shows = (args) => {
   return (
     front.every((arg) => /^-(4|6|s|d|o|j|p|h|r|c|br|brief|stats|details|oneline|json|pretty|human|color)$/.test(arg)) &&
     /^(a|ad|addr|address|r|ro|route|l|li|link|n|nei|neigh|neighbour|ru|rule|maddr|maddress)$/.test(object) &&
-    /^(s|sh|sho|show|l|ls|lst|list|get)$/.test(command)
+    // Written out: ip takes the start of a word for the first that begins so, and link s is link set.
+    ['show', 'list', 'ls', 'get'].includes(command)
   )
 }
 
@@ -583,7 +604,7 @@ function apt(verbs: RegExp): Shows {
 /** Whether a program only shows something with these words. */
 export const showsWith = (program: string, args: readonly string[]): boolean =>
   ALWAYS.has(program) ||
-  (args.length === 1 && VERSIONS.has(program) && /^(--version|-V|-v|-version|version)$/.test(args[0] ?? '')) ||
+  (args.length === 1 && VERSIONS.get(program)?.has(args[0] ?? '') === true) ||
   (Object.hasOwn(SHOWS, program) && SHOWS[program]?.(args) === true)
 
 /** Whether Vecdo knows the words with which a program only shows something, and not its version alone. */

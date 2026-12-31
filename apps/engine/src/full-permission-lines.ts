@@ -16,10 +16,13 @@ import {
   ASSIGNMENT,
   type Call,
   callsIn,
+  cmdLine,
   type Dialect,
   HOME_WORD,
+  powerShellRuns,
   programOf,
   SHELLS,
+  type ShellText,
   shellRuns,
   withoutShell,
 } from './shell.ts'
@@ -176,8 +179,9 @@ class Reader {
     if (code !== null) {
       // What only writes a text does not run it, but where the line goes on with what the code prints or writes.
       // PowerShell gives a program other letters than those that stand there.
+      const { calls, dialect } = this.#beside
       const goesOn =
-        call !== null && this.#beside.calls.some((other) => other !== call && runsWhatComes(other, call, code))
+        call !== null && calls.some((other) => other !== call && runsWhatComes(other, { call, code, dialect }))
       const isEdit = call !== null && this.#beside.dialect === 'sh' && editsWith(program, args, call)
       if (goesOn || !isEdit) this.#code(code, words, depth, goesOn)
       return
@@ -227,7 +231,7 @@ class Reader {
       const [first = ''] = word.trim().split(/\s+/)
       const mayRun = isText
         ? isKnown(programOf(first).toLowerCase()) || /[;&|\n]/.test(word)
-        : isKnown(name) && !/^--./.test(args[n - 1] ?? '') && !(isOtherWord(name, args[n + 1]) && !isLoop)
+        : isKnown(name) && !/^--./.test(args[n - 1] ?? '') && !(isOtherWord(name, args.slice(n + 1)) && !isLoop)
       if (!mayRun) continue
       // What a loop goes over are names, and what stands in it says whether one of them runs.
       if (isLoop && this.#onlyNames(args[0] ?? '')) return
@@ -362,14 +366,30 @@ function editsWith(program: string, args: readonly string[], call: Call): boolea
 const isAsWritten = (word: string, call: Call): boolean =>
   !/[$`]/.test(word) || (call.literal?.get(word) === true && word.search(HOME_WORD) < 0)
 
+const SHELLS_OF_WINDOWS = /^(?:cmd|pwsh|powershell)$/
+/** What starts a file in cmd and in PowerShell, whatever stands before its name. */
+const STARTS_FILE = /^(?:call|start|start-process|saps)$/
+/** The endings with which Windows runs a file. A command may leave them out. */
+const RUNS_AS = '\\.(?:cmd|bat|ps1|com|exe|vb[se]|jse?|ws[fh])(?!\\w)'
+
+/** A command of a line, with the code that it has, and the shell that reads the others beside it. */
+interface Written {
+  call: Call
+  code: string
+  dialect: Dialect
+}
 /**
  * Whether another command of the line runs what code prints or writes: a shell that reads it, like sh after a pipe or
  * eval "$(python3 -c …)", what xargs runs with it, and a script by its path that the code names.
  */
-function runsWhatComes(other: Call, call: Call, code: string): boolean {
+function runsWhatComes(other: Call, written: Written, depth = 0): boolean {
+  if (depth > DEEP) return true
+  const { call, code, dialect } = written
   const { path, args, inner } = runs(other.words)
-  const program = programOf(path).toLowerCase()
-  const isShell = SHELLS.has(program) || /^(?:eval|source|ssh|\.)$/.test(program)
+  // An @ in front of a command of cmd only hides it.
+  const program = programOf(path).toLowerCase().replace(/^@+/, '')
+  const isOfWindows = SHELLS_OF_WINDOWS.test(program)
+  const isShell = SHELLS.has(program) || isOfWindows || /^(?:eval|source|ssh|\.)$/.test(program)
   const comesFrom = ({ producer, fromGroup }: Call): boolean =>
     producer === call || fromGroup?.includes(call) === true || (producer !== undefined && comesFrom(producer))
   if (comesFrom(other)) return isShell || other.words.some((word) => /^(?:xargs|parallel)$/.test(programOf(word)))
@@ -380,24 +400,36 @@ function runsWhatComes(other: Call, call: Call, code: string): boolean {
   const text = code.replace(/^-\w+\n/, '').trim()
   if ((isShell || inner !== null || path.includes(text)) && other.words.some((word) => word.includes(text))) return true
   const { line = inner, file: script }: { line?: string | null; file?: string } =
-    typeof takes === 'object' ? { ...takes } : {}
-  if (line !== null && callsOf(line).some((each) => runsWhatComes(each, call, code))) return true
-  // After words of a program that Vecdo does not know, like gtimeout 9 bash go.sh.
+    typeof takes === 'object' ? { ...takes } : isOfWindows && program !== 'cmd' ? powerShellRuns(args) : {}
+  const own: Dialect = !isOfWindows ? 'sh' : program === 'cmd' ? 'cmd' : 'powershell'
+  const inside = own === 'cmd' ? cmdLine(args) : line
+  const goesOn = (each: Call) => runsWhatComes(each, { call, code, dialect: own }, depth + 1)
+  if (inside !== null && callsOf({ text: inside, dialect: own }).some(goesOn)) return true
+  // After words of a program that Vecdo does not know, like gtimeout 9 bash go.sh. One of Windows takes all behind it.
+  const first = args.findIndex((arg) => SHELLS_OF_WINDOWS.test(programOf(arg).toLowerCase()))
   const isAfter = (arg: string, n: number) =>
-    SHELLS.has(programOf(arg)) && runsWhatComes({ ...other, words: args.slice(n) }, call, code)
+    (SHELLS.has(programOf(arg)) || n === first) && runsWhatComes({ ...other, words: args.slice(n) }, written, depth + 1)
   if (!isShell && !runsNothing(other) && args.some(isAfter)) return true
-  const first = args.find((arg) => !arg.startsWith('-'))
-  // A script of PowerShell or cmd goes by its name alone too, or stands somewhere behind the shell, like after -File.
-  const ofWindows = (/^(?:pwsh|powershell|cmd|call|start(?:-process)?)$/.test(program) ? args : [path]).find((arg) =>
-    /\.(?:ps1|cmd|bat)$/i.test(arg),
+  if (takes !== null || (isShell && !isOfWindows))
+    return names(code, takes !== null ? script : args.find((arg) => !arg.startsWith('-')))
+  // Of a script of PowerShell or cmd its name is enough, and cmd needs not even its ending.
+  const given = isOfWindows || STARTS_FILE.test(program) ? args.filter((arg) => !/^(?:-|\/\w+$)/.test(arg)) : [path]
+  const mayLeaveOut = STARTS_FILE.test(program) || (dialect !== 'sh' && !isOfWindows)
+  return given.some(
+    (file) =>
+      (/[\\/]|\.(?:ps1|cmd|bat)$/i.test(file) && names(code, file)) || (mayLeaveOut && names(code, file, RUNS_AS)),
   )
-  const file = takes !== null ? script : isShell ? first : /[\\/]/.test(path) ? path : ofWindows
-  return file !== undefined && nameOf(file).length > 1 && code.includes(file.split(/[\\/]/).at(-1) ?? file)
+}
+/** Whether code names a file, by its last name, as Windows does it in large letters or in small ones. */
+function names(code: string, file: string | undefined, ending = ''): boolean {
+  const name = file?.replace(/^@+/, '').split(/[\\/]/).at(-1) ?? ''
+  if (ending === '') return nameOf(name).length > 1 && code.toLowerCase().includes(name.toLowerCase())
+  return name !== '' && new RegExp(`(?<![\\w.-])${name.replace(/[^\w]/g, '\\$&')}${ending}`, 'i').test(code)
 }
 /** The commands of a line that another one runs. One that cannot be read is asked as that, by policy.ts. */
-function callsOf(line: string): readonly Call[] {
+function callsOf({ text, dialect }: ShellText): readonly Call[] {
   try {
-    return callsIn(line)
+    return callsIn(text, dialect)
   } catch {
     return []
   }
@@ -410,7 +442,7 @@ const STARTS =
  * The commands among the texts of code: one that begins with a program, or a program and the texts after it. Also those
  * in a text that is code itself, like of exec("os.system('git push')").
  */
-function commandsInCode(given: string, isPython: boolean, depth = 0): string[] {
+export function commandsInCode(given: string, isPython: boolean, depth = 0): string[] {
   // Python takes the option in front of it for no code, see `codeIn`.
   const code = isPython ? given.replace(/^-\w+\n/, '') : given
   const texts = ((isPython ? textsOfPython(code) : null) ?? textsInCode(code)).map((each) => ({
@@ -737,7 +769,7 @@ const SERVICES = byName<Service>({
   postmark: service(undefined, { kind: 'send' }),
 })
 /** Other names of the same programs. */
-const SAME = byName<string>({
+export const SAME = byName<string>({
   k: 'kubectl',
   oc: 'kubectl',
   kubecolor: 'kubectl',
@@ -816,8 +848,17 @@ const OTHER_WORDS = byName<RegExp>({
     /^(?:deploys?|services?|jobs?|restart|login|logout|blueprints?|psql|pgcli|kv-cli|ssh|workspaces?|environments?|projects?|postgres|workflows?|logs|ea|skills|custom-domains?|config|regions|repl)$/,
 })
 /** This word after a program that Vecdo does not know is a command of that one, like render of remotion render. */
-const isOtherWord = (name: string, next: string | undefined): boolean =>
-  OTHER_WORDS.has(name) && !OTHER_WORDS.get(name)?.test(next ?? '')
+function isOtherWord(name: string, rest: readonly string[]): boolean {
+  const meant = OTHER_WORDS.get(name)
+  if (!meant) return false
+  // A word behind an option may be its value, so the one after it may be the command too: -o json deploys.
+  for (const [n, word] of rest.entries()) {
+    if (word.startsWith('-')) continue
+    if (meant.test(word) || word.includes('$') || word.includes('`')) return false
+    if (!(rest[n - 1] ?? '').startsWith('-')) return true
+  }
+  return true
+}
 
 const signsIn = (words: readonly string[]): boolean =>
   SIGNS_IN.test(words[0] ?? '') ||

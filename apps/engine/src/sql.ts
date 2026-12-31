@@ -655,11 +655,38 @@ function effectOf(client: Client, calls: readonly Call[], index: number, folder:
 /** A variable of psql in a statement, like :x, :'x' or :"x", but no cast like ::text. */
 const OF_PSQL_VARIABLE = /(?<!:):(?:\w|['"{])/
 
-/** What mysqladmin does by its commands, each also by the start of its name, like proc for processlist. */
+/** The options of mysqladmin that take the next word, those that take none, and the letters behind which a value stands. */
+const ADMIN_VALUED = new Set(
+  `-h -u -P -S -i -c --host --user --port --socket --sleep --count --protocol --connect-timeout --shutdown-timeout
+  --default-character-set --default-auth --plugin-dir --ssl-mode --ssl-ca --ssl-cert --ssl-key --bind-address`.split(
+    /\s+/,
+  ),
+)
+const ADMIN_ALONE = new Set(
+  `-w -r -E -s -b -f -C -v -p -V -? --wait --relative --vertical --silent --no-beep --force --compress --verbose --password
+  --version --help --no-defaults`.split(/\s+/),
+)
+const ADMIN_STUCK = new Set(['-h', '-u', '-P', '-S', '-i', '-c', '-p', '-w'])
+function isAdminOption(arg: string): boolean {
+  const [name = '', value] = arg.split('=')
+  if (ADMIN_ALONE.has(arg) || (value !== undefined && (ADMIN_VALUED.has(name) || ADMIN_ALONE.has(name)))) return true
+  return !arg.startsWith('--') && ADMIN_STUCK.has(arg.slice(0, 2))
+}
+
+/**
+ * What mysqladmin does by its commands, each also by the start of its name, like proc for processlist. With an option that
+ * Vecdo does not know, or no command that it finds, it counts as one that changes: which word is a command nobody can tell.
+ */
 function mysqladminEffect(args: readonly string[]): Effect {
-  const isValue = (n: number) =>
-    /^(-[huPSiwcrE]|--(host|user|port|socket|sleep|count|wait|protocol))$/.test(args[n - 1] ?? '')
-  const commands = args.filter((arg, n) => !arg.startsWith('-') && !isValue(n))
+  const commands: string[] = []
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    if (!arg.startsWith('-')) commands.push(arg)
+    else if (ADMIN_VALUED.has(arg)) n++
+    else if (!isAdminOption(arg)) return 'change'
+  }
+  if (commands.length === 0)
+    return args.some((arg) => ['--version', '-V', '--help', '-?'].includes(arg)) ? 'read' : 'change'
   if (commands.some((command) => /^dr/.test(command))) return 'delete'
   const shows = (command: string) =>
     command.length > 3 &&

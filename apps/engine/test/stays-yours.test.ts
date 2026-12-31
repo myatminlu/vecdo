@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type FullAccess, PERMISSION, type Stays } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
@@ -278,6 +278,7 @@ test('what only the shell knows when it runs nobody can tell before', () => {
     'vercel deploy --prod "$DIR"',
     'npm publish "$(cat where)"',
     'npx vercel deploy --prod "$DIR" --scope x',
+    'vercel deploy --prod "$DIR"; vercel deploy --prod > "$DIR"',
   ])
     expect(of(text), text).toEqual([NO_PLACE])
   // What the shell makes of braces stands in the line, so the repository is known, and kept for them all the same.
@@ -333,6 +334,7 @@ test('how a script finds its own folder is no other place, nor is what says noth
     'cd "$(git rev-parse --show-toplevel)/packages/a" && npm publish',
     '/usr/bin/env gh pr merge 3 --merge',
     'FLAGS="--merge --delete-branch"; gh pr merge 3 $FLAGS',
+    'LOG=$(cat where); vercel deploy --prod > "$LOG" 2>&1',
   ])
     expect(of(text), text).toEqual([])
 })
@@ -352,6 +354,8 @@ test('a folder beside the projects says it by the files of its repository, also 
     `N=${name}; cd "${dirname(there)}/$N/scripts"; npm publish`,
     `cd "$PWD/../${name}/scripts" && gh pr merge 3`,
     'cd there && gh pr merge 3',
+    // Each of what it prints may be the one.
+    'cd "$(echo there || echo packages)" && gh pr merge 3',
   ])
     expect(of(text), text).toEqual(isOne(join(beside, 'scripts')))
   expect(of(`npm publish --userconfig ${there}/scripts/ship.sh`)).toEqual(isOne(beside))
@@ -399,10 +403,41 @@ test('in PowerShell and in cmd a line, and a script, says where it goes too', ()
   check('powershell', ['Set-Location $env:WHERE; gh pr merge 3', 'gh pr merge 3 -R $env:WHERE'], [NO_PLACE])
   check('cmd', ['cd %WHERE% && gh pr merge 3', 'gh pr merge 3 -R %WHERE%'], [NO_PLACE])
   check('powershell', ["$env:GH_REPO = 'me/other'; gh pr merge 3"], ['Vecdo cannot tell whether me/other is one.'])
+  // One shell runs a script of another, and each is read as its own shell reads it.
+  writeScript('ship.sh', 'cd "$(dirname "$0")/../there"\ngh pr merge 3\n')
+  const byName = ['pwsh -File scripts/ship.ps1', 'bash scripts/ship.sh', 'cmd /c scripts/ship.cmd']
+  for (const dialect of ['sh', 'powershell', 'cmd'] as const) {
+    check(dialect, byName, [IS_SITE])
+    check(dialect, ['pwsh -File scripts/own.ps1', 'cmd /c scripts/own.cmd'], [])
+  }
+  check('sh', ['./scripts/ship.cmd', "cmd /c 'cd .\\there && gh pr merge 3'"], [IS_SITE])
+  check('powershell', ['.\\scripts\\ship.cmd', "cmd /c 'cd .\\there && gh pr merge 3'"], [IS_SITE])
   // In its own folder all goes on, wherever its errors go.
   const own = ['Set-Location packages; npm publish', 'cd packages; cd..; gh pr merge 3', 'gh pr merge 3 2>$null']
   check('powershell', [...own, '.\\scripts\\own.ps1', 'Push-Location .\\packages; npm publish; Pop-Location'], [])
   check('cmd', ['cd /d packages && npm publish', 'gh pr merge 3 >nul 2>&1', 'scripts\\own.cmd'], [])
+})
+
+test('in cmd a folder has spaces without quotes, and a value that only cmd knows is none', () => {
+  const { at, whysOf, writeScript } = scripts()
+  symlinkSync(at.site, join(at.task, 'two words'), 'junction')
+  for (const name of ['two', 'more words']) mkdirSync(join(at.task, name))
+  const merges = (move: string) => `${move} && gh pr merge 3`
+  const goes = ['cd two words', 'cd /d .\\two words', 'chdir two words', 'pushd two words', 'cd "two words"']
+  const others = ['@cd two words', 'cd more words & cd ..\\two words', 'cd %CD%\\two words']
+  for (const move of [...goes, ...others]) expect(whysOf(merges(move), 'cmd'), move).toEqual([IS_SITE])
+  expect(whysOf('start "" /d "two words" gh pr merge 3', 'cmd')).toEqual([IS_SITE])
+  writeScript('two.cmd', '@echo off\r\ncd /d %~dp0..\\two words\r\ngh pr merge 3\r\n')
+  for (const [dialect, line] of [
+    ['cmd', 'scripts\\two.cmd'],
+    ['sh', './scripts/two.cmd'],
+    ['powershell', '.\\scripts\\two.cmd'],
+  ] as const)
+    expect(whysOf(line, dialect), line).toEqual([IS_SITE])
+  for (const move of ['cd more words', 'cd /d more words & cd ..', 'cd two'])
+    expect(whysOf(merges(move), 'cmd'), move).toEqual([])
+  for (const line of [merges('cd %1'), merges('cd !WHERE!'), `for %d in (a b) do ${merges('cd %d')}`])
+    expect(whysOf(line, 'cmd'), line).toEqual([NO_PLACE])
 })
 
 test.runIf(process.platform === 'win32')(
@@ -681,4 +716,17 @@ test('what they keep while it is verified holds at the moment of the merge', asy
   await set(world, { merge: 'nowhere' })
   expect(await does(`run ${whole()}`)).toContain(DONE)
   expect(merged()).toHaveLength(1)
+})
+
+test('a way up is one from where the line is then, and never also from where it began', async () => {
+  const { goesWhere } = await import('../src/goes-where.ts')
+  const from = resolve('/nobody/has/this')
+  for (const [dialect, line] of [
+    ['cmd', 'cd /d more words & cd ..'],
+    ['powershell', 'Set-Location more; Set-Location ..'],
+  ] as const) {
+    const { folders } = goesWhere({ text: line, runs: [{ text: line, dialect }], steps: [] }, from)
+    expect(folders, line).toContain(from)
+    expect(folders, line).not.toContain(resolve(from, '..'))
+  }
 })

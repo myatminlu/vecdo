@@ -68,14 +68,16 @@ import {
   cmdLine,
   type Dialect,
   HOME_WORD,
+  isScriptName,
   powerShellRuns,
   programOf,
   SHELLS,
+  type ShellText,
   shellRuns,
   spacedOut,
   ownWords as wordsWithoutFiles,
 } from './shell.ts'
-import { kubectlWords, UNKNOWN } from './shows-only.ts'
+import { isHarmlessName, kubectlWords, showsAlways, UNKNOWN } from './shows-only.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, type Fill, isUnseen } from './sql.ts'
 import { knowsHost } from './ssh-hosts.ts'
 import { temporaryOf } from './temporaries.ts'
@@ -130,8 +132,9 @@ export interface Concern {
   /**
    * The command that it is about, with all of its words, and the texts in which that stands: the line, and in it a script
    * or another line that it runs, and so on. Who reads only the line does not see these (`ranIn` in step-names.ts).
+   * `dialects`: of each text the shell that reads it, where one of them is not sh.
    */
-  itself?: { command: string; texts: readonly string[] }
+  itself?: { command: string; texts: readonly string[]; dialects?: readonly Dialect[] }
   /**
    * What the command takes away, exactly as its own words name it, so that the engine can keep it first
    * (`Backups.keep`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
@@ -783,15 +786,20 @@ function lineConcerns(
       // asked in the line of the agent itself, like in sh -c, but not in a file of its own, where it is usual (S-10).
       // For whoever is shown what runs, not of ( … ) > "$LOG", which has no word of its own but the name of its output.
       const isCall = dialect === 'sh' && (!standing || ownWords(call).own.length > 0)
-      const given = isCall ? namedByVariable(call, command) : undefined
+      const byName = isCall ? namedByVariable(call, command) : undefined
+      const scripts = byName === null ? scriptsLike(call, at) : null
+      const given = scripts ?? byName
       const named = isCall && given === undefined ? namedByInput(call, at) : given
       const judge = () => {
         const judged = concernsOf(named ?? '', folders, at.folder, depth + 1, computer, dialect, doubtful)
         for (const one of judged) if (one.told !== undefined) again.add(one)
         return judged
       }
-      if (typeof named === 'string') found.push(...(standing ? each(call, judge) : judge()))
-      else if (named === null && depth === 0) {
+      const judged = typeof named === 'string' ? (standing ? each(call, judge) : judge()) : []
+      found.push(...judged)
+      // One of the scripts that it may be nobody can read first, so nobody knows what it is.
+      const isHidden = named === null || (scripts !== null && judged.some(({ title }) => title === UNREADABLE))
+      if (isHidden && depth === 0) {
         const says = hidesAsked(call, command, at, dialect)
         found.push(alwaysAsked(unreadable(wordsShown(call.words)), says?.length === 0 ? null : { says }))
       } else if (depth === 0 && dialect === 'powershell' && hidesWhatRuns(call)) {
@@ -2156,11 +2164,11 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
   const [only, another] = [...deleting, ...changing]
   const keeps = only && !another && (only.where === 'here' || only.taken?.at?.engine === 'sqlite') ? only : undefined
   const asked = (title: string): Concern => {
-    const itself = (concern: Concern, those: readonly { client: { call: Call } }[]) =>
+    const itself = (concern: Concern, those: readonly { client: { call: Call }; at: Place }[]) =>
       withItself(
         concern,
         those.map(({ client }) => client.call),
-        command,
+        { line: command, dialect: those[0]?.at.dialect ?? 'sh' },
       )
     if (keeps?.taken?.at) return itself({ ...data(title), goes: { kind: 'database', at: keeps.taken.at } }, [keeps])
     const far = [...deleting, ...changing].filter(({ where }) => where !== 'here')
@@ -2310,6 +2318,38 @@ const MAX_FILLED = 64
 const PARTS_OF_TEXT =
   /(?<sign>\\[$`\\]|\$(?=[\s"'),.;:/|%]|$))|\$(?:(?<name>[A-Za-z_]\w*)|\{(?<braced>[A-Za-z_]\w*)\})|(?<number>\$\((?:date|hostname|whoami|nproc|uname)\b[^()$`;|&<>]*\)|\$[?#$!])|(?<text>[^$`\\]+|\\)|[\s\S]/g
 
+/** What may stand behind a % in the format of date: all that print a number, or the name of a zone. */
+const OF_DATE = new Set('YmdHMSsFTyjuVGgeklIRNZz')
+/** Whether a format of date prints only numbers, with one sign between two of them, and no word that the line puts there. */
+function isPlainFormat(format: string): boolean {
+  let before = ''
+  for (let at = 0; at < format.length; at++) {
+    let letter = format[at] ?? ''
+    if (letter === '%') {
+      if (format[at + 1] === '-') at++
+      if (!OF_DATE.has(format[++at] ?? '')) return false
+      letter = '1'
+    } else if (letter < '0' || letter > '9') {
+      if (!'-_:. TZ'.includes(letter) || !(before >= '0' && before <= '9')) return false
+    }
+    before = letter
+  }
+  return true
+}
+/** Whether $(date), $(hostname) and the like in a text print a number or a word of the system alone, or it is $? or $#. */
+function printsPlain(part: string): boolean {
+  if (!part.startsWith('$(')) return true
+  const calls = callsIn(part.slice(2, -1))
+  const [program = '', ...words] = calls[0]?.words ?? []
+  if (calls.length !== 1) return false
+  if (program === 'uname') return words.every((word) => ['-s', '-m', '-r', '-n'].includes(word))
+  if (program !== 'date') return words.length === 0
+  return words.every((word, n) => {
+    if (word === '-u' || word === '-d' || word.startsWith('--date=') || words[n - 1] === '-d') return true
+    return word.startsWith('+') && isPlainFormat(word.slice(1))
+  })
+}
+
 /**
  * What the shell makes of a text with $ in it, by the values that the line gives its variables: `null` where it puts in
  * something that nobody can read first, like what another command prints.
@@ -2325,7 +2365,7 @@ const textsBy =
           ? valuesFor(variable, at, text)
           : sign !== undefined
             ? [part.slice(-1)]
-            : number !== undefined
+            : number !== undefined && printsPlain(part)
               ? ['1']
               : plain !== undefined
                 ? [part]
@@ -2577,7 +2617,7 @@ const ENV_RUNNERS: Record<
  * or op run -- …, and whether those variables are of a service elsewhere: `null` when it runs none. heroku pg:psql
  * runs psql on the database of Heroku.
  */
-function runnerCommand(
+export function runnerCommand(
   program: string,
   args: string[],
   input?: string,
@@ -2698,19 +2738,29 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
           )
         : []
     const own = concernsOfCallItself(call, at, depth, dialect)
-    return (hidden.length > 0 ? [...hidden, ...own] : own).map((concern) => withItself(concern, [call], at.line))
+    return (hidden.length > 0 ? [...hidden, ...own] : own).map((concern) => withItself(concern, [call], at))
   } finally {
     passed = outer
   }
 }
 
 /** A concern with the calls that it is about and the text in which they stand, around what these run themselves. */
-function withItself(concern: Concern, calls: readonly Call[], text: string | undefined): Concern {
+function withItself(
+  concern: Concern,
+  calls: readonly Call[],
+  { line, dialect }: Pick<Place, 'line' | 'dialect'>,
+): Concern {
   const command = calls.map(({ words }) => wordsShown(words)).join('; ')
   const { itself = { command, texts: [] } } = concern
-  const texts = text === undefined || itself.texts[0] === text ? itself.texts : [text, ...itself.texts]
-  return { ...concern, itself: { ...itself, texts } }
+  if (line === undefined || itself.texts[0] === line) return { ...concern, itself }
+  const dialects = [dialect, ...textsOf(itself).map((text) => text.dialect)]
+  const isOther = dialects.some((one) => one !== 'sh')
+  return { ...concern, itself: { ...itself, texts: [line, ...itself.texts], ...(isOther ? { dialects } : {}) } }
 }
+
+/** The texts in which what a concern is about stands, each with the shell that reads it. */
+export const textsOf = ({ texts, dialects }: NonNullable<Concern['itself']>): ShellText[] =>
+  texts.map((text, n) => ({ text, dialect: dialects?.[n] ?? 'sh' }))
 
 /**
  * The variables that the programs which a call runs get from the calls around it, like APP_DATABASE=… in front of
@@ -5556,6 +5606,51 @@ function namedByVariable(call: Call, line: string): string | null | undefined {
   return once(`named by variable ${own.join('\0')}`, line, () => namedByVariableOf(own, ran, line))
 }
 
+/** The package managers, whose own commands have no : in them, and what may stand between one and a script. */
+const MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
+const BEFORE_SCRIPT = new Set(['-s', '--silent', 'run', 'run-script'])
+/** Whether nothing else in a line may write a package.json, so that its scripts are those that are there now. */
+function keepsManifest(own: Call, line: string): boolean {
+  const mayBe = (file: string) => {
+    const from = file.lastIndexOf('$')
+    if (from < 0) return basename(file) === 'package.json'
+    const dot = file.indexOf('.', from)
+    return 'package.json'.endsWith(dot < 0 ? '' : file.slice(dot))
+  }
+  const words = ownWords(own).own.join('\0')
+  return callsOf(line, 'sh').every((call) => {
+    const { own: each } = ownWords(call)
+    const [program = ''] = each
+    const isKnown = program === '' || each.join('\0') === words || WRITES_NO_FILE.has(program) || showsAlways(program)
+    return isKnown && !(call.outputs ?? []).some(mayBe)
+  })
+}
+
+/**
+ * All scripts of the project that a call may mean whose script begins with a known name and goes on with a variable, like
+ * pnpm check:$c, each in a line of its own. `null` where Vecdo cannot tell them.
+ */
+function scriptsLike(call: Call, at: Place): string | null {
+  const words = ownWords(call).own
+  const [program = ''] = words
+  const n = words.findIndex((word, at) => at > 0 && !BEFORE_SCRIPT.has(word))
+  const name = words[n] ?? ''
+  const starts = [name.indexOf('$'), name.indexOf('`')].filter((at) => at >= 0)
+  const start = Math.min(...starts)
+  if (!MANAGERS.has(program) || starts.length === 0 || at.unsure || !name.slice(0, start).includes(':')) return null
+  if (!keepsManifest(call, at.line ?? '')) return null
+  const scripts = projectJson(join(at.folder, 'package.json'))?.scripts
+  const names = scripts && typeof scripts === 'object' ? Object.keys(scripts) : []
+  const found = names.filter((script) => script.startsWith(name.slice(0, start)))
+  if (found.length === 0 || found.length > MOST_LOOPED) return null
+  const [before, behind] = [words.slice(0, n), words.slice(n + 1)].map((part) => wordsShown(part))
+  // Once as it stands there, and once with what else the variable may add, which nobody can read first.
+  return found
+    .flatMap((script) => ['', name.slice(start)].map((more) => [before, wordsShown([script]), more, behind]))
+    .map((line) => line.filter(Boolean).join(' '))
+    .join('\n')
+}
+
 /** How many lines the words of loops may make of one call, see `namedByVariableOf`. */
 const MOST_LOOPED = 40
 /** The words of a value that a shell only splits, and reads nothing else in. */
@@ -5590,9 +5685,8 @@ function namedByVariableOf(
   const program = nameOfProgram(ran.path, 'sh')
   const special = (word: string) => variable.test(word) || glob.test(word)
   const verb = special(ran.path) ? undefined : verbOf(program, ran.args)
-  // A script of the project, like check:$c of pnpm check:$c: no command of a package manager has a : in it.
-  const isScript = /^(?:npm|pnpm|yarn|bun)$/.test(program) && /^[\w-]+:/.test(verb ?? '')
-  const named = special(ran.path) ? ran.path : verb !== undefined && !isScript && special(verb) ? verb : undefined
+  // Also a script of the project, like check:$c of pnpm check:$c: which one it is, nobody knows without its value.
+  const named = special(ran.path) ? ran.path : verb !== undefined && special(verb) ? verb : undefined
   // Nothing to read in the words: not the line either.
   if (named === undefined && !given.some((word) => variable.test(word))) return undefined
   // With / on Windows too, as sh has it there: a \ would only take its meaning from the letter after it.
@@ -5603,12 +5697,11 @@ function namedByVariableOf(
   const splits = ifs === undefined || ifs === null || variable.test(ifs) ? null : ifs
   // Each set of words that loops give the variables of a program or a script, one after the other.
   let sets: Map<string, string>[] = [new Map()]
-  for (const [, bare, braced] of (named ?? (isScript ? verb : undefined))?.matchAll(/\$(\w+)|\$\{(\w+)\}/g) ?? []) {
+  for (const [, bare, braced] of named?.matchAll(/\$(\w+)|\$\{(\w+)\}/g) ?? []) {
     const name = bare ?? braced ?? ''
     const values = sets[0]?.has(name) ? undefined : loopedValues(name, line)
     if (values === undefined) continue
-    // Which script of the project that is, is as unknown as in pnpm run "check:$c".
-    if (values === null || values.length * sets.length > MOST_LOOPED) return named === undefined ? undefined : null
+    if (values === null || values.length * sets.length > MOST_LOOPED) return null
     sets = sets.flatMap((set) => values.map((value) => new Map([...set, [name, value]])))
   }
   const lines = sets.map((looped) => lineWith(looped))
@@ -11776,6 +11869,130 @@ const NO_PLACE =
 /** The variables of git that may say where its repository, its files or its settings are: all but a few. */
 const PLACES_OF_GIT = /\bGIT_(?!(?:AUTHOR|COMMITTER)_|(?:SEQUENCE_)?EDITOR|PAGER|TERMINAL_PROMPT|ASKPASS|SSH)/
 
+/** Those of git that say nothing of a place. */
+const OF_GIT = new Set(
+  `GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE GIT_EDITOR
+  GIT_SEQUENCE_EDITOR GIT_PAGER GIT_TERMINAL_PROMPT GIT_ASKPASS GIT_SSH GIT_SSH_COMMAND`.split(/\s+/),
+)
+/** What a shell does itself that gives the variables in its words a value, or takes it away. */
+const GIVES = new Set(['export', 'declare', 'typeset', 'readonly', 'local', 'read', 'unset', 'env', 'for', 'printf'])
+/** What may do so with words that do not stand in the line, or in a way that Vecdo does not follow here. */
+const MAY_GIVE = new Set(
+  `eval source . trap alias enable builtin exec command coproc select mapfile readarray getopts let autoload zmodload
+  function set`.split(/\s+/),
+)
+/** Programs that give the shell no variable, nor run a word behind them in it: all others may, like noglob export X=1. */
+const LEAVES_SHELL = new Set(
+  `git cd pwd pushd popd echo true false : test [ ls cat head tail wc grep sort uniq cut tr sed awk date sleep mktemp mkdir
+  touch basename dirname realpath readlink which rm rmdir cp mv ln chmod tar find diff tee xargs node npm npx pnpm yarn bun
+  python python3 make sh bash zsh exit return sudo timeout fi done esac }
+  vitest jest tsc biome eslint prettier playwright vite next turbo tsx deno uv uvx pytest pip pip3 ruff cargo rustc go swift
+  xcodebuild gradle mvn java javac kotlinc ruby bundle php composer perl cmake gcc cc clang gh jq rg fd curl wget docker rsync
+  ssh scp sqlite3 psql mysql du df ps kill stat file touch open unzip zip gzip gunzip shasum sha256sum md5 uname whoami
+  id hostname seq yes tty clear lsof pgrep pkill brew nice nohup`.split(/\s+/),
+)
+const isOfName = (letter: string) =>
+  letter === '_' || (letter >= '0' && letter <= '9') || letter.toLowerCase() !== letter.toUpperCase()
+
+/** Variables by which a shell or the system starts another program, or runs a file first, that may give git a place. */
+const RUN_FIRST = new Set(
+  `PATH HOME ENV ZDOTDIR IFS SHELL SHELLOPTS BASHOPTS CDPATH FPATH PROMPT_COMMAND PS0 PS1 PS2 PS3 PS4`.split(/\s+/),
+)
+const RUN_FIRST_WITH = ['LD_', 'DYLD_', 'BASH_', 'XDG_']
+const isPlaceOfGit = (name: string) => name.startsWith('GIT_') && !OF_GIT.has(name)
+/** Whether it matters to git that a variable gets a value: also one whose name is not all there, like GIT$X. */
+const matters = (name: string) =>
+  [...name].some((letter) => !isOfName(letter)) ||
+  isPlaceOfGit(name) ||
+  RUN_FIRST.has(name) ||
+  RUN_FIRST_WITH.some((start) => name.startsWith(start)) ||
+  // Those of zsh that are the same as PATH and the like.
+  (name === name.toLowerCase() && !isScriptName(name))
+
+/** The names in a word, without what may stand between their letters. */
+function namesInWord(word: string): string[] {
+  const names = ['']
+  for (const letter of word)
+    if (isOfName(letter)) names.push(`${names.pop()}${letter}`)
+    else if (!['"', "'", '\\'].includes(letter)) names.push('')
+  return names
+}
+/** Whether a ${…} in a word may give a variable a value: all but those that visibly only take one, or a part of it. */
+const givesInside = (word: string): boolean =>
+  word
+    .split('${')
+    .slice(1)
+    .some((part) => {
+      const name = [...part]
+        .slice(
+          0,
+          Math.max(
+            0,
+            [...part].findIndex((letter) => !isOfName(letter)),
+          ),
+        )
+        .join('')
+      const [next = '', after] = part.slice(name.length)
+      if (name === '') return !['#', '@', '*', '?', '$'].includes(next)
+      if (next === '=' || (next === ':' && after === '=')) return matters(name)
+      return !['}', ':', '-', '+', '?', '%', '#', '/', '^', ',', '[', '@'].includes(next)
+    })
+/** Whether a bracket hangs on a word outside quotes, like that of *(e:'…':) in zsh, which runs what stands in it. */
+function runsInBrackets(line: string): boolean {
+  let quote = ''
+  let before = ' '
+  for (let at = 0; at < line.length; at++) {
+    const letter = line[at] ?? ''
+    if (letter === '\\' && quote !== "'") at++
+    else if (quote !== '') quote = letter === quote ? '' : quote
+    else if (letter === '"' || letter === "'") quote = letter
+    else if (letter === '(' && ![' ', '\t', '\n', '$', '(', '<', '>', '=', ';', '&', '|', '!'].includes(before))
+      return true
+    before = letter
+  }
+  return false
+}
+/** The options of a shell that start no file of their own, unlike --rcfile. */
+const OF_SHELL_ALONE = new Set(['--noprofile', '--norc', '--login', '--posix'])
+
+/**
+ * Whether a line may give git another place by a variable, by its words as the shell has them after their quotes: a place
+ * of git that any word names, a variable by which another program or a file runs first, and all that Vecdo does not know.
+ */
+function movesGit(line: string): boolean {
+  let calls: Call[]
+  try {
+    calls = callsIn(line)
+  } catch {
+    return true
+  }
+  if (runsInBrackets(line)) return true
+  const nameOf = (word: string) => (word.split('=')[0] ?? '').split('+')[0] ?? ''
+  return calls.some((call) => {
+    const all = [...call.words, ...(call.inputs ?? []), ...(call.outputs ?? [])]
+    if (all.some((word) => namesInWord(word).some(isPlaceOfGit) || givesInside(word))) return true
+    const words = [...wordsWithoutFiles(call)]
+    if (words.some((word) => ASSIGNMENT.test(word) && matters(nameOf(word)))) return true
+    while (ASSIGNMENT.test(words[0] ?? '')) words.shift()
+    const [program = '', ...rest] = words
+    const options = rest.filter((word) => word.startsWith('-'))
+    if (program === 'set')
+      return rest.some((word) => word !== 'pipefail' && (!word.startsWith('-') || word.includes('A')))
+    if (program.includes('$') || program.includes('`') || MAY_GIVE.has(program)) return true
+    if (SHELLS.has(program) && options.some((word) => word.startsWith('--') && !OF_SHELL_ALONE.has(word))) return true
+    // A path is always a program of its own, which cannot change the shell that starts it.
+    if (!GIVES.has(program)) return program !== '' && !program.includes('/') && !LEAVES_SHELL.has(program)
+    if (program === 'for') return matters(rest[0] ?? '')
+    if (program === 'printf')
+      return rest.some((word, n) => word.startsWith('-v') && matters(word.slice(2) || (rest[n + 1] ?? '')))
+    // Behind env stand the words of another program, and an option of its own may be more.
+    if (program === 'env') return rest[0]?.startsWith('-') === true
+    // One that is another name of a variable, which may be any.
+    if (program !== 'read' && program !== 'unset' && options.some((word) => word.includes('n'))) return true
+    return rest.some((word) => !word.startsWith('-') && matters(nameOf(word)))
+  })
+}
+
 /** Not on Windows yet, whose paths and links nobody tried this with: there it is asked as before. */
 const CAN_BE_THROWN = process.platform !== 'win32'
 
@@ -11806,7 +12023,7 @@ function isThrowaway(all: readonly string[], at: Place): boolean {
   if (!folders?.every((folder) => isThrown(folder, at))) return false
   const own = context.running.at(-1)
   return (
-    !context.lineList.some((line) => PLACES_OF_GIT.test(line)) &&
+    !context.lineList.some((line) => PLACES_OF_GIT.test(line) || movesGit(line)) &&
     !context.calls.some(({ call }) => call !== own && (!own || !runsAfter(call, own)) && replacesFolders(call))
   )
 }
@@ -12845,17 +13062,19 @@ const otherComputer: Rule = (args, at) => {
   if (done.length === 0)
     return more || !sure || (hosts.size === 0 && !args.some((arg) => /^-[VQ]/.test(arg))) ? there : null
   const isAlone = sure && !more
+  // What nobody can see may have a password or a key in it.
+  const isData = isKnown && !sendsKeys(at) && (!isSent || isKnownData(at.call, at))
   if (isAlone && done.every(({ reads, adds }) => reads || adds !== null) && done.some(({ adds }) => adds !== null))
     return {
       ...deploy(COPY_THERE),
-      ...(isKnown && !sendsKeys(at) ? { adds: true as const } : {}),
+      ...(isData ? { adds: true as const } : {}),
     }
   const names = [...hosts]
   const place = names.length === 0 ? 'another computer' : names.length > 3 ? `${names.length} computers` : listed(names)
   const asked = askedThere(done, { there, deletes: `Delete data on ${place}?`, place, sure: isAlone })
   // Data that Vecdo cannot see goes there, though the line there only reads: to a computer of which nobody says that it is
   // the user's, or it may have keys.
-  return asked === null && isSent && (!isKnown || sendsKeys(at)) ? there : asked
+  return asked === null && isSent && !isData ? there : asked
 }
 
 /**
@@ -12867,6 +13086,68 @@ const sendsKeys = (at: Place): boolean =>
     .replace(/(\s-i\s*|\bIdentityFile[= ])\S+/gi, ' ')
     .split(/[\s'"`()=,:;|&<>]+/)
     .some((word) => isEnvFile(word) || secretWords([word], at.folder, { onDisk: false }).length > 0)
+
+/** Programs that only hand on the files that they are given, packed or not, with the letters of their options. */
+const HANDS_ON = new Set(['cat', 'gzip', 'gunzip', 'zcat', 'pigz', 'bzip2', 'bunzip2', 'xz', 'unxz', 'zstd', 'unzstd'])
+const PACKS_WITH = new Set('cdkfnqvT0123456789')
+/** Programs that write out a database, whatever their other words say. */
+const DUMPS = new Set(['pg_dump', 'mysqldump', 'mariadb-dump', 'mongodump'])
+
+/** Whether a word is the whole name of one file, and none with passwords or keys, also not where a link leads. */
+function isNamedFile(word: string, at: Place): boolean {
+  const rest = word.startsWith('~/') ? word.slice(2) : word
+  if (rest === '' || [...rest].some((letter) => '*?[]{}$`~'.includes(letter))) return false
+  const path = placeOf(word, at)
+  if (path.startsWith('/proc/') || path.startsWith('/dev/')) return false
+  return ![word, path, real(path)].some(
+    (name) => isEnvFile(name) || secretWords([name], at.folder, { onDisk: false }).length > 0,
+  )
+}
+
+/** Whether what a program prints is known: the dump of a database, or files by their whole names, packed or not. */
+function isSource(call: Call, at: Place): boolean {
+  const [program = '', ...words] = ownWords(call).own
+  if (DUMPS.has(program)) return true
+  const isKnown = (word: string) =>
+    word === '-' ||
+    (word.startsWith('-') ? [...word.slice(1)].every((letter) => PACKS_WITH.has(letter)) : isNamedFile(word, at))
+  return HANDS_ON.has(program) && words.every(isKnown) && comesFromSource(call, at)
+}
+const comesFromSource = (call: Call, at: Place): boolean =>
+  call.stdin === '' &&
+  (call.inputs ?? []).every((file) => isNamedFile(file, at)) &&
+  (!call.piped || (call.producer !== undefined && isSource(call.producer, at)))
+
+/** Programs that write no file, beside those that only show something. */
+const WRITES_NO_FILE = new Set(['cd', 'mkdir', 'set', 'test', '[', 'date', 'ssh'])
+/** Whether a line writes no file but with what is known, so that a name in it has what stood there before. */
+function writesOnlyKnown(line: string, at: Place): boolean {
+  let calls: Call[]
+  try {
+    calls = callsIn(line)
+  } catch {
+    return false
+  }
+  return calls.every((call) => {
+    const { own } = ownWords(call)
+    const [program = ''] = own
+    if (DUMPS.has(program) || HANDS_ON.has(program)) return isSource(call, at)
+    // H=shop-1 alone, but not PATH=., by which cat may be another program.
+    const isGiven = own.every((word) => ASSIGNMENT.test(word) && isHarmlessName(word.split('=')[0] ?? ''))
+    const isKnown = isGiven || WRITES_NO_FILE.has(program) || showsAlways(program)
+    return isKnown && (call.outputs ?? []).every((file) => file === '/dev/null')
+  })
+}
+
+/**
+ * Whether Vecdo can tell what comes into a call: files by their whole names, or the dump of a database, handed on by
+ * programs that it knows. What env or a script prints may have passwords and keys in it, also where the same line, or
+ * one that it stands in, writes it into a file first.
+ */
+const isKnownData = (call: Call | undefined, at: Place): boolean =>
+  call !== undefined &&
+  comesFromSource(call, at) &&
+  (judgedNow()?.lineList ?? [at.line ?? '']).every((line) => writesOnlyKnown(line, at))
 
 /** Names in a sentence, like a, b and c. */
 const listed = (names: readonly string[]) =>

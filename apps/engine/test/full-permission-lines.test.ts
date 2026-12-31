@@ -651,6 +651,16 @@ test('a script that code in the line writes is read where the line runs it, as e
       ['; ./go.ps1', '; .\\go.ps1', '; & .\\go.ps1', '; pwsh -File go.ps1', '; Start-Process .\\go.ps1'],
     ],
     ['cmd', 'go.cmd', [' && go.cmd', ' & .\\go.cmd', ' && call go.cmd', ' && cmd /c go.cmd']],
+    // Windows starts it without its ending too, whichever shell runs it there, and in any letters.
+    [
+      'cmd',
+      'go.cmd',
+      [' && go', ' & call go', ' && cmd /c go', ' && call .\\go', ' && start go', ' && start "" GO 1 2'],
+    ],
+    ['cmd', 'go.bat', [' && go', ' && @call go']],
+    ['powershell', 'go.cmd', ['; .\\go', '; & .\\go', '; cmd /c go', '; Start-Process go']],
+    ['sh', 'go.cmd', ['; cmd /c go', "; cmd /c 'call go'", '; cmd //c go']],
+    ['sh', 'go.ps1', ["; pwsh -c './go'", '; pwsh -c ./go.ps1']],
   ]
   for (const [dialect, file, ways] of runs)
     for (const then of ways) expect(found(dialect, file, then), `${dialect}${then}`).toContain('Deploy?')
@@ -658,6 +668,10 @@ test('a script that code in the line writes is read where the line runs it, as e
   expect(found('sh', 'go.sh', '; cat go.sh')).toEqual([])
   expect(found('powershell', 'go.ps1', '; Get-Content .\\go.ps1')).toEqual([])
   expect(found('cmd', 'go.cmd', ' && type go.cmd')).toEqual([])
+  expect(found('cmd', 'go.cmd', ' && echo go')).toEqual([])
+  // Nor does another file of that name, or a shell that starts nothing without the ending.
+  expect(found('cmd', 'go.txt', ' && go')).toEqual([])
+  expect(found('sh', 'go.cmd', '; go')).toEqual([])
 })
 
 test('in PowerShell options written shorter, or that Vecdo does not know, hide no address in any order', () => {

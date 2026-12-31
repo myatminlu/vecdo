@@ -196,8 +196,10 @@ export function inBrackets(call: Call): string[] {
   // The herestring of read, whose text has no marks.
   if (program === 'read') texts.push(call.stdin.replace(/\$\(|`/g, `${AS_TEXT}$&`))
   const found: string[] = []
+  const withBrackets = texts.filter((each) => each.includes('['))
+  if (withBrackets.length === 0) return found
   const opens = new RegExp(String.raw`\w\[[^\]\n]*?${AS_TEXT}(?=\$\(|${'`'})`, 'g')
-  for (const text of texts.filter((each) => each.includes('['))) {
+  for (const text of withBrackets) {
     // One after the other: what stands in one is read with it.
     for (let at = opens.exec(text); at; at = opens.exec(text)) {
       const from = opens.lastIndex

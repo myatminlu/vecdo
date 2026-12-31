@@ -84,7 +84,9 @@ test('a copy that names very many files, a text of nothing but tags, and an addr
 })
 
 /** Where a line, or a script, goes, whose merges and deploys the user keeps for themselves in web frontends. */
-const where = (text: string, steps: string[] = []) => goesWhere({ text, runs: [text], steps }, OWN.folder)
+const ofSh = (text: string) => ({ text, dialect: 'sh' as const })
+const where = (text: string, steps: string[] = []) =>
+  goesWhere({ text, runs: [ofSh(text)], steps: steps.map(ofSh) }, OWN.folder)
 
 test('a script with very many merges, places and values, in which nobody can tell where all of it goes', () => {
   const merges = each(5_000, (n) => `gh pr merge ${n} -R me/a${n}`)
@@ -125,9 +127,43 @@ test('a line of nothing but signs that say where it goes', () => {
     expect(where(found(inside)).folders.length, inside.slice(0, 40)).toBeLessThan(5)
 })
 
+/** How many places somebody finds in a script, and in what it runs there. */
+const placesIn = (script: string) =>
+  placesOf(script, OWN, ranIn('bash ship.sh', inScript(['fly deploy'], script)).all).length
+
+test('a script of nothing but words that find its own folder, or that give these words to something of its own', () => {
+  const deep = `cd "${'$(dirname "'.repeat(3_000)}$PWD${'")'.repeat(3_000)}"`
+  const signs = ['cd "$PWD/../a"\n', 'cd "$(dirname "$0")"\n', 'pwd(){', 'function pwd {', 'alias pwd=x ']
+  for (const script of [deep, ...signs.map((sign) => sign.repeat(3_000))])
+    expect(placesIn(script), script.slice(0, 20)).toBeLessThan(5)
+})
+
+test('a script of nothing but what eval or npx reads once more, or what gives variables a value', () => {
+  const signs = [
+    'eval ',
+    'eval command ',
+    'eval "cd a"\n',
+    'export $x ',
+    'env -i A=b ',
+    'npx ',
+    'npm exec -c ',
+    'env -S ',
+    'dotenv -- ',
+    "echo 'env a' | sh; ",
+    'xargs env ',
+    'node -e \'a("env a")\' ',
+    "echo 'env a' > a.sh; ",
+  ]
+  for (const sign of [...signs, 'npx env -S ', 'env -S "npx a"\n'])
+    expect(placesIn(sign.repeat(3_000)), sign).toBeLessThan(5)
+  // Each shell of a group reads all that the other one prints.
+  for (const said of ['echo env a; ', 'ls a; '])
+    expect(placesIn(`( ${said.repeat(2_000)}ls ) | ( ${'sh; '.repeat(2_000)}sh )`), said).toBeLessThan(5)
+})
+
 test('words and lines of nothing but paths as Windows has them, or of moves to another folder', () => {
   const file = `${OWN.folder}/a.gz`
-  const signs = ['cd ', 'cd a ', '\\', 'a\\', '..\\', 'cwd=', '/c/', '"', '`cd ', 'C:\\a ']
+  const signs = ['cd ', 'cd a ', 'pushd a;', 'popd;', '\\', 'a\\', '..\\', 'cwd=', '/c/', '"', '`cd ', 'C:\\a ']
   for (const words of signs.flatMap((sign) => [sign.repeat(10_000), `cd ${sign.repeat(10_000)}x`])) {
     expect(namesFile(words, file, OWN.folder), words.slice(0, 20)).toBe(false)
     expect(namesPlace(words, { text: '/srv/a', ways: ['/srv/a'] }), words.slice(0, 20)).toBe(false)
@@ -138,7 +174,10 @@ test('words and lines of nothing but paths as Windows has them, or of moves to a
   for (const dialect of ['powershell', 'cmd'] as const)
     for (const sign of ['\\', '..\\', '/d ', '%a', '%~dp0', '-Path:', 'cd ', 'cd..;', 'D:;', 'Set-Location a; ']) {
       const line = `cd ${sign.repeat(10_000)}`
-      expect(() => goesWhere({ text: line, runs: [line], dialect }, OWN.folder), line.slice(0, 20)).not.toThrow()
+      expect(
+        () => goesWhere({ text: line, runs: [{ text: line, dialect }] }, OWN.folder),
+        line.slice(0, 20),
+      ).not.toThrow()
     }
 })
 

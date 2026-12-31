@@ -143,9 +143,8 @@ test('the command of a program is what the loops and the variables of the line g
     'for c in status "log -1"; do git $c; done',
     'for c in sta; do for d in tus; do git "$c$d"; done; done',
     'for t in node python3; do command -v $t && $t --version; done',
-    // The file that it writes is no command, nor is a script of the project whose name nobody can read to its end.
+    // The file that it writes is no command.
     'pnpm -s test > "$LOGS/test.log"',
-    'pnpm -s check:$c > "$LOGS/$c.log"',
     'git -C web status > "$LOGS/$c.log"',
   ])
   stays({
@@ -168,6 +167,7 @@ test('the command of a program is what the loops and the variables of the line g
     'select c in status push; do git $c origin main; done': 'hidden',
     'for c (status push) { git $c origin main }': 'hidden',
     'npm $X': 'hidden',
+    'pnpm check:$c > "$LOGS/$c.log"': 'hidden',
     'npm -s $X': 'hidden',
     'pnpm --silent $(cat command.txt)': 'hidden',
     'cargo +nightly $X': 'hidden',

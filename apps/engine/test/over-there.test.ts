@@ -326,7 +326,7 @@ test('what goes from here to a line that only reads there needs nobody, at a com
   for (const line of [
     'cat notes.txt | ssh shop-1 "wc -l"',
     'ssh shop-1 "wc -l" < notes.txt',
-    "git archive main | ssh shop-1 'tar t | head'",
+    'gzip -c notes.txt | ssh shop-1 "wc -c"',
     'echo hello | ssh shop-1 cat',
   ])
     expect(ALL_TITLES(asked(line)), line).toEqual([])
@@ -338,6 +338,8 @@ test('what goes from here to a line that only reads there needs nobody, at a com
     'ssh shop-1 "wc -l" < .env',
     'cat .env.production | ssh shop-1 "wc -l"',
     'ssh shop-1 cat < ~/.ssh/id_rsa',
+    // What another program prints may have one in it.
+    "git archive main | ssh shop-1 'tar t | head'",
   ])
     expect(ALL_TITLES(asked(line)), line).not.toEqual([])
 })
