@@ -176,7 +176,7 @@
   background: var(--bg-control);
 }
 
-/* The archived tasks: folded at the end, a click on the heading shows them. */
+/* The hidden and the archived tasks: folded at the end, a click on the heading shows them. */
 .archivedHeading {
   display: flex;
   align-items: center;
@@ -218,4 +218,32 @@
 .archivedRow .row {
   flex: 1;
   min-width: 0;
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The way to all that is hidden and archived. */
+.search {
+  composes: meta quiet from "../type.module.css";
+  align-self: flex-start;
+  margin-top: 10px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.search:hover {
+  color: var(--text-main);
+}
+
+.search:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
 }

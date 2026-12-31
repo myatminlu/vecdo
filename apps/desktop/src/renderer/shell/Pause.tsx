@@ -1,11 +1,12 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Chat, PauseLook, PauseState, Resumed } from '@vecdo/protocol'
+import type { PauseLook, PauseState, Resumed } from '@vecdo/protocol'
 import { createContext, type ReactNode, useCallback, useContext, useState } from 'react'
 import iconPause from '../assets/icon-pause.svg'
 import iconResume from '../assets/icon-resume.svg'
 import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Button } from '../parts/parts.tsx'
+import { isHidden } from './hiding.ts'
 import styles from './Pause.module.css'
 import {
   bannerWords,
@@ -21,11 +22,12 @@ import type { Task } from './plan.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18 (design B1): a row at the bottom of the
 // sidebar, check boxes on the tasks while some are selected, and a banner at the top of the window while tasks are
-// paused. The engine pauses and resumes; a request carries an id, so that asking twice does nothing twice.
+// paused. The engine pauses and resumes; a request carries an id, so that asking twice does nothing twice. What is
+// selected can be hidden too, so any task can be, and the menu of the heading begins it where nothing works.
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** The tasks that are being selected to pause, for the rows of the sidebar. `null` while nothing is selected. */
+/** The tasks that are being selected, to hide or pause them, for the rows of the sidebar. `null` while none are. */
 export interface Selection {
   chosen: ReadonlySet<string>
   toggle: (workspaceId: string) => void
@@ -50,9 +52,9 @@ export function PauseRow() {
 }
 
 /**
- * "Pause all" and "Resume all" of the row: every task, also those that the list above it does not show while it is
- * filtered. Then the button says how many they are, so that nobody takes them for only the ones in the list, and so it
- * does when they are more than the words beside it say (`said`).
+ * "Pause all" and "Resume all" of the row: every task, also those that the list above it does not show, because it is
+ * filtered or the user hid them. Then the button says how many they are, so that nobody takes them for only the ones in
+ * the list, and so it does when they are more than the words beside it say (`said`).
  */
 function AllButton({
   words,
@@ -76,7 +78,7 @@ function AllButton({
   const waits = tasks.length - said
   const also = [
     waits > 0 ? `Also ${waits} whose ${waits === 1 ? 'agent waits' : 'agents wait'} for you or for a command.` : '',
-    more > 0 ? `Also ${more} that the filtered list does not show.` : '',
+    more > 0 ? `Also ${more} that the list does not show.` : '',
   ]
   return (
     <button
@@ -91,20 +93,16 @@ function AllButton({
   )
 }
 
-/**
- * In front of a task of the sidebar while tasks are selected to pause: a check box in the place of its mark, for a
- * task that can be paused. Else `mark`, the mark it always has.
- */
-export function MarkOrCheck({ workspaceId, chat, mark }: { workspaceId: string; chat: Chat; mark: ReactNode }) {
+/** In front of a task of the sidebar: `mark`, how it stands, or a check box in its place while tasks are selected. */
+export function MarkOrCheck({ workspaceId, mark }: { workspaceId: string; mark: ReactNode }) {
   const selection = useContext(SelectionContext)
   if (!selection) return mark
-  if (!canPause(chat)) return <span className={styles.noCheck}>{mark}</span>
   const checked = selection.chosen.has(workspaceId)
   return (
     // Its row is the button that selects it: this only shows whether it is, like the dot of an unread task.
     <span
       role="img"
-      aria-label={checked ? 'Selected to pause' : 'Not selected'}
+      aria-label={checked ? 'Selected' : 'Not selected'}
       className={`${styles.check} ${checked ? styles.checked : ''}`}
     />
   )
@@ -128,6 +126,8 @@ export interface Pausing {
   /** What it asks before it pauses or resumes. */
   dialog: ReactNode
   selection: Selection | null
+  /** Begins to select tasks, with none selected yet. */
+  select: () => void
   /** Pause and Resume in the menu of a task. */
   taskRows: (task: Task) => MenuRow[]
   /** Goes on with one paused task, like Continue in its chat: the user chose it, also with an API key. */
@@ -140,6 +140,7 @@ export function usePause({
   tasks,
   pause,
   withBot,
+  onHide,
   onProblem,
 }: {
   client: EngineClient
@@ -147,15 +148,21 @@ export function usePause({
   pause: PauseState
   /** The tasks that the stop of Vecdo Bot holds, by their workspaces, which go on with it. */
   withBot?: ReadonlySet<string>
+  /** Hides what is selected, or shows it again. */
+  onHide: (tasks: Task[], hidden: boolean) => void
   onProblem: (problem: string | null) => void
 }): Pausing {
   const view = pauseView(tasks, pause, withBot)
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null)
   const [asking, setAsking] = useState<Asking | null>(null)
   const [busy, setBusy] = useState(false)
-  /** Only what still works, or is about to, can be paused: a task that ended meanwhile leaves the selection. */
+  const isChosen = ({ workspace }: Task) => chosen?.has(workspace.id) ?? false
+  /** Without what was archived meanwhile, which is in no list any more. */
+  const selected = tasks.filter((task) => isChosen(task) && task.workspace.archivedAt === null)
+  /** Only what still works, or is about to, can be paused. */
   const pausable = [...view.working, ...view.soon]
-  const selected = chosen ? pausable.filter(({ workspace }) => chosen.has(workspace.id)) : []
+  const toPause = pausable.filter(isChosen)
+  const allHidden = selected.length > 0 && selected.every(isHidden)
 
   const start = useCallback(
     (chatIds: string[] | null, except: string[] = []) => {
@@ -200,11 +207,12 @@ export function usePause({
   }
 
   const toggle = (workspaceId: string) => {
-    if (!pausable.some(({ workspace }) => workspace.id === workspaceId)) return
     const next = new Set(chosen)
     if (!next.delete(workspaceId)) next.add(workspaceId)
     setChosen(next)
   }
+
+  const select = () => setChosen(new Set())
 
   const working = workingWords(view)
   const row = (
@@ -239,10 +247,24 @@ export function usePause({
           <button
             type="button"
             className={`${styles.action} ${styles.secondary}`}
-            disabled={selected.length === 0 || busy}
-            onClick={() => void pauseNow(selected.map(({ chat }) => chat.id))}
+            title={allHidden ? 'They are in the lists again.' : 'Out of the lists. Nothing of them stops or goes.'}
+            disabled={selected.length === 0}
+            onClick={() => {
+              setChosen(null)
+              onHide(selected, !allHidden)
+            }}
           >
-            {selected.length > 0 ? `Pause ${selected.length}` : 'Pause'}
+            {allHidden ? 'Show again' : 'Hide'}
+          </button>
+          <button
+            type="button"
+            className={`${styles.action} ${styles.secondary}`}
+            title={selected.length > 0 && toPause.length === 0 ? 'None of them works now' : undefined}
+            disabled={toPause.length === 0 || busy}
+            onClick={() => void pauseNow(toPause.map(({ chat }) => chat.id))}
+          >
+            {/* How many, where that is not all that is selected. */}
+            {toPause.length > 0 && toPause.length < selected.length ? `Pause ${toPause.length}` : 'Pause'}
           </button>
         </div>
       ) : (
@@ -252,8 +274,8 @@ export function usePause({
             <button
               type="button"
               className={styles.action}
-              title="Choose which tasks to pause"
-              onClick={() => setChosen(new Set())}
+              title="Choose which tasks to pause or hide"
+              onClick={select}
             >
               Select
             </button>
@@ -393,6 +415,7 @@ export function usePause({
     banner,
     dialog,
     selection: chosen ? { chosen, toggle } : null,
+    select,
     taskRows,
     resumeTask: (chatId) => resumeNow([chatId], { keys: true }),
   }

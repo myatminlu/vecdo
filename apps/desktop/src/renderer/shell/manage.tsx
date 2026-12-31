@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Chat, Project } from '@vecdo/protocol'
-import { type ReactNode, useState } from 'react'
+import { type Chat, namesText, type Project } from '@vecdo/protocol'
+import { type ReactNode, useRef, useState } from 'react'
+import { putAwayOf, putAwayWords } from '../archive/plan.ts'
 import iconArchive from '../assets/icon-archive.svg'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconFolder from '../assets/icon-folder.svg'
@@ -14,23 +15,26 @@ import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Dot } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
+import { type Archivable, useArchive } from './archiving.tsx'
+import { hidNote, isAway, isHidden } from './hiding.ts'
 import { canToggleRead, isUnreadChat, keptNote, movedNote, type Task } from './plan.ts'
 import { RenameProject } from './RenameProject.tsx'
+import type { WindowNote } from './WindowNote.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** What waits for the user: a yes to deleting a task or having Vecdo forget a project, or the new name of one. */
 type Asking =
   | { kind: 'delete'; task: Task }
-  | { kind: 'remove'; project: Project; tasks: number }
+  | { kind: 'remove'; project: Project }
   | { kind: 'rename'; project: Project }
   | { kind: 'move'; task: Task; project: Project }
 
 /**
- * What the user does to have a task or a project out of the way, from the sidebar, the ··· menu of a task and the page
- * of a project: mark a chat as read/unread or mark all read, archive a task and restore it, delete it, hide a project
- * from the sidebar or have Vecdo forget it. What cannot be undone is asked first, with what happens to the folder and
- * the branch.
+ * What the user does to have a task or a project out of the way, from the sidebar, the ··· menu of a task, the page of a
+ * project and the one of what is hidden and archived: mark a chat as read/unread or mark all read, hide a task and show
+ * it again, archive it and restore it, delete it, hide a project from the sidebar or have Vecdo forget it. What cannot be
+ * undone is asked first, with what happens to the folder and the branch, and what can be says so with Undo.
  */
 export function useManage({
   client,
@@ -46,6 +50,8 @@ export function useManage({
   onTaskGone,
   onProjectGone,
   onCleanUp,
+  openId = null,
+  onOpen,
 }: {
   client: EngineClient
   /** The projects of the tasks, for what deleting one of them takes with it. */
@@ -60,22 +66,96 @@ export function useManage({
   onMarkUnread: (chat: Chat) => void
   onMarkAllRead: (tasks: readonly Task[]) => void
   onProblem: (problem: string) => void
-  /** Something to know that is no problem, like a branch that stays. */
-  onNote: (note: string) => void
-  /** A task left the sidebar: archived or deleted. Its tab closes. */
+  /** Something to know that is no problem, like a branch that stays, or how what was done is taken back. */
+  onNote: (note: WindowNote) => void
+  /** A task left the sidebar: hidden, archived or deleted. Its tab closes. */
   onTaskGone: (workspaceId: string) => void
   onProjectGone: (projectId: string) => void
   /** Shows the finished tasks of a project to clean them up. */
   onCleanUp: (projectId: string) => void
+  /** The task on the screen, which Undo shows again. */
+  openId?: string | null
+  onOpen?: (workspaceId: string) => void
 }): {
   taskRows: (task: Task) => MenuRow[]
   projectRows: (project: Project, tasks: number) => MenuRow[]
   dialog: ReactNode
+  /** Takes tasks out of the lists, or shows them there again. */
+  hide: (tasks: readonly Task[], hidden: boolean) => void
+  /** Brings an archived task back. Rejects with why it could not. */
+  restore: (task: Task) => Promise<void>
 } {
   const [asking, setAsking] = useState<Asking | null>(null)
   const run = (request: Promise<unknown>) => void request.catch((error: unknown) => onProblem(messageOf(error)))
+  /** What is on the screen when the engine has answered, which may be a while after the menu was used. */
+  const shown = useRef(openId)
+  shown.current = openId
   const hiddenProjects = new Set(projects.filter(({ hiddenAt }) => hiddenAt !== null).map(({ id }) => id))
   const visibleUnread = unreadTasks.filter(({ workspace }) => !hiddenProjects.has(workspace.projectId))
+
+  const setHidden = async (ids: string[], hidden: boolean): Promise<string[]> => {
+    const changed = await client.request('workspace.hide', { workspaceIds: ids, hidden })
+    return changed.map(({ id }) => id)
+  }
+  const hide = (picked: readonly Task[], hidden: boolean) => {
+    const done = async () => {
+      const ids = await setHidden(
+        picked.map(({ workspace }) => workspace.id),
+        hidden,
+      )
+      // They were archived or deleted meanwhile.
+      if (ids.length === 0) return
+      const open = ids.find((id) => id === shown.current)
+      if (hidden) ids.forEach(onTaskGone)
+      const undo = async () => {
+        await setHidden(ids, !hidden)
+        if (hidden && open) onOpen?.(open)
+      }
+      const words = hidNote(picked, ids.length, hidden)
+      onNote({ words, action: { name: 'Undo', onPick: () => run(undo()) } })
+    }
+    run(done())
+  }
+  const archiving = useArchive({
+    client,
+    onArchived: ({ id, title, hidden }, without) => {
+      const open = shown.current === id
+      onTaskGone(id)
+      const undo = async () => {
+        await client.request('workspace.restore', { id })
+        // Restoring shows it, and before it was hidden.
+        if (hidden) await setHidden([id], true)
+        if (open) onOpen?.(id)
+      }
+      const lost = without === null || without.length > 0
+      onNote({
+        words: `“${title}” is archived${without && lost ? `, without ${namesText(without)}` : ''}.`,
+        // Not all of it comes back, so it is not called Undo.
+        action: { name: lost ? 'Restore' : 'Undo', onPick: () => run(undo()) },
+      })
+    },
+    onHide: ({ id }) => hide(byId([id]), true),
+    onProblem: (error) => onProblem(messageOf(error)),
+  })
+  const byId = (ids: string[]) => listed.filter(({ workspace }) => ids.includes(workspace.id))
+  const archivable = (task: Task): Archivable => {
+    return { id: task.workspace.id, title: task.chat.title, hidden: isHidden(task) }
+  }
+  const restore = async ({ workspace: { id, projectId }, chat }: Task) => {
+    await client.request('workspace.restore', { id })
+    const project = projects.find((one) => one.id === projectId)
+    const words = `“${chat.title}” is restored`
+    // It is there again, and the sidebar still does not show it.
+    if (project && hiddenProjects.has(projectId))
+      return onNote({
+        words: `${words}. The sidebar does not show it, because its project ${project.name} is hidden.`,
+        action: {
+          name: 'Show the project',
+          onPick: () => run(client.request('project.hide', { id: projectId, hidden: false })),
+        },
+      })
+    onNote({ words: `${words}.`, ...(onOpen ? { action: { name: 'Open', onPick: () => onOpen(id) } } : {}) })
+  }
 
   /** Moves a task to another project, with the tasks of its chat that are in the same one and have no work of their own. */
   const move = async ({ workspace, chat }: Task, project: Project) => {
@@ -84,7 +164,7 @@ export function useManage({
     )
     const tasks = along.filter((one) => one.workspace.archivedAt === null).map((one) => one.workspace.id)
     const { stayed } = await client.request('workspace.move', { id: workspace.id, projectId: project.id, tasks })
-    onNote(movedNote(chat.title, project.name, stayed))
+    onNote({ words: movedNote(chat.title, project.name, stayed) })
   }
   /** The other projects that a task can go to, those used last first, in a menu beside this one. */
   const moveRow = (task: Task): MenuRow[] => {
@@ -112,8 +192,30 @@ export function useManage({
     return [{ key: 'move', icon: iconFolder, name: 'Move to project', opens }]
   }
 
+  /** Hide, or for one that is hidden the way back. One that needs the user now is in the lists meanwhile. */
+  const hideRows = (task: Task): MenuRow[] => {
+    const hidden = isHidden(task)
+    const here = hidden && !isAway(task)
+    const row = (name: string, on: boolean, title: string): MenuRow => ({
+      ...{ key: on ? 'hide' : 'show', icon: on ? iconHide : iconShow, name, title, onPick: () => hide([task], on) },
+    })
+    return [
+      ...(hidden
+        ? [row(here ? 'Keep in the lists' : 'Show again', false, 'The sidebar and the Board have it again.')]
+        : []),
+      ...(!hidden || here
+        ? [
+            row(
+              here ? 'Hide again' : 'Hide',
+              true,
+              'Out of the lists, until you show it again or it needs you. Nothing of it stops or goes.',
+            ),
+          ]
+        : []),
+    ]
+  }
+
   const taskRows = (task: Task): MenuRow[] => {
-    const { id } = task.workspace
     const remove: MenuRow = {
       key: 'delete',
       icon: iconTrash,
@@ -121,10 +223,8 @@ export function useManage({
       danger: true,
       onPick: () => setAsking({ kind: 'delete', task }),
     }
-    if (task.workspace.archivedAt !== null) {
-      const restore = () => run(client.request('workspace.restore', { id }))
-      return [{ key: 'restore', icon: iconRestore, name: 'Restore', onPick: restore }, remove]
-    }
+    if (task.workspace.archivedAt !== null)
+      return [{ key: 'restore', icon: iconRestore, name: 'Restore', onPick: () => run(restore(task)) }, remove]
     const readRows: MenuRow[] = []
     if (canToggleRead(task.chat)) {
       if (isUnreadChat(task.chat, task.chat.id === seeingChatId)) {
@@ -159,13 +259,13 @@ export function useManage({
         onPick: () => onMarkAllRead(markAllTargets),
       })
     }
-    const archive = () => run(client.request('workspace.archive', { id }).then(() => onTaskGone(id)))
-    return [
-      ...readRows,
-      ...moveRow(task),
-      { key: 'archive', icon: iconArchive, name: 'Archive', onPick: archive },
-      remove,
-    ]
+    const archive: MenuRow = {
+      ...{ key: 'archive', icon: iconArchive, name: 'Archive' },
+      title:
+        'Its folder goes, to free the disk. Its chat, its branch and its changes stay, and Restore brings it back.',
+      onPick: () => void archiving.archive(archivable(task)),
+    }
+    return [...readRows, ...moveRow(task), ...hideRows(task), archive, remove]
   }
 
   const projectRows = (project: Project, tasks: number): MenuRow[] => {
@@ -211,7 +311,7 @@ export function useManage({
         icon: iconTrash,
         name: 'Remove from Vecdo…',
         danger: true,
-        onPick: () => setAsking({ kind: 'remove', project, tasks }),
+        onPick: () => setAsking({ kind: 'remove', project }),
       },
     ]
   }
@@ -252,7 +352,7 @@ export function useManage({
     const confirm = async () => {
       const { kept } = await client.request('workspace.delete', { id: workspace.id })
       onTaskGone(workspace.id)
-      if (kept.length > 0) onNote(keptNote(kept))
+      if (kept.length > 0) onNote({ words: keptNote(kept) })
     }
     dialog = (
       <Confirm title={`Delete "${chat.title}"?`} action="Delete" onConfirm={confirm} onClose={close}>
@@ -264,23 +364,27 @@ export function useManage({
               : `Its branch ${workspace.branch} goes too, unless it has commits that are not merged anywhere: then it stays in the repository.`}
           </p>
         )}
-        <p>To keep it and free the disk anyway, archive it instead.</p>
+        <p>To keep it and free the disk anyway, archive it instead. To only have it out of the way, hide it.</p>
       </Confirm>
     )
   } else if (asking?.kind === 'remove') {
-    const { project, tasks } = asking
+    const { project } = asking
+    const own = listed.filter(({ workspace }) => workspace.projectId === project.id)
     const confirm = async () => {
       const { kept } = await client.request('project.remove', { id: project.id })
       onProjectGone(project.id)
-      if (kept.length > 0) onNote(keptNote(kept))
+      if (kept.length > 0) onNote({ words: keptNote(kept) })
     }
     const folder = shortPath(project.path, bridge?.home ?? null)
     dialog = (
       <Confirm title={`Remove ${project.name} from Vecdo?`} action="Remove" onConfirm={confirm} onClose={close}>
         <p>
           Vecdo forgets it
-          {tasks > 0 ? ` and deletes its ${tasks === 1 ? 'task' : `${tasks} tasks`}, with their chats and folders` : ''}
-          .
+          {own.length > 0
+            ? ` and deletes its ${own.length === 1 ? 'task, with its chat and folder' : `${own.length} tasks, with their chats and folders`}`
+            : ''}
+          {/* Those that no list shows, so that nobody finds out afterwards that they went too. */}
+          {putAwayWords(putAwayOf(own)) ? ` (${putAwayWords(putAwayOf(own))})` : ''}.
         </p>
         <p>
           {project.computer
@@ -290,5 +394,13 @@ export function useManage({
       </Confirm>
     )
   }
-  return { taskRows, projectRows, dialog }
+  return {
+    ...{ taskRows, projectRows, hide, restore },
+    dialog: (
+      <>
+        {dialog}
+        {archiving.dialog}
+      </>
+    ),
+  }
 }

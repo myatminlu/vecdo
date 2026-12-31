@@ -1,5 +1,6 @@
 import { type ReactNode, useRef, useState } from 'react'
 import iconBranch from '../assets/icon-branch-14.svg'
+import iconHide from '../assets/icon-hide.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconPanelRight from '../assets/icon-panel-right.svg'
@@ -24,6 +25,8 @@ export type TitleBarProps =
         onProject?: () => void
         /** A new title for the task, from Rename in its menu. */
         onRename?: (title: string) => void
+        /** The user hid it: why it is in no list, or is there all the same, and one press shows it again. */
+        hidden?: { words: string; onShow: () => void }
       }
     /** A page of its own, like New conversation, or one in a part of the app, like "Settings / Agents". */
     | {
@@ -114,6 +117,17 @@ export function TitleBar(props: TitleBarProps) {
             </span>
           ) : (
             <span className={styles.title}>{props.title}</span>
+          )}
+          {props.hidden && (
+            <button
+              type="button"
+              className={styles.hidden}
+              title={`${props.hidden.words}. Press to show it again.`}
+              aria-label={`${props.hidden.words}. Show it again`}
+              onClick={props.hidden.onShow}
+            >
+              <Icon src={iconHide} />
+            </button>
           )}
           {props.branch &&
             (props.onBranch ? (

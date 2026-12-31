@@ -410,7 +410,7 @@ describe('what Vecdo Bot left to the user of what tasks asked', () => {
   test('is told of a task that the filters leave out too', () => {
     const made = board([goes('shop-goes'), goes('app-goes', { project: 'app' })], {
       left: [left('app-goes', 'Which day?')],
-      isShown: shownBy({ projects: ['shop'], goals: [] }, []),
+      isShown: shownBy({ projects: ['shop'], goals: [], visibility: [] }, []),
     })
     expect(groupsOf(made, 'needs')).toEqual({})
     expect(idsOf(made.beyond)).toEqual(['c-app-goes'])
@@ -430,7 +430,7 @@ describe('filters', () => {
   const chats = tasks.map(({ chat }) => chat)
 
   test('several projects can be chosen, and what needs the user elsewhere is not hidden', () => {
-    const made = board(tasks, { isShown: shownBy({ projects: ['shop', 'web'], goals: [] }, []) })
+    const made = board(tasks, { isShown: shownBy({ projects: ['shop', 'web'], goals: [], visibility: [] }, []) })
     expect(groupsOf(made, 'works')).toEqual({ works: ['shop-works', 'web-works'] })
     expect(groupsOf(made, 'needs')).toEqual({ now: ['shop-asks'] })
     expect(idsOf(made.beyond)).toEqual(['app-asks'])
@@ -441,9 +441,10 @@ describe('filters', () => {
 
   test('several goals are "or", and a goal and a project are "and"', () => {
     const goals = goalsOf([goal('Checkout', 'shop-works', 'app-works'), goal('Site', 'web-works')], tasks, chats)
-    const both = board(tasks, { isShown: shownBy({ projects: [], goals: ['Checkout', 'Site'] }, goals) })
+    const all = { projects: [], goals: [], visibility: [] }
+    const both = board(tasks, { isShown: shownBy({ ...all, goals: ['Checkout', 'Site'] }, goals) })
     expect(groupsOf(both, 'works')).toEqual({ works: ['shop-works', 'app-works', 'web-works'] })
-    const one = board(tasks, { isShown: shownBy({ projects: ['app'], goals: ['Checkout'] }, goals) })
+    const one = board(tasks, { isShown: shownBy({ ...all, projects: ['app'], goals: ['Checkout'] }, goals) })
     expect(groupsOf(one, 'works')).toEqual({ works: ['app-works'] })
   })
 
@@ -492,8 +493,9 @@ test('the view of the Board is read back, and what is not one is as at the start
   expect(keptBoard(null)).toEqual(DEFAULT_BOARD)
   expect(keptBoard('nonsense')).toEqual(DEFAULT_BOARD)
   expect(keptBoard({ projects: ['a', 'a', 1], goals: 'One', folded: ['done', 'gone'], beside: 'done' })).toEqual({
-    ...{ projects: ['a'], goals: ['One'], folded: ['done'], beside: 'done' },
+    ...{ projects: ['a'], goals: ['One'], visibility: [], folded: ['done'], beside: 'done' },
   })
+  expect(keptBoard({ visibility: ['hidden', 'hidden', 2] }).visibility).toEqual(['hidden'])
   // Not one column would be left to look at.
   expect(keptBoard({ folded: ['needs', 'works', 'watches', 'done'], beside: 'needs' })).toEqual(DEFAULT_BOARD)
 })

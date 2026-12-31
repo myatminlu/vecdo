@@ -487,6 +487,18 @@
   animation: none;
 }
 
+/* The way to what is hidden and archived, at the end of the list: its icon under those of the projects. */
+.putAway {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 6px;
+  border-radius: 8px;
+}
+
 .selectedTask .taskTitle {
   color: var(--text-main);
 }

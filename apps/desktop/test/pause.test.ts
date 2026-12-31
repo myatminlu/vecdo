@@ -30,7 +30,8 @@ import { type Block, transcript } from '../src/renderer/task/transcript.ts'
 import { stood } from './states.ts'
 
 // Pause all, Pause selected and Resume all (design B1): what the row of the sidebar and the banner say in each state,
-// what is asked before something happens, and that a question is answered with the same request, never a second one.
+// what is asked before something happens, and that a question is answered with the same request, never a second one. What
+// is selected there can be hidden too, or shown again.
 
 type UsePause = typeof import('../src/renderer/shell/Pause.tsx').usePause
 let usePause: UsePause
@@ -241,6 +242,7 @@ async function show(
 ) {
   const asked: [string, Record<string, unknown>][] = []
   const problems: (string | null)[] = []
+  const hid: [string[], boolean][] = []
   const resumes = [...(answers.resume ?? [])]
   const client = {
     request: async (method: string, params: Record<string, unknown>) => {
@@ -258,7 +260,10 @@ async function show(
     },
   } as unknown as EngineClient
   let now: ReturnType<UsePause> | null = null
-  const of = { client, tasks, pause, onProblem: (problem: string | null) => problems.push(problem) }
+  const of = {
+    ...{ client, tasks, pause, onProblem: (problem: string | null) => problems.push(problem) },
+    onHide: (picked: Task[], hidden: boolean) => hid.push([picked.map(({ chat }) => chat.title), hidden]),
+  }
   const hand = (pausing: ReturnType<UsePause>) => {
     now = pausing
   }
@@ -277,7 +282,8 @@ async function show(
   const text = (part: string) => document.querySelector(`[data-pause="${part}"]`)?.textContent ?? null
   const sent = (method: string) => asked.filter(([name]) => name === method).map(([, params]) => params)
   return {
-    ...{ button, press, text, sent, problems },
+    ...{ button, press, text, sent, problems, hid },
+    begin: () => act(async () => now?.select()),
     select: (workspaceId: string) => act(async () => now?.selection?.toggle(workspaceId)),
     resume: (chatId: string) => act(async () => now?.resumeTask(chatId)),
     dialog: () => document.querySelector('[role="alertdialog"]')?.textContent ?? null,
@@ -292,14 +298,16 @@ test('the row: what works with Select and Pause all, what is selected, and what 
   expect(window.text('banner')).toBeNull()
 
   await window.press('Select')
-  expect(window.text('selecting')).toBe('0 selectedCancelPause')
-  expect(window.button('Pause').disabled).toBe(true)
+  expect(window.text('selecting')).toBe('0 selectedCancelHidePause')
+  expect([window.button('Hide').disabled, window.button('Pause').disabled]).toEqual([true, true])
   await window.select(build.workspace.id)
-  // A task that does not work cannot be selected.
+  expect(window.text('selecting')).toBe('1 selectedCancelHidePause')
+  // One that does not work can be selected too, to hide it: the button says how many of them it pauses.
   await window.select(done.workspace.id)
-  expect(window.text('selecting')).toBe('1 selectedCancelPause 1')
+  expect(window.text('selecting')).toBe('2 selectedCancelHidePause 1')
   await window.press('Pause 1')
   expect(window.sent('pause.start')).toEqual([{ id: expect.any(String), chatIds: [build.chat.id], except: [] }])
+  expect(window.hid).toEqual([])
   // The selection is over, and so are the check boxes.
   expect(window.text('selecting')).toBeNull()
 
@@ -315,7 +323,7 @@ test('Pause all and Resume all are about every task, and say how many while the 
   // The list shows only "Ask" and leaves "Build" out.
   const window = await show([build, ask, done], NO_PAUSE, { notListed: without(build, done) })
   expect(window.text('working')).toBe('1 workingSelectPause all 2')
-  expect(window.button('Pause all 2').title).toContain('Also 1 that the filtered list does not show.')
+  expect(window.button('Pause all 2').title).toContain('Also 1 that the list does not show.')
   await window.press('Pause all 2')
   // It still pauses all: what the button does never changes with a filter.
   expect(window.sent('pause.start')).toEqual([{ id: expect.any(String), chatIds: null, except: [] }])
@@ -330,7 +338,45 @@ test('Pause all and Resume all are about every task, and say how many while the 
   clear()
   const none = await show([build, done], NO_PAUSE, { notListed: without(done) })
   expect(none.text('working')).toBe('1 workingSelectPause all')
-  expect(none.button('Pause all').title).not.toContain('filtered')
+  expect(none.button('Pause all').title).not.toContain('does not show')
+})
+
+test('what is selected is hidden all at once, also where nothing works, and hidden ones are shown again', async () => {
+  const [one, two, gone] = [task('One', 'finished'), task('Two', 'failed'), task('Gone', 'finished')]
+  const archived = { ...gone, workspace: { ...gone.workspace, archivedAt: 1 } }
+  const window = await show([one, two, archived], NO_PAUSE)
+  // Nothing works, so there is no row until the menu of the heading begins to select.
+  expect(window.text('working')).toBeNull()
+  await window.begin()
+  expect(window.text('selecting')).toBe('0 selectedCancelHidePause')
+  await window.select(one.workspace.id)
+  await window.select(two.workspace.id)
+  // One that was archived meanwhile is in no list, so it is not among what is selected.
+  await window.select(archived.workspace.id)
+  expect(window.text('selecting')).toBe('2 selectedCancelHidePause')
+  expect([window.button('Pause').disabled, window.button('Pause').title]).toEqual([true, 'None of them works now'])
+  await window.press('Hide')
+  expect(window.hid).toEqual([[['One', 'Two'], true]])
+  // Nothing of it was paused, and the selection is over.
+  expect(window.sent('pause.start')).toEqual([])
+  expect(window.text('selecting')).toBeNull()
+
+  clear()
+  const hidden = { ...one, workspace: { ...one.workspace, hiddenAt: 5 } }
+  const again = await show([hidden, two], NO_PAUSE)
+  await again.begin()
+  await again.select(hidden.workspace.id)
+  await again.press('Show again')
+  expect(again.hid).toEqual([[['One'], false]])
+  // With another one that is not hidden, both are hidden then.
+  await again.begin()
+  await again.select(hidden.workspace.id)
+  await again.select(two.workspace.id)
+  await again.press('Hide')
+  expect(again.hid.at(-1)).toEqual([['One', 'Two'], true])
+  await again.begin()
+  await again.press('Cancel')
+  expect([again.text('selecting'), again.hid.length]).toEqual([null, 2])
 })
 
 test('while tasks are paused, the row and the banner say how many, since when and what is held', async () => {

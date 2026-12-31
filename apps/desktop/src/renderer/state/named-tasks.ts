@@ -10,6 +10,7 @@ import {
 } from '@vecdo/protocol'
 import { createContext, useMemo } from 'react'
 import { type MarkIs, markOf, standsWords } from '../parts/task-marks.ts'
+import { isHidden } from '../shell/hiding.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { pullAddress, pullKey } from './pulls.ts'
 import { useSame } from './same.ts'
@@ -66,9 +67,10 @@ export function namedTasks({ projects, workspaces, chats }: Known, now = Date.no
       const { workspace, chat } = task
       const { status, waitingFor, rests, lined, pulls = [] } = chat
       const project = nameOf.get(workspace.projectId)
+      const away = workspace.archivedAt !== null ? 'Archived' : isHidden(task) ? 'Hidden' : null
       const is = {
         ...{ title: chat.title, beside: besideOf(task), is: markOf(chat), pulls },
-        where: [...(project ? [project] : []), ...(workspace.archivedAt === null ? [] : ['Archived'])],
+        where: [...(project ? [project] : []), ...(away ? [away] : [])],
         // Without what changes with each word that its agent writes.
         stands: { status, waitingFor, rests, lined, lastTurn: null, updatedAt: 0, state: stateOf(chat) },
       }

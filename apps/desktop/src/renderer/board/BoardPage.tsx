@@ -4,6 +4,7 @@ import iconInbox from '../assets/icon-inbox.svg'
 import { FilterButton, FilteredOut } from '../parts/Filter.tsx'
 import type { Filter } from '../parts/filtering.ts'
 import { Button, Icon, projectIcon } from '../parts/parts.tsx'
+import { type Seen, seenOf, visibilityFilter } from '../shell/hiding.ts'
 import { boxOf } from '../shell/lead.ts'
 import { recentProjects, type Task } from '../shell/plan.ts'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
@@ -30,15 +31,24 @@ function useBoard({ data, tasks, goals = NO_GOALS }: BoardData): {
   view: BoardView
   goals: BoardGoal[]
   filters: Filter[]
+  /** The tasks that it is about: all but the hidden ones, or these too while the user asks for them. */
+  seen: Seen
 } {
   const kept = useBoardView()
-  const known = useMemo(() => goalsOf(goals, tasks, data.chats), [goals, tasks, data.chats])
+  const seen = useMemo(() => seenOf(tasks, kept.visibility), [tasks, kept.visibility])
+  const known = useMemo(() => goalsOf(goals, seen.tasks, data.chats), [goals, seen.tasks, data.chats])
   const projects = useMemo(() => {
-    const own = new Set(tasks.flatMap(({ workspace }) => (workspace.archivedAt === null ? [workspace.projectId] : [])))
+    const own = new Set(
+      seen.tasks.flatMap(({ workspace }) => (workspace.archivedAt === null ? [workspace.projectId] : [])),
+    )
     return recentProjects(data.projects.filter(({ id }) => own.has(id)))
-  }, [data.projects, tasks])
-  const view = viewOf(kept, projects, known)
-  return { view, goals: known, filters: filtersOf(view, projects, known) }
+  }, [data.projects, seen.tasks])
+  const view = viewOf({ ...kept, visibility: seen.visibility }, projects, known)
+  const filters = [
+    ...filtersOf(view, projects, known),
+    ...visibilityFilter(seen, (visibility) => setBoardView({ visibility })),
+  ]
+  return { view, goals: known, filters, seen }
 }
 
 /** Only the kinds of which there is something to choose: with one project and no goal there is no filter. */
@@ -107,10 +117,24 @@ export function BoardPage({
   }) {
   // For words like "2h" and "Goes on at 3:01 pm".
   useEveryMinute()
-  const { data, tasks } = board
-  const { view, goals, filters } = useBoard(board)
+  const { data } = board
+  const { view, goals, filters, seen } = useBoard(board)
   const cards = useCards(data, { taskActions, onOpen, onOpenStep, onPutAway })
-  const shown = boardOf({ tasks, box: boxOf(data, tasks), aside, left, isShown: shownBy(view, goals) })
+  const box = boxOf(data, seen.tasks, view.visibility.length > 0)
+  const shown = boardOf({ tasks: seen.tasks, box, aside, left, isShown: shownBy(view, goals) })
+  if (shown.all === 0 && seen.hidden > 0) {
+    return (
+      <div className={styles.nothing}>
+        <h2 className={styles.nothingTitle}>All tasks are hidden</h2>
+        <p className={styles.nothingWords}>
+          They stay as they are, and what works goes on. One that needs you comes back here by itself.
+        </p>
+        <Button look="secondary" onClick={() => setBoardView({ visibility: ['hidden'] })}>
+          Show the hidden tasks
+        </Button>
+      </div>
+    )
+  }
   if (shown.all === 0) {
     return (
       <div className={styles.nothing}>
@@ -135,7 +159,7 @@ export function BoardPage({
         filters={filters}
         count={shown.out}
         what={shown.out === 1 ? 'other task' : 'other tasks'}
-        onClear={() => setBoardView({ projects: [], goals: [] })}
+        onClear={() => setBoardView({ projects: [], goals: [], visibility: [] })}
       />
       {cards.menu}
     </div>

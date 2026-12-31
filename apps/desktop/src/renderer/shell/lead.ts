@@ -1,6 +1,7 @@
 import { type Chat, type Decision, stateOf } from '@vecdo/protocol'
 import { holdsUp, leftLine } from '../parts/task-marks.ts'
 import type { SidebarData } from '../state/same.ts'
+import { isAway } from './hiding.ts'
 import type { Task } from './plan.ts'
 
 // A main chat and the tasks it split off, which the user manages from it: they sit under it in the sidebar, numbered in
@@ -137,10 +138,18 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
   return [...entries.toSorted(newestFirst), ...left.toSorted(newestFirst)]
 }
 
-/** The same from what the sidebar reads, for each place that shows it: without the chat of Vecdo Bot, which is no task. */
-export const boxOf = ({ chats, waiting, bot }: Pick<SidebarData, 'chats' | 'waiting' | 'bot'>, tasks: Task[]) =>
+/**
+ * The same from what the sidebar reads, for each place that shows it: without the chat of Vecdo Bot, which is no task, and
+ * without what the user hid while it needed them already. `withHidden`: with that too, for the Board while its filter
+ * shows the hidden tasks.
+ */
+export const boxOf = (
+  { chats, waiting, bot }: Pick<SidebarData, 'chats' | 'waiting' | 'bot'>,
+  tasks: Task[],
+  withHidden = false,
+) =>
   decisionBoxOf(
-    tasks.filter(({ workspace }) => workspace.projectId !== bot?.hides),
+    tasks.filter((task) => task.workspace.projectId !== bot?.hides && (withHidden || !isAway(task))),
     chats,
     waiting,
   )

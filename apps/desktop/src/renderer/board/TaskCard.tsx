@@ -3,9 +3,10 @@ import iconClose from '../assets/icon-close-12.svg'
 import iconMore from '../assets/icon-more.svg'
 import { BotMark } from '../bot/BotMark.tsx'
 import { PullTag } from '../parts/Pull.tsx'
-import { Dot, Icon } from '../parts/parts.tsx'
+import { Dot, HiddenMark, Icon } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf } from '../parts/task-marks.ts'
+import { hiddenWords } from '../shell/hiding.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { cardBeside } from './keys.ts'
 import { type BoardCard, cardWords, choicesOf, sinceWords } from './plan.ts'
@@ -56,6 +57,7 @@ export function TaskCard({
         <span className={styles.top}>
           {marked && <TaskMark is={markOf(chat)} colour={colourOf(chat)} />}
           <span className={styles.project}>{project}</span>
+          <HiddenMark words={hiddenWords(task)} />
           {led && <BotMark led />}
           {unread && <Dot colour="var(--status-running)" size={7} />}
           <span className={styles.time} title={sinceWords(at)}>

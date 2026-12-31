@@ -14,6 +14,7 @@ import {
 import { asideName } from '../bot/aside.ts'
 import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
 import { type MarkIs, markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
+import { hiddenWords, inView } from '../shell/hiding.ts'
 import { type BoxEntry, leadOf } from '../shell/lead.ts'
 import type { Task } from '../shell/plan.ts'
 import { pullWords } from '../state/pulls.ts'
@@ -324,10 +325,11 @@ export const sinceWords = (at: number, now = Date.now()): string =>
  * say to the eye. `project`: the name of that.
  */
 export function cardWords(
-  { task: { chat }, line, more, asks = [], at }: BoardCard,
+  { task, line, more, asks = [], at }: BoardCard,
   { project, led, unread }: { project: string; led: boolean; unread: boolean },
   now = Date.now(),
 ): string {
+  const { chat } = task
   const pulls = chat.pulls ?? []
   const { what } = stateOf(chat)
   // Its pull request says itself how it stands, after this.
@@ -342,7 +344,7 @@ export function cardWords(
     besides && more > 0 ? `${besides} +${more}` : besides,
     ...asks.map((ask) => [ask.text, choicesOf(ask)].filter(Boolean).join(' ')),
     ...pulls.map((pull) => pullWords({ number: pull.number, now: pull }, now)),
-    ...[sinceWords(at, now), led ? 'Led by Vecdo Bot' : '', unread ? 'Unread' : ''],
+    ...[sinceWords(at, now), led ? 'Led by Vecdo Bot' : '', unread ? 'Unread' : '', hiddenWords(task) ?? ''],
   ]
   // A question ends with its own sign.
   return parts.filter(Boolean).reduce((all, part) => `${all}${/[.?!…။]$/.test(all) ? ' ' : '. '}${part}`)
@@ -388,21 +390,23 @@ export interface BoardView {
   projects: string[]
   /** The titles of goals. */
   goals: string[]
+  /** The hidden tasks, the others, or both (shell/hiding.ts). With nothing chosen all but the hidden ones, as always. */
+  visibility: string[]
   /** The columns that are folded to their names. */
   folded: ColumnIs[]
   /** In a narrow window there is room for "Needs you" and one other column: which one. */
   beside: Exclude<ColumnIs, 'needs'>
 }
 
-export const DEFAULT_BOARD: BoardView = { projects: [], goals: [], folded: [], beside: 'works' }
+export const DEFAULT_BOARD: BoardView = { projects: [], goals: [], visibility: [], folded: [], beside: 'works' }
 
 /** The view as it was kept. What this version does not know is as at the start. */
 export function keptBoard(kept: unknown): BoardView {
   if (!kept || typeof kept !== 'object') return DEFAULT_BOARD
-  const { projects, goals, folded, beside } = kept as Partial<Record<keyof BoardView, unknown>>
+  const { projects, goals, visibility, folded, beside } = kept as Partial<Record<keyof BoardView, unknown>>
   const known = COLUMNS.filter((is) => Array.isArray(folded) && folded.includes(is))
   return {
-    ...{ projects: keptChoice(projects), goals: keptChoice(goals) },
+    ...{ projects: keptChoice(projects), goals: keptChoice(goals), visibility: keptChoice(visibility) },
     // One column always stays open.
     folded: known.length < COLUMNS.length ? known : [],
     beside: beside === 'watches' || beside === 'done' ? beside : 'works',
@@ -418,12 +422,15 @@ export function viewOf(view: BoardView, projects: readonly { id: string }[], goa
   return there.projects === view.projects && there.goals === view.goals ? view : { ...view, ...there }
 }
 
-/** Whether the filters leave a task: one of these projects, and of one of these goals. */
+/** Whether the filters leave a task: one of these projects, of one of these goals, and hidden or not. */
 export function shownBy(
-  { projects, goals }: Pick<BoardView, 'projects' | 'goals'>,
+  { projects, goals, visibility }: Pick<BoardView, 'projects' | 'goals' | 'visibility'>,
   known: readonly BoardGoal[],
 ): (task: Task) => boolean {
   const chosen = known.filter(({ id }) => goals.includes(id))
-  return ({ workspace }) =>
-    lets(projects, workspace.projectId) && (goals.length === 0 || chosen.some(({ tasks }) => tasks.has(workspace.id)))
+  return (task) => {
+    const { id, projectId } = task.workspace
+    if (!lets(projects, projectId) || !inView(visibility, task)) return false
+    return goals.length === 0 || chosen.some(({ tasks }) => tasks.has(id))
+  }
 }

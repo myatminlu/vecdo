@@ -2,6 +2,7 @@ import { ago, type Chat, FAMILY_NAMES, type Project, stateOf, type Workspace } f
 import { memo, type ReactNode, useRef, useState } from 'react'
 import { lastName } from '../../shared/paths.ts'
 import { Logo } from '../appearance/Brand.tsx'
+import { putAwayOf, putAwayWords } from '../archive/plan.ts'
 import iconArchive from '../assets/icon-archive.svg'
 import iconBoard from '../assets/icon-board.svg'
 import iconChart from '../assets/icon-chart.svg'
@@ -14,6 +15,7 @@ import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconFilter from '../assets/icon-filter-14.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconIdea from '../assets/icon-idea.svg'
+import iconListChecks from '../assets/icon-list-checks.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconNotes from '../assets/icon-notes-12.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
@@ -28,13 +30,14 @@ import { stillHanded } from '../bot/everything.ts'
 import { endOfTask, ledUntil } from '../bot/hand-overs.ts'
 import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { FilterChips, FilteredOut, filterRow } from '../parts/Filter.tsx'
-import type { Filter } from '../parts/filtering.ts'
+import { type Filter, lets } from '../parts/filtering.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { AccountTile, accountColour, Icon, projectIcon } from '../parts/parts.tsx'
+import { AccountTile, accountColour, HiddenMark, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
+import { hiddenWords, seenOf, visibilityFilter } from './hiding.ts'
 import { boxOf, familyQuestions, type Member } from './lead.ts'
 import { MarkOrCheck, NotListedContext } from './Pause.tsx'
 import {
@@ -120,6 +123,7 @@ export const Sidebar = memo(function Sidebar({
   taskActions,
   projectActions,
   onShowProject,
+  onSelect,
   finished = 0,
   aside = 0,
   onCleanUp,
@@ -148,6 +152,8 @@ export const Sidebar = memo(function Sidebar({
   projectActions: (project: Project, tasks: number) => MenuRow[]
   /** Shows a hidden project in the sidebar again. */
   onShowProject: (projectId: string) => void
+  /** Begins to select tasks, to hide or pause several at once: their rows then have a check box (Pause.tsx). */
+  onSelect?: () => void
   /** How many tasks are finished and still have folders, for the row that offers to clean them up. 0: no row. */
   finished?: number
   /** How much is set aside for the user in tasks that go on meanwhile, and so do not need them themselves. */
@@ -203,7 +209,10 @@ export const Sidebar = memo(function Sidebar({
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
   // This computer does not show for the chat of Vecdo Bot alone, which has its own row.
   const shownProjects = data.bot?.hides ? data.projects.filter(({ id }) => id !== data.bot?.hides) : data.projects
-  const { listed, hidden, tasks: unfiltered } = sidebarOf(shownProjects, tasks)
+  const { listed, hidden, tasks: there } = sidebarOf(shownProjects, tasks)
+  // So are the tasks that they hid, until something new in one needs them or its filter asks for them (hiding.ts).
+  const seen = seenOf(there, kept.visibility)
+  const { tasks: unfiltered } = seen
   /** The colour of the account of a chat's last turn, for Pixel V while it works and its check when it is done. */
   const colourOf = (chat: Chat) => {
     const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
@@ -211,8 +220,8 @@ export const Sidebar = memo(function Sidebar({
     return stateOf(chat).is === 'done' ? 'var(--status-done)' : 'var(--status-running)'
   }
   const used = taskFiltersOf(unfiltered, data.accounts)
-  const view = viewOf(kept, listed, used)
-  // Only the tasks of the accounts and the models that are chosen.
+  const view = viewOf({ ...kept, visibility: seen.visibility }, listed, used)
+  // Only the tasks of the accounts and the models that are chosen, and the hidden ones where they are.
   const inSidebar = filteredTasks(unfiltered, view)
   const byProject = view.group === 'project'
   const projects = sidebarProjects(listed, inSidebar, view, data.chats, seeingChatId)
@@ -222,31 +231,38 @@ export const Sidebar = memo(function Sidebar({
   const scopedUnread = unreadTasksOf(inSidebar, seeingChatId, view.projects, view)
   /** The unread tasks that the filters leave out, which "Mark all read" does not touch. */
   const otherUnread = isFiltered(view) ? unreadTasksOf(unfiltered, seeingChatId).length - scopedUnread.length : 0
-  /** The tasks that the list does not show now, so that they are counted and what means every task says so. */
-  const notListed = filteredOut(
-    unfiltered,
-    view.unreadOnly
-      ? scopedUnread
-      : byProject
-        ? projects.flatMap(({ tasks, members }) => [...tasks, ...[...members.values()].flat().map(({ task }) => task)])
-        : groups.flatMap((group) => group.tasks),
-  )
+  const listedNow = view.unreadOnly
+    ? scopedUnread
+    : byProject
+      ? projects.flatMap(({ tasks, members }) => [...tasks, ...[...members.values()].flat().map(({ task }) => task)])
+      : groups.flatMap((group) => group.tasks)
+  /** The tasks that the filters leave out of the list, which are counted at its end. */
+  const notListed = filteredOut(unfiltered, listedNow)
+  /** The same with the hidden ones: "Pause all" means them too, and says so. */
+  const notThere = filteredOut(there, listedNow)
+  /** All that is hidden or archived, for the way to it at the end of the list. */
+  const putAway = putAwayOf(tasks)
   const keepView = (next: SidebarView) => {
     if (next.unreadOnly && !view.unreadOnly) setProjectsOpen(true)
     setKept(next)
     localStorage.setItem(VIEW_KEY, JSON.stringify(next))
   }
-  const filters = filtersOf(view, listed, used, keepView)
+  const filters = [
+    ...filtersOf(view, listed, used, keepView),
+    ...visibilityFilter(seen, (visibility) => keepView({ ...view, visibility })),
+  ]
   const clearFilters = () => keepView({ ...view, ...NO_FILTERS })
   /** Said when none of the tasks has all that is chosen. */
   const noTasks =
-    view.accounts.length > 0 || view.models.length > 0
+    view.accounts.length + view.models.length + view.visibility.length > 0
       ? `No tasks match ${filters.filter(({ chosen }) => chosen.length > 0).length > 1 ? 'these filters' : 'this filter'}`
-      : onlyProject
-        ? `No tasks in ${onlyProject.name} yet`
-        : isFiltered(view)
-          ? 'No tasks in these projects yet'
-          : 'No tasks yet'
+      : there.some(({ workspace }) => lets(view.projects, workspace.projectId))
+        ? 'All tasks here are hidden'
+        : onlyProject
+          ? `No tasks in ${onlyProject.name} yet`
+          : isFiltered(view)
+            ? 'No tasks in these projects yet'
+            : 'No tasks yet'
   // Dragging a project puts the projects in the user's own order. This computer too, like a folder.
   const sortable = useSortable({
     axis: 'y',
@@ -442,6 +458,8 @@ export const Sidebar = memo(function Sidebar({
               },
               hidden,
               onShowProject,
+              { count: putAway.length, onOpen: () => onRoute({ kind: 'archive' }) },
+              listedNow.length > 0 ? onSelect : undefined,
               {
                 count: scopedUnread.length,
                 more: otherUnread,
@@ -606,11 +624,23 @@ export const Sidebar = memo(function Sidebar({
               onClear={clearFilters}
             />
           )}
+          {/* Where whoever looks for a task that is not in the list comes to in the end. */}
+          {projectsOpen && !view.unreadOnly && putAway.length > 0 && (
+            <button
+              type="button"
+              className={`${styles.putAway} ${route.kind === 'archive' ? styles.selectedTask : ''}`}
+              title="Hidden and archived tasks of all projects"
+              onClick={() => onRoute({ kind: 'archive' })}
+            >
+              <Icon src={iconArchive} />
+              <span className={styles.quiet}>{putAwayWords(putAway)}</span>
+            </button>
+          )}
         </div>
       </section>
 
       {notice}
-      <NotListedContext value={notListed}>{pause}</NotListedContext>
+      <NotListedContext value={notThere}>{pause}</NotListedContext>
       {finished > 0 && onCleanUp && (
         <button
           type="button"
@@ -808,7 +838,6 @@ function ProjectRows({
                         >
                           <MarkOrCheck
                             workspaceId={member.workspace.id}
-                            chat={member.chat}
                             mark={
                               <TaskMark
                                 is={markOf(member.chat)}
@@ -821,6 +850,7 @@ function ProjectRows({
                           <span className={styles.taskTitle}>{member.chat.title}</span>
                           <span className={isRunning(member.chat) ? styles.running : styles.time}>
                             {memberUnread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
+                            <HiddenMark words={hiddenWords(member)} />
                             <NotesMark chat={member.chat} />
                             {ago(member.chat.updatedAt)}
                           </span>
@@ -862,10 +892,10 @@ function NotesMark({ chat }: { chat: Chat }) {
 /**
  * Sidebar / Task of the design: the mark of how it stands, its title, and when it last did something. Under its title is
  * what is left of it, where something is, and under a heading of all projects the name of its project. A run of an
- * automation has a clock before its time.
+ * automation has a clock before its time, and one that the user hid an eye that is crossed out.
  */
 function TaskRow({
-  task: { workspace, chat },
+  task,
   project,
   selected,
   unread = false,
@@ -894,6 +924,7 @@ function TaskRow({
   /** Opens its menu, like Archive and Delete, under `anchor`. */
   onMenu: (anchor: HTMLElement) => void
 }) {
+  const { workspace, chat } = task
   const is = markOf(chat)
   const readDone = is === 'done' && !unread
   const left = leftLine(chat)
@@ -911,7 +942,6 @@ function TaskRow({
       >
         <MarkOrCheck
           workspaceId={workspace.id}
-          chat={chat}
           mark={<TaskMark is={is} colour={colour} says={left ? undefined : standsWords(chat)} />}
         />
         <span className={styles.taskText}>
@@ -921,6 +951,7 @@ function TaskRow({
             {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
             <span className={isRunning(chat) ? styles.running : styles.time}>
               {unread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
+              <HiddenMark words={hiddenWords(task)} />
               <NotesMark chat={chat} />
               {workspace.automationId && <RunMark />}
               {ago(chat.updatedAt)}
@@ -987,7 +1018,8 @@ const othersStay = (count: number) => `Not the ${count} unread that the filter l
 
 /**
  * The menu of the heading, like the sidebars of Claude and Conductor: Group by, Sort by and Filter by project, account
- * and model (`filterRows`) open a menu beside it with a check at what is chosen, then New project and Reset to defaults.
+ * and model, and by what is hidden once something is (`filterRows`), open a menu beside it with a check at what is chosen,
+ * then New project, the way to what is hidden and archived, and what is done with many tasks.
  */
 function viewMenu(
   view: SidebarView,
@@ -996,6 +1028,8 @@ function viewMenu(
   onAddProject: () => void,
   hidden: Project[],
   onShow: (projectId: string) => void,
+  putAway: { count: number; onOpen: () => void },
+  onSelect: (() => void) | undefined,
   unread: { count: number; more: number; onMarkAllRead: (() => void) | undefined },
   filterRows: MenuRow[],
 ): MenuSection[] {
@@ -1011,7 +1045,8 @@ function viewMenu(
     onPick: () => keep({ ...view, group }),
   })
   // One project alone is said by its name. With another filter it is a number, because "all" would be too much.
-  const [projectId] = view.accounts.length + view.models.length === 0 && view.projects.length === 1 ? view.projects : []
+  const alone = view.accounts.length + view.models.length + view.visibility.length === 0 && view.projects.length === 1
+  const [projectId] = alone ? view.projects : []
   const only = projects.find(({ id }) => id === projectId)
   const some = !only && unread.more > 0 && unread.count > 0
   return [
@@ -1120,12 +1155,20 @@ function viewMenu(
               },
             ]
           : []),
+        {
+          key: 'archive',
+          icon: iconArchive,
+          name: 'Hidden and archived',
+          ...(putAway.count > 0 ? { detail: `${putAway.count}` } : {}),
+          onPick: putAway.onOpen,
+        },
       ],
     },
     {
       key: 'reset',
       searched: false,
       rows: [
+        ...(onSelect ? [{ key: 'select', icon: iconListChecks, name: 'Select tasks…', onPick: onSelect }] : []),
         {
           key: 'mark-all-read',
           icon: iconCheck,

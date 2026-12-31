@@ -1,8 +1,8 @@
 import { type Chat, type Storage, type StorageLeft, stayedText, type Workspace } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  cleanedNote,
   compactDetail,
-  compactNote,
   formatBytes,
   projectBytes,
   storageLines,
@@ -69,10 +69,10 @@ test('Compact says after what it freed, and of each project that stays why and w
   const left = (why: StorageLeft['why'], workspaceIds: string[] = [], projectId: string | null = 'shop') => ({
     ...{ projectId, why, workspaceIds },
   })
-  const note = (freed: number, ...stays: StorageLeft[]) => compactNote({ freed, left: stays }, name, name)
+  const note = (freed: number, ...stays: StorageLeft[]) => cleanedNote({ freed, left: stays }, name, name)
   expect(note(54_200_000_000)).toBe('54 GB freed.')
   expect(note(0)).toBe('Nothing was left to free.')
-  expect(compactNote({ freed: 1_200 }, name, name)).toBe('1.2 KB freed.')
+  expect(cleanedNote({ freed: 1_200 }, name, name)).toBe('1.2 KB freed.')
   expect(note(0, left('works', ['film']))).toBe(
     'Shop stays as it is: “Cut the film” works or waits for you. Press Compact again when it has ended.',
   )

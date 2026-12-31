@@ -1,4 +1,11 @@
-import type { Chat, Storage, StorageLeft, TaskStorage, Workspace } from '@vecdo/protocol'
+import {
+  type Chat,
+  type Storage,
+  type StorageLeft,
+  stayedText,
+  type TaskStorage,
+  type Workspace,
+} from '@vecdo/protocol'
 import { hasNothingOpen } from '../parts/task-marks.ts'
 
 /** Like the Finder: 1.2 GB, 640 MB, 12 KB, in powers of 1000. */
@@ -76,7 +83,8 @@ export function storageLines(storage: Storage): StorageLine[] {
 
 /**
  * The tasks that have folders and nobody has used for 30 days, which archiving frees. `open`: how many of them stay,
- * because they are not done: one that still asks something would go out of sight with the others.
+ * because they are not done: one that still asks something would go out of sight with the others. One that the user hid is
+ * none of them: they put it away to have it again.
  */
 export function unusedTasks(
   storage: Storage,
@@ -91,7 +99,7 @@ export function unusedTasks(
     .filter((task) => {
       if (task.busy) return false
       const workspace = workspaces.find(({ id }) => id === task.workspaceId)
-      if (!workspace) return false
+      if (!workspace || workspace.hiddenAt) return false
       return now - Math.max(workspace.createdAt, ...chatsOf(workspace.id).map(({ updatedAt }) => updatedAt)) >= after
     })
   const tasks = unused.filter(({ workspaceId }) => chatsOf(workspaceId).every(hasNothingOpen))
@@ -127,13 +135,24 @@ export function compactDetail(doubled: number | undefined, working: string[]): s
   return `${formatBytes(doubled)} of them are second copies. Only these go, so Undo and Restore stay.${waits}`
 }
 
-/** What Compact has done: how much it freed, and what it left as it was, with why and what helps. */
-export function compactNote(
-  { freed, left = [] }: { freed: number; left?: StorageLeft[] | undefined },
+/** What was done: how much it freed, and what it left as it was, with why and what helps. */
+export function cleanedNote(
+  {
+    freed,
+    left = [],
+    stayed = [],
+  }: {
+    freed: number
+    /** What Compact left. */
+    left?: StorageLeft[] | undefined
+    /** The tasks that were not archived. */
+    stayed?: readonly { workspaceId: string; why: string }[] | undefined
+  },
   projectName: (id: string) => string,
   taskName: (id: string) => string,
 ): string {
-  const stayed = left.map(({ projectId, why, workspaceIds }) => {
+  const kept = stayedText(stayed.map(({ workspaceId, why }) => ({ name: taskName(workspaceId), why })))
+  const asBefore = left.map(({ projectId, why, workspaceIds }) => {
     const stays = `${projectId ? projectName(projectId) : 'Another repository of your tasks'} stays as it is`
     const one = workspaceIds.length === 1
     const tasks = inWords(workspaceIds.map((id) => `“${taskName(id)}”`))
@@ -144,8 +163,8 @@ export function compactNote(
     if (why === 'damaged') return `${stays}: git found a damaged file in its history, so Vecdo removed nothing there.`
     return `${stays}: Vecdo could not prove that nothing is lost, so it removed nothing there. Try again.`
   })
-  if (freed === 0 && stayed.length === 0) return 'Nothing was left to free.'
-  return [...(freed > 0 ? [`${formatBytes(freed)} freed.`] : []), ...stayed].join(' ')
+  if (freed === 0 && asBefore.length === 0 && !kept) return 'Nothing was left to free.'
+  return [...(freed > 0 ? [`${formatBytes(freed)} freed.`] : []), ...asBefore, ...(kept ? [kept] : [])].join(' ')
 }
 
 /** All a project takes besides its own folder: its tasks, its backups and Vecdo's history of it. */

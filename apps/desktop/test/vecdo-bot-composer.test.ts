@@ -129,6 +129,20 @@ test('"@" lists projects, accounts and tasks by group, with the provider and why
   expect(new Set(rows.map(rowKey)).size).toBe(rows.length)
 })
 
+test('"@" has a task that the user hid only once they type something, and says then that it is hidden', () => {
+  const all = world()
+  const hidden = { id: 'w3', projectId: all.stf.id, name: 'Offline map', archivedAt: null, hiddenAt: 5 }
+  const chat = { id: 'c3', workspaceId: 'w3', title: 'z', createdAt: 0, updatedAt: 4, status: 'finished', lastSeq: 0 }
+  Object.assign(all.data, { workspaces: [...all.data.workspaces, hidden], chats: [...all.data.chats, chat] })
+  const found = (words: string) =>
+    rowsOf(all, '@', words).flatMap(({ group, name, detail }) => (group === 'Tasks' ? [[name, detail]] : []))
+  expect(found('')).toEqual([['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now']])
+  expect(found('offline')).toEqual([
+    ['Offline map', 'STF Mobile · hidden'],
+    ['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now'],
+  ])
+})
+
 test('"@" has an API key as one of its tasks can start on it: ticked, with room in its budget, and not paused', () => {
   const all = world()
   const [ticked, none, used, paused, other] = [

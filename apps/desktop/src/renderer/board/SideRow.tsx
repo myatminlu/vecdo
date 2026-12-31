@@ -1,8 +1,9 @@
 import { ago } from '@vecdo/protocol'
 import { PullTag } from '../parts/Pull.tsx'
-import { Dot } from '../parts/parts.tsx'
+import { Dot, HiddenMark } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf } from '../parts/task-marks.ts'
+import { hiddenWords } from '../shell/hiding.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { type BoardCard, cardWords, sinceWords } from './plan.ts'
 import styles from './SideRow.module.css'
@@ -42,7 +43,13 @@ export function SideRow({
   const pulls = chat.pulls ?? []
   const [pull] = pulls
   const mark = marked && <TaskMark is={markOf(chat)} colour={colourOf(chat)} />
-  const dot = unread && <Dot colour="var(--status-running)" size={7} />
+  // One that the user hid is here only because it needs them.
+  const dot = (
+    <>
+      <HiddenMark words={hiddenWords(task)} />
+      {unread && <Dot colour="var(--status-running)" size={7} />}
+    </>
+  )
   const says = line && (
     <span className={styles.says}>
       {line}

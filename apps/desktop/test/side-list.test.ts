@@ -312,6 +312,22 @@ test('without a task it says how to begin, and a part with nothing says so', asy
   expect(part('works').textContent).toBe('Working0No agent works now.')
 })
 
+test('what the user hid is not in it, comes back when it needs them, and never says that there are no tasks', async () => {
+  const hide = (one: Task, at = NOW): Task => ({
+    ...one,
+    workspace: { ...one.workspace, hiddenAt: at, hiddenNeeds: false },
+  })
+  const away = hide(works('Away'))
+  const { holder, shows, head } = await list([works('Login'), away, hide(waits('Back', 'Which?'), NOW - 2 * HOUR)])
+  expect(titles(holder)).toContain('Back')
+  expect(holder.querySelector('[aria-label="Hidden, and here again because it needs you"]')).toBeTruthy()
+  expect([head('needs').textContent, head('works').textContent]).toEqual(['Needs you1', 'Working1'])
+  expect(titles(holder)).not.toContain('Away')
+  await shows([away])
+  expect(holder.textContent).toContain('All tasks are hidden')
+  expect(holder.textContent).toContain('One that needs you comes back here by itself.')
+})
+
 test('the first that needs the user is the one that stands first in the list', async () => {
   const tasks = [
     task('Old', asking('Merge #12?', NOW - 9 * DAY)),

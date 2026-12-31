@@ -296,6 +296,44 @@ test('several projects and several goals can be chosen, and what needs the user 
   ])
 })
 
+/** The same task, which the user hid. */
+const hide = (one: Task, at = NOW): Task => ({
+  ...one,
+  workspace: { ...one.workspace, hiddenAt: at, hiddenNeeds: false },
+})
+
+test('what the user hid is not on the Board until its filter asks for it, but for what newly needs them', async () => {
+  const { shows, card, button, press, key, holder } = await board([
+    works('Login'),
+    hide(works('Away')),
+    hide(waits('Back', 'Which green?'), NOW - 2 * HOUR),
+  ])
+  expect(shows()).toMatchObject({ needs: ['Needs you1', 'An agent waits: Back'], works: ['Working1', 'Login'] })
+  const mark = (title: string) => card(title)?.querySelector('[aria-label^="Hidden"]')?.getAttribute('aria-label')
+  expect([mark('Login'), mark('Back')]).toEqual([undefined, 'Hidden, and here again because it needs you'])
+  // They are no part of what the filters leave out.
+  expect(holder.textContent).not.toContain('filtered out')
+
+  await press(button('Filter by visibility: All but hidden'))
+  await press(button('Hidden2'))
+  expect(shows()).toMatchObject({ needs: ['Needs you1', 'An agent waits: Back'], works: ['Working1', 'Away'] })
+  expect(mark('Away')).toBe('Hidden')
+  expect(holder.textContent).toContain('1 other task filtered out')
+  await press(button('Not hidden'))
+  await key('Escape')
+  expect(shows().works).toEqual(['Working2', 'Login, Away'])
+  await press(button('Show all but hidden again'))
+  expect(shows().works).toEqual(['Working1', 'Login'])
+})
+
+test('a Board whose tasks are all hidden says so, with one press that shows them', async () => {
+  const { holder, button, press, shows } = await board([hide(works('Away')), hide(over('Rests'))])
+  expect(holder.textContent).toContain('All tasks are hidden')
+  expect(holder.textContent).not.toContain('No tasks yet')
+  await press(button('Show the hidden tasks'))
+  expect(shows()).toMatchObject({ works: ['Working1', 'Away'], done: ['Done1', 'Without a pull request: Rests'] })
+})
+
 test('with one project and no goal there is nothing to filter by, and what was decided is one press away', async () => {
   const { all, press, button, log } = await board([works('Login'), over('Icons')])
   expect(all('[aria-label^="Filter by"]')).toEqual([])

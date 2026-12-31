@@ -82,11 +82,6 @@
   transform: rotate(-45deg);
 }
 
-/* A task that does not work cannot be paused. */
-.noCheck {
-  opacity: 0.35;
-}
-
 /* The banner at the top of the window while tasks are paused. */
 .banner {
   composes: meta from "../type.module.css";

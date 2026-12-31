@@ -1,6 +1,7 @@
 import type { BotAside, BotLeft } from '@vecdo/protocol'
 import { memo, type ReactNode, useRef } from 'react'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { isAway } from '../shell/hiding.ts'
 import { boxOf } from '../shell/lead.ts'
 import { useEveryMinute } from '../state/same.ts'
 import { openInPlace } from '../task/at-end.ts'
@@ -27,7 +28,7 @@ type DrawRow = (card: BoardCard, look?: RowLook) => ReactNode
  * The Board as a list beside the chat of Vecdo Bot, as the owner chose on 2026-12-30: the same tasks in the same groups with
  * the same numbers, so that nothing of it has to stand in the chat, where it hid what they and the bot say to each other.
  * What needs them is open and first, what goes on now is under it, and the rest is a line with its number. The filters of
- * the Board do not count here: this shows all.
+ * the Board do not count here: this shows all but what the user hid.
  *
  * It is drawn again only for what it shows, and not for each word that the bot writes beside it.
  */
@@ -48,15 +49,22 @@ export const SideList = memo(function SideList({
   useEveryMinute()
   const { open } = useSideView()
   const cards = useCards(data, { ...actions, onPutAway })
-  const { columns, all } = boardOf({ tasks, box: boxOf(data, tasks), aside, left })
+  const inSight = tasks.filter((task) => !isAway(task))
+  const { columns, all } = boardOf({ tasks: inSight, box: boxOf(data, inSight), aside, left })
   const draw: DrawRow = (card, look) => <SideRow card={card} {...look} {...cards.factsOf(card)} />
-  if (all === 0)
+  if (all === 0) {
+    const hidden = tasks.some(({ workspace }) => workspace.archivedAt === null)
     return (
       <div className={styles.nothing}>
-        <p className={styles.nothingTitle}>No tasks yet</p>
-        <p className={styles.nothingWords}>Tell Vecdo Bot what you want, and its tasks stand here.</p>
+        <p className={styles.nothingTitle}>{hidden ? 'All tasks are hidden' : 'No tasks yet'}</p>
+        <p className={styles.nothingWords}>
+          {hidden
+            ? 'One that needs you comes back here by itself.'
+            : 'Tell Vecdo Bot what you want, and its tasks stand here.'}
+        </p>
       </div>
     )
+  }
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the keys go from one task to another, and each of them is a button
     <div className={styles.list} data-column="all" onKeyDown={onCardKeys}>

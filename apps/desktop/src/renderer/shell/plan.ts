@@ -14,6 +14,7 @@ import { modelName, type Place } from '../new-conversation/plan.ts'
 import { type NewsKind, shownAfter } from '../parts/closing.ts'
 import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
 import { type MarkIs, markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
+import { inView } from './hiding.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
 // What the sidebar shows, from the data of the engine. No React here, so that tests can check it.
@@ -49,6 +50,8 @@ export type Route =
   | { kind: 'draft'; id: string }
   /** The page of a project: its tasks by day. */
   | { kind: 'project'; projectId: string }
+  /** What the user hid and what is archived, of all projects: `project`: at first only of this one. */
+  | { kind: 'archive'; project?: string }
   /** The tasks that Vecdo starts by itself at the times the user set. */
   | { kind: 'automations' }
   /** What the user keeps for later. */
@@ -93,8 +96,8 @@ export function boardTitle({ needs, aside }: { needs: number; aside: number }): 
 }
 
 /**
- * What the sidebar lists: the projects that are not hidden, and their tasks that are not archived. The hidden projects
- * come back from its menu.
+ * What the sidebar lists: the projects that are not hidden, and their tasks that are not archived, with those that the
+ * user hid, which its filter shows (hiding.ts). The hidden projects come back from its menu.
  */
 export function sidebarOf(projects: Project[], tasks: Task[]): { listed: Project[]; hidden: Project[]; tasks: Task[] } {
   const listed = projects.filter(({ hiddenAt }) => hiddenAt === null)
@@ -161,15 +164,18 @@ export interface SidebarView {
   accounts: string[]
   /** Only the tasks whose newest turn ran with one of these models, by their ids as the CLIs say them, else with any. */
   models: string[]
+  /** The hidden tasks, the others, or both (hiding.ts). With nothing chosen all but the hidden ones, as always. */
+  visibility: string[]
   /** Show only unread finished/completed tasks across the scoped project(s). */
   unreadOnly: boolean
 }
 
-/** What the sidebar can be filtered by, with nothing chosen: every task is listed. */
-export const NO_FILTERS: Pick<SidebarView, 'projects' | 'accounts' | 'models'> = {
+/** What the sidebar can be filtered by, with nothing chosen: every task is listed that is in sight. */
+export const NO_FILTERS: Pick<SidebarView, 'projects' | 'accounts' | 'models' | 'visibility'> = {
   projects: [],
   accounts: [],
   models: [],
+  visibility: [],
 }
 
 export const DEFAULT_VIEW: SidebarView = {
@@ -181,9 +187,9 @@ export const DEFAULT_VIEW: SidebarView = {
   unreadOnly: false,
 }
 
-/** Whether only some projects, accounts or models are listed. */
-export const isFiltered = ({ projects, accounts, models }: typeof NO_FILTERS) =>
-  projects.length > 0 || accounts.length > 0 || models.length > 0
+/** Whether the user chose what is listed, like only some projects, accounts or models. */
+export const isFiltered = ({ projects, accounts, models, visibility }: typeof NO_FILTERS) =>
+  [projects, accounts, models, visibility].some(({ length }) => length > 0)
 
 /** Whether the view is the one Vecdo starts with, for Reset to defaults. The own order of the projects is kept. */
 export const isDefaultView = (view: SidebarView) =>
@@ -207,6 +213,7 @@ export function keptView(kept: unknown): SidebarView {
     projects: keptChoice(view.projects ?? view.project),
     accounts: keptChoice(view.accounts ?? view.account),
     models: keptChoice(view.models ?? view.model),
+    visibility: keptChoice(view.visibility),
     unreadOnly: view.unreadOnly === true,
   }
 }
@@ -254,16 +261,23 @@ export function viewOf(view: SidebarView, projects: Project[], filters?: TaskFil
     : { ...view, ...there }
 }
 
+/** Whether a filter that is about the tasks themselves is on, and not about their projects. */
+const picksTasks = ({ accounts, models, visibility }: Pick<SidebarView, 'accounts' | 'models' | 'visibility'>) =>
+  accounts.length > 0 || models.length > 0 || visibility.length > 0
+
 /**
  * The tasks that the accounts and the models of the view leave: those whose newest turn ran on one of these accounts and
- * with one of these models. A task that has no turn yet matches none of them. The projects and "Unread only" filter where
- * the lists are made, so a task is listed when it matches all that are set.
+ * with one of these models. A task that has no turn yet matches none of them. And the hidden ones or the others, where the
+ * user chose that. The projects and "Unread only" filter where the lists are made, so a task is listed when it matches all
+ * that are set.
  */
-export function filteredTasks(tasks: Task[], view: Pick<SidebarView, 'accounts' | 'models'>): Task[] {
-  if (view.accounts.length === 0 && view.models.length === 0) return tasks
-  return tasks.filter(
-    ({ chat: { lastTurn } }) => lets(view.accounts, lastTurn?.accountId) && lets(view.models, lastTurn?.model),
-  )
+export function filteredTasks(tasks: Task[], view: Pick<SidebarView, 'accounts' | 'models' | 'visibility'>): Task[] {
+  if (!picksTasks(view)) return tasks
+  return tasks.filter((task) => {
+    const { lastTurn } = task.chat
+    if (!lets(view.accounts, lastTurn?.accountId) || !lets(view.models, lastTurn?.model)) return false
+    return view.visibility.length === 0 || inView(view.visibility, task)
+  })
 }
 
 /**
@@ -327,7 +341,7 @@ export function sidebarProjects(
     }
   })
   // Filtered by account or model, `tasks` are only those that match, and a project that has none of them is left out.
-  return view.accounts.length === 0 && view.models.length === 0 ? rows : rows.filter(({ count }) => count > 0)
+  return picksTasks(view) ? rows.filter(({ count }) => count > 0) : rows
 }
 
 /** Tasks under one heading of the sidebar, when they are not under their projects. */

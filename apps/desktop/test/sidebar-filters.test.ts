@@ -2,7 +2,7 @@
 import type { Account, Chat, Family, Project, Turn, Workspace } from '@vecdo/protocol'
 import { act, type Context, createElement, type ReactNode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import {
   DEFAULT_VIEW,
   filteredOut,
@@ -10,6 +10,7 @@ import {
   isDefaultView,
   isFiltered,
   keptView,
+  type Route,
   type SidebarView,
   sidebarProjects,
   type Task,
@@ -23,7 +24,8 @@ import { asking } from './states.ts'
 
 // "Filter by project", "Filter by account" and "Filter by model" in the menu of the sidebar's heading, of which several
 // things can be chosen each: what they list, which tasks they leave, alone, together and with "Unread only", what says
-// that tasks are filtered out, and what one does whose project, account or model is gone.
+// that tasks are filtered out, and what one does whose project, account or model is gone. And the filter that shows the
+// tasks that the user hid, which is there only while some are, with the way to all that is hidden and archived.
 
 let Sidebar: typeof import('../src/renderer/shell/Sidebar.tsx').Sidebar
 let sidebarStyles: Record<string, string>
@@ -183,19 +185,20 @@ test('a view kept before several things of each kind could be chosen still filte
   const old = { group: 'date', sort: 'name', reversed: true, manual: ['a'], unreadOnly: true }
   expect(keptView({ ...old, project: 'p', account: 'a1', model: 'claude-opus-5-5' })).toEqual({
     ...old,
-    ...{ projects: ['p'], accounts: ['a1'], models: ['claude-opus-5-5'] },
+    ...{ projects: ['p'], accounts: ['a1'], models: ['claude-opus-5-5'], visibility: [] },
   })
   expect(keptView({ ...old, project: null, account: null, model: null })).toEqual({
     ...old,
-    ...{ projects: [], accounts: [], models: [] },
+    ...{ projects: [], accounts: [], models: [], visibility: [] },
   })
   // Before that there was no account and no model at all.
-  expect(keptView({ ...old, project: 'p' })).toEqual({ ...old, projects: ['p'], accounts: [], models: [] })
+  const none = { accounts: [], models: [], visibility: [] }
+  expect(keptView({ ...old, project: 'p' })).toEqual({ ...old, ...none, projects: ['p'] })
 })
 
 test('what is chosen now comes back from the window, and what is not an id is no filter', () => {
   expect(keptView(JSON.parse(JSON.stringify(DEFAULT_VIEW)))).toEqual(DEFAULT_VIEW)
-  expect(DEFAULT_VIEW).toMatchObject({ projects: [], accounts: [], models: [] })
+  expect(DEFAULT_VIEW).toMatchObject({ projects: [], accounts: [], models: [], visibility: [] })
   const chosen = { ...DEFAULT_VIEW, projects: ['p1', 'p2'], accounts: ['a1'], models: ['claude-opus-5-5', 'gpt-5.3'] }
   expect(keptView(JSON.parse(JSON.stringify(chosen)))).toEqual(chosen)
   expect(keptView({ projects: 3, accounts: [{ id: 'x' }, 'a1', '', null, 'a1'], models: { id: 'x' } })).toEqual({
@@ -205,7 +208,8 @@ test('what is chosen now comes back from the window, and what is not an id is no
   // What was taken away stays away, whatever an old version left beside it.
   expect(keptView({ projects: [], project: 'p' })).toEqual(DEFAULT_VIEW)
   // Reset to defaults is there for a filter of each kind.
-  for (const one of [{ projects: ['p1'] }, { accounts: ['a1'] }, { models: ['claude-opus-5-5'] }]) {
+  const each = [{ projects: ['p1'] }, { accounts: ['a1'] }, { models: ['claude-opus-5-5'] }, { visibility: ['hidden'] }]
+  for (const one of each) {
     expect(isDefaultView({ ...DEFAULT_VIEW, ...one })).toBe(false)
     expect(isFiltered({ ...DEFAULT_VIEW, ...one })).toBe(true)
   }
@@ -426,6 +430,8 @@ async function drawn(projects: Project[], accounts: Account[], tasks: Task[], pa
   document.body.append(holder)
   const root = createRoot(holder)
   const read: (readonly Task[])[] = []
+  const went: Route[] = []
+  const select = vi.fn()
   unmounts.push(() => act(() => root.unmount()))
   act(() => {
     root.render(
@@ -436,7 +442,8 @@ async function drawn(projects: Project[], accounts: Account[], tasks: Task[], pa
         macOS: true,
         pause,
         onMarkAllRead: (tasks: readonly Task[]) => void read.push(tasks),
-        onRoute: () => {},
+        onRoute: (to: Route) => void went.push(to),
+        onSelect: select,
         onAddProject: () => {},
         onSearch: () => {},
         onKeepIdea: () => {},
@@ -458,7 +465,7 @@ async function drawn(projects: Project[], accounts: Account[], tasks: Task[], pa
   const menus = () => document.body.querySelectorAll('[role="menu"]').length
   const heading = () => holder.querySelector<HTMLButtonElement>('button[aria-label="Group, sort and filter"]')
   const sidebar = {
-    ...{ holder, click, button, menus, heading, read },
+    ...{ holder, click, button, menus, heading, read, went, select },
     openMenu: () => click(heading()),
     /** Closes every menu, like a click beside it. */
     close: () => act(async () => void document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))),
@@ -703,6 +710,116 @@ test('a view kept by an older version draws the sidebar as it was, and one more 
   expect(sidebar.kept()).toMatchObject({ group: 'none', sort: 'name', projects: [mobile.id, vecdo.id] })
 })
 
+/** The same task, which the user hid. */
+const hide = (one: Task): Task => ({ ...one, workspace: { ...one.workspace, hiddenAt: 500, hiddenNeeds: false } })
+
+test('what the user hid is not in the list, and a filter that is there only then shows it, alone or with the others', async () => {
+  const { projects, accounts, all, tasks } = fixture()
+  // Nothing is hidden: nothing speaks of it but the way to the page, where the archived ones stand too.
+  const without = await drawn(projects, accounts, all)
+  await without.openMenu()
+  expect(without.row('Filter by visibility')).toBeUndefined()
+  expect(without.row('Hidden and archived')?.textContent).toBe('Hidden and archived')
+  await without.close()
+  for (const unmount of unmounts.splice(0)) unmount()
+
+  const mine = all.map((one) => (one === tasks.workOpus || one === tasks.teamMobile ? hide(one) : one))
+  const sidebar = await drawn(projects, accounts, mine)
+  const others = ['Typing lag', 'Decision card', 'Not started', 'OTP login']
+  expect(sidebar.shown()).toEqual(others)
+  // They are no part of what the filters leave out: the user put them away on purpose.
+  expect([sidebar.chips(), sidebar.out()]).toEqual([[], null])
+  await sidebar.openMenu()
+  expect(sidebar.row('Filter by visibility')?.textContent).toBe('Filter by visibility2 hidden')
+  await sidebar.click(sidebar.row('Filter by visibility'))
+  expect(sidebar.choices()).toEqual(['✓ All but hidden', 'Hidden2', 'Not hidden'])
+  await sidebar.click(sidebar.row('Hidden2'))
+  expect(sidebar.shown()).toEqual(['Pause and resume', 'Font size'])
+  await sidebar.click(sidebar.row('Not hidden'))
+  expect(sidebar.shown()).toEqual([
+    'Typing lag',
+    'Pause and resume',
+    'Decision card',
+    'Not started',
+    'OTP login',
+    'Font size',
+  ])
+  await sidebar.close()
+  expect(sidebar.chips()).toEqual(['Hidden+1'])
+  // Each of them says that it is hidden, by a mark with a name.
+  expect(sidebar.holder.querySelectorAll('[role="img"][aria-label="Hidden"]')).toHaveLength(2)
+  // × is as always, and that is not "all".
+  await sidebar.click(sidebar.holder.querySelector<HTMLElement>('[aria-label="Show all but hidden again"]'))
+  expect([sidebar.shown(), sidebar.kept()]).toEqual([others, DEFAULT_VIEW])
+})
+
+test('the filter of the hidden goes together with the others, and what is left out is counted', async () => {
+  const { projects, accounts, all, tasks } = fixture()
+  const mine = all.map((one) => (one === tasks.workOpus || one === tasks.teamMobile ? hide(one) : one))
+  const sidebar = await drawn(projects, accounts, mine)
+  await sidebar.pick('Filter by visibility', 'Hidden2')
+  await sidebar.pick('Filter by account', 'WWorkClaude')
+  expect(sidebar.shown()).toEqual(['Pause and resume'])
+  expect(sidebar.chips()).toEqual(['Work', 'Hidden', 'Clear'])
+  expect(sidebar.out()).toBe('5 filtered outClear filters')
+  await sidebar.click(sidebar.button('Clear filters'))
+  // Without a filter the hidden ones are out of sight again.
+  expect(sidebar.shown()).toEqual(['Typing lag', 'Decision card', 'Not started', 'OTP login'])
+})
+
+test('a hidden task that newly needs the user is in the list all the same, says why, and counts beside "Board"', async () => {
+  const { projects, accounts, all, tasks } = fixture()
+  const { chat } = tasks.teamCodex
+  const asks = hide({ ...tasks.teamCodex, chat: { ...chat, status: 'waiting', updatedAt: 900 } })
+  const quiet = hide({ ...tasks.workFable, chat: { ...tasks.workFable.chat, status: 'running' } })
+  const sidebar = await drawn(
+    projects,
+    accounts,
+    all.map((one) => (one === tasks.teamCodex ? asks : one === tasks.workFable ? quiet : one)),
+  )
+  expect(sidebar.shown()).toContain('Decision card')
+  // One that works on is not called back by that.
+  expect(sidebar.shown()).not.toContain('Typing lag')
+  const marks = [...sidebar.holder.querySelectorAll('[role="img"][aria-label^="Hidden"]')]
+  expect(marks.map((mark) => mark.getAttribute('aria-label'))).toEqual(['Hidden, and here again because it needs you'])
+  const board = [...sidebar.holder.querySelectorAll('button')].find(({ textContent }) =>
+    textContent?.startsWith('Board'),
+  )
+  expect(board?.textContent).toBe('Board1')
+})
+
+test('at the end of the list stands how much is hidden and archived, and a press opens the page of both', async () => {
+  const { projects, accounts, all, tasks } = fixture()
+  const archived = (one: Task): Task => ({ ...one, workspace: { ...one.workspace, archivedAt: 400 } })
+  const mine = all.map((one) =>
+    one === tasks.workOpus ? hide(one) : one === tasks.teamMobile || one === tasks.noTurn ? archived(one) : one,
+  )
+  const sidebar = await drawn(projects, accounts, mine)
+  await sidebar.click(sidebar.button('1 hidden · 2 archived'))
+  expect(sidebar.went).toEqual([{ kind: 'archive' }])
+  await sidebar.openMenu()
+  expect(sidebar.row('Hidden and archived')?.textContent).toBe('Hidden and archived3')
+  await sidebar.click(sidebar.row('Hidden and archived'))
+  expect(sidebar.went).toHaveLength(2)
+  // Several are chosen from the same menu, to hide or pause them at once, also where none of them works.
+  await sidebar.openMenu()
+  await sidebar.click(sidebar.row('Select tasks…'))
+  expect(sidebar.select).toHaveBeenCalledOnce()
+})
+
+test('a list whose tasks are all hidden says so, and never that there are none', async () => {
+  const { projects, accounts, all, vecdo } = fixture()
+  const sidebar = await drawn(projects, accounts, all.map(hide))
+  expect(sidebar.shown()).toEqual([])
+  localStorage.setItem('vecdo.sidebar.view', JSON.stringify({ ...DEFAULT_VIEW, group: 'date' }))
+  const byDate = await drawn(projects, accounts, all.map(hide))
+  expect(byDate.holder.textContent).toContain('All tasks here are hidden')
+  expect(byDate.holder.textContent).not.toContain('No tasks yet')
+  localStorage.setItem('vecdo.sidebar.view', JSON.stringify({ ...DEFAULT_VIEW, group: 'date', projects: [vecdo.id] }))
+  const ofOne = await drawn(projects, accounts, all.map(hide))
+  expect(ofOne.holder.textContent).toContain('All tasks here are hidden')
+})
+
 test('what stands under the list knows which tasks are not listed, so that Pause all and Resume all say so', async () => {
   const { projects, accounts, all, tasks, work } = fixture()
   const { NotListedContext: context } = await import('../src/renderer/shell/Pause.tsx')
@@ -716,4 +833,15 @@ test('what stands under the list knows which tasks are not listed, so that Pause
   expect(sidebar.kept().accounts).toEqual([work.id])
   const others = [tasks.teamCodex, tasks.noTurn, tasks.personalFable, tasks.teamMobile]
   expect([...notListed].sort()).toEqual(others.map(({ workspace }) => workspace.id).sort())
+  for (const unmount of unmounts.splice(0)) unmount()
+  localStorage.clear()
+
+  // Also one that the user hid: it goes on, so "Pause all" is about it too.
+  await drawn(
+    projects,
+    accounts,
+    all.map((one) => (one === tasks.workFable ? hide(one) : one)),
+    createElement(Under, { context, hand }),
+  )
+  expect([...notListed]).toEqual([tasks.workFable.workspace.id])
 })
