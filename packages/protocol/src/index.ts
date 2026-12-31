@@ -3456,16 +3456,21 @@ export const TaskLook = z.object({
   files: z.int(),
   /** What git ignores in its folders and nothing makes again, see `TaskLosses.names`. */
   onlyHere: z.array(z.string()),
-  /** Its commits whose work is not in the main branch. */
+  /** Its commits that no branch, no tag and no server has, and whose work is not in the main branch either. */
   commits: z.int(),
   /**
    * What becomes of its branches. `stays`: with commits that are merged nowhere, or because it is the user's own.
-   * `pushed`: it goes here, and its server has all of its commits. `goes`: nothing is lost by it.
+   * `pushed`: it goes here, and its server has all of its commits. `goes`: nothing is lost by it. `commits`: how many of
+   * its commits have work that is not in the main branch.
    */
-  branches: z.array(z.object({ name: z.string(), becomes: z.enum(['stays', 'pushed', 'goes']) })),
+  branches: z.array(z.object({ name: z.string(), becomes: z.enum(['stays', 'pushed', 'goes']), commits: z.int() })),
   /** `false` when not all of it could be read, so that nobody takes what was found for all that there is. */
   known: z.boolean(),
-  /** How it was found, which `workspace.deleteMany` takes, so that nothing goes but what was looked at. */
+  /**
+   * How it was found, which `workspace.deleteMany` takes, so that nothing goes but what was looked at: which files and
+   * commits, and the last turn. Not what is in each file, because a program that writes its log there would keep the task
+   * for ever.
+   */
   mark: z.string(),
 })
 export type TaskLook = z.infer<typeof TaskLook>

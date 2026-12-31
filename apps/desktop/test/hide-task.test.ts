@@ -15,6 +15,7 @@ import { stands } from './states.ts'
 // with such files by itself is in apps/engine/test/archive-losses.test.ts.
 
 const load = async () => ({
+  ...(await import('../src/renderer/shell/hiding.ts')),
   ...(await import('../src/renderer/shell/manage.tsx')),
   ...(await import('../src/renderer/shell/WindowNote.tsx')),
   ...(await import('../src/renderer/shell/TitleBar.tsx')),
@@ -231,6 +232,25 @@ describe('Hide', () => {
     await none.pick(one, 'Hide')
     expect([none.problems, none.note()]).toEqual([[], null])
   })
+})
+
+test('what was hidden is hidden again in as many parts as main chats are hidden by themselves below each other', () => {
+  const at = (title: string, hiddenAt: number, main?: Task) =>
+    hide(main ? lead(main, over(title)) : over(title), hiddenAt)
+  const main = at('Main', 3)
+  const own = at('Own', 2, main)
+  const all = [main, at('Along', 3, main), own, at('Below', 2, own), at('Deep', 1, own), at('Other', 1)]
+  const ids = all.map(({ workspace }) => workspace.id)
+  const named = (parts: string[][]) => parts.map((part) => part.map((id) => id.slice(2)))
+  expect(named(app.hiddenAgain(ids, all))).toEqual([['Deep'], ['Own', 'Below'], ['Main', 'Along', 'Other']])
+  // Of one that the app does not know any more it only knows that it was among them, and two that name each other end it.
+  const [a, b] = [at('A', 1), at('B', 2)]
+  expect(
+    app
+      .hiddenAgain(['w-Gone', 'w-A', 'w-B'], [lead(b, a), lead(a, b)])
+      .flat()
+      .toSorted(),
+  ).toEqual(['w-A', 'w-B', 'w-Gone'])
 })
 
 describe('Archive', () => {

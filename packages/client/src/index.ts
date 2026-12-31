@@ -104,6 +104,11 @@ export class EngineClient {
     })
   }
 
+  /** Whether the connection has ended: nothing can be asked over it any more, and nothing is answered. */
+  get isClosed(): boolean {
+    return this.#socket.readyState >= WebSocket.CLOSING
+  }
+
   /** What this connection may do: `read` without a device that the engine knows. */
   get level(): Level {
     return this.#level

@@ -41,6 +41,31 @@ export function hidNote(picked: readonly Pick<Task, 'workspace' | 'chat'>[], all
   return `${inWords(picked, all)} ${how}.`
 }
 
+/**
+ * How tasks that were hidden, and are shown now, are hidden again as they were: in these parts, one after the other. What
+ * is hidden with one request has one time, by which the tasks of a main chat come back with it. So one that the user had
+ * hidden by itself goes before its main chat, and stays hidden when that one is shown. `were`: as they were while hidden.
+ */
+export function hiddenAgain(ids: readonly string[], were: readonly Task[]): string[][] {
+  const byId = new Map(were.map((task) => [task.workspace.id, task]))
+  const those = ids.flatMap((id) => byId.get(id) ?? [])
+  const byChat = new Map(those.map((task) => [task.chat.id, task]))
+  const places = new Map<string, number>()
+  const placeOf = ({ workspace: { id, leadChatId, hiddenAt } }: Task): number => {
+    const known = places.get(id)
+    if (known !== undefined) return known
+    // Also what is said while its main chat is looked at, so that this ends whatever they name.
+    places.set(id, 0)
+    const main = leadChatId ? byChat.get(leadChatId) : undefined
+    const place = main ? placeOf(main) + (main.workspace.hiddenAt === hiddenAt ? 0 : 1) : 0
+    places.set(id, place)
+    return place
+  }
+  for (const task of those) placeOf(task)
+  const parts = Map.groupBy(ids, (id) => places.get(id) ?? 0)
+  return [...parts].toSorted(([a], [b]) => b - a).map(([, part]) => part)
+}
+
 /** What the filter can be set to. With nothing chosen a list has all but the hidden tasks. */
 const CHOICES = [{ id: 'hidden' }, { id: 'shown' }] as const
 

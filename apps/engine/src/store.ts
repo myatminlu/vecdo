@@ -2794,7 +2794,8 @@ export class Store {
 
   /**
    * Leaves tasks out of the lists, or shows them there again, see `workspace.hide`. The tasks of a main chat have the same
-   * time as it, by which they come back with it: one that the user hid by itself before stays hidden then. `needs`: which
+   * time as it, by which they come back with it: one that the user hid by itself before stays hidden then. So no two
+   * requests have the same time, however soon one comes after the other, as when an Undo hides them again. `needs`: which
    * of them need the user now, or were stopped by a problem (`TaskStates.heldUp`), which is kept with the time.
    */
   hideWorkspaces(
@@ -2807,8 +2808,12 @@ export class Store {
       throw new RequestError('invalid', 'This is the chat of Vecdo Bot, which is no task.')
     // One that was deleted meanwhile is in no list, and keeps none of the others.
     const given = [...new Set(ids)].flatMap((id) => this.findWorkspace(id) ?? [])
+    const all = this.listWorkspaces()
     const places = this.#places()
-    const below = Map.groupBy(this.listWorkspaces(), ({ leadChatId }) => leadChatId && places.get(leadChatId))
+    const below = Map.groupBy(all, ({ leadChatId }) => leadChatId && places.get(leadChatId))
+    const times = new Set(all.map(({ hiddenAt }) => hiddenAt))
+    let at = Date.now()
+    while (times.has(at)) at++
     const changing = new Set<string>()
     const change = ({ id, hiddenAt = null, archivedAt }: Workspace): void => {
       if (changing.has(id) || archivedAt !== null || (!hidden && hiddenAt === null)) return
@@ -2820,7 +2825,7 @@ export class Store {
     const held = hidden ? needs([...changing]) : []
     this.#db
       .update(workspaces)
-      .set({ hiddenAt: hidden ? Date.now() : null, hiddenNeeds: inArray(workspaces.id, held) })
+      .set({ hiddenAt: hidden ? at : null, hiddenNeeds: inArray(workspaces.id, held) })
       .where(inArray(workspaces.id, [...changing]))
       .run()
     return [...changing].map((id) => {

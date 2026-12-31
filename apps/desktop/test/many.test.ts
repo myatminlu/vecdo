@@ -1,6 +1,17 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Family, LeftAsItIs, Model, PauseLook, Project, Resumed, TaskLook, Turn } from '@vecdo/protocol'
+import {
+  type Account,
+  type Family,
+  type LeftAsItIs,
+  type Model,
+  type PauseLook,
+  type Project,
+  RequestError,
+  type Resumed,
+  type TaskLook,
+  type Turn,
+} from '@vecdo/protocol'
 import { act, createElement, type ReactNode, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -87,7 +98,7 @@ class Engine {
   readonly asked: Asked[] = []
   /** Why it leaves a task as it is, by the method and the title. Asked anew each time. */
   readonly leaves = new Map<string, Omit<LeftAsItIs, 'workspaceId'>>()
-  /** What a request ends with, by its method. */
+  /** Why it refuses a whole request, by its method. */
   readonly fails = new Map<string, string>()
   readonly looks = new Map<string, Partial<TaskLook>>()
   jobs: PauseLook[] = []
@@ -119,15 +130,34 @@ class Engine {
     this.change(titles, (one) => ({ ...one, chat: { ...one.chat, status } }))
   }
 
-  readonly client = {
-    request: async (method: string, params: Record<string, unknown>) => {
-      this.asked.push([method, params])
-      await this.holds(method)
-      const failure = this.fails.get(method)
-      if (failure) throw new Error(failure)
-      return this.#answer(method, params)
-    },
-  } as unknown as EngineClient
+  /** The connection of the app, which has another one once this one is lost. */
+  client = this.#connection()
+  #connection() {
+    const connection = {
+      isClosed: false,
+      request: async (method: string, params: Record<string, unknown>) => {
+        if (connection.isClosed) throw new Error('The connection to the engine is not open')
+        this.asked.push([method, params])
+        await this.holds(method)
+        const failure = this.fails.get(method)
+        if (failure) throw new RequestError('invalid', failure)
+        const answer = this.#answer(method, params)
+        if (connection.isClosed) throw new Error('The connection to the engine was closed')
+        return answer
+      },
+    }
+    return connection as unknown as EngineClient & { isClosed: boolean }
+  }
+  /** The connection is lost. The engine goes on with what it was asked for, and nobody hears of it. */
+  loses(): void {
+    this.client.isClosed = true
+  }
+  /** The app has connected again by itself, and asked for all tasks anew. */
+  connects(): void {
+    this.client = this.#connection()
+    this.tasks = [...this.tasks]
+    for (const listener of this.#listeners) listener()
+  }
 
   #answer(method: string, params: Record<string, unknown>): unknown {
     const ids =
@@ -343,6 +373,10 @@ async function windowOf(tasks: Task[], { shows = isListed }: { shows?: (one: Tas
       if (!stage.many) throw new Error('no window')
       return stage.many
     },
+    connect: async () => {
+      await act(async () => engine.connects())
+      await settle()
+    },
     /** What was asked of the engine, by its method. */
     sent: (method: string) => engine.asked.flatMap(([name, params]) => (name === method ? [params] : [])),
     idsSent: (method: string) =>
@@ -393,6 +427,34 @@ describe('Hide and Show', () => {
     expect(window.note()).toBe('1001 tasks are hidden. UndoOK')
     await window.onNote('Undo')
     expect(sizes()).toEqual([1_000, 1, 1_000, 1])
+    expect(window.engine.tasks.filter(({ workspace }) => workspace.hiddenAt)).toEqual([])
+  })
+
+  test('hide each again as it was, so that one hidden by itself does not come back with its main chat', async () => {
+    const main = done('Main')
+    const at = (one: Task, hiddenAt: number): Task => ({ ...one, workspace: { ...one.workspace, hiddenAt } })
+    const all = [at(main, NOW), at(below(main, done('Alone')), NOW - 1_000), at(below(main, done('Along')), NOW)]
+    const window = await windowOf(all, { shows: () => true })
+    await window.tick('Main', 'Alone')
+    await window.press('Show3')
+    expect(window.note()).toBe('3 tasks are in the lists again. UndoOK')
+    await window.onNote('Undo')
+    expect(window.sent('workspace.hide').slice(1)).toEqual([
+      { workspaceIds: ['w-Alone'], hidden: true },
+      { workspaceIds: ['w-Main', 'w-Along'], hidden: true },
+    ])
+  })
+
+  test('say that it could not be taken back when it could not, and offer it again', async () => {
+    const window = await windowOf([done('A'), done('B')])
+    await window.tick('A', 'B')
+    await window.press('Hide')
+    window.engine.fails.set('workspace.hide', 'The disk is full')
+    await window.onNote('Undo')
+    expect(window.note()).toBe('It could not be taken back. The disk is full. UndoOK')
+    window.engine.fails.clear()
+    await window.onNote('Undo')
+    expect(window.note()).toBe('All of it is as it was before. OK')
     expect(window.engine.tasks.filter(({ workspace }) => workspace.hiddenAt)).toEqual([])
   })
 })
@@ -521,17 +583,76 @@ describe('Archive', () => {
     expect(window.selection.now().ids).toHaveLength(18)
   })
 
-  test('says what was done when the engine is gone in the middle', async () => {
+  test('says what was done when the engine refuses a whole request in the middle', async () => {
     const window = await windowOf(Array.from({ length: 14 }, (_, n) => done(`T${n}`)))
     await window.tick('T0')
     await window.press('Select all 14')
     window.engine.holds = async () => {
       if (window.sent('workspace.archiveMany').length === 2)
-        window.engine.fails.set('workspace.archiveMany', 'The connection to the engine was closed')
+        window.engine.fails.set('workspace.archiveMany', 'The disk is full')
     }
     await window.press('Archive')
-    expect(window.note()).toBe('12 tasks are archived. UndoOK“T12”, “T13”: The connection to the engine was closed ')
+    expect(window.note()).toBe('12 tasks are archived. UndoOK“T12”, “T13”: The disk is full. ')
     expect(window.problems).toEqual([])
+  })
+
+  test('goes on over the next connection when one is lost in the middle, and so does an Undo of before', async () => {
+    const window = await windowOf(Array.from({ length: 14 }, (_, n) => done(`T${n}`)))
+    await window.tick('T0')
+    await window.press('Select all 14')
+    window.engine.holds = async () => {
+      if (window.sent('workspace.archiveMany').length === 2) window.engine.loses()
+    }
+    await window.press('Archive')
+    // The engine may have done it, so nobody says that they stayed.
+    expect([window.note(), window.about()]).toEqual([null, 'Archiving 14 of 14…'])
+    await window.connect()
+    expect(window.idsSent('workspace.archiveMany').slice(1)).toEqual(['T12,T13', 'T12,T13'])
+    expect(window.note()).toBe('14 tasks are archived. UndoOK')
+    // The connection that was there when the Undo was offered is gone by the time it is pressed, and the next one is lost
+    // in the middle of it.
+    window.engine.loses()
+    await window.connect()
+    window.engine.holds = async () => {
+      if (window.sent('workspace.restoreMany').length === 1) window.engine.loses()
+    }
+    await window.onNote('Undo')
+    await window.connect()
+    expect(window.note()).toBe('All of it is as it was before. OK')
+    expect(window.engine.tasks.filter(({ workspace }) => workspace.archivedAt)).toEqual([])
+    expect(window.problems).toEqual([])
+  })
+
+  test('says of those that no answer came for that they may be done, when the next connection is lost too', async () => {
+    const window = await windowOf(Array.from({ length: 14 }, (_, n) => done(`T${n}`)))
+    await window.tick('T0')
+    await window.press('Select all 14')
+    window.engine.holds = async () => window.engine.loses()
+    await window.press('Archive')
+    await window.connect()
+    expect(window.sent('workspace.archiveMany')).toHaveLength(2)
+    expect(window.note()).toMatch(
+      /“T11”: The connection to the engine was closed\. It may be done all the same: the lists show how it is\. “T12”, “T13”: The connection to the engine was closed\. $/,
+    )
+  })
+
+  test('is taken back with what was done to those that had stayed, and only what failed is tried again', async () => {
+    const window = await windowOf([done('A'), done('B'), done('C')])
+    const losses = { workspaceId: idOf('B'), names: ['.env'], known: true }
+    window.engine.leaves.set('workspace.archiveMany B', { why: 'Files.', for: 'loses', losses })
+    await window.tick('A', 'B', 'C')
+    await window.press('Archive')
+    await window.onNote('See the files…')
+    await window.answer('Hide instead')
+    expect(window.note()).toBe('2 tasks are archived. “B” is hidden. UndoOK')
+    window.engine.fails.set('workspace.hide', 'The disk is full')
+    await window.onNote('Undo')
+    expect(window.note()).toBe('Not all of it could be taken back. The disk is full. UndoOK')
+    window.engine.fails.clear()
+    await window.onNote('Undo')
+    expect(window.note()).toBe('All of it is as it was before. OK')
+    expect(window.sent('workspace.restoreMany')).toEqual([{ workspaceIds: ['w-A', 'w-C'] }])
+    expect(window.sent('workspace.hide').map(({ hidden }) => hidden)).toEqual([true, false, false])
   })
 
   test('of one asks in the same words as the menu of its row', async () => {
@@ -573,7 +694,11 @@ describe('Restore', () => {
 describe('Delete', () => {
   test('can be pressed once all of them were looked at, says what would be lost, and starts on the way out', async () => {
     const window = await windowOf([done('A'), done('B'), runs('C')])
-    window.engine.looks.set('B', { files: 2, commits: 1, branches: [{ name: 'vecdo/b', becomes: 'stays' }] })
+    window.engine.looks.set('B', {
+      files: 2,
+      commits: 1,
+      branches: [{ name: 'vecdo/b', becomes: 'stays', commits: 3 }],
+    })
     let look = () => {}
     window.engine.holds = () => new Promise((resolve) => (look = resolve))
     await window.tick('A', 'B', 'C')
@@ -586,8 +711,8 @@ describe('Delete', () => {
     await window.settle()
     expect(remove().disabled).toBe(false)
     expect(window.dialog()).toContain('1 task with work that nothing else has')
-    expect(window.dialog()).toContain('Goes for good: 2 files that are not committed.')
-    expect(window.dialog()).toContain('Branch vecdo/b stays, because 1 commit is not merged.')
+    expect(window.dialog()).toContain('Goes for good: 2 files that are not committed; 1 commit that is on no branch.')
+    expect(window.dialog()).toContain('Branch vecdo/b stays, because 3 commits are not merged.')
     expect(window.dialog()).toContain('“C” stays: it works or waits for you now.')
     await window.answer('Cancel')
     expect(window.engine.asked.map(([method]) => method)).toEqual(['workspace.look'])
@@ -788,6 +913,23 @@ describe('Account, Model and Effort', () => {
     expect(app.readPick(`chat:${chatOf('A')}`)).toBeNull()
     await window.onNote('Undo')
     expect(app.readPick(`chat:${chatOf('A')}`)).toEqual(picked)
+  })
+
+  test('leave what the user chose since, in a message box or for a task, when they are taken back', async () => {
+    const window = await windowOf([done('A'), done('B'), done('C')])
+    const boxes = ['A', 'B', 'C'].map((title) => `chat:${chatOf(title)}`)
+    const picked = { accountId: 'work', model: 'sonnet', effort: 'low' as const }
+    for (const box of boxes) app.savePick(box, picked)
+    await window.tick('A', 'B', 'C')
+    await window.press('Effort')
+    await window.choose('High')
+    expect(boxes.map(app.readPick)).toEqual([null, null, null])
+    const newer = { accountId: 'saya', model: 'opus', effort: 'low' as const }
+    app.savePick(`chat:${chatOf('A')}`, newer)
+    window.engine.leaves.set('chat.switchMany B', { why: 'It was given another model meanwhile.' })
+    await window.onNote('Undo')
+    expect(window.note()).toBe('The others are as they were before. OK“B”: It was given another model meanwhile. ')
+    expect(boxes.map(app.readPick)).toEqual([newer, null, picked])
   })
 })
 

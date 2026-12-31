@@ -120,8 +120,8 @@ export function usePlace<Element extends HTMLElement = HTMLDivElement>(
       else if ((up || event.key === 'ArrowDown') && event.shiftKey && !event.metaKey && !event.ctrlKey) {
         const next = rowBeside(row, up ? -1 : 1)
         const list = tasksIn(row.list)
-        // One that is not chosen yet begins a range of its own, also where another one was picked far above.
-        if (!selection.has(row.id) || !selection.reachesIn(list)) selection.begin(row.id, place)
+        // From any other row than where the last one ended a range begins anew, and takes nothing far away along.
+        if (!selection.goesOnFrom(row.id, list)) selection.begin(row.id, place)
         if (next) {
           next.element.focus()
           selection.reach(next.id, list, place)

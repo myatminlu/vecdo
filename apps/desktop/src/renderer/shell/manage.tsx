@@ -15,8 +15,9 @@ import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Dot } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
+import { useLasting } from '../state/lasting.ts'
 import { type Archivable, useArchive } from './archiving.tsx'
-import { hidNote, isAway, isHidden } from './hiding.ts'
+import { hiddenAgain, hidNote, isAway, isHidden } from './hiding.ts'
 import { canToggleRead, isUnreadChat, keptNote, movedNote, type Task } from './plan.ts'
 import { RenameProject } from './RenameProject.tsx'
 import type { WindowNote } from './WindowNote.tsx'
@@ -97,6 +98,8 @@ export function useManage({
   hide: (tasks: readonly Task[], hidden: boolean) => void
   /** The same for who says it themselves, with what else was done. `null`: they were archived or deleted meanwhile. */
   setAway: (tasks: readonly Task[], hidden: boolean) => Promise<PutAway | null>
+  /** Hides tasks again that were shown since, each as it was hidden before. `were`: as they were then. */
+  hideAgain: (were: readonly Task[]) => Promise<void>
   /** Archives a task, and asks first where files would go for good. Done once it is archived, refused or asked about. */
   archive: (task: Task) => Promise<void>
   /** Brings an archived task back. Rejects with why it could not. */
@@ -105,6 +108,8 @@ export function useManage({
   unseen: (tasks: readonly Task[]) => string
 } {
   const [asking, setAsking] = useState<Asking | null>(null)
+  /** For what does nothing twice, and for each Undo. */
+  const lasting = useLasting(client)
   const run = (request: Promise<unknown>) => void request.catch((error: unknown) => onProblem(messageOf(error)))
   /** What is on the screen when the engine has answered, which may be a while after the menu was used. */
   const shown = useRef(openId)
@@ -131,12 +136,16 @@ export function useManage({
   const setHidden = async (ids: string[], hidden: boolean): Promise<string[]> => {
     const changed: string[] = []
     for (let at = 0; at < ids.length; at += MOST) {
-      const part = await client.request('workspace.hide', { workspaceIds: ids.slice(at, at + MOST), hidden })
+      const part = await lasting.request('workspace.hide', { workspaceIds: ids.slice(at, at + MOST), hidden })
       changed.push(...part.map(({ id }) => id))
     }
     return changed
   }
+  const hideThese = async (ids: readonly string[], were: readonly Task[]) => {
+    for (const part of hiddenAgain(ids, were)) await setHidden(part, true)
+  }
   const setAway = async (picked: readonly Task[], hidden: boolean): Promise<PutAway | null> => {
+    const were = listed
     const ids = await setHidden(
       picked.map(({ workspace }) => workspace.id),
       hidden,
@@ -145,8 +154,9 @@ export function useManage({
     const open = ids.find((id) => id === shown.current)
     if (hidden) onTaskGone(...ids)
     const undo = async () => {
-      await setHidden(ids, !hidden)
-      if (hidden && open) onOpen?.(open)
+      if (!hidden) return hideThese(ids, were)
+      await setHidden(ids, false)
+      if (open) onOpen?.(open)
     }
     return { ids, words: hidNote(picked, ids.length, hidden), undo }
   }
@@ -173,7 +183,7 @@ export function useManage({
       const open = shown.current === id
       onTaskGone(id)
       const undo = async () => {
-        await client.request('workspace.restore', { id })
+        await lasting.request('workspace.restore', { id })
         // Restoring shows it, and before it was hidden.
         if (hidden) await setHidden([id], true)
         if (open) onOpen?.(id)
@@ -194,7 +204,7 @@ export function useManage({
   }
   const archiveTask = (task: Task) => archiving.archive(archivable(task))
   const restore = async ({ workspace: { id, projectId }, chat }: Task) => {
-    await client.request('workspace.restore', { id })
+    await lasting.request('workspace.restore', { id })
     const open = onOpen && { name: 'Open', onPick: () => onOpen(id) }
     noteBack(`“${chat.title}” is restored.`, projectId, open)
   }
@@ -420,6 +430,11 @@ export function useManage({
   }
   return {
     ...{ taskRows, projectRows, hide, setAway, archive: archiveTask, restore, unseen },
+    hideAgain: (were) =>
+      hideThese(
+        were.map(({ workspace }) => workspace.id),
+        were,
+      ),
     dialog: (
       <>
         {dialog}

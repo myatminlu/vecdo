@@ -249,20 +249,25 @@ describe('what a delete takes', () => {
   const { workspace } = over('Any')
 
   test('says what is nowhere else, and what becomes of each branch', () => {
-    expect(lossOf(look({ branches: [{ name: 'vecdo/a', becomes: 'goes' }] }), workspace)).toEqual({
+    expect(lossOf(look({ branches: [{ name: 'vecdo/a', becomes: 'goes', commits: 0 }] }), workspace)).toEqual({
       gone: [],
       branches: ['Branch vecdo/a goes, and nothing is lost with it.'],
     })
-    const much = look({ files: 3, onlyHere: ['.env', 'data/'], commits: 2, known: false })
-    expect(lossOf({ ...much, branches: [{ name: 'vecdo/a', becomes: 'stays' }] }, workspace)).toEqual({
+    const much = look({ files: 3, onlyHere: ['.env', 'data/'], commits: 1, known: false })
+    const branches: TaskLook['branches'] = [
+      { name: 'vecdo/a', becomes: 'stays', commits: 2 },
+      { name: 'main', becomes: 'stays', commits: 0 },
+    ]
+    expect(lossOf({ ...much, branches }, workspace)).toEqual({
       gone: [
         '3 files that are not committed',
+        '1 commit that is on no branch',
         '.env, data/, which git ignores',
         'whatever else is there, because Vecdo could not look at all of it',
       ],
-      branches: ['Branch vecdo/a stays, because 2 commits are not merged.'],
+      branches: ['Branch vecdo/a stays, because 2 commits are not merged.', 'Branch main stays.'],
     })
-    const pushed = look({ commits: 1, branches: [{ name: 'vecdo/a', becomes: 'pushed' }] })
+    const pushed = look({ branches: [{ name: 'vecdo/a', becomes: 'pushed', commits: 1 }] })
     expect(lossOf(pushed, workspace).branches).toEqual([
       'Branch vecdo/a goes here and stays on its server: 1 commit is not merged.',
     ])

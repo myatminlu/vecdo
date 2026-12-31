@@ -258,6 +258,22 @@ describe('a list', () => {
     // Enter alone opens, which is what the button does itself.
   })
 
+  test('begins a range anew with the arrows at a row that was picked before, and takes nothing far away along', async () => {
+    const { row, key, more, click, ids } = await drawn({ sidebar: [['a', 'b', 'c', 'd', 'e', 'f']] })
+    await click(row('a'), more)
+    await click(row('f'), more)
+    row('a').focus()
+    await key('ArrowDown', { shiftKey: true })
+    expect(ids()).toEqual(['a', 'b', 'f'])
+    // Where a range ended the arrows go on with it, also after Shift-click.
+    await click(row('d'), { shiftKey: true })
+    await key('ArrowDown', { shiftKey: true })
+    expect(ids()).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+    await key('ArrowUp', { shiftKey: true })
+    await key('ArrowUp', { shiftKey: true })
+    expect(ids()).toEqual(['a', 'b', 'c', 'f'])
+  })
+
   test('keeps a range in its column, and one selection for all lists', async () => {
     const { row, box, click, more, ids, draw } = await drawn({
       sidebar: [['a', 'x']],

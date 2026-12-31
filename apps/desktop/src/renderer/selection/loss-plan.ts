@@ -23,11 +23,12 @@ export function lossOf({ files, onlyHere, commits, branches, known }: TaskLook, 
       : copy
         ? `${count(files, 'file')} that ${belong} not in the project like this`
         : `${count(files, 'file')} that ${are} not committed`,
+    commits === 0 ? '' : `${count(commits, 'commit')} that ${commits === 1 ? 'is' : 'are'} on no branch`,
     onlyHere.length > 0 ? `${namesText(onlyHere)}, which git ignores` : '',
     known ? '' : 'whatever else is there, because Vecdo could not look at all of it',
   ].filter(Boolean)
-  const unmerged = commits === 0 ? '' : `${count(commits, 'commit')} ${commits === 1 ? 'is' : 'are'} not merged`
-  const said = branches.map(({ name, becomes }) => {
+  const said = branches.map(({ name, becomes, commits: own }) => {
+    const unmerged = own === 0 ? '' : `${count(own, 'commit')} ${own === 1 ? 'is' : 'are'} not merged`
     if (becomes === 'stays') return `Branch ${name} stays${unmerged && `, because ${unmerged}`}.`
     if (becomes === 'pushed') return `Branch ${name} goes here and stays on its server${unmerged && `: ${unmerged}`}.`
     return `Branch ${name} goes, and nothing is lost with it.`

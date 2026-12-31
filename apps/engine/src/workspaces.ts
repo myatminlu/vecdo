@@ -2149,20 +2149,32 @@ export class Workspaces {
     )
   }
 
-  /**
-   * What `#deleteBranch` does with the branch of a folder, without doing it. `pushed`: it goes, as its server has all of
-   * it. `null`: there is none that the user could miss, because it is gone, or Vecdo's own of a copy of a folder.
-   */
-  async #branchAfter(part: Part): Promise<TaskLook['branches'][number]['becomes'] | null> {
+  /** What `#deleteBranch` does with the branch of a folder, which is at `own`, without doing it: see `TaskLook.branches`. */
+  async #branchAfter(part: Part, own: string): Promise<TaskLook['branches'][number]['becomes']> {
     const source = this.#sourceOf(part)
-    const head = isPlain(part) ? null : await headOfBranch(source, part.branch)
-    if (head === null) return null
     if (!isVecdos(part.branch) || this.#isShared(part, source)) return 'stays'
-    if (head === part.base) return 'goes'
+    if (own === part.base) return 'goes'
     // By what `git branch -d` goes: the branch that it was pushed to, and without one what the repository is on.
     const pushed = await git(source, 'rev-parse', '--verify', '--quiet', `${part.branch}@{upstream}`).catch(() => null)
-    if (!(await isAncestor(source, head, pushed ?? 'HEAD'))) return 'stays'
+    if (!(await isAncestor(source, own, pushed ?? 'HEAD'))) return 'stays'
     return pushed ? 'pushed' : 'goes'
+  }
+
+  /**
+   * What becomes of the branches of a folder when its task is deleted. None that the user could not miss: one that is gone,
+   * and Vecdo's own of a copy of a folder.
+   */
+  async #branchesAfter(part: Part, { head, own }: Pick<LeftInFolder, 'head' | 'own'>): Promise<TaskLook['branches']> {
+    const source = this.#sourceOf(part)
+    const branches: TaskLook['branches'] = []
+    if (own !== null) {
+      const becomes = await this.#branchAfter(part, own)
+      branches.push({ name: part.branch, becomes, commits: await unmerged(source, [own], part.base) })
+    }
+    // An agent may have gone to a branch of its own in the folder, which nobody removes.
+    const other = head === null || head === own || !existsSync(part.path) ? null : await currentBranch(part.path)
+    if (other) branches.push({ name: other, becomes: 'stays', commits: await unmerged(source, [head], part.base) })
+    return branches
   }
 
   /** Whether another task has the branch of this folder of a task too, archived or not. */
@@ -2268,50 +2280,56 @@ export class Workspaces {
    * counts as not finished.
    */
   async leftIn(id: string): Promise<LeftInTask> {
-    const { was: _, ...left } = await this.#leftOf(this.#parts(id), async (part) => {
-      // A chat of This computer works on no folder of the user, so there is none to compare it with.
-      if (isPlain(part)) this.#copy(id)
-      return this.#leftHere(part)
-    })
-    return left
+    const all: LeftInTask = { changed: false, commits: 0, files: 0, onlyHere: [], read: true }
+    for (const part of this.#parts(id)) {
+      try {
+        // A chat of This computer works on no folder of the user, so there is none to compare it with.
+        if (isPlain(part)) this.#copy(id)
+        const { changed, files, onlyHere, head, own } = await this.#leftHere(part)
+        // An agent may have gone to another branch in the folder: what its own branch has counts too.
+        all.commits += await unmerged(this.#sourceOf(part), [head, own], part.base)
+        all.changed ||= changed
+        all.files += files
+        all.onlyHere.push(...onlyHere.map(inPart(part)))
+      } catch {
+        all.read = false
+      }
+    }
+    return all
   }
 
   /**
    * What goes for good when a task is deleted now, and what becomes of its branches, also of an archived one: what the
-   * backups kept of it goes with it too. `was`: all that was found, by which whoever deletes it later sees whether it still
-   * is so. What cannot be read is never taken for nothing (`read`).
+   * backups kept of it goes with it too. `was`: what of it nothing else has, by which whoever deletes it later sees whether
+   * it still is so. What cannot be read is never taken for nothing (`read`).
    */
-  async goesWith(id: string): Promise<LeftInTask & { was: string; branches: TaskLook['branches'] }> {
-    const parts = this.#allParts(this.#store.getWorkspace(id))
-    const left = await this.#leftOf(parts, (part) =>
-      existsSync(part.path) ? this.#leftHere(part) : this.#leftOfGone(part),
-    )
-    const branches: TaskLook['branches'] = []
-    for (const part of parts) {
-      const becomes = await this.#branchAfter(part).catch(() => undefined)
-      if (becomes === undefined) left.read = false
-      else if (becomes) branches.push({ name: part.branch, becomes })
-    }
-    return { ...left, branches }
-  }
-
-  /** What is left in each of these folders, by how `look` finds it, as one. */
-  async #leftOf(parts: Part[], look: (part: Part) => Promise<LeftInFolder>): Promise<LeftInTask & { was: string }> {
-    const all: LeftInTask = { changed: false, commits: 0, files: 0, onlyHere: [], read: true }
-    const was: string[] = []
-    for (const part of parts) {
-      const left = await look(part).catch(() => null)
-      was.push(left?.was ?? '?')
-      if (!left) {
+  async goesWith(id: string): Promise<Goes> {
+    const all: Omit<Goes, 'was'> = { files: 0, onlyHere: [], commits: 0, branches: [], read: true }
+    const was: unknown[] = []
+    const reading = <T>(work: Promise<T>): Promise<T | null> =>
+      work.catch(() => {
         all.read = false
-        continue
-      }
-      all.changed ||= left.changed
-      all.commits += left.commits
-      all.files += left.files
-      all.onlyHere.push(...left.onlyHere.map(inPart(part)))
+        return null
+      })
+    for (const part of this.#allParts(this.#store.getWorkspace(id))) {
+      const left = await reading(existsSync(part.path) ? this.#leftHere(part) : this.#leftOfGone(part))
+      const commits = left && (await reading(this.#onNoBranch(part, left)))
+      // Its branch is in the repository, also when its folder cannot be read.
+      const own = left || isPlain(part) ? null : await headOfBranch(this.#sourceOf(part), part.branch)
+      const branches = await reading(this.#branchesAfter(part, left ?? { head: null, own }))
+      all.files += left?.files ?? 0
+      all.onlyHere.push(...(left?.onlyHere ?? []).map(inPart(part)))
+      all.commits += commits ?? 0
+      all.branches.push(...(branches ?? []))
+      was.push([left?.was ?? null, commits])
     }
     return { ...all, was: JSON.stringify(was) }
+  }
+
+  /** How many commits go with a folder of a task, or with what the backups kept of it, because nothing else has them. */
+  async #onNoBranch(part: Part, { head, own }: Pick<LeftInFolder, 'head' | 'own'>): Promise<number> {
+    if (head === null || head === own || head === part.base) return 0
+    return onNoBranch(this.#sourceOf(part), head, part.base, this.#backups.folderOf(this.#keptGone(part).backup))
   }
 
   #leftHere(part: Part): Promise<LeftInFolder> {
@@ -2322,13 +2340,11 @@ export class Workspaces {
     const { path, branch, base } = part
     const source = this.#sourceOf(part)
     const head = await git(path, 'rev-parse', 'HEAD')
-    // An agent may have gone to another branch in the folder: what its own branch has counts too.
     const own = await headOfBranch(source, branch)
-    const commits = await unmerged(source, [head, own ?? head], base)
     const open = [...(await notCommitted(path, 'all', true)).map((file) => file.path), ...(await changedUnlooked(path))]
     const onlyHere = await onlyHereOf(path, source)
     const was = JSON.stringify([head, own, open, onlyHere])
-    return { changed: head !== base || open.length > 0, commits, files: open.length, onlyHere, was }
+    return { changed: head !== base || open.length > 0, files: open.length, onlyHere, head, own, was }
   }
 
   /**
@@ -2346,15 +2362,15 @@ export class Workspaces {
     )
     const only = project.computer ? changes : changes.filter(({ folder, sha }) => folder !== sha)
     const onlyHere = await onlyHereOf(part.path, project.path)
-    const was = JSON.stringify([only.map(({ path, sha }) => [path, sha]), onlyHere])
-    return { changed: changes.length > 0, commits: 0, files: only.length, onlyHere, was }
+    const was = JSON.stringify([only.map(({ path }) => path), onlyHere])
+    return { changed: changes.length > 0, files: only.length, onlyHere, head: null, own: null, was }
   }
 
   /**
-   * The same of a folder that is gone, like that of an archived task: what no commit had then is only in the backups. So
-   * is a commit whose branch was deleted since.
+   * The same of a folder that is gone, like that of an archived task: what no commit had then is only in the backups, and
+   * so is the commit that it was at, when no branch has that any more.
    */
-  async #leftOfGone(part: Part): Promise<LeftInFolder> {
+  async #leftOfGone(part: Part): Promise<Omit<LeftInFolder, 'changed'>> {
     const source = this.#sourceOf(part)
     const kept = this.#keptGone(part)
     const then = await this.#backups.headOf(kept, ARCHIVED)
@@ -2362,11 +2378,9 @@ export class Workspaces {
     const project = this.#store.getProject(part.workspace.projectId)
     const inFolder = isPlain(part) && !project.computer ? await this.#inFolder(project, part.workspace) : null
     const only = inFolder ? changes.filter(({ path, sha }) => (inFolder.get(path)?.sha ?? null) !== sha) : changes
-    const own = isPlain(part) ? null : await headOfBranch(source, part.branch)
-    const last = own ?? then
-    const commits = isPlain(part) || last === null ? 0 : await unmerged(source, [last], part.base)
-    const was = JSON.stringify([then, own, only.map(({ path, sha }) => [path, sha])])
-    return { changed: changes.length > 0 || last !== part.base, commits, files: only.length, onlyHere: [], was }
+    const [head, own] = isPlain(part) ? [null, null] : [then, await headOfBranch(source, part.branch)]
+    const was = JSON.stringify([then, own, only.map(({ path }) => path)])
+    return { files: only.length, onlyHere: [], head, own, was }
   }
 
   /** The files of a folder without git as they are now. */
@@ -3253,8 +3267,19 @@ export interface LeftInTask {
   read: boolean
 }
 
-/** The same of one folder. `was`: all that was found in it, so that a later look sees whether anything is otherwise. */
-type LeftInFolder = Omit<LeftInTask, 'read'> & { was: string }
+/**
+ * The same of one folder. `head`: the commit that it is at, or was at when it was archived, and `own`: the one of the
+ * branch that Vecdo made for it. `null`: there is none, like in a copy of a folder without git. `was`: what was found, so
+ * that a later look sees whether anything is otherwise: the names of the files, and not what is in them (`TaskLook.mark`).
+ */
+type LeftInFolder = Pick<LeftInTask, 'changed' | 'files' | 'onlyHere'> & {
+  head: string | null
+  own: string | null
+  was: string
+}
+
+/** What `goesWith` found of a task. */
+type Goes = Pick<TaskLook, 'files' | 'onlyHere' | 'commits' | 'branches'> & { read: boolean; was: string }
 
 /** A folder of a task as `archive` kept it, with the tree of its files then. */
 interface Saved {
@@ -3989,12 +4014,22 @@ async function mergeCommit(
   return git(path, 'commit-tree', ...sign, tree, '-p', head, '-p', main.commit, '-m', message)
 }
 
-/** Whether commit `older` is in the history of `newer`. */
-async function isAncestor(cwd: string, older: string, newer: string): Promise<boolean> {
+/**
+ * The environment of a git that also reads what another folder of git has (`also`), like the backups. In quotes, as git
+ * reads one there, because a name can have the sign in it that stands between two folders.
+ */
+const readingToo = (also: string | undefined): NodeJS.ProcessEnv =>
+  gitEnv(
+    also !== undefined && existsSync(also)
+      ? { ...process.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(join(also, 'objects')) }
+      : process.env,
+  )
+
+/** Whether commit `older` is in the history of `newer`. `also`: see `readingToo`. */
+async function isAncestor(cwd: string, older: string, newer: string, also?: string): Promise<boolean> {
+  const args = ['merge-base', '--is-ancestor', older, newer]
   return Promise.resolve()
-    .then(() =>
-      exec(gitProgram(), [...unguardedGit(cwd), 'merge-base', '--is-ancestor', older, newer], { env: gitEnv() }),
-    )
+    .then(() => exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: readingToo(also) }))
     .then(
       () => true,
       () => false,
@@ -4005,10 +4040,10 @@ async function isAncestor(cwd: string, older: string, newer: string): Promise<bo
  * Whether `into` has everything that `commit` changes since they parted, like after a merge that squashed its commits
  * into one: merging it in would change nothing. Lines that both changed in another way are not "everything".
  */
-async function contentIn(cwd: string, commit: string, into: string): Promise<boolean> {
+async function contentIn(cwd: string, commit: string, into: string, also?: string): Promise<boolean> {
   const args = ['merge-tree', '--write-tree', '--no-messages', into, commit]
   const merged = await Promise.resolve()
-    .then(() => exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: gitEnv() }))
+    .then(() => exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: readingToo(also) }))
     .then(
       ({ stdout }) => stdout.split('\n')[0]?.trim() ?? '',
       () => '', // lines that both changed, or histories without a common commit
@@ -4121,8 +4156,8 @@ function isMadeAgainBy(path: string, entry: string, { file, pattern }: Rule, wit
 }
 
 /** Whether `into` has all the work of a commit: in its history, or all that it changes, see `contentIn`. */
-export async function workIn(cwd: string, commit: string, into: string): Promise<boolean> {
-  return (await isAncestor(cwd, commit, into)) || contentIn(cwd, commit, into)
+export async function workIn(cwd: string, commit: string, into: string, also?: string): Promise<boolean> {
+  return (await isAncestor(cwd, commit, into, also)) || contentIn(cwd, commit, into, also)
 }
 
 /** Where a branch is now, `null` when it is gone. */
@@ -4132,20 +4167,40 @@ const headOfBranch = (cwd: string, branch: string): Promise<string | null> =>
 /** Whether Vecdo made a branch for a task, by its name. */
 const isVecdos = (branch: string): boolean => branch.startsWith('vecdo/')
 
-/** How many commits up to these have work that is not in the main branch. `base`: where their task began. */
-async function unmerged(source: string, heads: string[], base: string | null): Promise<number> {
-  const main = await mainOf(source)
+type Main = Awaited<ReturnType<typeof mainOf>>
+
+/** Whether the main branch of a repository, on its server or here, has all the work of a commit. `also`: see `readingToo`. */
+async function isInMain(source: string, main: Main, commit: string, also?: string): Promise<boolean> {
   const places = main ? [...new Set([main.ref, `refs/heads/${main.name}`])] : []
+  return (await Promise.all(places.map((place) => workIn(source, commit, place, also)))).includes(true)
+}
+
+/** How many commits up to these have work that is not in the main branch. `base`: where their task began. */
+async function unmerged(source: string, heads: (string | null)[], base: string | null): Promise<number> {
+  const own = [...new Set(heads)].filter((head) => head !== null).filter((head) => head !== base)
+  if (own.length === 0) return 0
+  const main = await mainOf(source)
   let commits = 0
-  for (const commit of new Set(heads)) {
-    if (commit === base) continue
-    const inMain = await Promise.all(places.map((place) => workIn(source, commit, place)))
-    if (inMain.includes(true)) continue
+  for (const commit of own) {
+    if (await isInMain(source, main, commit)) continue
     const range = [commit, ...(main ? ['--not', main.ref] : base ? ['--not', base] : [])]
     // Never 0: what is in no main branch is work, however git counts it.
     commits += Math.max(1, Number(await git(source, 'rev-list', '--count', ...range)) || 0)
   }
   return commits
+}
+
+/**
+ * How many commits up to this one neither a branch, a tag nor a server has, as far as the repository knows, nor their work
+ * the main branch. `base`: where their task began, whose own work they are not. `also`: a folder of git that still has what
+ * git cleaned up in the repository since, see `readingToo`.
+ */
+async function onNoBranch(source: string, commit: string, base: string | null, also: string): Promise<number> {
+  const others = ['--branches', '--tags', '--remotes', 'HEAD', ...(base === null ? [] : [base])]
+  const command = [...unguardedGit(source), 'rev-list', '--count', commit, '--not', ...others]
+  const { stdout } = await exec(gitProgram(), command, { env: readingToo(also) })
+  const count = Number(stdout)
+  return count === 0 || (await isInMain(source, await mainOf(source), commit, also)) ? 0 : count
 }
 
 /** `work` for each item, at most `width` at a time, with the results in the order of the items. */

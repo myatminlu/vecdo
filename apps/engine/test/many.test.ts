@@ -33,6 +33,14 @@ function world() {
   return { ...made, open, many, tasks, seen, lookAt, isThere, branches }
 }
 const NOTHING = { files: 0, onlyHere: [], commits: 0, known: true }
+const branchOf = ({ branch }: Workspace, becomes: string, commits = 0) => ({
+  branches: [{ name: branch, becomes, commits }],
+})
+const commit = (path: string, file: string) => {
+  write(join(path, file), `${file}\n`)
+  git(path, 'add', '-A')
+  git(path, 'commit', '--quiet', '-m', file)
+}
 
 test('many are archived with one request, and each that cannot go says why and keeps none of the others', async () => {
   const { store, many, open, addProject, make, turn, gone, there, workspaces } = world()
@@ -108,13 +116,6 @@ test('what came up after the user was told of a task keeps it: a question, or an
 test('before tasks are deleted it is said what goes for good with each, and what becomes of its branch', async () => {
   const { store, many, lookAt, addProject, make, finished, workspaces } = world()
   const project = await addProject()
-  const branchOf = ({ branch }: Workspace, becomes: string) => ({ branches: [{ name: branch, becomes }] })
-  const commit = (path: string, file: string) => {
-    write(join(path, file), `${file}\n`)
-    git(path, 'add', '-A')
-    git(path, 'commit', '--quiet', '-m', file)
-  }
-
   const { workspace: empty } = await make(project.id, 'Empty')
   expect(await lookAt(empty)).toEqual({ ...NOTHING, ...branchOf(empty, 'goes') })
 
@@ -128,7 +129,7 @@ test('before tasks are deleted it is said what goes for good with each, and what
   write(join(open.path, 'README.md'), 'changed\n')
   write(join(open.path, 'new', 'file.txt'), 'new\n')
   write(join(open.path, '.env'), 'OWN=1\n')
-  const opened = { files: 2, onlyHere: ['.env'], commits: 2, known: true, ...branchOf(open, 'stays') }
+  const opened = { ...NOTHING, files: 2, onlyHere: ['.env'], ...branchOf(open, 'stays', 2) }
   expect(await lookAt(open)).toEqual(opened)
 
   // What was pushed is on the server, so git lets the branch go.
@@ -138,14 +139,14 @@ test('before tasks are deleted it is said what goes for good with each, and what
   const { workspace: pushed } = await make(project.id, 'Pushed')
   commit(pushed.path, 'three.txt')
   git(pushed.path, 'push', '--quiet', '-u', 'origin', pushed.branch)
-  expect(await lookAt(pushed)).toEqual({ ...NOTHING, commits: 1, ...branchOf(pushed, 'pushed') })
+  expect(await lookAt(pushed)).toEqual({ ...NOTHING, ...branchOf(pushed, 'pushed', 1) })
 
   // Archived, all but the ignored file is kept, and goes for good all the same when the task is deleted.
   await workspaces.archive(open.id, { losing: ['.env'] })
   expect(await lookAt(open)).toEqual({ ...opened, onlyHere: [] })
-  // Its branch was deleted by hand since: then its commits are nowhere else.
+  // Its branch was deleted by hand since: then its commits are nowhere else, and go with it.
   git(project.path, 'branch', '-D', open.branch)
-  expect(await lookAt(open)).toEqual({ ...opened, onlyHere: [], branches: [] })
+  expect(await lookAt(open)).toEqual({ ...opened, onlyHere: [], commits: 2, branches: [] })
   await workspaces.restore(open.id)
   expect(await lookAt(open)).toEqual({ ...opened, onlyHere: [] })
 
@@ -154,6 +155,46 @@ test('before tasks are deleted it is said what goes for good with each, and what
   expect(await lookAt(empty)).toMatchObject({ known: false })
   expect(await many.look({ workspaceIds: [randomUUID()] })).toEqual([])
   expect(store.listWorkspaces()).toHaveLength(4)
+})
+
+test('commits that no branch has are told as lost, also of an archived task and once git has cleaned them up', async () => {
+  const { many, lookAt, seen, isThere, addProject, make, workspaces } = world()
+  const project = await addProject()
+  const { workspace } = await make(project.id, 'Loose')
+  // An agent left the branch, like to look at an older commit, and went on there.
+  git(workspace.path, 'checkout', '--quiet', '--detach')
+  const early = await seen(workspace)
+  commit(workspace.path, 'one.txt')
+  commit(workspace.path, 'two.txt')
+  const lost = { ...NOTHING, commits: 2, ...branchOf(workspace, 'goes') }
+  expect(await lookAt(workspace)).toEqual(lost)
+  expect((await many.delete(early)).left).toMatchObject([{ for: 'changed' }])
+  // A tag has them, or a branch that the agent made, which stays.
+  git(workspace.path, 'tag', 'two')
+  expect(await lookAt(workspace)).toEqual({ ...NOTHING, ...branchOf(workspace, 'goes') })
+  const tagged = await seen(workspace)
+  git(workspace.path, 'tag', '-d', 'two')
+  // Nobody told the user that they go too: the tag had them when they looked.
+  expect((await many.delete(tagged)).left).toMatchObject([{ for: 'changed' }])
+  git(workspace.path, 'checkout', '--quiet', '-b', 'pages')
+  const own = [...branchOf(workspace, 'goes').branches, { name: 'pages', becomes: 'stays', commits: 2 }]
+  expect(await lookAt(workspace)).toEqual({ ...NOTHING, branches: own })
+  git(workspace.path, 'checkout', '--quiet', '--detach')
+  git(workspace.path, 'branch', '-D', 'pages')
+
+  // Archived, only the backups have them, also after git has cleaned them up in the repository.
+  const last = git(workspace.path, 'rev-parse', 'HEAD')
+  await workspaces.archive(workspace.id)
+  expect(await lookAt(workspace)).toEqual(lost)
+  git(project.path, 'reflog', 'expire', '--expire=now', '--all')
+  git(project.path, 'gc', '--quiet', '--prune=now')
+  expect(() => git(project.path, 'cat-file', '-e', last)).toThrow()
+  expect(await lookAt(workspace)).toEqual(lost)
+  // The main branch has their work by now, in a commit of its own.
+  write(join(project.path, 'one.txt'), 'one.txt\n')
+  commit(project.path, 'two.txt')
+  expect(await lookAt(workspace)).toEqual({ ...NOTHING, ...branchOf(workspace, 'goes') })
+  expect(isThere(workspace)).toBe(true)
 })
 
 test('tasks are deleted only as they were when the user was told, and what changed since keeps one of them', async () => {

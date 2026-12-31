@@ -48,6 +48,8 @@ export class TaskSelection {
   #chosen: ReadonlySet<string> = new Set()
   /** The one picked last, from which a range goes. */
   #from: string | null = null
+  /** Where the last range ended, or the one picked last: from there the keys make it longer or shorter. */
+  #end: string | null = null
   /** What the last range added, which another one from the same task takes back first, so that it can be made shorter. */
   #range: readonly string[] = []
   #asked = false
@@ -115,10 +117,12 @@ export class TaskSelection {
     const start = this.#from
     this.#choose(new Set([...kept, ...between]), start, where)
     this.#range = between.filter((one) => one !== start && !kept.includes(one))
+    this.#end = id
   }
 
-  /** Whether a range in this list goes on from a task that was picked before. */
-  reachesIn = (list: readonly string[]): boolean => this.#from !== null && list.includes(this.#from)
+  /** Whether the next step from this task goes on with the last range, which began in this list and ended here. */
+  goesOnFrom = (id: string, list: readonly string[]): boolean =>
+    id === this.#end && this.#from !== null && list.includes(this.#from)
 
   /** All that can be chosen where the user chose last, or in this place. */
   chooseAll(where: Place | null = this.#here()): void {
@@ -170,6 +174,7 @@ export class TaskSelection {
   #choose(chosen: ReadonlySet<string>, from: string | null, where: Place | null): void {
     this.#chosen = chosen
     this.#from = from
+    this.#end = from
     this.#range = []
     this.#where = where
     this.#say()

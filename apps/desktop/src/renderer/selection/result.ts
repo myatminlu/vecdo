@@ -102,7 +102,7 @@ export function whenWords(switched: Switched): string {
   return said.length > 1 ? `: ${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : ` ${said.join('')}`
 }
 
-const asSentence = (words: string) => (['.', '!', '?'].some((end) => words.endsWith(end)) ? words : `${words}.`)
+export const asSentence = (words: string) => (['.', '!', '?'].some((end) => words.endsWith(end)) ? words : `${words}.`)
 
 /** Of tasks that go on after a pause those that do not work yet, with until when, like for the reset of a limit. */
 export function waitingLines(waits: Resumed['waits'] = [], now = Date.now()): Stayed[] {

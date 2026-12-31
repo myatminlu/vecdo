@@ -140,6 +140,15 @@ test('a main chat goes with its tasks and brings them back, but not one that was
   expect(show(main.id, one.id)).toHaveLength(4)
 })
 
+test('what is hidden by itself right before its main chat, in the same moment, does not come back with it either', () => {
+  const { task, hide, show, hidden } = setup()
+  const main = task('Main')
+  const own = task('Own', main.chatId)
+  // The clock stands still between the two, as in an Undo that hides both as they were.
+  expect([hide(own.id), hide(main.id)]).toEqual([['Own'], ['Main']])
+  expect([show(main.id), hidden()]).toEqual([['Main'], ['Own']])
+})
+
 test('what a hidden main chat splits off begins hidden, and comes back with it', () => {
   const { store, task, later, hide, show, hidden } = setup()
   const main = task('Main')
