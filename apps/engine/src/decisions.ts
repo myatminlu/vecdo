@@ -684,7 +684,8 @@ export class Decisions {
    * task, its own first. `said`: where it runs, as the CLI says it, `null` when it does not. `run`: what the run of an
    * automation may do that this turn is, as the owner decided on 2026-12-09 (2A): a run that only reports is refused
    * without a question, and one that changes code pushes its own branch and keeps its pull request without one.
-   * `guarded`: the turn runs in the data guard, as its agent was started.
+   * `guarded`: the turn runs in the data guard, as its agent was started: one that began with Full access has none until
+   * its answer ends, also where its project is in the guard again by now.
    *
    * With full permission nothing here waits for the user (full-permission.ts): what Vecdo can keep first is kept and
    * goes on, what only the user decides is left out, and the rest runs.
@@ -705,7 +706,7 @@ export class Decisions {
     const stops = stopsTooMuch(command, shell)
     if (stops) return { allowed: false, message: stops }
     const since = Date.now()
-    const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, said, shell)
+    const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, said, shell, !guarded)
     const at = placeIn(workspace, folder)
     const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
     if (merged && 'told' in merged) return { allowed: false, message: merged.told, instead: 'way' }
@@ -842,7 +843,7 @@ export class Decisions {
         const isAsked = asked !== null && 'words' in asked
         const isOther = async () => {
           if (!runsScript(found) && !step.sends?.length) return null
-          const { concerns } = await this.#concernsOf(turn, command, workspace, said, shell)
+          const { concerns } = await this.#concernsOf(turn, command, workspace, said, shell, !guarded)
           if (runsScript(found) && !isSameRun(found, concerns)) return CHANGED_SCRIPT
           return step.sends?.every((file) => concerns.some(({ sends }) => sends === file)) === false
             ? CHANGED_FILE

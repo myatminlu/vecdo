@@ -3764,6 +3764,13 @@ export const Chat = z.object({
   rests: Rests.nullable().optional(),
   /** While it waits for its turn to go on by itself. Older engines do not say it. */
   lined: Lined.optional(),
+  /**
+   * While the agent of its last turn works that began with Full access, so without the data guard. What holds an agent is
+   * chosen when its turn begins: it goes on that way until its answer ends, also where Full access is off by now, and one
+   * that began in the guard stays in it. Also after the turn was stopped, as long as its agent has not ended. Older
+   * engines do not say it.
+   */
+  unguarded: z.literal(true).optional(),
   /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
   updatedAt: z.int(),
   /**

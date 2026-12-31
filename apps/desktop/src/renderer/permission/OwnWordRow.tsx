@@ -34,8 +34,12 @@ export function OwnWordRow({
     setProblem(null)
     await here?.change(project.id, saysOf(word))
   }
-  const pick = (word: OwnWord) => {
+  /** The keys go on at the button, also after the question that a choice asks first. */
+  const closeMenu = () => {
+    button.current?.focus()
     setChoosing(false)
+  }
+  const pick = (word: OwnWord) => {
     if (word === now) return
     if (isOn(word) && !isOn(now)) setTurning(word)
     else change(word).catch((error: unknown) => setProblem(messageOf(error)))
@@ -49,6 +53,7 @@ export function OwnWordRow({
         control={
           <Choice
             ref={button}
+            name={name}
             label={words.find(({ word }) => word === now)?.label ?? ''}
             open={choosing}
             onClick={() => setChoosing(!choosing)}
@@ -72,7 +77,7 @@ export function OwnWordRow({
               })),
             },
           ]}
-          onClose={() => setChoosing(false)}
+          onClose={closeMenu}
         />
       )}
       {turning && (

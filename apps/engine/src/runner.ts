@@ -1160,6 +1160,7 @@ export class Runner {
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     // A task that Vecdo Bot leads works in the minimum guard then, or in the data guard where there is no such one.
     const { unguarded, led } = accessOf(this.#store, task.projectId, params.chatId)
+    if (unguarded && !readOnly) this.#store.setUnguarded(turn, true)
     // What git has before a turn in the guard, to keep after it what the guard leaves open to git (turn-git.ts). The
     // agent waits for it, and nobody else: it begins once whoever wrote has their answer.
     const kept = readOnly || unguarded ? [] : [{ path: cwd, branch }, ...repositories]
@@ -1269,6 +1270,8 @@ export class Runner {
         this.#running.delete(turn.id)
         this.#left.delete(turn.id)
         this.#unguarded.delete(turn.id)
+        // Only now where its turn had ended without it (`leave`). While the engine ends, nobody hears it any more.
+        if (!this.#closing) this.#store.setUnguarded(turn, false)
         this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
         this.#hub.close(token)
         log.end()
@@ -2286,6 +2289,8 @@ export class Runner {
 
   /** Writes the one end event of a turn. */
   #end(turn: Turn, running: Running, end: End): void {
+    // Its agent is gone by then, but one that did not end when it was told to.
+    if (!running.left?.there) this.#store.setUnguarded(turn, false)
     if (end === 'pause') {
       const { by = 'user', cut = false, why } = running.pausing ?? {}
       this.#store.pauseTurn(turn, by, cut, why)

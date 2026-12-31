@@ -1,4 +1,4 @@
-import { type FullAccess, staysWords } from './full-access.ts'
+import { type FullAccess, named, staysWords } from './full-access.ts'
 import type { PassedBy, Project, Settings } from './index.ts'
 
 // Full permission, as the owner decided on 2026-12-25: agents work until they are done, no permission holds them up, and
@@ -45,16 +45,17 @@ export const FULL_PERMISSION_RISK = {
 export const STILL_GUARDED =
   'In the data guard its commands still cannot change your other files, nor read the files of your passwords and keys, and what the guard blocks is left out. But Vecdo does not see what a script hides: it could also push, merge or publish with the tools that are signed in as you.'
 
-/** Three names at most, and how many more there are. */
-export function namesOf(projects: readonly Pick<Project, 'name'>[]): string {
-  const names = projects.map(({ name }) => name)
-  return names.length <= 4 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`
-}
+/** Four names at most, or three and how many more there are. */
+export const namesOf = (projects: readonly Pick<Project, 'name'>[]): string =>
+  named(
+    projects.map(({ name }) => name),
+    4,
+  )
 
 /**
  * The projects with Full access, by their names, for the notice of the risk: nothing guards their agents, and the user let
  * them push, merge, deploy and publish there already, which full permission does not take back, but for what they keep for
- * themselves (`fullAccess`). Empty when there are none.
+ * themselves (`fullAccess`). Nor does it hold back there what pays, as it does elsewhere. Empty when there are none.
  */
 export function unguardedWords(
   projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[],
@@ -62,7 +63,7 @@ export function unguardedWords(
 ): string {
   const open = projects.filter(({ access, computer }) => access === 'full' && !computer)
   if (open.length === 0) return ''
-  const says = `Projects with Full access have no data guard, and you let agents merge, deploy and publish there: ${namesOf(open)}.`
+  const says = `Projects with Full access have no data guard, and you let agents merge, deploy and publish there: ${namesOf(open)}. Nothing holds back what pays there either.`
   return [says, staysWords(fullAccess, null)].filter(Boolean).join(' ')
 }
 
@@ -135,9 +136,15 @@ export function stillAsking(tasks: number): string {
 export const AT_ONCE =
   'It counts at once: what waits for you now goes on too, or is left out. Nothing of what is set aside for you runs by this.'
 
+/**
+ * What a question at the end of an answer is about that waits for the user however long that takes, at every level: also
+ * where agents need nobody for that step itself, like for a merge with Full access (`late-asks.ts` of the engine).
+ */
+export const WAITS_FOR_YOU = 'money, a merge, a release, or what is deleted for good or sent to people'
+
 /** What becomes of the questions of agents once it is on, in the middle of their work and at the end of an answer. */
 export const questionsThen = ({ answerAfter }: Pick<Settings, 'answerAfter'>): string =>
-  `Agents ask only what they cannot find out themselves. When you do not answer within ${answerAfter ?? GO_ON_AFTER} minutes, they go on with what they recommend, or decide it themselves in the middle of their work. That is no permission: money, a merge, a release and what is deleted for good or sent to people stay yours.`
+  `Agents ask only what they cannot find out themselves. When you do not answer within ${answerAfter ?? GO_ON_AFTER} minutes, they go on with what they recommend, or decide it themselves in the middle of their work. That is no permission. At the end of an answer a question about ${WAITS_FOR_YOU} waits for you.`
 
 /** The answer to Vecdo's own question about checks that still fail, which it gives itself when nobody does in time. */
 export const LEAVE_IT = 'Stop and leave it as it is'

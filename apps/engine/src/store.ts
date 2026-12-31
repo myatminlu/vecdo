@@ -678,6 +678,8 @@ export class Store {
   readonly #resting = new Map<string, Resting>()
   /** The chats that wait for their turn to go on by themselves, as `start-line.ts` has them. */
   readonly #lined = new Map<string, Lined>()
+  /** The turns that began without the data guard and whose agents are still there, by their ids, see `setUnguarded`. */
+  readonly #unguarded = new Set<string>()
   /** Whose agent stopped these turns, `null` for the user, which does not change any more, see `stoppedByAgent`. */
   readonly #stops = new Map<string, StoppedByAgent | null>()
   /** What was written in the chats that somebody asked about last, see `wroteBefore`. */
@@ -2386,13 +2388,18 @@ export class Store {
       .where(and(isNull(projects.removedAt), where))
   }
 
-  /** How freely the agents of a project work. The guard counts more than Full access for every project (`fullAccess`). */
+  /**
+   * How freely the agents of a project work. The guard counts more than Full access for every project (`fullAccess`).
+   * While every project has that, one that comes back in has it as the others do: nothing of its own, which would stay
+   * once it is turned off, where nobody expects it.
+   */
   setProjectAccess(id: string, access: ProjectAccess): Project {
-    this.getProject(id)
-    const row = { access, keptGuarded: access !== 'full' }
-    this.#db.update(projects).set(row).where(eq(projects.id, id)).run()
-    // What granted Full access before grants nothing once it was taken back.
-    if (access !== 'full') this.removeGranted(accessSubject(id).what)
+    const { computer } = this.getProject(id)
+    const asAll = access === 'full' && !computer && this.#isFullForAll()
+    const row = { ...(asAll ? {} : { access }), keptGuarded: access !== 'full' }
+    const now = this.#db.update(projects).set(row).where(eq(projects.id, id)).returning().get()
+    // What granted Full access grants nothing once it was taken back, nor where the project has none of its own.
+    if (now?.access !== 'full') this.removeGranted(accessSubject(id).what)
     return this.#projectChanged(id)
   }
 
@@ -3085,6 +3092,16 @@ export class Store {
   }
 
   /**
+   * That the agent of a turn works without the data guard, which every client shows of its chat, or that it is gone. One
+   * that does not end when it is told to is still there after its turn, and may change every file until it has ended.
+   */
+  setUnguarded({ id, chatId }: Pick<Turn, 'id' | 'chatId'>, unguarded: boolean): void {
+    if (unguarded) this.#unguarded.add(id)
+    else if (!this.#unguarded.delete(id)) return
+    if (this.findChat(chatId)) this.#chatChanged(chatId)
+  }
+
+  /**
    * Whether the task of a turn that has ended waits for its turn to go on with it by itself, see `setLined`. Not one that
    * runs and whose agent waits for room, which stops and pauses like any other that runs.
    */
@@ -3368,10 +3385,12 @@ export class Store {
     const isBot = lastTurn !== null && chat.id === this.getBot().chatId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
     const lined = this.#lined.get(chat.id)
+    const isUnguarded = lastTurn !== null && this.#unguarded.has(lastTurn.id)
     const chosen = lastTurn && this.#chosenStill(lastTurn, isLed)
     const next = chosen && { next: { accountId: chosen.accountId, model: chosen.model, effort: chosen.effort } }
     return {
       ...(lined ? { lined } : {}),
+      ...(isUnguarded ? { unguarded: true } : {}),
       ...{
         ...chat,
         ...byUser,

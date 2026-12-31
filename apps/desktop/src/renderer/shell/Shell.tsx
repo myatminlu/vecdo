@@ -91,7 +91,7 @@ import { Menu } from '../parts/Menu.tsx'
 import { accountColour, Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { FullPermissionNotice, PermissionHere } from '../permission/FullPermission.tsx'
-import { isOnIn } from '../permission/plan.ts'
+import { askFirstIn, isOnIn } from '../permission/plan.ts'
 import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AboutPage } from '../settings/AboutPage.tsx'
@@ -1177,8 +1177,10 @@ export function Shell({ client }: { client: EngineClient }) {
     settings: data.settings,
     isOn: (chatId: string) => isOnIn(chatId, data),
     change: (project: string, on: boolean | null) => client.request('project.fullPermission', { project, on }),
+    askFirst: (project: Project) => askFirstIn(client, project),
     openSettings: whenToAsk,
     openLog: (chatId: string | null) => go({ kind: 'decisions', tab: 'done', chatId }),
+    openDecider: () => go({ kind: 'settings', page: 'decider' }),
   }
   // What Vecdo Bot learned from the user's own answers, for its chat, the log and its settings.
   const learned = {
