@@ -647,7 +647,8 @@ const APP_SETTINGS: Record<string, string> = {
 export const PLACES = [...APP_PLACES, 'task', 'project', 'automation', 'settings'] as const
 
 const PLACE_NAMES: Record<(typeof APP_PLACES)[number], string> = {
-  ...{ new: 'a new conversation', accounts: 'Accounts', decisions: 'the Decision Box', aside: 'what was set aside' },
+  ...{ new: 'a new conversation', board: 'the Board', accounts: 'Accounts', decisions: 'the Decision Box' },
+  ...{ aside: 'what was set aside' },
   ...{ done: 'what was done without asking', automations: 'Automations', ideas: 'Ideas' },
 }
 

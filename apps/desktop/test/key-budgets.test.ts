@@ -26,6 +26,7 @@ import {
   typedBudget,
   usedUpWords,
 } from '../src/renderer/accounts/plan.ts'
+import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import { keyWord } from '../src/renderer/bot/plan.ts'
 import type { Member } from '../src/renderer/shell/lead.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
@@ -641,12 +642,13 @@ test('without keys, or with an engine from before, there is no list of keys, and
   expect(sent()).toEqual([{ vecdoBot: { keys: [] } }])
 })
 
-test('the board has the ticked keys below the logins, and none with an older engine', async () => {
+test('beside the chat of the bot the ticked keys stand below the logins, and none with an older engine', async () => {
+  setSideView({ open: ['bot'], groups: {} })
   const board = (more: Partial<VecdoBot['board']>) => {
     const bot = { on: true, chatId: 'bot-chat', stopped: null, board: { ...BOARD, ...more } } as unknown as VecdoBot
     return createElement(app.Board, {
       ...{ bot, own: { ...BOT_DEFAULTS, keep: 20 }, handed: [], notes: [], picker: null },
-      ...{ onOpenTask: () => {}, onManage: () => {}, onOpenProject: () => {}, onOpenLink: () => {} },
+      ...{ onOpenTask: () => {}, onManage: () => {}, onOpenProject: () => {} },
     })
   }
   const [saya, id] = [{ accountId: 'l', label: 'Saya', family: 'claude' as const, left: 60, closed: null }, 'k']
@@ -660,4 +662,5 @@ test('the board has the ticked keys below the logins, and none with an older eng
   expect(marks(holder)).toEqual([expect.any(String), 'It has used up its budget for this month'])
   await again(board({ logins: [saya] }))
   expect(marks(holder)).toEqual([])
+  setSideView(DEFAULT_SIDE)
 })

@@ -14,8 +14,8 @@ import type { Picker } from '../composer/Composer.tsx'
 import type { Choice, ModelChoice } from '../composer/choice.ts'
 import type { Why } from '../composer/ModelMenu.tsx'
 
-// With what Vecdo Bot itself works, as the user chooses it in its composer, on its board and in its settings, which are
-// one choice (`BotSettings.worksOn`). The menu is that of every chat, as the owner asked on 2026-12-28, but only what the
+// With what Vecdo Bot itself works, as the user chooses it in its composer, beside its chat and in its settings, which
+// are one choice (`BotSettings.worksOn`). The menu is that of every chat, as the owner asked on 2026-12-28, but only what the
 // engine would take can be chosen in it: a ticked account of Claude and an Opus of it, never a key. The rest is greyed
 // there and says why.
 
@@ -101,8 +101,8 @@ export function choiceWords(own: Pick<BotSettings, 'worksOn'>, choice: Choice | 
 }
 
 /**
- * The picker of its composer, its board and its settings. It shows the default, also while that cannot be used. `ways`:
- * the order of the models, which is one with that of the chats, and the ways to more accounts.
+ * The picker of its composer, of what stands beside its chat and of its settings. It shows the default, also while that
+ * cannot be used. `ways`: the order of the models, which is one with that of the chats, and the ways to more accounts.
  */
 export function botPicker(
   { bot, accounts, settings }: { bot: VecdoBot; accounts: Account[]; settings: Settings },
@@ -126,7 +126,7 @@ export function botPicker(
     own: {
       label: 'Bot itself',
       note: [
-        'The default of Vecdo Bot itself, from its next turn on: the same here, on its board and in its settings.',
+        'The default of Vecdo Bot itself, from its next turn on: the same here, beside its chat and in its settings.',
         'It works only with an Opus of Claude for now, its tasks with all that you tick.',
         'Name an account for its tasks with @ in your message.',
         bot.instead,

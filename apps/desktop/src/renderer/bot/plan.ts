@@ -292,12 +292,17 @@ export function haltedWords(
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
 
 /**
- * How much is set aside for the user in tasks that go on meanwhile. A task that has ended and only waits for their yes
- * needs them, so it stands in the Decision Box itself.
+ * How much is set aside for the user in tasks that go on meanwhile, as it stands on the Board under what needs them: the
+ * steps that wait for their yes, and `left`, what Vecdo Bot left to them of what tasks asked. A task that has ended needs
+ * them itself, so it counts there, once for all of it.
  */
-export function asideMeanwhile(bot: VecdoBot | null, chats: readonly Chat[]): number {
+export function asideMeanwhile(
+  bot: VecdoBot | null,
+  chats: readonly Chat[],
+  left: readonly Pick<BotLeft, 'chatId'>[] = [],
+): number {
   const needs = new Set(chats.flatMap((chat) => (stateOf(chat).is === 'needs' ? [chat.id] : [])))
-  return (listedAside(bot) ?? []).filter(({ chatId }) => !needs.has(chatId)).length
+  return [...(listedAside(bot) ?? []), ...left].filter(({ chatId }) => !needs.has(chatId)).length
 }
 
 /**
@@ -463,30 +468,6 @@ export const mayDo = (allowed: Allowed): readonly MayDo[] => (allowed.full ? inF
 /** The colour of a state on the board, one of the status colours of the app. */
 export type Tone = 'working' | 'next' | 'watching' | 'paused' | 'waiting' | 'done' | 'failed'
 
-export interface BoardRow {
-  key: Tone
-  name: string
-  tasks: BotTask[]
-}
-
-/** The first part of the board: how many tasks of all projects do what. Some lines show only while something is in them. */
-export function boardRows({ board, stopped }: VecdoBot): BoardRow[] {
-  const rows: BoardRow[] = [
-    { key: 'working', name: 'Working', tasks: board.working },
-    { key: 'next', name: GOES_ON_SOON, tasks: board.lined ?? [] },
-    // Nobody has to do anything for these, like for one whose pull request is being checked.
-    { key: 'watching', name: 'Watching', tasks: board.watching ?? [] },
-    { key: 'paused', name: 'Paused', tasks: board.paused },
-    { key: 'waiting', name: 'Waiting for you', tasks: board.waiting },
-    { key: 'done', name: 'Finished today', tasks: board.finished },
-    { key: 'failed', name: 'Failed', tasks: board.failed },
-  ]
-  const isQuiet = (key: Tone) => key === 'next' || key === 'watching' || key === 'paused'
-  return rows.filter(
-    ({ key, tasks }) => tasks.length > 0 || !isQuiet(key) || (key === 'paused' && stopped?.by === 'user'),
-  )
-}
-
 const TASK_WORDS: Record<TaskIs, { text: string; tone: Tone | null }> = {
   new: { text: 'New', tone: null },
   works: { text: 'Working', tone: 'working' },
@@ -520,16 +501,6 @@ export function familyWord({ main, tasks, done, of }: BotFamily): { text: string
   return { text: `${done} / ${of} done`, tone: FIRST.find((tone) => tones.has(tone)) ?? null }
 }
 
-/** The number and the main chat of each task that belongs to one, by its chat, for the lines of the board. */
-export const numbersOf = ({
-  families = [],
-}: VecdoBot['board']): ReadonlyMap<string, { number: number; main: string }> =>
-  new Map(
-    families.flatMap(({ main, tasks }) =>
-      tasks.map(({ chatId, number }) => [chatId, { number, main: main.name }] as const),
-    ),
-  )
-
 /** A main chat with all of its tasks, as the board of the bot has it. One that is quiet for long is not on it. */
 export const familyOf = (bot: Pick<VecdoBot, 'board'> | null, workspaceId: string): BotFamily | undefined =>
   bot?.board.families?.find(({ main }) => main.workspaceId === workspaceId)
@@ -558,42 +529,33 @@ export const MANAGERS: { who: Manages; name: string; title: string }[] = [
   },
 ]
 
-/** What a pull request of one of its tasks is, in a word, and its colour. */
-export function pullWord({ state, conflicts, draft, line }: Pick<BotPull, 'state' | 'conflicts' | 'draft' | 'line'>): {
-  text: string
-  tone: Tone | null
-} {
-  if (conflicts) return { text: 'conflicts', tone: 'failed' }
-  switch (state) {
-    case 'green': {
-      const where = draft ? 'draft' : line?.after ? `after #${line.after}` : line?.place === 1 ? 'next' : null
-      return { text: where ? `green · ${where}` : 'green', tone: 'done' }
-    }
-    case 'red':
-      return { text: 'red', tone: 'failed' }
-    case 'running':
-      return { text: 'checks run', tone: 'working' }
-    case 'merged':
-      return { text: 'merged', tone: null }
-    case 'closed':
-      return { text: 'closed', tone: null }
-    default:
-      return { text: 'no checks', tone: null }
-  }
+/**
+ * When a pull request of one of its tasks goes into its branch by the advice of the engine (`bot-pull-line.ts`): "next", or
+ * after which other one. `null` for one that cannot go in yet, or that nothing is known of: how it stands says its mark.
+ */
+export function pullPlace({
+  state,
+  conflicts,
+  draft,
+  line,
+}: Pick<BotPull, 'state' | 'conflicts' | 'draft' | 'line'>): string | null {
+  if (state !== 'green' || conflicts || draft) return null
+  return line?.after ? `after #${line.after}` : line?.place === 1 ? 'next' : null
 }
 
-/** All that is known of where it stands among the others, under its title, for a pointer that rests on it. */
+/** All that is known of where it stands among the others, under what it is called, for a pointer that rests on it. */
 export function pullHint({
+  project,
   title,
   conflicts,
   base,
   line,
-}: Pick<BotPull, 'title' | 'conflicts' | 'base' | 'line'>): string {
+}: Pick<BotPull, 'project' | 'title' | 'conflicts' | 'base' | 'line'>): string {
   const into = base ?? 'its branch'
   const { place = null, after = null, shares = [] } = line ?? {}
   const others = shares.map(({ number, files }) => `#${number} (${files})`).join(', ')
   return [
-    title,
+    `${project} · ${title}`,
     conflicts && `It conflicts with ${into}, which its task has to take in first.`,
     after !== null && `It is built on #${after}, which goes in first.`,
     place === 1 && `The best one to go into ${into} next. This is advice: Vecdo merges nothing because of it.`,

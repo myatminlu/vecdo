@@ -1,11 +1,11 @@
-import { type ReactNode, useRef } from 'react'
-import { flushSync } from 'react-dom'
+import type { ReactNode } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import { Icon } from '../parts/parts.tsx'
+import { openInPlace } from '../task/at-end.ts'
 import styles from './Goals.module.css'
 import { type GoalIs, STEP_WORDS } from './goals.ts'
 
@@ -21,16 +21,16 @@ export const GoalSign = ({ is }: { is: GoalIs }) => (
   </span>
 )
 
-export const Chevron = () => (
+const Chevron = () => (
   <span className={styles.chevron}>
     <Icon src={iconChevronRight} size={12} />
   </span>
 )
 
 /**
- * A goal of Vecdo Bot in the chat, as the owner asked on 2026-12-30: one line, so that what they and the bot say to each
- * other stays in sight, and all of it only when they open it. It opens below the line that they pressed, on which the keys
- * stay.
+ * A goal of Vecdo Bot, or what its chat said of one, as the owner asked on 2026-12-30: one line, so that what they and the bot
+ * say to each other stays in sight, and all of it only when they open it. It opens below the line that they pressed, on
+ * which the keys stay.
  */
 export function GoalLine({
   is,
@@ -40,7 +40,6 @@ export function GoalLine({
   label,
   open,
   onOpen,
-  onOpened,
   children,
 }: {
   is: GoalIs
@@ -54,24 +53,18 @@ export function GoalLine({
   label: string
   open: boolean
   onOpen: (open: boolean) => void
-  /** Shows what was opened, most of which is under the edge of a chat that shows its end. */
-  onOpened: (goal: HTMLElement) => void
   children: ReactNode
 }) {
-  const goal = useRef<HTMLElement>(null)
   const holds = !opens && (is === 'stuck' || is === 'look' || is === 'waits') ? STEP_WORDS[is] : null
   return (
-    <section ref={goal} className={opens ? styles.over : styles.goal} aria-label={open ? label : undefined}>
+    <section className={opens ? styles.over : styles.goal} aria-label={open ? label : undefined}>
       <button
         type="button"
         className={styles.line}
         aria-expanded={open}
         data-copy-text={[title, holds, words].filter(Boolean).join(' · ')}
         data-shows
-        onClick={() => {
-          flushSync(() => onOpen(!open))
-          if (!open && goal.current) onOpened(goal.current)
-        }}
+        onClick={({ currentTarget }) => openInPlace(currentTarget.closest('section'), !open, onOpen)}
       >
         <GoalSign is={is} />
         <span className={styles.title} title={open ? undefined : title}>

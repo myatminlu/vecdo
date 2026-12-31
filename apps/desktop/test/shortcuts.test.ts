@@ -18,7 +18,7 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('ည', 'KeyN', { shiftKey: true }), true)).toBe('newScreen')
   expect(shortcutOf(press('N', 'KeyN', { shiftKey: true, metaKey: false, ctrlKey: true }), false)).toBe('newScreen')
   expect(shortcutOf(press('k', 'KeyK'), true)).toBe('search')
-  expect(shortcutOf(press('i', 'KeyI'), true)).toBe('decisions')
+  expect(shortcutOf(press('i', 'KeyI'), true)).toBe('board')
   expect(shortcutOf(press(',', 'Comma'), true)).toBe('settings')
   expect(shortcutOf(press('b', 'KeyB'), true)).toBe('sidebar')
   expect(shortcutOf(press('l', 'KeyL'), true)).toBe('focus')

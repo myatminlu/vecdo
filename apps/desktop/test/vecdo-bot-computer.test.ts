@@ -14,6 +14,7 @@ import {
 import { act, type ComponentProps, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import {
   appRows,
   factsText,
@@ -28,8 +29,9 @@ import type { BotPages } from '../src/renderer/bot/panel.ts'
 import { NO_PAGES } from '../src/renderer/panel/pages.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
 
-// How this computer is, on the board of Vecdo Bot and in its tab Computer, as the owner chose on 2026-12-23 (B1): the
-// numbers always on the board, what uses the computer behind a click, and measured only while somebody looks.
+// How this computer is, beside the chat of Vecdo Bot and in its tab Computer, as the owner chose on 2026-12-23 (B1): the
+// numbers first in what is about the bot itself, what uses the computer behind a click, and measured only while somebody
+// looks. All that is about the bot is one line until the user opens it, so here it is open.
 
 let BotPage: typeof import('../src/renderer/bot/BotPage.tsx').BotPage
 let visible: DocumentVisibilityState = 'visible'
@@ -51,6 +53,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   visible = 'visible'
+  setSideView({ open: ['bot'], groups: {} })
   vi.useFakeTimers()
 })
 
@@ -59,6 +62,7 @@ afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   vi.useRealTimers()
   document.body.replaceChildren()
+  setSideView(DEFAULT_SIDE)
   localStorage.clear()
 })
 
@@ -226,13 +230,11 @@ async function shown(
   }
 }
 
-test('the board says how the computer is, right under its tasks, in the colour of what needs a look', async () => {
-  const { holder, asked } = await shown()
-  const parts = [...holder.querySelectorAll('aside section')].map((part) => part.getAttribute('aria-label'))
-  expect(parts.slice(0, 3)).toEqual([
-    ...['BOARD · 2 tasks in 1 project', 'COMPUTER · 18 cores, 48 GB', 'ACCOUNTS · kept for you 20%'],
-  ])
-  const part = holder.querySelector('section[aria-label^="COMPUTER"]')
+test('beside the chat stands how the computer is, first of all about the bot, in the colour of what needs a look', async () => {
+  const { holder, asked, after } = await shown()
+  const parts = [...holder.querySelectorAll('[data-part="bot"] section')].map((part) => part.getAttribute('aria-label'))
+  expect(parts).toEqual(['Computer · 18 cores, 48 GB', 'Accounts · kept for you 20%', 'Today'])
+  const part = holder.querySelector('section[aria-label^="Computer"]')
   const lines = [...(part?.querySelectorAll('button') ?? [])]
   expect(lines.map((line) => line.textContent)).toEqual([
     ...['CPU95% · load 75', 'Memory42 of 48 GB', 'Disk35 GB free', 'HeatHigh'],
@@ -242,12 +244,17 @@ test('the board says how the computer is, right under its tasks, in the colour o
   ])
   // What uses it takes a look at all programs, which nobody asked for yet.
   expect(asked).toEqual(['computer.now'])
+  // Folded, it is not looked at any more.
+  await act(async () => setSideView(DEFAULT_SIDE))
+  await after(60_000)
+  expect(holder.querySelector('section[aria-label^="Computer"]')).toBeNull()
+  expect(asked).toEqual(['computer.now'])
 })
 
 test('a click opens its tab beside the chat, with what uses it by task and by app, and a task opens from there', async () => {
   const { holder, button, click, rows, tabs, opened, asked } = await shown()
   await click(button('Memory'))
-  expect(tabs()).toEqual(['Board', '[Computer]'])
+  expect(tabs()).toEqual(['Tasks', '[Computer]'])
   expect(asked).toEqual(['computer.now', 'computer.look'])
   const text = holder.textContent
   expect(text).toContain('Very busy. The processors are 95% busy, and macOS slows them down because the Mac is hot.')
@@ -286,22 +293,25 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
   expect(opened).toEqual([LOOK.left?.[0]?.workspaceId])
 })
 
-test('what the bot itself works on stands under it, and what there is to know of that is never behind a tab', async () => {
+test('what the bot itself works on stands under it, and what there is to know of that is never out of sight', async () => {
   // However much is handed over, the computer keeps its place.
   const handed = { ...project('ဆိုင်'), handedAt: 1 }
   const { holder, button, click } = await shown({ held: 'Saya is paused.', handed })
-  const parts = [...holder.querySelectorAll('aside section')].map((part) => part.getAttribute('aria-label'))
-  expect(parts.slice(1, 4)).toEqual(['COMPUTER · 18 cores, 48 GB', 'HANDED OVER', 'BOT ITSELF · WORKS ON'])
+  const parts = [...holder.querySelectorAll('[data-part="bot"] section')].map((part) => part.getAttribute('aria-label'))
+  expect(parts.slice(0, 3)).toEqual(['Computer · 18 cores, 48 GB', 'Handed over', 'Works on'])
   expect(holder.querySelector('aside')?.textContent).toContain('Saya is paused.')
   const atMessageBox = () =>
     [...holder.querySelectorAll('[role="status"]')].some(
       (note) => note.textContent === 'Saya is paused.' && !note.closest('aside'),
     )
   expect(atMessageBox()).toBe(false)
+  // Behind another tab, and when the user folds all that is about the bot.
   await click(button('CPU'))
   expect(atMessageBox()).toBe(true)
   await click(holder.querySelector('[role="tab"]') as HTMLElement)
   expect(atMessageBox()).toBe(false)
+  await click(button('Vecdo Bot'))
+  expect(atMessageBox()).toBe(true)
 })
 
 test('it is measured again only while it is shown, and a look at all programs takes a tenth of the time at most', async () => {
@@ -316,7 +326,7 @@ test('it is measured again only while it is shown, and a look at all programs ta
   visible = 'visible'
   await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
   expect(count('computer.now')).toBe(4)
-  // The board is hidden.
+  // What stands beside the chat is closed.
   await setBoard(false)
   await after(60_000)
   expect(count('computer.now')).toBe(4)
@@ -328,27 +338,27 @@ test('it is measured again only while it is shown, and a look at all programs ta
   expect([count('computer.now'), count('computer.look')]).toEqual([5, 1])
   await after(1_000)
   expect([count('computer.now'), count('computer.look')]).toEqual([5, 2])
-  await click(button('Board'))
+  await click(button('Tasks'))
   await after(0)
   expect([count('computer.now'), count('computer.look')]).toEqual([6, 2])
 })
 
 test('an engine that does not look has no such part, and what fails later leaves the last numbers with why', async () => {
   const none = await shown({ now: new Error('This engine does not look at its computer') })
-  expect(none.holder.textContent).not.toContain('COMPUTER')
-  expect(none.holder.textContent).toContain('ACCOUNTS')
+  expect(none.holder.textContent).not.toContain('Computer')
+  expect(none.holder.textContent).toContain('Accounts')
 
   const { holder, button, click } = await shown({ look: new Error('The disk is gone') })
   await click(button('CPU'))
-  // The numbers of the board are there, and why the rest is not.
+  // The numbers from beside the chat are there, and why the rest is not.
   expect(holder.textContent).toContain('load 75 on 18 cores')
   expect(holder.textContent).toContain('The disk is gone')
   expect(holder.textContent).not.toContain('WHAT USES IT')
 })
 
-test('before the first numbers its lines are there already, so that the board does not jump', async () => {
+test('before the first numbers its lines are there already, so that nothing under them jumps', async () => {
   const { holder } = await shown({ now: new Promise(() => {}) as never })
-  const lines = [...holder.querySelectorAll('section[aria-label="COMPUTER"] button')].map((line) => line.textContent)
+  const lines = [...holder.querySelectorAll('section[aria-label="Computer"] button')].map((line) => line.textContent)
   expect(lines).toEqual(['CPU…', 'Memory…', 'Disk…', 'Heat…'])
 })
 

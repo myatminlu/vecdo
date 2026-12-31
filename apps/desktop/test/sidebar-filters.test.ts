@@ -365,7 +365,7 @@ test('a task whose main chat is in a project that is filtered out stands by itse
   expect(rows({ projects: [mobile.id, vecdo.id] })).toEqual(rows({}))
 })
 
-test('the tasks that a list leaves out are counted, but not one that waits for the user', () => {
+test('the tasks that a list leaves out are counted, also one that waits for the user', () => {
   const { all, tasks } = fixture()
   const asks: Task = {
     ...tasks.personalFable,
@@ -374,11 +374,13 @@ test('the tasks that a list leaves out are counted, but not one that waits for t
   const mine = all.map((task) => (task === tasks.personalFable ? asks : task))
   expect(filteredOut(mine, mine).size).toBe(0)
   const out = filteredOut(mine, [tasks.workFable, tasks.workOpus, tasks.teamCodex])
-  // The one that asks is in the Decision Box, whatever is filtered.
-  expect([...out]).toEqual([tasks.noTurn, tasks.teamMobile].map(({ workspace }) => workspace.id))
+  // The one that asks is in the number beside "Board" too, whatever is filtered here.
+  expect([...out].toSorted()).toEqual(
+    [tasks.personalFable, tasks.noTurn, tasks.teamMobile].map(({ workspace }) => workspace.id).toSorted(),
+  )
 })
 
-test('a task whose last answer asks something is in the Decision Box, so a list by status leaves nothing out', () => {
+test('a task whose last answer asks something stands first in a list by status, which leaves nothing out', () => {
   const { all, tasks } = fixture()
   const asks: Task = {
     ...tasks.personalFable,
@@ -386,9 +388,9 @@ test('a task whose last answer asks something is in the Decision Box, so a list 
   }
   const mine = all.map((task) => (task === tasks.personalFable ? asks : task))
   const groups = taskGroups(mine, { ...DEFAULT_VIEW, group: 'status' })
+  expect(groups[0]?.tasks).toEqual([asks])
   const listed = groups.flatMap((group) => group.tasks)
-  expect(listed).toHaveLength(mine.length - 1)
-  expect(listed).not.toContain(asks)
+  expect(listed).toHaveLength(mine.length)
   expect(filteredOut(mine, listed).size).toBe(0)
 })
 
@@ -580,7 +582,7 @@ test('a chip opens the same list, and stays while the user takes the last tick a
 })
 
 test('nothing seems lost: how many are filtered out stands at the end, also when nothing is left', async () => {
-  const { projects, accounts, all, work } = fixture()
+  const { projects, accounts, all, work, tasks } = fixture()
   const sidebar = await drawn(projects, accounts, all)
   await sidebar.pick('Filter by account', 'WWorkClaude')
   expect(sidebar.shown()).toHaveLength(2)
@@ -595,16 +597,17 @@ test('nothing seems lost: how many are filtered out stands at the end, also when
   expect(sidebar.shown()).toHaveLength(all.length)
   expect([sidebar.chips(), sidebar.out(), sidebar.kept()]).toEqual([[], null, DEFAULT_VIEW])
 
-  // What waits for the user is in the Decision Box whatever is filtered, and is not counted as filtered out.
-  const { tasks } = fixture()
+  // What waits for the user is filtered like the others, and the number beside "Board" has it all the same.
   const asks: Task = {
     ...tasks.teamCodex,
     chat: { ...tasks.teamCodex.chat, title: 'Which colour?', status: 'waiting' },
   }
   localStorage.setItem('vecdo.sidebar.view', JSON.stringify({ ...DEFAULT_VIEW, accounts: [work.id] }))
   const other = await drawn(projects, accounts, [...all.filter(({ chat }) => chat.title !== 'Decision card'), asks])
-  expect(other.holder.textContent).toContain('Which colour?')
-  expect(other.out()).toBe('3 filtered outClear filter')
+  expect(other.shown()).not.toContain('Which colour?')
+  expect(other.out()).toBe('4 filtered outClear filter')
+  const board = [...other.holder.querySelectorAll('button')].find(({ textContent }) => textContent?.startsWith('Board'))
+  expect([board?.textContent, board?.title]).toEqual(['Board1', '1 task needs you'])
 })
 
 test('Unread only and Mark all read are about what is listed, and say so when others are left out', async () => {

@@ -17,7 +17,7 @@ import {
 import { asking, stands, stood } from './states.ts'
 
 // A task whose agent has ended its answer and only waits for its commands in the background, as the owner chose on
-// 2026-12-23: with something to do for the user it waits for them, in the Decision Box; without, it has something new.
+// 2026-12-23: with something to do for the user it waits for them, on the Board; without, it has something new.
 // What the engine says of it here is what it says itself (`Rests`), without a state: the app reads both the same.
 
 const PROJECT = {
@@ -77,7 +77,7 @@ test('only what answered is unread, and what waits for the user is not running',
   expect(runState(run, [todo.chat])).toEqual({ state: 'needs', words: 'Needs you now' })
 })
 
-test('a task with something to do moves to the Decision Box with what it is, and back when the agent goes on', () => {
+test('a task with something to do is among those that need the user with what it is, until the agent goes on', () => {
   const todo = task('todo', resting({ ...TODO, count: 3 }))
   const works = task('works', resting(null))
   const asks = task('asks', null, { status: 'waiting', updatedAt: 40 })
@@ -87,16 +87,17 @@ test('a task with something to do moves to the Decision Box with what it is, and
     ['todo', 'Allow the dialog of macOS · 2 more'],
     ['asks', expect.anything()],
   ])
-  const shown = sidebarProjects([PROJECT], tasks).flatMap((project) => project.tasks)
-  expect(shown.map(({ chat }) => chat.title)).toEqual(['works'])
+  // In the sidebar it stays where it was, and its project says how many need them.
+  const [shown] = sidebarProjects([PROJECT], tasks)
+  expect([shown?.tasks.map(({ chat }) => chat.title), shown?.needs]).toEqual([['asks', 'todo', 'works'], 2])
   expect(taskGroups(tasks, DEFAULT_VIEW).flatMap(({ tasks: own }) => own.map(({ chat }) => chat.title))).toEqual([
-    'works',
+    ...['asks', 'todo', 'works'],
   ])
   const goesOn = task('todo', null)
   expect(decisionBoxOf([goesOn], [goesOn.chat], [])).toEqual([])
 })
 
-test('a task of a main chat stands in the Decision Box by itself: its main chat cannot do it for the user', () => {
+test('a task of a main chat stands there by itself: its main chat cannot do it for the user', () => {
   const main = task('main', null)
   const member = task('member', resting(TODO), {}, main.chat.id)
   const tasks = [main, member]
@@ -123,12 +124,10 @@ test('what a running task needs comes before what a finished one left, and a tas
     ['todo', TODO.text, undefined],
     ['left', 'Merge it?', 1],
   ])
-  // Only what holds an agent up leaves the list of its project.
-  const shown = sidebarProjects([PROJECT], tasks).flatMap((project) => project.tasks)
-  expect(shown.map(({ chat }) => chat.title)).toEqual(['left'])
+  expect(sidebarProjects([PROJECT], tasks).map(({ needs }) => needs)).toEqual([3])
 })
 
-test('a note at the end of an answer is not in the Decision Box, only unread, and a question beside it still is', () => {
+test('a note at the end of an answer needs nobody, it is only unread, and a question beside it still does', () => {
   const ended = (title: string, state: Chat['state']) => task(title, null, { status: 'finished', state })
   // As in the box of the owner on 2026-12-26: one that nobody has to decide, and one that is theirs, with a note beside it.
   // Which is which the engine says.

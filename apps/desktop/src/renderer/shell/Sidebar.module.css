@@ -114,6 +114,15 @@
   flex: none;
 }
 
+/* How many tasks need the user, beside "Board". */
+.needs {
+  composes: meta from "../type.module.css";
+  flex: none;
+  color: var(--status-waiting);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 /* A selected row: the grey of the controls, a step above that of hover, as the owner chose on 2026-12-09. */
 .sidebar .selected,
 .sidebar .selected:hover {
@@ -121,8 +130,8 @@
 }
 
 /*
- * Only the list of projects scrolls when it does not fit. The Decision Box and the heading of the projects stay above
- * it, as the owner asked on 2026-12-16, so that both are always in reach.
+ * Only the list of projects scrolls when it does not fit. The heading of the projects stays above it, as the owner asked on
+ * 2026-12-16, so that it is always in reach.
  */
 .scroll {
   composes: scrollFade from "../fade.module.css";
@@ -136,119 +145,13 @@
   scrollbar-width: none;
 }
 
-/* Decision Box */
-.decisionBox {
-  /* How high a question is: its two lines, of 20 and 18, and 5 px above and below them. */
-  --question: calc(20px + 18px + 2 * 5px);
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 4px;
-  border-radius: 12px;
-  background: var(--bg-raised);
-}
-
-/*
- * In a low window more than three questions give way before the tasks below them do, down to one and a half: 44 is the
- * heading, the space around it and the gaps.
- */
-.decisionBox:has(.boxList > :nth-child(4)) {
-  flex-shrink: 1000;
-  min-height: calc(44px + 1.5 * var(--question));
-}
-
-/*
- * Up to three questions are all there. Of more, three show and the half of a fourth under the fade, so that one sees that
- * the rest scrolls inside it, as the owner asked on 2026-12-23: the projects keep the room below it.
- */
-.boxList {
-  composes: scrollFade from "../fade.module.css";
-  --fade-size: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: calc(3.5 * var(--question) + 3 * 2px);
-  overflow-y: auto;
-  /* A question that the keyboard goes to comes out of the fade, not only to the edge. */
-  scroll-padding-block: var(--fade-size);
-  scrollbar-width: none;
-}
-
-.boxHeader {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px 4px 8px;
-}
-
-.boxTitle {
-  composes: uiStrong main from "../type.module.css";
-  flex: none;
-  white-space: nowrap;
-}
-
-.boxCount {
-  composes: ui quiet from "../type.module.css";
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.open {
-  composes: meta quiet from "../type.module.css";
-  flex: none;
-  padding: 0;
-  border-radius: 4px;
-}
-
-.boxItem {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  padding: 5px 10px;
-  border-radius: 8px;
-}
-
-/* The slot of the dot: 8 by 20, the dot in its middle. */
-.dot {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 8px;
-  height: 20px;
-}
-
-.boxText {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.boxTop {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
 /* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
-.boxTask,
-.need,
-.leftNeed,
-.leftProject,
 .taskTitle,
-.taskProject {
+.taskProject,
+.leftNeed,
+.leftProject {
   margin-block: -4px;
   padding-block: 4px;
-}
-
-.boxTask {
-  composes: uiStrong main cut from "../type.module.css";
-  flex: 1;
 }
 
 .time {
@@ -264,36 +167,6 @@
 .runMark {
   display: grid;
   place-items: center;
-}
-
-.need {
-  composes: meta cut from "../type.module.css";
-  color: var(--status-waiting);
-}
-
-.boxRow {
-  position: relative;
-  flex: none;
-}
-
-/* What was asked more than a week ago is folded under what is newer: the number above counts it all the same. */
-.older {
-  composes: meta quiet from "../type.module.css";
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 3px 10px;
-  border-radius: 8px;
-}
-
-.olderArrow {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 8px;
-  transition: transform var(--motion-fast) var(--ease-out);
 }
 
 /* What is left of a task, in one line: no agent waits for it, so it is calmer than a question that holds one up. */
@@ -321,32 +194,9 @@
   max-width: 45%;
 }
 
-/* In the place of its time, while the row is pointed at or has the focus. */
-.aside {
-  position: absolute;
-  top: 5px;
-  right: 6px;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: var(--bg-control);
-  opacity: 0;
-  cursor: pointer;
-}
-
-.aside:focus-visible {
-  opacity: 1;
-  outline: 2px solid var(--line-focus);
-  outline-offset: 1px;
-}
-
 /* Projects: the heading stays, the list under it scrolls. */
 .projects {
-  /* The room that the Decision Box leaves them in a low window: the heading, the name of a group and two tasks. */
+  /* What they keep in a low window: the heading, the name of a group and two tasks. */
   flex: 1 1 160px;
   display: flex;
   flex-direction: column;
@@ -901,15 +751,5 @@
 .taskLine:hover .taskTop > :last-child,
 .taskLine:has(.taskMore:focus-visible) .taskTop > :last-child,
 .taskLineOpen .taskTop > :last-child {
-  visibility: hidden;
-}
-
-/* The × of what a task asks takes the place of its time while the row is pointed at, or the × has the focus. */
-.boxRow:hover .aside {
-  opacity: 1;
-}
-
-.boxRow:hover:has(.aside) .time,
-.boxRow:has(.aside:focus-visible) .time {
   visibility: hidden;
 }

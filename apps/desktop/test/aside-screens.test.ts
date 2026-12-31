@@ -24,11 +24,12 @@ import { familyLines } from '../src/renderer/task/family.ts'
 import { placeOf, quoteOfBlock } from '../src/renderer/task/replies.ts'
 import { type Block, transcript } from '../src/renderer/task/transcript.ts'
 
-// Where the window shows what is set aside for the user (aside-list.test.ts): the page of Vecdo Bot with its board, its
-// row in the sidebar, the chat of a task and of its main chat, the Decision Box and the log. Nowhere does it look like
-// an answer of the user or of the bot, because nobody answered.
+// Where the window shows what is set aside for the user (aside-list.test.ts): beside the chat of Vecdo Bot, its row in the
+// sidebar, the chat of a task and of its main chat, the Decision Box and the log. Nowhere does it look like an answer of
+// the user or of the bot, because nobody answered.
 
 const load = async () => ({
+  ...(await import('../src/renderer/board/SideList.tsx')),
   ...(await import('../src/renderer/bot/BotPage.tsx')),
   ...(await import('../src/renderer/bot/BotRow.tsx')),
   ...(await import('../src/renderer/decisions/DecisionsPage.tsx')),
@@ -71,16 +72,14 @@ const button = (words: string, within: ParentNode) => {
   return found
 }
 
-/** What is set aside is one line, and each of it another one, which open after a press. */
-const openAside = async (within: ParentNode) => {
-  for (let n = 0; n < 2; n++)
-    await act(async () => {
-      for (const one of within.querySelectorAll<HTMLButtonElement>(
-        'section[aria-label="Set aside for you"] button[aria-expanded="false"]',
-      ))
-        one.click()
-    })
-}
+/** Each of what is set aside is a line in the Decision Box, which opens after a press. */
+const openAside = (within: ParentNode) =>
+  act(async () => {
+    for (const one of within.querySelectorAll<HTMLButtonElement>(
+      'section[aria-label="Set aside for you"] button[aria-expanded="false"]',
+    ))
+      one.click()
+  })
 
 const project = (name: string, computer = false): Project => ({
   ...{ id: crypto.randomUUID(), name, path: `/Users/me/${name}`, git: !computer, branch: 'main', usedAt: 0 },
@@ -169,77 +168,61 @@ const deciding = (list: BotAside[] | null, known: Decision[], what: ReactNode) =
     what,
   )
 
-test('the chat of the bot ends with the list, also while the bot is off, and its board leads to each task', async () => {
-  // Where nobody has written to the bot yet, and no login was free to wake it, there is nothing else in its chat.
+test('what is set aside stands beside the chat of the bot and never in it, and opens where it is decided', async () => {
+  // Also while the bot is off, and where nobody has written to it yet.
   for (const [on, lastSeq] of [
     [true, 4],
     [false, 4],
     [true, 0],
   ] as const) {
-    // As an app that nobody opened the list in: how they left it is kept (aside-list.test.ts).
-    localStorage.clear()
     const { data: all, bot, aside, led } = world({ on })
     const data = { ...all, chats: all.chats.map((chat) => (chat.id === bot.chatId ? { ...chat, lastSeq } : chat)) }
     const opened: string[] = []
     const nothing = () => {}
+    const list = createElement(app.SideList, {
+      ...{ data: { ...data, bot: sideOf(data, false) }, tasks: [led], aside, taskActions: () => [] },
+      ...{ onOpen: nothing, onOpenStep: (id: string) => opened.push(id), onPutAway: nothing },
+    })
     const holder = await draw(
       deciding(
         aside,
         [setAside(led.chat)],
         createElement(app.BotPage, {
-          ...{ state: new EngineState(engine()), data, bot, board: true, room: true, busy: false, onRoom: nothing },
-          ...{
-            onResume: nothing,
-            onManage: nothing,
-            onOpenSkill: nothing,
-            onOpenProject: nothing,
-            onSettings: nothing,
-          },
-          onOpenTask: (id: string) => opened.push(id),
-        } as ComponentProps<typeof app.BotPage>),
+          ...{ state: new EngineState(engine()), data, bot, list, board: true, room: true, busy: false },
+          ...{ onRoom: nothing, onResume: nothing, onManage: nothing, onOpenSkill: nothing, onOpenProject: nothing },
+          ...{ onSettings: nothing, onOpenTask: nothing },
+        }),
       ),
     )
-    const card = holder.querySelector('section[aria-label="Set aside for you"]')
-    expect(card?.textContent).toContain('Set aside · 1')
-    expect(card?.textContent).not.toContain(`${DEPLOY} 0`)
-    await openAside(holder)
-    expect(card?.textContent).toContain(`${DEPLOY} 0`)
-    expect(button('Do it', holder).getAttribute('aria-label')).toBe('Do it: Deploy')
-    const part = holder.querySelector('section[aria-label="SET ASIDE · 1"]')
-    if (!part) throw new Error('The board has no part of it')
-    expect(part.textContent).toContain(`Deploy · ${DEPLOY} 0Shop · Checkout`)
-    // From the board nothing is decided: it opens the task, where its whole command stands.
-    expect([...part.querySelectorAll('button')]).toHaveLength(1)
-    await act(async () => button('Deploy', part).click())
-    expect(opened).toEqual([led.workspace.id])
+    const [step, ...others] = holder.querySelectorAll<HTMLElement>('[data-part="needs"] [data-card]')
+    expect(step?.textContent).toContain('Set aside, their tasks go onCheckout')
+    expect(step?.title).toContain(`${DEPLOY} 0`)
+    expect(others).toEqual([])
+    // Nothing is let or dropped here: a press goes to where its whole command stands.
+    expect(holder.textContent).not.toContain(DEPLOY)
+    expect(() => button('Do it', holder)).toThrow()
+    await act(async () => step?.click())
+    expect(opened).toEqual(['d0'])
   }
 })
 
-const STATE = new EngineState(engine())
-/** The page of the bot over the engine: one that is decided, here or somewhere else, does not wait any more. */
-function Decides({ world: { data, bot, aside, led } }: { world: ReturnType<typeof world> }) {
+const STATE = new EngineState(engine({ 'decision.list': [], 'allowed.list': [] }))
+/** The Decision Box over the engine: one that is decided, there or somewhere else, does not wait any more. */
+function Decides({ world: { data, aside, led } }: { world: ReturnType<typeof world> }) {
   const [state, setState] = useState<Aside['state']>('open')
-  const list = state === 'open' ? aside : []
-  const now = { ...bot, board: bot.board && { ...bot.board, aside: list } }
   const drop = async () => setState('dropped')
-  const nothing = () => {}
-  const page = createElement(app.BotPage, {
-    ...{ state: STATE, data: { ...data, bot: now }, bot: now, board: true, room: true, busy: false, onRoom: nothing },
-    ...{ onResume: nothing, onManage: nothing, onOpenSkill: nothing, onOpenProject: nothing, onSettings: nothing },
-    onOpenTask: nothing,
-  } as ComponentProps<typeof app.BotPage>)
-  const value = { list, folderOf: () => null, letDo: async () => {}, drop, openTask: nothing }
+  const settings = { fullPermission: false } as EngineData['settings']
+  const value = { list: state === 'open' ? aside : [], folderOf: () => null, letDo: async () => {}, drop }
   return createElement(
     SetAside,
-    { value: { ...value, decisionOf: () => setAside(led.chat, state) } },
-    page,
+    { value: { ...value, decisionOf: () => setAside(led.chat, state), openTask: () => {} } },
+    createElement(app.DecisionsPage, { state: STATE, data: { ...data, settings }, onOpen: () => {} }),
     createElement('button', { type: 'button', onClick: drop }, 'In another window'),
   )
 }
 
-test('in a chat that nobody wrote to, the last one that the user decides says there what became of it', async () => {
+test('the last one that the user decides says in the Decision Box what became of it', async () => {
   const here = world()
-  for (const chat of here.data.chats) chat.lastSeq = 0
   const pressed = async (name: string) => {
     const holder = await draw(createElement(Decides, { world: here }))
     await openAside(holder)
@@ -251,9 +234,9 @@ test('in a chat that nobody wrote to, the last one that the user decides says th
   }
   const said = await pressed('Drop')
   expect(said).toContain('Deploy · Dropped. Its task does not do it.')
-  expect(said).not.toContain('What should get done?')
+  expect(said).not.toContain('Nothing is set aside for you.')
   // The list has nothing to say of one that was decided somewhere else.
-  expect(await pressed('In another window')).toContain('What should get done?')
+  expect(await pressed('In another window')).toContain('Nothing is set aside for you.')
 })
 
 test('its row in the sidebar says quietly how much there is, and first what holds a task up', async () => {

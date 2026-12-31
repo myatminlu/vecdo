@@ -18,6 +18,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { asksLeft, isLooked, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
+import type { EndedPulls } from './ended-pulls.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, isOver, nameOf } from './vecdo-bot-pulls.ts'
@@ -57,6 +58,8 @@ const DETAIL_LETTERS = 300
 export interface StatesParts {
   store: Store
   pulls: Pick<BotPulls, 'known' | 'of' | 'askedAt' | 'isOnGitHub' | 'finds' | 'lookAt'>
+  /** What became of the pull requests that ended, for the chats that still link to them. */
+  ended?: Pick<EndedPulls, 'of'> | undefined
   /** When something moved last in a turn that works, once that is too long ago. `null`: it moves (vecdo-bot.ts). */
   stands: (turnId: string) => number | null
   /** Whether Vecdo goes on with a task by itself, or still finds that out (going-on.ts). */
@@ -156,12 +159,14 @@ export class TaskStates {
   /** With the pull requests of its task that are known, also when the task was put away. */
   #withPulls(chat: Chat, silent = this.#parts.pulls.known().silent): Chat {
     const known = this.#parts.pulls.of(chat.workspaceId)
-    if (known.length === 0) return chat
-    const pulls = known.map((pull): TaskPull => {
+    const ended = this.#parts.ended?.of(chat.workspaceId, known) ?? []
+    if (known.length + ended.length === 0) return chat
+    const pulls = known.flatMap((pull): TaskPull | [] => {
       const { number, url, title, since, endedAt } = pull
+      if (ended.some((one) => one.url === url)) return []
       return { number, url, title, is: pullIs(pull), at: endedAt ?? since, ...asOf(pull, silent, this.#now()) }
     })
-    return { ...chat, pulls }
+    return { ...chat, pulls: [...pulls, ...ended] }
   }
 
   /**
@@ -222,7 +227,8 @@ export class TaskStates {
     const open = new Map(
       this.#store.listWorkspaces().flatMap((one) => (one.archivedAt === null ? [[one.id, one] as const] : [])),
     )
-    const chats = this.#store.listChats().filter(({ id, workspaceId }) => id !== botId && open.has(workspaceId))
+    const all = this.#store.listChats().filter(({ id }) => id !== botId)
+    const chats = all.filter(({ workspaceId }) => open.has(workspaceId))
     const newest = new Map(chats.map((chat) => [chat.workspaceId, chat]))
     const below = new Map<string, string[]>()
     for (const { id, workspaceId } of newest.values()) {
@@ -231,14 +237,21 @@ export class TaskStates {
     }
     this.#below = below
     const there = new Set(chats.map(({ id }) => id))
-    for (const known of [this.#states, this.#told, this.#ends])
-      for (const id of known.keys()) if (!there.has(id)) known.delete(id)
+    for (const known of [this.#states, this.#ends]) for (const id of known.keys()) if (!there.has(id)) known.delete(id)
+    const kept = new Set(all.map(({ id }) => id))
+    for (const id of this.#told.keys()) if (!kept.has(id)) this.#told.delete(id)
     const look = new Look(this.#facts(chats))
     const { silent } = this.#parts.pulls.known()
     for (const chat of chats) {
       const state = look.of(chat)
       const told = this.#withPulls(chat, silent)
       if (this.#keep(told, state)) for (const listener of this.#listeners) listener({ ...told, state })
+    }
+    // One that was put away stands nowhere any more, but what links to its pull requests shows how those are now.
+    for (const chat of all) {
+      if (there.has(chat.id)) continue
+      const told = this.#withPulls(chat, silent)
+      if (this.#tells(told, null) && told.pulls) for (const listener of this.#listeners) listener(told)
     }
     this.#took = performance.now() - from
   }
@@ -251,11 +264,16 @@ export class TaskStates {
   }
 
   /** Whether it is otherwise than clients know it. */
-  #keep({ id, pulls }: Chat, state: TaskState): boolean {
+  #keep(chat: Chat, state: TaskState): boolean {
+    if (!this.#tells(chat, state)) return false
+    this.#states.set(chat.id, state)
+    return true
+  }
+
+  #tells({ id, pulls }: Chat, state: TaskState | null): boolean {
     const now = JSON.stringify([state, pulls])
     if (this.#told.get(id) === now) return false
     this.#told.set(id, now)
-    this.#states.set(id, state)
     return true
   }
 

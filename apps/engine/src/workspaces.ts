@@ -1227,6 +1227,12 @@ export class Workspaces {
     return (await git(path, 'remote', 'get-url', 'origin').catch(() => '')) || null
   }
 
+  /** The same of the user's own folder of a project, which is there also after the folders of its tasks went. */
+  async originOfProject(projectId: string): Promise<string | null> {
+    const project = this.#store.getProject(projectId)
+    return (project.git && (await git(project.path, 'remote', 'get-url', 'origin').catch(() => ''))) || null
+  }
+
   /** Whether the history of the task's own folder has `commit`, like one that was pushed before newer ones. */
   async contains(workspaceId: string, commit: string): Promise<boolean> {
     return isAncestor(this.#part(workspaceId).path, commit, 'HEAD')

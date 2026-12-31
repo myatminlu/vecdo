@@ -51,11 +51,13 @@ export function PauseRow() {
 
 /**
  * "Pause all" and "Resume all" of the row: every task, also those that the list above it does not show while it is
- * filtered. Then the button says how many they are, so that nobody takes them for only the ones in the list.
+ * filtered. Then the button says how many they are, so that nobody takes them for only the ones in the list, and so it
+ * does when they are more than the words beside it say (`said`).
  */
 function AllButton({
   words,
   tasks,
+  said = tasks.length,
   look,
   title = '',
   disabled,
@@ -63,6 +65,7 @@ function AllButton({
 }: {
   words: string
   tasks: readonly Task[]
+  said?: number
   look: string | undefined
   title?: string
   disabled: boolean
@@ -70,16 +73,20 @@ function AllButton({
 }) {
   const notListed = useContext(NotListedContext)
   const more = tasks.filter(({ workspace }) => notListed.has(workspace.id)).length
-  const also = more > 0 ? `Also ${more} that the filtered list does not show.` : ''
+  const waits = tasks.length - said
+  const also = [
+    waits > 0 ? `Also ${waits} whose ${waits === 1 ? 'agent waits' : 'agents wait'} for you or for a command.` : '',
+    more > 0 ? `Also ${more} that the filtered list does not show.` : '',
+  ]
   return (
     <button
       type="button"
       className={`${styles.action} ${look}`}
-      title={[title, also].filter(Boolean).join('\n') || undefined}
+      title={[title, ...also].filter(Boolean).join('\n') || undefined}
       disabled={disabled}
       onClick={onClick}
     >
-      {more > 0 ? `${words} ${tasks.length}` : words}
+      {more > 0 || waits > 0 ? `${words} ${tasks.length}` : words}
     </button>
   )
 }
@@ -239,9 +246,9 @@ export function usePause({
           </button>
         </div>
       ) : (
-        working && (
+        working.count > 0 && (
           <div className={styles.row} data-pause="working">
-            <span className={styles.words}>{working}</span>
+            <span className={styles.words}>{working.words}</span>
             <button
               type="button"
               className={styles.action}
@@ -253,6 +260,7 @@ export function usePause({
             <AllButton
               words="Pause all"
               tasks={pausable}
+              said={working.count}
               look={styles.secondary}
               title="Each agent ends the step that runs first. Questions are kept, and follow-ups and automations are held until you resume."
               disabled={busy}
@@ -381,7 +389,7 @@ export function usePause({
 
   return {
     view,
-    row: isPaused(view) || view.pausing.length > 0 || working || chosen ? row : null,
+    row: isPaused(view) || view.pausing.length > 0 || working.count > 0 || chosen ? row : null,
     banner,
     dialog,
     selection: chosen ? { chosen, toggle } : null,

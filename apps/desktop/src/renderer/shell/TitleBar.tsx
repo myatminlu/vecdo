@@ -32,6 +32,8 @@ export type TitleBarProps =
         icon: string | { mark: ReactNode }
         title: string
         parent?: string
+        /** Goes back to that. Without it the name of it is only told. */
+        onParent?: () => void
         /** Quiet words after the title, like on which login Vecdo Bot works. */
         detail?: string
         /** What the page does, at the right, like Stop of Vecdo Bot. */
@@ -42,7 +44,7 @@ export type TitleBarProps =
      * The tool panel of a task: the panel button opens and closes it, and is lit while it is open. `dot`: a quiet dot
      * on the button for something new in the closed panel, like what an agent did in the browser, as the owner chose on
      * 2026-12-11 (5a). Its words are for screen readers and the tooltip. `name` and `title` when it is something else,
-     * like the board of Vecdo Bot.
+     * like the tasks beside the chat of Vecdo Bot.
      */
     panel?: { open: boolean; onToggle: () => void; dot?: string | undefined; name?: string; title?: string }
     /** While the sidebar is hidden: a button that shows it, after the buttons of macOS. */
@@ -137,7 +139,18 @@ export function TitleBar(props: TitleBarProps) {
           {typeof props.icon === 'string' ? <Icon src={props.icon} /> : props.icon.mark}
           {props.parent && (
             <>
-              <span className={styles.parent}>{props.parent}</span>
+              {props.onParent ? (
+                <button
+                  type="button"
+                  className={styles.projectButton}
+                  title={`Back to ${props.parent}`}
+                  onClick={props.onParent}
+                >
+                  <span className={styles.parent}>{props.parent}</span>
+                </button>
+              ) : (
+                <span className={styles.parent}>{props.parent}</span>
+              )}
               <span className={styles.parent}>/</span>
             </>
           )}

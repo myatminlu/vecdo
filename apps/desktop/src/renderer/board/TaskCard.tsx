@@ -1,0 +1,149 @@
+import { ago, type TaskPull } from '@vecdo/protocol'
+import iconClose from '../assets/icon-close-12.svg'
+import iconMore from '../assets/icon-more.svg'
+import { BotMark } from '../bot/BotMark.tsx'
+import { PullTag } from '../parts/Pull.tsx'
+import { Dot, Icon } from '../parts/parts.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { markOf } from '../parts/task-marks.ts'
+import { isUnreadChat } from '../shell/plan.ts'
+import { cardBeside } from './keys.ts'
+import { type BoardCard, cardWords, choicesOf, sinceWords } from './plan.ts'
+import styles from './TaskCard.module.css'
+import type { CardFacts } from './useCards.tsx'
+
+/** Of a main chat with many pull requests as many as fit into a line. The first one is what it waits for. */
+const PULLS = 3
+
+/**
+ * One task on the Board, or what is left for the user of one that goes on: whose project, what it is and what it needs, and
+ * nothing that the group above it says already. A press opens the chat, where everything of it is answered. Nothing on a
+ * card allows anything: what an agent wrote on it is only words.
+ */
+export function TaskCard({
+  card,
+  marked,
+  project,
+  colourOf,
+  led,
+  menuOpen,
+  onOpen,
+  onMenu,
+  onPutAway,
+}: CardFacts & {
+  card: BoardCard
+  /** It stands where nothing else says how it is, like among the older ones. */
+  marked: boolean
+}) {
+  const { task, line, more, asks, at } = card
+  const { chat } = task
+  const unread = isUnreadChat(chat)
+  const pulls = chat.pulls ?? []
+  return (
+    <div className={`${styles.card} ${menuOpen ? styles.menuOpen : ''}`}>
+      <button
+        type="button"
+        data-card
+        className={styles.open}
+        title={chat.title}
+        aria-label={cardWords(card, { project, led, unread })}
+        onClick={onOpen}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          onMenu(event.currentTarget)
+        }}
+      >
+        <span className={styles.top}>
+          {marked && <TaskMark is={markOf(chat)} colour={colourOf(chat)} />}
+          <span className={styles.project}>{project}</span>
+          {led && <BotMark led />}
+          {unread && <Dot colour="var(--status-running)" size={7} />}
+          <span className={styles.time} title={sinceWords(at)}>
+            {ago(at)}
+          </span>
+        </span>
+        <span className={styles.title}>{chat.title}</span>
+        {asks && <Asks asks={asks} />}
+        {(pulls.length > 0 || line) && (
+          <span className={styles.says}>
+            <Pulls pulls={pulls} />
+            {line && (
+              <span className={styles.line} title={line}>
+                {line}
+                {more > 0 && <span className={styles.more}> +{more}</span>}
+              </span>
+            )}
+          </span>
+        )}
+      </button>
+      <span className={styles.actions}>
+        <CardButtons
+          title={chat.title}
+          menuOpen={menuOpen}
+          onMenu={onMenu}
+          onPutAway={onPutAway}
+          className={styles.action}
+        />
+      </span>
+    </div>
+  )
+}
+
+/** The marks of its pull requests, the one that it waits for first. */
+export const Pulls = ({ pulls }: { pulls: readonly TaskPull[] }) =>
+  pulls.length > 0 && (
+    <span className={styles.pulls}>
+      {pulls.slice(0, PULLS).map((pull) => (
+        <PullTag key={pull.url} pull={pull} />
+      ))}
+      {pulls.length > PULLS && <span className={styles.more}>+{pulls.length - PULLS}</span>}
+    </span>
+  )
+
+/** All that a task asked before it went on, each with its choices. Only words: it is answered in a chat. */
+export const Asks = ({ asks }: { asks: NonNullable<BoardCard['asks']> }) =>
+  asks.map((ask) => (
+    <span key={ask.text} className={styles.ask}>
+      {ask.text}
+      {ask.options.length > 0 && <span className={styles.choices}>{choicesOf(ask)}</span>}
+    </span>
+  ))
+
+/** What can be done with a card besides opening it, in the place of its time while the pointer or the keys are on it. */
+export function CardButtons({
+  title,
+  menuOpen,
+  onMenu,
+  onPutAway,
+  className,
+}: Pick<CardFacts, 'menuOpen' | 'onMenu' | 'onPutAway'> & { title: string; className: string | undefined }) {
+  return (
+    <>
+      {onPutAway && (
+        <button
+          type="button"
+          className={className}
+          title="Take it out of “Needs you”. It stays in the chat."
+          aria-label={`Take ${title} out of “Needs you”`}
+          onClick={(event) => {
+            // This card goes, and with it what has the keyboard.
+            cardBeside(event.currentTarget)?.focus()
+            onPutAway()
+          }}
+        >
+          <Icon src={iconClose} size={12} />
+        </button>
+      )}
+      <button
+        type="button"
+        className={className}
+        aria-label={`What to do with ${title}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={(event) => onMenu(event.currentTarget)}
+      >
+        <Icon src={iconMore} size={14} />
+      </button>
+    </>
+  )
+}

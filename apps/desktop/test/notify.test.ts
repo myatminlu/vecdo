@@ -412,7 +412,7 @@ test('a button or a written answer answers the decision, a click opens what it i
 
   expect(placeOf(id(question), [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
   expect(placeOf('done:chat-1:turn-1', [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
-  expect(placeOf('waiting', [])).toEqual({ kind: 'decisions' })
+  expect(placeOf('waiting', [])).toEqual({ kind: 'board' })
   expect(placeOf('budget:key:100', [])).toEqual({ kind: 'accounts' })
   expect(badgeOf(seen({ waiting }), prefs())).toBe(2)
   expect(badgeOf(seen({ waiting }), prefs({ badge: false }))).toBe(0)

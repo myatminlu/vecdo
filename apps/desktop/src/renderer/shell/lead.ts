@@ -63,12 +63,12 @@ export function familyQuestions(
     .toSorted((a, b) => a.decision.createdAt - b.decision.createdAt)
 }
 
-/** An entry of the Decision Box: a task that needs the user, or a main chat once for all that waits in it and in its tasks. */
+/** One that needs the user: a task, or a main chat once for all that waits in it and in its tasks. */
 export interface BoxEntry {
   task: Task
   /** What it needs: the question when there is one, else how many. */
   need: string
-  /** Since when, for the order of the Decision Box. */
+  /** Since when, for their order. */
   updatedAt: number
   /**
    * How many things it asks where no agent waits for them, like at the end of an answer, so that it comes after those that
@@ -78,9 +78,10 @@ export interface BoxEntry {
 }
 
 /**
- * The Decision Box: every task that needs the user, by what the engine says of it (`stateOf`), so that its number is how
- * many there are, also while Vecdo Bot leads them and while everything is handed over to it. What holds an agent up is
- * first, and of each the newest. It only shows: an answer counts where it is given, in the chat of the task.
+ * Every task that needs the user, by what the engine says of it (`stateOf`): the number beside "Board" in the sidebar, and
+ * what stands in its first column (board/plan.ts), also while Vecdo Bot leads them and while everything is handed over to
+ * it. What holds an agent up is first, and of each the newest. It only shows: an answer counts where it is given, in the
+ * chat of the task.
  *
  * A task of a main chat that waits for an answer is not there by itself: its main chat stands there once for all of them,
  * so that they are answered there, in the order they were asked. What else such a task needs its main chat cannot do for the
@@ -111,8 +112,9 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
     const count = Math.max(questions.length, waits.length + (main.chat.status === 'waiting' ? 1 : 0))
     const need =
       count === 1 && first
-        ? first.member
-          ? `${first.member.number} · ${first.decision.title}`
+        ? // Which of its tasks asks, by its name: the Board does not number them.
+          first.member
+          ? `${first.member.task.chat.title}: ${first.decision.title}`
           : first.decision.title
         : questions.every(({ member }) => member)
           ? `${count} questions from its tasks`
@@ -142,15 +144,3 @@ export const boxOf = ({ chats, waiting, bot }: Pick<SidebarData, 'chats' | 'wait
     chats,
     waiting,
   )
-
-/** So long what holds no agent up stands open in the Decision Box. What is older is folded there, and still counted. */
-const OPEN_MS = 7 * 24 * 60 * 60_000
-/** As many as the Decision Box shows without scrolling: with no more than these there is nothing to fold. */
-const FITS = 3
-
-/** The Decision Box as it is drawn: what is open, and the older ones, which the user opens. */
-export function foldedBox(box: BoxEntry[], now = Date.now()): { open: BoxEntry[]; older: BoxEntry[] } {
-  if (box.length <= FITS) return { open: box, older: [] }
-  const isOlder = ({ left, updatedAt }: BoxEntry) => left !== undefined && now - updatedAt > OPEN_MS
-  return { open: box.filter((entry) => !isOlder(entry)), older: box.filter(isOlder) }
-}

@@ -1,0 +1,300 @@
+/*
+ * The Board as columns (Columns.tsx): "Needs you" is the widest, and each scrolls by itself. How wide the window is, is
+ * what counts here, not the user's choice of columns: that is kept for a wide one.
+ */
+.columns {
+  flex: 1;
+  display: flex;
+  gap: 6px;
+  min-height: 0;
+  padding: 10px 10px 0;
+}
+
+/* Every button looks like the words around it until it is pointed at. */
+.columns :where(button) {
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.column {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.column[data-column="needs"] {
+  flex-grow: 1.42;
+}
+
+/* Only in a narrow window: what stands beside "Needs you" there. */
+.tabs {
+  display: none;
+}
+
+.tab {
+  composes: ui soft cut from "../type.module.css";
+  flex: 1 1 auto;
+  padding: 5px 6px;
+  border-radius: 8px;
+}
+
+.tab:hover {
+  color: var(--text-main);
+}
+
+.tab[aria-pressed="true"] {
+  background: var(--bg-control);
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.heading {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.fold,
+.plain {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: 8px;
+}
+
+.plain {
+  display: none;
+}
+
+.fold:hover {
+  background: var(--bg-control);
+}
+
+.name {
+  composes: uiStrong main cut from "../type.module.css";
+}
+
+.count {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* What needs the user is counted in its colour, as in the sidebar. */
+.count[data-needs] {
+  color: var(--status-waiting);
+}
+
+.problems {
+  composes: meta from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  color: var(--status-danger);
+  font-variant-numeric: tabular-nums;
+}
+
+.problems:hover {
+  background: var(--bg-control);
+}
+
+.list {
+  composes: scrollFade from "../fade.module.css";
+  --fade-size: 20px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 4px 4px 20px;
+  overflow-y: auto;
+  scroll-padding-block: var(--fade-size);
+  scrollbar-width: none;
+}
+
+.empty {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+  padding: 4px 8px;
+}
+
+/* A group is one frame around what has the same reason, so that the reason is said once. */
+.group {
+  --between: var(--line-soft);
+  flex: none;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+/* Where somebody waits for the user. Not around what a problem stopped, or what goes on without their yes. */
+.group[data-is="now"],
+.group[data-is="you"],
+.group[data-is="answer"],
+.group[data-is="step"] {
+  border-color: var(--line-waiting);
+}
+
+.groupHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 5px 8px 3px;
+}
+
+/* As high as the first line of words beside it. */
+.groupMark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  height: 18px;
+}
+
+.groupName {
+  composes: meta soft from "../type.module.css";
+  min-width: 0;
+  font-weight: 500;
+}
+
+.groupCount {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.says {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+}
+
+/* Only words, because what it does is asked once more. */
+.takeOut {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  margin: 0 0 0 auto;
+  padding: 0;
+  border-radius: 4px;
+}
+
+.takeOut:hover {
+  color: var(--text-main);
+}
+
+.fold:focus-visible,
+.tab:focus-visible,
+.problems:focus-visible,
+.takeOut:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+/* Folded to its name, which runs down, as narrow as a mark needs. */
+@container board (min-width: 941px) {
+  .column[data-folded] {
+    flex: none;
+    width: 34px;
+  }
+
+  .column[data-folded] .list,
+  .column[data-folded] .problems {
+    display: none;
+  }
+
+  .column[data-folded] .head {
+    flex: 1;
+    align-items: stretch;
+    min-height: 0;
+    padding-bottom: 10px;
+  }
+
+  .column[data-folded] .fold {
+    width: 34px;
+    height: 100%;
+    padding: 8px 7px;
+    writing-mode: vertical-rl;
+  }
+}
+
+/* "Needs you", and one other column beside it. */
+@container board (max-width: 940px) {
+  .columns {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    row-gap: 0;
+  }
+
+  .column[data-column="needs"] {
+    grid-row: 1 / 3;
+  }
+
+  .column:not([data-column="needs"]) {
+    display: none;
+  }
+
+  .column[data-column][data-beside] {
+    display: flex;
+    grid-row: 2;
+    grid-column: 2;
+  }
+
+  .column[data-beside] .head,
+  .fold {
+    display: none;
+  }
+
+  .plain {
+    display: flex;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 2px;
+    min-width: 0;
+  }
+}
+
+/* Too narrow for two, like in a small window with larger letters: one below the other, in one list. */
+@container board (max-width: 560px) {
+  .columns {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .column,
+  .column[data-column="needs"] {
+    flex: none;
+  }
+
+  .list {
+    flex: none;
+    overflow: visible;
+    mask-image: none;
+    animation: none;
+  }
+}

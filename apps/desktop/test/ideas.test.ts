@@ -137,10 +137,10 @@ test('those that wait and those that were used, and words after what a composer 
   expect(after('y \n', 'x')).toBe('y\n\nx')
 })
 
-test('⇧⌘I keeps an idea, and ⌘I stays the Decision Box', () => {
+test('⇧⌘I keeps an idea, and ⌘I opens the Board', () => {
   const press = (shiftKey: boolean) => ({
     ...{ key: 'i', code: 'KeyI', metaKey: true, ctrlKey: false, altKey: false, shiftKey },
   })
   expect(shortcutOf(press(true), true)).toBe('idea')
-  expect(shortcutOf(press(false), true)).toBe('decisions')
+  expect(shortcutOf(press(false), true)).toBe('board')
 })

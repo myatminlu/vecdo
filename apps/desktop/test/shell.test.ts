@@ -67,7 +67,7 @@ const chat = (of: Workspace, title: string, status: Chat['status'], updatedAt: n
   ...{ context: null, continues: null },
 })
 
-test('a task is a workspace with its newest chat, and one that waits moves to the Decision Box', () => {
+test('a task is a workspace with its newest chat, and one that waits stands on the Board and in its project', () => {
   const [shop, docs] = [project('shop', 2), project('docs', 1)]
   const [coupons, login, upgrade, started, translate] = [shop, shop, shop, shop, docs].map(workspace)
   if (!coupons || !login || !upgrade || !started || !translate) throw new Error('Missing workspaces')
@@ -86,13 +86,14 @@ test('a task is a workspace with its newest chat, and one that waits moves to th
     'Upgrade Next.js',
     'Translate pages',
   ])
-  // A task that waits for the user leaves its project for the Decision Box, until it is answered. Newest first.
+  // What waits for the user is in one place for all projects, the newest first.
   const box = decisionBoxOf(tasks, chats, [])
   expect(box.map(({ task: { chat: waiting } }) => waiting.title)).toEqual(['Upgrade Next.js', 'Translate pages'])
+  // And it stays in its project too, which says how many of its tasks need the user, also while it is folded.
   const sidebar = sidebarProjects([docs, shop], tasks)
-  expect(sidebar.map(({ project, tasks, count }) => [project.name, tasks.map((t) => t.chat.title), count])).toEqual([
-    ['shop', ['Coupon codes', 'Fix the login test'], 3],
-    ['docs', [], 1],
+  expect(sidebar.map(({ project, tasks, needs }) => [project.name, tasks.map((t) => t.chat.title), needs])).toEqual([
+    ['shop', ['Upgrade Next.js', 'Coupon codes', 'Fix the login test'], 1],
+    ['docs', ['Translate pages'], 1],
   ])
 })
 
@@ -633,26 +634,26 @@ test('the tasks of the sidebar can go by day, by what they do, or in one list, o
       name,
       of.map(({ chat: c }) => c.title),
     ])
-  // The one that waits for the user is in the Decision Box.
   expect(shown({ group: 'date' })).toEqual([
-    ['Today', ['Coupons', 'Translate']],
+    ['Today', ['Coupons', 'Upgrade', 'Translate']],
     ['Yesterday', ['Login']],
     ['Dec 6', ['Archive']],
   ])
   expect(shown({ group: 'date', reversed: true })).toEqual([
     ['Dec 6', ['Archive']],
     ['Yesterday', ['Login']],
-    ['Today', ['Translate', 'Coupons']],
+    ['Today', ['Translate', 'Upgrade', 'Coupons']],
   ])
   // Sorted by when they were made, their days are those too.
   expect(shown({ group: 'date', sort: 'created' })).toEqual([
-    ['Today', ['Login']],
+    ['Today', ['Login', 'Upgrade']],
     ['Yesterday', ['Translate']],
     ['Dec 6', ['Archive']],
     ['Dec 1', ['Coupons']],
   ])
-  // What went wrong is first: it is the one that nobody goes on with.
+  // What needs the user is first, then what went wrong: nobody goes on with these.
   expect(shown({ group: 'status' })).toEqual([
+    ['Needs you', ['Upgrade']],
     ['Stopped by a problem', ['Login']],
     ['Working', ['Coupons']],
     ['Done', ['Translate']],
@@ -662,17 +663,19 @@ test('the tasks of the sidebar can go by day, by what they do, or in one list, o
   const soon = { since: now, before: 0, waitsFor: 'computer' as const }
   const going = tasks.map((one) => (one.chat.title === 'Login' ? { ...one, chat: { ...one.chat, lined: soon } } : one))
   expect(taskGroups(going, { ...DEFAULT_VIEW, group: 'status' }, now).map(({ name }) => name)).toEqual([
-    ...['Working', 'Goes on soon', 'Done', 'Stopped'],
+    ...['Needs you', 'Working', 'Goes on soon', 'Done', 'Stopped'],
   ])
-  expect(shown({ group: 'none', sort: 'name' })).toEqual([[null, ['Archive', 'Coupons', 'Login', 'Translate']]])
+  expect(shown({ group: 'none', sort: 'name' })).toEqual([
+    [null, ['Archive', 'Coupons', 'Login', 'Translate', 'Upgrade']],
+  ])
   expect(shown({ group: 'none', sort: 'name', reversed: true })).toEqual([
-    [null, ['Translate', 'Login', 'Coupons', 'Archive']],
+    [null, ['Upgrade', 'Translate', 'Login', 'Coupons', 'Archive']],
   ])
   // The own order is one of projects: tasks go by when they did something then.
   expect(shown({ group: 'none', sort: 'manual', reversed: true })).toEqual([
-    [null, ['Coupons', 'Translate', 'Login', 'Archive']],
+    [null, ['Coupons', 'Upgrade', 'Translate', 'Login', 'Archive']],
   ])
-  expect(shown({ group: 'none', projects: [docs.id] })).toEqual([[null, ['Translate']]])
+  expect(shown({ group: 'none', projects: [docs.id] })).toEqual([[null, ['Upgrade', 'Translate']]])
   expect(shown({ group: 'none', projects: [docs.id, shop.id] })).toEqual(shown({ group: 'none' }))
   expect(shown({ group: 'status', projects: ['nothing'] })).toEqual([])
   // Under their projects, a filter leaves only its projects, with all their tasks counted.

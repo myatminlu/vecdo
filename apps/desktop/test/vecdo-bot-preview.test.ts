@@ -14,13 +14,13 @@ import {
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
-import { BOARD, type BotPages, COMPUTER, closeTabs, tabOfPage } from '../src/renderer/bot/panel.ts'
+import { type BotPages, COMPUTER, closeTabs, TASKS, tabOfPage } from '../src/renderer/bot/panel.ts'
 import { NO_PAGES, openPage, showPage } from '../src/renderer/panel/pages.ts'
 import type { Voice } from '../src/renderer/voice/context.ts'
 import * as made from './voice-setup.ts'
 
 // What a task showed for its question is looked at on the page of Vecdo Bot like in the chat of the task, as the owner
-// asked on 2026-12-23: the page with Preview, which opens beside the chat as a tab after the board, and the pictures.
+// asked on 2026-12-23: the page with Preview, which opens beside the chat as a tab after the tasks, and the pictures.
 
 let Shell: typeof import('../src/renderer/shell/Shell.tsx').Shell
 
@@ -198,10 +198,10 @@ test('the question of a task has its page with Preview here too, which opens bes
   expect(holder.textContent).toContain(`${PAGE}Document · shown for this questionPreview`)
   expect(holder.textContent).toContain('Shown for this question')
   expect(tabs()).toEqual([])
-  expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).not.toBeNull()
+  expect(holder.querySelector('[aria-label="Tasks and Vecdo Bot"]')).not.toBeNull()
 
   await click('Preview')
-  expect(tabs()).toEqual(['Board', `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', `[${PAGE}]`])
   // From the chat that showed it: one that came from another project keeps its own page under a name that is taken.
   expect(of('artifact.read')).toEqual([{ projectId: shop.id, name: 'options', chatId: first.chat.id }])
   expect(holder.textContent).toContain('ဗီဗီ ပုံ')
@@ -213,35 +213,35 @@ test('the question of a task has its page with Preview here too, which opens bes
   expect(holder.textContent).toContain('Which logo?')
   expect(holder.textContent).not.toContain('Shown for this question')
   await click('Preview')
-  expect(tabs()).toEqual(['Board', PAGE, `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', PAGE, `[${PAGE}]`])
   expect(of('artifact.read').at(-1)).toEqual({ projectId: bakery.id, name: 'options', chatId: second.chat.id })
   expect(holder.textContent).toContain('မုန့်ပုံ')
 
   // The task showed a new version under the same name: opened again, the tab that is there has it.
   notes[bakery.id] = '# မုန့်ပုံ အသစ်'
   await click('Preview')
-  expect(tabs()).toEqual(['Board', PAGE, `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', PAGE, `[${PAGE}]`])
   expect(holder.textContent).toContain('မုန့်ပုံ အသစ်')
 
   // Without tabs it is the board alone again.
   await click(`Close ${PAGE}`)
   await click(`Close ${PAGE}`)
   expect(tabs()).toEqual([])
-  expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).not.toBeNull()
+  expect(holder.querySelector('[aria-label="Tasks and Vecdo Bot"]')).not.toBeNull()
 })
 
 test('a picture of a question opens beside the chat too, and what is opened is still there after another page', async () => {
   const { holder, find, click, tabs } = await shown()
   await click('Preview')
   await click('Preview One')
-  expect(tabs()).toEqual(['Board', PAGE, '[one.png]'])
+  expect(tabs()).toEqual(['Tasks', PAGE, '[one.png]'])
   await click('Ideas')
   expect(tabs()).toEqual([])
   await click('Vecdo Bot.')
-  expect(tabs()).toEqual(['Board', PAGE, '[one.png]'])
+  expect(tabs()).toEqual(['Tasks', PAGE, '[one.png]'])
   const board = holder.querySelector<HTMLButtonElement>('[role="tab"]')
   await act(async () => board?.click())
-  expect(tabs()).toEqual(['[Board]', PAGE, 'one.png'])
+  expect(tabs()).toEqual(['[Tasks]', PAGE, 'one.png'])
   // It is always the first tab, and never closes.
   expect(find('Close')).toBeUndefined()
 })
@@ -260,7 +260,7 @@ test('the tabs lie over the whole window and go back with Esc, and what comes in
   await press('Escape')
   expect(find('Back to the chat')).toBeUndefined()
   expect(holder.querySelector('[data-covered]')).toBeNull()
-  expect(tabs()).toEqual(['Board', `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', `[${PAGE}]`])
   // The key of the panel of a task does the same here, and nothing without tabs.
   const whole = { metaKey: true, shiftKey: true, code: 'Enter' }
   await press('Enter', whole)
@@ -276,9 +276,9 @@ test('in a narrow window the page lies over the chat, with a way back to the que
   room = 600
   const { holder, find, click, tabs } = await shown()
   // The chat comes first: the board is not over it before it is opened.
-  expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).toBeNull()
+  expect(holder.querySelector('[aria-label="Tasks and Vecdo Bot"]')).toBeNull()
   await click('Preview')
-  expect(tabs()).toEqual(['Board', `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', `[${PAGE}]`])
   expect(holder.querySelector('[data-covered] > [aria-hidden="true"]')).not.toBeNull()
   expect(find('Over the whole window')).toBeUndefined()
   await click('Back to the chat')
@@ -287,7 +287,7 @@ test('in a narrow window the page lies over the chat, with a way back to the que
   // Closing the last tab leaves nothing over the chat either.
   await click('Preview')
   await click(`Close ${PAGE}`)
-  expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).toBeNull()
+  expect(holder.querySelector('[aria-label="Tasks and Vecdo Bot"]')).toBeNull()
 })
 
 test('⌘L and ⌘↓ bring the chat back from under the tabs first, and then do what they do there', async () => {
@@ -380,5 +380,5 @@ test('tabs that close together leave the one shown, else the one whose menu it w
   })
   // The board shown stays shown.
   expect(closeTabs(showPage(pages, null), ['computer'], null).shown).toBeNull()
-  expect(BOARD).not.toMatch(/^(page|attachments?):/)
+  expect(TASKS).not.toMatch(/^(page|attachments?):/)
 })

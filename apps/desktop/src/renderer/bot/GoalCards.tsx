@@ -1,151 +1,104 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import type { BotGoal } from '@vecdo/protocol'
+import { useState } from 'react'
+import { Folded } from '../board/Folded.tsx'
+import { SideHead } from '../board/SideHead.tsx'
+import { useSideView } from '../board/side-view.ts'
+import { PullChip } from '../parts/Pull.tsx'
 import { useEveryMinute } from '../state/same.ts'
-import { showOpened } from '../task/at-end.ts'
-import { useGoalsOpen } from './aside-fold.ts'
-import { Chevron, GoalLine } from './GoalLine.tsx'
+import { GoalLine, GoalSign } from './GoalLine.tsx'
 import styles from './Goals.module.css'
 import {
   goalCount,
   goalRows,
+  goalsTone,
   goalTone,
-  type KnownBotGoal,
-  ONE_BY_ONE,
+  isGoalOver,
   pieces,
   STEP_WORDS,
+  stepIs,
   stepWhen,
   toLookAt,
   webPull,
 } from './goals.ts'
+import { openGoal, useGoalsOpen } from './goals-open.ts'
 
-/** Stands among the goals that are open for the list of all of them. */
-const ALL = 'all'
 /** So many steps show at once when their goal is opened. Of more, only what happens now until the user asks for all. */
 const FEW_STEPS = 6
 
 /**
- * The goals that Vecdo Bot works at, at the end of its chat, as the owner asked on 2026-12-26: each changes in its place
- * and adds nothing to the chat. What it says the engine knows itself, so it is as true while the bot sleeps, and costs
- * nothing. The text of a goal and its steps is the bot's: plain words, whatever stands in them.
- *
- * Each is a line until the user opens it, and many are one line together, as they asked on 2026-12-30: the cards took the
- * room of what they and the bot say to each other. What is open stays so, also when more goals come.
+ * The goals that Vecdo Bot works at, as the owner asked on 2026-12-26, in a part of their own beside its chat: since
+ * 2026-12-30 nothing of them stands in the chat, where they took the room of what the user and the bot say to each other.
+ * Folded it says how many go on and which of them to look at. Each is a line that changes in its place, opens to its steps
+ * and stays open. What it says the engine knows itself, so it is as true while the bot sleeps, and costs nothing. The text
+ * of a goal and its steps is the bot's: plain words, whatever stands in them.
  */
 export function GoalCards({
   goals,
-  onSize,
   onOpenTask,
-  onOpenLink,
+  onBoard,
+  boardHas = [],
 }: {
-  goals: readonly KnownBotGoal[]
-  /** They are higher or lower than before, by what happened or by what the user opened. */
-  onSize: () => void
+  goals: readonly BotGoal[]
   onOpenTask: (workspaceId: string) => void
-  onOpenLink: (url: string) => void
+  /** Shows only the tasks of a goal on the Board. It names a goal by its title. */
+  onBoard?: ((title: string) => void) | undefined
+  /** The goals that have tasks there (`goalsOf`). */
+  boardHas?: readonly string[]
 }) {
-  const [opened, setOpened] = useGoalsOpen()
+  const open = useSideView().open.includes('goals')
+  const opened = useGoalsOpen()
   /** Those of which all steps show. */
   const [listed, setListed] = useState<ReadonlySet<string>>(new Set())
-  const end = useRef<HTMLElement>(null)
-  const none = goals.length === 0
-  // biome-ignore lint/correctness/useExhaustiveDependencies: with the first goal they are there to look at
-  useLayoutEffect(() => {
-    if (!end.current) return
-    const watching = new ResizeObserver(onSize)
-    watching.observe(end.current)
-    return () => watching.disconnect()
-  }, [onSize, none])
-  // What the keys are on can go under the line for all of them, by a press or when more goals come. They go with it, and
-  // nothing that the user reads moves for that.
-  const keysOn = end.current?.contains(document.activeElement) ? document.activeElement : null
-  useLayoutEffect(() => {
-    if (keysOn && !keysOn.isConnected) end.current?.querySelector('button')?.focus({ preventScroll: true })
-  })
   useEveryMinute()
-  if (none) return null
+  if (goals.length === 0) return null
   const now = Date.now()
-  const many = goals.length > ONE_BY_ONE
-  const all = opened.has(ALL)
-  const shown = many && !all ? goals.filter((goal) => opened.has(goal.now.id)) : goals
-  const open = (id: string, is: boolean) => setOpened(changed(opened, id, is))
-  return (
-    <section ref={end} className={styles.end} aria-label={goals.length === 1 ? 'Goal' : 'Goals'}>
-      {many && (
-        <AllGoals
-          goals={goals}
-          open={all}
-          onOpen={(is) => {
-            // To fold them folds each of them too, so that one line is left.
-            setOpened(is ? changed(opened, ALL, true) : new Set())
-          }}
-          onOpened={() => end.current && showOpened(end.current)}
-        />
-      )}
-      {shown.map((goal) => {
-        const { id } = goal.now
-        return (
-          <GoalLine
-            key={id}
-            is={goalTone(goal)}
-            title={goal.title}
-            words={goalCount(goal)}
-            label={goal.title}
-            open={opened.has(id)}
-            onOpen={(is) => open(id, is)}
-            onOpened={(opened) => showOpened(opened, end.current ?? opened)}
-          >
-            <GoalCard
-              goal={goal}
-              now={now}
-              listed={listed.has(id)}
-              onList={() => setListed(changed(listed, id, !listed.has(id)))}
-              onOpenTask={onOpenTask}
-              onOpenLink={onOpenLink}
-            />
-          </GoalLine>
-        )
-      })}
-    </section>
-  )
-}
-
-const changed = (ids: ReadonlySet<string>, id: string, is: boolean): ReadonlySet<string> =>
-  is ? new Set(ids).add(id) : new Set([...ids].filter((one) => one !== id))
-
-/** Many goals as one line: how many there are, and how many of them the user should look at. */
-function AllGoals({
-  goals,
-  open,
-  onOpen,
-  onOpened,
-}: {
-  goals: readonly KnownBotGoal[]
-  open: boolean
-  onOpen: (open: boolean) => void
-  onOpened: () => void
-}) {
-  return (
-    <button
-      type="button"
-      className={styles.all}
-      aria-expanded={open}
-      data-shows
-      onClick={() => {
-        flushSync(() => onOpen(!open))
-        if (!open) onOpened()
-      }}
+  // An older engine gives a goal no id, and the bot can write the same words twice.
+  const all = goals.map((goal, place) => ({ goal, id: goal.now?.id ?? `${place} ${goal.title}` }))
+  const going = all.filter(({ goal }) => !isGoalOver(goal))
+  const over = all.filter(({ goal }) => isGoalOver(goal))
+  const line = ({ goal, id }: (typeof all)[number]) => (
+    <GoalLine
+      key={id}
+      is={goalTone(goal)}
+      title={goal.title}
+      words={goalCount(goal)}
+      label={goal.title}
+      open={opened.includes(id)}
+      onOpen={(is) => openGoal(id, is)}
     >
-      <span>
-        Goals · {goals.length}
+      <GoalCard
+        goal={goal}
+        now={now}
+        listed={listed.has(id)}
+        onList={() => setListed(new Set(listed.has(id) ? [...listed].filter((one) => one !== id) : [...listed, id]))}
+        onOpenTask={onOpenTask}
+        onBoard={onBoard && boardHas.includes(goal.title) ? () => onBoard(goal.title) : null}
+      />
+    </GoalLine>
+  )
+  return (
+    <section data-part="goals" aria-label="Goals">
+      <SideHead part="goals" mark={<GoalSign is={goalsTone(goals)} />} name="Goals">
+        {going.length > 0 && <span className={styles.number}>{going.length}</span>}
         {toLookAt(goals).map(({ is, text }) => (
-          <span key={is}>
-            {' · '}
-            <b data-is={is}>{text}</b>
+          <span key={is} className={styles.toLookAt} data-is={is}>
+            {text}
           </span>
         ))}
-      </span>
-      <Chevron />
-    </button>
+      </SideHead>
+      {open && (
+        <div className={styles.goals}>
+          {going.map(line)}
+          {over.length > 0 && going.length > 0 ? (
+            <Folded words={`${over.length} done`} title="What came of these stands in their reports, in the chat">
+              {over.map(line)}
+            </Folded>
+          ) : (
+            over.map(line)
+          )}
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -159,15 +112,16 @@ function GoalCard({
   listed,
   onList,
   onOpenTask,
-  onOpenLink,
+  onBoard,
 }: {
-  goal: KnownBotGoal
+  goal: BotGoal
   now: number
   /** All of its steps show, also when they are many. */
   listed: boolean
   onList: () => void
   onOpenTask: (workspaceId: string) => void
-  onOpenLink: (url: string) => void
+  /** Shows its tasks on the Board. `null`: it has none there. */
+  onBoard: (() => void) | null
 }) {
   const { steps } = goal
   const many = steps.length > FEW_STEPS
@@ -199,8 +153,8 @@ function GoalCard({
       )}
       {lists && steps.length > 0 && (
         <ol className={styles.list}>
-          {steps.map(({ text, task, now: step }, index) => {
-            const is = step?.is ?? 'open'
+          {steps.map(({ text, task, now: step, done }, index) => {
+            const is = stepIs({ now: step, done })
             const pull = webPull(step?.pull)
             const when = step ? stepWhen(step, now) : null
             const words = (
@@ -220,7 +174,6 @@ function GoalCard({
                     type="button"
                     className={styles.open}
                     title={`Open its task: ${task.project} · ${task.name}`}
-                    data-shows
                     onClick={() => onOpenTask(task.workspaceId)}
                   >
                     {words}
@@ -229,32 +182,28 @@ function GoalCard({
                   <div className={styles.open}>{words}</div>
                 )}
                 {pull && (
-                  <button
-                    type="button"
-                    className={styles.pull}
-                    title="Open its pull request on GitHub"
-                    data-copy="skip"
-                    onClick={() => onOpenLink(pull.url)}
-                  >
-                    #{pull.number}
-                  </button>
+                  <span className={styles.pull}>
+                    <PullChip url={pull.url} number={pull.number} />
+                  </span>
                 )}
               </li>
             )
           })}
         </ol>
       )}
-      {many && (
-        <button
-          type="button"
-          className={styles.more}
-          aria-expanded={listed}
-          data-copy="skip"
-          data-shows
-          onClick={onList}
-        >
-          {listed ? 'Hide the steps' : `Show all ${steps.length} steps`}
-        </button>
+      {(many || onBoard) && (
+        <div className={styles.ways}>
+          {many && (
+            <button type="button" className={styles.more} aria-expanded={listed} onClick={onList}>
+              {listed ? 'Hide the steps' : `Show all ${steps.length} steps`}
+            </button>
+          )}
+          {onBoard && (
+            <button type="button" className={styles.more} onClick={onBoard}>
+              See its tasks on the Board
+            </button>
+          )}
+        </div>
       )}
     </>
   )

@@ -39,6 +39,7 @@ import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
 import { putAllBack } from './doubles.ts'
+import { EndedPulls } from './ended-pulls.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
@@ -601,18 +602,27 @@ export async function startEngine(
   const settledAsks = new SettledAsks({
     ...{ store, github, repositoriesOf: (id) => pulls.repositories(id), pullsOf: (id) => pulls.of(id) },
   })
+  // What became of those that ended, for good, for the chats that still link to them.
+  const endedPulls = new EndedPulls({
+    ...{ store, github, pulls, origin: (id) => pulls.read(() => workspaces.originOfProject(id)) },
+  })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
-    ...{ pulls, looked: (now) => settledAsks.look(now), stateOf: (chat) => states.of(chat) },
+    ...{ pulls, stateOf: (chat) => states.of(chat) },
+    looked: async (now) => {
+      await settledAsks.look(now)
+      await endedPulls.look(now)
+    },
     github,
     goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // How each task stands, for all that shows it (task-states.ts).
   const states: TaskStates = new TaskStates({
-    ...{ store, pulls, stands: (turnId) => vecdoBot.stands(turnId), goesOn: (chatId) => goingOn.goesOn(chatId) },
+    ...{ store, pulls, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
+    goesOn: (chatId) => goingOn.goesOn(chatId),
     ...{ delays: options.states, now: options.vecdoBot?.now },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
@@ -1367,6 +1377,7 @@ export async function startEngine(
       vecdoBot.close()
       states.close()
       settledAsks.close()
+      endedPulls.close()
       const reading = pulls.close()
       wakes.close()
       moves.close()

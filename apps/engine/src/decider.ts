@@ -584,7 +584,7 @@ export class Decider {
   async #thinkNext(id: string, mode: DeciderMode, ended: Turn, job: Thinking, by: DeciderAgent): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
     // What the agent left to the user in its status, which the Decider names, so that the user can reply to it there.
-    // Only what asks them: a note under it is nothing to decide, here as in the Decision Box.
+    // Only what asks them: a note under it is nothing to decide, here as on the Board.
     const points = asksIn(ended.result).map(({ text }) => text)
     // What it answered already, so that the agent is not started again and again for the same.
     const earlier = mode === 'on' ? this.#answeredBefore(ended) : []

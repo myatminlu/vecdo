@@ -140,6 +140,7 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
+import type { EndedPull } from './ended-pulls.ts'
 import { isLeftToAgent } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
@@ -252,6 +253,8 @@ const BOT = 'vecdoBotState'
 /** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
 const AWAY = 'vecdoBotAway'
 const PULLS = 'vecdoBotPulls'
+/** The key of what became of the pull requests that ended, for whatever still links to them (ended-pulls.ts). */
+const ENDED_PULLS = 'endedPulls'
 /** The key of what the engine knows of the goals of Vecdo Bot and has told of them. */
 const GOALS = 'vecdoBotGoals'
 /** What the bot was told of what was left open, what the engine looks at after merges and releases, and what it waits for. */
@@ -857,6 +860,16 @@ export class Store {
 
   setPulls(pulls: KnownPulls): void {
     this.#keep(PULLS, pulls)
+  }
+
+  /** The pull requests that were merged or closed, by the task that made them. */
+  getEndedPulls(): Record<string, EndedPull[]> {
+    const value = this.#db.select().from(settings).where(eq(settings.key, ENDED_PULLS)).get()?.value
+    return (value as Record<string, EndedPull[]> | undefined) ?? {}
+  }
+
+  setEndedPulls(pulls: Record<string, readonly EndedPull[]>): void {
+    this.#keep(ENDED_PULLS, pulls)
   }
 
   /** The goals of Vecdo Bot as the engine knows them. `null`: it never looked at them yet. */
