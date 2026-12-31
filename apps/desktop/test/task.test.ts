@@ -444,7 +444,7 @@ test('a review that gave no answer, like at a limit or when it was stopped, did 
     {
       type: 'decision.asked',
       decisionId: 'd1',
-      title: 'This task has spent the $1 allowed with "Key". Spend up to $5 more?',
+      title: 'This task has spent the $1 allowed with the API key "Key". Spend up to $5 more?',
     },
     { type: 'decision.answered', decisionId: 'd1', answer: '1' },
     { type: 'review.finished', ok: true, findings: '' },

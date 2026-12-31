@@ -117,10 +117,10 @@ test('what was picked is a fact with its id beside the words, also with spaces, 
   expect(lines[0]).toBe(`- "@STF ဖုန်း App" is the project "${project.name}", id ${project.id}.`)
   // Two of one name are two logins, and the one that is not ticked stays closed although it was named.
   expect(lines[1]).toBe(
-    `- "@Myat (Codex)" is the login Myat (Codex), id ${codex}, 40% left. Your tasks may start on it now.`,
+    `- "@Myat (Codex)" is the account Myat (Codex), id ${codex}, 40% left. Your tasks may start on it now.`,
   )
   expect(lines[2]).toContain(
-    `is the login Myat (Claude), id ${claude}. Nothing of yours may start on it now: it is not ticked`,
+    `is the account Myat (Claude), id ${claude}. Nothing of yours may start on it now: it is not ticked`,
   )
   expect(lines[2]).toContain('That the owner named it changes nothing about that.')
   expect(lines[3]).toContain("It is the owner's own: you only see it.")
@@ -201,11 +201,11 @@ test('what is gone is said to be gone, and nothing else is taken for it', async 
     ),
   )
   const lines = picked(text)?.split('\n') ?? []
-  expect(lines.slice(0, 4).map((line) => /was a (\w+) that is not in Vecdo any more/.exec(line)?.[1])).toEqual([
-    'project',
-    'login',
-    'task',
-    'skill',
+  expect(lines.slice(0, 4).map((line) => /was (.+) that is not in Vecdo any more/.exec(line)?.[1])).toEqual([
+    'a project',
+    'an account or API key',
+    'a task',
+    'a skill',
   ])
   expect(lines[4]).toContain('Old one')
   expect(idOf('Spare')).toBe(spare)
@@ -232,7 +232,7 @@ test('it starts the task in the project, on the login and with the skill that we
     )
   // Its name alone is that of two: refused with both ids, never the first of them.
   const both = (await start({ login: 'Myat' })).said
-  expect(both).toContain('Several logins have this name')
+  expect(both).toContain('Several accounts have this name')
   expect(both).toContain(`Myat (Codex), id ${codex}`)
   expect(both).toContain(`Myat (Claude), id ${claude}`)
   expect((await start({ skills: ['unknown'] })).said).toContain('This project has no skill "unknown"')
@@ -275,7 +275,7 @@ test('a login that the owner lent is open when it is picked, and the card for on
   // The owner may have meant the other one of this name, so there is no card for the first of them.
   const both = await send(world, useUp, tool('ask_to_borrow', { login: 'Myat' }))
   expect(picked(both.text)).toContain('Nothing of yours may start on it now: it has 9% left')
-  expect(both.said).toContain('Several logins have this name')
+  expect(both.said).toContain('Several accounts have this name')
   expect(cards()).toEqual([])
   await send(world, useUp, tool('ask_to_borrow', { login: claude }))
   // And the card says which of them it is.

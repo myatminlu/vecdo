@@ -150,7 +150,7 @@ export function UsagePage({ state }: { state: EngineState }) {
           note={
             metric === 'time'
               ? 'Time agents worked, without waiting for you'
-              : 'Subscriptions estimated at API prices, and keys as charged'
+              : 'Subscriptions estimated at API prices, API keys as charged'
           }
           action={
             <span className={own.controls}>

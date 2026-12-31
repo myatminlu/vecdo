@@ -809,7 +809,7 @@ export class TaskTools {
       .map((account) => {
         const models = account.info?.models ?? []
         const standard = models.find((model) => model.isDefault) ?? models[0]
-        const kind = account.kind === 'key' ? 'API key, costs money' : 'login'
+        const kind = account.kind === 'key' ? 'API key, costs money' : 'account'
         const { left: percent, sure } = leftNow(account, standard?.id ?? null)
         const budget = leftOfBudget(account)
         const left = budget
@@ -821,7 +821,7 @@ export class TaskTools {
           ? ', paused by the user: nothing starts on it by itself, and you cannot start anything on it'
           : ''
         const names = models.map((model) => `${model.id}${model.isDefault ? ' (default)' : ''}`).join(', ')
-        return `- ${account.label} (id ${account.id}): ${FAMILY_NAMES[account.family]}, ${kind}${left}${paused}. Models: ${names || 'not known yet'}`
+        return `- ${account.label} (id ${account.id}): ${FAMILY_NAMES[account.family]} ${kind}${left}${paused}. Models: ${names || 'not known yet'}`
       })
       .join('\n')
   }
@@ -964,7 +964,7 @@ export class TaskTools {
       ? 'is an API key, which costs money, so only the user chooses it'
       : closedFor(account, model, botRules(this.#store))
     if (closed)
-      throw new Refused(`${account.label} ${closed}, and Vecdo Bot leads this task. Name another login, or none.`)
+      throw new Refused(`${account.label} ${closed}, and Vecdo Bot leads this task. Name another account, or none.`)
   }
 
   /** Whether an account is an API key that the user did not choose for the task that asks. */
