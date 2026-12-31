@@ -292,6 +292,94 @@ const PATHS_IN =
 const NAMES_HOME =
   /~|\bHOME(PATH)?\b|homedir|home_dir|expanduser|Path\.home|Dir\.home|user\.home|USERPROFILE|UserHomeDir|GetFolderPath|getpwuid/i
 
+/**
+ * What the name of a file or a folder has in it when it is of passwords, keys, sign-ins or settings: these anywhere, also
+ * where its words are written together or apart, like service-account and serviceaccount.
+ */
+const SAYS_SECRET = [
+  ...['secret', 'passw', 'passphrase', 'passcode', 'credential', 'token', 'cookie', 'oauth', 'vault', 'mnemonic'],
+  ...[
+    'privatekey',
+    'privkey',
+    'apikey',
+    'accesskey',
+    'signingkey',
+    'sshkey',
+    'ed25519',
+    'keystore',
+    'keychain',
+    'keyring',
+  ],
+  ...[
+    'serviceaccount',
+    'adminsdk',
+    'recoverycode',
+    'backupcode',
+    'seedphrase',
+    '2fa',
+    'webhook',
+    'databaseurl',
+    'dburl',
+  ],
+  ...['connectionstr', 'connstr', 'htpasswd', 'pgpass', 'netrc', 'npmrc', 'dotenv', 'storagestate', 'tfstate'],
+  ...['bashhistory', 'zshhistory', 'shellhistory', 'bitwarden', 'dashlane', 'authenticator'],
+  ...[
+    'စကားဝှက်',
+    'လျှို့ဝှက်',
+    'kennwort',
+    'contrase',
+    'motdepasse',
+    'wachtwoord',
+    'пароль',
+    '密码',
+    '密碼',
+    'パスワード',
+    '비밀번호',
+  ],
+]
+/** What only one of its words has in it, because two others beside each other may have it, like blog-index. */
+const IN_A_WORD = ['login', 'signin', 'session', 'config', 'setting', 'pwd', 'jwt']
+/** How one of its words ends, like rootkey, dbpass and awscreds, and the words that only end like that. */
+const AT_ITS_END = ['key', 'pass', 'cred', 'auth']
+const ENDS_BY_CHANCE = new Set([
+  ...['monkey', 'donkey', 'turkey', 'hockey', 'jockey', 'whiskey', 'hickey', 'lackey', 'sacred'],
+  ...['compass', 'bypass', 'overpass', 'underpass', 'surpass', 'encompass', 'trespass'],
+])
+/** Words that say it only alone. */
+const AS_A_WORD = new Set([
+  ...['rsa', 'dsa', 'ecdsa', 'ssh', 'gpg', 'pgp', 'pem', 'cert', 'certs', 'certificate', 'certificates', 'ssl', 'tls'],
+  ...['otp', 'totp', 'mfa', 'pin', 'dsn', 'sid', 'sa', 'salt', 'wallet', 'env', 'environ', 'environment'],
+  ...['conf', 'confs', 'cfg', 'cnf', 'ini', 'prefs', 'preferences', 'private', 'wallets', 'gnupg'],
+  ...['kubeconf', 'gitrc', 'pypirc', 'yarnrc', 'tfvars'],
+])
+
+/**
+ * Whether a name says itself that it is of passwords, keys, sign-ins or settings, by the words that Vecdo knows for them,
+ * like service-account, dbPasswords, creds or rootkey. One that says nothing of that may have them all the same.
+ */
+export function saysSecret(name: string): boolean {
+  const letters = [...name.normalize('NFC')]
+  const isSmall = (letter = '') => letter >= 'a' && letter <= 'z'
+  const isCapital = (letter = '') => letter >= 'A' && letter <= 'Z'
+  const isDigit = (letter: string) => letter >= '0' && letter <= '9'
+  let together = ''
+  const words = ['']
+  for (const [n, letter] of letters.entries()) {
+    const [before, after] = [letters[n - 1], letters[n + 1]]
+    const isLetter = isSmall(letter) || isCapital(letter)
+    // Signs like - and _ part words. So does a capital after a small letter, and the last one of several, as in RSAKey.
+    if (isLetter || isDigit(letter) || letter > '~') together += letter.toLowerCase()
+    if (!isLetter || (isCapital(letter) && (isSmall(before) || (isCapital(before) && isSmall(after))))) words.push('')
+    if (isLetter) words.push(`${words.pop()}${letter.toLowerCase()}`)
+  }
+  const says = (word: string) => {
+    const one = word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word
+    const ends = AT_ITS_END.some((end) => one.endsWith(end)) && !ENDS_BY_CHANCE.has(one)
+    return ends || AS_A_WORD.has(word) || IN_A_WORD.some((part) => word.includes(part))
+  }
+  return SAYS_SECRET.some((part) => together.includes(part)) || words.some(says)
+}
+
 /** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
 export function namesSecret(path: string): boolean {
   const normal = path.replaceAll('\\', '/').toLowerCase()

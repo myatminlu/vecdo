@@ -250,6 +250,10 @@ test('a place of git counts however its name is written, and whatever gives it',
     ],
   )
   expect(others.filter((line) => titlesIn(line).length === 0)).toEqual([])
+})
+
+notOnWindowsYet('a line that gives git no other place leaves a repository one that is thrown away', () => {
+  const own = `git -C ${demo} branch -D other`
   free([`export X=1; ${own}`, `set -euo pipefail; ${own}`, `GIT_AUTHOR_NAME=x ${own}`, `echo GIT; ${own}`])
   free(
     [

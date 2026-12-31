@@ -1177,6 +1177,15 @@ export function isDataFile(name: string): boolean {
   return ending === undefined ? itself !== name : DATA.test(ending)
 }
 
+/** The endings of what is counted of a file. */
+const SUMS = new Set(['md5', 'sha256', 'sha512'])
+/**
+ * Whether a file of this computer says by its name that it is a copy of data, which may go to a server by itself: one with
+ * only data, or what is counted of one. Not a text, a log or JSON, which may be anything, like a list of passwords.
+ */
+export const isDataName = (name: string): boolean =>
+  isDataFile(name) || SUMS.has(name.slice(name.lastIndexOf('.') + 1).toLowerCase())
+
 /** Whether a new file at a path of another computer is only data: in a place for copies, where nothing uses it. */
 export function isForData(path: string): boolean {
   const [, home, rest = ''] = /^(~|\$HOME|\$\{HOME\})?(\/[\w.+@:,=/-]+)$/.exec(path) ?? []
