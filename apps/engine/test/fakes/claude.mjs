@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
+import { askedFor, callHub, hubTools, skillsIn } from './agent-tools.mjs'
 import { signIn, signOut } from './sign-in.mjs'
 
 const home = process.env.CLAUDE_CONFIG_DIR
@@ -411,8 +411,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const content = message.message.content
   // Pictures come as blocks before the words.
   const said = Array.isArray(content) ? (content.find((block) => block.type === 'text')?.text ?? '') : content
-  // What is asked for stands behind what Vecdo tells the agent of work that the user had stopped.
-  const request = said.replace(/^\(Vecdo, the app: at [^)]*\)\n\n/, '')
+  const request = askedFor(said)
   const pictures = Array.isArray(content) ? content.filter((block) => block.type === 'image') : []
   current = message
   lifecycle(message, 'started')
