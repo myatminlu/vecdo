@@ -10,8 +10,8 @@ import { longestIn, partsOf, wordsIn } from '@/look/letters'
 const FONT = 'Noto Sans Myanmar'
 /** Of its letters so much stands above a line of 1.65 times their size. It is given to the text and taken from what follows. */
 const OVER = 0.315
-/** A path or an address that is wider than this may be broken, and a line with nothing else would stand somewhere else. */
-const LONG = 180
+/** A path or an address that is wider than its place is broken, and a line with nothing else would stand somewhere else. */
+const ROOM = 180
 /** How wide a letter is, for its size. */
 const WIDE = 0.55
 
@@ -55,8 +55,13 @@ function inTwoFonts(children: ReactNode, last: boolean): ReactNode[] {
 }
 
 /** Burmese words, also with others among them, and how their lines stand. */
-export function inBurmese(children: ReactNode, { fontSize, lineHeight }: Lines, style: StyleProp<TextStyle>) {
-  const isBroken = longestIn(joined(children)) * fontSize * WIDE > LONG
+export function inBurmese(
+  children: ReactNode,
+  { fontSize, lineHeight }: Lines,
+  style: StyleProp<TextStyle>,
+  room = ROOM,
+) {
+  const isBroken = longestIn(joined(children)) * fontSize * WIDE > room
   // Then each line is as high as its letters need, which is uneven but cuts nothing off.
   if (isBroken || StyleSheet.flatten(style)?.fontFamily !== undefined) return { children, lines: { fontSize } }
   const above = fontSize * OVER

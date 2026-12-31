@@ -409,6 +409,20 @@ describe('an idea', () => {
     )
     expect(ideaIn(demo, 'other')).toMatchObject({ usedAt: null, taskId: null })
   })
+  test('has all of its files, also when the user leaves the app while the phone opens them', async () => {
+    let leave = () => {}
+    const { safe, open } = memory(async () => leave())
+    const drawer = new Drawer(safe)
+    const photos = ['a', 'b', 'c'].map((id) => ({ id, name: `${id}.jpg`, uri: `file:///${id}`, picture: null }))
+    begin('14:30', drawer).demo.add(note('mine', 'Blue bags', photos))
+    await drawer.ideas()
+    const { demo } = begin('14:30', drawer)
+    leave = () => void drawer.tidy(() => urisIn([demo.now()]))
+    await expect.poll(() => urisIn([demo.now()])).toHaveLength(3)
+    // Once the last of them was tidied behind.
+    await drawer.ideas()
+    expect([...open]).toEqual(urisIn([demo.now()]))
+  })
   test('comes back to the user on another day, one after the other', () => {
     const { demo, now } = begin()
     const day = 24 * 60 * MINUTE

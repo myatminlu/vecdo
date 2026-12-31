@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { Alert, ScrollView, View } from 'react-native'
+import { ScrollView, View } from 'react-native'
 import { type FilesChange, setFiles, setUnsent, useUnsent } from '@/data/drafts'
 import type { Attached } from '@/data/world'
+import { tell } from '@/lock/question'
 import { BAR } from '@/look/bar-icons'
 import { SIDE, TOUCH, useLook } from '@/look/look'
 import { feel } from '@/phone/feel'
@@ -31,9 +32,9 @@ export function AddFiles({ files, onFiles }: FilesProps) {
       const why: string[] = []
       if (tooLarge.length > 0) why.push(t.files.tooLarge(tooLarge.join(', ')))
       if (tooMany > 0) why.push(t.files.tooMany(MOST_FILES))
-      if (why.length > 0) Alert.alert(t.files.notAll, why.join('\n\n'))
+      if (why.length > 0) tell(t.files.notAll, why.join('\n\n'))
     } catch {
-      Alert.alert(t.files.failed, t.files.failedWhy)
+      tell(t.files.failed, t.files.failedWhy)
     }
   }
   return (

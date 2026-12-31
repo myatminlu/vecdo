@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
-import { Alert, AppState } from 'react-native'
+import { AppState } from 'react-native'
+import { tell } from '@/lock/question'
 import { safe } from '@/phone/safe'
 import { WORDS } from '@/words/all'
 import { Drawer, type Unsent } from './drawer'
@@ -74,20 +75,22 @@ export function askAbout(words: string): void {
 
 export const drawer = new Drawer(safe, (lost) => {
   const { ideas } = WORDS[kept().language]
-  if (lost === 'idea') Alert.alert(ideas.lost, ideas.lostWhy)
-  else Alert.alert(ideas.filesLost, ideas.filesLostWhy(lost.join(', ')))
+  if (lost === 'idea') tell(ideas.lost, ideas.lostWhy)
+  else tell(ideas.filesLost, ideas.filesLostWhy(lost.join(', ')))
 })
 
 /** What the drawer has of each of `NOTES`, once it has said so. Only what is something else by then is written. */
 const held = new Map<string, Unsent>()
 
 /** What the user began to note is there again when the app comes back, however it was closed. */
-async function takeBegun(place: string) {
-  const begun = await drawer.begun(place).catch(() => null)
-  const wrote = unsentAt(place)
-  if (begun) setUnsent(place, both(begun, wrote))
-  // What could not be opened stays in the drawer until they write something new here.
-  held.set(place, isNothing(wrote) ? unsentAt(place) : (begun ?? NOTHING))
+function takeBegun(place: string) {
+  const take = (begun: Unsent | null) => {
+    const wrote = unsentAt(place)
+    if (begun) setUnsent(place, both(begun, wrote))
+    // What could not be opened stays in the drawer until they write something new here.
+    held.set(place, isNothing(wrote) ? unsentAt(place) : (begun ?? NOTHING))
+  }
+  drawer.begun(place, take).catch(() => take(null))
 }
 function keepBegun() {
   for (const [place, had] of held) {

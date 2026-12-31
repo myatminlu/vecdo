@@ -73,7 +73,8 @@ export function useStaysAtEnd() {
   useEffect(() => {
     if (!focused) return
     settle()
-    const last = setTimeout(settle, SETTLES)
+    // Not once the user has moved it, or it would jump away under their finger.
+    const last = setTimeout(() => moved.current.byHand || settle(), SETTLES)
     return () => clearTimeout(last)
   }, [focused, top, bottom])
   return {
