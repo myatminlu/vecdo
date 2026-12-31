@@ -276,7 +276,7 @@ test('files that are added keep their places, and those that the idea has stay',
     attachments: [{ id: 'a1', name: 'notes.txt', mediaType: 'text/plain', data }],
     chips: [{ at: 4, length: 9, attachment: 'a1' }],
   })
-  const { find, search, key, write } = open(played)
+  const { find, search, key, write, did } = open(played)
   await write('Also ')
   await act(async () => {
     pasteInto(box(), [new File(['two'], 'more.txt', { type: 'text/plain' })])
@@ -286,6 +286,9 @@ test('files that are added keep their places, and those that the idea has stay',
   await find()
   await search('notes')
   await key('Enter')
+  // Return held down a little longer is still the one that chose, and adds nothing yet.
+  await key('Enter', { repeat: true })
+  expect([did, played.texts()]).toEqual([[], ['See notes.txt']])
   await key('Escape')
   const idea = played.store.findIdea('i1') as Idea
   expect(idea.text).toBe('See notes.txt\n\nAlso more.txt')
