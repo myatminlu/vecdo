@@ -8,6 +8,7 @@ import type { AgentAdapter } from '../../engine/src/adapter.ts'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { startEngine } from '../../engine/src/engine.ts'
 import { connect, memorySecrets, temporaryFolder, temporaryRepository } from '../../engine/test/helpers.ts'
+import { updatedFrom } from '../../engine/test/older-database.ts'
 import { connectLogin } from '../src/renderer/accounts/connect.ts'
 import {
   accountOf,
@@ -97,6 +98,36 @@ test('the setup comes until it is finished, also after closing it with an accoun
   expect(needsSetup([account('claude')], open, false)).toBe(true)
   for (const accounts of [[], [mine]])
     for (const begun of [true, false]) expect(needsSetup(accounts, done, begun)).toBe(false)
+})
+
+/** A row of the database of 0.1.10, whose last migration this is. */
+const OF_0_1_10 = '20261226212102_own_branch'
+const DONE = "INSERT INTO setting (key, value) VALUES ('cliSetupDone', 'true');"
+const accountRow = (more: { kind?: 'key'; signedIn?: boolean; email?: string }) => {
+  const { kind = 'login', signedIn, email } = more
+  const info = signedIn !== undefined && { signedIn, email: null, plan: 'Max', models: [], limits: [] }
+  const values = [crypto.randomUUID(), 'claude', 'Mine', kind, info && JSON.stringify(info), email]
+  const words = values.map((one) => (one ? `'${one}'` : 'NULL')).join(', ')
+  return `INSERT INTO account (id, family, label, kind, info, email, created_at) VALUES (${words}, 1);`
+}
+
+test.each([
+  ['finished the setup of 0.1.10', DONE + accountRow({ signedIn: true })],
+  ['finished it, and is signed out now', DONE + accountRow({ signedIn: false })],
+  ['finished it, and removed every account since', DONE],
+  ['had Vecdo before it had a setup', accountRow({ signedIn: true })],
+  ['was signed in once, as only the address says', accountRow({ signedIn: false, email: 'me@example.com' })],
+  ['works with an API key alone', accountRow({ kind: 'key' })],
+])('who %s never gets the first launch with the update, as their own database says', (_, rows) => {
+  const store = updatedFrom(OF_0_1_10, rows)
+  expect(needsSetup(store.listAccounts(), store.getSettings(), false)).toBe(false)
+})
+
+test('who never got through the setup of 0.1.10 gets the new one', () => {
+  for (const rows of ['', accountRow({ signedIn: false })]) {
+    const store = updatedFrom(OF_0_1_10, rows)
+    expect(needsSetup(store.listAccounts(), store.getSettings(), false)).toBe(true)
+  }
 })
 
 test('projects come newest first, and the last one, those of the last week and those of Vecdo are ticked', () => {
