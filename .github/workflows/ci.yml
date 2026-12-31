@@ -27,10 +27,11 @@ jobs:
         # only when every check is: a test that cannot run there yet is marked with notOnWindowsYet
         # (apps/engine/test/helpers.ts).
         os: [ubuntu-latest]
-        # Windows runs its tests in three parts, on a machine each, and all else in each of them. Vitest gives every test
-        # file to exactly one part. More than half of the Windows runners are slow, and on those the tests of a big pull
-        # request were stopped after 90 minutes three times on 2026-12-27, with more than half of the files not begun. In
-        # two parts the first still took 53 to 87 minutes on 2026-12-31, because most of the slowest files were in it.
+        # Windows runs its tests in three parts, on a machine each, and all else in each of them. vitest.config.ts gives
+        # every test file to exactly one part, and spreads those that take long. More than half of the Windows runners are
+        # slow, and on those the tests of a big pull request were stopped after 90 minutes three times on 2026-12-27, with
+        # more than half of the files not begun. In two parts the first still took 53 to 87 minutes on 2026-12-31, because
+        # most of the slowest files were in it.
         include:
           - { os: windows-latest, part: 1/3 }
           - { os: windows-latest, part: 2/3 }
