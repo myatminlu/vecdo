@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { type Chat, type Decision, stateOf } from '@vecdo/protocol'
+import { type BotAside, type Chat, type Decision, stateOf, type VecdoBot } from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
 import { BESIDES, type BoardColumn, boardOf, DEFAULT_BOARD } from '../src/renderer/board/plan.ts'
 import { setBoardView } from '../src/renderer/board/view.ts'
+import { asideMeanwhile } from '../src/renderer/bot/plan.ts'
 import { boxOf, foldedBox } from '../src/renderer/shell/lead.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import {
@@ -193,6 +194,35 @@ test('what is put away in one is gone from the other, by the engine, so that it 
   expect(onBoard()).toEqual({ count: '1', tasks: ['Colours'] })
 })
 
+test('a double click puts away the one that it was for, and not the next one, which comes into its place', async () => {
+  const titles = ['Footer', 'Prices', 'Letters', 'Colours', 'Sign-in']
+  const { engine, box, press, decisionBox, column, all, holder } = await open(
+    titles.map((title, n) => ends(`t${n}`, title, 'Which one?', { updatedAt: NOW - n * HOUR })),
+  )
+  const dropped = () =>
+    engine.asked.filter(({ method }) => method === 'bot.dropLeft').map(({ params }) => params.chatId)
+  /** Two quick presses at one place, each on what stands there by then, as the system counts them. */
+  const twice = async (label: string, within: ParentNode | null, counts = [1, 2]) => {
+    for (const detail of counts) {
+      const [first] = all(`button[aria-label^="${label}"]`, within)
+      await act(async () => first?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail })))
+      await settle()
+    }
+  }
+  await press('Board')
+  await twice('Take ', decisionBox())
+  expect(dropped()).toEqual(['t0'])
+  await twice('Take ', column())
+  expect(dropped()).toEqual(['t0', 't1'])
+  await press('Open')
+  await twice('Put away ', holder.querySelector('main'))
+  expect(dropped()).toEqual(['t0', 't1', 't2'])
+  expect(box()).toEqual({ count: '2', tasks: ['Colours', 'Sign-in'] })
+  // The keys are not counted: each press of theirs is one by itself.
+  await twice('Put away ', holder.querySelector('main'), [0, 0])
+  expect(dropped()).toEqual(['t0', 't1', 't2', 't3', 't4'])
+})
+
 test('what Vecdo Bot looks at first is in neither, and in both once it is the user who has to answer', async () => {
   const theirs = waits('a', 'Colours')
   // As the engine says it meanwhile.
@@ -294,16 +324,25 @@ function worldOf(seed: number): Task[] {
   })
 }
 
-/** The tasks of the column that are in its number: what a problem stopped stands there too, and is not one of them. */
+/** The tasks of the column that are in its number: what a problem stopped and what is set aside stands there too, and is not. */
 const counted = ({ groups, older }: BoardColumn): string[] => [
   ...groups.filter(({ is }) => !BESIDES.includes(is)).flatMap(({ cards }) => cards.map(({ id }) => id)),
-  ...older.filter(({ task }) => stateOf(task.chat).is !== 'problem').map(({ id }) => id),
+  ...older.filter(({ task, aside }) => !aside && stateOf(task.chat).is !== 'problem').map(({ id }) => id),
 ]
 const allOf = ({ groups, older }: BoardColumn): string[] =>
   [...groups.flatMap(({ cards }) => cards), ...older].map(({ id }) => id)
+/** A step that is set aside for the user in a task, whatever that task does meanwhile. */
+const stepIn = ({ workspace, chat }: Task, n: number): BotAside => ({
+  ...{ decisionId: `step-${n}`, workspaceId: workspace.id, chatId: chat.id, name: chat.title, project: project.name },
+  ...{ category: 'push', title: 'Push to the server?', detail: 'git push', about: null, also: [], consequence: null },
+  // One of more than a week ago is folded on the Board, and still one of them.
+  ...{ why: null, times: 1, at: NOW - n * 2 * DAY },
+})
 
 test('whatever tasks there are, the two have the same ones, and none of these stands anywhere else on the Board', () => {
   let most = 0
+  /** Tasks with a step that ask as well, and stand in the box only by their main chat. */
+  let under = 0
   for (let seed = 0; seed < 400; seed++) {
     const tasks = worldOf(seed)
     const chats = tasks.map(({ chat }) => chat)
@@ -315,9 +354,16 @@ test('whatever tasks there are, the two have the same ones, and none of these st
     const { open: shown, older } = foldedBox(box)
     expect(shown.length + older.length, `folded, seed ${seed}`).toBe(box.length)
 
-    const board = boardOf({ tasks, box })
+    const having = tasks.filter((_, n) => (seed + n) % 3 === 0)
+    const aside = having.map(stepIn)
+    const board = boardOf({ tasks, box, aside })
     const [needs, ...others] = board.columns as [BoardColumn, ...BoardColumn[]]
     expect([needs.count, board.needs], `the numbers, seed ${seed}`).toEqual([box.length, box.length])
+    const [steps, own] = [counted(needs), allOf(needs)].map((ids) => ids.filter((id) => id.startsWith('step-')))
+    expect(steps, `a step in the number, seed ${seed}`).toEqual([])
+    // What stands beside the number of the box is what the Board has below its own.
+    expect(asideMeanwhile({ board: { aside } } as unknown as VecdoBot, box), `aside, seed ${seed}`).toBe(own?.length)
+    under += having.filter(({ workspace, chat }) => chat.status === 'waiting' && !inBox.includes(workspace.id)).length
     expect(counted(needs).toSorted(), `the tasks, seed ${seed}`).toEqual(inBox)
     const elsewhere = new Set([...others.flatMap(allOf), ...allOf(needs).filter((id) => !counted(needs).includes(id))])
     expect(
@@ -333,4 +379,5 @@ test('whatever tasks there are, the two have the same ones, and none of these st
   }
   // It proves nothing where nothing needs anybody.
   expect(most).toBeGreaterThan(6)
+  expect(under).toBeGreaterThan(20)
 })

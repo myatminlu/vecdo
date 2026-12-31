@@ -9,6 +9,12 @@ const SAME_PX = 2
 /** Where nothing is drawn, like in most tests, what is there is seen at once, and nothing moves by itself. */
 const draws = () => 'elementFromPoint' in document
 
+/**
+ * The second half of a double click: the first half took a row away, and the one that came into its place is not meant. That
+ * is enough where a press lets nothing happen, like to put a question away. Where one does, `useMeant` looks at more.
+ */
+export const isSecondHalf = (event: { detail: number }): boolean => event.detail > 1
+
 /** Where a button stands, what of it is in sight, and since when the user sees it so. */
 interface Place {
   sides: number[]

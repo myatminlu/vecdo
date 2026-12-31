@@ -1,5 +1,6 @@
 import { ago, atTime, type Project, stateOf } from '@vecdo/protocol'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { isSecondHalf } from '../parts/useMeant.ts'
 import type { BoxEntry } from '../shell/lead.ts'
 import styles from './DecisionsPage.module.css'
 
@@ -59,7 +60,9 @@ export function NeedsYou({
                   className={styles.remove}
                   title="Take it out of the Decision Box. It stays in the chat."
                   aria-label={`Put away what ${chat.title} asks`}
-                  onClick={() => onPutAway(chat.id, asked.at)}
+                  onClick={(event) => {
+                    if (!isSecondHalf(event)) onPutAway(chat.id, asked.at)
+                  }}
                 >
                   Put away
                 </button>

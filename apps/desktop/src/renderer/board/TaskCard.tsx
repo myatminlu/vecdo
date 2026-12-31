@@ -6,6 +6,7 @@ import { PullTag } from '../parts/Pull.tsx'
 import { Dot, Icon } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf } from '../parts/task-marks.ts'
+import { isSecondHalf } from '../parts/useMeant.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { cardBeside } from './keys.ts'
 import { type BoardCard, cardWords, choicesOf, sinceWords } from './plan.ts'
@@ -126,6 +127,7 @@ export function CardButtons({
           title="Take it out of “Needs you”. It stays in the chat."
           aria-label={`Take ${title} out of “Needs you”`}
           onClick={(event) => {
+            if (isSecondHalf(event)) return
             // This card goes, and with it what has the keyboard.
             cardBeside(event.currentTarget)?.focus()
             onPutAway()

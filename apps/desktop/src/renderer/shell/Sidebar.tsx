@@ -36,6 +36,7 @@ import { AccountTile, accountColour, Icon, projectIcon } from '../parts/parts.ts
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
+import { isSecondHalf } from '../parts/useMeant.ts'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
 import { type BoxEntry, boxOf, familyQuestions, foldedBox, type Member } from './lead.ts'
 import { MarkOrCheck, NotListedContext } from './Pause.tsx'
@@ -327,7 +328,9 @@ export const Sidebar = memo(function Sidebar({
             className={styles.aside}
             title="Take it out of the Decision Box. It stays in the chat."
             aria-label={`Take ${chat.title} out of the Decision Box`}
-            onClick={() => onPutAway(chat.id, asked.at)}
+            onClick={(event) => {
+              if (!isSecondHalf(event)) onPutAway(chat.id, asked.at)
+            }}
           >
             <Icon src={iconClose} size={12} />
           </button>

@@ -22,7 +22,6 @@ import {
   PERMISSION,
   type Project,
   type Settings,
-  stateOf,
   taskIs,
   unaskedTasks,
   unguardedWords,
@@ -36,6 +35,7 @@ import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import { type MarkIs, markOfState, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
+import type { BoxEntry } from '../shell/lead.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
@@ -291,12 +291,13 @@ export function haltedWords(
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
 
 /**
- * How much is set aside for the user in tasks that go on meanwhile. A task that has ended and only waits for their yes
- * needs them, so it stands in the Decision Box itself.
+ * How much is set aside for the user in tasks that go on meanwhile, as many as on the Board (board/plan.ts). A task that has
+ * ended and only waits for their yes stands in the Decision Box itself. One that waits for an answer under its main chat does
+ * not: only that main chat does, and it says nothing of the step.
  */
-export function asideMeanwhile(bot: VecdoBot | null, chats: readonly Chat[]): number {
-  const needs = new Set(chats.flatMap((chat) => (stateOf(chat).is === 'needs' ? [chat.id] : [])))
-  return (listedAside(bot) ?? []).filter(({ chatId }) => !needs.has(chatId)).length
+export function asideMeanwhile(bot: VecdoBot | null, box: readonly BoxEntry[]): number {
+  const there = new Set(box.map(({ task }) => task.workspace.id))
+  return (listedAside(bot) ?? []).filter(({ workspaceId }) => !there.has(workspaceId)).length
 }
 
 /**
