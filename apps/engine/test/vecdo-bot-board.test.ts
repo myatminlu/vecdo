@@ -223,6 +223,18 @@ test('the rules of the bot are short, the same each time, and have those of the 
   )
 })
 
+test('while the owner is not asked, the bot reads which merges of its tasks stay theirs however green they are', () => {
+  const rules = { all: '', style: '', likes: [], answers: true }
+  const text = botInstructions({ ...rules, unasked: true })
+  // On 2026-12-30 it took such a no for a mistake, twice, and had the task ask again: what checks a pull request was
+  // changed in it, and its repository had a deploy key.
+  expect(text).toContain(
+    "One that changes what its checks run, like a script or the settings of a linter, stays the owner's",
+  )
+  expect(text).toContain('where Vecdo cannot tell what goes live, like one with a deploy key or a webhook')
+  expect(botInstructions(rules)).not.toContain('a deploy key')
+})
+
 test('the bot reads what is left of each API key that the user ticked, and that only their words choose one', () => {
   expect(authorityText(board(), null)).not.toContain('API key')
   const key = { accountId: 'k', label: 'Work', family: 'claude' as const, left: 12.4, budget: 20, closed: null }

@@ -78,6 +78,9 @@ const PARTS = '\uE005'
 const CLOSES = '\uE006'
 const DOT = '\uE007'
 const BRACES: Record<string, string> = { '{': OPENS, ',': PARTS, '}': CLOSES, '.': DOT }
+/** The text has a $ or `, which a shell of sh expands outside single quotes. */
+const mayExpand = (text: string) =>
+  text.length === 1 ? text === '$' || text === '`' : text.includes('$') || text.includes('`')
 /** Text whose $ and ` the shell leaves as they are, with its marks. */
 export const asText = (text: string) => text.replace(/[$`]/g, `${AS_TEXT}$&`)
 
@@ -89,6 +92,12 @@ export const HOME_WORD = /\$(?:HOME(?!\w)|\{HOME\})/g
  * which Codex, Antigravity and the PowerShell tool of Claude Code write there, and cmd.
  */
 export type Dialect = 'sh' | 'powershell' | 'cmd'
+
+/** A command line, or a script, with the shell that reads it: one of them may run a script of another. */
+export interface ShellText {
+  text: string
+  dialect: Dialect
+}
 
 /**
  * Finds the program calls in a command line. Quoted text and the content of files that are written stay what they
@@ -278,11 +287,12 @@ function readSh(text: string, outer?: LineParts): Call[] {
       if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
       if (redirect === 'out') call.outputs = [...(call.outputs ?? []), word]
       if (redirect === 'out' && appending) call.appends = [...(call.appends ?? []), word]
-      if (/[$`]/.test(word)) {
+      const expands = mayExpand(word)
+      if (expands) {
         call.literal ??= new Map()
         call.literal.set(word, !expanding && call.literal.get(word) !== false)
       }
-      if (/[$`*?[{]/.test(word)) {
+      if (expands || /[*?[{]/.test(word)) {
         call.marked ??= new Map()
         const before = call.marked.get(word)
         call.marked.set(word, before === undefined || before === marked ? marked : null)
@@ -348,11 +358,13 @@ function readSh(text: string, outer?: LineParts): Call[] {
   }
   /** The text added last came from quotes or after a \, where the name of a variable before it ends. */
   let quoted = false
+  /** The word so far ends with a $. Asked at each sign, so nobody looks through all of a long word for that. */
+  let endsInDollar = false
   /** The word so far has a $ or ` that the shell expands, see `Call.literal`. */
   let expanding = false
   /** `marks`: the same with what stands before its letters in `Call.marked`, and `braces`, with those of `BRACES`. */
   const add = (more: string, fromQuotes = false, marks = asText(more), braces = more) => {
-    if (!fromQuotes && /[$`]/.test(more)) expanding = true
+    if (!fromQuotes && mayExpand(more)) expanding = true
     // The name of a variable ends where quotes or a \ start or end, like f of "$f"test, $f'test' or $f\x, which the shell
     // reads as ${f}test, as the review of c8796fd found scripts/"$f"test.sh read as $ftest, one never tried as empty.
     if (word !== null && (fromQuotes || quoted) && /^\w/.test(more)) {
@@ -360,13 +372,14 @@ function readSh(text: string, outer?: LineParts): Call[] {
       marked = marked.replace(/(?<!\uE003)\$([A-Za-z_]\w*)$/, '$${$1}')
       braced = braced.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
     }
+    if (more !== '' || word === null) endsInDollar = more.endsWith('$')
     word = (word ?? '') + more
     marked += marks
     braced += braces
     quoted = fromQuotes
   }
   /** The word so far ends with a $, like $$ before '…', the number of the shell. */
-  const afterDollar = () => word?.endsWith('$') === true
+  const afterDollar = () => word !== null && endsInDollar
 
   for (let i = 0; i < text.length; i++) {
     const c = text.charAt(i)
@@ -397,7 +410,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
       const marks = inside.replace(/\\(["\\$`])/g, (_, letter: string) => asText(letter))
       add(inside.replace(/\\(["\\$`])/g, '$1'), true, marks)
       i = end
-    } else if (RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
+    } else if (c === '$' && next === '{' && RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
       throw new UnreadableLine('The line runs commands in the braces after a $.')
     } else if (c === '$' && !afterDollar() && ofZsh(text, i)) {
       // ${=NAME} and the like, whose ( and = are no words of the line.
@@ -538,13 +551,13 @@ function readSh(text: string, outer?: LineParts): Call[] {
       endCall()
       parts.next(c)
       isBody = false
-    } else if (/\s/.test(c)) {
+    } else if (c === ' ' || /\s/.test(c)) {
       endWord()
     } else {
-      const spreads = /[*?[]/.test(c) || (c === '{' && next !== '}')
+      const spreads = c === '*' || c === '?' || c === '[' || (c === '{' && next !== '}')
       const isOfDollar = ofDollar > 0 || (c === '{' && afterDollar())
       if (isOfDollar && (c === '{' || c === '}')) ofDollar += c === '{' ? 1 : -1
-      const marks = spreads ? SPREADS + c : /[$`]/.test(c) ? SPLITS + c : c
+      const marks = spreads ? SPREADS + c : c === '$' || c === '`' ? SPLITS + c : c
       add(c, false, marks, isOfDollar ? c : (BRACES[c] ?? c))
     }
   }
@@ -878,22 +891,37 @@ function endOfHeredoc(text: string, start: number, end: string, tabs: boolean): 
 
 function substitutionsIn(text: string): string[] {
   const found: string[] = []
+  withSubstitutions(text, (inside) => {
+    found.push(inside)
+    return ''
+  })
+  return found
+}
+
+/** A text with what `make` gives in the place of each $( … ) and ` … ` in it, as the shell finds them there. */
+export function withSubstitutions(text: string, make: (inside: string) => string): string {
+  if (!/[$`]/.test(text)) return text
+  let made = ''
+  let from = 0
   for (let i = 0; i < text.length; i++) {
+    const isNew = text[i] === '$' && text[i + 1] === '('
     if (text[i] === '\\') i++
-    else if (RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
+    else if (text[i] === '$' && RUNS_IN_BRACES.test(text.slice(i, i + 3))) {
       throw new UnreadableLine('The line runs commands in the braces after a $.')
-    } else if (text[i] === '$' && text[i + 1] === '(') {
-      const count = text[i - 1] === '$' ? null : countAt(text, i, callsInSh)
-      const end = count ? i + count.length - 1 : endOfParentheses(text, i + 1)
-      found.push(...(count?.runs ?? [text.slice(i + 2, end)]))
+    } else if (isNew || text[i] === '`') {
+      const count = isNew && text[i - 1] !== '$' ? countAt(text, i, callsInSh) : null
+      const end = count ? i + count.length - 1 : isNew ? endOfParentheses(text, i + 1) : endOfBackticks(text, i)
+      made += text.slice(from, i)
+      // A sum stays as it stands, because only the shell knows what comes out of it, but what runs in it is given too.
+      if (count) {
+        for (const run of count.runs) make(run)
+        made += text.slice(i, end + 1)
+      } else made += make(isNew ? text.slice(i + 2, end) : inBackticks(text.slice(i + 1, end)))
       i = end
-    } else if (text[i] === '`') {
-      const end = endOfBackticks(text, i)
-      found.push(inBackticks(text.slice(i + 1, end)))
-      i = end
+      from = end + 1
     }
   }
-  return found
+  return made + text.slice(from)
 }
 
 /** Codex wraps every command in a shell. The user wants to see the command. */

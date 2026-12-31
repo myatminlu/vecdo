@@ -196,11 +196,13 @@ test('its own branch is the one its worktree is on, unless others work on it too
       title: 'Push its own branch?',
       own: true,
       rule: 'git push of its own branch',
+      itself: { command, texts: [command] },
     })
   expect(push('git push origin main')).toEqual({
     category: 'push',
     title: 'Push to the server?',
     rule: 'git push to main',
+    itself: { command: 'git push origin main', texts: ['git push origin main'] },
   })
   expect(push('git push origin feat/T-1-login main')?.own).toBeUndefined()
   expect(push('git push --tags')?.own).toBeUndefined()
@@ -224,6 +226,7 @@ test('its own branch is the one its worktree is on, unless others work on it too
     category: 'push',
     title: 'Merge the pull request?',
     rule: 'gh pr merge',
+    itself: { command: 'gh pr merge 1 --squash', texts: ['gh pr merge 1 --squash'] },
   })
 })
 
@@ -495,6 +498,7 @@ test('a merge or a close that also deletes the branch of the pull request is ask
     expect(concernOf(command, '/'), command).toEqual({
       ...{ category: 'push', title: 'Merge the pull request?' },
       rule: 'gh pr merge',
+      itself: { command, texts: [command] },
     })
   }
   for (const command of ['gh pr close 3', 'gh pr close 3 -c "A duplicate"', 'gh pr close 3 -cdone']) {
@@ -636,6 +640,7 @@ test('the repository that -R names before the verb of gh hides neither the verb 
     expect(concernOf(command, '/'), command).toEqual({
       ...{ category: 'push', title: 'Merge the pull request?' },
       rule: 'gh pr merge',
+      itself: { command, texts: [command] },
     })
   }
   expect(concernOf('gh pr -R owner/shop merge 3 --admin', '/')?.rule).toBe('gh pr merge --admin')

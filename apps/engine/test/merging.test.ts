@@ -349,6 +349,39 @@ test('without the switch the Decider is not told it may merge, and the engine me
   )
 })
 
+test('what the user keeps for themselves the Decider leaves to them, however green and sure it is', async () => {
+  const { client, say, thought, merges, told, runs } = await setup()
+  await client.request('settings.set', { fullAccess: { merge: 'all' } })
+  await say('Build the login API')
+  const run = await thought()
+  expect(run.merge ?? null).toBeNull()
+  expect((await runs())[0]?.items?.[0]).toMatchObject({
+    ...{ topic: 'merge', leftToUser: 'You keep merging into the main branch for yourself, in every project.' },
+  })
+  expect(merges()).toEqual([])
+  expect(told.find(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)?.text).not.toContain(
+    'The user allowed you to merge the pull request of this task',
+  )
+})
+
+test('a merge that the user keeps for themselves while it waits for GitHub is not done', async () => {
+  const { client, say, thought, merges, changePlan, events } = await setup({
+    plan: { checkRuns: [{ id: 1, name: 'check', status: 'in_progress', app: { slug: 'github-actions' } }] },
+    waitMs: 20_000,
+  })
+  await say('Build the login API')
+  const isWaiting = () => stepOf(cards(events).at(-1), 'github')?.state === 'running'
+  await vi.waitFor(() => expect(isWaiting()).toBe(true), { timeout: THOUGHT_MS })
+  await client.request('settings.set', { fullAccess: { merge: 'all' } })
+  changePlan({
+    checkRuns: [{ id: 1, name: 'check', status: 'completed', conclusion: 'success', app: { slug: 'github-actions' } }],
+  })
+  expect((await thought()).merge).toMatchObject({
+    ...{ state: 'left', why: expect.stringContaining('You keep merging into the main branch for yourself') },
+  })
+  expect(merges()).toEqual([])
+})
+
 test('a check that ran and failed on GitHub is never merged: the user decides, with what GitHub said', async () => {
   const { say, thought, merges, events } = await setup({
     plan: {

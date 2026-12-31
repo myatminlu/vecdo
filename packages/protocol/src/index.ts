@@ -5,9 +5,11 @@ import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
+import { FullAccess } from './full-access.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
+import { DidStep, DoneBy, LeftStep } from './left-out.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 import { PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
@@ -87,6 +89,11 @@ export const Quote = z.object({
   part: z.boolean().optional(),
   /** It was longer than `MOST_QUOTED`. */
   cut: z.boolean().optional(),
+  /**
+   * It is what Vecdo showed the user there as left out (left-out.ts), or one step of it: those that a yes to it gets
+   * done, by their ids. Not there where nobody can tell which of them the selected words are.
+   */
+  steps: z.array(Id).optional(),
 })
 export type Quote = z.infer<typeof Quote>
 
@@ -371,8 +378,12 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
   // why the task did not go on with another login when its account was paused, or why it does not go on after a limit, or
-  // that the user paused it themselves before it did. It is said once, and the task then waits for the user. `service`:
-  // how it is with the Docker that the work waits for, for a client that shows that by an icon and a few words.
+  // that the user paused it themselves before it did. It is said once, and the task then waits for the user. `steps`: what
+  // was left out with full permission, each with its real command, why, and what gets it done (`LeftStep`). `asks`: those
+  // of them that a yes of the user in this chat lets go on, by the ids of their questions: what they answer here counts
+  // for exactly these. `did`: what went on because they asked for it, as the engine saw it itself (`DidStep`).
+  // `service`: how it is with the Docker that the work waits for, for a client that shows that by an icon and a few
+  // words.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -380,6 +391,9 @@ export const AgentEvent = z.discriminatedUnion('type', [
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
     stays: z.literal(true).optional().catch(undefined),
+    steps: z.array(LeftStep).optional().catch(undefined),
+    asks: z.array(Id).optional().catch(undefined),
+    did: z.array(DidStep).optional().catch(undefined),
     service: ServiceNote.optional().catch(undefined),
     // What the answer before it asked and does not wait for the user any more, each in its words: the pull request that it
     // was about is over, as GitHub says, or they put it away. Only the engine writes it, by what it measured itself.
@@ -794,6 +808,18 @@ export type AppAsk = z.infer<typeof AppAsk>
 /** A chat that got another title, see `tasks.renamed`. */
 const Renamed = z.object({ chatId: Id, from: z.string(), to: z.string() })
 
+/**
+ * A message of the user in the chat of Vecdo Bot that it passes on to a task with one of its own, by where it stands. What
+ * they wrote there counts in that task as if they had written it there: the engine reads it at its place itself, so the
+ * bot can only point to it, and nothing that the bot writes becomes a word of theirs. `at` and `text`, its beginning
+ * without secrets, are only to show it. `to`: what of an agent it answers, like the question of a card, which is not theirs.
+ */
+export const PassedOn = z.object({
+  ...{ chatId: Id, seq: z.int(), at: z.int(), text: z.string() },
+  to: z.string().optional(),
+})
+export type PassedOn = z.infer<typeof PassedOn>
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -825,6 +851,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
     byBot: z.boolean().optional(),
+    /** With `byBot`: the messages of the user that it passes on with it. */
+    passes: z.array(PassedOn).optional().catch(undefined),
     /**
      * What the user said to Talk (`voice.start`), as Google heard it. `byTask` is set then too, because a word of it may be
      * wrong: nothing takes it for words that the user wrote.
@@ -923,8 +951,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     by: PassedBy,
     unread: z.literal(true).optional(),
     backupId: Id.nullable().optional(),
-    /** The words of the user that asked for it, of `words`. */
+    /** The words of the user that asked for it, of `words`, and what of an agent these answer (`SaidSo`). */
     words: z.string().optional(),
+    wordsTo: z.string().optional(),
   }),
   /**
    * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, or whole projects, so the engine shows a
@@ -1027,6 +1056,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task, see `turn.started`. */
     byBot: z.boolean().optional(),
+    passes: z.array(PassedOn).optional().catch(undefined),
     /** What the user said to Talk, see `turn.started`. */
     byVoice: z.boolean().optional(),
     /** Written by Vecdo, with what the user lets the task do. `byTask` is set then too: these are not their words. */
@@ -1519,9 +1549,10 @@ export const Decision = z.object({
   suggestion: z.object({ answer: z.string(), why: z.string(), at: z.int() }).nullable().optional(),
   /**
    * What Vecdo Bot may do about it, with why, as the engine told it from the command itself when it was asked. `null`:
-   * nothing, because nobody told it, so it is the user's. Older engines do not say it.
+   * nothing, because nobody told it, so it is the user's. Older engines do not say it. `theirs`: with full permission, why
+   * it is not done without anybody, like what the user's own words do not say, where Vecdo Bot may allow it.
    */
-  authority: z.object({ class: AuthorityClass, why: z.string() }).nullable().optional(),
+  authority: z.object({ class: AuthorityClass, why: z.string(), theirs: z.string().optional() }).nullable().optional(),
   /** Answered by Vecdo Bot. Never counted as an answer of the user, for nothing that Vecdo learns or allows. */
   byBot: z.boolean().optional(),
   /** What Vecdo Bot did with it, in a task that it leads while it may answer. Older engines do not say it. */
@@ -1538,6 +1569,11 @@ export const Decision = z.object({
    * like the Simulator, where somebody said no to it in the guard, and from older engines.
    */
   tried: TriedInGuard.optional(),
+  /**
+   * A permission that is not given with full permission: what gets it done all the same, as the engine found it itself
+   * (`LeftStep`). Older engines do not say it.
+   */
+  doneBy: DoneBy.optional().catch(undefined),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -1618,8 +1654,11 @@ export const Passed = z.object({
   unread: z.literal(true).optional(),
   /** What Vecdo kept first of what it took away, which `backup.undo` puts back. */
   backupId: Id.nullable(),
-  /** The words of the user that asked for it, of `words`. */
+  /** The words of the user that asked for it, of `words`, and what of an agent these answer (`SaidSo`). */
   words: z.string().optional(),
+  wordsTo: z.string().optional(),
+  /** How it ended, of what ran outside the guard, which the engine saw itself. */
+  ended: z.enum(['well', 'failed']).optional(),
 })
 export type Passed = z.infer<typeof Passed>
 
@@ -2823,6 +2862,11 @@ export const Settings = z.object({
     .object({ at: z.number(), told: z.boolean(), asks: z.array(Id), time: z.boolean().optional() })
     .nullable()
     .optional(),
+  /**
+   * Full access for every project at once, and what stays the user's own however freely agents work (full-access.ts), as
+   * the owner asked on 2026-12-29. `all` counts only with the signature of an app. Older engines do not say it.
+   */
+  fullAccess: FullAccess.optional(),
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
   /** After a turn that changed more than documentation and passed the checks, an agent in a clean session reviews it. */
@@ -2949,8 +2993,13 @@ export const Project = z.object({
   repositories: z.array(z.string()),
   /** Since when the sidebar leaves it out (`project.hide`). Its tasks go on, and their questions still come. */
   hiddenAt: z.int().nullable(),
-  /** How freely its agents work, see `ProjectAccess`. `guarded` at first. */
+  /** How freely its agents work, see `ProjectAccess`: by itself, or because every project has it (`FullAccess.all`). */
   access: ProjectAccess,
+  /**
+   * The user chose the data guard for it themselves, so it is left out when every project gets Full access. Older engines
+   * do not say it.
+   */
+  keptGuarded: z.boolean().optional(),
   /**
    * Full permission in this project alone (`project.fullPermission`). `null`: as in the settings
    * (`Settings.fullPermission`), but off in This computer. Older engines do not say it.
@@ -4854,8 +4903,8 @@ export const methods = {
     result: z.object({ supported: z.boolean(), on: z.boolean() }),
   },
   /**
-   * Only what changes. Of the Decider and Vecdo Bot too, so that one choice leaves the others as they are. Vecdo Bot is
-   * turned on and off with `bot.switch`, never here.
+   * Only what changes. Of the Decider, Vecdo Bot and Full access for every project too, so that one choice leaves the
+   * others as they are. Vecdo Bot is turned on and off with `bot.switch`, never here.
    */
   'settings.set': {
     params: Settings.omit({ fullPermissionBegan: true })
@@ -4864,6 +4913,7 @@ export const methods = {
         decider: DeciderSettings.partial().optional(),
         vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
         voice: VoiceSettings.partial().optional(),
+        fullAccess: FullAccess.partial().optional(),
         docker: DockerSettings.partial().optional(),
       }),
     result: Settings,
@@ -5054,6 +5104,11 @@ export const methods = {
    * message.
    */
   'project.access': { params: z.object({ id: Id, access: ProjectAccess }), result: Project },
+  /**
+   * The projects that have a web frontend, for what the user keeps for themselves there (`Settings.fullAccess`), each
+   * with what says so, like "it has index.html". The engine finds it in their files, which takes a moment the first time.
+   */
+  'project.frontends': { params: z.object({}), result: z.array(z.object({ projectId: Id, by: z.string() })) },
   /**
    * Turns full permission on or off in one project (`Settings.fullPermission`), or takes it from the settings again with
    * `null`. It counts at once, also in a turn that runs: the next permission goes by it. A question that waits already
@@ -6060,10 +6115,12 @@ export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
 export * from './docker.ts'
+export * from './full-access.ts'
 export * from './goals.ts'
 export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
+export * from './left-out.ts'
 export * from './memory.ts'
 export * from './part.ts'
 export * from './permission.ts'

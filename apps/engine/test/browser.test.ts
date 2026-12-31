@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { BrowserMessage } from '@vecdo/client'
 import type { BrowserCommand, BrowserReply, ChatEvent, PressedElement, Turn } from '@vecdo/protocol'
-import { PERMISSION } from '@vecdo/protocol'
+import { FULL_ACCESS_DEFAULTS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { Browser, BrowserTools, commandOf, webAddress } from '../src/browser.ts'
@@ -234,6 +234,12 @@ test('the browser waits for the app, which fails what it had not answered when i
   expect(await browser.run('tab', { action: 'look' }, 10_000)).toMatchObject({ ok: false })
 })
 
+/** What the browser asks of the store: which page is that of the task, and that the user keeps nothing for themselves. */
+const KEEPS_NOTHING = {
+  getChat: () => ({ workspaceId: 'tab' }),
+  fullAccess: () => FULL_ACCESS_DEFAULTS,
+} as unknown as Store
+
 test('one answer for a site covers the rest of the turn', async () => {
   const browser = new Browser()
   browser.host({
@@ -242,7 +248,7 @@ test('one answer for a site covers the rest of the turn', async () => {
   })
   const allowSite = vi.fn(async () => ({ allowed: true as const }))
   const tools = new BrowserTools({
-    store: { getChat: () => ({ workspaceId: 'tab' }) } as unknown as Store,
+    store: KEEPS_NOTHING,
     decisions: { allowSite } as unknown as Decisions,
     attachments: {} as never,
     browser,
@@ -266,7 +272,7 @@ test('what Vecdo Bot allowed for a site is looking alone, and a page of the web 
     return { allowed: true as const, byBot: reach.class === 'A' }
   })
   const tools = new BrowserTools({
-    store: { getChat: () => ({ workspaceId: 'tab' }) } as unknown as Store,
+    store: KEEPS_NOTHING,
     decisions: { allowSite } as unknown as Decisions,
     attachments: {} as never,
     browser,
@@ -432,6 +438,45 @@ test('a site that the user allowed themselves is theirs to use, also with full p
   await say(tool('browser_click', { element: 'e1' }))
   expect(commands.filter(({ command }) => command.action === 'click')).toHaveLength(2)
   expect(commands.some(({ command }) => command.action === 'look')).toBe(false)
+})
+
+test('on a site that the user allowed, a button does nothing that they keep for themselves', async () => {
+  const { client, chat, commands, say, answerWith } = await setup()
+  const url = 'https://github.example.com/shop/pull/12'
+  const elements: Record<string, string> = {
+    e1: element('button', ['Merge pull request']),
+    e2: element('button', ['Comment']),
+    e3: element('button', ['Delete branch']),
+  }
+  answerWith((command) => ({
+    ...{ ...shop(command), url },
+    text: command.action === 'about' ? (elements[command.ref] ?? '') : '',
+  }))
+  const clicked = () => commands.flatMap(({ command }) => (command.action === 'click' ? [command.ref] : []))
+  await client.request('settings.set', { fullAccess: { merge: 'all' } })
+  await say(tool('browser_open', { url }), PERMISSION.forTask)
+  // It is asked by itself, and only for this once.
+  expect(await say(tool('browser_click', { element: 'e1' }), PERMISSION.no)).toContain('Failed: The user did not')
+  const asked = await client.request('decision.list', { chatId: chat.id })
+  expect(asked.find(({ title }) => title === 'Press "Merge pull request" on github.example.com')).toMatchObject({
+    ...{ detail: url, consequence: 'You keep merging into the main branch for yourself, in every project.' },
+    options: [expect.objectContaining({ label: PERMISSION.once }), expect.objectContaining({ label: PERMISSION.no })],
+  })
+  // All else there is as they allowed it, and a script or a key does not go around it.
+  await say(tool('browser_click', { element: 'e2' }))
+  await say(tool('browser_click', { element: 'e3' }))
+  expect(clicked()).toEqual(['e2', 'e3'])
+  await say(tool('browser_run', { script: 'document.querySelector("button").click()' }))
+  expect(commands.at(-1)?.command.action).toBe('read')
+  expect(await say(tool('browser_press', { key: 'Enter' }))).toContain('Press a button with browser_click')
+  await say(tool('browser_click', { element: 'e1' }), PERMISSION.once)
+  expect(clicked()).toEqual(['e2', 'e3', 'e1'])
+  // With full permission it is left out, and by Full access as well.
+  await client.request('settings.set', { fullPermission: true, fullAccess: { all: true } })
+  expect(await say(tool('browser_click', { element: 'e1' }))).toContain('it is left out')
+  await client.request('settings.set', { fullAccess: { merge: 'nowhere' } })
+  await say(tool('browser_click', { element: 'e1' }))
+  expect(clicked()).toEqual(['e2', 'e3', 'e1', 'e1'])
 })
 
 test('the tools turn what agents write into commands, with whole addresses', () => {

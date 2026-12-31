@@ -51,6 +51,7 @@ import {
   doneWith,
   type Input,
   inputsHere,
+  isDataFile,
   isDataName,
   isForData,
   mayRead,
@@ -59,7 +60,7 @@ import {
 } from './over-there.ts'
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
-import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
+import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES, withDrive } from './platform.ts'
 import { holdsSecrets, namesSecret, ROOT_CERTIFICATES, saysSecret, secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   ASSIGNMENT,
@@ -72,6 +73,7 @@ import {
   powerShellRuns,
   programOf,
   SHELLS,
+  type ShellText,
   shellRuns,
   spacedOut,
   ownWords as wordsWithoutFiles,
@@ -129,6 +131,12 @@ export interface Concern {
   /** The shell puts something in its words when it runs, so that its `rule` does not say all of what it does. */
   varies?: true
   /**
+   * The command that it is about, with all of its words, and the texts in which that stands: the line, and in it a script
+   * or another line that it runs, and so on. Who reads only the line does not see these (`ranIn` in step-names.ts).
+   * `dialects`: of each text the shell that reads it, where one of them is not sh.
+   */
+  itself?: { command: string; texts: readonly string[]; dialects?: readonly Dialect[] }
+  /**
    * What the command takes away, exactly as its own words name it, so that the engine can keep it first
    * (`Backups.keep`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
    */
@@ -144,6 +152,12 @@ export interface Concern {
   adds?: true
   /** How the same can be done so that Vecdo can tell more of it, and it may need nobody (`wayWords`). */
   way?: Way
+  /**
+   * The one file that it sends to another computer (`oneFileOf`), by its whole path and alone in its line. That way is only
+   * the better one then: nothing is hidden in it as it stands, so the own words of the user may ask for it too (`permit`
+   * in decisions.ts).
+   */
+  sends?: string
   /**
    * What the answer brings about, in exact words, where those of its category would be wrong, like what deleting
    * stashed changes or a worktree loses.
@@ -169,14 +183,16 @@ export interface Still {
 }
 
 /**
- * What a command takes away, as the engine keeps it before the command runs. `files`: these paths. `branches`: the
+ * What a command takes away, as the engine keeps it before the command runs. `files`: these paths, with what it makes
+ * besides, so that an Undo takes that away again (`made`), and `anywhere` on this computer, where the user asked for it
+ * in their own words (copies.ts), and else only in the folders of the project. `branches`: the
  * commits of `names`, which are deleted or put elsewhere, with `renamed`, which only loses its name. `stash`: entries
  * of the stash. `worktree`: the folder of a worktree. `push`: what `branches` are on the server `remote`, which a forced
  * push replaces or `deletes` removes; `null` for the remote or the branch that git itself takes for the branch it is on.
  * `database`: one database of this computer.
  */
 export type Goes =
-  | { kind: 'files'; paths: string[] }
+  | { kind: 'files'; paths: string[]; made?: string[]; anywhere?: true }
   | { kind: 'branches'; folder: string; names: string[]; renamed?: string }
   | { kind: 'stash'; folder: string; entries: number[] | 'all' }
   | { kind: 'worktree'; folder: string; path: string }
@@ -660,7 +676,7 @@ export type Outside = boolean | 'full'
 export function concernsOf(
   command: string,
   workspace: string | readonly string[],
-  folder?: string,
+  folder?: string | null,
   depth = 0,
   computer: Outside = false,
   dialect: Dialect = 'sh',
@@ -708,7 +724,7 @@ function inTime(): void {
 function lineConcerns(
   command: string,
   workspace: string | readonly string[],
-  folder: string | undefined,
+  folder: string | null | undefined,
   depth: number,
   computer: Outside,
   dialect: Dialect,
@@ -736,6 +752,7 @@ function lineConcerns(
     ...(doubt === false && !changesEnvIn(command) && !calls.some(changesEngine) ? { sameEngine: true } : {}),
     ...(doubt === 'elsewhere' ? { elsewhere: true } : {}),
     ...((standing && unsureOutside) || beginsUnsure ? { unsure: true } : {}),
+    ...(folder === null ? { unsaid: true } : {}),
     line: command,
   }
   // For this line alone, and not for what it runs from a file.
@@ -743,12 +760,15 @@ function lineConcerns(
   const placed = placedIn(calls, start)
   // What goes is only said of a command that stands alone in the line of the agent, but for cd: after anything else,
   // what is there when it runs is not what is there now, like a commit made, or a stash dropped, just before it.
-  const doing = placed.filter(({ call }) => !CHANGES_FOLDER.has(nameOfProgram(runs(call.words).path, dialect)))
+  const goesThere = ({ call }: Placed) => CHANGES_FOLDER.has(nameOfProgram(runs(call.words).path, dialect))
+  const doing = placed.filter((each) => !goesThere(each))
   const alone = depth === 0 && doing.length === 1 && !doing[0]?.also
   const exact = (concern: Concern): Concern => {
-    if (alone || concern.goes === undefined) return concern
-    const { goes: _, ...rest } = concern
-    return { ...rest, notAlone: true }
+    const { goes, sends, ...rest } = concern
+    // What they said of a copy lets nothing else of its line go, nor a file of a folder that nobody can tell.
+    if (sends !== undefined)
+      return alone && placed.every((each) => !goesThere(each) || isPlainCd(each)) ? concern : rest
+    return alone || goes === undefined ? concern : { ...rest, notAlone: true }
   }
   const outside = unsureOutside
   /** What PowerShell runs by a variable, which is asked only where the line says something that is asked, as in sh. */
@@ -817,7 +837,7 @@ function lineConcerns(
 function keepOnce(found: Concern[]): void {
   const known = new Map<string, Concern>()
   for (const one of found) {
-    const { notAlone: _, way, ...concern } = one
+    const { notAlone: _, itself: __, way, ...concern } = one
     const said = JSON.stringify(concern)
     const before = known.get(said)
     if (!before) known.set(said, one)
@@ -2143,12 +2163,18 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
   const [only, another] = [...deleting, ...changing]
   const keeps = only && !another && (only.where === 'here' || only.taken?.at?.engine === 'sqlite') ? only : undefined
   const asked = (title: string): Concern => {
-    if (keeps?.taken?.at) return { ...data(title), goes: { kind: 'database', at: keeps.taken.at } }
+    const itself = (concern: Concern, those: readonly { client: { call: Call }; at: Place }[]) =>
+      withItself(
+        concern,
+        those.map(({ client }) => client.call),
+        { line: command, dialect: those[0]?.at.dialect ?? 'sh' },
+      )
+    if (keeps?.taken?.at) return itself({ ...data(title), goes: { kind: 'database', at: keeps.taken.at } }, [keeps])
     const far = [...deleting, ...changing].filter(({ where }) => where !== 'here')
     const [place] = far
-    if (!place) return data(title)
+    if (!place) return itself(data(title), [...deleting, ...changing])
     const where = far.some((each) => each.where === 'unknown') ? 'unknown' : 'elsewhere'
-    return { ...data(title), never: NOT_LOCAL[where] }
+    return itself({ ...data(title), never: NOT_LOCAL[where] }, far)
   }
   if (deleting.some(away)) concerns.push(asked('Delete database data?'))
   if (changing.some(away)) {
@@ -2395,6 +2421,8 @@ interface Place {
   line?: string
   /** The folder is not known, after cd to a variable: relative names count by themselves. */
   unsure?: boolean
+  /** The CLI does not say where the line runs, which is judged as in the folder of the task, until it goes to a whole path. */
+  unsaid?: boolean
   /** After cd to the git folder of a repository, like cd "$(git rev-parse --git-common-dir)": relative names are in it. */
   inGit?: boolean
   /** The call gets its input through a pipe, or from a heredoc. */
@@ -2436,14 +2464,27 @@ function inFolder(at: Place, target: string): Place {
   // PowerShell takes \ like / on every system.
   const folder = onDrive(at.dialect !== 'sh' && sep === '/' ? path.replaceAll('\\', '/') : path, at)
   const unsure = isStrange || (at.unsure === true && !isAbsolute(folder))
-  return { ...at, folder: resolve(at.folder, folder), unsure, inGit: false }
+  const isWhole = isAbsolute(folder)
+  return { ...at, folder: resolve(at.folder, folder), unsure, inGit: false, ...(isWhole ? { unsaid: false } : {}) }
 }
 
-/** A path of Git Bash on Windows with its drive as a folder, like /c/work, as Windows names it, like C:\work. */
-function onDrive(path: string, at: Place): string {
-  const drive = at.dialect === 'sh' && sep === '\\' ? /^\/([a-zA-Z])(?=\/|$)/.exec(path)?.[1] : undefined
-  return drive === undefined ? path : resolve(`${drive.toUpperCase()}:\\`, `.${path.slice(2)}`)
+/**
+ * Whether a cd says itself where it goes. With an option like -P, or by a .. after a name, a shell may go where a link
+ * leads, and by - to where it was before. And by /tmp of Git Bash to where only that shell knows.
+ */
+function isPlainCd({ call }: Placed): boolean {
+  const [name, target = '-', ...more] = call.words
+  const parts = target.split(/[\\/]+/)
+  const first = parts.findIndex((part) => !/^(?:~|\.{0,2})$/.test(part))
+  const isStraight = first < 0 || !parts.slice(first).includes('..')
+  return name === 'cd' && more.length === 0 && !target.startsWith('-') && isStraight && !isOfGitBash(target)
 }
+
+/** A path as Windows names it, where sh is Git Bash. */
+const onDrive = (path: string, at: Place): string => (at.dialect === 'sh' ? withDrive(path) : path)
+
+/** Whether a path begins on Windows at the top of no drive, like /tmp, which Git Bash has somewhere else. */
+const isOfGitBash = (path: string): boolean => sep === '\\' && withDrive(path).startsWith('/')
 
 const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'function']) // time is a wrapper, with -p
 const WRAPPERS = new Set([
@@ -2575,7 +2616,7 @@ const ENV_RUNNERS: Record<
  * or op run -- …, and whether those variables are of a service elsewhere: `null` when it runs none. heroku pg:psql
  * runs psql on the database of Heroku.
  */
-function runnerCommand(
+export function runnerCommand(
   program: string,
   args: string[],
   input?: string,
@@ -2696,11 +2737,29 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
           )
         : []
     const own = concernsOfCallItself(call, at, depth, dialect)
-    return hidden.length > 0 ? [...hidden, ...own] : own
+    return (hidden.length > 0 ? [...hidden, ...own] : own).map((concern) => withItself(concern, [call], at))
   } finally {
     passed = outer
   }
 }
+
+/** A concern with the calls that it is about and the text in which they stand, around what these run themselves. */
+function withItself(
+  concern: Concern,
+  calls: readonly Call[],
+  { line, dialect }: Pick<Place, 'line' | 'dialect'>,
+): Concern {
+  const command = calls.map(({ words }) => wordsShown(words)).join('; ')
+  const { itself = { command, texts: [] } } = concern
+  if (line === undefined || itself.texts[0] === line) return { ...concern, itself }
+  const dialects = [dialect, ...textsOf(itself).map((text) => text.dialect)]
+  const isOther = dialects.some((one) => one !== 'sh')
+  return { ...concern, itself: { ...itself, texts: [line, ...itself.texts], ...(isOther ? { dialects } : {}) } }
+}
+
+/** The texts in which what a concern is about stands, each with the shell that reads it. */
+export const textsOf = ({ texts, dialects }: NonNullable<Concern['itself']>): ShellText[] =>
+  texts.map((text, n) => ({ text, dialect: dialects?.[n] ?? 'sh' }))
 
 /**
  * The variables that the programs which a call runs get from the calls around it, like APP_DATABASE=… in front of
@@ -9931,7 +9990,7 @@ const GIT_KNOWN =
   /^(|rev-list|ls-remote|remote|merge-base|name-rev|for-each-ref|show-ref|diff-tree|diff-index|count-objects|cherry|reflog|init)$/
 
 /** The names of files that some program runs, also those of SQL. */
-const RUN_FILE =
+export const RUN_FILE =
   /\.([cm]?[jt]sx?|py[cz]?|rb|pl|php|lua|tcl|(ba|z|k|da|fi|c)?sh|command|sql|awk|sed|jl|jar|class|java|go|rs|swift|kts?|scala|groovy|exs?|erl|hs|clj|el|exp|bats|applescript|scpt|ps1|bat|cmd|nix|dart|wasm|so|dylib|node|mk)$/i
 /** What Node and the tools of its projects put after a name without an ending, like ./test/setup. */
 const ENDINGS = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.tsx', '.jsx']
@@ -13006,7 +13065,7 @@ const otherComputer: Rule = (args, at) => {
   const isData = isKnown && !sendsKeys(at) && (!isSent || isKnownData(at.call, at))
   if (isAlone && done.every(({ reads, adds }) => reads || adds !== null) && done.some(({ adds }) => adds !== null))
     return {
-      ...deploy('Copy files to another computer?'),
+      ...deploy(COPY_THERE),
       ...(isData ? { adds: true as const } : {}),
     }
   const names = [...hosts]
@@ -13063,6 +13122,13 @@ function namesAmongData(path: string, at: Place): string[] | null {
   return own && !own.isClosed ? own.names : null
 }
 
+/** Whether a file may be of passwords, keys, sign-ins or settings, by the names on the way to it and by its paths. */
+const mayHaveSecrets = (names: readonly string[], paths: readonly string[], at: Place): boolean =>
+  names.some(saysSecret) ||
+  paths.some(
+    (path) => isEnvFile(path) || namesSecret(path) || secretWords([path], at.folder, { onDisk: false }).length > 0,
+  )
+
 /**
  * Whether a word is the whole name of one file with data, and none with passwords or keys, also not where a link leads:
  * by its name, by those of the folders on its way, and by where it is.
@@ -13077,10 +13143,7 @@ function isNamedFile(word: string, at: Place): boolean {
   if (names === null) return false
   // Its own name, and that of the file to which it leads.
   const files = [basename(path), names.at(-1) ?? '']
-  if (!files.every(isDataName) || [...files, ...names].some(saysSecret)) return false
-  return ![word, path, real(path)].some(
-    (name) => isEnvFile(name) || namesSecret(name) || secretWords([name], at.folder, { onDisk: false }).length > 0,
-  )
+  return files.every(isDataName) && !mayHaveSecrets([...files, ...names], [word, path, real(path)], at)
 }
 
 /** Whether what a program prints is known: the dump of a database, or files by their whole names, packed or not. */
@@ -13148,29 +13211,87 @@ const shortly = (what: string) => {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line
 }
 
+/** What is asked about a copy to another computer. */
+export const COPY_THERE = 'Copy files to another computer?'
+
+/** The options with which scp only copies what it is given, each with a blank behind it. */
+const SCP_COPIES = /^(?:(?:-[46BCOpqv]+|-[Pl] \d+|-i \S+) )*$/
+/** Those of rsync, where -P, -l and -i take no word after them. */
+const RSYNC_COPIES = /^(?:(?:-[46hpqtvz]+|--(?:compress|human-readable|partial|progress|stats|times|verbose)) )*$/
+/** A path that says itself where it is, in letters that no shell reads otherwise: nothing hidden, and no .. after a name. */
+const PLAIN_PATH =
+  /^(?:~\/|\/|(?:\.\.?\/)+)?(?:(?![.=-])[\p{L}\p{M}\p{N}_.@+,=%-]+\/)*(?![.=-])[\p{L}\p{M}\p{N}_.@+,=%-]+$/u
+/**
+ * The whole path of the one file of this computer that scp or rsync sends. `null` where that is no file with data by what
+ * it is called, but settings, a key or whatever may have a password in it, where it is a folder, a pattern, behind a
+ * link or in a file, so that nobody sees what goes, and where the line has more in it than an option that only copies.
+ */
+function oneFileOf(args: readonly string[], at: Place, onlyCopies: RegExp): string | null {
+  const file = args.at(-2) ?? ''
+  const options = args.slice(0, -2).map((arg) => `${arg} `)
+  if (!onlyCopies.test(options.join('')) || Object.keys(at.env ?? {}).length > 0 || at.unsure) return null
+  // In quotes a ~ is a folder of that name.
+  if (!PLAIN_PATH.test(file) || /["'\\]~/.test(at.line ?? '') || sendsKeys(at)) return null
+  const written = onDrive(file.replace(/^~/, homedir()), at)
+  // Where its shell stands after a cd of an earlier command nobody says, and a file there may be called the same.
+  if ((at.unsaid && !isAbsolute(written)) || isOfGitBash(written)) return null
+  const path = resolve(at.folder, written)
+  // What a folder of the task or the home folder is called says nothing of the file, and no agent puts a link in its place.
+  const roots = [...at.workspace, homedir()]
+  const root = roots.find((folder) => isWithin(folder, path))
+  const name = root === undefined ? path.replace(/^\/private(?=\/)/, '') : relative(root, path)
+  if (!isDataFile(basename(path)) || /(?:^|[\\/])\./.test(name)) return null
+  if (mayHaveSecrets(name.split(sep), [path], at)) return null
+  if (![at.folder, dirname(path)].every((folder) => isOnlyFolders(folder, roots))) return null
+  try {
+    const there = lstatSync(path, { throwIfNoEntry: false })
+    // One with another name elsewhere may be any file of the user, as behind a link.
+    return !there || (there.isFile() && there.nlink < 2) ? path : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether a folder and those above it are folders, as far as they are there: none is a link, but those of the system in the
+ * top folder and on the way to a root, and none is a file, in which nothing can be. Windows says of what lies in one only
+ * that it is not there, as of a file that comes later, so each is looked at itself and no error is waited for.
+ */
+function isOnlyFolders(folder: string, roots: readonly string[]): boolean {
+  for (let one = folder; dirname(dirname(one)) !== dirname(one); one = dirname(one)) {
+    if (roots.some((root) => isWithin(one, root))) return true
+    if (lstatOf(one)?.isDirectory() === false) return false
+  }
+  return true
+}
+
 /**
  * scp and rsync. Copying from another computer only reads there, as the owner decided on 2026-12-10, and needs no
  * permission. Copying to it, or deleting what was copied there, is asked.
  */
-const copy: Rule = (args) => {
-  const withValue = new Set(['-c', '-D', '-F', '-i', '-J', '-l', '-o', '-P', '-S', '-X', '-e', '-f', '-B', '-T'])
-  const words: string[] = []
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? ''
-    if (withValue.has(arg)) i++
-    else if (!arg.startsWith('-')) words.push(arg)
+const copy =
+  (onlyCopies: RegExp): Rule =>
+  (args, at) => {
+    const withValue = new Set(['-c', '-D', '-F', '-i', '-J', '-l', '-o', '-P', '-S', '-X', '-e', '-f', '-B', '-T'])
+    const words: string[] = []
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i] ?? ''
+      if (withValue.has(arg)) i++
+      else if (!arg.startsWith('-')) words.push(arg)
+    }
+    const isRemote = (word: string) => /^rsync:\/\//.test(word) || /^([\w.-]+@)?[\w.-]{2,}:/.test(word)
+    const target = words.at(-1)
+    if (target === undefined || !words.some(isRemote)) return null
+    if (isRemote(target) || args.some((arg) => arg.startsWith('--remove-source-files'))) {
+      // It writes over what is there. What may be a new file with data can go there in a way that does not (`wayWords`).
+      const path = /^[^/:]+:([^:]+)$/.exec(target)?.[1] ?? ''
+      const isCopy = words.length === 2 && isForData(path.endsWith('/') ? `${path}copy.gz` : path)
+      const file = isCopy ? oneFileOf(args, at, onlyCopies) : null
+      const hint = { ...(isCopy ? { way: 'plain' as const } : {}), ...(file === null ? {} : { sends: file }) }
+      return { ...deploy(COPY_THERE), ...hint }
+    }
+    return null
   }
-  const isRemote = (word: string) => /^rsync:\/\//.test(word) || /^([\w.-]+@)?[\w.-]{2,}:/.test(word)
-  const target = words.at(-1)
-  if (target === undefined || !words.some(isRemote)) return null
-  if (isRemote(target) || args.some((arg) => arg.startsWith('--remove-source-files'))) {
-    // It writes over what is there. What may be a new file with data can go there in a way that does not (`wayWords`).
-    const path = /^[^/:]+:([^:]+)$/.exec(target)?.[1] ?? ''
-    const isCopy = words.length === 2 && isForData(path.endsWith('/') ? `${path}copy.gz` : path)
-    return { ...deploy('Copy files to another computer?'), ...(isCopy ? { way: 'plain' as const } : {}) }
-  }
-  return null
-}
 const sql = data('Delete database data?')
 const site = deploy('Deploy?')
 const FLY = unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy')
@@ -13456,8 +13577,8 @@ const RULES: Record<string, Rule> = {
       !readsRootCertificates(args))
       ? secret('Read a password from the keychain?')
       : null,
-  scp: copy,
-  rsync: copy,
+  scp: copy(SCP_COPIES),
+  rsync: copy(RSYNC_COPIES),
   prisma: databaseTool(
     'prisma',
     /^migrate reset\b|--accept-data-loss\b|--force-reset\b/,

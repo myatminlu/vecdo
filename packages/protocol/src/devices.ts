@@ -142,6 +142,8 @@ export const wordsSubject = (messageId: string, text: string): Subject => ({ wha
  */
 export const GOVERNING = [
   'fullPermission',
+  // Full access for every project, and what stays the user's own then.
+  'fullAccess',
   'autoSwitch',
   'review',
   'goOnAtReset',
@@ -168,7 +170,7 @@ export const GOVERNING = [
 export const isGoverning = (key: string): boolean => (GOVERNING as readonly string[]).includes(key)
 
 /** The settings of which each switch is granted by itself, since one request can change only some of them. */
-const IN_PARTS = new Set(['askBefore', 'decider', 'vecdoBot', 'voice', 'docker'])
+const IN_PARTS = new Set(['askBefore', 'decider', 'fullAccess', 'vecdoBot', 'voice', 'docker'])
 
 /** What a value of a governing setting grants: one subject, or one for each of its switches. */
 export function settingSubjects(key: string, value: unknown): Subject[] {

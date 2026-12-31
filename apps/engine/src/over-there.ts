@@ -1163,14 +1163,28 @@ const HOLDS_COPIES = new Set(['srv', 'var', 'opt'])
 const PACKED = /\.(dump|bak|backup|tar|tgz|tbz2?|txz|gz|bz2|xz|zst|zip|7z|png|jpe?g|webp|mp4)$/i
 const PLAIN = /\.(sql|csv|tsv|parquet|sqlite3?|rdb|txt|log|json|jsonl|md5|sha256|sha512)$/i
 
-/** The endings of tables, databases and what is counted of a file. */
-const TABLES = new Set(['sql', 'csv', 'tsv', 'parquet', 'sqlite', 'sqlite3', 'rdb', 'md5', 'sha256', 'sha512'])
+/** Dumps, tables, archives and pictures. A .json, a .txt or a .log is none here: it may be settings, or have a key in it. */
+const DATA = /^(dump|sql|csv|tsv|parquet|sqlite3?|rdb|tar|tgz|tbz2?|txz|zip|7z|png|jpe?g|webp|mp4)$/i
+
 /**
- * Whether a file of this computer says by its name that it is a copy of data: packed, a table or a database. Not a text,
- * a log or JSON, which may be anything, like a list of passwords.
+ * Whether a file of this computer has only data, by what it is called. One that is packed, or kept under another ending,
+ * counts by its name before that, so that site.yml.bak is none.
+ */
+export function isDataFile(name: string): boolean {
+  if (name.length > 255) return false
+  const itself = name.replace(/(?:\.(?:gz|bz2|xz|zst|bak|backup))+$/i, '')
+  const [, ending] = /\.(7z|[a-z]\w*)$/i.exec(itself) ?? []
+  return ending === undefined ? itself !== name : DATA.test(ending)
+}
+
+/** The endings of what is counted of a file. */
+const SUMS = new Set(['md5', 'sha256', 'sha512'])
+/**
+ * Whether a file of this computer says by its name that it is a copy of data, which may go to a server by itself: one with
+ * only data, or what is counted of one. Not a text, a log or JSON, which may be anything, like a list of passwords.
  */
 export const isDataName = (name: string): boolean =>
-  PACKED.test(name) || TABLES.has(name.slice(name.lastIndexOf('.') + 1).toLowerCase())
+  isDataFile(name) || SUMS.has(name.slice(name.lastIndexOf('.') + 1).toLowerCase())
 
 /** Whether a new file at a path of another computer is only data: in a place for copies, where nothing uses it. */
 export function isForData(path: string): boolean {
