@@ -106,6 +106,16 @@ test('what failed, was refused, goes on or tells of something that nothing else 
   const passed = { type: 'passed', id: 'p', at: 0, why: 'fullPermission' } as unknown as TurnEvent
   expect(kinds([{ woke, does: [...read(), passed] }])).toContain('done')
   expect(kinds([{ woke, does: [...read(), passed] }])).not.toContain('quiet 1')
+  // So is what was left out, which Vecdo shows once for a yes of the user, and what went on by that.
+  for (const more of [{ steps: [{ id: 's' }], asks: ['s'] }, { did: [{ id: 's' }] }]) {
+    const notice = { type: 'notice', text: 'It was left out.', ...more } as unknown as TurnEvent
+    expect(kinds([{ woke, does: [...read(), notice] }])).toEqual([
+      'user',
+      'activity',
+      'steps' in more ? 'steps' : 'did',
+      'worked',
+    ])
+  }
 })
 
 test('an answer has the tasks that it was woken for, with the wake-up behind them', () => {
