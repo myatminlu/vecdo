@@ -217,12 +217,26 @@ const CHECK_EVERY_MS = 10 * 60_000
 const CHECKED_MS = 60_000
 /** Coming back to the window asks again after this long. */
 const BACK_MS = 2 * 60_000
+/**
+ * So many changes of the engine that come right after each other are drawn one by one. When more come, something was done
+ * to many tasks at once, like hiding hundreds of them. To draw the whole window for each of these took seconds in which
+ * nothing in it answered, so the others are drawn together, each time after `TOGETHER_MS`.
+ */
+const ONE_BY_ONE = 10
+const TOGETHER_MS = 100
+/** A change that comes so soon after the one before it was drawn came right after it: it may have waited meanwhile. */
+const RIGHT_AFTER_MS = 50
 /** The data of one connection to the engine, for `useEngineData`. */
 export class EngineState {
   readonly client: EngineClient
   #data = NO_DATA
   readonly #listeners = new Set<() => void>()
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
+  /** How many changes of the engine came right after each other, and when the window was done with the last one. */
+  #inARow = 0
+  #doneAt = 0
+  /** Until what came meanwhile is drawn. */
+  #gathering: ReturnType<typeof setTimeout> | undefined
   #timer: ReturnType<typeof setInterval> | undefined
   #started: Promise<void> | null = null
   readonly #feeds = new Map<string, Feed>()
@@ -302,10 +316,10 @@ export class EngineState {
   async #follow(): Promise<void> {
     const { client } = this
     client.onDecision((decision) => {
-      this.#change((data) => applyDecision(data, decision))
+      this.#heard((data) => applyDecision(data, decision))
       for (const listener of this.#decisionListeners) listener(decision)
     })
-    await client.watchEngine((change) => this.#change((data) => applyChange(data, change)))
+    await client.watchEngine((change) => this.#heard((data) => applyChange(data, change)))
     // The app shows the pages of the browser, also for what agents do in them. An engine before it does not know this.
     if (bridge) {
       client.onBrowser((message) => void this.#browse(message))
@@ -496,10 +510,31 @@ export class EngineState {
     void this.checkLogins(logins).then(() => this.#change((data) => ({ ...data })))
   }
 
+  /** The engine says that something changed. Who asks (`get`) has it at once, and it is drawn at once or with others. */
+  #heard(update: (data: EngineData) => EngineData): void {
+    this.#data = update(this.#data)
+    this.#inARow = performance.now() - this.#doneAt < RIGHT_AFTER_MS ? this.#inARow + 1 : 1
+    if (this.#inARow <= ONE_BY_ONE) this.#draw()
+    else {
+      this.#doneAt = performance.now()
+      this.#gathering ??= setTimeout(() => this.#draw(), TOGETHER_MS)
+    }
+  }
+
   #change(update: (data: EngineData) => EngineData): void {
     this.#data = update(this.#data)
+    this.#draw()
+  }
+
+  #draw(): void {
+    clearTimeout(this.#gathering)
+    this.#gathering = undefined
     this.pulls.take(this.#data.chats)
     for (const listener of this.#listeners) listener()
+    // React draws after this, before anything else happens.
+    queueMicrotask(() => {
+      this.#doneAt = performance.now()
+    })
   }
 }
 

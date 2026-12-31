@@ -616,10 +616,41 @@ function monthStart(): number {
   return new Date(now.getFullYear(), now.getMonth()).getTime()
 }
 
+/**
+ * What is read of each chat for how it is now (`#withActivity`), prepared once: lists of hundreds of chats are read often,
+ * like each time that a task is hidden, and to build these anew for each chat took most of that time.
+ */
+function readsOfChat(db: ReturnType<typeof drizzle>) {
+  const chatId = sql.placeholder('chatId')
+  const { id: decisionId, title, category } = decisions
+  const isWaiting = and(eq(decisions.chatId, chatId), eq(decisions.status, 'waiting'))
+  return {
+    lastTurn: db.select().from(turns).where(eq(turns.chatId, chatId)).orderBy(desc(turns.createdAt)).limit(1).prepare(),
+    lastSeq: db
+      .select({ seq: max(events.seq) })
+      .from(events)
+      .where(eq(events.chatId, chatId))
+      .prepare(),
+    waiting: db
+      .select({ decisionId, title, category })
+      .from(decisions)
+      .where(isWaiting)
+      .orderBy(asc(decisions.createdAt))
+      .limit(1)
+      .prepare(),
+    asked: db
+      .select({ at: max(decisions.createdAt), answeredAt: max(decisions.answeredAt) })
+      .from(decisions)
+      .where(eq(decisions.chatId, chatId))
+      .prepare(),
+  }
+}
+
 /** All engine data. An event is on disk before anyone hears about it. */
 export class Store {
   readonly #sqlite: Database.Database
   readonly #db: ReturnType<typeof drizzle>
+  readonly #reads: ReturnType<typeof readsOfChat>
   readonly #listeners = new Set<(event: ChatEvent) => void>()
   /** What is kept for some chats, by the key of its row (`#ofChats`), read once: every list of chats asks for it. */
   readonly #kept = new Map<string, Record<string, unknown>>()
@@ -673,6 +704,7 @@ export class Store {
     this.#sqlite.pragma('foreign_keys = OFF')
     migrate(this.#db, { migrationsFolder: MIGRATIONS })
     this.#sqlite.pragma('foreign_keys = ON')
+    this.#reads = readsOfChat(this.#db)
     // No turn can be running yet, so these belong to an engine that died. One that the user had asked to pause is
     // paused, with what it waited for kept: after a restart, nothing goes on with it by itself.
     const { all, pausing } = this.getPause()
@@ -2762,10 +2794,14 @@ export class Store {
 
   /**
    * Leaves tasks out of the lists, or shows them there again, see `workspace.hide`. The tasks of a main chat have the same
-   * time as it, by which they come back with it: one that the user hid by itself before stays hidden then. `needs`: those
-   * that need the user now, or that a problem stopped (`TaskStates.isHeldUp`), which is kept with the time.
+   * time as it, by which they come back with it: one that the user hid by itself before stays hidden then. `needs`: which
+   * of them need the user now, or were stopped by a problem (`TaskStates.heldUp`), which is kept with the time.
    */
-  hideWorkspaces(ids: readonly string[], hidden: boolean, needs = (_: string): boolean => false): Workspace[] {
+  hideWorkspaces(
+    ids: readonly string[],
+    hidden: boolean,
+    needs = (_: readonly string[]): readonly string[] => [],
+  ): Workspace[] {
     const { workspaceId: botId } = this.getBot()
     if (hidden && botId && ids.includes(botId))
       throw new RequestError('invalid', 'This is the chat of Vecdo Bot, which is no task.')
@@ -2781,7 +2817,7 @@ export class Store {
         if (one.hiddenAt === hiddenAt || (hidden && one.hiddenAt === null)) change(one)
     }
     given.forEach(change)
-    const held = hidden ? [...changing].filter(needs) : []
+    const held = hidden ? needs([...changing]) : []
     this.#db
       .update(workspaces)
       .set({ hiddenAt: hidden ? Date.now() : null, hiddenNeeds: inArray(workspaces.id, held) })
@@ -3180,32 +3216,19 @@ export class Store {
       .run()
   }
 
+  /** `isLed` and `botId`: which chats Vecdo Bot leads, and its own one, where many are asked. */
   #withActivity(
     { continues, titledAt: _, context: own, outside: _outside, ...chat }: typeof chats.$inferSelect,
     isLed?: (chatId: string) => boolean,
+    botId = this.getBot().chatId,
   ): Chat {
     const context = own && { usedTokens: own.usedTokens, windowTokens: own.windowTokens, at: own.at }
-    const ofChat = eq(turns.chatId, chat.id)
-    const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get() ?? null
-    const last = this.#db
-      .select({ seq: max(events.seq) })
-      .from(events)
-      .where(eq(events.chatId, chat.id))
-      .get()
+    const chatId = chat.id
+    const lastTurn = this.#reads.lastTurn.get({ chatId }) ?? null
+    const last = this.#reads.lastSeq.get({ chatId })
     // Only the running turn can wait. A turn that ends drops what it waited for.
-    const { id: decisionId, title, category } = decisions
-    const waiting = this.#db
-      .select({ decisionId, title, category })
-      .from(decisions)
-      .where(and(eq(decisions.chatId, chat.id), eq(decisions.status, 'waiting')))
-      .orderBy(asc(decisions.createdAt))
-      .limit(1)
-      .get()
-    const asked = this.#db
-      .select({ at: max(decisions.createdAt), answeredAt: max(decisions.answeredAt) })
-      .from(decisions)
-      .where(eq(decisions.chatId, chat.id))
-      .get()
+    const waiting = this.#reads.waiting.get({ chatId })
+    const asked = this.#reads.asked.get({ chatId })
     const status: ChatStatus = !lastTurn
       ? 'new'
       : lastTurn.status === 'running' && waiting
@@ -3217,7 +3240,7 @@ export class Store {
       ...{ path: continues.path, updatedAt: continues.updatedAt },
     }
     // Only for the one chat that needs it, because it reads the events of the turn.
-    const isBot = lastTurn !== null && chat.id === this.getBot().chatId
+    const isBot = lastTurn !== null && chatId === botId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
     const lined = this.#lined.get(chat.id)
     const chosen = lastTurn && this.#chosenStill(lastTurn, isLed)
@@ -3246,6 +3269,7 @@ export class Store {
       led ??= this.ledChats()
       return led.has(chatId)
     }
+    const { chatId: botId } = this.getBot()
     return this.#db
       .select()
       .from(chats)
@@ -3254,7 +3278,7 @@ export class Store {
       )
       .orderBy(asc(chats.createdAt))
       .all()
-      .map((chat) => this.#withActivity(chat, isLed))
+      .map((chat) => this.#withActivity(chat, isLed, botId))
   }
 
   /** The tasks with a chat whose id begins so: one, when it is enough of an id. Without reading how each chat is. */

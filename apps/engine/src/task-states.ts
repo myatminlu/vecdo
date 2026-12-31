@@ -178,11 +178,17 @@ export class TaskStates {
     return this.#states.get(chat.id) ?? this.withState(chat).state
   }
 
-  /** Whether a task needs the user now, or a problem stopped it, by its newest chat, as every list shows it. */
-  isHeldUp(workspaceId: string): boolean {
-    const chat = this.#store.listChats(workspaceId).at(-1)
-    const is = chat && this.of(chat)?.is
-    return is === 'needs' || is === 'problem'
+  /** Which of these tasks need the user now, or were stopped by a problem, by their newest chat, as every list shows it. */
+  heldUp(workspaceIds: readonly string[]): string[] {
+    const [first, ...others] = workspaceIds
+    // Of several, all chats are read once: to read those of each task would take much longer.
+    const chats = first === undefined ? [] : this.#store.listChats(others.length === 0 ? first : undefined)
+    const newest = new Map(chats.map((chat) => [chat.workspaceId, chat]))
+    return workspaceIds.filter((id) => {
+      const chat = newest.get(id)
+      const is = chat && this.of(chat)?.is
+      return is === 'needs' || is === 'problem'
+    })
   }
 
   /**

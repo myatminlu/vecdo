@@ -224,7 +224,7 @@ test('what came to need the user after they hid it is in the lists, and what the
   const hide = (...ids: string[]) => {
     clock.now += 1_000
     const look = states()
-    store.hideWorkspaces(ids, true, (id) => look.isHeldUp(id))
+    store.hideWorkspaces(ids, true, (all) => look.heldUp(all))
     clock.now += 1_000
   }
   /** The tasks that no list shows now. */

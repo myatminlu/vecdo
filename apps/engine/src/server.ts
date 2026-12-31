@@ -438,7 +438,7 @@ class Connection implements Viewer, Speaker {
       'workspace.losses': ({ workspaceIds }) => workspaces.losses(workspaceIds),
       'workspace.restore': ({ id }) => workspaces.restore(id),
       'workspace.hide': ({ workspaceIds, hidden }) =>
-        store.hideWorkspaces(workspaceIds, hidden, (id) => states.isHeldUp(id)),
+        store.hideWorkspaces(workspaceIds, hidden, (ids) => states.heldUp(ids)),
       'workspace.delete': ({ id }) => workspaces.delete(id),
       'workspace.archiveMany': (params) => many.archive(params),
       'workspace.restoreMany': (params) => many.restore(params),
