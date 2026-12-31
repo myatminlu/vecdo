@@ -182,7 +182,7 @@ test('with Full access, where no guard is, a secret of another task is asked too
   const echoes = await task('Shows')
   for (const path of [own, other]) {
     const { said, stored } = await echoes.say(tool('show_file', { path }))
-    expect(said).toContain('it holds passwords, keys or logins, which agents never read and the chat never keeps')
+    expect(said).toContain('it holds passwords, keys or sign-ins, which agents never read and the chat never keeps')
     expect(stored.some(({ type }) => type === 'file.shown')).toBe(false)
   }
 })

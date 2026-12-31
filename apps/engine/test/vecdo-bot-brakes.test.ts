@@ -159,7 +159,9 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
   expect((await get()).problem).toMatch(/Saya is paused/)
   // What is kept is kept for the user: when they write to the bot themselves, it answers with it, but starts nothing.
   await left('YEC', 90)
-  expect(await tell('Go', newTask(project, 'More'))).toContain('No login that the owner ticked may start something new')
+  expect(await tell('Go', newTask(project, 'More'))).toContain(
+    'No account that the owner ticked may start something new',
+  )
   expect(nameOf(botInputs().at(-1)?.account.id)).toBe('YEC')
 })
 

@@ -116,20 +116,20 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'service.get': looks('Say whether Vecdo starts with the computer'),
   'service.set': askedNow('Let Vecdo start with the computer, or not', 'the same switch'),
 
-  'account.add': person('Add a login or an API key', 'Settings › Accounts'),
+  'account.add': person('Add an account or an API key', 'Settings › Accounts'),
   // A key is typed by nobody but them, and what it may spend is money.
   'account.change': person('Change an API key, or its budget of the month', 'Settings › Accounts'),
-  'account.list': looks('List the logins, with what is left of each'),
-  'account.rename': asked('Rename a login', 'the name from before'),
-  'account.remove': askedNow('Remove a login'),
-  'account.check': itself('Ask what is left of a login'),
+  'account.list': looks('List the accounts and API keys, with what is left of each'),
+  'account.rename': asked('Rename an account or an API key', 'the name from before'),
+  'account.remove': askedNow('Remove an account or an API key'),
+  'account.check': itself('Ask what is left of an account or an API key'),
   // Words from before would let one be used again that they paused since.
   'account.pause': {
     place: ({ pause }) => (pause === null ? 'askedNow' : 'asked'),
-    does: 'Pause a login, or let it be used again',
+    does: 'Pause an account or an API key, or let it be used again',
     back: 'the same switch',
   },
-  'account.login': person('Sign in to a login', 'Settings › Accounts'),
+  'account.login': person('Sign in to an account', 'Settings › Accounts'),
   'account.stopLogin': asked('Stop a sign-in that waits', 'sign in again, which only they do'),
   'account.signInState': looks('See whether a sign-in waits for the browser or for a code'),
   'account.signInByCode': person('Go on with a sign-in by a code', 'Settings › Accounts'),
@@ -138,8 +138,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'account.deviceCode': person('See the code of a sign-in, which is entered on another device', 'Settings › Accounts'),
   'account.openDevicePage': person('Open the page on which that code is entered', 'Settings › Accounts'),
   'account.signInByBrowser': person('Go back from a code to a sign-in with the browser', 'Settings › Accounts'),
-  'account.follow': person('Follow the login of the CLI', 'Settings › Accounts'),
-  'account.separate': person('Give a login a folder of its own, which signs in anew', 'Settings › Accounts'),
+  'account.follow': person('Go on with the account that the terminal is signed in to now', 'Settings › Accounts'),
+  'account.separate': person('Give an account a folder of its own, which signs in anew', 'Settings › Accounts'),
 
   'project.add': asked('Add a folder as a project', 'Remove from Vecdo, which leaves the folder'),
   'project.computer': itself('Make the project of This computer'),
@@ -190,7 +190,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     where: 'Settings › Storage',
   },
   'usage.get': looks('Say what was used'),
-  'limits.history': looks('Say how the limits of a login were'),
+  'limits.history': looks('Say how the limits of an account were'),
   'workspace.changes': reads('List what a task changed'),
   'workspace.update': itself('Bring the newest of main into a task'),
   'workspace.diff': reads('Read what a task changed in a file'),
@@ -274,7 +274,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'bot.handProject': askedNow('Hand a project over to Vecdo Bot, or take it back', 'the same again, the other way'),
   'bot.handEverything': askedNow('Hand everything over to Vecdo Bot, or take it back', 'Take everything back'),
   'bot.manage': itself('Say who manages the tasks of a main chat', 'the other one'),
-  'bot.lend': askedNow('Lend Vecdo Bot a login below what is kept', 'Take it back'),
+  'bot.lend': askedNow('Lend Vecdo Bot an account below what is kept of it', 'Take it back'),
   'bot.handOver': askedNow('Hand a kind of step over to Vecdo Bot', 'Take it back'),
   // Vecdo Bot may do less from then on.
   'bot.takeBack': asked('Take back what Vecdo Bot learned to do by itself'),
@@ -282,7 +282,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'bot.dropLeft': askedNow('Drop what a task left for the owner to decide'),
   'asks.wait': asked('Let what a task asks wait until the owner answers it'),
   'asks.goOn': asked('Let a task go on now with what it recommends of what it asks'),
-  'bot.switchBack': askedNow('Give tasks back the login, model and effort from before a switch'),
+  'bot.switchBack': askedNow('Give tasks back the account, model and effort from before a switch'),
   // What a card says is between Vecdo and the owner: the bot only hears what became of it.
   'bot.cards': inside('Read the cards that wait for the owner'),
   // What is only asked with a card is never the bot's own yes. With full permission it asks for what the card would do.
@@ -296,7 +296,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
 
   // For one task or for many at once. Only now: words from before would do it again after they took it back.
   'turn.switch': {
-    ...askedNow('Move tasks to another login, model or effort', 'Undo in the chat, which gives each what it had'),
+    ...askedNow(
+      'Move tasks to another account, API key, model or effort',
+      'Undo in the chat, which gives each what it had',
+    ),
     own: true,
   },
   'turn.undo': kept('Undo what a turn changed'),

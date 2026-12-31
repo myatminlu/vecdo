@@ -15,7 +15,7 @@ vi.mock('node:os', async (original) => {
 })
 
 import { byTurns, concernsOf, forReadOnlyTurns, type Outside, SETUP_VARIABLES, setupFiles } from '../src/policy.ts'
-import { temporaryFolder } from './helpers.ts'
+import { temporaryFolder, untilFilesAreNewer } from './helpers.ts'
 
 const homes = join(dirname(fileURLToPath(import.meta.url)), '../node_modules/.probe-homes')
 mkdirSync(homes, { recursive: true })
@@ -130,7 +130,7 @@ function home(files: Record<string, string> = USUAL): string {
   while (Date.now() <= written + 2) {}
   setupFiles.unchangedSince = Date.now()
   setupFiles.byTime = true
-  while (Date.now() <= setupFiles.unchangedSince + 2) {}
+  untilFilesAreNewer(setupFiles.unchangedSince, own)
   return fake.home
 }
 
@@ -292,7 +292,7 @@ test('S6-2: a file that a turn changed counts as changed also after the engine s
   while (Date.now() <= turn.end + 2) {}
   // The engine starts again after the turn, and a new chat begins.
   setupFiles.unchangedSince = Date.now()
-  while (Date.now() <= setupFiles.unchangedSince + 2) {}
+  untilFilesAreNewer(setupFiles.unchangedSince, own)
   setupFiles.changedByTurn = byTurns(() => [turn])
   asks(['source ~/.zshrc', 'source ~/.nvm/nvm.sh'], PUSH)
   // What the user changed while no turn ran stays free.

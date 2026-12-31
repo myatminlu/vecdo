@@ -77,11 +77,11 @@ test('a login comes first, and a task works with a ticked key when the user writ
   const [check] = checks()
   expect(check?.text).toContain('Build the search with my Work key')
   expect(check?.text).toContain('Start a new task with an API key, which costs money')
-  expect(check?.text).toContain('is the API key called "Work key"')
+  expect(check?.text).toContain('is the API key called "Work key (Claude)"')
   expect(check?.text).toContain(
     'at most what is left of the budget that they set for the key: $20 of $20 for this month',
   )
-  expect(check?.text).toContain('These logins cost no money by use')
+  expect(check?.text).toContain('These accounts cost no money by use')
   // It is asked for no money, and its agent gets what is left of the budget.
   expect(await decisions()).toEqual([])
   expect(inputs.find(({ account: { id } }) => id === key)?.key?.left).toBe(20)
@@ -255,7 +255,7 @@ test('once the user turned it on, tasks go on with a ticked key by themselves, b
   const { world, asks, newTask, ticks, has, worksOn, client, key, plan, checks, idOf } = await withKey()
   // Nothing is left above what is kept for the user, and the bot itself still answers them.
   await usedUp(world, 90)
-  expect(await asks('Build one', newTask('One'))).toContain('No login that the owner ticked may start something new')
+  expect(await asks('Build one', newTask('One'))).toContain('No account that the owner ticked may start something new')
   await ticks({ keysAtLimit: true })
   await asks('Build one', newTask('One'))
   await has('One', 'finished')
@@ -267,7 +267,7 @@ test('once the user turned it on, tasks go on with a ticked key by themselves, b
   plan.used.set('Quiet', null)
   await world.login('Quiet')
   await ticks({ logins: [idOf('Saya'), idOf('Quiet')] })
-  expect(await asks('Build two', newTask('Two'))).toContain('No login that the owner ticked may start something new')
+  expect(await asks('Build two', newTask('Two'))).toContain('No account that the owner ticked may start something new')
   // With something left on one login it is that one again.
   await ticks({ logins: [idOf('Saya'), idOf('YEC')] })
   plan.used.set('YEC', 20)

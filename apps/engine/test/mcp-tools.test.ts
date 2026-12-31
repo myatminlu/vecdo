@@ -192,7 +192,9 @@ test('what agents are told about Figma: where the user signs in, and the Figma a
   expect(aboutSignIns({ ...turn, figmaApp: app(true) })).toBe('')
   // A login that has not signed in: it asks the user from the chat, and reads with the Figma app first.
   const signedOut = aboutSignIns({ ...turn, signedOut: ['figma'], figmaApp: app(true) })
-  expect(signedOut).toMatch(/^\n\n# Sign-ins\nThe login of this task, Work, has not signed in to figma yet/)
+  expect(signedOut).toMatch(
+    /^\n\n# Sign-ins\nThe account of this task, Work \(Claude Code\), has not signed in to figma yet/,
+  )
   expect(signedOut).toContain('call sign_in of vecdo with its name')
   expect(signedOut).toContain('To only read a design, try the tools of figma-desktop first')
   expect(aboutSignIns({ ...turn, signedOut: ['figma'], figmaApp: app(false) })).not.toContain('figma-desktop')
