@@ -1176,8 +1176,13 @@ test('a pull request from another branch is not its own where Vecdo did not see 
   expect(merged()).toHaveLength(1)
 })
 
+/** The user lets agents push without asking, so other branches than that of their task too. */
+const PUSHES = {
+  settings: { review: true, askBefore: { push: false, publish: false, branch: false, backedUp: false } },
+}
+
 test('the next pull request of a task that stayed on its branch and only pushed the new one is found by its number', async () => {
-  const { plan, opens, merged, does, path, first } = await second()
+  const { plan, opens, merged, does, path, first } = await second(PUSHES)
   const stays = { begins: () => {} }
   const push = (name: string) => `run git push origin HEAD:refs/heads/${name} 2>&1 | tail -3`
   plan.checks.push(says('yes'))
@@ -1200,7 +1205,7 @@ test('the next pull request of a task that stayed on its branch and only pushed 
 })
 
 test('a pull request that the task did not open itself is never its own, whatever number its line names', async () => {
-  const world = await second()
+  const world = await second(PUSHES)
   const { plan, merged, github, path, does } = world
   const head = commit(path, { 'cart.ts': 'export {}\n' })
   /** Its agent asks for this one, of which GitHub says when its branch was made and by whom, in seconds from now. */
