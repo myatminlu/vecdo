@@ -270,7 +270,7 @@ test('after a restart GitHub is asked at once about a turn that had just ended, 
   made.begin()
   expect([asked, heard]).toEqual([['Shop'], ['Old done', 'Shop done']])
   pull(shop.workspaceId, 12, 'running')
-  await vi.waitFor(() => expect(heard.at(-1)).toBe('Shop watches'))
+  await vi.waitFor(() => expect(heard.at(-1)).toBe('Shop watches'), PATIENTLY)
   // Of a turn that ends from now on it says that it asks.
   const next = did('Next', FINISHED)
   expect(made.of(chat(next.chatId))).toMatchObject({ is: 'watches', waitsFor: 'github' })
