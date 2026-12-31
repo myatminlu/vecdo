@@ -1,0 +1,269 @@
+import { randomUUID } from 'node:crypto'
+import { type ChatEvent, ENDED_HERE, STATUS_FENCE } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { DONE, MERGE, ran, shop } from './merges-setup.ts'
+import {
+  agreed,
+  DAY,
+  does,
+  endsWith,
+  HOUR,
+  MINUTE,
+  PATIENTLY,
+  type Script,
+  says,
+  settled,
+  setup,
+  tool,
+  type World,
+  wordsOf,
+  works,
+  write,
+} from './vecdo-bot-setup.ts'
+
+// "Good, I like it, stop here" about a task that Vecdo Bot leads, or said to the bot (enough.ts): the bot does not wake
+// for what is left in it, does not write to it and drops its waits, its goal shows that the user ended it themselves, and
+// it goes on only when they ask for work there. What Vecdo does after an agent ends is in enough-rounds.test.ts.
+
+const LIKES = 'ဒီ version ကို ကြိုက်တယ်၊ ဒီမှာပဲ ရပ်တော့။'
+const STOPS = endsWith('ဒီမှာပဲ ရပ်တော့')
+/** It asks about pull requests at once, and looks around as soon as a test moves the clock, which is no sleep. */
+const delays = { pullsMs: 40, sleptMs: 60 * DAY, stuckMs: 60 * DAY, heartbeatMs: 30 * MINUTE }
+
+/** An answer that leaves something open. */
+const leaves = (...left: string[]): Script =>
+  async function* () {
+    const status = JSON.stringify({ left: { title: 'Left', items: left } })
+    yield { type: 'text.delta', text: `Built.\n\n\`\`\`${STATUS_FENCE}\n${status}\n\`\`\`\n` }
+    yield { type: 'turn.finished' }
+  }
+const answers = (text: string): Script =>
+  async function* () {
+    yield { type: 'text.delta', text }
+    yield { type: 'turn.finished' }
+  }
+
+/** A task that the bot leads, whose agent left the footer open, and which is a step of a goal. */
+async function begun(options: Parameters<typeof setup>[0] = {}) {
+  const world = await setup({ delays, ...options })
+  const { plan, tell, has, project } = world
+  plan.tasks.set('Build', leaves('The footer'))
+  plan.tasks.set('ဒီ version', answers('အိုကေ၊ ဒီအတိုင်း ထားလိုက်ပါမယ်။'))
+  await tell('I want a shop.', tool('new_task', { project: project.name, name: 'Shop', task: 'Build the shop' }))
+  const { id } = await has('Shop', 'finished')
+  const short = id.slice(0, 8)
+  await tell('Go on', tool('write_todo', { text: `# Orders\n- [ ] The shop (${short})\n- [ ] The mail` }))
+  return { ...world, id, short }
+}
+const kindsOf = ({ wakesOf }: Pick<World, 'wakesOf'>) =>
+  wakesOf().flatMap(({ tasks }) => tasks.map(({ kind, name }) => `${kind} ${name}`))
+const chatOf = async ({ chats }: Pick<World, 'chats'>, id: string) => {
+  const chat = (await chats()).find((one) => one.id === id)
+  if (!chat) throw new Error('It is gone')
+  return chat
+}
+const lineOf = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'notice' && event.enough ? [event.enough] : []))
+const goalsIn = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'goal' ? [event.text] : []))
+/** The user writes in the chat of a task, and its agent has answered. */
+async function writesIn(world: World, id: string, text: string) {
+  const { client, idOf } = world
+  const message = randomUUID()
+  await client().write({ id: message, chatId: id, accountId: idOf('Saya'), model: 'sonnet', text })
+  await vi.waitFor(async () => {
+    const { status, lastTurn } = await chatOf(world, id)
+    expect([status, lastTurn?.text]).toEqual(['finished', text])
+  }, PATIENTLY)
+}
+
+test('after the words in the chat of a task the bot is woken for nothing of it, writes nothing there, and its goal says who ended it', async () => {
+  const world = await begun()
+  const { plan, tell, clock, get, chat, checks, id, eventsOf } = world
+  // What it has to hear of its first end it has heard by now.
+  await settled()
+  const before = kindsOf(world)
+  plan.checks.push(STOPS)
+  await writesIn(world, id, LIKES)
+  // Its agent only answered and said nothing of it, so Vecdo reads the words itself, before anybody hears of the end.
+  expect(checks().at(-1)?.text).toContain(LIKES)
+  expect(await chatOf(world, id)).toMatchObject({ enough: { at: expect.any(Number) }, state: { what: ENDED_HERE } })
+  expect(lineOf(await eventsOf(id))).toHaveLength(1)
+  await vi.waitFor(() => expect(goalsIn(chat.events)).toHaveLength(1), PATIENTLY)
+  expect(goalsIn(chat.events)).toEqual(['You ended “The shop” yourself. 1 of 2 steps are over.'])
+  const [goal] = (await get()).board.goals
+  expect(goal?.steps.map(({ now }) => now)).toMatchObject([
+    { is: 'untested', what: ENDED_HERE, ended: true },
+    { is: 'open' },
+  ])
+
+  // Told once that it is over, because the mail is still to be done, and never of what is left there.
+  await vi.waitFor(() => expect(kindsOf(world).length).toBeGreaterThan(before.length), PATIENTLY)
+  await settled()
+  expect(kindsOf(world).slice(before.length)).toEqual(['task.finished Shop'])
+  const told = world.botInputs().at(-1)?.text ?? ''
+  expect(told).toContain('The user ended the work in it themselves')
+  expect(told).not.toContain('The footer')
+  for (let days = 0; days < 3; days++) {
+    clock.ahead += 25 * HOUR
+    await settled()
+  }
+  expect(kindsOf(world).filter((kind) => kind.includes('Shop'))).toHaveLength(before.length + 1)
+
+  // The bot may not go on there by its own judgment, nor for words of the user that are about something else.
+  const go = tool('message_task', { task: 'Shop', message: 'Go on with the footer.' })
+  plan.checks.push(says('no', 'They ask about the mail.'))
+  expect(await tell('How is the mail?', go)).toContain('The user ended the work in "Shop" at')
+  // It stands in the todo list of the bot as that, also days later.
+  expect(world.botInputs().at(-1)?.text).toContain(
+    `- [ ] The shop (${world.short}) — ENGINE: ended by the owner, so leave it as it is`,
+  )
+  expect(await wordsOf(world, id)).not.toContain('Go on with the footer.')
+  // Once they ask for work there again, it goes on as before.
+  plan.tasks.set('Go on', answers('The footer is there.'))
+  plan.checks.push(agreed('add the footer to the shop'))
+  expect(await tell('OK, add the footer to the shop.', go)).toContain('"Shop" works on it now')
+  await vi.waitFor(async () => expect(await wordsOf(world, id)).toContain('The footer is there.'), PATIENTLY)
+})
+
+test('words to the bot end a task that rests, also one of their own, and what the check cannot tell ends nothing', async () => {
+  const world = await begun()
+  const { plan, task, has, checks, log, id, eventsOf } = world
+  await task('Mail', 'Build the mail')
+  await has('Mail', 'finished')
+  const ends = (name: string) => tool('user_ends_work', { task: name })
+  // Which one they mean is not clear, so nothing ends, and the bot is told to ask them.
+  plan.checks.push(says('unsure', 'It may be the mail as well.'))
+  const asked = await write(world, 'ကြိုက်ပြီ၊ ရပ်လိုက်တော့', ends('Shop'))
+  expect(asked).toContain('is over: It may be the mail as well. Nothing changed there. When it is not clear which task')
+  expect(checks().at(-1)?.text).toContain('They may mean another task: "Mail"')
+  for (const name of ['Shop', 'Mail']) expect((await has(name, 'finished')).enough).toBeUndefined()
+
+  plan.checks.push(endsWith('Shop ကို ဒီမှာ ရပ်လိုက်တော့'), endsWith('Mail လည်း ရပြီ'))
+  const said = await write(world, 'Shop ကို ဒီမှာ ရပ်လိုက်တော့၊ ကြိုက်ပြီ။ Mail လည်း ရပြီ။', async function* (input, stopped) {
+    for (const name of ['Shop', 'Mail'])
+      for await (const event of does(ends(name))(input, stopped)) if (event.type !== 'turn.finished') yield event
+    yield { type: 'turn.finished' }
+  })
+  expect(said).toContain('Yes, the user ended the work in "Shop"')
+  expect(said).toContain('Yes, the user ended the work in "Mail"')
+  for (const name of ['Shop', 'Mail'])
+    expect(await has(name, 'finished')).toMatchObject({ enough: { at: expect.any(Number) }, state: { is: 'done' } })
+  await vi.waitFor(async () => expect(lineOf(await eventsOf(id))).toHaveLength(1), PATIENTLY)
+  expect((await log('enough')).map(({ text }) => text)).toEqual(
+    ['Mail', 'Shop'].map((name) => expect.stringContaining(`You ended the work in "${name}", as you wrote: “`)),
+  )
+  // Without a word of theirs in the turn it is nothing that the bot may do.
+  plan.bot.push(ends('Shop'))
+  await world.client().request('chat.enough', { id, on: false })
+  await world.start(id, 'Build more')
+  await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
+  await settled()
+  expect((await has('Shop', 'finished')).enough).toBeUndefined()
+})
+
+test('words to the bot end the work of an agent that runs, no other task, and take back what they wanted before', async () => {
+  const world = await setup({ delays })
+  const { plan, tell, has, project, client, restart, clock } = world
+  plan.tasks.set('Build', works)
+  for (const name of ['Shop', 'Mail'])
+    await tell(`I want a ${name}.`, tool('new_task', { project: project.name, name, task: `Build the ${name}` }))
+  for (const name of ['Shop', 'Mail']) await has(name, 'running')
+  plan.checks.push(endsWith('The shop is good now, stop there'))
+  await write(world, 'The shop is good now, stop there.', tool('user_ends_work', { task: 'Shop' }))
+  const { id } = await has('Shop', 'stopped')
+  await vi.waitFor(async () => {
+    expect(await chatOf(world, id)).toMatchObject({
+      enough: { left: ['its agent had not finished'] },
+      state: { is: 'done', what: ENDED_HERE },
+    })
+  }, PATIENTLY)
+  expect((await has('Mail', 'running')).enough).toBeUndefined()
+
+  // "Pause all" and a restart change nothing of it, and "Resume all" lets only the other one go on.
+  await client().request('pause.start', { id: randomUUID(), chatIds: null })
+  await has('Mail', 'paused')
+  await client().request('pause.resume', { id: randomUUID(), chatIds: null })
+  await has('Mail', 'running')
+  await restart()
+  await has('Mail', 'running')
+  clock.ahead += 26 * HOUR
+  await settled()
+  expect(await chatOf(world, id)).toMatchObject({ status: 'stopped', state: { is: 'done', what: ENDED_HERE } })
+})
+
+test('a main chat that the user ends ends alone, its tasks go on, and all of them end when they plainly mean that', async () => {
+  const world = await setup({ delays, settings: { wakeLeads: true } })
+  const { plan, task, has, client, eventsOf, checks } = world
+  plan.tasks.set('ဒီ version', answers('အိုကေ။'))
+  plan.tasks.set('Stop all', answers('All right.'))
+  let finish = () => {}
+  const until = new Promise<void>((resolve) => (finish = resolve))
+  plan.tasks.set('Slow', async function* (_, stopped) {
+    await Promise.race([until, stopped])
+    yield { type: 'text.delta', text: 'Done.' }
+    yield { type: 'turn.finished' }
+  })
+  const top = await task('Top', 'Say hello')
+  await has('Top', 'finished')
+  await task('First', 'Slow', { leadChatId: top.id })
+  await task('Second', 'Slow', { leadChatId: top.id })
+  for (const name of ['First', 'Second']) await has(name, 'running')
+
+  plan.checks.push(STOPS)
+  await writesIn(world, top.id, LIKES)
+  expect(checks().at(-1)?.text).toContain('Tasks below it, which go on when only it ends: "First", "Second".')
+  expect(lineOf(await eventsOf(top.id))[0]?.left).toContain('its 2 tasks go on')
+  // It is over, and still they go on: so it is watched, and nobody wakes it for them.
+  expect(await chatOf(world, top.id)).toMatchObject({ enough: {}, state: { is: 'watches' } })
+  finish()
+  for (const name of ['First', 'Second']) await has(name, 'finished')
+  await settled()
+  const { lastTurn, state } = await chatOf(world, top.id)
+  expect([lastTurn?.text, state?.is]).toEqual([LIKES, 'done'])
+
+  plan.checks.push(endsWith('Stop all of it, it is good', { all: true }))
+  await writesIn(world, top.id, 'Stop all of it, it is good.')
+  for (const name of ['First', 'Second'])
+    await vi.waitFor(async () => expect((await has(name, 'finished')).enough).toBeDefined(), PATIENTLY)
+  await client().request('chat.enough', { id: top.id, on: false })
+  expect((await has('First', 'finished')).enough).toBeDefined()
+})
+
+test('a stop counts more than what lets a task merge itself, and a check that breaks later is seen, but wakes nobody', async () => {
+  const world = await shop({ delays: { ...delays, pullsMs: 1 } })
+  const { plan, own, does: tells, merged, github, client, whole } = world
+  await vi.waitFor(async () => expect(await chatOf(world, own.id)).toBeDefined(), PATIENTLY)
+  await tells('Build it')
+  plan.tasks.set('ဒီ version', answers('အိုကေ။'))
+  plan.checks.push(STOPS)
+  await writesIn(world, own.id, LIKES)
+  const { enough, state } = await chatOf(world, own.id)
+  expect(enough?.left).toContain('#12 is not merged')
+  expect(state).toMatchObject({ is: 'done', what: ENDED_HERE })
+  const woken = kindsOf(world).length
+
+  // Its checks fail after that: its state says so, and neither the bot nor its agent starts anything.
+  const check = { id: 7, name: 'check', status: 'completed', app: { slug: 'github-actions' } }
+  github({ checks: [ran('FAILURE')], checkRuns: [{ ...check, conclusion: 'failure' }] })
+  world.clock.ahead += 10 * MINUTE
+  await vi.waitFor(async () => {
+    expect((await chatOf(world, own.id)).state).toMatchObject({ is: 'problem', what: 'Checks failed on #12' })
+  }, PATIENTLY)
+  await settled()
+  expect(kindsOf(world)).toHaveLength(woken)
+  expect((await chatOf(world, own.id)).lastTurn?.text).toBe(LIKES)
+
+  // The bot wants it merged all the same, as the user had said before they ended it: its task is not even told.
+  github({ checks: [ran('SUCCESS')], checkRuns: [{ ...check, conclusion: 'success' }] })
+  world.clock.ahead += 10 * MINUTE
+  await vi.waitFor(async () => expect((await chatOf(world, own.id)).state?.is).toBe('done'), PATIENTLY)
+  const line = whole()
+  plan.checks.push(says('no'))
+  const said = await world.tell('And the rest?', tool('message_task', { task: 'Shop', message: `run ${line}` }))
+  expect(said).toContain('The user ended the work in "Shop"')
+  expect(merged()).toEqual([])
+  expect(await wordsOf(world, own.id)).not.toContain(DONE)
+  expect(line).toContain(MERGE)
+  await client().request('chat.enough', { id: own.id, on: false })
+  expect((await chatOf(world, own.id)).enough).toBeUndefined()
+})

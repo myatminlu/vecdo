@@ -149,9 +149,9 @@ export function openThings(store: Store, known: OpenNow, now: number): OpenThing
 }
 
 /**
- * The tasks that it leads and in which nothing happens by itself: none that works, that the user or an agent stopped or
- * paused, or that Vecdo goes on with, and of the runs of an automation only the newest, and not when it found nothing.
- * Of a main chat whose tasks still go on neither the chat nor they, because it hears of them.
+ * The tasks that it leads and in which nothing happens by itself: none that works, that the user ended (enough.ts), that
+ * they or an agent stopped or paused, or that Vecdo goes on with, and of the runs of an automation only the newest, and
+ * not when it found nothing. Of a main chat whose tasks still go on neither the chat nor they, because it hears of them.
  */
 function restingTasks(store: Store, known: OpenNow, now: number): Task[] {
   const led = store.ledChats(now)
@@ -173,6 +173,7 @@ function restingTasks(store: Store, known: OpenNow, now: number): Task[] {
     const turn = chat.lastTurn
     if (!workspace || !turn || !led.has(chat.id) || chat.lined || chat.id in pausing) return []
     if (!['waiting', 'finished', 'failed', 'interrupted'].includes(chat.status)) return []
+    if (store.isAtRest(chat.id)) return []
     if (chat.status === 'failed' && known.goesOn(chat.id)) return []
     const { automationId } = workspace
     if (automationId && (quiet.has(workspace.id) || lastRun.get(automationId) !== workspace)) return []
@@ -244,6 +245,7 @@ function stepsDue(
     if (day === undefined) return []
     const id = /\(([0-9a-f]{8})[0-9a-f-]*\)\s*$/i.exec(text)?.[1]?.toLowerCase()
     const chat = id ? store.listChats().find((one) => one.id.startsWith(id)) : undefined
+    if (chat && store.isAtRest(chat.id)) return []
     const workspace = chat && store.findWorkspace(chat.workspaceId)
     const key = `due:${hashOf(text)}`
     return [

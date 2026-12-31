@@ -24,6 +24,8 @@ import { AT_ONCE, openText } from './bot-rounds.ts'
 import { FURTHEST_MS, type WaitAsked, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
+import type { SaidEnough } from './enough.ts'
+import { endedThere, notEndedThere, ONLY_THEY, RESTS_ALREADY } from './enough-words.ts'
 import { timeOf } from './follow-ups.ts'
 import { repositoryOf } from './github.ts'
 import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
@@ -155,6 +157,7 @@ export class BotTools {
   readonly #place: Pick<InTheirPlace, 'do'>
   readonly #order: Pick<StandingOrder, 'give' | 'end' | 'forTask'>
   readonly #services: Pick<ProjectServices, 'bringUp'> | null
+  readonly #enough: Pick<SaidEnough, 'ofOther' | 'mayGoOn'>
   readonly #now: () => number
   readonly #making = new Set<Making>()
 
@@ -178,6 +181,8 @@ export class BotTools {
     order: Pick<StandingOrder, 'give' | 'end' | 'forTask'>
     /** What opens Docker and starts the containers of a project. `null`: nothing does. */
     services?: Pick<ProjectServices, 'bringUp'> | null
+    /** What reads whether they ended the work in a task, and want work there again. */
+    enough: Pick<SaidEnough, 'ofOther' | 'mayGoOn'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -195,6 +200,7 @@ export class BotTools {
     this.#place = parts.place
     this.#order = parts.order
     this.#services = parts.services ?? null
+    this.#enough = parts.enough
     this.#now = parts.now ?? Date.now
   }
 
@@ -279,10 +285,17 @@ export class BotTools {
         return this.#askToBorrow(caller.turn, text('login'))
       case CARD_TOOL:
         return this.#cards.prepare(caller.turn, text('kind'), args.values)
-      case 'message_task':
-        return this.#message(caller.turn, this.#task(text('task')), text('message'), gives, numbersIn(args.answers))
+      case 'message_task': {
+        const { chat } = this.#task(text('task'))
+        const isOver = await this.#enough.mayGoOn(caller.turn, chat.id, text('message'))
+        if (isOver) throw new BotRefused(isOver)
+        // Looking at the words of the owner took a while, so the task is looked at anew.
+        return this.#message(caller.turn, this.#task(chat.id), text('message'), gives, numbersIn(args.answers))
+      }
       case 'stop_task':
         return this.#stop(caller.turn, this.#task(text('task')), text('why'))
+      case 'user_ends_work':
+        return this.#endsWork(caller.turn, this.#task(text('task')))
       case 'open_docker':
         return this.#openDocker(caller.turn, { task: text('task'), project: text('project') }, text('why'))
       case 'switch_tasks':
@@ -526,7 +539,9 @@ export class BotTools {
    */
   #goesOn(turn: Turn, which: string, main: Main | null): string {
     if (this.#store.userWroteIn(turn.id) !== null) return ''
-    if (main) return `"${inLine(main.workspace.name, 80)}"`
+    // What they ended goes on with nothing.
+    const isOver = ({ chat }: Task) => this.#store.enoughOf(chat.id) !== null
+    if (main && !isOver(main)) return `"${inLine(main.workspace.name, 80)}"`
     const step = which && this.#bot.stepBefore(turn.id, which)
     if (step) return `the step "${inLine(step, 100)}"`
     const quote = sameLetters(which).replace(/^["“]|["”]$/g, '')
@@ -538,7 +553,7 @@ export class BotTools {
         .find(({ at, text }) => at >= since && sameLetters(text).includes(quote))
     if (said) return `what you wrote on ${clock(said.at)}: "${inLine(quote, 100)}"`
     const all = this.#everyTask()
-    const task = which && all.find((one) => isIt(one, which) && !this.#isTheirs(one))
+    const task = which && all.find((one) => isIt(one, which) && !this.#isTheirs(one) && !isOver(one))
     if (task) return `"${inLine(task.workspace.name, 80)}"`
     throw new BotRefused(
       `The owner wrote nothing in this turn, so a new task has to go on with something of theirs${which && ', and Vecdo finds nothing of theirs that is what you gave'}. Say in goes_on one of these: a task that you lead, by its id; an open step of your todo list that stood there before this turn, in its words; or words of the owner in this chat, exactly as they wrote them. What goes on with none of them is an idea of your own: tell it to them in your answer, and they decide.`,
@@ -1219,8 +1234,10 @@ export class BotTools {
     this.#bot.mayAct()
     const main = this.#mayDirect(caller, { workspace, chat })
     const turn = chat.lastTurn
-    if (!turn || (turn.status !== 'running' && !chat.lined))
-      return `"${workspace.name}" does not work now (${chat.status}).`
+    if (!turn || (turn.status !== 'running' && !chat.lined)) {
+      const hint = turn && this.#store.userWroteIn(caller.id) !== null ? RESTS_ALREADY : ''
+      return `"${workspace.name}" does not work now (${chat.status}).${hint}`
+    }
     const reason = inLine(why, 300)
     if (this.#isTheirs({ workspace, chat })) {
       const work = async () => {
@@ -1240,6 +1257,25 @@ export class BotTools {
     if (!main) return `Stopped "${workspace.name}". What it has done stays.`
     this.#bot.tellMain(main, `Vecdo Bot stopped "${inLine(workspace.name, 80)}", a task of this chat.`)
     return `Stopped "${workspace.name}". What it has done stays. Its main chat "${inLine(main.workspace.name, 70)}" is not woken by that: write to it when it has to go on without this task.`
+  }
+
+  /**
+   * The owner ended the work in a task, of the bot or of their own (enough.ts). The bot only says which one they mean:
+   * Vecdo reads their words itself, only these end anything, and they take it back in that chat. So it needs neither full
+   * permission nor a card.
+   */
+  async #endsWork(turn: Turn, { workspace, chat }: Task): Promise<string> {
+    this.#bot.mayAct()
+    if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived already.`)
+    if (!chat.lastTurn) throw new BotRefused(`Nothing was done in "${workspace.name}" yet.`)
+    const found = await this.#enough.ofOther(turn, chat.id)
+    if (!found) throw new BotRefused(ONLY_THEY)
+    if (!found.ended) throw new BotRefused(notEndedThere(workspace.name, found.why))
+    const name = inLine(workspace.name, 80)
+    const main = mainOf(this.#store, workspace)
+    if (main && managesOf(this.#store, main) === 'main')
+      this.#bot.tellMain(main, `You ended the work in "${name}", a task of this chat, in the chat of Vecdo Bot.`)
+    return `${endedThere(workspace.name, found)} A step of your todo list for it stays as it stands, because Vecdo shows at it that they ended it.`
   }
 
   /**

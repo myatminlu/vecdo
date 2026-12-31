@@ -94,8 +94,12 @@ function asksOfCutOff(events: TurnEvent[]): Ask[] {
   return asked() ?? []
 }
 
-/** What the last answer of a chat asks the user, also what they dropped since. */
+/**
+ * What the last answer of a chat asks the user, also what they dropped since. Nothing once they ended the work there
+ * (enough.ts): they do not want it any more, and when they take that back, it is asked as before.
+ */
 export function askedLast(store: Store, { id, status, lastTurn }: Chat): Omit<OpenAsks, 'dropped' | 'settled'> | null {
+  if (store.enoughOf(id)) return null
   if (status === 'running') return store.asksAtRest(id)
   if (!lastTurn || lastTurn.status === 'running' || lastTurn.endedAt === null) return null
   const asks = asksOfEnded(store, lastTurn)
@@ -525,6 +529,7 @@ export interface AsksLeft {
  * what the log of the bot says (`standing`). `null`: nothing.
  */
 export function asksLeft(store: Store, chat: Chat, log: ReadonlyMap<string, Standing>): AsksLeft | null {
+  if (store.enoughOf(chat.id)) return null
   const open = openAsks(store, chat, log)
   const settled = open ? [] : store.settledIn(chat.lastTurn?.id ?? '')
   const kept = (log.get(chat.id)?.stays ?? []).filter(
@@ -558,6 +563,7 @@ export function leftToThem(
   const all = standing(store, now)
   return chats
     .flatMap((chat): BotLeft[] => {
+      if (store.enoughOf(chat.id)) return []
       const kept = all.get(chat.id)?.stays ?? []
       const isUnasked = unasked.has(chat.id)
       if (kept.length === 0 && !isUnasked && !handed.has(chat.id)) return []

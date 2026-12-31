@@ -69,6 +69,7 @@ export const INSTEAD: Partial<Record<Does, readonly string[]>> = {
   'workspace.create': ['new_task'],
   'chat.create': ['new_task'],
   'turn.stop': ['stop_task'],
+  'chat.enough': ['user_ends_work'],
   'turn.switch': ['switch_tasks'],
   'bot.switchBack': ['switch_tasks'],
   'bot.manage': ['manage_tasks'],

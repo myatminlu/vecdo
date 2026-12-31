@@ -4,6 +4,7 @@ import {
   type BotGoal,
   type BotTask,
   type Chat,
+  ENDED_HERE,
   type GoalCounts,
   type GoalNow,
   goalCounts,
@@ -225,7 +226,8 @@ export class BotGoals {
       if (told !== 'forget') list.push(goal)
       if (told === 'forget' || told === null) continue
       say.push(told)
-      if (told.did === 'done') {
+      // Nobody has to be called for what they ended themselves a moment ago.
+      if (told.did === 'done' && !isEndedByThem(goal.steps)) {
         untold.done++
         untold.untested += goalCounts(goal.steps).untested
         untold.out += goal.left.length
@@ -368,7 +370,8 @@ export class BotGoals {
     }
     // What proved it is not there any more, like the word of GitHub, which is kept for two weeks, and nothing went on since.
     const wasDone = step.now.is === 'done' && isSameWork && is.is === 'untested'
-    const over = wasDone ? { ...step.now, pull: is.pull ?? step.now.pull } : is
+    const ended = is.ended ? { ended: is.ended, what: is.what, at: is.at } : {}
+    const over = wasDone ? { ...step.now, pull: is.pull ?? step.now.pull, ...ended } : is
     return { step: { ...step, now: over, turnId }, all, movedAt: at }
   }
 
@@ -436,13 +439,21 @@ export class BotGoals {
       const what = chat.rests ? 'Waits for a command in the background' : 'Works on it'
       return step('works', what, turn.createdAt)
     }
+    const events = this.#store.endsOf([turn.id]).get(turn.id) ?? []
+    // The user ended the work there: it is over as it is, whatever the bot ticked, how its turn ended or what came of it.
+    const enough = this.#store.isAtRest(chat.id) ? this.#store.enoughOf(chat.id) : null
+    if (enough) {
+      const tested = this.#testedOf(chat, pull)
+      const isFine = status === 'finished' && !notFine(events, at, pull, null, tested.github)
+      const isTested = isFine && tested.here !== 'failed' && (tested.here === 'passed' || tested.github)
+      return { ...step(isTested ? 'done' : 'untested', ENDED_HERE, enough.at), ended: true }
+    }
     if (status === 'stopped') {
       const by = this.#store.stoppedByAgent([chat]).get(chat.id)
       return by
         ? step('stuck', stoppedBy({ byTask: true, byBot: by === 'bot' }))
         : step('waits', 'You stopped it, until you go on with it')
     }
-    const events = this.#store.endsOf([turn.id]).get(turn.id) ?? []
     if (status !== 'finished') {
       const ended = endedAs(turn, events, at, now)
       if (!ended) return step('stuck', 'It ended before it was done')
@@ -606,7 +617,9 @@ export class BotGoals {
     if (fresh.length > 0 && (goal.saidAt === null || now - goal.saidAt >= GATHERS_MS)) {
       for (const step of fresh) step.told = true
       goal.saidAt = now
-      const words = fresh.map(({ chatId, text, now: { is } }) => ({ text: this.#quoted(chatId, text), is }))
+      const words = fresh.map(({ chatId, text, now: { is, ended } }) => {
+        return { text: this.#quoted(chatId, text), is: ended && is === 'untested' ? ('ended' as const) : is }
+      })
       return this.#event(goal, 'step', stepWords(words, goalCounts(steps)))
     }
     const { stuck } = stands
@@ -661,6 +674,10 @@ const isWithin = (turns: string | null, before: string) =>
 
 /** When something last went on in a goal. That the computer slept, or that the bot looked at it, is nothing of it. */
 const movedAt = ({ moved, saidAt, wentOn }: KnownGoal) => Math.max(moved, saidAt ?? 0, wentOn ?? 0)
+
+/** Whether what was over last in a goal is over because the user ended it themselves. */
+const isEndedByThem = (steps: readonly KnownStep[]): boolean =>
+  steps.toSorted((one, other) => (one.now.at ?? 0) - (other.now.at ?? 0)).at(-1)?.now.ended === true
 
 /** Whether something goes on there by itself now. */
 const isMoving = ({ is }: StepNow) => is === 'works' || is === 'checks'
@@ -792,30 +809,39 @@ const names = (steps: { text: string }[]) => {
   return all.length === 1 ? (all[0] ?? '') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`
 }
 
-function stepWords(steps: { text: string; is: StepNow['is'] }[], { of, done, untested }: GoalCounts): string {
-  const tested = steps.filter(({ is }) => is === 'done')
-  const others = steps.filter(({ is }) => is === 'untested')
+/** How many steps need nothing any more. */
+const over = ({ done, untested, ended }: GoalCounts): number => done + untested + ended
+
+function stepWords(steps: { text: string; is: StepNow['is'] | 'ended' }[], counts: GoalCounts): string {
+  const [tested, others, ended] = (['done', 'untested', 'ended'] as const).map((which) =>
+    steps.filter(({ is }) => is === which),
+  ) as [typeof steps, typeof steps, typeof steps]
   const words = [
     tested.length > 0 ? `${names(tested)} ${tested.length === 1 ? 'is' : 'are'} done and tested` : '',
     others.length > 0 ? `${names(others)} ended, but nothing tested ${others.length === 1 ? 'it' : 'them'}` : '',
+    ended.length > 0 ? `You ended ${names(ended)} yourself` : '',
   ].filter(Boolean)
-  return `${upperFirst(words.join('. '))}. ${done + untested} of ${of} steps are over.`
+  return `${upperFirst(words.join('. '))}. ${over(counts)} of ${counts.of} steps are over.`
 }
 
 /** `out`: how many steps the bot took off the list before they were done, which nobody may miss. */
-function doneWords({ of, untested }: GoalCounts, out: number): string {
+function doneWords({ of, untested, ended }: GoalCounts, out: number): string {
   const all = of === 1 ? 'Its only step is over' : `All ${of} steps are over`
+  const each = of === 1 ? 'it' : 'them'
+  const some = untested > 0 ? ` ${untested} of them ${untested === 1 ? 'was' : 'were'} not tested.` : ''
   const tested =
-    untested === 0
-      ? `${all}, and the checks passed.`
-      : untested === of
-        ? `${all}, but nothing tested ${of === 1 ? 'it' : 'them'}.`
-        : `${all}. ${untested} of them ${untested === 1 ? 'was' : 'were'} not tested.`
+    ended > 0
+      ? `${all}. You ended ${ended === of ? each : `${ended} of them`} yourself.${some}`
+      : untested === 0
+        ? `${all}, and the checks passed.`
+        : untested === of
+          ? `${all}, but nothing tested ${each}.`
+          : `${all}.${some}`
   return out > 0 ? `${tested} Vecdo Bot left ${count(out, 'step')} out.` : tested
 }
 
-const droppedWords = ({ of, done, untested }: GoalCounts): string =>
-  `Vecdo Bot took it off its list, with ${done + untested} of ${count(of, 'step')} over.`
+const droppedWords = (counts: GoalCounts): string =>
+  `Vecdo Bot took it off its list, with ${over(counts)} of ${count(counts.of, 'step')} over.`
 
 /** The next notification, and what waits for the one after it, so that several goals at once are told together. */
 function newsOf(

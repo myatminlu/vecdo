@@ -146,8 +146,8 @@ export class GoingOn {
     const { goOnAtReset, goOnAfterRestart } = this.#store.getSettings()
     const cutOff: Turn[] = []
     for (const { id, lastTurn } of this.#store.listChats()) {
-      // Vecdo Bot is woken anew.
-      if (this.#isBot(id)) continue
+      // Vecdo Bot is woken anew, and what the user ended does not go on.
+      if (this.#isBot(id) || this.#store.isAtRest(id)) continue
       // Where that was turned off meanwhile, what a limit stopped a while ago says so.
       if (lastTurn?.status === 'failed' && (goOnAtReset || isRecent(lastTurn))) this.#waitsAgain(lastTurn)
       // Its tasks go on with it after the user has stopped it.
@@ -228,10 +228,10 @@ export class GoingOn {
     }
   }
 
-  /** Whether nothing else happened in the chat of a turn since it ended. */
+  /** Whether nothing else happened in the chat of a turn since it ended, nor did the user end the work there. */
   #isLast({ id, chatId, status }: Turn): boolean {
     const last = this.#store.findChat(chatId)?.lastTurn
-    return last?.id === id && last.status === status
+    return last?.id === id && last.status === status && !this.#store.isAtRest(chatId)
   }
 
   /** The same, and nothing holds or ended its task. */
@@ -279,6 +279,16 @@ export class GoingOn {
       this.#cancel(chatId)
       this.#pause(turn)
     }
+  }
+
+  /**
+   * The user ended the work in a chat (enough.ts), so it waits for nothing any more. When they take that back, it waits
+   * for its limit as before, because its last line says so.
+   */
+  ended(chatId: string, isEnded: boolean): void {
+    if (isEnded) return void this.#cancel(chatId)
+    const last = this.#store.findChat(chatId)?.lastTurn
+    if (last?.status === 'failed' && !this.#closed) this.#waitsAgain(last)
   }
 
   /**

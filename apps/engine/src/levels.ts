@@ -140,6 +140,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'folder.describe': 'read',
   'attachment.read': 'read',
   'turn.stop': 'work',
+  // It ends what goes on in a chat, or takes that back, and grants nothing.
+  'chat.enough': 'work',
   'pause.get': 'read',
   'pause.look': 'read',
   // Like stopping and starting a turn: by hand, from an app or a terminal.

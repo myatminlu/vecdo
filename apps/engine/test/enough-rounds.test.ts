@@ -1,0 +1,391 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { type AgentEvent, type ChatEvent, ENDED_HERE } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import { ENDS_AFTER, ENDS_NOW, ENOUGH_INSTRUCTIONS, FINISH_HERE } from '../src/enough-words.ts'
+import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
+import { does, endsWith, gate, PATIENTLY, says, settled, tool } from './vecdo-bot-setup.ts'
+
+// "Good, I like it, stop here" in the chat of a task (enough.ts): what Vecdo does after its agent ends at once, also what
+// runs already, the work stays as it is, and it goes on only when the user asks for more there. The agents are pretended,
+// and so is the independent check that reads what the user wrote: what it says is given in each test.
+
+const LIKES = 'ဒီ version ကို ကြိုက်တယ်၊ ဒီမှာပဲ ရပ်တော့။ Review ထပ်မလုပ်နဲ့တော့။'
+const STOPS = endsWith('ဒီမှာပဲ ရပ်တော့')
+
+/** What an agent does in a run. */
+interface Does {
+  files?: Record<string, string>
+  /** A line for the echo agent, like a tool that it uses. */
+  uses?: string
+  say?: string
+  /** It answers only once this is there, or once it is stopped. */
+  until?: Promise<void>
+  /** Whether it takes in what it is told while it waits, and ends when Vecdo says that the work is over. */
+  hears?: boolean
+}
+const NEVER = new Promise<void>(() => {})
+
+type Role = 'works' | 'reviews' | 'looks again' | 'fixes' | 'reads'
+const roleOf = ({ instructions, readOnly, text }: TurnInput): Role => {
+  if (instructions === ENOUGH_INSTRUCTIONS) return 'reads'
+  if (readOnly) return text.includes('\nA reviewer found these problems') ? 'looks again' : 'reviews'
+  return text.startsWith('A reviewer in a clean session') ? 'fixes' : 'works'
+}
+
+/** `reads`: what the check says of what the user wrote, one after the other. */
+async function world(
+  plan: Partial<Record<Exclude<Role, 'reads'>, Does | ((input: TurnInput) => Does)>>,
+  {
+    checks = [] as string[],
+    reads = [] as (string | Does)[],
+    /** Whether the computer is too busy for checks. */
+    crowded = (): boolean => false,
+  } = {},
+) {
+  const told: { role: Role; text: string; heard: string[] }[] = []
+  const adapter: AgentAdapter = {
+    ...echoAdapter(),
+    run(input) {
+      const role = roleOf(input)
+      const { promise: stopped, resolve: stop } = Promise.withResolvers<void>()
+      const heard: string[] = []
+      told.push({ role, text: input.text, heard })
+      const found = role === 'reads' ? (reads.shift() ?? 'Nobody told me.') : plan[role]
+      const it = typeof found === 'function' ? found(input) : typeof found === 'string' ? { say: found } : found
+      const { files = {}, uses: line, say = role === 'works' ? 'Done.' : 'VERDICT: OK', until, hears } = it ?? {}
+      return {
+        stop,
+        say({ text }) {
+          if (!hears) return false
+          heard.push(text)
+          if (text === FINISH_HERE) stop()
+          return true
+        },
+        events: (async function* (): AsyncGenerator<AgentEvent> {
+          yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
+          for (const [name, text] of Object.entries(files)) {
+            mkdirSync(dirname(join(input.cwd, name)), { recursive: true })
+            writeFileSync(join(input.cwd, name), text)
+          }
+          if (line)
+            for await (const event of does(line)(input, stopped)) if (event.type !== 'turn.finished') yield event
+          if (until) await Promise.race([until, stopped])
+          yield { type: 'text.delta', text: say }
+          yield { type: 'turn.finished' }
+        })(),
+      }
+    },
+  }
+  const data = join(temporaryFolder(), 'data')
+  const secrets = memorySecrets()
+  const open = () =>
+    startEngine(
+      data,
+      { claude: adapter, codex: adapter, echo: adapter, antigravity: adapter },
+      {
+        ...{ guard: (command: string[]) => command, secrets, goOnRetryMs: 50, startLine: { gapMs: 0 } },
+        ...{ pauseGraceMs: 2_000, checkQueue: { crowded, lookMs: 20 } },
+      },
+    )
+  let engine = await open()
+  onTestFinished(() => engine.close())
+  let client = await connect(engine)
+  const accountId = await addAccount(client, 'claude', 'Worker', temporaryFolder())
+  const { chat, project } = await newChat(client)
+  await client.request('checks.set', {
+    projectId: project.id,
+    checks: checks.map((command, n) => ({ name: `check ${n + 1}`, command })),
+  })
+  const events = await collect(client, chat.id)
+  const writes = (text: string) => client.write({ id: randomUUID(), chatId: chat.id, accountId, model: 'w1', text })
+  const now = async () => {
+    const found = (await client.request('chat.list', {})).find(({ id }) => id === chat.id)
+    if (!found) throw new Error('The chat is gone')
+    return found
+  }
+  const press = (on: boolean) => client.request('chat.enough', { id: chat.id, on })
+  const begins = (type: ChatEvent['event']['type'], times = 1) =>
+    vi.waitFor(() => expect(events.filter(({ event }) => event.type === type)).toHaveLength(times), PATIENTLY)
+  const roles = () => told.map(({ role }) => role)
+  /** Until an agent does this. */
+  const runs = (role: Role, times = 1) =>
+    vi.waitFor(() => expect(roles().filter((one) => one === role)).toHaveLength(times), PATIENTLY)
+  const restart = async () => {
+    await engine.close()
+    engine = await open()
+    client = await connect(engine)
+    events.length = 0
+    await client.watch(chat.id, 0, (event) => events.push(event))
+  }
+  return {
+    ...{ told, roles, runs, events, writes, now, press, begins, restart, accountId, projectId: project.id },
+    ...{ client: () => client, chatId: chat.id },
+  }
+}
+
+/** What happened, in few words: what was looked at, what the user wrote, and what the chat says of the end. */
+const kinds = (events: ChatEvent[]) =>
+  events.flatMap(({ event }): string[] => {
+    if (event.type === 'review.finished') return [event.ok ? 'no problems' : 'problems']
+    if (event.type === 'check.finished') return [`check ${event.ok ? 'passed' : 'failed'}`]
+    if (event.type === 'message.added') return ['wrote']
+    if (event.type === 'message.read') return ['read']
+    if (event.type === 'notice') return event.enough ? [event.enough.on ? 'ENDED' : 'OPENED'] : []
+    const shown = ['check.started', 'review.started', 'turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused']
+    return shown.includes(event.type) ? [event.type] : []
+  })
+const leftIn = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'notice' && event.enough?.on ? [event.enough.left] : []))
+const FOUND = 'VERDICT: CHANGES\n- code.txt:1 could be nicer'
+
+test('a review that runs ends when the user says that it is enough, and only work that they ask for goes on', async () => {
+  let hangs = true
+  const { told, roles, runs, events, writes, now } = await world(
+    {
+      works: ({ text }) => (/Write|footer/.test(text) ? { files: { [`${randomUUID()}.txt`]: 'x' } } : {}),
+      reviews: () => ({ say: FOUND, ...(hangs ? { until: NEVER } : {}) }),
+    },
+    { reads: [STOPS] },
+  )
+  await writes('Write version 1')
+  await runs('reviews')
+  await writes(LIKES)
+  await ended(events)
+  // Nothing of the review is said, nothing is fixed, and their words go to no agent after it.
+  expect(kinds(events)).toEqual(['review.started', 'wrote', 'read', 'ENDED', 'turn.finished'])
+  expect(roles()).toEqual(['works', 'reviews', 'reads'])
+  const left = ['its review was cut off', 'its changes are only in its branch']
+  expect(leftIn(events)).toEqual([left])
+  const line = events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : [])).at(-1)
+  expect(line).toBe(
+    `You ended the work here. Left as it is: ${left.join('; ')}. It goes on only when you write here what you want.`,
+  )
+  expect(await now()).toMatchObject({ status: 'finished', enough: { left }, state: { is: 'done', what: ENDED_HERE } })
+  // What the check was given: their words, what goes on there, and nothing of what an agent wants.
+  const { text } = told[2] ?? { text: '' }
+  expect(text).toContain(LIKES)
+  expect(text).toContain('Its agent has done its work, and Vecdo has it checked, reviewed or fixed now.')
+
+  // A "thanks" is no work: it is answered, and stays ended, with one line and no second one.
+  await writes('ကျေးဇူး!')
+  await ended(events, 2)
+  expect(told.at(-1)?.text).toContain('the user had ended the work here. This was left as it is')
+  await vi.waitFor(async () => expect((await now()).enough?.left).toEqual(left), PATIENTLY)
+  expect(roles().slice(3)).toEqual(['works'])
+  expect(leftIn(events)).toHaveLength(1)
+
+  // Work that they ask for is work as always, with its review and its fixes.
+  hangs = false
+  await writes('Now add a footer')
+  await ended(events, 3)
+  expect(roles().slice(4)).toEqual(['works', 'reviews', 'fixes', 'looks again'])
+  expect((await now()).enough).toBeUndefined()
+  expect(told[4]?.text).toContain('the user had ended the work here')
+})
+
+test('checks that run or wait for their turn end too, and have neither passed nor failed', async () => {
+  const crowded = { now: false }
+  const { roles, events, writes, now, begins, press } = await world(
+    { works: () => ({ files: { [`${randomUUID()}.txt`]: 'x' } }) },
+    { checks: ['sleep 100', 'true'], reads: [STOPS], crowded: () => crowded.now },
+  )
+  await writes('Write it')
+  await begins('check.started')
+  const began = Date.now()
+  await writes(LIKES)
+  await ended(events)
+  expect(Date.now() - began).toBeLessThan(20_000)
+  // The second one never began, and nothing reviewed it.
+  expect(kinds(events)).toEqual(['check.started', 'wrote', 'read', 'ENDED', 'turn.finished'])
+  expect(leftIn(events)).toEqual([
+    ['its checks were cut off', 'nobody reviewed it', 'its changes are only in its branch'],
+  ])
+
+  // The same with the button, for checks that only wait until the computer has room for them.
+  crowded.now = true
+  await writes('Write more')
+  await begins('check.waiting')
+  await press(true)
+  await ended(events, 2)
+  expect(kinds(events).slice(5)).toEqual(['ENDED', 'turn.finished'])
+  expect(leftIn(events).at(-1)?.[0]).toBe('its checks were cut off')
+  expect(roles()).toEqual(['works', 'reads', 'works'])
+  expect(await now()).toMatchObject({ status: 'finished', state: { is: 'done', what: ENDED_HERE } })
+})
+
+test.each([
+  ['takes in that it is to end', true],
+  ['hears nothing while it works', false],
+])('an agent that fixes what a review found, and %s, ends, and nothing looks at that again', async (_, hears) => {
+  const { told, roles, runs, events, writes } = await world(
+    {
+      works: { files: { 'a.txt': 'x' } },
+      reviews: { say: FOUND },
+      fixes: { files: { 'a.txt': 'y' }, until: NEVER, hears },
+    },
+    { checks: ['true'], reads: [STOPS] },
+  )
+  await writes('Write it')
+  await runs('fixes')
+  await writes(LIKES)
+  await ended(events)
+  expect(roles()).toEqual(['works', 'reviews', 'fixes', 'reads'])
+  expect(told[2]?.heard).toEqual(hears ? [LIKES, FINISH_HERE] : [])
+  expect(kinds(events).slice(-4)).toEqual(['wrote', 'read', 'ENDED', 'turn.finished'])
+  expect(leftIn(events)).toEqual([
+    ['nobody looked again at what its review found', 'its changes are only in its branch'],
+  ])
+})
+
+test('one more thing that they want with the same words is still done, and nothing after it', async () => {
+  const words = 'No more review, just add the footer'
+  const { told, roles, runs, events, writes, now } = await world(
+    {
+      works: ({ text }) => ({ files: { [text.includes('footer') ? 'footer.txt' : 'a.txt']: 'x' } }),
+      reviews: { until: NEVER },
+    },
+    { checks: ['true'], reads: [endsWith('No more review', { more: true })] },
+  )
+  await writes('Write it')
+  await runs('reviews')
+  await writes(words)
+  await ended(events)
+  expect(roles()).toEqual(['works', 'reviews', 'reads', 'works'])
+  expect(told[3]?.text).toContain(words)
+  expect(kinds(events)).toEqual([
+    ...['check.started', 'check passed', 'review.started', 'wrote', 'read', 'ENDED', 'turn.finished'],
+  ])
+  expect(await now()).toMatchObject({ enough: { left: ['its review was cut off', expect.any(String)] } })
+})
+
+test('what the check does not find in the words of the user changes nothing, and their agent reads them as always', async () => {
+  const gates = [0, 1, 2, 3].map(() => gate())
+  const words = 'The server stopped, start it again'
+  let turn = 0
+  const { told, roles, runs, events, writes, now } = await world(
+    {
+      works: ({ text }) => (text.includes('Write') ? { files: { [`${randomUUID()}.txt`]: 'x' } } : {}),
+      reviews: () => ({ until: gates[turn]?.opened ?? NEVER }),
+    },
+    // No, unsure, no answer at all, and a yes that names words which they never wrote.
+    { reads: [says('no'), says('unsure'), 'I think so.', endsWith('I like it, stop here')] },
+  )
+  for (; turn < gates.length; turn++) {
+    await writes('Write it')
+    await runs('reviews', turn + 1)
+    await writes(words)
+    await runs('reads', turn + 1)
+    await settled()
+    expect(events.at(-1)?.event.type).toBe('message.added')
+    gates[turn]?.open()
+    await ended(events, turn + 1)
+    expect(roles().slice(turn * 4)).toEqual(['works', 'reviews', 'reads', 'works'])
+    expect(told.at(-1)?.text).toContain(words)
+    expect((await now()).enough).toBeUndefined()
+  }
+  expect(kinds(events)).not.toContain('ENDED')
+})
+
+test('its agent says it with a tool, and is told what is left to do: nothing, or what they asked for with it', async () => {
+  const { roles, events, writes, now } = await world(
+    {
+      works: ({ text }) => ({
+        ...(text.includes('Write') ? { files: { [`${randomUUID()}.txt`]: 'x' } } : {}),
+        ...(text.includes('review') ? { uses: tool('user_ends_work') } : {}),
+      }),
+    },
+    {
+      checks: ['true'],
+      reads: [endsWith('no review of it', { more: true }), STOPS, says('no', 'They only thank.')],
+    },
+  )
+  await writes('Write it, and no review of it, please')
+  await ended(events)
+  expect(textOf(events)).toContain(ENDS_AFTER)
+  expect(kinds(events)).toEqual(['ENDED', 'turn.finished'])
+  expect(leftIn(events)).toEqual([
+    ['what changed last was neither checked nor reviewed', 'its changes are only in its branch'],
+  ])
+
+  // Said once more, about what stands there, it is one line and no second one.
+  await writes(LIKES.replace('Review', 'review'))
+  await ended(events, 2)
+  expect(textOf(events)).toContain(ENDS_NOW)
+  expect(kinds(events)).toEqual(['ENDED', 'turn.finished', 'turn.finished'])
+
+  // An agent that says so without words of theirs changes nothing.
+  await writes('Write more. Thanks for the review')
+  await ended(events, 3)
+  expect(textOf(events)).toContain(
+    'Vecdo does not find in what the user wrote that the work here is over: They only thank.',
+  )
+  expect((await now()).enough).toBeUndefined()
+  expect(roles()).toEqual(['works', 'reads', 'works', 'reads', 'works', 'reads', 'reviews'])
+})
+
+test('the button does the same as their words, once, and takes it back with what it had cancelled', async () => {
+  const marker = join(temporaryFolder(), 'go')
+  const when = new Date(Date.now() + 48 * 60 * 60_000).toISOString().slice(0, 10)
+  const planned = tool('follow_up', { when, title: 'Look at the logs', task: 'cat README.md' })
+  const { events, writes, now, press, begins, client } = await world(
+    {
+      works: ({ text }) => ({
+        files: { [`${randomUUID()}.txt`]: 'x' },
+        ...(text === 'Plan it' ? { uses: planned } : {}),
+      }),
+    },
+    { checks: [`test -e ${marker} || sleep 100`] },
+  )
+  const followUps = async () => (await client().request('followup.list', {})).map(({ status }) => status)
+  // Taken back while the check still ends, it begins once more, and the chat has no word of either.
+  await writes('Write it')
+  await begins('check.started')
+  writeFileSync(marker, '')
+  await Promise.all([press(true), press(false)])
+  await ended(events)
+  const all = ['check.started', 'check.started', 'check passed', 'review.started', 'no problems', 'turn.finished']
+  expect(kinds(events)).toEqual(all)
+
+  await writes('Plan it')
+  await ended(events, 2)
+  expect(await followUps()).toEqual(['waiting'])
+  const from = events.length
+  expect(await press(true)).toMatchObject({ state: { is: 'done', what: ENDED_HERE } })
+  await press(true)
+  await vi.waitFor(() => expect(leftIn(events)).toHaveLength(1), PATIENTLY)
+  expect(leftIn(events)).toEqual([
+    ['its changes are only in its branch', 'its follow-up “Look at the logs” is cancelled'],
+  ])
+  expect(await followUps()).toEqual(['cancelled'])
+  await press(false)
+  await press(false)
+  expect((await now()).enough).toBeUndefined()
+  expect(await followUps()).toEqual(['waiting'])
+  await settled()
+  expect(kinds(events.slice(from))).toEqual(['ENDED', 'OPENED'])
+})
+
+test('it is still ended after a restart, also what was cut off by it', async () => {
+  const { roles, runs, events, writes, now, press, restart } = await world({
+    works: () => ({ files: { [`${randomUUID()}.txt`]: 'x' } }),
+    reviews: { until: NEVER },
+  })
+  await writes('Write it')
+  await runs('reviews')
+  await restart()
+  // The engine that ended cut the review off, and the next one would go on with it.
+  await runs('reviews', 2)
+  await press(true)
+  await ended(events, 2)
+  await vi.waitFor(() => expect(leftIn(events)).toHaveLength(1), PATIENTLY)
+  const before = roles().length
+  await restart()
+  await settled()
+  expect(roles()).toHaveLength(before)
+  expect(await now()).toMatchObject({ enough: { left: expect.any(Array) }, state: { is: 'done', what: ENDED_HERE } })
+})

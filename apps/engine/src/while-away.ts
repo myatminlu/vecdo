@@ -291,6 +291,8 @@ function troubleOf(
       working.add(workspace.id)
       continue
     }
+    // They ended the work in it themselves (enough.ts), so what was left there is nothing that went wrong.
+    if (store.isAtRest(chat.id)) continue
     const events = ends.get(turn.id) ?? []
     const at = turn.endedAt ?? chat.updatedAt
     if (status === 'paused' && isTogether(task)) continue

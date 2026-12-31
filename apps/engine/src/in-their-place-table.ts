@@ -231,6 +231,11 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'folder.describe': reads('Say what is in a folder'),
   'attachment.read': reads('Read a file that was added to a message'),
   'turn.stop': { ...itself('Stop a task', 'Write to it again'), says: PAUSE, against: RESUME, stops: true, own: true },
+  // Only their message of this turn, because an older one would end again what they went on with since.
+  'chat.enough': {
+    ...askedNow('End the work in a task, as it is good enough for them', 'Undo in that chat'),
+    own: true,
+  },
   'pause.get': looks('Say what is paused'),
   'pause.look': looks('Say how a pause would come'),
   'pause.start': {

@@ -20,6 +20,7 @@ import type { AnyCardKind } from '../src/cards/kind.ts'
 import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
@@ -186,9 +187,15 @@ const TOGETHER = 'One after the other:'
  */
 export const together = (...lines: string[]) => [...(lines.length > 1 ? [TOGETHER] : []), ...lines].join('\n')
 
-/** Whether an agent was started as the independent check, of a step, of what the owner asked for or of what a merge widens. */
-const isCheck = ({ instructions }: TurnInput) =>
-  [CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, ORDER_INSTRUCTIONS, WIDENS_INSTRUCTIONS].includes(instructions ?? '')
+/**
+ * Whether an agent was started as the independent check, of a step, of what the owner asked for, of whether they ended the
+ * work in a task, or of what a merge widens.
+ */
+const CHECKS = [
+  ...[CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, ENOUGH_INSTRUCTIONS],
+  ...[ORDER_INSTRUCTIONS, WIDENS_INSTRUCTIONS],
+]
+export const isCheck = ({ instructions }: Pick<TurnInput, 'instructions'>) => CHECKS.includes(instructions ?? '')
 
 /** What the independent check says. */
 export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })
@@ -572,6 +579,10 @@ export async function windowOf(client: EngineClient) {
 
 /** What the independent check says of what the user asked for in these words of theirs, which it copies. */
 export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+
+/** What the independent check says of whether the user ended the work in a task with these words of theirs. */
+export const endsWith = (words: string, more: { more?: boolean; all?: boolean } = {}) =>
+  JSON.stringify({ says: 'yes', words, more: false, all: false, ...more, why: 'They are satisfied with it.' })
 
 /**
  * The user writes it in their app, which signs it, and the bot does this. What it said in the turn in which it read the

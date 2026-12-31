@@ -39,6 +39,8 @@ import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
 import { putAllBack } from './doubles.ts'
+import { SaidEnough } from './enough.ts'
+import { NOT_MERGED } from './enough-words.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
@@ -698,11 +700,17 @@ export async function startEngine(
       setAside.tick()
     },
   })
+  // Where the user said that it is enough, nothing goes on by itself any more (enough.ts).
+  const enough = new SaidEnough({
+    ...{ store, checker, runner, workspaces, pulls, followUps, letDo, goingOn, decider, wakes },
+    ...{ bot: vecdoBot, waits: vecdoBot.waits, now: options.vecdoBot?.now },
+  })
+  runner.useEnough(enough)
   const taskTools = new TaskTools({
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
-    ...{ trash: options.trash, network: options.network, bot: vecdoBot, services },
+    ...{ trash: options.trash, network: options.network, bot: vecdoBot, services, enough },
   })
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({
@@ -724,7 +732,7 @@ export async function startEngine(
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       ...{ computer, attachments, skills, cards, switches },
       place: inTheirPlace,
-      ...{ order, services },
+      ...{ order, services, enough },
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,
     }),
@@ -781,7 +789,8 @@ export async function startEngine(
   // And what a task asks to merge while the user handed over everything and is not asked.
   const ownMerges = new OwnMerges({
     ...{ store, github, merging, green, checker, order, ...options.merging },
-    whyNot: (turn) => authority.whyNotIn(turn),
+    // A stop of theirs counts more than what lets it merge.
+    whyNot: (turn) => (store.isAtRest(turn.chatId) ? NOT_MERGED : authority.whyNotIn(turn)),
     note: (text, chatId) => vecdoBot.noteAction('merged', text, chatId),
   })
   decisions.useMerges(ownMerges)
@@ -1192,6 +1201,7 @@ export async function startEngine(
       letDo,
       switches,
       inTheirPlace,
+      enough,
       computer,
       pauses,
       ideas,
@@ -1230,7 +1240,9 @@ export async function startEngine(
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
 
-  // Going on hears of an event first, so that the wake queue knows whether Vecdo goes on with a task by itself.
+  // Before all who would go on with a task: whether the user has ended the work in it.
+  store.onEvent((event) => enough.heard(event))
+  // Then going on, so that the wake queue knows whether Vecdo goes on with a task by itself.
   store.onEvent((event) => goingOn.heard(event))
   // The bot before the queue, which may wake it again at once when its turn ends.
   store.onEvent((event) => vecdoBot.heard(event))
@@ -1243,6 +1255,7 @@ export async function startEngine(
     if (change.kind === 'settings') goingOn.refresh()
   })
   pauses.onPaused((chatIds) => goingOn.paused(chatIds))
+  enough.begin()
   goingOn.begin()
   accountPauses.begin()
   // After "Resume all".
@@ -1368,6 +1381,7 @@ export async function startEngine(
       accountPauses.close()
       automations.close()
       followUps.close()
+      enough.close()
       vecdoBot.close()
       states.close()
       settledAsks.close()

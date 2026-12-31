@@ -85,6 +85,7 @@ export class FollowUps {
     const invalid = (message: string) => new RequestError('invalid', message)
     if (!title || title.length > 120) throw invalid('Give it a short title.')
     if (!prompt || prompt.length > 8_000) throw invalid('Say what to do then, in at most 8,000 letters.')
+    if (this.#store.enoughOf(chatId)) throw invalid('The user ended the work here, so nothing is planned any more.')
     const at = timeOf(when)
     if (at === null) throw invalid('Give the time like 2026-12-23 or 2026-12-23T09:00.')
     this.#inTime(at)

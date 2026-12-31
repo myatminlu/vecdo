@@ -248,6 +248,8 @@ const PAUSE = 'pause'
 /** The keys of what is kept for some chats, by their ids: with what they go on, and how they came to their API keys. */
 const CHOSEN = 'chosen'
 const KEYS_CAME = 'keysCame'
+/** And where the user ended the work (`EnoughKept`). */
+const ENOUGH = 'enough'
 /** The key of what the engine keeps of Vecdo Bot, beside the settings, which clients see. */
 const BOT = 'vecdoBotState'
 /** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
@@ -287,6 +289,25 @@ export type Chosen = WorksWith & { by: 'user' | 'bot'; at: number }
  * as that task has it.
  */
 export type KeyCame = 'words' | 'itself'
+
+/**
+ * That the user ended the work in a chat (enough.ts). `stands`: nothing goes on there by itself. `asked`: a turn began
+ * there since for something that they wrote, and whether it opens the work again shows when it ends. `over`: it did, and
+ * only their no of `at` is left, before which their words asked for nothing any more.
+ */
+export interface EnoughKept {
+  is: 'stands' | 'asked' | 'over'
+  at: number
+  left: string[]
+  /** The follow-ups that it cancelled, which come back when the user takes it back. */
+  followUps: string[]
+  /** The history of the chat does not say it yet, because its turn still ends. */
+  untold?: true | undefined
+  /** They had ended it before and say it once more: what the history says of that already, which counts if nothing was done. */
+  said?: string[] | undefined
+  /** They wanted one more thing with the same words, and its agent does it first, also after a limit or a restart. */
+  more?: true | undefined
+}
 
 /** What the engine keeps of Vecdo Bot (vecdo-bot.ts). Whether it is on, and its brakes, are in `Settings.vecdoBot`. */
 export interface BotState {
@@ -1403,6 +1424,40 @@ export class Store {
     if (came === before) return
     const keys = came ? { ...others, [accountId]: came } : others
     this.#keepOfChat(KEYS_CAME, chatId, Object.keys(keys).length > 0 ? keys : null)
+  }
+
+  /** What is known of the end that the user gave the work in a chat, `null` when they never did, or took it back. */
+  enoughKept(chatId: string): EnoughKept | null {
+    return this.#ofChats<EnoughKept>(ENOUGH)[chatId] ?? null
+  }
+
+  /** The end that the user gave the work in a chat, while it holds: nothing goes on there by itself, and nobody is woken. */
+  enoughOf(chatId: string): EnoughKept | null {
+    const kept = this.enoughKept(chatId)
+    return kept?.is === 'stands' ? kept : null
+  }
+
+  /** Whether nothing goes on by itself in a chat: the user ended the work there, and nothing that they wanted first is left. */
+  isAtRest(chatId: string): boolean {
+    const kept = this.enoughOf(chatId)
+    return kept !== null && !kept.more
+  }
+
+  /** The chats in which the user ended the work, and in which that holds. */
+  chatsWithEnough(): string[] {
+    const all = Object.entries(this.#ofChats<EnoughKept>(ENOUGH))
+    return all.flatMap(([chatId, { is }]) => (is === 'stands' ? [chatId] : []))
+  }
+
+  /** Those of which something is still to be told or found out, like after the engine ended in between. */
+  enoughsToSettle(): string[] {
+    const all = Object.entries(this.#ofChats<EnoughKept>(ENOUGH))
+    return all.flatMap(([chatId, { is, untold }]) => (is === 'asked' || untold ? [chatId] : []))
+  }
+
+  setEnough(chatId: string, kept: EnoughKept | null): void {
+    this.#keepOfChat(ENOUGH, chatId, kept)
+    this.#chatChanged(chatId)
   }
 
   /**
@@ -2796,7 +2851,7 @@ export class Store {
       tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
     })
-    for (const chat of ofTask.all()) for (const key of [CHOSEN, KEYS_CAME]) this.#keepOfChat(key, chat.id, null)
+    for (const chat of ofTask.all()) for (const key of [CHOSEN, KEYS_CAME, ENOUGH]) this.#keepOfChat(key, chat.id, null)
     this.#changed({ kind: 'removed', what: 'workspace', id })
   }
 
@@ -3101,8 +3156,10 @@ export class Store {
       .from(events)
       .where(and(eq(events.chatId, chatId), ...byUser))
     const { chatId: bot, noAt } = this.getBot()
+    // That they ended the work there takes back what they wanted before it, as Stop does.
+    const ended = this.enoughKept(chatId)?.at ?? 0
     // Its button stops all that it leads, also while no turn of its own runs.
-    return Math.max(last.orderBy(desc(events.seq)).limit(1).get()?.at ?? 0, (chatId === bot && noAt) || 0)
+    return Math.max(last.orderBy(desc(events.seq)).limit(1).get()?.at ?? 0, (chatId === bot && noAt) || 0, ended)
   }
 
   /** Of which marked task a turn of Vecdo Bot had words before it: the first of the surest. */
@@ -3164,8 +3221,10 @@ export class Store {
     const lined = this.#lined.get(chat.id)
     const chosen = lastTurn && this.#chosenStill(lastTurn, isLed)
     const next = chosen && { next: { accountId: chosen.accountId, model: chosen.model, effort: chosen.effort } }
+    const ended = this.enoughOf(chat.id)
     return {
       ...(lined ? { lined } : {}),
+      ...(ended ? { enough: { at: ended.at, left: ended.left } } : {}),
       ...{
         ...chat,
         ...byUser,

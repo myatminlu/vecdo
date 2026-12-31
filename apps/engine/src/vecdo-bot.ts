@@ -49,6 +49,7 @@ import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
 import { BotWaits, waitsText, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
+import { ENDED_THERE } from './enough-words.ts'
 import type { GitHub } from './github.ts'
 import { ownerRepliedTo } from './instructions.ts'
 import type { LetDo } from './let-do.ts'
@@ -72,6 +73,7 @@ import {
   dayStart,
   fitting,
   hasOpenSteps,
+  isOpenStep,
   makeBoard,
   readTodo,
   saysSomething,
@@ -1185,6 +1187,10 @@ export class VecdoBot implements BotWakes {
     })
     if (wake.kind === 'task.handed' || wake.kind === 'task.managed') return ready(null)
     if (isAfter) return ready(wake.about.trouble ?? null)
+    // Where the user ended the work, nothing that is left is news (enough.ts). That it ended is, once, where the bot goes on
+    // with something else after it.
+    if (this.#store.isAtRest(chatId) && !(wake.kind === 'task.finished' && this.#goesOnWithout(chat, task)))
+      return { gone: ENDED_THERE }
     if (wake.kind === 'task.left') {
       const asked = this.#store.withoutAsking(chatId) && chat.status === 'running' ? openAsks(this.#store, chat) : null
       const isSo = asked !== null && wake.id.endsWith(`left:${turnId}:${asked.at}`)
@@ -1354,6 +1360,25 @@ export class VecdoBot implements BotWakes {
     return this.#waits
   }
 
+  /**
+   * Whether something of the bot goes on without a task in which the user ended the work: another step of the same goal is
+   * open, or the other tasks of a main chat that it manages.
+   */
+  #goesOnWithout(chat: Chat, workspace: Workspace): boolean {
+    const main = mainOf(this.#store, workspace)
+    if (main && managesOf(this.#store, main) === 'bot' && !this.#store.isAtRest(main.chat.id)) return true
+    const ended = this.#store.chatsWithEnough()
+    const goals = readTodo(this.notes.todo).filter(({ steps }) =>
+      steps.some(({ task }) => task !== null && chat.id.startsWith(task)),
+    )
+    return goals.some(({ steps }) => steps.some((step) => isOpenStep(step, ended)))
+  }
+
+  /** Whether something of its todo list is still to be done, but for what the user ended themselves. */
+  #hasOpenSteps(): boolean {
+    return hasOpenSteps(this.notes.todo, this.#store.chatsWithEnough())
+  }
+
   /** The pull requests of what it leads and of its goals, for what it waits for. The engine knows those of all tasks. */
   pulls(): KnownPull[] {
     const tasks = this.#hearsOf()
@@ -1374,7 +1399,8 @@ export class VecdoBot implements BotWakes {
     const wanted = same(words)
     const todo = this.#todoAt?.turnId === turnId ? this.#todoAt.todo : ''
     const goals = readTodo(todo).filter(({ title }) => this.#goals.isTheirs(title))
-    const steps = goals.flatMap((goal) => goal.steps.filter(({ ticked }) => !ticked))
+    const ended = this.#store.chatsWithEnough()
+    const steps = goals.flatMap((goal) => goal.steps.filter((step) => isOpenStep(step, ended)))
     const isIt = (text: string) =>
       same(text) === wanted || (wanted.length >= STEP_LETTERS && same(text).startsWith(wanted))
     return steps.find(({ text, plain }) => isIt(text) || isIt(plain))?.plain ?? null
@@ -1563,7 +1589,7 @@ export class VecdoBot implements BotWakes {
     if (now - (lookedAt ?? 0) < this.#delays.heartbeatMs || this.#store.findChat(chatId)?.status === 'running') return
     const working = this.#working().length > 0
     // Also where it ticked all of a goal although the engine knows that something in it is not done.
-    if (!working && !hasOpenSteps(this.notes.todo) && !this.#goals.isOpen(this.#goalsKnown(now), now)) return
+    if (!working && !this.#hasOpenSteps() && !this.#goals.isOpen(this.#goalsKnown(now), now)) return
     if (this.#fingerprint(!working) === saw) return
     this.#store.changeBot({ lookedAt: now })
     this.#wake('bot.heartbeat', `beat:${now}`, chatId, {}, now)
@@ -1838,7 +1864,7 @@ export class VecdoBot implements BotWakes {
     const { time } = this.#store.getAway()
     const { stopped } = this.#store.getBot()
     if (!time || time.to !== null || to <= time.from || stopped || this.#store.held()) return
-    if (!this.#led(from).some((id) => this.#goesOn(id)) && !hasOpenSteps(this.notes.todo)) return
+    if (!this.#led(from).some((id) => this.#goesOn(id)) && !this.#hasOpenSteps()) return
     // A computer that sleeps wakes for moments, in which nothing gets done either.
     const last = time.off.at(-1)
     const goesOn = last?.why === why && from - last.to < this.#delays.awayMs
@@ -1853,7 +1879,7 @@ export class VecdoBot implements BotWakes {
     const { chatId, stopped } = this.#store.getBot()
     if (!chatId) return
     this.#store.changeBot({ lookedAt: to })
-    const open = this.#led().some((id) => this.#isOpen(id)) || hasOpenSteps(this.notes.todo)
+    const open = this.#led().some((id) => this.#isOpen(id)) || this.#hasOpenSteps()
     if (stopped || (!open && this.#store.listWakes({ chatId, status: ['waiting'] }).length === 0)) return
     // A moment later, so that what went on and which limits have reset is known when it is told.
     this.#wake('bot.away', `away:${from}`, chatId, { away: { from, to, why } }, to + 2 * this.#delays.soonMs)
@@ -2131,11 +2157,16 @@ export class VecdoBot implements BotWakes {
   }
 
   #isOpen(chatId: string): boolean {
-    return this.#store.findChat(chatId)?.status === 'failed' || this.#goesOn(chatId)
+    const isFailed = this.#store.findChat(chatId)?.status === 'failed' && !this.#store.isAtRest(chatId)
+    return isFailed || this.#goesOn(chatId)
   }
 
-  /** Whether something would go on in a task by itself while the engine runs: not in one that only failed. */
+  /**
+   * Whether something would go on in a task by itself while the engine runs: not in one that only failed, nor where the
+   * user ended the work.
+   */
   #goesOn(chatId: string): boolean {
+    if (this.#store.isAtRest(chatId)) return false
     const chat = this.#store.findChat(chatId)
     if (chat?.status === 'failed') return chat.lastTurn?.failure?.reason === 'limit'
     return chat?.status === 'running' || chat?.status === 'waiting' || chat?.status === 'interrupted'

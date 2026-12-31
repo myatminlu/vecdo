@@ -3,6 +3,7 @@ import {
   type Chat,
   type ChatEvent,
   type Decision,
+  ENDED_HERE,
   type FollowUp,
   GOES_ON_SOON,
   notesIn,
@@ -183,7 +184,13 @@ export class TaskStates {
     const chats = this.#store.listChats(workspaceId)
     const look = new Look(this.#facts(chats))
     const open = chats.map((chat) => look.of(chat)).find(({ is }) => is !== 'done' && is !== 'new')
-    if (!open) return null
+    if (!open) {
+      // What the user ended is over as it is, and still a pull request of it that is open keeps it where it is.
+      const pull = chats.some(({ enough }) => enough)
+        ? this.#parts.pulls.of(workspaceId).find((one) => !isOver(one))
+        : null
+      return pull ? `${nameOf(pull)} is not merged` : null
+    }
     const words = open.what ?? (open.is === 'stopped' ? 'It was stopped' : STATE_NAMES[open.is])
     return words.startsWith('Vecdo') ? words : lowerFirst(words)
   }
@@ -358,6 +365,8 @@ class Look {
     if (!turn) return this.#is('new', createdAt)
     if (lined) return this.#is('works', lined.since, GOES_ON_SOON)
     if (status === 'running') return this.#running(chat, turn)
+    const ended = this.#endedHere(chat)
+    if (ended) return ended
     const at = turn.endedAt ?? updatedAt
     if (status === 'finished') return this.#finished(chat, turn, at)
     if (status !== 'stopped') return this.#cutShort(chat, turn, at)
@@ -406,6 +415,24 @@ class Look {
     }
     if (rests) return this.#is('watches', rests.since, 'A command still runs', { waitsFor: 'command' })
     return this.#is('works', turn.createdAt, still === null ? null : 'Nothing moved in it for a while')
+  }
+
+  /**
+   * One in which the user ended the work (enough.ts): it is over as it is, however its turn ended, and nobody is asked
+   * about what was left. What goes on or breaks after that is still seen. `null`: they did not.
+   */
+  #endedHere(chat: Chat): TaskState | null {
+    const { id, workspaceId } = chat
+    const enough = this.#store.isAtRest(id) ? chat.enough : undefined
+    if (!enough) return null
+    // Its tasks were not meant with it, so they go on, or need the user.
+    const below = this.#below(chat, enough.at, {})
+    if (below?.is === 'watches') return below
+    const { pulls, silent } = this.#github()
+    const pull = pulls.get(workspaceId)
+    if (pull?.state === 'red' && pull.since > enough.at)
+      return this.#is('problem', pull.since, `Checks failed on ${nameOf(pull)}`, asOf(pull, silent, this.#facts.now))
+    return this.#said(id, this.#is('done', enough.at, ENDED_HERE, { detail: enough.left.join('; ') || null }))
   }
 
   /** One that failed, was cut off or is paused. */
@@ -551,7 +578,8 @@ class Look {
   ): keyof typeof LOOKS_FIRST | 'passed' | null {
     const { chatId: botId, stopped } = this.#bot()
     const lead = status === 'finished' ? this.#store.findWorkspace(workspaceId)?.leadChatId : null
-    const main = lead && lead !== botId ? this.#readBy(lead)(turnId) : null
+    // One in which the user ended the work hears of its tasks no more.
+    const main = lead && lead !== botId && !this.#store.isAtRest(lead) ? this.#readBy(lead)(turnId) : null
     if (main === 'passed') return main
     if (this.#facts.now - at > LOOKS_MS || this.#isHeld()) return null
     const [run] = this.#store.listDeciderRuns({ chatId: id, limit: 1 })

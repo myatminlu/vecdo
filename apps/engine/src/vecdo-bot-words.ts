@@ -771,6 +771,13 @@ export const BOT_TOOLS: Tool[] = [
     annotations: writes,
   },
   {
+    name: 'user_ends_work',
+    description:
+      'The owner ends the work in a task, because they are satisfied with it or want nothing more of it, like "the shop is good now, stop there" or "no more review for that". Call it at once when they write that to you, for each task that they mean, their own ones too. Vecdo reads their words of this turn itself and says whether they mean that task. Then its checks, review and fixes end, all stays as it is, it counts as ended by them and not as failed, and nobody writes there until they ask for work in it again. Never by your own judgment: to stop what goes wrong is stop_task. When it may be another task, ask them which one.',
+    inputSchema: object({ task: TASK }, ['task']),
+    annotations: writes,
+  },
+  {
     name: 'open_docker',
     description:
       'Opens Docker on this computer when it is closed, waits until it is ready, and starts the stopped containers of one project, like its test database. Vecdo does the same by itself when a check needs it, and the agent of a task has this tool too. So it is for a task of yours that failed or stands still for want of it, to which you then write that it can go on, and for when the owner asks for it. It starts only containers that are there already, and none that runs the code of the project itself: it makes, stops, changes and removes none, and those of other projects stay as they are. When Docker waits for its terms, a sign-in or a password, only the owner can give that: tell them once.',

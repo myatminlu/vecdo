@@ -232,8 +232,9 @@ export class Pauses {
     if (done?.kind === 'resume') return { ...(done.result as Omit<Resumed, 'pause'>), pause: this.state() }
     const began = this.#presses
     const { chatId: botId } = this.#store.getBot()
-    const chosen = (chatId: string) =>
-      chatId !== botId && (chatIds ? chatIds.includes(chatId) : !this.#store.heldWithBot(chatId))
+    // What the user ended goes on only by name, too.
+    const isLeft = (chatId: string) => this.#store.heldWithBot(chatId) || this.#store.isAtRest(chatId)
+    const chosen = (chatId: string) => chatId !== botId && (chatIds ? chatIds.includes(chatId) : !isLeft(chatId))
     const paused = () =>
       this.#store.listChats().flatMap((chat) => {
         const turn = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)

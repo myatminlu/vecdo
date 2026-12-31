@@ -29,6 +29,8 @@ import type { Attachments } from './attachments.ts'
 import { type Authority, BEYOND, type Judged, WITHIN } from './authority.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
+import type { SaidEnough } from './enough.ts'
+import { endedThere, notEndedThere, ONLY_THEY, RESTS_ALREADY } from './enough-words.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { type Fate, OF_VECDO } from './full-permission.ts'
 import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
@@ -46,7 +48,7 @@ import {
 } from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { namedByAgent } from './locate.ts'
-import { GOES_ON_ITSELF, notByMain } from './managing.ts'
+import { GOES_ON_ITSELF, membersOf, notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { inItsWords, openDocker } from './open-docker.ts'
@@ -467,6 +469,16 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     },
     annotations: CHANGES,
   },
+  {
+    name: 'user_ends_work',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: words('The id, name or branch of a task that this chat split off. Without it, this task itself'),
+      },
+    },
+    annotations: CHANGES,
+  },
 ]
 export const TOOLS: Tool[] = DEFINED.map((tool) => ({ ...tool, description: TASK_TOOLS[tool.name] }))
 
@@ -537,6 +549,8 @@ export class TaskTools {
   readonly #services: Pick<ProjectServices, 'bringUp'> | null
   /** Whose brakes also hold for the agents of the tasks that it leads, so that a task never starts what it may not. */
   readonly #bot: Brakes
+  /** What reads whether the user ended the work in a task, and wants work there again. */
+  readonly #enough: Pick<SaidEnough, 'itself' | 'ofOther' | 'mayGoOn'>
   #gate: Pick<Authority, 'spreads'> | null = null
   readonly #trashCan: Trash
   #openHere: OpenHere | null = null
@@ -558,6 +572,7 @@ export class TaskTools {
     preferences: Preferences
     network?: Network | undefined
     services?: Pick<ProjectServices, 'bringUp'> | null
+    enough: Pick<SaidEnough, 'itself' | 'ofOther' | 'mayGoOn'>
   }) {
     this.#network = parts.network ?? null
     this.tools = this.#network ? TOOLS : TOOLS.filter(({ name }) => name !== 'forward')
@@ -575,6 +590,7 @@ export class TaskTools {
     this.#wakes = parts.wakes
     this.#services = parts.services ?? null
     this.#bot = parts.bot
+    this.#enough = parts.enough
     this.#trashCan = parts.trash ?? hostTrash()
   }
 
@@ -635,8 +651,13 @@ export class TaskTools {
         return this.#listArtifacts(caller, text('project'))
       case 'read_artifact':
         return this.#readArtifact(caller, text('name'), text('project'))
-      case 'message_task':
-        return this.#message(caller, this.#other(caller, text('task')), told('message'), names(args.artifacts))
+      case 'message_task': {
+        const { chat } = this.#other(caller, text('task'))
+        const isOver = await this.#enough.mayGoOn(caller.turn, chat.id, told('message'))
+        if (isOver) throw new Refused(isOver)
+        // Looking at the words of the user took a while, so the task is looked at anew.
+        return this.#message(caller, this.#other(caller, chat.id), told('message'), names(args.artifacts))
+      }
       case 'follow_up':
         return this.#followUp(caller, text('when'), text('title'), text('task'), args.changes === true)
       case 'remember_preference':
@@ -660,6 +681,8 @@ export class TaskTools {
         return this.#openDocker(caller, told('why'))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
+      case 'user_ends_work':
+        return this.#endsWork(caller, text('task'))
       case 'add_project':
         return this.#addProject(caller, text('path'), text('url'), text('into'))
       case 'change_repository':
@@ -1124,8 +1147,10 @@ export class TaskTools {
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
     this.#mayDirect(caller, workspace)
     const turn = chat.lastTurn
-    if (!turn || (turn.status !== 'running' && !chat.lined))
-      return `"${workspace.name}" does not work now (${chat.status}).`
+    if (!turn || (turn.status !== 'running' && !chat.lined)) {
+      const hint = turn && this.#store.userWroteIn(caller.turn.id) !== null ? RESTS_ALREADY : ''
+      return `"${workspace.name}" does not work now (${chat.status}).${hint}`
+    }
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
@@ -1148,6 +1173,26 @@ export class TaskTools {
       )
     await this.#runner.stop(last.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
+  }
+
+  /**
+   * The user ended the work in this task, or in one that it split off (enough.ts). The agent only says so: Vecdo reads
+   * their words itself, and only these end anything.
+   */
+  async #endsWork(caller: Caller, which: string): Promise<string> {
+    const { turn } = caller
+    const task = which ? this.#task(caller, which) : null
+    if (!task || task.chat.id === turn.chatId) return this.#enough.itself(turn)
+    const { workspace, chat } = task
+    if (!membersOf(this.#store, turn.chatId).some((one) => one.chat.id === chat.id))
+      throw new Refused(
+        `"${workspace.name}" was not split off from this chat, so the user ends the work there in its own chat, with words or with the button there.`,
+      )
+    if (!chat.lastTurn) throw new Refused(`Nothing was done in "${workspace.name}" yet.`)
+    const found = await this.#enough.ofOther(turn, chat.id)
+    if (!found) throw new Refused(ONLY_THEY)
+    if (!found.ended) throw new Refused(notEndedThere(workspace.name, found.why))
+    return endedThere(workspace.name, found)
   }
 
   /** A folder of the user as a project, or a repository cloned next to the folder of this project, after asking. */

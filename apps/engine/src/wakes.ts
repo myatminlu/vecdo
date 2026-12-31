@@ -12,6 +12,7 @@ import {
   type Workspace,
   waitsWords,
 } from '@vecdo/protocol'
+import { ENDED_NOTE, ENDED_THERE } from './enough-words.ts'
 import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
 import { familyNote, mainOf, managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -448,6 +449,10 @@ export class Wakes {
       this.#drop(waiting, 'Its chat is gone or put away.')
       return false
     }
+    if (this.#store.isAtRest(leadId)) {
+      this.#drop(waiting, ENDED_THERE)
+      return false
+    }
     const last = lead.lastTurn && this.#store.goesOnAs(lead.lastTurn)
     if (!last) {
       this.#drop(waiting, 'Its chat never worked, so no account is known for it.')
@@ -514,6 +519,9 @@ export class Wakes {
     const last = chat.lastTurn
     const ofBot = this.#bot?.is(wake.chatId) === true
     const patient = now - wake.createdAt < PATIENCE_MS
+    // Where the user ended the work, what is left is no news any more. That it ended is, for who goes on with others.
+    const isEnded = this.#store.isAtRest(chatId)
+    if (isEnded && wake.kind !== 'task.finished') return { gone: ENDED_THERE }
     const tell = (detail: string | null, more: Partial<WakeNews> = {}): Looked => ({
       // For another chat, so without what this one keeps as secrets, also where the user typed one, like in its name.
       ready: this.#store.quoted(chatId, {
@@ -524,9 +532,15 @@ export class Wakes {
           workspaceId: task.id,
           branch: task.branch,
         },
-        ...{ detail: detail === null ? null : withoutSecrets(detail), said: saidLast(chat) },
+        ...{ detail: detail === null ? null : withoutSecrets(detail), said: isEnded ? null : saidLast(chat) },
         ...{ userSaid: this.#userSaid(turnId), ...more },
-        note: familyNote(this.#store, { chat, workspace: task }, { ofBot, kind: wake.kind, turnId }),
+        note:
+          [
+            isEnded && ENDED_NOTE,
+            familyNote(this.#store, { chat, workspace: task }, { ofBot, kind: wake.kind, turnId }),
+          ]
+            .filter(Boolean)
+            .join(' ') || null,
       }),
     })
     const isLast = (...statuses: Turn['status'][]) => last?.id === turnId && statuses.includes(last.status)

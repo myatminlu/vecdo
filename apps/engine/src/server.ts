@@ -42,6 +42,7 @@ import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { Devices } from './devices.ts'
 import type { DiagnosticsAsk } from './diagnostics.ts'
+import type { SaidEnough } from './enough.ts'
 import type { FileFinder } from './find-files.ts'
 import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
@@ -109,6 +110,7 @@ interface Parts {
   letDo: LetDo
   switches: BotSwitches
   inTheirPlace: InTheirPlace
+  enough: SaidEnough
   computer: Computer
   pauses: Pauses
   ideas: Ideas
@@ -259,6 +261,7 @@ class Connection implements Viewer, Speaker {
       cards,
       letDo,
       switches,
+      enough,
       computer,
       pauses,
       ideas,
@@ -532,6 +535,7 @@ class Connection implements Viewer, Speaker {
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
+      'chat.enough': ({ id, on }) => states.withState(enough.press(id, on)),
       'pause.get': () => pauses.state(),
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
       'pause.start': (params) => pauses.start(params),

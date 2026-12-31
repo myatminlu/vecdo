@@ -5,6 +5,7 @@ import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
+import { Enough, EnoughNote } from './enough.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
@@ -384,6 +385,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
     // What the answer before it asked and does not wait for the user any more, each in its words: the pull request that it
     // was about is over, as GitHub says, or they put it away. Only the engine writes it, by what it measured itself.
     settles: z.array(z.string()).min(1).optional().catch(undefined),
+    // The user ended the work here, or took that back, with what stayed as it was.
+    enough: EnoughNote.optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -3726,6 +3729,8 @@ export const Chat = z.object({
    * none, and from older engines.
    */
   pulls: z.array(TaskPull).optional().catch(undefined),
+  /** The user ended the work in it, and nothing goes on there by itself. Missing where they did not. */
+  enough: Enough.optional().catch(undefined),
 })
 export type Chat = z.infer<typeof Chat>
 
@@ -4377,6 +4382,8 @@ export const BotTask = z.object({
   stoppedBy: z.enum(['task', 'bot']).optional(),
   /** While it waits for its turn to go on by itself, see `Lined`. */
   lined: Lined.optional(),
+  /** The user ended the work in it (`Chat.enough`), so nobody goes on with it. */
+  enough: z.literal(true).optional().catch(undefined),
   /** When something of it last changed. */
   at: z.int(),
 })
@@ -4426,6 +4433,8 @@ export const BotPull = z.object({
   base: z.string().optional(),
   /** In which order the open ones of that branch go in best, as advice. Older engines do not say it. */
   line: PullPlace.optional(),
+  /** The user ended the work in its task (`Chat.enough`), so it stays open as it is until they say otherwise. */
+  enough: z.literal(true).optional().catch(undefined),
   /** The commit it was looked at. */
   sha: z.string(),
   at: z.int(),
@@ -4692,7 +4701,8 @@ export const BotAction = z.object({
    * while the user is not asked `chose` for an answer of Vecdo itself, `way`, `aside`, `flood` when a task was paused for
    * wanting too much and `merged` for a pull request that Vecdo merged, of what was set aside for them `letDo`, `done`,
    * `notDone`, `dropped` and `unwanted` when its task wanted that once more, and of what it learned: `learned`, `offered`,
-   * `handedOver`, `kept`, `takenBack`, `week`. `docker` when it asked for Docker. Open, for more to come.
+   * `handedOver`, `kept`, `takenBack`, `week`. `docker` when it asked for Docker, `enough` when the user ended the work in
+   * a task. Open, for more to come.
    */
   kind: z.string(),
   /**
@@ -5436,6 +5446,11 @@ export const methods = {
     result: z.object({ name: z.string(), mediaType: z.string(), data: z.string(), path: z.string().optional() }),
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
+  /**
+   * The user is satisfied with a chat, or wants nothing more of it: its checks, its review and its fixes end, and nobody
+   * is woken for what is left. `on`: false takes that back. Gives the chat, whose turn ends in a moment.
+   */
+  'chat.enough': { params: z.object({ id: Id, on: z.boolean() }), result: Chat },
   /** What is paused now. Its changes come as a `change` of the kind `pause`. */
   'pause.get': { params: z.object({}), result: PauseState },
   /**
@@ -6060,6 +6075,7 @@ export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
 export * from './docker.ts'
+export * from './enough.ts'
 export * from './goals.ts'
 export * from './holding.ts'
 export * from './leading.ts'
