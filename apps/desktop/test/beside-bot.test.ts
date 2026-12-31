@@ -70,8 +70,8 @@ async function withBot(tasks: Task[], { waiting = [] as Decision[] } = {}) {
   const { holder } = window
   const beside = () => holder.querySelector<HTMLElement>('aside[aria-label="Tasks and Vecdo Bot"]')
   const line = () => [...holder.querySelectorAll('button')].find(({ title }) => title === 'Show them beside the chat')
-  const inSidebar = () =>
-    [...holder.querySelectorAll('nav button')].find(({ textContent }) => textContent?.startsWith('Board'))?.textContent
+  /** The number of the Decision Box. */
+  const inSidebar = () => holder.querySelector('nav [class*="boxCount"]')?.textContent
   const esc = async () => {
     act(
       () => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
@@ -92,7 +92,7 @@ test('how many need the user stands above the message box, beside it and in the 
     ends('b', 'Footer', 'Merge #12?'),
     waits('c', 'Colours'),
   ])
-  expect(inSidebar()).toBe('Board2')
+  expect(inSidebar()).toBe('2')
   expect(beside()?.querySelector('[data-part="needs"] h3')?.textContent).toBe('Needs you2')
   // With the first of them by its name: the one whose agent waits.
   expect(line()?.textContent).toBe('2 tasks need youColoursSee')
@@ -105,7 +105,7 @@ test('how many need the user stands above the message box, beside it and in the 
   engine.chat('b', { state: stands('done', { at: NOW }) })
   await settle()
   expect(line()).toBeUndefined()
-  expect(inSidebar()).toBe('Board')
+  expect(inSidebar()).toBe('0')
 })
 
 test('the line stays when the list is closed, and a press shows the first of them there, with the keys on it', async () => {
@@ -154,7 +154,9 @@ test('beside the chat Escape does nothing to the list, because it hides nothing'
 })
 
 test('what is only told, as with full permission, stands beside the chat, and the sidebar does not count it', async () => {
-  const { engine, beside, inSidebar } = await withBot([works('a', 'Login')])
+  const { holder, engine, beside, inSidebar } = await withBot([works('a', 'Login')])
+  /** What the row of Vecdo Bot says for who hears the screen. */
+  const ofTheBot = () => holder.querySelector('nav button[aria-label^="Vecdo Bot"]')?.getAttribute('aria-label')
   const bot = botOf(botTask())
   const asks = [{ text: 'Release it today?', options: ['Today', 'On Monday'], recommended: 'On Monday' }]
   const left: BotLeft = { workspaceId: 'w-a', chatId: 'a', name: 'Login', project: 'shop', asks, at: NOW }
@@ -162,10 +164,11 @@ test('what is only told, as with full permission, stands beside the chat, and th
     act(async () => engine.tells({ kind: 'bot', bot: { ...bot, board: { ...bot.board, left: [one] } } }))
   await leaves({ ...left, told: true })
   expect(beside()?.querySelector('[data-is="asked"]')?.textContent).toContain('Login')
-  expect(inSidebar()).toBe('Board')
-  // Without it the question waits for them, which is said.
+  expect([inSidebar(), ofTheBot()]).toEqual(['0', 'Vecdo Bot. Nothing to do now'])
+  // Without it the question waits for them, which the row of the bot says. The Decision Box has the task when it has ended.
   await leaves(left)
-  expect(inSidebar()).toBe('Board1 aside')
+  expect(beside()?.querySelector('[data-is="asked"]')?.textContent).toContain('Login')
+  expect([inSidebar(), ofTheBot()]).toEqual(['0', 'Vecdo Bot. 1 set aside for you'])
 })
 
 test('a step that was set aside opens in the Decision Box, that one and no other', async () => {

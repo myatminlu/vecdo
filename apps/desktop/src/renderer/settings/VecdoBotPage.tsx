@@ -207,7 +207,9 @@ export function VecdoBotPage({
           note={full ? 'With full permission' : answers ? 'In the tasks that it leads' : 'Only while it answers'}
         />
         <SettingsList label="What it may do">
-          {mayDo({ full, askBefore: settings.askBefore, projects: data.projects }).map(({ name, detail, how }) => (
+          {mayDo({
+            ...{ full, askBefore: settings.askBefore, projects: data.projects, fullAccess: settings.fullAccess },
+          }).map(({ name, detail, how }) => (
             <SettingsRow key={name} name={name} wrap detail={detail} control={<FixedValue>{how}</FixedValue>} />
           ))}
         </SettingsList>
@@ -276,7 +278,7 @@ export function VecdoBotPage({
                 />
               ))}
               <SettingsRow
-                name="Use a key by itself when no account is left"
+                name="Use an API key by itself when no account is left"
                 wrap
                 detail={
                   <span id="bot-keys-cost">
@@ -292,7 +294,7 @@ export function VecdoBotPage({
                 control={
                   <Toggle
                     on={own.keysAtLimit ?? false}
-                    label="Use a key by itself when no account is left"
+                    label="Use an API key by itself when no account is left"
                     about="bot-keys-cost"
                     disabled={tickedKeys === 0 && !own.keysAtLimit}
                     onChange={(keysAtLimit) => void change({ keysAtLimit })}

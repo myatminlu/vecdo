@@ -143,7 +143,9 @@ test('what only the user decides is left out with why, and the task does the res
   const whys = {
     [RELEASE]: 'What is public once cannot be taken back.',
     [DEPLOY]: 'It changes what runs elsewhere, and nothing takes that back.',
-    [MERGE]: 'It merges into what others use.',
+    // Without a server nobody can look at what the pull request brings in.
+    [MERGE]:
+      'It merges into what others use. Vecdo cannot tell what this merges, so maybe it changes what agents may do.',
     [TOKEN]: 'It shows a password, a key or a token.',
   }
   const lines = Object.keys(whys)
@@ -362,7 +364,7 @@ test('while it is on nothing is listed in a project that asks first either, and 
   expect([times(said, RAN), times(said, LEFT_OUT)]).toEqual([0, 2])
   // Its agent hears that it may ask again, and not that words of the user let it: here only their answer does.
   expect(said).toContain('this task can ask for it once they are asked again')
-  expect(said).not.toContain('what they would write here so that it is done')
+  expect(said).not.toContain('Vecdo itself shows them this step once')
   expect(await listOf(world)).toEqual([])
   expect((await client().request('passed.list', {})).passed).toEqual([])
   // Once they are asked again, this project asks as they chose for it.
@@ -378,13 +380,15 @@ function asBefore(data: string): void {
       'ALTER TABLE decision DROP COLUMN way',
       'ALTER TABLE project DROP COLUMN full_permission',
       'DROP TABLE passed',
+      // What a later version added, also to the table that is gone here, comes again with it.
+      'ALTER TABLE project DROP COLUMN kept_guarded',
+      'ALTER TABLE chat DROP COLUMN outside_by_bot',
       "DELETE FROM setting WHERE key IN ('fullPermission', 'answerAfter')",
     ])
       db.prepare(sql).run()
-    const { changes } = db
-      .prepare("DELETE FROM __drizzle_migrations WHERE name LIKE '%_full-permission' OR name LIKE '%_passed-words'")
-      .run()
-    expect(changes).toBe(2)
+    const names = ['full-permission', 'passed-words', 'own-words']
+    const which = names.map((name) => `name LIKE '%_${name}'`).join(' OR ')
+    expect(db.prepare(`DELETE FROM __drizzle_migrations WHERE ${which}`).run().changes).toBe(names.length)
   })
 }
 
@@ -554,7 +558,12 @@ test('what the user set for a key each month is spent without a question', async
   await has('Paid', 'finished')
   expect(await askedOf(world, paid.id)).toEqual([])
   const [spent] = await logOf(world, paid.id)
-  expect(spent).toMatchObject({ category: 'spend', title: 'Work with the key "Key"?', by: 'budget', accountId: key })
+  expect(spent).toMatchObject({
+    category: 'spend',
+    title: 'Work with the API key "Key"?',
+    by: 'budget',
+    accountId: key,
+  })
   expect(spent?.detail).toContain('$5 of $5 is left for this month')
   expect(ofType(await eventsOf(paid.id), 'passed')).toHaveLength(1)
   // It is written down once in a month for each task, not again with each message.
@@ -598,7 +607,7 @@ test('a task that wants too much of what is the user’s is paused by itself, an
   const loop = await task('Loop', 'Go on')
   await has('Loop', 'paused')
   const why = expect.stringContaining('wanted more than 5 things in ten minutes that it may not do now')
-  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user', why })
+  expect(ofType(await eventsOf(loop.id), 'turn.paused')).toMatchObject([{ by: 'user', why }])
   expect(await wordsOf(world, loop.id)).not.toContain('The rest.')
   // Nothing of it is lost, and nothing waits.
   const left = await leftOutOf(world)
@@ -622,8 +631,8 @@ test('the same step again and again pauses its task too, while work of which nob
   const same = Array.from({ length: 8 }, () => `run ${DEPLOY}`)
   const loop = await task('Loop', together(...same, 'The rest.'))
   await has('Loop', 'paused')
-  const last = (await eventsOf(loop.id)).at(-1)?.event
-  expect(last).toMatchObject({ type: 'turn.paused', by: 'user', why: expect.stringContaining('more than 5 times') })
+  const why = expect.stringContaining('more than 5 times')
+  expect(ofType(await eventsOf(loop.id), 'turn.paused')).toMatchObject([{ by: 'user', why }])
   expect(await leftOutOf(world)).toMatchObject([{ detail: DEPLOY }])
   const many = Array.from({ length: 20 }, (_, n) => `run ${SCRIPT} --part ${n}`)
   await task('Busy', together(...many, 'The rest.'))
@@ -734,8 +743,13 @@ test('in a project with Full access nothing is asked either: what it let through
   ])
   // Without full permission these two are asked there: showing a key, and history that no Undo brings back.
   expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([TOKEN, history])
-  // The chat says each of them in its list, and nothing twice.
-  expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
+  // The chat says once what was not done, with what gets it done, and nothing of what went on.
+  expect(ofType(await world.eventsOf(shop.id), 'notice').map(({ steps }) => steps)).toMatchObject([
+    [
+      { detail: TOKEN, by: 'secret' },
+      { detail: history, by: 'words' },
+    ],
+  ])
 })
 
 // The agent of these tests runs nothing itself: it only says that it would.

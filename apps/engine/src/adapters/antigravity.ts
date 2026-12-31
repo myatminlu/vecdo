@@ -21,7 +21,7 @@ import {
   type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
-  guardFor,
+  inGuard,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -244,7 +244,7 @@ export class AntigravityAdapter implements AgentAdapter {
     try {
       if (lstatSync(file, { throwIfNoEntry: false })?.isFile()) sealPrivate([file])
     } catch (error) {
-      console.error("Antigravity's login file could not be marked closed", error)
+      console.error("Antigravity's sign-in file could not be marked closed", error)
     }
   }
 
@@ -311,7 +311,7 @@ export class AntigravityAdapter implements AgentAdapter {
       // The one login of Antigravity for the whole computer, which every agent of it may read, where agy keeps no login of
       // the account's own (on Windows): there the login of the user's own agy is no login of the agent.
       const logins = appData ? [] : this.loginFiles()
-      server = connect(guardFor(this.#options.guard, input)(command, writable, [], logins), input.cwd, {
+      server = connect(inGuard(this.#options.guard, input, command, writable, [], logins), input.cwd, {
         ...envOf(input),
         ...fileStore(appData),
       })
@@ -564,7 +564,7 @@ export class AntigravityAdapter implements AgentAdapter {
   ): Promise<'done' | 'with a code'> {
     const appData = this.#appData(account)
     const home = account.home
-    if (!appData || !home) throw new Error('Antigravity has no folder of its own for its login')
+    if (!appData || !home) throw new Error('Antigravity has no folder of its own for its sign-in')
     if (!makeOwnFolder(appData, home, { heal: true })) throw new Error(`${appData} could not be made`)
     const byCode = signIn.state.by === 'code'
     // In a job of the helper on Windows, so that a stop ends agy and all it started, also its listener for the browser.
@@ -734,7 +734,7 @@ export class AntigravityAdapter implements AgentAdapter {
    */
   diagnose(account: Account): string[] {
     const appData = this.#appData(account)
-    if (!appData) return ['login: kept by agy in the keychain of this computer']
+    if (!appData) return ['sign-in: kept by agy in the keychain of this computer']
     const file = join(appData, LOGIN_FILE)
     let state = 'not there'
     try {
@@ -744,9 +744,9 @@ export class AntigravityAdapter implements AgentAdapter {
         : 'there, but no file'
     } catch {}
     return [
-      `login: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${appData}`,
+      `sign-in: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${appData}`,
       // Not as "token: …", which the diagnostics hide like a key.
-      `login file ${LOGIN_FILE} is ${state}`,
+      `file of the sign-in ${LOGIN_FILE} is ${state}`,
       ...(this.#lastSignIn ? [`last sign-in through Vecdo: ${this.#lastSignIn}`] : []),
       ...loginLog(appData, account.home ?? appData).map((line) => `agy logged: ${withoutAddresses(line)}`),
     ]
@@ -762,7 +762,7 @@ function appDataFlag(gemini: string, appData: string | null): string[] {
   if (!appData) return []
   const path = relative(gemini, appData)
   // Only on another drive, which the data folder never is: agy would refuse it.
-  if (isAbsolute(path)) throw new Error(`The folder of Antigravity's login is on another drive than ${gemini}`)
+  if (isAbsolute(path)) throw new Error(`The folder of Antigravity's sign-in is on another drive than ${gemini}`)
   return [`--app_data_dir=${path}`]
 }
 

@@ -9,12 +9,14 @@ import {
   type Reference,
   type Skill,
   type TextChip,
+  type Turn,
   type Workspace,
 } from '@vecdo/protocol'
 import { textChips } from './attachments.ts'
 import { GOES_ON_ITSELF } from './managing.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
+import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { botRules, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 
@@ -38,6 +40,31 @@ export type Named = { words: string; ref: Reference } & Referred
 /** A login as it is told apart from others of the same name. */
 export const loginName = ({ label, family }: Pick<Account, 'label' | 'family'>): string =>
   `${inLine(label, 80)} (${FAMILY_NAMES[family]})`
+
+/** With what a turn works, told apart from a login where it costs money. */
+export const worksOn = (account: Pick<Account, 'label' | 'family' | 'kind'>): string =>
+  `${account.kind === 'key' ? 'the API key ' : ''}${loginName(account)}`
+
+/**
+ * By what the user means some tasks and names none, like "all that I started today", "only mine" or "what runs on YEC": who
+ * leads it, since when it is there and with which login it works. Whoever reads such words has to know that of a task, or
+ * they would take in one that is not meant, or keep out one that is (in-their-place.ts, their-words.ts, standing-order.ts).
+ */
+export const goesBy = (
+  store: Pick<Store, 'getAccount'>,
+  { createdAt, led, turn }: Pick<Chat, 'createdAt'> & { led: boolean; turn: Pick<Turn, 'accountId' | 'model'> | null },
+): string[] => [
+  `led by ${led ? 'Vecdo Bot' : 'the owner'}`,
+  `begun ${clock(createdAt)}`,
+  ...(turn ? [`with ${worksOn(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
+]
+
+/** The same of the one task in which something is to be done, for a check that reads the words of the user about it. */
+export function taskGoesBy(store: Pick<Store, 'getAccount' | 'getChat' | 'ledByBot'>, chatId: string): string {
+  const { createdAt, lastTurn: turn } = store.getChat(chatId)
+  const is = goesBy(store, { createdAt, led: store.ledByBot(chatId), turn }).join(', ')
+  return `This task is ${is}. Words of the owner that mean only some of their tasks, like "all that I started today", go by that.`
+}
 
 /** What the user chose in the words of a message, each once, in order. */
 export function namedIn(
@@ -96,7 +123,7 @@ const STATUS: Record<ChatStatus, string> = {
 
 const WHAT: Record<Reference['kind'], string> = {
   project: 'a project',
-  login: 'a login',
+  login: 'an account or API key',
   task: 'a task',
   skill: 'a skill',
 }
@@ -114,7 +141,7 @@ function lineOf(named: Named, short: boolean): string {
   if (named.kind === 'login') {
     const { account, left, closed } = named
     const isKey = account.kind === 'key'
-    const is = `${words} is the ${isKey ? 'API key' : 'login'} ${loginName(account)}, id ${account.id}`
+    const is = `${words} is the ${isKey ? 'API key' : 'account'} ${loginName(account)}, id ${account.id}`
     if (short) return `${is}.`
     const has = left === null ? '' : `, ${left} left${isKey ? ' of its budget for this month' : ''}`
     if (closed !== null)

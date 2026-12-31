@@ -1,0 +1,17 @@
+/* The own words of the user, beside what Vecdo Bot made of them. */
+.passed {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Passed on: the arrow of a reply, the other way round. */
+.mark {
+  display: inline-grid;
+  margin-right: 5px;
+  color: var(--status-running);
+  vertical-align: -2px;
+  transform: scaleX(-1);
+}

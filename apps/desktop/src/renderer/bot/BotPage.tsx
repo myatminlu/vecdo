@@ -1,4 +1,4 @@
-import type { About, BotSettings, Manages, Quote, Reference, VecdoBot } from '@vecdo/protocol'
+import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, VecdoBot } from '@vecdo/protocol'
 import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
@@ -18,7 +18,7 @@ import { openPart, useSideView } from '../board/side-view.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer, type Picker } from '../composer/Composer.tsx'
 import { Connecting } from '../composer/ConnectAccount.tsx'
-import { keptFile, outgoing } from '../composer/chips.ts'
+import { keptFile, outgoing, wordsOnly } from '../composer/chips.ts'
 import { useDraft, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { hasMessage, send as sendAway, usePressOnce, useSending } from '../composer/sending.ts'
@@ -45,8 +45,9 @@ import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { useNames } from '../task/names.ts'
 import { sendingBlocks } from '../task/on-its-way.ts'
 import { Locator } from '../task/paths.ts'
-import { replyToOf, showLater } from '../task/replies.ts'
+import { replyToOf, showLater, shownLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
+import type { SendsYes } from '../task/steps-card.ts'
 import { blocksAfter, knownOf, transcript } from '../task/transcript.ts'
 import { freshSince } from '../task/wakes.ts'
 import { AwayCard } from './AwayCard.tsx'
@@ -500,6 +501,14 @@ function BotChat({
     readAhead()
     if (following.current) state.cut(chatId)
   }, [withSending, decision?.id, showedFor, folded])
+  // What the user wrote here stands under the message that passed it on to a task, which opened this chat to show it, and
+  // it is before what is read of it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat is there
+  useEffect(() => {
+    const later = shownLater()
+    if (read.opened && later?.chatId === chatId && later.seq <= start)
+      void state.earlier(chatId, 'all', { seq: later.seq })
+  }, [chatId, read.opened])
   const answers = useAllKept()
   const happened = useWhileAway(client, bot, (workspaceId, at) =>
     chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
@@ -520,16 +529,15 @@ function BotChat({
   })
 
   /**
-   * Words of the user to the bot. The engine takes the account and the model from its settings, where the choice of the
-   * composer is kept, so what is named here only says which ones the window showed. `typed`: from the box, and not put
-   * together for them, so that what they ask for with it counts as their yes (`EngineClient.write`).
+   * Words of the user to the bot, from the box or what they answered in a card, so that what they ask for with it counts
+   * as their yes (`EngineClient.write`). The engine takes the account and the model from its settings, where the choice of
+   * the composer is kept, so what is named here only says which ones the window showed.
    */
   const say = async (
     id: string,
     message: ReturnType<typeof outgoing>,
     about: About | null = null,
-    replies: Quote | null = null,
-    typed = false,
+    replyTo: ReplyTo | null = null,
   ) => {
     const { accountId, model } = bot.next ??
       bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
@@ -539,9 +547,9 @@ function BotChat({
       attachments: uploadsOf(message.files),
       ...(message.folders.length > 0 ? { folders: message.folders } : {}),
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
-      ...(replies ? { replyTo: replyToOf(replies, chatId) } : {}),
+      ...(replyTo ? { replyTo } : {}),
     }
-    await (typed ? client.write(params) : client.request('turn.start', params))
+    await client.write(params)
     following.current = true
     happened.fold(true)
   }
@@ -558,7 +566,7 @@ function BotChat({
     const went = sendAway(draftKey, { text, reply, about: null, to: null }, async (id) => {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(id, message, null, reply, true)
+      await say(id, message, null, reply && replyToOf(reply, chatId))
     })
     // Not sent: they still see all of what happened.
     void went.then((sent) => sent || folded || fold(false))
@@ -626,9 +634,9 @@ function BotChat({
     void state.earlier(chatId, 'all', { seq: quote.seq })
   })
   /** Sends the answers given in a card of what was left to the user, as one message with the id of the card. */
-  const answerLeft = useSteady((words: string, id: string, isTheirs: boolean) =>
-    say(id, { words, files: [], folders: [], chips: [] }, null, null, isTheirs),
-  )
+  const answerLeft = useSteady((words: string, id: string) => say(id, wordsOnly(words)))
+  /** Sends the yes of the user to what Vecdo showed as left out, as a reply to exactly that. */
+  const sayYes: SendsYes = useSteady(({ words, to }, id) => say(id, wordsOnly(words), null, to))
   const openTask = useSteady(onOpenTask)
   const openSkill = useSteady(onOpenSkill)
   const followNoMore = useCallback(() => {
@@ -727,6 +735,7 @@ function BotChat({
               agent="Vecdo Bot"
               onReplyTo={bot.on ? beginReply : undefined}
               onQuote={readQuote}
+              onYes={bot.on ? sayYes : undefined}
               onJump={followNoMore}
             />
           </KeepsPlace>

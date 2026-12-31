@@ -90,12 +90,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts                          what is left on every account
   vecdo accounts add claude "Work"        add an account and sign in with the browser
   vecdo accounts add codex "Work"
-  vecdo accounts add antigravity "Google" there is one login for this computer
+  vecdo accounts add antigravity "Google" there is one account for this computer
   vecdo accounts add claude "Key" --key --budget 20
                                           an API key, with its budget in US dollars a month. Used only where you choose
                                           it. As far as its budget nobody is asked, and at the end of it its tasks stop
-  vecdo accounts budget <account> 30      change the monthly budget of a key
-  vecdo accounts key <account>            replace the key
+  vecdo accounts budget <account> 30      change the monthly budget of an API key
+  vecdo accounts key <account>            replace the API key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
   vecdo accounts pause <account>          Vecdo does not choose it by itself any more. You can still choose it yourself.
@@ -104,8 +104,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
                                           What works on it then stops, and goes on with another account when
                                           auto-switch is on, else it waits for: vecdo resume
   vecdo accounts resume <account>         Vecdo may choose it again. Also takes a pause back that is still to come
-  vecdo accounts separate <account>       give the first login of your CLI a folder of its own (sign in once more)
-  vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its login folder stays
+  vecdo accounts separate <account>       give the account of your terminal a folder of its own (sign in once more)
+  vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its folder stays
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
   vecdo auto-switch off
 
@@ -192,7 +192,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
   vecdo nonstop docker off                Docker that is closed stays closed. On: Vecdo opens it when work needs it, and
                                           starts what the project uses in it. Close: it also closes it again after the work
-  vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
+  vecdo nonstop login on                  Vecdo starts with your computer, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
   vecdo automations run <name>            start one now, also while it is off. Its next time stays
   vecdo automations off <name>            its times start nothing. On: they do again, counting from now
@@ -227,7 +227,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
   vecdo mcp import [name...]              bring in the servers of Claude Code, Codex and Antigravity. Without names those for all projects
-  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts. Figma: each login that has not
+  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts. Figma: each account that has not
   vecdo mcp trust <name> [off]            believe what it says about its tools: those it marks as reading run without asking
   vecdo mcp folders <name> [folder...]    where a program may change files besides its own folder. None: nowhere else
   vecdo mcp remove <name>
@@ -240,9 +240,9 @@ Options
   -e, --effort <level>   low, medium, high, xhigh or max. Without it the CLI decides
   -p, --project <path>   the repository of a new task, instead of the current folder. In your home folder: This computer,
                          for anything and the computer itself, without a folder
-      --default          for "accounts add": the login you already have in the terminal
-      --home <folder>    for "accounts add": a login folder you already have
-      --key              for "accounts add": use an API key instead of a login
+      --default          for "accounts add": the account you already use in the terminal
+      --home <folder>    for "accounts add": the folder of an account you already have
+      --key              for "accounts add": use an API key instead of signing in
       --budget <dollars> for "accounts add --key": its monthly budget, as far as which nobody is asked for money
       --from <branch>    for "new": the branch a new task starts from, instead of the current one
       --branch <name>    for "new": go on with this branch, instead of making a new one
@@ -373,7 +373,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       console.log(`Removed ${account.family} ${account.label} from Vecdo. Its old chats still name it.`)
       if (account.kind === 'key') return console.log(dim('Its key was removed from the keychain of this computer.'))
       const folder = account.home ?? `the folder of ${account.family} itself`
-      return console.log(dim(`Its login stays in ${folder}, so its chats can go on with another account.`))
+      return console.log(dim(`Its sign-in stays in ${folder}, so its chats can go on with another account.`))
     }
     if (action) throw new Error(`Unknown: accounts ${action}`)
     await showAccounts(client)
@@ -525,7 +525,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     }
     if (!agent) {
       const families = [...new Set(accounts.filter((a) => a.kind === 'login').map(({ family }) => family))]
-      if (families.length === 0) return console.log('No logins yet. See: vecdo accounts')
+      if (families.length === 0) return console.log('No accounts that you sign in to yet. See: vecdo accounts')
       for (const family of families) {
         const account = await offers(family)
         const choice = account && newTaskModel(account, settings.defaults)
@@ -567,7 +567,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       client.request('settings.get', {}),
     ])
     for (const line of describeAgents(agents, cliPaths)) console.log(line)
-    console.log(dim('Add a login that is signed in: vecdo accounts add <agent> "Main" --default'))
+    console.log(dim('Add an account that is signed in already: vecdo accounts add <agent> "Main" --default'))
   },
 
   async import(client, names) {
@@ -823,7 +823,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       const accounts = await client.request('account.list', {})
       console.log(
         server.status === 'direct'
-          ? `Your browser opens ${bold(server.name)} for each login that is not signed in to it yet, one after the other. Each signs in by itself.`
+          ? `Your browser opens ${bold(server.name)} for each account that has not signed in to it yet, one after the other. Each signs in by itself.`
           : `Your browser opens the sign-in page of ${bold(server.name)}.`,
       )
       const signedIn = await client.request('mcp.login', { id: server.id })
@@ -1308,7 +1308,7 @@ async function addServer(client: EngineClient, name = '', command: string[]): Pr
 async function showAccounts(client: EngineClient): Promise<void> {
   const accounts = await client.request('account.list', {})
   if (accounts.length === 0) {
-    console.log('No accounts yet. Add the login you already use in the terminal:\n')
+    console.log('No accounts yet. Add the one you already use in the terminal:\n')
     console.log('  vecdo accounts add claude "Main" --default\n  vecdo accounts add codex "Main" --default')
     return
   }
@@ -1374,7 +1374,8 @@ async function addKey(client: EngineClient, family: Family, label: string): Prom
 
 function readBudget(text = ''): number {
   const budget = Number(text.replace(/^\$/, ''))
-  if (!(budget > 0)) throw new Error('Say how many US dollars may be spent with the key in a month, like: --budget 20')
+  if (!(budget > 0))
+    throw new Error('Say how many US dollars may be spent with the API key in a month, like: --budget 20')
   return budget
 }
 

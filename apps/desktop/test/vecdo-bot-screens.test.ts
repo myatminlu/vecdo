@@ -19,11 +19,12 @@ import {
 } from '@vecdo/protocol'
 import { act, type ComponentProps, createElement, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import { HandOvers } from '../src/renderer/bot/hand-overs.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // Vecdo Bot on the screen (design 1, "Chat + Board"): its row and the marks in the sidebar, its page with the
 // questions of its tasks and the board, the one button with what it asks first, "Hand to Vecdo Bot", and its settings.
@@ -52,8 +53,11 @@ beforeAll(async () => {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   Element.prototype.scrollIntoView = () => {}
   HTMLElement.prototype.scrollTo ??= () => {}
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
   app = await load()
 }, 60_000)
+afterAll(() => void vi.restoreAllMocks())
 
 /** Before what the user is asked, as every engine says it, unless a test wants something else. */
 const askBefore = { push: true, publish: true, branch: false, backedUp: false, unread: false }
@@ -87,7 +91,13 @@ const button = (words: string, within: ParentNode = document.body) => {
 }
 const has = (words: string, within: ParentNode = document.body) =>
   [...within.querySelectorAll('button')].some((one) => one.textContent?.includes(words))
-const click = (one: HTMLElement) => act(async () => one.click())
+/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
+let later = 0
+/** What the user presses after they had the time to read it. */
+const click = (one: HTMLElement) => {
+  later += MEANT_MS + 1
+  return act(async () => one.click())
+}
 
 const AT = new Date(2026, 11, 19, 14, 2).getTime()
 
@@ -351,7 +361,7 @@ test('the sidebar has the bot below New conversation and its mark on its tasks, 
   expect(older.textContent).toContain('This computer')
 })
 
-test('a task that waits for the user has its menu in the list, where it is handed over, and does not open by that', async () => {
+test('a task in the Decision Box has its menu there, where it is handed over, and does not open by that', async () => {
   const { sideOf, withoutBot } = await import('../src/renderer/bot/plan.ts')
   const { listsOf } = await import('../src/renderer/state/same.ts')
   const { data, mine } = world()
@@ -369,7 +379,8 @@ test('a task that waits for the user has its menu in the list, where it is hande
       ],
     } as Parameters<typeof app.Sidebar>[0]),
   )
-  const row = [...holder.querySelectorAll('button')].find((one) => one.textContent?.includes(mine.chat.title))
+  const box = holder.querySelector('[aria-label="Decision Box"]')
+  const row = [...(box?.querySelectorAll('button') ?? [])].find((one) => one.textContent?.includes(mine.chat.title))
   await act(async () => void row?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
   const hand = [...document.querySelectorAll('button')].find((one) => one.textContent?.includes('Hand to Vecdo Bot'))
   if (hand) await click(hand)

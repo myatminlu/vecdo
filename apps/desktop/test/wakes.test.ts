@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ChatEvent, TurnEvent, Woke, WokeTask } from '@vecdo/protocol'
+import { type ChatEvent, type LeftStep, sayYes, type TurnEvent, type Woke, type WokeTask } from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
 import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
@@ -7,6 +7,7 @@ import type { Task } from '../src/renderer/shell/plan.ts'
 import { blocksOfElement, copiedOfBlocks } from '../src/renderer/task/copying.ts'
 import { type Block, transcript } from '../src/renderer/task/transcript.ts'
 import { freshSince, quietWords, stretchOf, withWakesFolded } from '../src/renderer/task/wakes.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { account, botTask, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
 import { stands } from './states.ts'
 
@@ -106,6 +107,16 @@ test('what failed, was refused, goes on or tells of something that nothing else 
   const passed = { type: 'passed', id: 'p', at: 0, why: 'fullPermission' } as unknown as TurnEvent
   expect(kinds([{ woke, does: [...read(), passed] }])).toContain('done')
   expect(kinds([{ woke, does: [...read(), passed] }])).not.toContain('quiet 1')
+  // So is what was left out, which Vecdo shows once for a yes of the user, and what went on by that.
+  for (const more of [{ steps: [{ id: 's' }], asks: ['s'] }, { did: [{ id: 's' }] }]) {
+    const notice = { type: 'notice', text: 'It was left out.', ...more } as unknown as TurnEvent
+    expect(kinds([{ woke, does: [...read(), notice] }])).toEqual([
+      'user',
+      'activity',
+      'steps' in more ? 'steps' : 'did',
+      'worked',
+    ])
+  }
 })
 
 test('an answer has the tasks that it was woken for, with the wake-up behind them', () => {
@@ -291,6 +302,34 @@ test('of many names the first show, and beside how many more there are stands wh
   expect(more.getAttribute('aria-label')).toBe('Show 3 more tasks, 2 stopped by a problem, 1 needs you')
   await press(more)
   expect(names()).toBe(6)
+})
+
+test('what was left out stands in this chat between the wake-ups, opens its task, and a yes replies to exactly that', async () => {
+  const left = (title: string, detail: string): TurnEvent => {
+    const step: LeftStep = {
+      ...{ id: crypto.randomUUID(), chatId: 'a', workspaceId: 'w-a', task: 'Login', project: 'shop' },
+      ...{ title, detail, why: 'It goes live.', by: 'words' },
+    }
+    return { type: 'notice', text: 'A step was left out.', steps: [step], asks: [step.id] }
+  }
+  const quiet: Turn = { woke: { tasks: [news('a')] }, does: read() }
+  const page: Turn = { ...quiet, does: [...read(), left('Publish the page', 'gh workflow run page.yml')] }
+  const mails: Turn = { ...quiet, does: [...read(), left('Send the mails', 'gh workflow run mails.yml')] }
+  const { chat, button, press, engine, holder } = await window([quiet, page, quiet, mails, quiet], [task('a', 'Login')])
+  const [older] = engine.stored.get('bot')?.filter(({ event }) => event.type === 'notice') ?? []
+  const card = chat().querySelector<HTMLElement>(`[data-message="${older?.seq}"]`) as HTMLElement
+  expect(card.textContent).toContain('Publish the page')
+  const saying = (words: string) =>
+    [...chat().querySelectorAll('button')].filter((one) => one.textContent?.includes(words)).length
+  expect([saying('nothing to tell you'), saying('Yes, do it')]).toEqual([3, 2])
+  // In the first moment nobody has read what the button says.
+  await settle(MEANT_MS + 100)
+  await press(button('Yes, do it', card))
+  // Without the reply the same words are a yes to the newest step that Vecdo showed, which sends the mails.
+  const [sent, ...more] = engine.turns()
+  expect([sent?.chatId, sent?.text, sent?.replyTo, more]).toEqual(['bot', sayYes(1), { seq: older?.seq }, []])
+  await press(button('shop · Login', card))
+  expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Login')
 })
 
 test('two tasks of the same name are told apart, and a passage has the names of whose pull requests it links to', async () => {

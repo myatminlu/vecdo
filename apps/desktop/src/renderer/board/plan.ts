@@ -125,7 +125,7 @@ export interface BoardGroup extends Pick<Kind, 'name' | 'mark' | 'tip'> {
 export interface BoardColumn {
   is: ColumnIs
   name: string
-  /** How many tasks stand there. Under "Needs you" only those that need the user, the same number as in the sidebar. */
+  /** How many tasks stand there. Under "Needs you" only those that need the user, as many as in the Decision Box. */
   count: number
   groups: BoardGroup[]
   /** Those that nothing happened in for a week, the newest first. They are counted, and the user opens them. */
@@ -134,7 +134,7 @@ export interface BoardColumn {
 
 export interface Board {
   columns: BoardColumn[]
-  /** How many tasks need the user, whatever the filters leave out: the number of the sidebar. */
+  /** How many tasks need the user, whatever the filters leave out: the number of the Decision Box. */
   needs: number
   /** What needs the user in tasks that the filters leave out: a filter never hides that. */
   beyond: BoardCard[]
@@ -197,9 +197,10 @@ const byTurn = (a: BoardCard, b: BoardCard) => (a.until ?? 0) - (b.until ?? 0) |
 const newestFirst = (a: BoardCard, b: BoardCard) => b.at - a.at
 
 /**
- * The tasks as the Board shows them. `box`: what needs the user (`boxOf`), the same entries that the sidebar counts, so that
- * the two numbers never differ. `aside` and `left`: the steps that wait for their yes, and what Vecdo Bot left to them of
- * what tasks asked, of which those stand here by themselves whose tasks go on. `isShown`: whether the filters leave a task.
+ * The tasks as the Board shows them. `box`: what needs the user (`boxOf`), the entries of the Decision Box, so that the two
+ * have the same tasks and one number. `aside` and `left`: the steps that wait for their yes, and what Vecdo Bot left to them
+ * of what tasks asked, of which those stand here by themselves whose tasks go on. `isShown`: whether the filters leave a
+ * task.
  */
 export function boardOf(
   {
@@ -229,10 +230,10 @@ export function boardOf(
     else beyond.push(card)
   }
   for (const entry of box) {
-    const { task, need, updatedAt, left: asked } = entry
+    const { task, need, named = need, updatedAt, left: asked } = entry
     const asks = stateOf(task.chat).asks
     putNeed(kindOfNeed(entry), {
-      ...{ id: task.workspace.id, task, line: need || null, more: (asked ?? 1) - 1, at: updatedAt },
+      ...{ id: task.workspace.id, task, line: named || null, more: (asked ?? 1) - 1, at: updatedAt },
       ...(asked !== undefined && asks ? { asked: { chatId: task.chat.id, at: asks.at } } : {}),
     })
   }

@@ -377,7 +377,7 @@ notOnWindowsYet(
     expect((await vecdo('chats')).output).toMatch(/^ {2}1 +\d+m {2}Claude +Fix the login\n/)
     // Its login is not an account of Vecdo in this test.
     expect((await vecdo('chats', 'open', '1')).output).toContain(
-      'First add the login of Claude that has this chat: vecdo accounts add claude "Main" --default',
+      'First add the Claude account that has this chat: vecdo accounts add claude "Main" --default',
     )
     expect((await vecdo('chats', 'open', '9')).output).toContain('There is no chat "9"')
   },

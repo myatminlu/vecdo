@@ -89,7 +89,7 @@ test.each(MODES)(
     // Once in the log, and not for each step.
     expect(
       events.flatMap(({ event }) => (event.type === 'passed' && event.category === 'spend' ? [event] : [])),
-    ).toEqual([expect.objectContaining({ by: 'budget', title: 'Work with the key "Key"?' })])
+    ).toEqual([expect.objectContaining({ by: 'budget', title: 'Work with the API key "Key"?' })])
   },
 )
 
@@ -259,7 +259,7 @@ test('nothing begins by itself with a key without a budget: no wake-up, and a fo
   const lead = await task('Lead')
   await say(lead.id, 'Split')
   // It asks how much the task may spend, as before, and then as any agent whether it may start the other one.
-  const spend = 'Use the key "Key" for this task, up to $5?'
+  const spend = 'Use the API key "Key" for this task, up to $5?'
   expect(await asks('$2')).toBe(spend)
   expect(await asks(PERMISSION.once)).toContain('Start a new task with Key')
   // The other one works with the same key, so it asks for itself: a yes for one task is none for another.

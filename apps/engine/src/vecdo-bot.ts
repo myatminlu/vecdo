@@ -41,7 +41,18 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
-import { type Answered, asksSinceBack, asksText, dropLeft, forgetLog, handedBack, noteAsks, openAsks } from './asks.ts'
+import {
+  type Answered,
+  type AsksLeft,
+  asksSinceBack,
+  asksText,
+  dropLeft,
+  forgetLog,
+  handedBack,
+  leftIn,
+  noteAsks,
+  openAsks,
+} from './asks.ts'
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
 import { BotGoals, type GoalsKnown } from './bot-goals.ts'
@@ -51,6 +62,7 @@ import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import type { GitHub } from './github.ts'
 import { ownerRepliedTo } from './instructions.ts'
+import { type LeftSteps, stepsForBot } from './left-steps.ts'
 import type { LetDo } from './let-do.ts'
 import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -216,6 +228,7 @@ export class VecdoBot implements BotWakes {
   #letDo: Pick<LetDo, 'tick'> | null = null
   #gate: GateHere | null = null
   #cards: Pick<Cards, 'tool' | 'tick' | 'endAll' | 'told'> | null = null
+  #steps: Pick<LeftSteps, 'open'> | null = null
   #timer: NodeJS.Timeout | null = null
   #telling: NodeJS.Timeout | null = null
   /** The last state that clients were told, without its time, so that they are told only what changed. */
@@ -320,6 +333,11 @@ export class VecdoBot implements BotWakes {
   /** The cards that it prepares for the user (cards.ts), which end when it is turned off. */
   useCards(cards: Pick<Cards, 'tool' | 'tick' | 'endAll' | 'told'>): void {
     this.#cards = cards
+  }
+
+  /** What was left out and shown to the user in its chat, to which they may say yes (left-steps.ts). */
+  useSteps(steps: Pick<LeftSteps, 'open'>): void {
+    this.#steps = steps
   }
 
   /** When the engine has started, before the wake queue does. */
@@ -505,6 +523,12 @@ export class VecdoBot implements BotWakes {
     this.#store.changeAway({ time: isOver ? null : rest })
     this.#touch()
     return this.get()
+  }
+
+  /** What the task of a chat asks the user now, which "Drop" takes away: the check is told of just that. */
+  leftIn(chatId: string): AsksLeft | null {
+    const chat = this.#store.findChat(chatId)
+    return chat ? leftIn(this.#store, chat, this.#now()) : null
   }
 
   /**
@@ -1417,7 +1441,7 @@ export class VecdoBot implements BotWakes {
     const turns = this.#store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId)
     const fails = turns.length - 1 - turns.findLastIndex(({ status }) => status !== 'failed')
     if (fails < FAILS_TOLD) return ''
-    return ` It failed ${fails} times in a row before this. When it fails again, find out why first, with read_task, and change what it is told, its login or its model. Tell the owner when only they can solve it.`
+    return ` It failed ${fails} times in a row before this. When it fails again, find out why first, with read_task, and change what it is told, its account or its model. Tell the owner when only they can solve it.`
   }
 
   /**
@@ -1905,6 +1929,7 @@ export class VecdoBot implements BotWakes {
         answeringText(bot, bot.order ? clock(bot.order) : null),
         handedText(this.#handed()),
         this.#cards?.told(),
+        stepsForBot(this.#store, bot.chatId ? (this.#steps?.open(bot.chatId) ?? []) : []),
         waitsText(this.#waits.list()),
         computer && computerLine(computer),
       ]
@@ -1983,7 +2008,7 @@ export class VecdoBot implements BotWakes {
         ...(answer ? [`YOU: ${indented(answer)}`] : []),
       ].join('\n')
       used += tokensOf(part)
-      const byBot = Boolean(answer) || words.some(({ quote }) => quote && quote.who !== 'user')
+      const byBot = Boolean(answer) || words.some(({ quote }) => quote && quote.who !== 'user' && !quote.steps)
       const its = { turnId: turn.id, byOwner: words.length > 0, byBot }
       if (used > tokens) {
         // The newest exchange is never left out, only cut.
@@ -2027,7 +2052,7 @@ export class VecdoBot implements BotWakes {
         return [{ chatId, text }]
       })
     const isSaid = ({ kind, chatId, detail }: OpenThing) =>
-      detail !== null && kind !== 'asks' && this.#store.outsideOf(chatId) === null
+      detail !== null && kind !== 'asks' && this.#store.outsideOf(chatId, 'said') === null
     const lefts = byTask(open.filter(isSaid)).map(({ chatId, name, things }) => {
       const said = withoutSecrets(things.map(({ detail }) => detail).join('\n'))
       return { chatId, text: `${shortId(chatId)} "${inLine(name, 70)}" left this:\n${untrusted(start(said, 600))}` }

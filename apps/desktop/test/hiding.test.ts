@@ -1,4 +1,4 @@
-import type { Project } from '@vecdo/protocol'
+import type { Project, VecdoBot } from '@vecdo/protocol'
 import { describe, expect, test } from 'vitest'
 import {
   ALL_PUT_AWAY,
@@ -24,7 +24,7 @@ import {
 } from '../src/renderer/shell/hiding.ts'
 import { boxOf } from '../src/renderer/shell/lead.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
-import { DAY, dataOf, HOUR, leftOf, NOW, over, task, waits, works } from './board-tasks.ts'
+import { DAY, dataOf, HOUR, NOW, over, task, waits, works } from './board-tasks.ts'
 import { asking, stands } from './states.ts'
 
 // A task that the user hid is out of the lists and nothing else: what every place of the app shows of it, when one is
@@ -151,12 +151,12 @@ describe('what counts them', () => {
     )
   })
 
-  test('what waits in a hidden task of Vecdo Bot is in no number beside it either', () => {
+  test('a step that is set aside in a hidden task is not in the number beside the Decision Box either', () => {
     const [seen, away] = [works('Seen'), hide(works('Away'))]
-    const chats = [seen.chat, away.chat]
-    const left = [seen, away].map((one) => leftOf(one, [{ text: 'Merge it?', options: [], recommended: null }]))
+    const aside = [seen, away].map(({ workspace }) => ({ workspaceId: workspace.id }))
+    const bot = { board: { aside } } as unknown as VecdoBot
     const count = (hidden: readonly Task[]) =>
-      asideMeanwhile(null, chats, left, new Set(hidden.map(({ chat }) => chat.id)))
+      asideMeanwhile(bot, [], new Set(hidden.map(({ workspace }) => workspace.id)))
     expect([count([]), count([away])]).toEqual([2, 1])
   })
 })

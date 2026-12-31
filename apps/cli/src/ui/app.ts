@@ -314,7 +314,7 @@ class App {
   async #greet(): Promise<void> {
     if (this.#accounts.length === 0) {
       this.#transcript.say(
-        'Leave with ctrl+d and add the login you already use in the terminal:\n\n' +
+        'Leave with ctrl+d and add the account you already use in the terminal:\n\n' +
           'vecdo accounts add claude "Main" --default\nvecdo accounts add codex "Main" --default\n' +
           'vecdo accounts add antigravity "Google"',
       )

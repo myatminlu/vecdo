@@ -49,6 +49,7 @@ import {
 } from '../src/renderer/bot/plan.ts'
 import { markOf } from '../src/renderer/parts/task-marks.ts'
 import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
+import type { Task } from '../src/renderer/shell/plan.ts'
 import { applyChange, applyDecision, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { listsOf } from '../src/renderer/state/same.ts'
 import { stands } from './states.ts'
@@ -362,16 +363,11 @@ test('the row counts the questions and agents of its tasks, and tells of what it
 
   // What is set aside in a task that goes on meanwhile. One that has ended and only waits for their yes is in the Decision
   // Box itself, so it does not count twice.
-  const step = (chat: Chat) => ({ chatId: chat.id }) as BotAside
-  const leftIn = (chat: Chat) => ({ chatId: chat.id }) as BotLeft
-  const listed = { ...main, board: { ...board, aside: [step(started.chat), step(mine.chat), step(mine.chat)] } }
-  expect(asideMeanwhile(listed, data.chats)).toBe(3)
-  const waits = { ...mine.chat, state: stands('needs', { waitsFor: 'step', detail: 'Publish the page' }) }
-  expect(asideMeanwhile(listed, [own.chat, started.chat, waits])).toBe(1)
-  // So is what a task asked before and nobody answered, while it goes on.
-  expect(asideMeanwhile(listed, data.chats, [leftIn(started.chat)])).toBe(4)
-  expect(asideMeanwhile(null, [own.chat, started.chat, waits], [leftIn(waits), leftIn(started.chat)])).toBe(1)
-  expect(asideMeanwhile(null, data.chats)).toBe(0)
+  const step = ({ workspace }: Task) => ({ workspaceId: workspace.id }) as BotAside
+  const listed = { ...main, board: { ...board, aside: [step(started), step(mine), step(mine)] } }
+  expect(asideMeanwhile(listed, [])).toBe(3)
+  expect(asideMeanwhile(listed, [{ task: mine, need: 'Publish the page', updatedAt: AT }])).toBe(1)
+  expect(asideMeanwhile(null, [])).toBe(0)
 
   // With full permission what tasks asked is only told, and the row says nothing of it. Else it says how many there are.
   const asks = { workspaceId: 'w', name: 'Checkout', project: 'Shop', asks: [], at: AT }
@@ -380,8 +376,6 @@ test('the row counts the questions and agents of its tasks, and tells of what it
     { ...asks, chatId: 'b' },
   ]
   expect(waitingLeft(left).map(({ chatId }) => chatId)).toEqual(['b'])
-  // Nor does the number beside "Board" have what is only told.
-  expect([asideMeanwhile(null, data.chats, left), asideMeanwhile(null, data.chats, left.slice(0, 1))]).toEqual([1, 0])
   const none = { ...data, chats: [own.chat] }
   expect(sideOf(none, false, waitingLeft(left.slice(0, 1)).length)?.words).toBe('Nothing to do now')
   expect(sideOf(none, false, waitingLeft(left).length)).toMatchObject({ aside: 1, words: '1 set aside for you' })

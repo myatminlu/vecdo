@@ -68,7 +68,7 @@ const questionOf = ({ chat }: Task): Decision =>
     createdAt: chat.updatedAt,
   }) as Decision
 
-/** The Board of these tasks, with what the sidebar counts of them. */
+/** The Board of these tasks, with what the Decision Box has of them. */
 function board(tasks: Task[], more: Partial<Parameters<typeof boardOf>[0]> = {}): Board {
   const waiting = tasks.filter(({ chat }) => chat.status === 'waiting').map(questionOf)
   const box = decisionBoxOf(
@@ -110,7 +110,7 @@ describe('whose turn it is', () => {
     expect(made).toMatchObject({ all: 5, out: 0, needs: 1, beyond: [] })
   })
 
-  test('"Needs you" counts what the sidebar counts, and a problem stands under it without being counted', () => {
+  test('"Needs you" counts what the Decision Box counts, and a problem stands under it without being counted', () => {
     const made = board([
       waits('asks', 'Which colour?'),
       task('end', asking('Merge #12?', NOW - HOUR)),
@@ -331,7 +331,7 @@ describe('what nobody touched for a week', () => {
     expect(columnOf(made, 'watches').older).toEqual([])
     expect(groupsOf(made, 'needs')).toEqual({ now: ['waits-1', 'waits-2', 'waits-3', 'waits-4'] })
     expect(columnOf(made, 'needs').older).toHaveLength(4)
-    // The number in the sidebar has them all.
+    // The number of the Decision Box has them all.
     expect(columnOf(made, 'needs').count).toBe(8)
   })
 
@@ -435,7 +435,7 @@ describe('filters', () => {
     expect(groupsOf(made, 'needs')).toEqual({ now: ['shop-asks'] })
     expect(idsOf(made.beyond)).toEqual(['app-asks'])
     expect(made.out).toBe(1)
-    // The number of the sidebar has it all the same.
+    // The number of the Decision Box has it all the same.
     expect([columnOf(made, 'needs').count, made.needs]).toEqual([1, 2])
   })
 

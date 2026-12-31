@@ -92,7 +92,7 @@ export class BotSwitches {
   /** Switches the tasks that the user named to what they named. What it did, for the bot. */
   async switch(turn: Turn, asked: SwitchAsked): Promise<string> {
     if (!asked.login && !asked.model && !asked.effort)
-      throw new BotRefused('Say to which login, model or effort, as the owner named it.')
+      throw new BotRefused('Say to which account, model or effort, as the owner named it.')
     const named = asked.tasks.length + asked.projects.length > 0
     if (asked.everything === named) throw new BotRefused('Say which tasks or projects, or everything, and never both.')
     this.#bot.mayAct()
@@ -104,7 +104,7 @@ export class BotSwitches {
     const closed = login && this.#closed(this.#store.getAccount(login.id), null, { led: false, moves: true })
     if (closed)
       throw new BotRefused(
-        `${loginName(login)} ${closed}, so nothing was switched. Tell the owner, and take no other login.`,
+        `${loginName(login)} ${closed}, so nothing was switched. Tell the owner, and take no other account.`,
       )
     this.#mustBeNew(turn)
     const found: Found = { ...asked, login, from, effort }
@@ -133,7 +133,7 @@ export class BotSwitches {
       ...(from ? { onlyFrom: from.id } : {}),
       ...{
         howMany: meant.length,
-        to: { login: login?.id ?? 'stays', model: model || 'stays', effort: effort ?? 'stays' },
+        to: { account: login?.id ?? 'stays', model: model || 'stays', effort: effort ?? 'stays' },
       },
     }
     return order as unknown as Params<'turn.switch'>
@@ -203,7 +203,7 @@ export class BotSwitches {
     } catch (error) {
       if (!(error instanceof NotInTheirPlace) || error.may.how !== 'card') throw error
       throw new BotRefused(
-        'Nothing was switched. Full permission is off there, so only the owner does this: in the composer of a task, which has its login, model and effort, or with Undo of a switch in this chat.',
+        'Nothing was switched. Full permission is off there, so only the owner does this: in the composer of a task, which has its account, model and effort, or with Undo of a switch in this chat.',
       )
     }
   }
@@ -213,7 +213,7 @@ export class BotSwitches {
     const found = loginNamed(this.#store, which)
     if (!found) {
       const all = this.#store.listAccounts().filter(({ removedAt }) => removedAt === null)
-      throw new BotRefused(`There is no login "${inLine(which, 60)}". There are: ${all.map(loginName).join(', ')}.`)
+      throw new BotRefused(`There is no account "${inLine(which, 60)}". There are: ${all.map(loginName).join(', ')}.`)
     }
     return found
   }
@@ -394,9 +394,11 @@ export class BotSwitches {
       ...(warning ? [warning] : []),
       ...names,
       ...more,
-      'The owner sees this in the chat, with Undo. Do not ask them whether it is right. Say in a sentence or two what matters: what waits for its step, what stays and what they can do about it. They tick a login or an API key for you in Settings › Vecdo Bot, lend what is kept with ask_to_borrow, and choose anything else in the task itself.',
+      'The owner sees this in the chat, with Undo. Do not ask them whether it is right. Say in a sentence or two what matters: what waits for its step, what stays and what they can do about it. They tick an account or an API key for you in Settings › Vecdo Bot, lend what is kept with ask_to_borrow, and choose anything else in the task itself.',
       ...(everything
-        ? ['Your own login is not among them: only the owner changes it, in your composer or in Settings › Vecdo Bot.']
+        ? [
+            'Your own account is not among them: only the owner changes it, in your composer or in Settings › Vecdo Bot.',
+          ]
         : []),
     ].join('\n')
   }

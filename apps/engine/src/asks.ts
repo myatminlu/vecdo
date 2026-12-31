@@ -16,8 +16,7 @@ import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 
 // What tasks ask the user at the end of an answer, while they handed over everything and are not asked, as the owner said
 // on 2026-12-26: Vecdo Bot has it first, and what it leaves stands on their list, "Set aside for you". The task itself needs
-// them then (task-states.ts), so that it stands under "Needs you" on their Board too, as they asked on 2026-12-30, and
-// nothing calls them. That place was their Decision Box before, and is called so here.
+// them then (task-states.ts), so that it is in their Decision Box too, as they asked on 2026-12-30, and nothing calls them.
 //
 // A question must never get lost on that way, so none of this goes by what the bot or an agent claims. The list is made
 // from the database each time: what the last answer of a task asks, once the bot had it, and what the bot said that its
@@ -592,6 +591,10 @@ export function leftToThem(
     .toSorted((a, b) => b.at - a.at)
 }
 
+/** What "Drop" takes away of a chat now, on their list and in the Decision Box. `null`: nothing. */
+export const leftIn = (store: Store, chat: Chat, now: number): AsksLeft | null =>
+  asksLeft(store, chat, standing(store, now, chat.id))
+
 /**
  * "Drop", also of the Decision Box: the user does not want what a chat asks them to wait for them, as they saw it then. It
  * is their no to these questions, on every device: they are not listed again, nor when the bot writes there or their task
@@ -600,7 +603,7 @@ export function leftToThem(
  * not seen.
  */
 export function dropLeft(store: Store, chat: Chat, seen: number, now: number): boolean {
-  const left = asksLeft(store, chat, standing(store, now, chat.id))
+  const left = leftIn(store, chat, now)
   if (!left) return true
   if (left.at > seen) return false
   const words = left.asks.map(wordsOf)

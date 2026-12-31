@@ -64,7 +64,9 @@ test('a task of Vecdo Bot goes on until it is done, and nobody sees a card or is
   const whys = {
     [RELEASE]: 'What is public once cannot be taken back.',
     [DEPLOY]: 'It changes what runs elsewhere, and nothing takes that back.',
-    [MERGE]: 'It merges into what others use.',
+    // Without a server nobody can look at what the pull request brings in.
+    [MERGE]:
+      'It merges into what others use. Vecdo cannot tell what this merges, so maybe it changes what agents may do.',
     [TOKEN]: 'Passwords, keys and tokens are never the bot’s.',
   }
   const theirs = Object.keys(whys)
@@ -93,7 +95,7 @@ test('a task of Vecdo Bot goes on until it is done, and nobody sees a card or is
   await vi.waitFor(() => expect(wokenFor(world)).toEqual(['task.handed', 'task.finished']), PATIENTLY)
   // It reads that something was left out, of which kind, and no word of its agent.
   const told = world.botInputs().at(-1)?.text
-  expect(told).toMatch(new RegExp(`Left out this week, .* nobody is asked \\(${theirs.length}\\):`))
+  expect(told).toMatch(new RegExp(`Left out this week, .* \\(${theirs.length}\\)\\.`))
   expect(told).not.toContain(RELEASE)
 })
 
@@ -157,7 +159,7 @@ test('what it may decide it decides first, yes or no, and what it leaves is left
   const third = await led('Third', note)
   await has('Third', 'finished')
   expect(await leftRows(world)).toMatchObject([
-    { chatId: third.id, category: 'tool', why: 'Vecdo Bot left it to you.' },
+    { chatId: third.id, category: 'tool', why: 'It changes a database, and Vecdo cannot keep first what goes.' },
   ])
   expect(await world.decisions()).toEqual([])
 })
@@ -202,7 +204,7 @@ test('one that wants too much is paused by itself, and the bot works on with the
   const loop = await led('Loop', 'Go on')
   await has('Loop', 'paused')
   const why = expect.stringContaining('wanted more than 5 things in ten minutes that it may not do now')
-  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user', why })
+  expect(ofType(await eventsOf(loop.id), 'turn.paused')).toMatchObject([{ by: 'user', why }])
   expect(await decisions()).toEqual([])
   expect(await log('flood')).toHaveLength(1)
   // No trip wire of the bot itself: it did nothing wrong.
@@ -252,7 +254,12 @@ test('taken back while the bot looks at something, it does not wait for the user
   await hands(world).hand(shop.workspaceId, false)
   await has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
-  expect(await leftRows(world)).toMatchObject([{ chatId: shop.id, why: 'Vecdo Bot does not lead this task any more.' }])
+  expect(await leftRows(world)).toMatchObject([
+    {
+      chatId: shop.id,
+      why: expect.stringMatching(/^Vecdo Bot does not lead this task any more\. It changes a database/),
+    },
+  ])
   await free()
   expect(await world.decisions()).toEqual([])
 })
@@ -274,6 +281,12 @@ test('in a project with Full access it gets nothing outside the guard that it wo
   expect(existsSync(join(await folderOf(world, shop.workspaceId), 'report.txt'))).toBe(false)
   expect(ofType(await world.eventsOf(shop.id), 'notice')).toMatchObject([
     { text: expect.stringContaining('its agent tries it there first: echo made') },
+    {
+      steps: [
+        { detail: TOKEN, by: 'secret' },
+        { detail: command, by: 'terminal' },
+      ],
+    },
   ])
 })
 

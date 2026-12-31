@@ -152,7 +152,7 @@ test.runIf(process.platform === 'darwin')('a reviewer runs pnpm and builds, but 
   expect(readFileSync(join(worktree, 'README.md'), 'utf8')).toBe('original\n')
 })
 
-test.runIf(process.platform === 'darwin')('nothing may make what starts programs at the next login or terminal', () => {
+test.runIf(process.platform === 'darwin')('nothing may make what starts programs at every sign-in or terminal', () => {
   const home = realpathSync(mkdtempSync(join(base, '.guard-home-')))
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   const { HOME } = process.env
@@ -430,7 +430,7 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')(
-  'in the guard an agent reads the folder of its own account, not the logins of the others',
+  'in the guard an agent reads the folder of its own account, not the sign-ins of the others',
   async () => {
     const data = realpathSync(mkdtempSync(join(base, '.guard-accounts-')))
     onTestFinished(() => rmSync(data, { recursive: true, force: true }))
@@ -535,7 +535,7 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')(
-  'the default login of a CLI outside the data of Vecdo is read only by the agents of that login',
+  'the default sign-in of a CLI outside the data of Vecdo is read only by the agents of that account',
   () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'vh-')))
     onTestFinished(() => rmSync(home, { recursive: true, force: true }))

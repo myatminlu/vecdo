@@ -30,7 +30,7 @@ import {
   withOwnWord,
   wordsFor,
 } from '../src/renderer/permission/plan.ts'
-import { boardTitle } from '../src/renderer/shell/plan.ts'
+import { boxCount } from '../src/renderer/shell/plan.ts'
 import { type EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
 import { unansweredNote } from '../src/renderer/task/decisions.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
@@ -507,13 +507,14 @@ test('the first launch has it chosen with the risk under it, and starts only wit
   expect(older.sent).toEqual({ askBefore, cliSetupDone: true })
 })
 
-test('the row of the Board says to the pointer what its numbers count', () => {
-  const says = (needs: number, aside: number) => boardTitle({ needs, aside })
-  expect(says(0, 0)).toBe('Nothing needs you now')
-  expect(says(1, 0)).toBe('1 task needs you')
-  // Nothing holds an agent up there, so it is told apart.
-  expect(says(0, 4)).toBe('Nothing needs you now\n4 set aside for you, while their tasks go on')
-  expect(says(35, 4)).toBe('35 tasks need you\n4 set aside for you, while their tasks go on')
+test('the sidebar counts what is set aside beside what waits, in as little room as there is', () => {
+  const count = (waiting: number, aside: number) => boxCount({ waiting, aside })
+  expect(count(0, 0)).toBe('0')
+  expect(count(2, 0)).toBe('2')
+  // Nothing waits: a 0 beside it would only take the room of its words.
+  expect(count(0, 4)).toBe('4 set aside')
+  expect(count(2, 4)).toBe('2 · 4 aside')
+  expect(count(35, 4)).toBe('35 · 4 aside')
 })
 
 test('no words say that agents ask where they do not, or that a guard holds them where none does', () => {

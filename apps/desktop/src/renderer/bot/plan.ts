@@ -22,7 +22,6 @@ import {
   PERMISSION,
   type Project,
   type Settings,
-  stateOf,
   taskIs,
   unaskedTasks,
   unguardedWords,
@@ -36,6 +35,7 @@ import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import { type MarkIs, markOfState, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
+import type { BoxEntry } from '../shell/lead.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
@@ -291,20 +291,18 @@ export function haltedWords(
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
 
 /**
- * How much is set aside for the user in tasks that go on meanwhile, as it stands on the Board under what needs them: the
- * steps that wait for their yes, and `left`, what Vecdo Bot left to them of what tasks asked, but not what is only told
- * (`waitingLeft`). A task that has ended needs them itself, so it counts there, once for all of it. `away`: the chats of
- * tasks that they hid, which the Board does not show either until these end.
+ * How much is set aside for the user in tasks that go on meanwhile, as many as on the Board (board/plan.ts). A task that has
+ * ended and only waits for their yes stands in the Decision Box itself. One that waits for an answer under its main chat does
+ * not: only that main chat does, and it says nothing of the step. `away`: the tasks that they hid, which the Board does not
+ * show either until something new in them needs the user.
  */
 export function asideMeanwhile(
   bot: VecdoBot | null,
-  chats: readonly Chat[],
-  left: readonly BotLeft[] = [],
+  box: readonly BoxEntry[],
   away: ReadonlySet<string> = new Set(),
 ): number {
-  const needs = new Set(chats.flatMap((chat) => (stateOf(chat).is === 'needs' ? [chat.id] : [])))
-  const waits = [...(listedAside(bot) ?? []), ...waitingLeft(left)]
-  return waits.filter(({ chatId }) => !needs.has(chatId) && !away.has(chatId)).length
+  const there = new Set(box.map(({ task }) => task.workspace.id))
+  return (listedAside(bot) ?? []).filter(({ workspaceId }) => !there.has(workspaceId) && !away.has(workspaceId)).length
 }
 
 /**
@@ -387,6 +385,8 @@ interface Allowed {
   full: boolean
   askBefore: Pick<Settings['askBefore'], 'push' | 'publish'>
   projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[]
+  /** What stays the user's own all the same. */
+  fullAccess?: Settings['fullAccess']
 }
 
 /** The parts of a line that are there, one after the other, which begin with a capital letter. */
@@ -396,10 +396,10 @@ const partsOf = (...parts: (string | false)[]) =>
     .join(' · ')
     .replace(/^./, (first) => first.toUpperCase())
 /** What is done all the same, because the user let it go without a question, as every place that tells the risk says. */
-const letGo = ({ askBefore, projects }: Allowed) =>
+const letGo = ({ askBefore, projects, fullAccess }: Allowed) =>
   [
-    doneAnyway(askBefore),
-    unguardedWords(projects),
+    doneAnyway(askBefore, fullAccess),
+    unguardedWords(projects, fullAccess),
     'What you let go without a question before, like with “Always allow”, still goes.',
   ]
     .filter(Boolean)

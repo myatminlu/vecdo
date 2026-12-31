@@ -98,6 +98,8 @@ function normalized(text: string): string {
       .replace(/<homes>\/([\w.]+(?:-[a-z][\w.]*)*)-[A-Za-z0-9]{6}\b/g, '<homes>/$1-X')
       .split(join(repository, 'apps'))
       .join('<repository>/apps')
+      // A question cuts a long command, on a Mac in the middle of such a folder, whose name is longer there.
+      .replace(new RegExp(`(/private)?(${temporary})[\\w./-]*…`, 'g'), '<tmp>/…')
       .replace(
         new RegExp(`(/private)?(${temporary})/(vecdo|fakehome-cc88|fakehome|probe-home|probe-bin)-`, 'g'),
         '<tmp>/$3-',

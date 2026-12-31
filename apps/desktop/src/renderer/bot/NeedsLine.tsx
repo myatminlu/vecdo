@@ -3,7 +3,7 @@ import styles from './NeedsLine.module.css'
 
 /** What needs the user, for the one line that there is room for. */
 export interface Needs {
-  /** How many tasks need them, as beside "Board" in the sidebar. */
+  /** How many tasks need them, as in the Decision Box of the sidebar. */
   count: number
   /** The title of the first one of these on the Board (`firstNeed`). */
   first: string

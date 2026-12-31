@@ -1,9 +1,8 @@
 import type { BotAside, BotGoal, BotLeft, Project } from '@vecdo/protocol'
 import { useMemo } from 'react'
-import iconInbox from '../assets/icon-inbox.svg'
 import { FilterButton, FilteredOut } from '../parts/Filter.tsx'
 import type { Filter } from '../parts/filtering.ts'
-import { Button, Icon, projectIcon } from '../parts/parts.tsx'
+import { Button, projectIcon } from '../parts/parts.tsx'
 import { type Seen, seenOf, visibilityFilter } from '../shell/hiding.ts'
 import { boxOf } from '../shell/lead.ts'
 import { recentProjects, type Task } from '../shell/plan.ts'
@@ -68,35 +67,23 @@ function filtersOf(view: BoardView, projects: Project[], goals: BoardGoal[]): Fi
   return all.filter(({ options, chosen }) => options.length > 1 || chosen.length > 0)
 }
 
-/**
- * In the bar above the Board: its filters, of which several things can be chosen of each kind, and the way to what is over
- * and not on it, which was decided or done without asking.
- */
-export function BoardBar({ onLog, ...board }: BoardData & { onLog: () => void }) {
+/** In the bar above the Board: its filters, of which several things can be chosen of each kind. */
+export function BoardBar(board: BoardData) {
   const { filters } = useBoard(board)
   return (
     <span className={styles.bar}>
       {filters.map((filter) => (
         <FilterButton key={filter.one} align="right" filter={filter} />
       ))}
-      <button
-        type="button"
-        className={styles.log}
-        title="What was decided, and what was done without asking"
-        onClick={onLog}
-      >
-        <Icon src={iconInbox} size={14} />
-        Decision Box
-      </button>
     </span>
   )
 }
 
 /**
  * The Board, as the owner chose on 2026-12-30: every task once, by whose turn it is, so that they see in one place what
- * needs them, what goes on, what waits by itself and what is done. It stands in the place of the Decision Box of the
- * sidebar, whose number is the one of its first column. It only shows: what is asked is answered in the chat of the task,
- * which a press on its card opens.
+ * needs them, what goes on, what waits by itself and what is done. What needs them is the list of the Decision Box, which
+ * they see from every chat, so that both have the same tasks and one number. It only shows: what is asked is answered in
+ * the chat of the task, which a press on its card opens.
  */
 export function BoardPage({
   aside,

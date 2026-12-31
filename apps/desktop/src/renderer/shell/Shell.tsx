@@ -9,6 +9,7 @@ import {
   type Params,
   PERMISSION,
   type Project,
+  staysWords,
 } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
@@ -645,7 +646,10 @@ export function Shell({ client }: { client: EngineClient }) {
   const left = useSame(listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at)))
   const aside = useSame(listedAside(bot) ?? undefined)
   const goals = useSame(bot?.board?.goals)
-  /** Takes what the last answer of a chat asked until a time out of what needs the user, by the engine, for every device. */
+  /**
+   * Takes what the last answer of a chat asked until a time out of the Decision Box and off the Board, by the engine, for
+   * every device.
+   */
   const putAway = useStable((chatId: string, at: number) => {
     void client.request('bot.dropLeft', { chatId, at }).catch((error: unknown) => setProblem(messageOf(error)))
   })
@@ -665,15 +669,16 @@ export function Shell({ client }: { client: EngineClient }) {
   // What Vecdo Bot looks at first waits for nobody yet, so it is not in what needs the user.
   const calm = useMemo(() => whileBotLooks(data), [data])
   const lists = useLists(calm, tasks, side)
-  /** What needs the user, as many as beside "Board" in the sidebar, for the line above the message box of the bot. */
+  /** The Decision Box, as the sidebar has it. */
+  const box = useMemo(() => boxOf(lists.sidebar, lists.tasks), [lists.sidebar, lists.tasks])
+  /** What needs the user, as many as in the Decision Box, for the line above the message box of the bot. */
   const needs = useMemo(() => {
-    const box = boxOf(lists.sidebar, lists.tasks)
     const first = firstNeed(box)
     return first && { count: box.length, first: first.chat.title }
-  }, [lists.sidebar, lists.tasks])
-  /** The chats of the tasks that the user hid and that do not need them anew: nothing counts what waits in them. */
-  const awayChats = useMemo(
-    () => new Set(lists.tasks.flatMap((task) => (isAway(task) ? [task.chat.id] : []))),
+  }, [box])
+  /** The tasks that the user hid and that do not need them anew: nothing counts what is set aside in them. */
+  const away = useMemo(
+    () => new Set(lists.tasks.flatMap((task) => (isAway(task) ? [task.workspace.id] : []))),
     [lists.tasks],
   )
   /** The goals of the bot that have tasks on the Board. */
@@ -687,6 +692,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const bots = useBotActions({
     ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused, answering },
     deciderMerges: data.settings?.decider.mode === 'on' && data.settings.decider.merge,
+    stays: staysWords(data.settings?.fullAccess, null),
     onProblem: setProblem,
   })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
@@ -862,10 +868,7 @@ export function Shell({ client }: { client: EngineClient }) {
                       : route.kind === 'accounts'
                         ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
                         : route.kind === 'decisions'
-                          ? {
-                              ...{ kind: 'page', icon: iconInbox, title: 'Decision Box' },
-                              ...{ parent: 'Board', onParent: () => go({ kind: 'board' }) },
-                            }
+                          ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
                           : route.kind === 'settings'
                             ? {
                                 kind: 'page',
@@ -880,14 +883,7 @@ export function Shell({ client }: { client: EngineClient }) {
                                   kind: 'page',
                                   icon: iconBoard,
                                   title: 'Board',
-                                  action: (
-                                    <BoardBar
-                                      data={lists.sidebar}
-                                      tasks={lists.tasks}
-                                      goals={goals}
-                                      onLog={() => go({ kind: 'decisions' })}
-                                    />
-                                  ),
+                                  action: <BoardBar data={lists.sidebar} tasks={lists.tasks} goals={goals} />,
                                 }
                               : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
@@ -1122,7 +1118,7 @@ export function Shell({ client }: { client: EngineClient }) {
       else if (shortcut === 'newScreen') open({ kind: 'new', projectId: null })
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
-      else if (shortcut === 'board') open({ kind: 'board' })
+      else if (shortcut === 'decisions') open({ kind: 'decisions' })
       else if (shortcut === 'idea') {
         // What is selected, like feedback on an answer in the chat, is in it already.
         const selected = window.getSelection()?.toString().trim() ?? ''
@@ -1418,7 +1414,8 @@ export function Shell({ client }: { client: EngineClient }) {
                     projectActions={projectActions}
                     onShowProject={onShowProject}
                     finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                    aside={asideMeanwhile(bot, lists.sidebar.chats, left, awayChats)}
+                    aside={asideMeanwhile(bot, box, away)}
+                    onPutAway={putAway}
                     onCleanUp={onCleanUp}
                     onSelect={onSelect}
                     notice={notice}
@@ -1589,13 +1586,13 @@ export function Shell({ client }: { client: EngineClient }) {
                     key={`${route.tab ?? ''}:${route.step ?? route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
                     state={state}
                     data={data}
-                    needs={boxOf(lists.sidebar, lists.tasks).length}
+                    box={box}
                     first={route.tab}
                     step={route.step}
                     chatId={route.chatId}
                     part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onBoard={() => go({ kind: 'board' })}
+                    onPutAway={putAway}
                   />
                 )}
                 {route.kind === 'settings' && data.settings && route.page === 'general' && (

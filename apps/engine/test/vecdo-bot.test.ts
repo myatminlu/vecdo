@@ -150,9 +150,9 @@ test('woken by Vecdo it may end without a word, but the user never gets an empty
     yield { type: 'turn.finished' }
   }
   const tries = () => chat.events.filter(({ event }) => event.type === 'retry')
-  await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'One' }))
-  // There is nothing to do about the task that finished, so it ends its turn, as it is told to.
-  plan.bot.push(silent)
+  // There is nothing to do about the task that finished, so it ends its turn, as it is told to. That stands here before
+  // the task begins, because on a slow computer it can finish before the next line of this test.
+  await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'One' }), silent)
   await has('One', 'finished')
   await woken(1)
   expect(chat.events.findLast(isEnd)?.event).toEqual({ type: 'turn.finished' })

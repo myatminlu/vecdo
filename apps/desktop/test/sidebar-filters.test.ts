@@ -369,7 +369,7 @@ test('a task whose main chat is in a project that is filtered out stands by itse
   expect(rows({ projects: [mobile.id, vecdo.id] })).toEqual(rows({}))
 })
 
-test('the tasks that a list leaves out are counted, also one that waits for the user', () => {
+test('the tasks that a list leaves out are counted, but not one that waits for the user', () => {
   const { all, tasks } = fixture()
   const asks: Task = {
     ...tasks.personalFable,
@@ -378,13 +378,11 @@ test('the tasks that a list leaves out are counted, also one that waits for the 
   const mine = all.map((task) => (task === tasks.personalFable ? asks : task))
   expect(filteredOut(mine, mine).size).toBe(0)
   const out = filteredOut(mine, [tasks.workFable, tasks.workOpus, tasks.teamCodex])
-  // The one that asks is in the number beside "Board" too, whatever is filtered here.
-  expect([...out].toSorted()).toEqual(
-    [tasks.personalFable, tasks.noTurn, tasks.teamMobile].map(({ workspace }) => workspace.id).toSorted(),
-  )
+  // The one that asks is in the Decision Box, whatever is filtered.
+  expect([...out]).toEqual([tasks.noTurn, tasks.teamMobile].map(({ workspace }) => workspace.id))
 })
 
-test('a task whose last answer asks something stands first in a list by status, which leaves nothing out', () => {
+test('a task whose last answer asks something is in the Decision Box, so a list by status leaves nothing out', () => {
   const { all, tasks } = fixture()
   const asks: Task = {
     ...tasks.personalFable,
@@ -392,9 +390,9 @@ test('a task whose last answer asks something stands first in a list by status, 
   }
   const mine = all.map((task) => (task === tasks.personalFable ? asks : task))
   const groups = taskGroups(mine, { ...DEFAULT_VIEW, group: 'status' })
-  expect(groups[0]?.tasks).toEqual([asks])
   const listed = groups.flatMap((group) => group.tasks)
-  expect(listed).toHaveLength(mine.length)
+  expect(listed).toHaveLength(mine.length - 1)
+  expect(listed).not.toContain(asks)
   expect(filteredOut(mine, listed).size).toBe(0)
 })
 
@@ -494,6 +492,14 @@ async function drawn(projects: Project[], accounts: Account[], tasks: Task[], pa
       [...holder.querySelectorAll(`.${filterStyles.filter}, .${filterStyles.chips} > button`)].map(
         ({ textContent }) => textContent,
       ),
+    /** What the Decision Box above the list has, and the number beside its name. */
+    box: () => {
+      const box = holder.querySelector('section[aria-label="Decision Box"]')
+      return {
+        count: box?.querySelector('[class*="boxCount"]')?.textContent,
+        tasks: [...(box?.querySelectorAll(`.${sidebarStyles.boxTask}`) ?? [])].map(({ textContent }) => textContent),
+      }
+    },
     /** The button at the end of a chip that shows all of its kind again. */
     showAll: (many: string) => holder.querySelector<HTMLButtonElement>(`button[aria-label="Show all ${many} again"]`),
     /** What stands at the end of the list while something is not shown. */
@@ -589,7 +595,7 @@ test('a chip opens the same list, and stays while the user takes the last tick a
 })
 
 test('nothing seems lost: how many are filtered out stands at the end, also when nothing is left', async () => {
-  const { projects, accounts, all, work, tasks } = fixture()
+  const { projects, accounts, all, work } = fixture()
   const sidebar = await drawn(projects, accounts, all)
   await sidebar.pick('Filter by account', 'WWorkClaude')
   expect(sidebar.shown()).toHaveLength(2)
@@ -604,17 +610,16 @@ test('nothing seems lost: how many are filtered out stands at the end, also when
   expect(sidebar.shown()).toHaveLength(all.length)
   expect([sidebar.chips(), sidebar.out(), sidebar.kept()]).toEqual([[], null, DEFAULT_VIEW])
 
-  // What waits for the user is filtered like the others, and the number beside "Board" has it all the same.
+  // What waits for the user is in the Decision Box whatever is filtered, and is not counted as filtered out.
+  const { tasks } = fixture()
   const asks: Task = {
     ...tasks.teamCodex,
     chat: { ...tasks.teamCodex.chat, title: 'Which colour?', status: 'waiting' },
   }
   localStorage.setItem('vecdo.sidebar.view', JSON.stringify({ ...DEFAULT_VIEW, accounts: [work.id] }))
   const other = await drawn(projects, accounts, [...all.filter(({ chat }) => chat.title !== 'Decision card'), asks])
-  expect(other.shown()).not.toContain('Which colour?')
-  expect(other.out()).toBe('4 filtered outClear filter')
-  const board = [...other.holder.querySelectorAll('button')].find(({ textContent }) => textContent?.startsWith('Board'))
-  expect([board?.textContent, board?.title]).toEqual(['Board1', '1 task needs you'])
+  expect(other.holder.textContent).toContain('Which colour?')
+  expect(other.out()).toBe('3 filtered outClear filter')
 })
 
 test('Unread only and Mark all read are about what is listed, and say so when others are left out', async () => {
@@ -767,7 +772,7 @@ test('the filter of the hidden goes together with the others, and what is left o
   expect(sidebar.shown()).toEqual(['Typing lag', 'Decision card', 'Not started', 'OTP login'])
 })
 
-test('a hidden task that newly needs the user is in the list all the same, says why, and counts beside "Board"', async () => {
+test('a hidden task that newly needs the user is in the Decision Box all the same, says why, and counts there', async () => {
   const { projects, accounts, all, tasks } = fixture()
   const { chat } = tasks.teamCodex
   const asks = hide({ ...tasks.teamCodex, chat: { ...chat, status: 'waiting', updatedAt: 900 } })
@@ -777,15 +782,35 @@ test('a hidden task that newly needs the user is in the list all the same, says 
     accounts,
     all.map((one) => (one === tasks.teamCodex ? asks : one === tasks.workFable ? quiet : one)),
   )
-  expect(sidebar.shown()).toContain('Decision card')
+  expect(sidebar.box()).toEqual({ count: '1', tasks: ['Decision card'] })
   // One that works on is not called back by that.
-  expect(sidebar.shown()).not.toContain('Typing lag')
+  expect(sidebar.holder.textContent).not.toContain('Typing lag')
+  const says = 'Hidden, and here again because it needs you'
   const marks = [...sidebar.holder.querySelectorAll('[role="img"][aria-label^="Hidden"]')]
-  expect(marks.map((mark) => mark.getAttribute('aria-label'))).toEqual(['Hidden, and here again because it needs you'])
-  const board = [...sidebar.holder.querySelectorAll('button')].find(({ textContent }) =>
-    textContent?.startsWith('Board'),
-  )
-  expect(board?.textContent).toBe('Board1')
+  expect(marks.map((mark) => mark.getAttribute('aria-label'))).toEqual([says])
+  expect(marks[0]?.closest('button')?.title.split('\n')).toEqual(['Decision card', says])
+})
+
+test('one that waited for the user already when they hid it is not in the Decision Box, so their filter shows it in the list', async () => {
+  const { projects, accounts, all, tasks } = fixture()
+  const waits = { ...tasks.teamCodex, chat: { ...tasks.teamCodex.chat, status: 'waiting' as const } }
+  const known = hide(waits)
+  known.workspace.hiddenNeeds = true
+  const mine = all.map((one) => (one === tasks.teamCodex ? known : one))
+  const sidebar = await drawn(projects, accounts, mine)
+  expect(sidebar.box()).toEqual({ count: '0', tasks: [] })
+  expect(sidebar.holder.textContent).not.toContain('Decision card')
+  await sidebar.pick('Filter by visibility', 'Hidden1')
+  expect(sidebar.box()).toEqual({ count: '0', tasks: [] })
+  expect(sidebar.shown()).toEqual(['Decision card'])
+  // By status too, under the name of that, which no other task has there.
+  const [group] = taskGroups(filteredTasks(mine, { ...DEFAULT_VIEW, visibility: ['hidden'] }), {
+    ...{ ...DEFAULT_VIEW, group: 'status', visibility: ['hidden'] },
+  })
+  expect([group?.name, group?.tasks]).toEqual(['Needs you', [known]])
+  // Another filter leaves it out, and then it is counted.
+  await sidebar.pick('Filter by account', 'WWorkClaude')
+  expect([sidebar.shown(), sidebar.out()]).toEqual([[], '6 filtered outClear filters'])
 })
 
 test('at the end of the list stands how much is hidden and archived, and a press opens the page of both', async () => {

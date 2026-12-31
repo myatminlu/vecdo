@@ -7,6 +7,7 @@ import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, logoColour, Toggle } from '../parts/parts.tsx'
+import { FullAccessEverywhere } from '../permission/FullAccess.tsx'
 import { PermissionHere, Risk, TurnOn, Ways } from '../permission/FullPermission.tsx'
 import { OwnWordRow } from '../permission/OwnWordRow.tsx'
 import { beganWords, knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
@@ -111,7 +112,7 @@ export function GeneralPage({
     <div className={page.page}>
       <div className={page.content}>
         <h1 className={page.title}>General</h1>
-        <SettingsHeading title="Accounts" />
+        <SettingsHeading title="Connected accounts" />
         <SettingsList>
           <SettingsRow
             name="Go on with another account at a limit"
@@ -176,13 +177,13 @@ export function GeneralPage({
           />
           {service?.supported && (
             <SettingsRow
-              name="Start when you log in"
+              name="Start with your computer"
               detail={
                 bridge?.platform === 'win32'
                   ? 'Vecdo starts with Windows, without its window, so that automations run. It is next to the clock then.'
-                  : 'Vecdo starts with your computer, and again after a crash, so that work goes on without opening it.'
+                  : 'When you sign in to it, and again after a crash, so that work goes on without opening Vecdo.'
               }
-              control={<Toggle on={service.on} label="Start when you log in" onChange={startAtLogin} />}
+              control={<Toggle on={service.on} label="Start with your computer" onChange={startAtLogin} />}
             />
           )}
           <SettingsRow
@@ -652,21 +653,22 @@ function AskMeFirst({ ask, change }: { ask: Settings['askBefore']; change: (chan
 
 /** What agents do while nothing of it is asked: the risk first, then what is done, left out and never done. */
 function WithFullPermission({
-  ask,
+  settings,
   projects,
   change,
 }: {
-  ask: Settings['askBefore']
+  settings: Settings
   projects: readonly Project[]
   change: (changes: Partial<Settings>) => void
 }) {
   const here = useContext(PermissionHere)
+  const { askBefore: ask, fullAccess } = settings
   return (
     <>
       <SettingsHeading title="The risk" />
-      <Risk projects={projects} />
+      <Risk projects={projects} fullAccess={fullAccess} />
       <SettingsHeading title="What happens" />
-      <Groups groups={withFullPermission(ask)} />
+      <Groups groups={withFullPermission(ask, fullAccess)} />
       <SettingsList>
         <SettingsRow
           name="Push to main, merge and deploy only when I ask for it"
@@ -789,11 +791,12 @@ export function WhenToAskPage({
           />
         )}
         {full ? (
-          <WithFullPermission ask={ask} projects={projects} change={change} />
+          <WithFullPermission settings={settings} projects={projects} change={change} />
         ) : (
           <AskMeFirst ask={ask} change={change} />
         )}
         {knows && <InOneProject settings={settings} projects={projects} />}
+        <FullAccessEverywhere client={state.client} settings={settings} projects={projects} />
         <SettingsHeading title="Questions about the work" />
         <SettingsList>
           <SettingsRow

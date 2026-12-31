@@ -15,6 +15,7 @@ import type {
   Decision,
   DecisionCategory,
   DecisionOption,
+  DoneBy,
   FailureReason,
   FoundChat,
   News,
@@ -45,8 +46,14 @@ export interface Outside {
   /** The same of the last time, where that was another one. */
   last?: number
   lastWhat?: string
-  /** When each brought it last: the other chats by their ids, and "" for what it read itself. Older versions kept none. */
+  /** Who read it from outside, each with when that was last: other chats by their ids, and "" for this one itself. */
   from?: Record<string, number>
+}
+
+/** What came only with words of Vecdo Bot, which holds while the agent works on these (outside-mark.ts). */
+export interface OutsideByBot extends Outside {
+  /** The last event of the chat before the newest of them. */
+  after: number
 }
 
 export interface WatchState {
@@ -144,6 +151,11 @@ export const projects = sqliteTable('project', {
   access: text({ enum: ['guarded', 'full'] })
     .notNull()
     .default('guarded'),
+  /**
+   * The user left it out of Full access for every project (`Settings.fullAccess`): they chose the guard for it, and that
+   * counts more, also after they turn that off and on again.
+   */
+  keptGuarded: integer('kept_guarded', { mode: 'boolean' }).notNull().default(false),
   /** Full permission in this project alone, which counts only with the signature of an app. `null`: as in the settings. */
   fullPermission: integer('full_permission', { mode: 'boolean' }),
   /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
@@ -259,6 +271,8 @@ export const chats = sqliteTable(
     readSeq: integer('read_seq').notNull().default(0),
     /** Since when what its agent asks for may be what a text from outside wanted, like a page of the web (authority.ts). */
     outside: text({ mode: 'json' }).$type<Outside>(),
+    /** The same of what came only with words of Vecdo Bot, which holds while its agent works on these. */
+    outsideByBot: text('outside_by_bot', { mode: 'json' }).$type<OutsideByBot>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )
@@ -481,8 +495,11 @@ export const passed = sqliteTable(
     unread: integer({ mode: 'boolean' }).notNull().default(false),
     /** What Vecdo kept first, for Undo. */
     backupId: text('backup_id'),
-    /** The words of the user that asked for it. */
+    /** The words of the user that asked for it, and what of an agent these answer. */
     words: text(),
+    wordsTo: text('words_to'),
+    /** How it ended, of what ran outside the guard: the engine ran it itself, and the chat does not say it. */
+    ended: text({ enum: ['well', 'failed'] }),
   },
   (t) => [
     index('passed_at').on(t.at),
@@ -499,7 +516,10 @@ export const passed = sqliteTable(
  * long, so they do not say all of it. By both the engine tells what the user let its task do from their list (let-do.ts),
  * and Vecdo Bot allows nothing that is cut. `tried`: how a command ended in the guard before it was asked to run outside
  * of it (tried.ts), which teaches nothing and is told with the question. `dropped`: the step that the user took off their
- * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts).
+ * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts). `doneBy`: what gets it
+ * done that is left out with full permission (left-steps.ts), which teaches nothing either. `scripts`:
+ * digests of the scripts that the line runs with all that these load, by which the engine tells that the user allowed
+ * exactly them once and may let them run for the rest of the task (script-for-task.ts).
  */
 export interface Teaches {
   parts: { category: DecisionCategory; title: string; covers: string }[]
@@ -509,6 +529,8 @@ export interface Teaches {
   cut?: true
   tried?: TriedInGuard
   dropped?: string
+  doneBy?: DoneBy
+  scripts?: string[]
 }
 
 /**

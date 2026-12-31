@@ -10,6 +10,7 @@ import {
   type Decision,
   PERMISSION,
   type Project,
+  type ReplyTo,
   type Settings,
   type Turn,
 } from '@vecdo/protocol'
@@ -23,6 +24,7 @@ import { startEngine } from '../src/engine.ts'
 import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
+import type { Trash } from '../src/trash.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
 import {
   ASKED_INSTRUCTIONS,
@@ -232,6 +234,8 @@ export async function setup({
   merging = undefined as { pollMs: number; waitMs: number; noChecksMs: number } | undefined,
   /** The folder with the skills of the user for every project, where a test adds one. */
   userSkills = undefined as string | undefined,
+  /** Where what goes to the Trash goes. That of the computer, unless a test wants its own. */
+  trash = undefined as Trash | undefined,
   /** The Docker that Vecdo opens for the work of a project, a made up one. Without it nothing is opened. */
   services = undefined as NonNullable<Parameters<typeof startEngine>[2]>['services'],
 } = {}) {
@@ -356,6 +360,7 @@ export async function setup({
         ...(goOnTickMs === undefined ? {} : { goOnTickMs }),
         ...(merging ? { merging } : {}),
         ...(userSkills ? { userSkills } : {}),
+        ...(trash ? { trash } : {}),
         ...(services ? { services } : {}),
       },
     )
@@ -435,7 +440,9 @@ export async function setup({
       const turnId = chat.events.find(isOurs)?.turnId ?? id
       const own = () => chat.events.filter((event) => event.turnId === turnId)
       await vi.waitFor(() => expect(endsOf(own())).toHaveLength(1), PATIENTLY)
-      if (turnId === id || first === undefined) return textOf(own())
+      // One that came before the agent of that turn had begun stood in what it was given first, and is done there.
+      const isDone = turnId === id || plan.owner.length === 0
+      if (isDone || first === undefined) return textOf(own())
     }
   }
   /**
@@ -500,7 +507,19 @@ export async function setup({
       await vi.waitFor(async () => expect((await now())?.status).not.toBe('running'), PATIENTLY)
     }
   }
-  const eventsOf = (chatId: string) => collect(client, chatId)
+  /**
+   * What happened in a chat until now, each event once and in its order. This watches the chat anew each time, and what
+   * comes in that moment is sent twice: for the watch before, and again with all that the chat has. An app leaves that out
+   * by its `seq` (engine-state.ts), and a test that counts the ends of turns here would now and then take one for two.
+   */
+  const eventsOf = async (chatId: string) => {
+    const events: ChatEvent[] = []
+    await client.watch(chatId, 0, (event) => {
+      const before = events.findLastIndex(({ seq }) => seq <= event.seq)
+      if (events[before]?.seq !== event.seq) events.splice(before + 1, 0, event)
+    })
+    return events
+  }
   const decisions = () => client.request('decision.list', { status: 'waiting' })
   const asked = async (n = 1): Promise<Decision[]> => {
     await vi.waitFor(async () => expect(await decisions()).toHaveLength(n), PATIENTLY)
@@ -578,8 +597,13 @@ export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, wh
  * message. That is one of its own, or one in which Vecdo had just woken the bot, which takes the message in and does this
  * there: so they never write it twice, and nothing depends on which of the two was first.
  */
-export async function write(world: World, text: string, ...does: (string | Script)[]): Promise<string> {
+export async function write(
+  world: World,
+  said: string | { text: string; replyTo: ReplyTo },
+  ...does: (string | Script)[]
+): Promise<string> {
   const { client, plan, chat, idOf } = world
+  const words = typeof said === 'string' ? { text: said } : said
   await vi.waitFor(() => {
     const begun = chat.events.filter(({ event }) => event.type === 'turn.started')
     expect(chat.events.filter(isEnd)).toHaveLength(begun.length)
@@ -588,7 +612,7 @@ export async function write(world: World, text: string, ...does: (string | Scrip
   const [first, ...later] = does
   plan.signed = first === undefined ? [] : [first]
   plan.bot.unshift(...later)
-  await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', ...words })
   const isOurs = ({ turnId, event }: ChatEvent) => turnId === id || (event.type === 'message.added' && event.id === id)
   const own = () => {
     const turnId = chat.events.find(isOurs)?.turnId
@@ -596,6 +620,35 @@ export async function write(world: World, text: string, ...does: (string | Scrip
   }
   await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
   return textOf(own())
+}
+
+/**
+ * The user writes in the chat of a task in their app, whose agent then does these lines. All that it said there. `how`:
+ * `request` as the app sends what it puts together itself, without its signature.
+ */
+export async function writeIn(
+  { client, plan, idOf, eventsOf }: World,
+  chatId: string,
+  text: string,
+  lines: string[] = [],
+  how: 'write' | 'request' = 'write',
+): Promise<string> {
+  const id = randomUUID()
+  // Into a turn of its own, like after one with which the Decider let its agent go on.
+  await vi.waitFor(async () => {
+    const all = await eventsOf(chatId)
+    const ended = new Set(all.filter(isEnd).map(({ turnId }) => turnId))
+    const runs = all.filter(({ turnId, event }) => event.type === 'turn.started' && !ended.has(turnId))
+    expect(runs).toEqual([])
+  }, PATIENTLY)
+  if (lines.length > 0) plan.tasks.set(text, uses(...lines))
+  const params = { id, chatId, accountId: idOf('Saya'), model: 'sonnet', text }
+  await (how === 'write' ? client().write(params) : client().request('turn.start', params))
+  return vi.waitFor(async () => {
+    const own = (await eventsOf(chatId)).filter(({ turnId }) => turnId === id)
+    if (!own.some(isEnd)) throw new Error(`Not at its end: ${own.map(({ event }) => event.type).join(', ')}`)
+    return textOf(own)
+  }, PATIENTLY)
 }
 
 /**

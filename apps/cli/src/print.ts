@@ -298,11 +298,11 @@ export function describeServers(servers: McpServer[], accounts: Account[] = []):
   })
 }
 
-/** Like "signed in with 1 of 6 logins: vecdo mcp login figma signs in the others". */
+/** Like "through Claude Code and Codex, 1 of 6 signed in: vecdo mcp login figma signs in the others". */
 function directState(name: string, logins: McpServer['logins']): string {
   const able = logins.filter(({ state }) => state !== 'unsupported')
   const signedIn = able.filter(({ state }) => state === 'signedIn').length
-  const through = 'through Claude Code and Codex, each login with its own sign-in'
+  const through = 'through Claude Code and Codex, each account with its own sign-in'
   if (able.length === 0 || signedIn === able.length) return `${through}${able.length > 0 ? ', all signed in' : ''}`
   return `${through}, ${signedIn} of ${able.length} signed in: vecdo mcp login ${name} signs in the others`
 }
@@ -511,9 +511,12 @@ export function botWords({ bot }: Pick<Decision, 'bot'>): string[] {
 }
 
 /** The risk of full permission, told before it takes effect and as long as it is on. `projects`: those without a guard. */
-export function describeRisk({ askBefore }: Pick<Settings, 'askBefore'>, projects: readonly Project[]): string[] {
-  const open = unguardedWords(projects)
-  const done = doneAnyway(askBefore)
+export function describeRisk(
+  { askBefore, fullAccess }: Pick<Settings, 'askBefore' | 'fullAccess'>,
+  projects: readonly Project[],
+): string[] {
+  const open = unguardedWords(projects, fullAccess)
+  const done = doneAnyway(askBefore, fullAccess)
   return [
     `${bold(FULL_PERMISSION_RISK.lead)} ${FULL_PERMISSION_RISK.text}`,
     `${STILL_GUARDED}${open ? ` ${bold(open)}` : ''}`,
@@ -523,8 +526,8 @@ export function describeRisk({ askBefore }: Pick<Settings, 'askBefore'>, project
 
 /** What the terminal says once, where it stands in for the app, after it turned full permission on after an update. */
 export function describeOnNow(settings: Settings, projects: readonly Project[]): string {
-  const done = doneAnyway(settings.askBefore)
-  const open = unguardedWords(projects)
+  const done = doneAnyway(settings.askBefore, settings.fullAccess)
+  const open = unguardedWords(projects, settings.fullAccess)
   const still = stillAsking(settings.fullPermissionBegan?.asks.length ?? 0)
   const { title, lead, notAsked, words, yours, nothingRan } = ON_NOW
   return [
@@ -543,7 +546,7 @@ export function describeOnNow(settings: Settings, projects: readonly Project[]):
 
 /** Whether agents work with full permission, with the projects that are not as the others. */
 function describePermission(
-  settings: Pick<Settings, 'fullPermission' | 'askBefore'>,
+  settings: Pick<Settings, 'fullPermission' | 'askBefore' | 'fullAccess'>,
   projects: readonly Project[],
 ): string[] {
   const on = settings.fullPermission === true
@@ -602,7 +605,7 @@ export function describeDecider(decider: DeciderSettings, accounts: Account[]): 
   }[depth]
   const limit = [
     `${thinker ? `${named(thinker)} thinks` : 'The agent that asked thinks'}.`,
-    `The second opinion: ${second ? named(second) : otherAgents ? 'an agent of another family, with your logins' : 'the one who thinks'}.`,
+    `The second opinion: ${second ? named(second) : otherAgents ? 'an agent of another family, with your accounts' : 'the one who thinks'}.`,
     council,
     `Less sure than ${sure}%, it leaves the question to you.`,
     dailyMax === null ? 'It has no limit a day.' : `It makes at most ${dailyMax} decisions a day.`,
@@ -632,13 +635,13 @@ export function describeNonstop(
 ): string[] {
   return [
     goOnAtReset
-      ? 'A task that a limit stopped goes on with the same login when the limit resets. At the end of the budget of an API key it waits for you.'
+      ? 'A task that a limit stopped goes on with the same account when the limit resets. At the end of the budget of an API key it waits for you.'
       : 'A task that a limit stopped waits for you.',
     goOnAfterRestart
       ? 'A task that a shutdown cut off goes on when Vecdo runs again.'
       : 'A task that a shutdown cut off waits for you: vecdo continue',
     (wakeLeads ?? true)
-      ? 'A chat is woken when a task it split off finishes, asks or fails, with the same login.'
+      ? 'A chat is woken when a task it split off finishes, asks or fails, with the same account.'
       : 'A chat is not told about the tasks it split off.',
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
@@ -653,7 +656,7 @@ export function describeNonstop(
     ...(service.supported
       ? [
           service.on
-            ? 'Vecdo starts when you log in, and again after a crash.'
+            ? 'Vecdo starts with your computer, and again after a crash.'
             : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
         ]
       : []),
@@ -1087,7 +1090,7 @@ function describeEnd(
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {
     const larger = key
-      ? `\nGive the key a larger budget, and go on: vecdo accounts budget "${key}" <dollars>, then vecdo continue <task>`
+      ? `\nGive the API key a larger budget, and go on: vecdo accounts budget "${key}" <dollars>, then vecdo continue <task>`
       : ''
     const hint = dim(
       `${larger}\nGo on now with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on`,

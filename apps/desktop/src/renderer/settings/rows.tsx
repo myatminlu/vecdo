@@ -68,20 +68,30 @@ export function SettingsRow({
   )
 }
 
-/** Choice: the value of a setting that opens a menu. */
+/** Choice: the value of a setting that opens a menu. `name`: of what, for screen readers, where several say the same. */
 export function Choice({
   label,
+  name,
   open,
   onClick,
   ref,
 }: {
   label: string
+  name?: string
   open: boolean
   onClick: () => void
   ref?: Ref<HTMLButtonElement>
 }) {
   return (
-    <button ref={ref} type="button" className={styles.choice} aria-expanded={open} onClick={onClick}>
+    <button
+      ref={ref}
+      type="button"
+      className={styles.choice}
+      aria-label={name && `${name}: ${label}`}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={onClick}
+    >
       <span className={styles.choiceLabel}>{label}</span>
       <Icon src={iconChevronDown} size={12} />
     </button>

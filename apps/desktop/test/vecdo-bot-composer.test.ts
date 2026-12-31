@@ -316,7 +316,7 @@ test('each account and model that the bot itself cannot use says why, in a few w
   const { own } = botPicker({ bot: all.bot, accounts: all.data.accounts, settings: all.settings }, () => {})
   const why = (one: Account) => own.notAccount(one)
   expect(why(all.key)).toEqual({
-    short: 'Never a key',
+    short: 'Never an API key',
     long: 'Vecdo Bot itself never works on an API key. Its tasks can use one that you tick in Settings › Vecdo Bot.',
   })
   expect(why(all.codex)).toMatchObject({ short: 'Claude only', long: expect.stringContaining('tasks can use Codex.') })
@@ -730,7 +730,7 @@ test('its accounts are those of the chats too, with why not, and the ways to one
     expect.stringContaining('Claude only'),
     expect.stringContaining('Not ticked for the bot'),
   ])
-  expect(said(all.key)[0]).toContain('Never a key')
+  expect(said(all.key)[0]).toContain('Never an API key')
   const row = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((one) =>
     one.textContent?.includes('Not ticked for the bot'),
   )

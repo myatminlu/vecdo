@@ -97,11 +97,12 @@ async function setup(keeping: Keeping = {}, dataDir = join(temporaryFolder(), 'd
   const agent: AgentAdapter = {
     ...echo,
     run: (input) => {
-      if (!input.text.startsWith('do ')) return echo.run(input)
+      // Before it may stand what Vecdo tells the agent, like what was left out in its last answer.
+      const [, command] = /(?:^|\n)do ([^\n].*)$/s.exec(input.text) ?? []
+      if (command === undefined) return echo.run(input)
       return {
         stop() {},
         events: (async function* (): AsyncGenerator<AgentEvent> {
-          const command = input.text.slice(3)
           const permission = await input.permit(command)
           let said = permission.allowed ? 'ran' : `refused: ${permission.message}`
           if (permission.allowed) {

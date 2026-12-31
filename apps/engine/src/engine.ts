@@ -75,6 +75,7 @@ import {
   needGit,
   wasCancelled,
 } from './install.ts'
+import { LeftSteps } from './left-steps.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
@@ -96,6 +97,7 @@ import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
 import { type DockerHands, ProjectServices, type ServiceTimes } from './project-services.ts'
+import type { Lookup } from './public-address.ts'
 import { followPath } from './registered-path.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { keepFromAgents } from './secret-paths.ts'
@@ -179,6 +181,8 @@ interface Options {
   awake?: Awake
   /** Whether the internet is there, for tries after an error and before tasks are resumed. A fake in tests. */
   online?: Online
+  /** To which addresses the name of a server leads, for the addresses that a script gets. Told in tests. */
+  lookup?: Lookup
   /** How long a pause waits for the step that runs, and how long the tries after an error wait. Shorter in tests. */
   pauseGraceMs?: number
   /** How long a turn that was told to stop may take to end, before it ends without what works on it. Shorter in tests. */
@@ -479,6 +483,7 @@ export async function startEngine(
     minuteMs: options.minuteMs,
     secretsOf: (chatId) => taskSecrets.folderOf(chatId),
     minimum: options.vecdoBot?.minimum,
+    lookup: options.lookup,
   })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
   const decider = new Decider(store, adapters, {
@@ -634,7 +639,7 @@ export async function startEngine(
     store,
     start: (params, woke) => {
       // What it is told has words of its tasks, also of one that read text from outside.
-      for (const { chatId } of woke.tasks) authority.spreads(chatId, params.chatId)
+      for (const { chatId } of woke.tasks) if (store.outsideOf(chatId, 'said')) authority.spreads(chatId, params.chatId)
       runner.start(params, 'vecdo', '', [], woke)
     },
     goesOn: (chatId) => (goingOn.waitsForUser(chatId) ? 'no' : goingOn.goesOn(chatId)),
@@ -717,7 +722,7 @@ export async function startEngine(
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
-    ...{ trash: options.trash, network: options.network, bot: vecdoBot, services },
+    ...{ trash: options.trash, network: options.network, bot: vecdoBot, guard, services },
   })
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({
@@ -733,6 +738,11 @@ export async function startEngine(
   const order = new StandingOrder({
     ...{ store, github, workspaces, checker, bot: vecdoBot, now: options.vecdoBot?.now },
   })
+  // What was left out is shown to them once, with the reason and what gets it done.
+  const leftSteps = new LeftSteps({ store, now: options.vecdoBot?.now })
+  store.onDecision((decision) => leftSteps.changed(decision))
+  vecdoBot.useSteps(leftSteps)
+  runner.useSteps(leftSteps)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
@@ -740,6 +750,7 @@ export async function startEngine(
       ...{ computer, attachments, skills, cards, switches },
       place: inTheirPlace,
       ...{ order, services },
+      steps: leftSteps,
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,
     }),
@@ -1256,6 +1267,8 @@ export async function startEngine(
   store.onEvent((event) => wakes.heard(event))
   store.onEvent((event) => moves.heard(event))
   store.onEvent((event) => states.heard(event))
+  // The last, because it writes into the chat of the turn that ended.
+  store.onEvent((event) => leftSteps.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })

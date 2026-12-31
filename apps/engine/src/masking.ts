@@ -504,6 +504,44 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
 /** The text with its passwords and keys hidden. */
 export const withoutSecrets = (text: string): string => hideSecrets(text).text
 
+/** What stands in the place of something hidden: here, and in a chat (secrets.ts of the protocol). */
+export const MARKED = /🔑 [^\n()]{1,80} \(hidden\)|\[hidden[^\]\n]{0,20}\]|•••/gu
+/** A value as a shell takes one: a word, or something in quotes in which it runs nothing. */
+const [WORD, QUOTED] = [/[^\s'"$`\\;&|<>(){}]+/y, /'[^'\n]*'|"[^"$`\\\n]*"/y]
+const endOf = (value: RegExp, text: string, at: number): number | null => {
+  value.lastIndex = at
+  return value.test(text) ? value.lastIndex : null
+}
+/** So many hidden parts are looked at, more than a command has. */
+const MOST_MARKS = 10
+
+/**
+ * Whether all that is hidden of a command is values, one for each mark, so that the rest of it says what it does. What
+ * looks like a private key, or like the password of an address, may have a whole other command in it.
+ */
+export function hidesOnlyValues(line: string, hidden: string): boolean {
+  const [first = '', ...parts] = hidden.split(MARKED)
+  if (parts.length === 0) return true
+  if (parts.length > MOST_MARKS || !line.startsWith(first)) return false
+  // Where a value may begin, and from there where what stands after it may end. Each word is gone through once for each
+  // mark, because one pattern of all of them would try every way to share a long word among them, for hours.
+  let begins = [first.length]
+  for (const part of parts) {
+    const ends = new Set<number>()
+    let read = 0
+    for (const at of begins) {
+      if (at < read) continue
+      const quoted = endOf(QUOTED, line, at)
+      const last = quoted ?? endOf(WORD, line, at)
+      if (last === null) continue
+      for (let end = quoted ?? at + 1; end <= last; end++) if (line.startsWith(part, end)) ends.add(end + part.length)
+      if (quoted === null) read = last
+    }
+    begins = [...ends].sort((one, other) => one - other)
+  }
+  return begins.includes(line.length)
+}
+
 /**
  * The same with every text in a value, each by itself and with the name that it has there: in the JSON of the whole, a
  * password in quotes, like `password="…"` in a command, has a \ before them and looks like none any more.

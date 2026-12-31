@@ -115,7 +115,7 @@ test('an agent reads the projects, tasks and accounts without asking', async () 
     '**User:** Build the login page with a magic link',
   )
   expect(await here.say(tool('list_accounts'))).toMatch(
-    /- Echo Work \(id [^)]+\): Echo, login, 100% left\. Models: echo \(default\)/,
+    /- Echo Work \(id [^)]+\): Echo account, 100% left\. Models: echo \(default\)/,
   )
   expect(await here.say(tool('read_task', { task: 'Nothing like it' }))).toBe(
     'Failed: There is no task "Nothing like it". list_tasks shows them.',
@@ -562,7 +562,7 @@ test.runIf(process.platform === 'darwin')(
     const { task, data } = await setup(macGuard)
     const here = await task('Login page')
     const closed = (name: string) =>
-      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the sign-in of another account`
     const key = join(data, 'engine.json')
     expect(readFileSync(key, 'utf8')).toContain('token')
     expect(await here.say(tool('show_file', { path: key }))).toContain(closed('engine.json'))
@@ -580,7 +580,7 @@ test.runIf(process.platform === 'darwin')(
     const secret = join(data, 'secrets', here.chat.id, 'test-admin')
     expect(readFileSync(secret, 'utf8')).toBe('Xy7!pq9Z')
     const never = (name: string) =>
-      `Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`
+      `Vecdo does not show ${name}: it holds passwords, keys or sign-ins, which agents never read and the chat never keeps`
     expect(await here.say(tool('show_file', { path: secret }))).toContain(never('test-admin'))
     symlinkSync(secret, join(here.workspace.path, 'shot.png'))
     expect(await here.say(tool('show_file', { path: 'shot.png' }))).toContain(never('shot.png'))
@@ -617,7 +617,7 @@ test.runIf(process.platform === 'darwin')(
     writeFileSync(login, '{"tokens":"of another account"}')
     symlinkSync(login, join(here.workspace.path, 'other.png'))
     const closed = (name: string) =>
-      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the sign-in of another account`
     const ask = (picture: string) =>
       tool('ask_user', {
         question: 'Which form?',

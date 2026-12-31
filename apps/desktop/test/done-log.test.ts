@@ -130,6 +130,10 @@ test('each step says what it was, why nobody was asked, and what Vecdo could not
   expect(doneFacts({ by: 'words', words: 'ok,\n  merge #41 and deploy it' })).toBe(
     'You asked for it: “ok, merge #41 and deploy it”',
   )
+  // What an agent asked is not theirs, and says so.
+  expect(doneFacts({ by: 'words', words: 'yes', wordsTo: 'Merge #41?\nIt goes live.', unread: true })).toBe(
+    'You asked for it: “yes”, to “Merge #41? It goes live.” · Vecdo could not read all of it first',
+  )
   // Whatever let it, the log has words for it.
   for (const by of PassedBy.options) expect(doneFacts({ by })).toMatch(/^[A-Z].{8,}/)
 })
@@ -299,7 +303,7 @@ test('the Decision Box opens with what is set aside when there is something, and
   }
   const tabs = (holder: HTMLElement) => [...holder.querySelectorAll('[role="tab"]')].map((one) => one.textContent)
   const some = await page([aside])
-  expect(tabs(some).slice(0, 3)).toEqual(['Set aside 1', 'Decided 0', 'Done without asking'])
+  expect(tabs(some).slice(0, 4)).toEqual(['Needs you', 'Set aside 1', 'Decided 0', 'Done without asking'])
   await press('Deploy', some)
   expect(some.textContent).toContain('vercel deploy --prod')
   expect(button('Do it', some)).toBeDefined()
@@ -307,13 +311,13 @@ test('the Decision Box opens with what is set aside when there is something, and
   // With full permission nothing comes to that list, so an empty one is not there either.
   const none = await page([])
   expect(none.textContent).toContain('Nothing has been decided yet')
-  expect(tabs(none).slice(0, 2)).toEqual(['Decided 0', 'Done without asking'])
+  expect(tabs(none).slice(0, 3)).toEqual(['Needs you', 'Decided 0', 'Done without asking'])
   const asks = await page([], { ...data, settings: { fullPermission: false } as unknown as EngineData['settings'] })
   await press('Set aside', asks)
   expect(asks.textContent).toContain('Nothing is set aside for you.')
 
   const older = await page([], { ...data, settings: {} as unknown as EngineData['settings'] })
-  expect(tabs(older)).toEqual(['Decided 0', 'Decider', 'Always allowed 0'])
+  expect(tabs(older)).toEqual(['Needs you', 'Decided 0', 'Decider', 'Always allowed 0'])
 })
 
 test('what is set aside in a task of the user is told once, quietly, and leads to the list', () => {

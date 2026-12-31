@@ -144,8 +144,8 @@ const values = z.object({
   event: GithubEvent.optional().describe('What starts it in GitHub, instead of days and times'),
   branch: Named.optional().describe('With checkFailed: on which branch. Without it: the main one'),
   label: z.string().trim().min(1).max(LABEL_LETTERS).optional().describe('With issueLabeled: which label'),
-  login: Named.optional().describe('Its login. Without it: the one with which the owner begins new tasks'),
-  model: Named.optional().describe('The id or the name of a model of this login'),
+  login: Named.optional().describe('Its account. Without it: the one with which the owner begins new tasks'),
+  model: Named.optional().describe('The id or the name of a model of this account'),
   effort: Effort.exclude(['ultracode']).optional().describe('How much it thinks'),
   may: z
     .enum(['report', 'ask'])
@@ -256,7 +256,7 @@ const LINES = [
   ['name', 'Name'],
   ['on', 'On or off'],
   ['when', 'It runs'],
-  ['login', 'Login'],
+  ['login', 'Account'],
   ['may', 'It may'],
   ['from', 'Starts from'],
   ['others', 'May change too'],
@@ -396,7 +396,7 @@ function judge(
     throw new CardRefused('No card lets an automation change code. That is set by hand, on the page Automations.')
   if (project.access === 'full' && after.mode !== 'report' && (more || writes(sets))) {
     const may = before
-      ? 'a card changes when it runs, its login and whether it is on, or lets it only report'
+      ? 'a card changes when it runs, its account and whether it is on, or lets it only report'
       : 'a card makes only one that reports'
     throw new CardRefused(
       `${quoted(project.name)} has Full access, so nothing would hold the runs of this automation: there ${may}. The rest is set by hand, on the page Automations.`,
@@ -412,7 +412,7 @@ function judge(
   }
   const account = store.getAccount(after.accountId)
   const closed = closedNow(account, 'accountId' in sets, now)
-  if (closed) throw new CardRefused(`${loginName(account)} ${closed}. Choose another login.`)
+  if (closed) throw new CardRefused(`${loginName(account)} ${closed}. Choose another account.`)
 }
 
 /** Why the runs of an automation cannot use an account now. One that is paused may stay, but is never `chosen`. */
@@ -487,7 +487,7 @@ function readable(text: string): string {
   const [found] = SWITCHES.exec(text) ?? []
   if (!found) return text
   throw new CardRefused(
-    `The word “${found}” makes every run use far more of its login than the card says. Leave it out: the owner sets that by hand, on the page Automations.`,
+    `The word “${found}” makes every run use far more of its account than the card says. Leave it out: the owner sets that by hand, on the page Automations.`,
   )
 }
 
@@ -542,7 +542,9 @@ function worksWith(
   const own = before ? store.getAccount(before.accountId) : usual?.account
   const account = login === undefined ? own : loginNamed(store, login)
   if (!account)
-    throw new CardRefused(login === undefined ? 'No login can be used now.' : `There is no login ${quoted(login)}.`)
+    throw new CardRefused(
+      login === undefined ? 'No account can be used for it now.' : `There is no account ${quoted(login)}.`,
+    )
   const has = before ?? (usual?.account.id === account.id ? usual : null)
   const models = account.info?.models ?? []
   const listed = model === undefined ? models.find(({ id }) => id === has?.model) : modelNamed(account, model)

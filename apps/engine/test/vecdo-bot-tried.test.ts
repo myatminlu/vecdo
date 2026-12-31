@@ -106,9 +106,9 @@ test('one that ended well or failed for another reason is looked at first, and n
   const failed = await inOneTurn(world, 'Failed', 'run pnpm check — fails: 1 test failed', outside('pnpm check'))
   expect(failed.said).toContain('nothing that it printed says that the guard stopped it')
   expect(await guarded(world)).toEqual([])
-  await inOneTurn(world, 'Phone', outside('xcrun simctl list devices'))
+  await inOneTurn(world, 'Phone', outside('xcrun simctl shutdown all'))
   const [phone] = await guarded(world)
-  expect(phone).toMatchObject({ detail: 'xcrun simctl list devices' })
+  expect(phone).toMatchObject({ detail: 'xcrun simctl shutdown all' })
   expect(phone).not.toHaveProperty('tried')
 })
 

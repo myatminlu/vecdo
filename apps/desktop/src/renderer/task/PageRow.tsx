@@ -19,7 +19,13 @@ export function PageRow({
     return onPage ? (
       <p className={styles.earlier} data-copy="skip">
         Page shown before:{' '}
-        <button type="button" className={styles.link} title="Preview it beside the chat" onClick={() => onPage(page)}>
+        <button
+          type="button"
+          className={styles.link}
+          title="Preview it beside the chat"
+          data-shows
+          onClick={() => onPage(page)}
+        >
           {page.title}
         </button>
       </p>
@@ -37,7 +43,7 @@ export function PageRow({
       </span>
       {onPage && (
         <span data-copy="skip">
-          <Button look="secondary" onClick={() => onPage(page)}>
+          <Button look="secondary" data-shows onClick={() => onPage(page)}>
             Preview
           </Button>
         </span>

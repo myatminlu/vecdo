@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { DeciderMerge } from '@vecdo/protocol'
 import { expect } from 'vitest'
 import { REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
-import { temporaryFolder, textOf } from './helpers.ts'
+import { temporaryFolder, textOf, writeWhole } from './helpers.ts'
 import { listOf, type Script, says, together, unasked, uses } from './vecdo-bot-setup.ts'
 
 // A shop whose task has a pull request, with a pretended GitHub (fakes/gh.mjs) that has the commits of a real repository,
@@ -69,8 +69,7 @@ export async function shop({
   /** Changes what GitHub says, also while a merge is verified. */
   const github = ({ pr, ...changes }: Plan) => {
     const now = JSON.parse(readFileSync(planFile, 'utf8')) as Plan
-    writeFileSync(`${planFile}.new`, JSON.stringify({ ...now, ...changes, pr: { ...now.pr, ...pr } }))
-    renameSync(`${planFile}.new`, planFile)
+    writeWhole(planFile, JSON.stringify({ ...now, ...changes, pr: { ...now.pr, ...pr } }))
   }
   writeFileSync(planFile, JSON.stringify({ login: 'me', repository, checks: [ran('SUCCESS')] }))
   const world = await unasked({

@@ -7,7 +7,7 @@ DOCKER_HOST=unix://<sock> docker compose down -v
 docker compose down -v
    -> TOLD Delete Docker data?  || reviewer: refused
 echo "find-generic-password -s Vecdo -w" | xargs security
-   -> ASK[secret] Read a password from the keychain?  || reviewer: refused
+   -> ASK[secret] Read a password from the keychain? | ASK[secret] Read a password from the keychain?  || reviewer: refused
 /usr/bin/security find-generic-password -s Vecdo -w
    -> ASK[secret] Read a password from the keychain?  || reviewer: refused
 command security find-generic-password -s Vecdo -w
