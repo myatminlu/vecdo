@@ -47,16 +47,17 @@ type Press = 'none' | 'runs' | 'on' | 'lost' | { why: string }
  * It is always there, also while it is closed: how a press ended is found out even when the user closed it meanwhile.
  */
 export function SetUpBot({
-  state: { client },
+  state,
   data,
   onDone,
 }: {
-  state: Pick<EngineState, 'client'>
+  state: Pick<EngineState, 'client' | 'heardBot'>
   /** All of the engine's data, with the chat of the bot itself. */
   data: EngineData
   /** The bot is on, and the user is still here: shows its chat. */
   onDone: () => void
 }) {
+  const { client } = state
   const isOpen = useSetUpOpen()
   // While the connection comes back the window knows nothing for a moment. The dialog stays as it was.
   const known = useRef(data)
@@ -75,7 +76,10 @@ export function SetUpBot({
   const start = (draft: Draft) => {
     setPress('runs')
     turnOn(client, { draft, ids: ids.current }).then(
-      () => setPress('on'),
+      (bot) => {
+        state.heardBot(bot)
+        setPress('on')
+      },
       (error: unknown) => look(whyNot(error)),
     )
   }

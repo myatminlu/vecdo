@@ -401,6 +401,14 @@ export class EngineState {
     this.#change((data) => ({ ...data, devices }))
   }
 
+  /**
+   * Takes how Vecdo Bot is from an answer of the engine, which tells all windows only a second later. Until then its chat,
+   * which they hear of at once, would stand in the lists as a task.
+   */
+  heardBot(bot: VecdoBot): void {
+    this.#change((data) => ({ ...data, bot }))
+  }
+
   /** Asks for the skills again, after one was added, written, taken away or updated, which come as no change. */
   async refreshSkills(): Promise<void> {
     const skills = await this.client.request('skill.list', {})

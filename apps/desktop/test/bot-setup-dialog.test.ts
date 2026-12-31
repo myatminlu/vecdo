@@ -139,7 +139,7 @@ function world({
         tell({ kind: 'workspace', workspace })
         tell({ kind: 'chat', chat })
       }
-      tell({ kind: 'bot', bot: botNow() })
+      // How the bot is the engine tells all windows only a second later (`tells`), and the one that asked in its answer.
       return botNow()
     },
     'account.pause': ({ id, pause }, tell) => change(String(id), { pause } as Partial<Account>, tell),
@@ -341,6 +341,13 @@ test('four presses and nothing to choose: what can be told is chosen, and the en
   expect(isInItsChat(view)).toBe(true)
   expect(has(SET_UP, document)).toBe(false)
   expect(at.turns()).toEqual([])
+  // At once, before the engine tells all windows: until then its chat would stand in the list as a task.
+  const rows = () =>
+    buttonsOf(view.holder).flatMap((one) => nameOf(one)?.match(/^(Vecdo Bot|This computer).*/)?.[0] ?? [])
+  const alone = rows()
+  expect(alone).toEqual([expect.stringMatching(/^Vecdo Bot\. /)])
+  await act(async () => at.tells())
+  expect(rows()).toEqual(alone)
 })
 
 test('what the user chooses is what the bot has: fewer accounts, its own one with an effort, and no answers for them', async () => {

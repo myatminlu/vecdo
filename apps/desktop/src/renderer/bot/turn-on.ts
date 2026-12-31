@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import type { BotSettings, Params } from '@vecdo/protocol'
+import type { BotSettings, Params, VecdoBot } from '@vecdo/protocol'
 import { changesOf, type Draft } from './setup.ts'
 
 // What "Turn on" of the dialog asks of the engine. The choices go into the settings first and the bot is turned on after
@@ -29,13 +29,14 @@ const set = async (client: Client, choices: Choices): Promise<void> => {
 }
 
 /**
- * Keeps the choices and turns the bot on. `ids`: of its chat, which the engine makes the first time. The same ones for each
- * try, so that a second one makes no second chat. After an error `settle` says how it ended.
+ * Keeps the choices and turns the bot on, and gives how the bot is then. `ids`: of its chat, which the engine makes the
+ * first time. The same ones for each try, so that a second one makes no second chat. After an error `settle` says how it
+ * ended.
  */
 export async function turnOn(
   client: Client,
   { draft, ids }: { draft: Draft; ids: Pick<Params<'bot.switch'>, 'projectId' | 'workspaceId' | 'chatId'> },
-): Promise<void> {
+): Promise<VecdoBot> {
   // From the engine itself, because the window can be a moment behind, like after its connection came back: what is taken
   // for there already is not written, and then the bot would be on without it.
   const { vecdoBot: own } = await client.request('settings.get', {})
@@ -46,8 +47,9 @@ export async function turnOn(
     if (!isLost(error)) owed = null
     throw error
   })
-  await client.request('bot.switch', { on: true, ...ids, answers: draft.answers })
+  const bot = await client.request('bot.switch', { on: true, ...ids, answers: draft.answers })
   owed = null
+  return bot
 }
 
 /**
