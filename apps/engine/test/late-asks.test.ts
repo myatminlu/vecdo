@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { type DeciderItem, type TaskState, type WaitsWhy, whatIsLeft } from '@vecdo/protocol'
+import { type DeciderItem, type DeciderRun, type TaskState, type WaitsWhy, whatIsLeft } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
-import { LateAsks, lateAnswer } from '../src/late-asks.ts'
+import { asksBefore, noteDecided, standing } from '../src/asks.ts'
+import { LateAsks, lateAnswer, whyItWaits } from '../src/late-asks.ts'
 import { begunIn } from '../src/reports.ts'
+import type { TurnBy } from '../src/store.ts'
 import type { TaskStates } from '../src/task-states.ts'
 import { askedIn } from '../src/wakes.ts'
 import { DAY, FINISHED, HOUR, MINUTE, says, setup } from './states-setup.ts'
@@ -71,6 +73,11 @@ function lateWorld({ minutes = 15 as number | null, full = true } = {}) {
     /** Why each thing that a task asks waits for the user, by its number. */
     whys: (chatId: string): Record<number, WaitsWhy> =>
       Object.fromEntries((stands(chatId).stays?.asks ?? []).map(({ ask, why }) => [ask, why])),
+    /** Somebody else than the user lets the agent go on. */
+    lets: (chatId: string, by: TurnBy) => {
+      const params = { id: randomUUID(), chatId, accountId, model: 'opus', text: 'Go on' }
+      store.startTurn(params as never, [], by)
+    },
     /** What the agent does in the turn with which its task went on. */
     does: (chatId: string, ...events: Parameters<typeof store.append>[1][]) => {
       const turn = store.getChat(chatId).lastTurn
@@ -78,8 +85,25 @@ function lateWorld({ minutes = 15 as number | null, full = true } = {}) {
       clock.now += MINUTE
       for (const event of events) store.append(turn, event)
     },
+    /** What the Decider says of what a turn asks at its end. `undefined`: it thinks. */
+    thinks: ({ id, chatId }: { id: string; chatId: string }, items?: DeciderItem[]): DeciderRun => {
+      const status = !items ? 'thinking' : items.some(({ leftToUser }) => leftToUser === null) ? 'decided' : 'advised'
+      return store.addDeciderRun({
+        ...{ id: randomUUID(), chatId, turnId: id, kind: 'next', decisionId: null, mode: 'on', status, trace: null },
+        ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser: null, items: items ?? null },
+        ...{ council: null, merge: null, userAnswer: null, agreed: null, accountId, model: 'opus', decidedAt: null },
+      })
+    },
+    /** What stands on the list of the user of a task, by the log of Vecdo Bot. */
+    list: (chatId: string) => (standing(store, clock.now, chatId).get(chatId)?.stays ?? []).map(({ text }) => text),
   }
 }
+
+/** What the Decider says of one question, by its own words for it. It leaves it to the user as theirs, unless `more` says else. */
+const decides = (ask: string, more: Partial<DeciderItem> = {}): DeciderItem => ({
+  ...{ ask, topic: 'other', answer: 'Yes', confidence: 50, reason: '', evidence: [], user: null, agreed: null },
+  ...{ leftToUser: 'You decide this.', point: ask, ...more },
+})
 
 test('goes on with what the agent recommends once nobody has answered in time, and says so before', () => {
   const { did, stands, goesOnIn, after, went, store, chat } = lateWorld()
@@ -108,6 +132,9 @@ test('what is only the user’s waits for them, while the task does all the rest
   const { chatId, turn } = did('Shop', says([COLOUR, RELEASE, FONT]), FINISHED)
   expect(stands(chatId)).toMatchObject({ asks: { count: 3 }, goesOn: { asks: [1, 3] }, stays: { turnId: turn.id } })
   expect(whys(chatId)).toEqual({ 2: 'yours' })
+  // So it needs them, and the first line of it is what waits: no time stands there as if nothing did.
+  expect(stands(chatId)).toMatchObject({ is: 'needs', detail: RELEASE.text })
+  expect(stands(chatId).until).toBeUndefined()
   after(15)
   const [it] = went
   expect(it).toMatchObject({ asks: [`${COLOUR.text} Blue`, `${FONT.text} Serif`], stays: [RELEASE.text] })
@@ -141,6 +168,7 @@ test.each<[string, object, WaitsWhy?]>([
   ['Burmese: money', { text: 'plan အကြီး ဝယ်မလား', options: ['ဝယ်', 'မဝယ်'], recommended: 'ဝယ်' }],
   ['Burmese: a message to people', { text: 'သူတို့ကို စာပို့မလား', options: ['ပို့', 'မပို့'], recommended: 'ပို့' }],
   ['letters that nobody sees in a word', { text: 'mer\u200bge #12?', options: ['Yes', 'No'], recommended: 'Yes' }],
+  ['what is gone with all that is in it', { ...COLOUR, text: 'Clear out the old files?' }],
 ])('waits for the user and says why: %s', (_, ask, why = 'yours') => {
   const { did, stands, whys, after, went } = lateWorld()
   const { chatId } = did('Shop', says([ask]), FINISHED)
@@ -159,6 +187,35 @@ test.each([
   ['နောက်အဆင့် ဆက်လုပ်မလား', ['ဆက်လုပ်', 'ရပ်'], 'ဆက်လုပ်'],
 ])('goes on: %s', (text, options, recommended) => {
   expect(lateAnswer({ text, options, recommended, signIn: null })).toBe(recommended)
+})
+
+const yesTo = (text: string) => whyItWaits({ text, options: ['Yes', 'No'], recommended: 'Yes', signIn: null })
+
+test.each([
+  ...['Remove the old uploads folder?', 'Clear out the old files?', 'Empty the trash?', 'Drop the branch?'],
+  ...['Uninstall the app?', 'Discard the changes?', 'Should the folder be removed?', 'Clean up the branches?'],
+  ...[
+    'Reset the branch to main?',
+    'Get rid of these accounts?',
+    'Throw away the stash?',
+    'Drop all rows and start again?',
+  ],
+  ...['ဖိုင်ဟောင်းတွေ ရှင်းမလား', 'folder ဟောင်းကို ဖယ်ရှားမလား', 'ပုံဟောင်းတွေ လွှင့်ပစ်မလား'],
+])('what is removed with all that is in it waits for the user: %s', (text) => {
+  expect(yesTo(text)).toBe('yours')
+})
+
+test.each([
+  ...[
+    'Remove the unused import?',
+    'Remove the old button from the header?',
+    'Clear the cache?',
+    'Reset the zoom to 100%?',
+  ],
+  ...['Which empty state for the file list?', 'Should the drop zone take files?', 'Is the file list clear enough?'],
+  ...['ဒီပြဿနာကို ဘယ်လို ဖြေရှင်းမလဲ', 'ခလုတ်ကို ဖြုတ်မလား', 'ဖိုင်စာရင်းကို ရှင်းပြမလား'],
+])('a word that only sounds like that holds nothing up: %s', (text) => {
+  expect(yesTo(text)).toBeNull()
 })
 
 test('nothing that was asked before it was turned on goes on, also once it is turned on again', () => {
@@ -338,26 +395,118 @@ test('goes on once with the same question, and five times in a row', () => {
 })
 
 test('what the Decider left to the user as theirs waits, and what it was only not sure of does not', () => {
-  const { did, store, accountId, after, went, stands, whys, clock } = lateWorld()
+  const { did, thinks, after, went, stands, whys, clock } = lateWorld()
   const { chatId, turn } = did('Shop', says([COLOUR, FONT]), FINISHED)
-  const item = (ask: string, more: Partial<DeciderItem>): DeciderItem => ({
-    ...{ ask, topic: 'other', answer: 'Yes', confidence: 50, reason: '', evidence: [], user: null, agreed: null },
-    ...{ leftToUser: 'You decide this.', point: ask, ...more },
-  })
-  const run = (items: DeciderItem[]) =>
-    store.addDeciderRun({
-      ...{ id: randomUUID(), chatId, turnId: turn.id, kind: 'next', decisionId: null, mode: 'on', status: 'advised' },
-      ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser: 'Some of it.', trace: null, items },
-      ...{ council: null, accountId, model: 'opus', createdAt: clock.now, decidedAt: clock.now },
-    } as never)
-  run([item(COLOUR.text, {}), item(FONT.text, { unsure: true })])
+  const unsure = decides(FONT.text, { unsure: true })
+  thinks(turn, [decides(COLOUR.text), unsure])
   expect([stands(chatId).goesOn?.asks, whys(chatId)]).toEqual([[2], { 1: 'decider' }])
   clock.now += 1
   // It names something that is none of these questions: nobody can tell which one it means.
-  run([item('Something else', {}), item(FONT.text, { unsure: true })])
+  thinks(turn, [decides('Something else'), unsure])
   expect(stands(chatId).goesOn).toBeUndefined()
   after(60)
   expect(went).toEqual([])
+})
+
+test('what the Decider answered with "not now" is not done after a while all the same', () => {
+  const { did, thinks, after, went, whys } = lateWorld()
+  const { chatId, turn } = did('Shop', says([COLOUR, FONT]), FINISHED)
+  // What it answered besides, and what it found in the answer that is none of these questions, holds nothing up.
+  const later = { leftToUser: null, answer: 'Not in this round' }
+  thinks(turn, [decides(COLOUR.text, later), decides('Tidy the tests one day', { ...later, point: null })])
+  expect(whys(chatId)).toEqual({ 1: 'later' })
+  after(15)
+  expect(went).toMatchObject([{ asks: [`${FONT.text} Serif`], stays: [COLOUR.text] }])
+})
+
+test('what the Decider answered in this work is not taken again without the user, and its turns count with these', () => {
+  const { did, does, lets, thinks, store, after, went, whys, goesOnIn } = lateWorld()
+  const { chatId, turn } = did('Shop', says([COLOUR]), FINISHED)
+  /** It answers all of it, and its agent goes on with that. */
+  const answers = (n: number) => {
+    const last = store.getChat(chatId).lastTurn
+    if (!last) throw new Error('It has no turn')
+    thinks(last, [decides(n === 0 ? COLOUR.text : phase(n).text, { leftToUser: null })])
+    lets(chatId, 'decider')
+  }
+  answers(0)
+  does(chatId, says([{ ...COLOUR, text: 'Which colour for the button ?' }, phase(1)]), FINISHED)
+  expect(whys(chatId)).toEqual({ 1: 'again' })
+  expect(store.getChat(chatId).lastTurn?.id).not.toBe(turn.id)
+  for (const n of [1, 2, 3, 4, 5]) {
+    answers(n)
+    does(chatId, says([phase(n + 1)]), FINISHED)
+  }
+  // Six of its turns by now, and four that went on because nobody answered.
+  for (const n of [7, 8, 9]) {
+    after(15)
+    does(chatId, says([phase(n)]), FINISHED)
+  }
+  expect([went.length, goesOnIn(chatId)]).toEqual([3, 15])
+  after(15)
+  does(chatId, says([phase(10)]), FINISHED)
+  expect([went.length, goesOnIn(chatId), whys(chatId)]).toEqual([4, null, { 1: 'often' }])
+})
+
+test('the user has five minutes once it stands there, however long somebody else looked at it first', () => {
+  const { did, thinks, store, after, went, goesOnIn, stands } = lateWorld()
+  const { chatId, turn } = did('Shop', says([COLOUR]), FINISHED)
+  const run = thinks(turn)
+  after(13)
+  expect(stands(chatId)).toMatchObject({ is: 'watches', waitsFor: 'decider' })
+  store.changeDeciderRun(run.id, { status: 'advised', items: [decides(COLOUR.text, { unsure: true })] })
+  expect([stands(chatId).is, goesOnIn(chatId)]).toEqual(['needs', 5])
+  after(4)
+  expect([went, goesOnIn(chatId)]).toEqual([[], 1])
+  after(1)
+  expect(went).toMatchObject([{ minutes: 18 }])
+})
+
+test('what waited for a while says so for five minutes before it goes on', () => {
+  const { did, store, accountId, clock, after, went, whys, goesOnIn } = lateWorld()
+  const { chatId } = did('Shop', says([COLOUR]), FINISHED)
+  store.pauseAccount(accountId, { from: clock.now, until: null })
+  after(60)
+  expect(whys(chatId)).toEqual({ 1: 'account' })
+  store.pauseAccount(accountId, null)
+  expect(goesOnIn(chatId)).toBe(5)
+  after(4)
+  expect(went).toEqual([])
+  after(1)
+  expect(went).toHaveLength(1)
+})
+
+test('what is answered or goes on later leaves the list of the user, and never what is only theirs', () => {
+  const { did, does, lets, turn, store, after, went, list } = lateWorld()
+  const open = (text: string) => ({ text, options: ['One', 'Two'], recommended: null, signIn: null })
+  const [ORDER, PLACE, SIZE] = [open('In which order?'), open('In which place?'), open('In which size?')]
+  const { chatId } = did('Shop', says([COLOUR, ORDER, PLACE, SIZE, RELEASE]), FINISHED)
+  after(15)
+  const [order, place, size] = [ORDER, PLACE, SIZE].map(({ text }) => `${text} (One · Two)`)
+  const release = `${RELEASE.text} (Yes · Not yet)`
+  expect(list(chatId)).toEqual([order, place, size, release])
+  // The Decider answers two of them, one of which is never its own.
+  noteDecided(store, chatId, [PLACE, { ...RELEASE, signIn: null }])
+  expect(list(chatId)).toEqual([order, size, release])
+  // Its agent asks the rest again, and its main chat writes to it: that answers what an agent may answer.
+  does(chatId, says([SIZE, RELEASE]), FINISHED)
+  asksBefore(store, store.getChat(chatId), 'task')()
+  expect(list(chatId)).toEqual([order, release])
+  // With a recommendation it goes on now.
+  lets(chatId, 'task')
+  does(chatId, says([{ ...ORDER, recommended: 'Two' }, RELEASE]), FINISHED)
+  after(15)
+  expect([went.at(-1)?.asks, list(chatId)]).toEqual([[`${ORDER.text} Two`], [release]])
+  const said = store.listBotLog(10, { kinds: ['settled'], chatId }).map(({ text }) => text)
+  expect(said.toReversed()).toEqual([
+    `By the Decider: ${place}`,
+    `In a message of another task: ${size}`,
+    `Nobody had answered in time, so its task went on with what is recommended: ${order}`,
+  ])
+  // Once they write there, nothing of it is open.
+  does(chatId, FINISHED)
+  turn(chatId, says([FONT]), FINISHED)
+  expect(list(chatId)).toEqual([])
 })
 
 test('promises nothing where its account cannot go on', () => {

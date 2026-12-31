@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Chat, STATUS_FENCE } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -48,8 +49,14 @@ async function setup({ busy = false } = {}) {
   const client = await connect(engine)
   const accountId = await addAccount(client, 'echo')
   await client.request('settings.set', { fullPermission: true, answerAfter: 3 })
-  const task = async (text: string) => {
+  /** `skill`: one that is in its folder. */
+  const task = async (text: string, skill?: string) => {
     const { chat, workspace } = await newChat(client)
+    if (skill) {
+      const folder = join(workspace.path, '.agents', 'skills', skill)
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'SKILL.md'), `---\nname: ${skill}\ndescription: It looks.\n---\n`)
+    }
     const events = await collect(client, chat.id)
     const id = randomUUID()
     await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'echo', text })
@@ -95,6 +102,24 @@ test('a task goes on with what its agent recommends when nobody answers in time,
     expect(state).toMatchObject({ is: 'needs', detail: RELEASE.text, asks: { count: 1 } })
     expect([state?.goesOn, state?.stays]).toEqual([undefined, undefined])
   }, PATIENTLY)
+}, 60_000)
+
+test('what its agent had asked names nothing to use, because the user did not write that', async () => {
+  const { task, after } = await setup()
+  const look = {
+    text: 'Look at it with /review again?',
+    options: ['/review all of it', 'No'],
+    recommended: '/review all of it',
+  }
+  const { events } = await task(asking(look), 'review')
+  // They wrote it themselves the first time.
+  expect(textOf(events)).toContain('The user names these in the message')
+  const seq = events.find(isEnd)?.seq ?? 0
+  await after(4)
+  await vi.waitFor(() => expect(events.filter(isEnd)).toHaveLength(2), PATIENTLY)
+  const said = textOf(events.filter((event) => event.seq > seq))
+  expect(said).toContain(`1. ${look.text} → /review all of it`)
+  expect(said).not.toContain('names these in the message')
 }, 60_000)
 
 test('waits for the user once a client says so, and every client sees that', async () => {

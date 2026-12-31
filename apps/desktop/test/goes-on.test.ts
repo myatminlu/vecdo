@@ -129,15 +129,16 @@ test('on a card of the Decider it is what the agent recommended, also where the 
 test('a card shows with which choice its task goes on and what waits for the user', async () => {
   const stays = waits({ 2: 'yours' })
   const { holder } = await draw(createElement(app.LeftCard, props(card(0, 1), goes(1), { stays })))
-  expect(holder.textContent).toContain('1 of 2 goes on')
-  expect(marks(holder)).toEqual([expect.stringMatching(/^Goes on with this /)])
-  expect(button(holder, 'Blue').querySelector('[role="img"]')).toBeTruthy()
-  // The next one is the user's.
-  await press(holder.querySelector('[aria-label="Next"]'))
+  // It opens at the one that is the user's: they came for that.
   expect(holder.textContent).toContain(RELEASE)
+  expect(holder.textContent).toContain('1 of 2 goes on')
   expect(marks(holder)).toEqual([expect.stringMatching(/^Waits for you, like all about money/)])
   const dots = [...holder.querySelectorAll('[data-dot]')].map((dot) => dot.getAttribute('aria-label'))
   expect(dots).toEqual([`1. ${COLOUR}. Goes on with Blue`, `2. ${RELEASE}. Shown now`])
+  await press(holder.querySelector('[aria-label="Previous"]'))
+  expect(holder.textContent).toContain(COLOUR)
+  expect(marks(holder)).toEqual([expect.stringMatching(/^Goes on with this /)])
+  expect(button(holder, 'Blue').querySelector('[role="img"]')).toBeTruthy()
 
   // Without both, nothing of this is there: a card in a task that asks first is as before.
   const { holder: plain } = await draw(createElement(app.LeftCard, props(card(0, 1), null)))

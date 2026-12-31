@@ -65,7 +65,8 @@ export const TaskState = z.object({
   asks: z.object({ count: z.int().positive(), at: z.int() }).optional(),
   /**
    * Of one that needs the user: it does not stand still until they answer, because it goes on with what its agent
-   * recommends then, all of what it asks or a part of it. `until` is the same time. Missing where it waits for them.
+   * recommends then, all of what it asks or a part of it. Where nothing waits for them (`goesOnWithAll`), `until` is the
+   * same time. Missing where all of it waits.
    */
   goesOn: GoesOn.optional().catch(undefined),
   /**
@@ -77,6 +78,10 @@ export const TaskState = z.object({
   notes: z.int().positive().optional(),
 })
 export type TaskState = z.infer<typeof TaskState>
+
+/** Whether a task goes on without the user with all that it asks, so that nothing in it stands still until they answer. */
+export const goesOnWithAll = ({ goesOn, asks }: Pick<TaskState, 'goesOn' | 'asks'>): boolean =>
+  goesOn !== undefined && goesOn.asks.length >= (asks?.count ?? 0)
 
 /** What each state is called, the same everywhere. */
 export const STATE_NAMES: Record<TaskIs, string> = {

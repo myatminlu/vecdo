@@ -284,7 +284,7 @@ Each task that needs you stands in the **Decision Box** of the sidebar, and its 
 
 - A question or a permission of its agent, which you answer in its chat. After that the chat says what you allowed or refused, with the command in one line; a click opens all of it. These come first, because an agent waits.
 - Something that you have to do outside the chat, like allowing a dialog of macOS, while the agent has ended its answer and only watches for it. The Decision Box says what it is, the chat says **Waiting for you** instead of a clock, and it counts on the Dock and comes as one notification. When it is done, the agent goes on by itself and the task leaves the Decision Box.
-- A question that an agent asks at the end of its answer. You answer all of them in one card under it. With [full permission](#full-permission) the task does not stand still over it: it goes on by itself with what its agent recommends when you do not answer in time, and has a clock in the lists instead of a ring.
+- A question that an agent asks at the end of its answer. You answer all of them in one card under it. With [full permission](#full-permission) the task does not stand still over it: it goes on by itself with what its agent recommends when you do not answer in time, and has a clock in the lists instead of a ring when nothing of it waits for you.
 
 What is settled goes away by itself: when you answered it anywhere, when the task went on, or, for a question that only asks whether a pull request goes in, once GitHub says that it was merged or closed. The chat keeps a line that says why. **×** puts a question away that you do not want to answer. What is older than a week is folded at the end of the list, once there are more than three.
 

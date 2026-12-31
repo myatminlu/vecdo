@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest'
 import {
   GoesOn,
+  goesOnPart,
+  goesOnWithAll,
   WaitsWhy,
   WaitsYours,
   WentOn,
@@ -27,6 +29,14 @@ test('one line says with what a task went on, and that the rest is still the use
   const went: WentOn = { asks: [COLOUR], stays: [], minutes: 15 }
   expect(wentOnLine(went)).toBe('Went on without you · Which colour for the button? → Blue')
   expect(wentOnLine({ ...went, pressed: true })).toBe('You let it go on · Which colour for the button? → Blue')
+})
+
+test('a task needs nobody only where it goes on with all that it asks', () => {
+  const goesOn = { at: 1, turnId: 't', asks: [1, 3] }
+  const all = (count: number) => goesOnWithAll({ goesOn, asks: { count, at: 1 } })
+  expect([all(2), all(3)]).toEqual([true, false])
+  expect(goesOnWithAll({ asks: { count: 1, at: 1 } })).toBe(false)
+  expect([goesOnPart(1, 3), goesOnPart(2, 3)]).toEqual(['1 of 3 goes on', '2 of 3 go on'])
 })
 
 test('where nothing opens, like in a terminal, all of it stands there', () => {

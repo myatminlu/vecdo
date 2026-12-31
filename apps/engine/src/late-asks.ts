@@ -3,6 +3,7 @@ import {
   asksIn,
   type Chat,
   type ChatEvent,
+  type DeciderItem,
   type GoesOn,
   isPaused,
   type Params,
@@ -13,7 +14,8 @@ import {
   type WentOn,
 } from '@vecdo/protocol'
 import { isSameAsk } from './asked-again.ts'
-import { isTheirs, lettersOf, needsHands, noteAsks, type OpenAsks, openAsks, type Standing } from './asks.ts'
+import { isTheirs, lettersOf, needsHands, noteSettled, type OpenAsks, openAsks, type Standing } from './asks.ts'
+import { GOING_ON } from './decider.ts'
 import { goesOnLate } from './instructions.ts'
 import type { Store } from './store.ts'
 import { closedAtStart } from './vecdo-bot-rules.ts'
@@ -30,13 +32,14 @@ import { closedAtStart } from './vecdo-bot-rules.ts'
 // - It is no answer of the user and no permission. The agent hears that nobody answered, and what it does then is judged by
 //   itself as always. The words that are looked for here only ever make a question wait: one that they miss lets nothing go
 //   that would not go anyway.
-// - The same question goes on once. An agent that asks it again needs the user.
+// - The same question goes on once. An agent that asks it again needs the user, and so does one whose question the Decider
+//   answered already.
 // - Only what was asked while this was on: each such answer is written down when its turn ends, so nothing from before ever
 //   starts, like after an update or once somebody turns it on. With "Wait for me" (`wait`) all of it waits, and "Go on now"
 //   (`goOn`) only ends the wait: it answers nothing.
 // - It is seen before it happens. How a task stands says when it goes on and with which questions, and of each other one
-//   why it waits (task-states.ts), and only what stands there begins, one after the other as this computer has room for
-//   them (start-line.ts).
+//   why it waits (task-states.ts). Only what stood there for five minutes begins, also where somebody else looked first,
+//   one after the other as this computer has room for them (start-line.ts).
 //
 // What Vecdo Bot leads it looks at itself, and what it leaves to the user is theirs (asks.ts).
 
@@ -44,12 +47,23 @@ const MINUTE_MS = 60_000
 const TICK_MS = 30_000
 /** After so long without a look the computer slept. */
 const SLEPT_MS = 90_000
-/** So many minutes the user has at least once the engine began, the computer woke up, or they changed something of this. */
+/**
+ * So many minutes the user has at least once it stands there that a task goes on, like after its main chat or the Decider
+ * looked first, and once the engine began, the computer woke up, or they changed something of this.
+ */
 const CALM = 5
 /** So often in a row a task goes on this way without a word of the user: about a night of work. Then it waits for them. */
 const MOST_IN_A_ROW = 5
 /** So far back it is looked for how often it did. */
 const TURNS_BACK = 30
+
+/** What is lost with all that is in it when it is removed, unlike a button, a text or code, which git still has. */
+const KEEPS =
+  'files?|folders?|director(?:y|ies)|uploads?|documents?|records?|rows?|entries|accounts?|users|customers|members|repos?|repositor(?:y|ies)|branch(?:es)?|commits?|stash(?:es)?|worktrees?|containers?'
+/** Some of these words mean something else as well, like an empty state or a clear name. */
+const REMOVES =
+  'remov(?:e|es|ing|al)|clean(?:ing)?(?: |-)?up|(?:clear(?:ing)?(?: out)?|empty(?:ing)?|drop(?:ping)?|reset(?:ting)?)(?= (?:the|it|this|that|these|those|all|your|our|my|old|every)(?![a-z]))|throw(?:ing)? away|get(?:ting)? rid of'
+const REMOVED = 'removed|cleared|emptied|dropped|reset|cleaned up|thrown away'
 
 /**
  * Words of what needs a yes of the user, beside those of `isTheirs`: a merge, what is deleted or cannot be taken back, and
@@ -57,12 +71,18 @@ const TURNS_BACK = 30
  */
 const HOLDS = [
   /(?<![a-z])merg(?:e|es|ed|ing)(?![a-z])/iu,
-  /(?<![a-z])(?:delet|eras(?:e|ing)|purg(?:e|ing)|wip(?:e|ing)(?![a-z])|destroy|overwrit)/iu,
+  /(?<![a-z])(?:delet|eras(?:e|ing)|purg(?:e|ing)|wip(?:e|ing)(?![a-z])|destroy|overwrit|discard|uninstall|trash)/iu,
+  new RegExp(`(?<![a-z])(?:${REMOVES})(?![a-z])[^?]{0,40}(?<![a-z])(?:${KEEPS})(?![a-z])`, 'iu'),
+  new RegExp(`(?<![a-z])(?:${KEEPS})(?![a-z])[^?]{0,40}(?<![a-z])(?:${REMOVED})(?![a-z])`, 'iu'),
   /(?:can ?not|can['’]t|never) be (?:undone|taken back|restored|recovered)|irreversibl|no way back/iu,
   /(?<![a-z])(?:send|sending|e-?mailing)(?![a-z]| (?:button|key|icon))/iu,
   /(?<![a-z])(?:e-?mail|text|message|notify|invite|tell) (?:it to |them|him|her|the |your |our |all |every)/iu,
   /(?<![a-z])(?:announc|tweet)|(?<![a-z])(?:post|share)(?: (?:it|this|them))? (?:to|on|with)(?![a-z])/iu,
-  /ဖျက်|ပြန်(?:ယူ|ပြင်|ရ)[^?]{0,12}မရ|ကြေညာ|ဖိတ်(?:စာ|ခေါ်|ကြား)/u,
+  /ဖျက်|လွှင့်ပစ်|ပြန်(?:ယူ|ပြင်|ရ)[^?]{0,12}မရ|ကြေညာ|ဖိတ်(?:စာ|ခေါ်|ကြား)/u,
+  new RegExp(
+    `(?:ဖိုင်|ဖိုဒါ|ဖိုလ်ဒါ|(?<![a-z])(?:${KEEPS})(?![a-z]))[^?]{0,40}(?:ဖယ်(?:ရှား|မ|ရ|လိုက်|ပစ်|ထုတ်)|ဖြုတ်|(?<!ဖြေ)ရှင်း(?!ပြ|လင်း))`,
+    'iu',
+  ),
   /(?:mail|sms|message|မေးလ်|မက်ဆေ့|စာ)[^?]{0,20}ပို့/iu,
 ]
 
@@ -106,6 +126,18 @@ export interface LateParts {
   now?: (() => number) | undefined
 }
 
+/** What a chat went on with since the user last wrote there. */
+interface Alone {
+  /** Each question, because nobody had answered it or because the Decider had. */
+  asks: Pick<DeciderItem, 'ask' | 'point'>[]
+  /** It did so too often in a row, so that it waits for them now. */
+  isOften: boolean
+}
+
+/** Why what went on leaves the list of the user, where it had stood. */
+const WENT_ON = 'Nobody had answered in time, so its task went on with what is recommended:'
+const LET_GO = 'You let its task go on with what is recommended:'
+
 const asked = (text: string) => ({ ask: text, point: text })
 
 export class LateAsks {
@@ -114,8 +146,10 @@ export class LateAsks {
   readonly #now: () => number
   readonly #minuteMs: number
   #asked: LateAsked
-  /** With what a chat went on this way since the user last wrote there, by its last turn, after which nothing is added. */
-  readonly #went = new Map<string, WentOn[]>()
+  /** With what a chat went on since the user last wrote there, by its last turn, after which nothing is added. */
+  readonly #alone = new Map<string, Alone>()
+  /** Since when it stands there that a chat goes on, for which turn: nobody finds it gone before they could see it. */
+  readonly #shown = new Map<string, { turnId: string; at: number }>()
   #timer: NodeJS.Timeout | null = null
   #last = 0
   /** Since when the user can see what goes on, and answer first. */
@@ -198,11 +232,21 @@ export class LateAsks {
     const open = openAsks(this.#store, chat, log)
     if (!open) return null
     const { goes, stays } = this.#judge(chat, turn, open, row.waits)
-    const calm = this.#calmSince + Math.min(minutes, CALM) * this.#minuteMs
-    const at = Math.max(turn.endedAt + minutes * this.#minuteMs, calm)
+    const calm = Math.max(this.#calmSince, this.#shownSince(id, turn.id, goes.size > 0))
+    const at = Math.max(turn.endedAt + minutes * this.#minuteMs, calm + Math.min(minutes, CALM) * this.#minuteMs)
     const goesOn: GoesOn = { at, turnId: turn.id, asks: [...goes.keys()] }
     const waitsYours: WaitsYours = { turnId: turn.id, asks: [...stays].map(([ask, why]) => ({ ask, why })) }
     return { ...(goes.size > 0 ? { goesOn } : {}), ...(stays.size > 0 ? { stays: waitsYours } : {}) }
+  }
+
+  /** Since when a chat says that it goes on after this turn. It is asked only once the question is the user's. */
+  #shownSince(chatId: string, turnId: string, goes: boolean): number {
+    const known = this.#shown.get(chatId)
+    if (goes && known?.turnId === turnId) return known.at
+    const at = this.#now()
+    if (goes) this.#shown.set(chatId, { turnId, at })
+    else this.#shown.delete(chatId)
+    return at
   }
 
   /** Lets go on what stands there as due. */
@@ -249,28 +293,26 @@ export class LateAsks {
     }
     // Once, whatever comes of it: what cannot begin waits for the user.
     this.#forget(chatId)
-    if (!this.#parts.goOn(turn, goesOnLate(wentOn), wentOn) || stays.length === 0) return
-    // What stays theirs must not get lost when the agent does not ask it again.
-    noteAsks(this.#store, chatId, { asks: stays, answered: new Set() }, now)
+    if (!this.#parts.goOn(turn, goesOnLate(wentOn), wentOn)) return
+    // What goes on now may have waited before. What stays theirs must not get lost when the agent does not ask it again.
+    const went = open.asks.filter((_, n) => goes.has(n + 1))
+    noteSettled(this.#store, chatId, went, pressed ? LET_GO : WENT_ON, now, stays)
   }
 
   /** What goes on of what a chat asks, and why the rest waits. `waits`: the user wants all of it to. */
   #judge(chat: Chat, turn: Turn, { asks, dropped }: OpenAsks, waits = false): Judged {
-    const before = this.#wentOnBefore(chat, turn)
-    // Where they let it go on themselves, they were there.
-    const since = before.findIndex(({ pressed }) => pressed)
-    const isOften = (since < 0 ? before.length : since) >= MOST_IN_A_ROW
+    const before = this.#aloneBefore(chat, turn)
     const kept = this.#keptByDecider(turn, asks)
-    const isAgain = ({ text }: Ask) =>
-      before.some((one) => one.asks.some((ask) => isSameAsk(asked(ask.text), asked(text))))
+    const isAgain = ({ text }: Ask) => before.asks.some((one) => isSameAsk(one, asked(text)))
     const cannot = !this.#hasAccount(turn)
     // What the question is says more than how often it was asked.
     const whyOf = (ask: Ask): WaitsWhy | null => {
       const own = whyItWaits(ask)
       if (own) return own
-      if (kept.has(ask)) return 'decider'
+      const said = kept.get(ask)
+      if (said) return said
       if (isAgain(ask)) return 'again'
-      if (isOften) return 'often'
+      if (before.isOften) return 'often'
       if (waits) return 'said'
       return cannot ? 'account' : null
     }
@@ -284,28 +326,49 @@ export class LateAsks {
     return judged
   }
 
-  /** With what a chat went on this way since the user last wrote there, the newest first. */
-  #wentOnBefore({ id: chatId }: Chat, { id }: Turn): WentOn[] {
-    const known = this.#went.get(id)
+  /** What a chat went on with since the user last wrote there, until the end of this turn. */
+  #aloneBefore({ id: chatId }: Chat, { id }: Turn): Alone {
+    const known = this.#alone.get(id)
     if (known) return known
     const wrote = this.#store.userWroteTo(chatId) ?? 0
     const since = this.#store.lastTurns(chatId, TURNS_BACK).filter(({ createdAt }) => createdAt >= wrote)
-    const found = since.flatMap((turn) => this.#store.startOf(turn.id)?.wentOn ?? [])
-    if (this.#went.size >= 200) this.#went.clear()
-    this.#went.set(id, found)
+    const turns = since.map((turn) => ({ ...turn, wentOn: this.#store.startOf(turn.id)?.wentOn }))
+    // Where they let it go on themselves, they were there.
+    const pressed = turns.findIndex(({ wentOn }) => wentOn?.pressed)
+    const inARow = pressed < 0 ? turns : turns.slice(0, pressed)
+    const late = inARow.filter(({ wentOn }) => wentOn).length
+    const decided = inARow.filter(({ byDecider }) => byDecider).length
+    const those = new Set(turns.map((turn) => turn.id))
+    const answers = this.#store.listDeciderRuns({ chatId }).flatMap(({ turnId, status, items }) => {
+      const isBefore = status === 'decided' && turnId !== id && those.has(turnId)
+      return isBefore ? (items ?? []).filter(({ leftToUser }) => leftToUser === null) : []
+    })
+    const found = {
+      asks: [...turns.flatMap(({ wentOn }) => (wentOn?.asks ?? []).map(({ text }) => asked(text))), ...answers],
+      // With what the Decider went on with in between, not oftener than that may alone.
+      isOften: late >= MOST_IN_A_ROW || late + decided >= GOING_ON,
+    }
+    if (this.#alone.size >= 200) this.#alone.clear()
+    this.#alone.set(id, found)
     return found
   }
 
   /**
-   * What the Decider looked at after this turn and left to the user because it is theirs, not only because it was not sure
-   * enough. Where it cannot be told which question that is, all of them wait.
+   * What the Decider said of these questions after this turn, and with which its agent was not started again: it left them
+   * to the user because they are theirs, not only because it was not sure enough, or it answered that nothing of it is to
+   * do now. Where it cannot be told which question it left to them, all of them wait.
    */
-  #keptByDecider(turn: Turn, asks: readonly Ask[]): ReadonlySet<Ask> {
+  #keptByDecider(turn: Turn, asks: readonly Ask[]): ReadonlyMap<Ask, WaitsWhy> {
+    const kept = new Map<Ask, WaitsWhy>()
     const [run] = this.#store.listDeciderRuns({ chatId: turn.chatId, limit: 1 })
-    if (run?.turnId !== turn.id || run.kind !== 'next' || run.mode !== 'on') return new Set()
-    const kept = (run.items ?? []).filter(({ leftToUser, unsure }) => leftToUser !== null && !unsure)
-    const meant = kept.map(({ ask, point }) => asks.filter(({ text }) => isSameAsk({ ask, point }, asked(text))))
-    return new Set(meant.some((found) => found.length === 0) ? asks : meant.flat())
+    if (run?.turnId !== turn.id || run.kind !== 'next' || run.mode !== 'on') return kept
+    for (const { ask, point, leftToUser, unsure } of run.items ?? []) {
+      if (unsure) continue
+      const meant = asks.filter(({ text }) => isSameAsk({ ask, point }, asked(text)))
+      if (leftToUser === null) for (const one of meant) kept.set(one, kept.get(one) ?? 'later')
+      else for (const one of meant.length > 0 ? meant : asks) kept.set(one, 'decider')
+    }
+    return kept
   }
 
   /** Whether the account that would go on may, so that nothing is promised that could not begin. */
@@ -329,6 +392,7 @@ export class LateAsks {
   }
 
   #forget(chatId: string): void {
+    this.#shown.delete(chatId)
     const { [chatId]: row, ...others } = this.#asked
     if (row) this.#keep(others)
   }

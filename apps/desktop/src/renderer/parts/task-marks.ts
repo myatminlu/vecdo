@@ -2,6 +2,8 @@ import {
   atTime,
   type Chat,
   GOES_ON_SOON,
+  goesOnPart,
+  goesOnWithAll,
   STATE_NAMES,
   type Stood,
   stateOf,
@@ -16,8 +18,9 @@ import { urlIn, withoutUrl } from '../task/left.ts'
 
 /**
  * What the mark in front of a task shows: how it stands, with two of these told apart. `asks`: it needs the user, but it
- * holds no agent up, like a question at the end of an answer. `later`: the same, and it goes on by itself where nobody
- * answers (`TaskState.goesOn`). `next`: it works in a moment, at its turn (`Chat.lined`).
+ * holds no agent up, like a question at the end of an answer. `later`: the same, and it goes on by itself with all of it
+ * where nobody answers (`goesOnWithAll`), so nothing there waits for them. `next`: it works in a moment, at its turn
+ * (`Chat.lined`).
  */
 export type MarkIs = TaskIs | 'asks' | 'later' | 'next'
 
@@ -48,9 +51,9 @@ export function holdsUp(chat: Stood): boolean {
 }
 
 export function markOf(chat: Stood): MarkIs {
-  const { is, goesOn } = stateOf(chat)
-  if (is === 'needs') return holdsUp(chat) ? 'needs' : goesOn ? 'later' : 'asks'
-  return is === 'works' && chat.lined ? 'next' : is
+  const state = stateOf(chat)
+  if (state.is === 'needs') return holdsUp(chat) ? 'needs' : goesOnWithAll(state) ? 'later' : 'asks'
+  return state.is === 'works' && chat.lined ? 'next' : state.is
 }
 
 /** Whether nothing is open in a task, so that it may be put away with others. Also one in which nobody wrote yet. */
@@ -75,12 +78,13 @@ export function leftLine(chat: Stood, now = Date.now()): WhatIsLeft | null {
 /** The same in words with the name of its state, like "Watching: Checks run on #12", for where no line shows it. */
 export function standsWords(chat: Stood, now = Date.now()): string {
   const left = leftLine(chat, now)
-  const { is, what, goesOn } = stateOf(chat)
+  const { is, what, goesOn, asks } = stateOf(chat)
   const says = left ? `${left.text}${left.more > 0 ? ` +${left.more}` : ''}` : is === 'works' ? null : what
   const mark = markOf(chat)
-  const soon = mark === 'later' && goesOn && goesOn.at > now
-  const name = soon ? `${STATE_NAMES.needs}, or goes on ${atTime(goesOn.at, now)}` : NAME_OF_MARK[mark]
-  return says ? `${name}: ${says}` : name
+  const when = goesOn && goesOn.at > now ? atTime(goesOn.at, now) : null
+  if (when && mark === 'later') return `${STATE_NAMES.needs}, or goes on ${when}${says ? `: ${says}` : ''}`
+  const part = when && goesOn && asks ? ` · ${goesOnPart(goesOn.asks.length, asks.count)} ${when}` : ''
+  return (says ? `${NAME_OF_MARK[mark]}: ${says}` : NAME_OF_MARK[mark]) + part
 }
 
 /** Whether the last answer of a task that is done only mentions something, which nobody has to do: how many things. */

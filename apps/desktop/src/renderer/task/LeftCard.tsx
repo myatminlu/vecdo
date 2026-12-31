@@ -273,7 +273,14 @@ function Things({
   // The message with its answers came after it, also when the app did not hear back that it went.
   const wentOut = kept?.sent === true || (replyId !== null && kept?.message === replyId)
   const [handed] = useState(() => (open && carry.length > 0 ? focusFrom(left.items, carry) : null))
-  const [at, setAt] = useState(() => handed?.at ?? nextOpen(answers, count, -1) ?? 0)
+  /** With what the task goes on without the user, and why the rest waits for them, by the places of the things. */
+  const alone = useMemo(
+    () => unanswered({ goesOn, stays }, items, source, carry),
+    [goesOn, stays, items, source, carry],
+  )
+  /** What waits for them is first where the rest goes on without them: they came for that. */
+  const waitsFirst = goesOn === null ? undefined : [...alone.stays.keys()].find((n) => isOpen(answers, n))
+  const [at, setAt] = useState(() => handed?.at ?? waitsFirst ?? nextOpen(answers, count, -1) ?? 0)
   // Words written there to change an answer are written on here.
   const [changing, setChanging] = useState<number | null>(() =>
     handed?.field && !isOpen(answers, handed.at) ? handed.at : null,
@@ -284,11 +291,6 @@ function Things({
   /** The sign-ins that are open in the browser now, with what ends each, and why one did not work, by their places. */
   const [signing, setSigning] = useState<ReadonlyMap<number, AbortController>>(new Map())
   const [signProblems, setSignProblems] = useState<Record<number, string>>({})
-  /** With what the task goes on without the user, and why the rest waits for them, by the places of the things. */
-  const alone = useMemo(
-    () => unanswered({ goesOn, stays }, items, source, carry),
-    [goesOn, stays, items, source, carry],
-  )
   /** The turn whose things wait for the user now, because they said so or began to answer here. */
   const [holds, setHolds] = useState<string | null>(null)
   const card = useRef<HTMLElement>(null)

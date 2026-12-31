@@ -1,4 +1,4 @@
-import { atTime, type GoesOn, type WaitsWhy, type WaitsYours } from '@vecdo/protocol'
+import { atTime, type GoesOn, goesOnPart, type WaitsWhy, type WaitsYours } from '@vecdo/protocol'
 import { type CardItem, type CardSource, type Carried, matchThings } from './left.ts'
 
 // What the card of what an answer asks says of the time at which its task goes on without the user (`TaskState.goesOn`),
@@ -56,6 +56,6 @@ export interface Goes {
 }
 
 export function goesOnWords({ at, went, all, named }: Goes, now = Date.now()): string {
-  const which = went === 0 || went >= all ? 'Goes on' : `${went} of ${all} ${went === 1 ? 'goes' : 'go'} on`
+  const which = went === 0 || went >= all ? 'Goes on' : goesOnPart(went, all)
   return `${which} ${goesOnWhen(at, now)} with what the agent recommends${named === null ? '' : `: ${named}`}`
 }

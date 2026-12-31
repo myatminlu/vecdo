@@ -203,14 +203,22 @@ test('a task that asks says when it goes on without the user, so that they know 
   const goesOn = { at: now + 15 * 60_000, turnId: 'turn-1', asks: [1] }
   const asks = (more: object, text = 'Which green?', count = 1) =>
     changesOf(seen(), seen({ chats: [over({ ...asking(text, 5, count), ...more })] }), prefs(), now).show[0]
-  expect(asks({ goesOn }, 'Which green?', 3)).toMatchObject({
+  expect(asks({ goesOn: { ...goesOn, asks: [1, 2, 3] } }, 'Which green?', 3)).toMatchObject({
     ...{ id: 'asks:chat-1:5', title: 'Login page asks you', sound: true },
     body: 'Which green? (and 2 more) Goes on by itself at 3:45 pm.',
+  })
+  // Where something of it waits for them, they are needed, and what goes on meanwhile stands behind it.
+  expect(asks({ goesOn }, 'Release it?', 3)).toMatchObject({
+    title: 'Login page needs you',
+    body: 'Release it? (and 2 more) 1 of 3 goes on at 3:45 pm, the rest waits for you.',
   })
   // A long question leaves room for it, because that is what they look for.
   const { body = '' } = asks({ goesOn }, 'ခလုတ်အရောင် ဘာထားမလဲ '.repeat(20)) ?? {}
   expect(body).toMatch(/… Goes on by itself at 3:45 pm\.$/)
   expect(body.length).toBeLessThanOrEqual(180)
+  const { body: part = '' } = asks({ goesOn }, 'ခလုတ်အရောင် ဘာထားမလဲ '.repeat(20), 2) ?? {}
+  expect(part).toMatch(/… 1 of 2 goes on at 3:45 pm, the rest waits for you\.$/)
+  expect(part.length).toBeLessThanOrEqual(180)
   // Its time is over by then, like after a night without the app: then it is as any question.
   expect(asks({ goesOn: { ...goesOn, at: now } })).toMatchObject({
     title: 'Login page needs you',

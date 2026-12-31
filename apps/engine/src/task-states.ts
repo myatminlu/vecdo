@@ -5,6 +5,7 @@ import {
   type Decision,
   type FollowUp,
   GOES_ON_SOON,
+  goesOnWithAll,
   notesIn,
   pullIs,
   STATE_NAMES,
@@ -530,20 +531,23 @@ class Look {
    */
   #asks(chat: Chat): TaskState | null {
     const left = asksLeft(this.#store, chat, this.#log())
-    if (!left) return null
+    const [first] = left?.asks ?? []
+    if (!left || !first) return null
     const { at, asks, turnId, kept, hands } = left
-    const [first] = asks
     // What only stands in the log of the bot any more has its choices behind it there.
-    const detail = first ? (asks.length === kept ? withoutChoices(first.text) : first.text) : null
+    const lineOf = ({ text, n } = first) => (n === undefined ? withoutChoices(text) : text)
     const who = kept === 0 && turnId !== null ? this.#looksFirst(chat, turnId, at) : null
     if (who === 'passed') return this.#is('done', at, null, { notes: asks.length })
-    if (who) return this.#said(chat.id, this.#is('watches', at, LOOKS_FIRST[who], { waitsFor: who, detail }))
+    if (who) return this.#said(chat.id, this.#is('watches', at, LOOKS_FIRST[who], { waitsFor: who, detail: lineOf() }))
     const what = hands ? 'Waits for something that only you can do' : asksWords(asks.length)
     const waitsFor: WaitsFor = hands ? 'you' : 'answer'
-    // They may answer, and nothing stands still until they do, but for what says why it waits.
+    // They may answer, and nothing stands still until they do, but for what says why it waits. That is said first.
     const late = this.#facts.late?.(chat, this.#log()) ?? {}
-    const how = { waitsFor, detail, asks: { count: asks.length, at }, ...late }
-    return this.#said(chat.id, this.#is('needs', at, what, { ...how, ...(late.goesOn && { until: late.goesOn.at }) }))
+    const { goesOn } = late
+    const waits = goesOn && asks.find(({ n }) => n === undefined || !goesOn.asks.includes(n))
+    const how = { waitsFor, detail: lineOf(waits), asks: { count: asks.length, at }, ...late }
+    const until = goesOn && goesOnWithAll(how) ? { until: goesOn.at } : {}
+    return this.#said(chat.id, this.#is('needs', at, what, { ...how, ...until }))
   }
 
   /**

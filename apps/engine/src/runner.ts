@@ -503,8 +503,11 @@ type Stored = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
 type Now = { text: string; told: string; again: string | undefined }
 
 /** Who wrote such a message, as far as its agent is told. */
-const byOf = ({ byBot, byVoice, letDo, byTask }: Stored): TurnBy =>
-  byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
+function byOf(event: Stored): TurnBy {
+  const { byBot, byVoice, letDo, byTask } = event
+  if (event.type === 'turn.started' && event.wentOn) return 'vecdo'
+  return byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
+}
 
 /** Who spends with a key, for its budget. */
 /** What a reviewer hears when it would change something: it may only look. */
@@ -1427,8 +1430,8 @@ export class Runner {
    * the user, or Vecdo Bot in what it writes to a task.
    */
   #mentions(text: string, cwd: string, by: TurnBy): string {
-    // A command that Vecdo names in its own words chooses nothing.
-    if (by === 'letDo' || !/(^|\s)[/@]\w/.test(text)) return ''
+    // What stands in words of Vecdo chooses nothing: a command that it names, or what an agent had asked, which it quotes.
+    if (by === 'letDo' || by === 'vecdo' || !/(^|\s)[/@]\w/.test(text)) return ''
     const servers = this.#store.listMcpServers().map(({ name }) => name)
     return mentionsIn(text, this.#skills.list(cwd), servers, by === 'bot' ? 'Vecdo Bot' : 'The user')
   }

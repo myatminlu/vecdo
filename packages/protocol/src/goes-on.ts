@@ -20,14 +20,29 @@ export const GoesOn = z.object({
 })
 export type GoesOn = z.infer<typeof GoesOn>
 
+/** With how much of what it asks a task goes on, where the rest waits for the user, like "1 of 3 goes on". */
+export const goesOnPart = (went: number, all: number): string => `${went} of ${all} ${went === 1 ? 'goes' : 'go'} on`
+
 /**
  * Why a question waits for the user in a task that goes on without them, so that nobody has to guess why it stands still:
  * it is about what only they decide (`yours`), they want to choose it themselves (`choose`), they pressed "Wait for me" or
  * began to answer (`said`), only they can do it (`hands`), its agent does not say what it would take (`open`), the task
- * went on with it once already (`again`) or this way too often in a row (`often`), the Decider left it to them (`decider`),
- * or the account of the task cannot go on now (`account`). A client takes one that it does not know as `yours`.
+ * went on with it once already (`again`) or this way too often in a row (`often`), the Decider left it to them (`decider`)
+ * or answered that nothing of it is to do now (`later`), or the account of the task cannot go on now (`account`). A client
+ * takes one that it does not know as `yours`.
  */
-export const WaitsWhy = z.enum(['yours', 'choose', 'said', 'hands', 'open', 'again', 'often', 'decider', 'account'])
+export const WaitsWhy = z.enum([
+  'yours',
+  'choose',
+  'said',
+  'hands',
+  'open',
+  'again',
+  'often',
+  'decider',
+  'later',
+  'account',
+])
 export type WaitsWhy = z.infer<typeof WaitsWhy>
 
 /** What stays the user's of what the last answer of such a task asks, see `TaskState.stays`. */
@@ -48,6 +63,7 @@ const WHY_WORDS: Record<WaitsWhy, string> = {
   again: 'Waits for you, because the agent went on with this once and asks it again',
   often: 'Waits for you, because the task went on without you many times in a row',
   decider: 'Waits for you, because the Decider says that this is yours',
+  later: 'Waits for you, because the Decider says that nothing of it is to do now',
   account: 'Waits for you, because its account cannot go on now',
 }
 

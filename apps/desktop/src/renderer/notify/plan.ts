@@ -6,6 +6,8 @@ import {
   type Decision,
   dollars,
   type FollowUp,
+  goesOnPart,
+  goesOnWithAll,
   PERMISSION,
   stateOf,
   todoOf,
@@ -130,23 +132,29 @@ export function todoNote(
 
 const todoId = (chatId: string, at: number) => `todo:${chatId}:${at}`
 
-/**
- * What the ended answer of a task leaves to the user: its questions, or a step that waits for their yes. `goesOn`: when it
- * goes on by itself with what its agent recommends.
- */
-function leftBy(chat: Chat): { id: string; text: string; more: number; goesOn: number | null } | null {
-  const { is, waitsFor, asks, at, goesOn } = stateOf(chat)
+/** What the ended answer of a task leaves to the user: its questions, or a step that waits for their yes. */
+function leftBy(chat: Chat): { id: string; text: string; more: number } | null {
+  const { is, waitsFor, asks, at } = stateOf(chat)
   if (chat.status !== 'finished' || is !== 'needs' || !(asks || waitsFor === 'step')) return null
   const { text, more } = leftLine(chat) ?? { text: '', more: 0 }
-  return { id: `asks:${chat.id}:${asks?.at ?? at}`, text, more, goesOn: goesOn?.at ?? null }
+  return { id: `asks:${chat.id}:${asks?.at ?? at}`, text, more }
 }
 
-/** The notification for it. Whether it stands still until they answer is what they want to know when they are away. */
-function leftNote(chat: Chat, { id, text, more, goesOn }: NonNullable<ReturnType<typeof leftBy>>, now: number) {
+/**
+ * The notification for it. Whether something stands still until they answer is what they want to know when they are away:
+ * only where all of it goes on by itself it does not say that they are needed.
+ */
+function leftNote(chat: Chat, { id, text, more }: NonNullable<ReturnType<typeof leftBy>>, now: number) {
+  const state = stateOf(chat)
+  const { goesOn, asks } = state
   const said = more > 0 ? `${text} (and ${more} more)` : text
-  if (goesOn === null || goesOn <= now) return { id, title: `${chat.title} needs you`, body: short(said) }
-  const alone = `Goes on by itself ${atTime(goesOn, now)}.`
-  return { id, title: `${chat.title} asks you`, body: `${short(said, BODY - alone.length - 1)} ${alone}` }
+  const needs = { id, title: `${chat.title} needs you` }
+  if (!goesOn || goesOn.at <= now) return { ...needs, body: short(said) }
+  const when = atTime(goesOn.at, now)
+  const withIt = (alone: string) => `${short(said, BODY - alone.length - 1)} ${alone}`
+  if (goesOnWithAll(state)) return { id, title: `${chat.title} asks you`, body: withIt(`Goes on by itself ${when}.`) }
+  const part = goesOnPart(goesOn.asks.length, asks?.count ?? 0)
+  return { ...needs, body: withIt(`${part} ${when}, the rest waits for you.`) }
 }
 
 /**
