@@ -503,11 +503,14 @@ export class Automations {
     const [loses] = await this.#workspaces.losses([id])
     this.#store.markTidied(await this.#workspaces.archive(id, { losing: null }))
     const last = this.#store.listChats(id).at(-1)?.lastTurn
-    if (last && loses && loses.names.length > 0)
-      this.#runner.notice(
-        last.id,
-        `Vecdo archived this run by itself. These were only in its folder, so they went with it: ${namesText(loses.names)}.`,
-      )
+    if (!last || !loses) return
+    const went = [
+      ...(loses.names.length > 0
+        ? [`These were only in its folder, so they went with it: ${namesText(loses.names)}.`]
+        : []),
+      ...(loses.known ? [] : ['Vecdo could not look whether files went with it that were only in its folder.']),
+    ]
+    if (went.length > 0) this.#runner.notice(last.id, ['Vecdo archived this run by itself.', ...went].join(' '))
   }
 
   /**

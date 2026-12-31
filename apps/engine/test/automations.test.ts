@@ -12,6 +12,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Automations } from '../src/automations.ts'
 import { startEngine } from '../src/engine.ts'
 import { Store } from '../src/store.ts'
+import { Workspaces } from '../src/workspaces.ts'
 import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 /** A time of December 2026 in the time of this computer. The 9th is a Wednesday. */
@@ -671,18 +672,26 @@ test('an automation that changes code goes on with its one branch until its work
   expect(archivedAt).not.toBeNull()
   expect(store.getAway().tidied).toEqual({ [first.workspace.id]: archivedAt })
   // Nobody was there to ask about that file, so the chat of that run says that it went.
-  const notices = (await collect(client, first.run.chatId ?? '')).flatMap(({ event }) =>
-    event.type === 'notice' ? [event.text] : [],
-  )
-  expect(notices.filter((text) => text.startsWith('Vecdo archived this run by itself'))).toEqual([
+  const went = async (chatId: string | null) =>
+    (await collect(client, chatId ?? '')).flatMap(({ event }) =>
+      event.type === 'notice' && event.text.startsWith('Vecdo archived this run by itself') ? [event.text] : [],
+    )
+  expect(await went(first.run.chatId)).toEqual([
     'Vecdo archived this run by itself. These were only in its folder, so they went with it: .env.',
   ])
 
   // GitHub says that its pull request was merged with a squash, which git alone cannot see: it starts again from main.
   github([{ state: 'MERGED', headRefOid: work }])
+  // A folder that Vecdo cannot read is not one that lost nothing, and the chat of that run says so.
+  const losses = vi.spyOn(Workspaces.prototype, 'losses')
+  onTestFinished(() => losses.mockRestore())
+  losses.mockResolvedValueOnce([{ workspaceId: second.workspace.id, names: [], known: false }])
   const third = await runNow(client, automation.id)
   expect(gitIn(third.workspace.path, 'rev-parse', 'HEAD')).toBe(gitIn(project.path, 'rev-parse', 'main'))
   expect(told.at(-1)).toContain('has no work of its own yet')
+  expect(await went(second.run.chatId)).toEqual([
+    'Vecdo archived this run by itself. Vecdo could not look whether files went with it that were only in its folder.',
+  ])
 })
 
 // Eight runs, each with a worktree of its own, take a while where git starts slowly, like on Windows.
