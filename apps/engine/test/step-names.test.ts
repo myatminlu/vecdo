@@ -790,29 +790,34 @@ describe('however a command is started', () => {
     ...LINES.flatMap((start) => [single, double].map((quote) => (line: string) => `${start} ${quote(line)}`)),
   ]
   const QUOTED = [(line: string) => line, each(single), each(double)]
-  const lost = (line: string, bare: string) => {
-    const places = placesOf(line, own)
-    if (places.some(({ ways }) => ways.length === 0)) return false
-    return placesOf(bare, own).some(({ text }) => !places.some((place) => place.text === text))
-  }
+  /** A command in each of them, and in each of them once more, whatever quotes stand around its words. */
+  const linesOf = (bare: string) =>
+    QUOTED.flatMap((quoted) => WRAPS.map((wrap) => wrap(quoted(bare)))).flatMap((once) => [
+      once,
+      ...WRAPS.map((other) => other(once)),
+    ])
 
-  it('it goes to the same places as by itself, or nobody can tell where, and never to none', () => {
-    const [found, lines] = [[] as string[], [] as string[]]
-    for (const bare of COMMANDS) {
-      expect(placesOf(bare, own), bare).not.toEqual([])
-      for (const quoted of QUOTED)
-        for (const wrap of WRAPS) {
-          const once = wrap(quoted(bare))
-          // In two of them each command stands once, because that is much to read.
-          for (const line of [once, ...(quoted === QUOTED[0] ? WRAPS.map((other) => other(once)) : [])]) {
-            lines.push(line)
-            if (lost(line, bare)) found.push(line)
-          }
-        }
-    }
-    expect(found.slice(0, 20)).toEqual([])
-    expect(lines.length).toBeGreaterThan(20_000)
-  }, 60_000)
+  it.each(COMMANDS)(
+    'it goes to the same places as by itself, or nobody can tell where, and never to none: %s',
+    (bare) => {
+      const places = placesOf(bare, own).map(({ text }) => text)
+      expect(places).not.toEqual([])
+      const lines = linesOf(bare)
+      const lost = lines.filter((line) => {
+        const found = placesOf(line, own)
+        const isTold = found.some(({ ways }) => ways.length === 0)
+        return !isTold && places.some((text) => !found.some((place) => place.text === text))
+      })
+      expect(lost.slice(0, 20)).toEqual([])
+      expect(lines.length).toBe(QUOTED.length * (WRAPS.length + WRAPS.length ** 2))
+    },
+    30_000,
+  )
+
+  it('these are all commands, in each kind of quotes, in each of them and in two of them', () => {
+    expect(QUOTED.length).toBe(3)
+    expect(COMMANDS.length * linesOf('ls').length).toBeGreaterThan(90_000)
+  })
 
   it('what sets where later ones go is told as that', () => {
     const lines = SETS.flatMap((bare) => QUOTED.flatMap((quoted) => WRAPS.map((wrap) => wrap(quoted(bare)))))
