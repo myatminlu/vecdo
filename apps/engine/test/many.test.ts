@@ -144,7 +144,10 @@ test('before tasks are deleted it is said what goes for good with each, and what
   // Archived, all but the ignored file is kept, and goes for good all the same when the task is deleted.
   await workspaces.archive(open.id, { losing: ['.env'] })
   expect(await lookAt(open)).toEqual({ ...opened, onlyHere: [] })
-  // Its branch was deleted by hand since: then its commits are nowhere else, and go with it.
+  // Its branch was set back by hand since, and is told once: the newest commit is nowhere else then.
+  git(project.path, 'branch', '--force', open.branch, `${open.branch}~1`)
+  expect(await lookAt(open)).toEqual({ ...opened, onlyHere: [], commits: 1, ...branchOf(open, 'stays', 1) })
+  // It was deleted: then all of its commits are nowhere else, and go with it.
   git(project.path, 'branch', '-D', open.branch)
   expect(await lookAt(open)).toEqual({ ...opened, onlyHere: [], commits: 2, branches: [] })
   await workspaces.restore(open.id)
@@ -178,6 +181,10 @@ test('commits that no branch has are told as lost, also of an archived task and 
   expect((await many.delete(tagged)).left).toMatchObject([{ for: 'changed' }])
   git(workspace.path, 'checkout', '--quiet', '-b', 'pages')
   const own = [...branchOf(workspace, 'goes').branches, { name: 'pages', becomes: 'stays', commits: 2 }]
+  expect(await lookAt(workspace)).toEqual({ ...NOTHING, branches: own })
+  await workspaces.archive(workspace.id)
+  expect(await lookAt(workspace)).toEqual({ ...NOTHING, branches: own })
+  await workspaces.restore(workspace.id)
   expect(await lookAt(workspace)).toEqual({ ...NOTHING, branches: own })
   git(workspace.path, 'checkout', '--quiet', '--detach')
   git(workspace.path, 'branch', '-D', 'pages')

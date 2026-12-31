@@ -504,6 +504,14 @@ async function putBack(path: string, branch: string, commit: string): Promise<vo
   }
 }
 
+/** The files of a commit of `save` for a folder that is on the one before it. No branch is changed or moved. */
+async function layOut(path: string, commit: string): Promise<void> {
+  await git(path, ['read-tree', '--reset', '-u', commit])
+  await writeLeftOut(path, commit)
+  // What was not committed then is not committed now.
+  await git(path, ['reset', '--quiet', '--', '.'])
+}
+
 /**
  * Writes what a commit of `save` has beyond the one before it where a sparse checkout leaves it out: git passes over it
  * without a word, and nothing would say that work of the task is not back.
@@ -577,18 +585,22 @@ export class Backups {
   }
 
   /**
-   * Keeps all branches, and the files of the folder as they are now, also the ones that were never committed. Returns
-   * the tree of the files. `whole`: see `currentTree`.
+   * Keeps all branches, which of them the folder is on, and its files as they are now, also the ones that were never
+   * committed. Returns the tree of the files. `whole`: see `currentTree`.
    */
   async save(kept: Kept, name: string, { whole = false }: { whole?: boolean } = {}): Promise<string> {
     const backup = await this.#repository(kept)
     const { path } = kept
     const tree = await currentTree(path, this.#indexOf(kept), { keep: kept.plain, whole })
-    // The copy before, as a second parent: git then sends the backup only what is new. Else it sent every file that the
-    // worktree does not track again each time, like all the videos an agent had made. Undo goes by the first parent.
-    const before = await this.#latest(kept, backup, path)
+    const [before, on] = await Promise.all([
+      // The copy before, as a second parent: git then sends the backup only what is new. Else it sent every file that the
+      // worktree does not track again each time, like all the videos an agent had made. Undo goes by the first parent.
+      this.#latest(kept, backup, path),
+      git(path, ['symbolic-ref', '--quiet', 'HEAD']).catch(() => NO_BRANCH),
+    ])
     const parents = ['-p', 'HEAD', ...(before ? ['-p', before] : [])]
-    const commit = await git(path, ['commit-tree', tree, ...parents, '-m', `Before ${name}`], US)
+    const words = ['-m', `Before ${name}`, '-m', `${STOOD_ON}${on}`]
+    const commit = await git(path, ['commit-tree', tree, ...parents, ...words], US)
     // The hooks of the project are for real pushes.
     const branches = '+refs/heads/*:refs/heads/*'
     await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(kept, name)}`, branches])
@@ -618,8 +630,11 @@ export class Backups {
     )
   }
 
-  /** Puts the branch and the files of the folder back to what `save` has kept under this name. */
-  async restore(kept: Kept, name: string): Promise<void> {
+  /**
+   * Puts the branch and the files of the folder back to what `save` has kept under this name. `there`: the folder is on
+   * the commit already that it was on then, wherever that is, and gets only the files.
+   */
+  async restore(kept: Kept, name: string, there = false): Promise<void> {
     const { path } = kept
     const backup = await this.#repository(kept)
     try {
@@ -636,7 +651,7 @@ export class Backups {
     )
     try {
       await tellToLook(path, unlooked, true)
-      await putBack(path, kept.branch, commit)
+      await (there ? layOut(path, commit) : putBack(path, kept.branch, commit))
     } finally {
       await leaveAlone(path, unlooked)
     }
@@ -647,6 +662,19 @@ export class Backups {
     const backup = join(this.#root, `${kept.backup}.git`)
     if (!existsSync(backup)) return null
     return git(backup, ['rev-parse', '--verify', '--quiet', `${refOf(kept, name)}^`]).catch(() => null)
+  }
+
+  /**
+   * The branch that the folder was on when `save` kept this name, `null` when it was on a commit without one, like after
+   * `git checkout --detach`. `undefined`: nobody knows it, like of what an older Vecdo kept.
+   */
+  async branchOf(kept: Kept, name: string): Promise<string | null | undefined> {
+    const backup = join(this.#root, `${kept.backup}.git`)
+    if (!existsSync(backup)) return undefined
+    const said = await git(backup, ['log', '-1', '--format=%b', refOf(kept, name), '--']).catch(() => '')
+    if (!said.startsWith(STOOD_ON)) return undefined
+    const on = said.slice(STOOD_ON.length)
+    return on.startsWith(BRANCHES) ? on.slice(BRANCHES.length) : null
   }
 
   /**
@@ -1953,6 +1981,11 @@ export class Backups {
 }
 
 const refOf = (kept: Kept, name: string) => `refs/vecdo/${kept.workspaceId}/${name}`
+
+/** How a commit of `save` says where the folder stood: on a branch, by its full name, or on none. */
+const STOOD_ON = 'The folder was on '
+const NO_BRANCH = 'no branch'
+const BRANCHES = 'refs/heads/'
 
 /** The refs of what commands took away, in the copy of a repository: `refs/vecdo/kept/<backup>/<n>`. */
 const KEPT_REFS = 'refs/vecdo/kept/'

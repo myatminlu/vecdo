@@ -1713,6 +1713,10 @@ export class Workspaces {
    * Brings an archived task back: each folder on its branch again, with what was not committed then. A branch that was
    * deleted meanwhile starts again where it was. One that has moved on stays as it is now, and what was not committed then
    * stays in the backups, so that nothing newer is lost.
+   *
+   * A folder that an agent had on another branch, or on a commit without one, comes back there with all that was in it:
+   * on the branch of the task that work would be missing. Where that branch has moved on, is gone or is in another folder
+   * by now, it is on the commit alone, and no branch is changed for it.
    */
   restore(id: string): Promise<Workspace> {
     return this.#oneByOne(id, () => this.#restore(id))
@@ -1732,18 +1736,19 @@ export class Workspaces {
         const source = this.#sourceOf(part)
         const kept = this.#keptGone(part)
         const then = await this.#backups.headOf(kept, ARCHIVED)
-        const now = await headOfBranch(source, part.branch)
+        const on = await this.#backups.branchOf(kept, ARCHIVED)
+        const elsewhere = then !== null && on !== undefined && on !== part.branch
+        const now = elsewhere ? then : await headOfBranch(source, part.branch)
         if (now === null && then === null) {
           throw new RequestError('not_found', `The branch ${part.branch} of "${workspace.name}" is gone`)
         }
-        if (now === null) {
-          await this.#backups.bring(kept, ARCHIVED, source)
-          await git(source, 'branch', part.branch, then as string)
-        }
+        if (now === null || elsewhere) await this.#backups.bring(kept, ARCHIVED, source)
+        if (now === null) await git(source, 'branch', part.branch, then as string)
         // Git still has the folder that is gone when the engine stopped right after it moved, and would not make it again.
         await this.#forgetFolder(part)
         await mkdir(dirname(part.path), { recursive: true })
-        await git(source, 'worktree', 'add', '--quiet', part.path, part.branch).catch((error: Error) => {
+        const place = elsewhere ? ['--detach', part.path, then] : [part.path, part.branch]
+        await git(source, 'worktree', 'add', '--quiet', ...place).catch((error: Error) => {
           throw new RequestError(
             'busy',
             /already (checked out|used by worktree)/.test(error.message)
@@ -1752,13 +1757,16 @@ export class Workspaces {
           )
         })
         if (then !== null && (now === null || now === then))
-          await this.#backups.restore(kept, ARCHIVED).catch(async (error) => {
+          await this.#backups.restore(kept, ARCHIVED, elsewhere).catch(async (error) => {
             // Else the next Restore would find the folder, and take a task for whole that has not all of its files.
             const aside = await setAside(part.path, () => {})
             await this.#forgetFolder(part, aside ? [aside] : [])
             if (aside) await removeAside([aside])
             throw error
           })
+        if (elsewhere && on && (await headOfBranch(source, on)) === then)
+          // Git refuses it when another folder has that branch by now.
+          await git(part.path, 'switch', '--quiet', '--no-guess', on).catch(() => {})
       })
     }
     const restored = this.#store.archiveWorkspace(id, null)
@@ -2171,9 +2179,13 @@ export class Workspaces {
       const becomes = await this.#branchAfter(part, own)
       branches.push({ name: part.branch, becomes, commits: await unmerged(source, [own], part.base) })
     }
+    if (head === null || head === own) return branches
     // An agent may have gone to a branch of its own in the folder, which nobody removes.
-    const other = head === null || head === own || !existsSync(part.path) ? null : await currentBranch(part.path)
-    if (other) branches.push({ name: other, becomes: 'stays', commits: await unmerged(source, [head], part.base) })
+    const name = existsSync(part.path)
+      ? await currentBranch(part.path)
+      : await this.#backups.branchOf(this.#keptGone(part), ARCHIVED)
+    const at = name && name !== part.branch ? await headOfBranch(source, name) : null
+    if (name && at) branches.push({ name, becomes: 'stays', commits: await unmerged(source, [at], part.base) })
     return branches
   }
 
