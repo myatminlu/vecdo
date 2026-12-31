@@ -2500,24 +2500,79 @@ export class Workspaces {
     return git(path, 'show', `${tree}:${file}`).catch(() => null)
   }
 
+  /** The commit on which a folder of the task was at that time, by its history now. `null` when it had none yet. */
+  async headAt(workspaceId: string, at: number, repository?: string | null): Promise<string | null> {
+    const { path } = this.#part(workspaceId, repository)
+    const before = new Date(wholeSecond(at)).toISOString()
+    return (await git(path, 'rev-list', '--max-count=1', `--before=${before}`, 'HEAD').catch(() => '')) || null
+  }
+
+  /**
+   * The commits that a folder of the task merged in since `head`, also in a merge that has conflicts still, as far as they
+   * are no work of its agent since that time: a server has them already, or they are older.
+   */
+  async mergedSince(workspaceId: string, head: string, since: number, repository?: string | null): Promise<string[]> {
+    const { path } = this.#part(workspaceId, repository)
+    const merges = await git(path, 'rev-list', '--first-parent', '--merges', '--parents', `${head}..HEAD`)
+    const open = await git(path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').catch(() => '')
+    const others = merges.split('\n').flatMap((line) => line.split(' ').slice(2))
+    const found: string[] = []
+    for (const commit of new Set([...others, open].filter(Boolean))) {
+      const own = await git(path, 'rev-list', '--max-count=1', '--timestamp', commit, '--not', '--remotes')
+      if (!own || Number(own.split(' ')[0]) * 1_000 <= wholeSecond(since)) found.push(commit)
+    }
+    return found
+  }
+
+  /**
+   * The lines with one of these texts in the files of these commits of a folder of the task. Git reads the texts as its
+   * input, so that a key is in no list of what runs on the computer.
+   */
+  async linesWith(
+    workspaceId: string,
+    commits: readonly string[],
+    texts: readonly string[],
+    repository?: string | null,
+  ): Promise<string[]> {
+    if (commits.length === 0) return []
+    const { path } = this.#part(workspaceId, repository)
+    // Whatever the settings of the user say, each line of the answer is just one of a file.
+    const plain = ['-I', '-h', '--no-line-number', '--no-column', '--no-color']
+    const args = ['grep', '--fixed-strings', ...plain, '-f', '-', ...commits]
+    const answer = await gitWith(path, args, texts.map((text) => `${text}\n`).join('')).catch(() => '')
+    return [...new Set(answer.split('\n'))]
+  }
+
   /**
    * What the commits since `head` that no server has yet wrote into the files that `paths` name, by file: the lines that a
-   * push takes along, also those that a later one of them took out again. Of the own folder of the task.
+   * push takes along, also those that a later one of them took out again.
    */
-  async committedSince(workspaceId: string, head: string, paths: readonly string[]): Promise<Map<string, string[]>> {
-    const { path } = this.#part(workspaceId)
+  async committedSince(
+    workspaceId: string,
+    head: string,
+    paths: readonly string[],
+    repository?: string | null,
+  ): Promise<Map<string, string[]>> {
+    const { path } = this.#part(workspaceId, repository)
     const plain = ['--no-show-signature', '--no-merges', '--format=', '--no-renames', '--no-ext-diff', '--no-textconv']
     const lines = ['--patch', '--unified=0', '--text', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
     const range = [`${head}..HEAD`, '--not', '--remotes', '--', ...paths]
     const patch = await git(path, '-c', 'core.quotePath=false', 'log', ...plain, ...lines, ...range)
     const added = new Map<string, string[]>()
-    let file: string[] | null = null
+    let file: string[] = []
+    // So many added lines of the part that is read still come, which may look like the name of a file themselves.
+    let rest = 0
     for (const line of patch.split('\n')) {
-      if (line.startsWith('+++ b/')) {
-        const name = line.slice('+++ b/'.length)
+      const part = rest === 0 ? /^@@ -\S+ \+\d+(?:,(\d+))? @@/.exec(line) : null
+      if (part) rest = Number(part[1] ?? 1)
+      else if (rest > 0 && line.startsWith('+')) {
+        file.push(line.slice(1))
+        rest--
+      } else if (rest === 0 && line.startsWith('+++ ')) {
+        const name = namedIn(line.slice('+++ '.length)).slice('b/'.length)
         file = added.get(name) ?? []
         added.set(name, file)
-      } else if (line.startsWith('+')) file?.push(line.slice(1))
+      }
     }
     return added
   }
@@ -3331,6 +3386,20 @@ async function scratchIn(path: string): Promise<string[]> {
   const ignored = missing.length > 0 ? await git(path, 'check-ignore', ...asFolders).catch(() => '') : ''
   const names = [...folders, ...ignored.split('\n')].filter(Boolean).map((folder) => folder.replace(/\/$/, ''))
   return [...new Set(names)].map((name) => join(path, name)).concat(PNPM_TEMPORARY.map((name) => join(path, name)))
+}
+
+/** The time of the last commit that is surely older than a time: of a commit git knows only the second. */
+const wholeSecond = (at: number) => (Math.floor(at / 1_000) - 1) * 1_000
+
+/** A path as a patch of git names it: one with a space ends with a tab, and one with signs of its own is in quotes. */
+function namedIn(said: string): string {
+  const name = said.replace(/\t$/, '')
+  if (!name.startsWith('"')) return name
+  try {
+    return JSON.parse(name) as string
+  } catch {
+    return name.slice(1, -1) // one with a sign that only git writes so
+  }
 }
 
 /**

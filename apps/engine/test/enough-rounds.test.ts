@@ -5,6 +5,7 @@ import { type AgentEvent, type ChatEvent, CONTINUE, ENDED_HERE } from '@vecdo/pr
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { DocsOffers } from '../src/docs-offer.ts'
 import { startEngine } from '../src/engine.ts'
 import { ENDS_AFTER, ENDS_NOW, ENOUGH_INSTRUCTIONS, FINISH_HERE, seriousLeft } from '../src/enough-words.ts'
 import { CHECKS_STOP } from '../src/instructions.ts'
@@ -472,6 +473,36 @@ test('what they write while Vecdo still reads whether they want more there goes 
   // It is checked and reviewed once that is done, and not for the question before it.
   expect(roles()).toEqual(['works', 'reviews', 'works', 'wants', 'works', 'wants', 'reads', 'reviews'])
   expect(await now()).not.toHaveProperty('enough')
+})
+
+test('what they write while Vecdo looks for keys in documents at the end is read in that turn', async () => {
+  const { opened, open } = gate()
+  let until = Promise.resolve()
+  const looks = vi.spyOn(DocsOffers.prototype, 'secretsIn').mockImplementation(async () => {
+    await until
+    return []
+  })
+  onTestFinished(() => looks.mockRestore())
+  const { told, roles, runs, events, writes, press, client, projectId } = await world(
+    {},
+    { reads: [says('no', 'They only ask.')] },
+  )
+  await client().request('project.docs', { id: projectId, docs: 'always' })
+  await writes('Write it')
+  await ended(events)
+  await press(true)
+  until = opened
+  const before = looks.mock.calls.length
+  await writes('What did you change?')
+  await vi.waitFor(() => expect(looks.mock.calls.length).toBeGreaterThan(before), PATIENTLY)
+  await writes('And why?')
+  await runs('reads')
+  open()
+  await ended(events, 2)
+  await settled()
+  expect(told.flatMap(({ role, text }) => (role === 'works' ? [text] : [])).at(-1)).toContain('And why?')
+  expect(roles().filter((role) => role === 'works')).toHaveLength(3)
+  expect(kinds(events).at(-1)).toBe('turn.finished')
 })
 
 test('"hold on" ends also what an agent only waits for, once it has answered them', async () => {

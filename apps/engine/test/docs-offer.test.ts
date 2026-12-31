@@ -29,8 +29,9 @@ import {
   newChat,
   temporaryFolder,
   temporaryRepository,
+  withServer,
 } from './helpers.ts'
-import { endsWith, says, settled } from './vecdo-bot-setup.ts'
+import { does as echoes, endsWith, says, settled, tool } from './vecdo-bot-setup.ts'
 
 // The documents that finished work leaves behind (docs-offer.ts): the user is asked once, under the last answer, and
 // nothing waits for it. The agents are pretended: each says in its status which documents it left behind, and the engine
@@ -69,7 +70,7 @@ async function world(
   {
     checks = [] as string[],
     reads = [] as string[],
-    prepare = (_repository: string) => {},
+    prepare = (_repository: string): unknown => null,
     others = [] as string[],
     /** Whether what they write to work that they stopped asks for work there. */
     wants = 'no' as 'yes' | 'no',
@@ -102,7 +103,10 @@ async function world(
             writeFileSync(join(input.cwd, name), text)
           }
           await does?.(input)
-          if (hangs) await stopped
+          if (hangs) {
+            await stopped
+            return yield { type: 'turn.failed', reason: 'other', message: 'Interrupted' }
+          }
           yield { type: 'text.delta', text: say }
           yield { type: 'turn.finished' }
         })(),
@@ -535,41 +539,185 @@ test('after a Stop the user hears of it, and what they let the agent write is ov
   expect((await shop.asks('Also in the other view.')).docs).toMatchObject({ files: ['docs/b.md'] })
 })
 
-test('no push takes one to a server, also not in a commit after which it was taken out', async () => {
-  const pushes: unknown[] = []
-  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
-  const push = async ({ cwd, permit }: TurnInput) => {
-    const branch = git(cwd, 'branch', '--show-current').toString().trim()
-    pushes.push(await permit(`git push origin ${branch}`))
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe', encoding: 'utf8' }).trim()
+const commits = (cwd: string, text: string, file = 'README.md') => {
+  mkdirSync(dirname(join(cwd, file)), { recursive: true })
+  writeFileSync(join(cwd, file), text)
+  git(cwd, 'add', '-A')
+  git(cwd, 'commit', '--quiet', '-m', 'Write it')
+}
+const pushOf = (cwd: string) => `git -C ${cwd} push origin ${git(cwd, 'branch', '--show-current')}`
+const WITH_KEY = `# Shop\n\nUse ${KEY}\n`
+const WITHOUT = '# Shop\n\nUse <your key>\n'
+const REFUSED = { allowed: false, message: expect.stringContaining('out of each commit that has it') }
+const GOES = expect.objectContaining({ allowed: true })
+
+/**
+ * The user lets an agent bring the documents up to date, which does this. Gives what it heard of each push. `keys`: what
+ * docs/keys.md of the project has already.
+ */
+async function writing(
+  does: (input: TurnInput, hears: (said: unknown) => void) => unknown,
+  { others = [] as string[], keys = '# Keys\n' } = {},
+) {
+  const heard: unknown[] = []
+  const it = { does: (input: TurnInput) => does(input, (said) => heard.push(said)), say: answer('Written.') }
+  const prepare = (repository: string) => {
+    mkdirSync(join(repository, 'docs'))
+    writeFileSync(join(repository, 'docs/keys.md'), keys)
+    withServer(repository)
   }
-  const commit = (cwd: string, text: string) => {
-    writeFileSync(join(cwd, 'README.md'), text)
-    git(cwd, 'commit', '--quiet', '-am', 'README')
-  }
-  const does = async (input: TurnInput) => {
-    commit(input.cwd, `# Shop\n\nUse ${KEY}\n`)
-    await push(input)
-    commit(input.cwd, '# Shop\n\nUse <your key>\n')
-    await push(input)
-    git(input.cwd, 'reset', '--quiet', '--soft', 'HEAD~2')
-    commit(input.cwd, '# Shop\n\nUse <your key>.\n')
-    await push(input)
-  }
-  const shop = await world([FEATURE, { does, say: answer('Written.') }], {
-    prepare: (repository) => {
-      const server = temporaryFolder()
-      execFileSync('git', ['init', '--quiet', '--bare', server], { stdio: 'pipe' })
-      git(repository, 'remote', 'add', 'origin', server)
-    },
-  })
+  const shop = await world([FEATURE, it], { prepare, others })
   await shop.asks('Export the orders as CSV.')
   await shop.replies('yes')
   await shop.over()
-  const refused = { allowed: false, message: expect.stringContaining('out of each commit that has it') }
-  expect(pushes).toEqual([refused, refused, expect.objectContaining({ allowed: true })])
-  expect(JSON.stringify(pushes)).not.toContain(KEY)
+  expect(JSON.stringify(heard)).not.toContain(KEY)
+  return { ...shop, heard }
+}
+
+test('no push takes one to a server, also not in a commit after which it was taken out', async () => {
+  const { heard, told } = await writing(async ({ cwd, permit }, hears) => {
+    commits(cwd, WITH_KEY)
+    hears(await permit(pushOf(cwd)))
+    commits(cwd, WITHOUT)
+    hears(await permit(pushOf(cwd)))
+    // A line that takes it out first is looked at before any of it has run, which its agent is told.
+    hears(await permit(`git reset --soft HEAD~2 && git commit -m README && ${pushOf(cwd)}`))
+    git(cwd, 'reset', '--quiet', '--soft', 'HEAD~2')
+    commits(cwd, WITHOUT)
+    hears(await permit(pushOf(cwd)))
+  })
+  const alone = expect.stringContaining('Do that in a command of its own and push after it')
+  expect(heard).toEqual([REFUSED, REFUSED, { allowed: false, message: alone }, GOES])
   // Nothing is left of it, so nobody is asked to take it out.
-  expect(shop.told).toHaveLength(2)
+  expect(told).toHaveLength(2)
+})
+
+test('nor does a push outside the guard, or one of another repository of the task', async () => {
+  const api = withServer()
+  let other = ''
+  const { heard } = await writing(
+    async (input, hears) => {
+      const { cwd, permit } = input
+      commits(cwd, WITH_KEY)
+      const wants = { command: pushOf(cwd), why: 'The guard lets nothing reach it.' }
+      let said = ''
+      for await (const event of echoes(tool('run_outside_guard', wants))(input, new Promise(() => {})))
+        if (event.type === 'text.delta') said += event.text
+      hears(said)
+      git(cwd, 'reset', '--quiet', '--hard', 'HEAD~1')
+      other =
+        git(api, 'worktree', 'list', '--porcelain')
+          .split('\n')
+          .findLast((line) => line.startsWith('worktree '))
+          ?.slice(9) ?? ''
+      commits(other, WITH_KEY)
+      commits(other, WITHOUT)
+      hears(await permit(pushOf(other)))
+      git(other, 'reset', '--quiet', '--soft', 'HEAD~2')
+      commits(other, WITHOUT)
+      hears(await permit(pushOf(other)))
+    },
+    { others: [api] },
+  )
+  expect(other).not.toBe(api)
+  expect(heard).toEqual([REFUSED.message, REFUSED, GOES])
+})
+
+test('in a project where they are always written, one from before a restart is no older one', async () => {
+  const heard: unknown[] = []
+  const pushes = async ({ cwd, permit }: TurnInput) => heard.push(await permit(pushOf(cwd)))
+  const first = {
+    ...LEAKS,
+    does: ({ cwd }: TurnInput) => git(cwd, 'commit', '--quiet', '-am', 'README'),
+    hangs: true,
+  } as const
+  const shop = await world([first, { does: pushes, say: answer('Pushed.') }, CLEANS], { prepare: withServer })
+  await shop.client().request('project.docs', { id: shop.projectId, docs: 'always' })
+  await shop.client().write({ ...shop.with(), id: randomUUID(), text: 'Say how to use it.' })
+  await vi.waitFor(() => expect(git(shop.cwd, 'show', 'HEAD:README.md')).toContain(KEY), { timeout: 20_000 })
+  await shop.restart()
+  await vi.waitFor(async () => expect((await shop.now()).status).toBe('finished'), { timeout: 30_000 })
+  expect(heard).toEqual([REFUSED])
+  expect(shop.told[2]?.text).toContain(TAKE_OUT)
+})
+
+test('what the repository or its server has already is no new one, wherever its text goes and whoever wrote it', async () => {
+  const theirs = join(temporaryFolder(), 'theirs')
+  const other = `sk-ant-api03-${'Zy8wV7'.repeat(8)}`
+  const does = async ({ cwd, permit }: TurnInput, hears: (said: unknown) => void) => {
+    // Another sentence around the same example, and then another document for it.
+    commits(cwd, `# Shop\n\nSet ${KEY} in the settings.\n`, 'docs/keys.md')
+    hears(await permit(pushOf(cwd)))
+    commits(cwd, '# Shop\n', 'docs/keys.md')
+    commits(cwd, `Set ${KEY} there.\n`, 'docs/setup.md')
+    hears(await permit(pushOf(cwd)))
+    // Somebody else wrote one in the same place meanwhile, so the merge has a conflict, and what it becomes is new.
+    git(cwd, 'push', '--quiet', 'origin', 'HEAD~3:refs/heads/main')
+    const as = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false']
+    git(cwd, 'clone', '--quiet', ...as, git(cwd, 'remote', 'get-url', 'origin'), theirs)
+    commits(theirs, `# Shop\n\nTheirs: ${other}\n`)
+    git(theirs, 'push', '--quiet', 'origin', 'main')
+    commits(cwd, '# Shop\n\nOurs\n')
+    git(cwd, 'fetch', '--quiet', 'origin')
+    expect(() => git(cwd, 'merge', '--quiet', 'origin/main')).toThrow()
+    writeFileSync(join(cwd, 'README.md'), `# Shop\n\nOurs, and theirs: ${other}\n`)
+    hears(await permit(pushOf(cwd)))
+    commits(cwd, `# Shop\n\nOurs, and theirs: ${other}\n`)
+    hears(await permit(pushOf(cwd)))
+  }
+  const { heard, told, notices } = await writing(does, { keys: WITH_KEY })
+  expect(heard).toEqual([GOES, GOES, GOES, GOES])
+  expect(told).toHaveLength(2)
+  expect(notices().filter((text) => text.includes(KEEPS))).toEqual([])
+})
+
+test('a password that is a plain word is only an old one where it stands as a password already', async () => {
+  const keys = '# Keys\n\nYou are welcome.\nDefault password: sunshine\n'
+  const { heard } = await writing(
+    async ({ cwd, permit }, hears) => {
+      commits(cwd, '# Shop\n\nOf staging, password: sunshine\n')
+      hears(await permit(pushOf(cwd)))
+      commits(cwd, keys.replace('sunshine', 'welcome'), 'docs/keys.md')
+      hears(await permit(pushOf(cwd)))
+    },
+    { keys },
+  )
+  expect(heard).toEqual([GOES, REFUSED])
+})
+
+test('a branch that its agent puts on such a commit, or merges it from, makes it no older one', async () => {
+  const { heard } = await writing(async ({ cwd, permit }, hears) => {
+    const own = git(cwd, 'branch', '--show-current')
+    commits(cwd, WITH_KEY)
+    git(cwd, 'branch', 'keep/before')
+    commits(cwd, WITHOUT)
+    hears(await permit(pushOf(cwd)))
+    git(cwd, 'reset', '--quiet', '--hard', 'HEAD~2')
+    git(cwd, 'switch', '--quiet', '-c', 'aside')
+    commits(cwd, WITH_KEY)
+    git(cwd, 'switch', '--quiet', own)
+    commits(cwd, 'Another one.\n', 'docs/a.md')
+    git(cwd, 'merge', '--quiet', '--no-edit', 'aside')
+    hears(await permit(pushOf(cwd)))
+    git(cwd, 'reset', '--quiet', '--hard', 'HEAD~1')
+    hears(await permit(pushOf(cwd)))
+  })
+  expect(heard).toEqual([REFUSED, REFUSED, GOES])
+})
+
+test('its agent is told in which documents it is, whatever signs their names have, and also where their text looks like one', async () => {
+  const names = ['My guide.md', 'docs/ခလုတ်.md', ...(process.platform === 'win32' ? [] : ['docs/a "b".md'])]
+  const { heard } = await writing(async ({ cwd, permit }, hears) => {
+    for (const name of names) commits(cwd, `++ b/other.md\nUse ${KEY}\n`, name)
+    for (const name of names) commits(cwd, WITHOUT, name)
+    hears(await permit(pushOf(cwd)))
+  })
+  expect(heard).toEqual([REFUSED])
+  const [said] = heard as { message: string }[]
+  for (const name of names) expect(said?.message).toContain(JSON.stringify(name))
+  expect(said?.message).not.toContain('other.md')
 })
 
 // ---- Beside the end of the work ----

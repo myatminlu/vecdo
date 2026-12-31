@@ -330,11 +330,12 @@ type Running = {
   rounds?: boolean
   /** What its agent fixes now is the last that the user wants of it, with the one more thing that they told it. */
   isLast?: boolean
-  /** What the turn has changed itself so far, once it is known what was there before. */
-  changed?: () => Promise<ChangedIn[] | null>
   /** Its agent has answered and only waits for its commands. */
   resting?: boolean
 }
+
+/** So many turns that were cut off one after the other are looked through for what their agents wrote. */
+const MOST_CUT_OFF = 20
 
 /** As many passwords and keys of what an agent writes in one go are kept as secrets of the task; see `#attempt`. */
 export const MOST_KEPT_AT_ONCE = 20
@@ -1247,7 +1248,7 @@ export class Runner {
         if (instead) return { allowed: false, message: instead.message }
         const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
-        const leaks = readOnly ? null : await this.#leaksInPush(turn, command, paths, folder, shell)
+        const leaks = readOnly ? null : await this.leaksInPush(turn, command, paths, folder, shell)
         if (leaks) return { allowed: false, message: leaks }
         return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded)
       },
@@ -2401,7 +2402,6 @@ export class Runner {
     // first: the checks and reviews that the pause stopped run again, and what the agent did before it is not left out.
     const trees = (await this.#sinceBegan(turn, running, workspaceId)) ?? own
     const changed = () => this.#changedIn(turn, workspaceId, trees)
-    if (!input.readOnly) running.changed = changed
     const ready = await this.#withKept(turn, running, prepared)
     const keepEnv = async () => {
       if (input.readOnly || this.#isBot(turn.chatId)) return
@@ -2434,7 +2434,7 @@ export class Runner {
     let offer: Found = null
     let hasDue = false
     /** Nobody has looked for keys in what its agent wrote last into them. */
-    let isUnseen = true
+    let isUnseen = !input.readOnly
     for (;;) {
       // What they wrote then opens it again, or not: only then the checks and the review begin, after that is done. Nor do
       // they for what its agent did besides an answer, when what they wrote to work that they had stopped only asks something.
@@ -2455,7 +2455,7 @@ export class Runner {
         }
       }
       // Also where the user had ended the work, and let its agent do only this.
-      if (finished() && (isChecked || this.#docs?.isDoing(turn.chatId))) {
+      if (finished() && !input.readOnly && (isChecked || this.#docs?.isDoing(turn.chatId))) {
         end = await this.#withoutSecretsInDocs(turn, running, ready)
         isUnseen = false
       }
@@ -2477,6 +2477,10 @@ export class Runner {
         // looked for once more after that, and from there on nothing waits until the turn has ended.
         await this.#decisions.settleEnv(turn)
         if (goesOn() && !isUnread()) offer = (await this.#docs?.finds(turn, changed, ready.readOnly)) ?? null
+        if (goesOn() && !isUnread() && isUnseen) {
+          this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
+          isUnseen = false
+        }
         if (goesOn() && !isUnread()) await this.#untilClosed(turn, running)
         if (!goesOn() || !isUnread()) break
         await keepEnv()
@@ -2493,7 +2497,7 @@ export class Runner {
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? ready.account.id)
       const session = this.#sessionOf(turn, account.family)
       const meanwhile = { account, session, text: writtenMeanwhile(texts), attachments: [] }
-      isUnseen = true
+      isUnseen = !input.readOnly
       end = await this.#agents(turn, running, { ...this.#now(turn, ready), ...meanwhile })
     }
     // What was cut off, or that the user ended, nobody may look at any more, also when it goes on one day.
@@ -2765,18 +2769,37 @@ export class Runner {
     return running.stoppedBy ?? end
   }
 
-  /** The documents in which the agent of a turn wrote something like a password or a key for the user, as it is now. */
+  /**
+   * The documents in which the agent of a turn wrote something like a password or a key for the user, as it is now. Also
+   * where it did that before a limit, a failure or a restart cut it off: it goes on with that here.
+   */
   async #secretsInDocs(turn: Turn): Promise<string[]> {
-    const changed = this.#running.get(turn.id)?.changed
-    return (changed && (await this.#docs?.secretsIn(turn, changed, this.#headBefore(turn)))) ?? []
+    if (!this.#docs?.isWriting(turn.chatId)) return []
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const first = this.#cutOffBefore(turn) ?? turn
+    const trees = await this.#workspaces.saved(workspaceId, first.id).catch(() => null)
+    return this.#docs.secretsIn(first, () => this.#changedIn(first, workspaceId, trees), this.#headBefore(first))
+  }
+
+  /** The first of the turns right before one that did not come to their end, one after the other. */
+  #cutOffBefore({ id, chatId }: Turn): Turn | null {
+    let first: Turn | null = null
+    for (const turn of this.#store.lastTurns(chatId, MOST_CUT_OFF, id)) {
+      if (turn.status === 'finished' || turn.status === 'stopped') break
+      first = turn
+    }
+    return first
   }
 
   #saySecretsInDocs(turn: Turn, found: readonly string[]): void {
     if (found.length > 0) this.#notice(turn, docsKeepSecret(docsNames(found)), true)
   }
 
-  /** What an agent hears in place of a push with which a password or a key in such a document would reach a server. */
-  async #leaksInPush(
+  /**
+   * What an agent hears in place of a push with which a password or a key in such a document would reach a server, also of
+   * one that it wants to run outside the guard. `null`: there is none.
+   */
+  async leaksInPush(
     turn: Turn,
     command: string,
     folders: string[],

@@ -13,7 +13,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { type DocsTold, docsWords } from './instructions.ts'
-import { hideSecrets } from './masking.ts'
+import { secretsOf } from './masking.ts'
 import { isInside, realPath } from './platform.ts'
 import type { Runner } from './runner.ts'
 import { isSecretPath } from './secret-paths.ts'
@@ -106,16 +106,18 @@ export type Due = Named & { why: 'always' | 'unasked' | 'led' }
 /** What the end of a turn does with the offer of its chat: a new one, the one from before, or none. */
 export type Found = Named | 'same' | null
 
+/** What they need of the folders of a task. */
+type Folders = Pick<
+  Workspaces,
+  'folders' | 'changes' | 'fileAt' | 'isIgnored' | 'headAt' | 'committedSince' | 'mergedSince' | 'linesWith'
+>
+
 export class DocsOffers {
   readonly #store: Store
-  readonly #workspaces: Pick<Workspaces, 'folders' | 'changes' | 'fileAt' | 'committedSince' | 'isIgnored'>
+  readonly #workspaces: Folders
   readonly #runner: Pick<Runner, 'start'>
 
-  constructor(parts: {
-    store: Store
-    workspaces: Pick<Workspaces, 'folders' | 'changes' | 'fileAt' | 'committedSince' | 'isIgnored'>
-    runner: Pick<Runner, 'start'>
-  }) {
+  constructor(parts: { store: Store; workspaces: Folders; runner: Pick<Runner, 'start'> }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
@@ -187,27 +189,46 @@ export class DocsOffers {
   }
 
   /**
-   * The documents in which a turn wrote something that looks like a password or a key, as the user reads their names. Only
-   * where its agent writes them without asking what. Also in a commit since `head`, the one that the turn began with,
-   * because a push takes along what a later commit took out again.
+   * The documents in which a turn wrote something that looks like a password or a key, as the user reads their names, for
+   * a chat that writes them without asking what (`isWriting`). Also in a commit since `head`, the one with which its own
+   * folder began then, because a push takes along what a later commit took out again.
+   *
+   * What stood there before is no new one: in the document itself, in the repository, like an example that only moved to
+   * another document, or in what was merged in. Else nobody could push there any more because of one that all have already.
    */
-  async secretsIn({ chatId }: Turn, changed: Changed, head: string | null): Promise<string[]> {
-    if (!this.isWriting(chatId)) return []
+  async secretsIn({ chatId, createdAt }: Turn, changed: Changed, head: string | null): Promise<string[]> {
     const { workspaceId } = this.#store.getChat(chatId)
+    const git = this.#workspaces
+    const changes = (await changed()) ?? []
     const found = new Set<string>()
-    for (const { folder, from, to, files } of (await changed()) ?? []) {
-      for (const file of files.filter(isDocument)) {
-        const read = (tree: string) => this.#workspaces.fileAt(workspaceId, tree, file, folder.repository)
-        const [before, now] = await Promise.all([read(from), read(to)])
-        if (hasSecret((now ?? '').split('\n'), before)) found.add(fileIn(folder, file))
+    for (const folder of git.folders(workspaceId)) {
+      const { repository } = folder
+      const change = changes.find((one) => sameFolder(one.folder, folder))
+      // Where git cannot tell, like in a folder without commits, only the files count.
+      const before = repository === null ? head : await git.headAt(workspaceId, createdAt, repository)
+      const read = (tree: string, file: string) => git.fileAt(workspaceId, tree, file, repository)
+      const commits = async () => {
+        if (!before) return []
+        return [before, ...(await git.mergedSince(workspaceId, before, createdAt, repository).catch(() => []))]
       }
-    }
-    // Where git cannot tell, like in a folder without commits, only the files count.
-    const committed = head
-      ? await this.#workspaces.committedSince(workspaceId, head, DOCUMENTS).catch(() => null)
-      : null
-    for (const [file, lines] of committed ?? []) {
-      if (hasSecret(lines, await this.#workspaces.fileAt(workspaceId, head ?? '', file))) found.add(file)
+      let known: Promise<string[]> | null = null
+      const hasNew = async (text: string | null, was: string | null = null) => {
+        const values = [...new Set(secretsOf(text ?? ''))].filter((value) => !hasSecret(was ?? '', value))
+        if (values.length === 0) return false
+        known ??= commits()
+        // Git looks for each line by itself, so of a key with several lines the longest stands for all.
+        const parts = values.map(longestLine)
+        const lines = await git.linesWith(workspaceId, await known, parts, repository)
+        const isRead = lines.filter(({ length }) => length <= LONGEST_LINE)
+        return parts.some((part) => !isRead.some((line) => hasSecret(line, part)))
+      }
+      for (const file of change?.files.filter(isDocument) ?? []) {
+        const [was, now] = await Promise.all([read(change?.from ?? '', file), read(change?.to ?? '', file)])
+        if (await hasNew(now, was)) found.add(fileIn(folder, file))
+      }
+      if (!before) continue
+      const committed = await git.committedSince(workspaceId, before, DOCUMENTS, repository).catch(() => [])
+      for (const [file, lines] of committed) if (await hasNew(lines.join('\n'))) found.add(fileIn(folder, file))
     }
     return [...found]
   }
@@ -292,11 +313,17 @@ export class DocsOffers {
   }
 }
 
-/** Whether something in these lines looks like a password or a key, without those that the file had `before`. */
-function hasSecret(lines: readonly string[], before: string | null): boolean {
-  const known = new Set((before ?? '').split('\n'))
-  return hideSecrets(lines.filter((line) => !known.has(line)).join('\n')).kinds.length > 0
-}
+/** A word without a digit or a sign in it, which many a text has that says nothing of a password. */
+const PLAIN_WORD = /^[^\p{L}\p{N}]*[\p{L}\p{M}]+[^\p{L}\p{N}]*$/u
+/** What is longer is no line that somebody reads, like of a page that a build made. */
+const LONGEST_LINE = 2_000
+
+/** Whether a text has this password or key already: of one like "welcome" not only the word, but as a password there too. */
+const hasSecret = (text: string, value: string): boolean =>
+  text.includes(value) && (!PLAIN_WORD.test(value) || secretsOf(text).includes(value))
+
+const longestLine = (text: string): string =>
+  text.split(/\r?\n/).reduce((one, other) => (other.length > one.length ? other : one))
 
 /**
  * Where a document is that an agent named: in a folder of its task, by its path from there, by its whole path, or with the

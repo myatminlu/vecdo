@@ -1568,7 +1568,7 @@ export const docsHaveSecret = (files: readonly string[]): string =>
 
 /** For an agent that wants to push such a text: once a server has it, taking it out helps nobody any more. */
 export const docsBeforePush = (files: readonly string[]): string =>
-  `This is from Vecdo, the app, not from the user. This did not run, because a push would take what you wrote into ${quotedFiles(files)} to a server, and that has something in it, or a commit of it has, that looks like a password, a key or a token. ${NO_SECRET} Then push it.`
+  `This is from Vecdo, the app, not from the user. This did not run, because a push would take what you wrote into ${quotedFiles(files)} to a server, and that has something in it, or a commit of it has, that looks like a password, a key or a token. ${NO_SECRET} Do that in a command of its own and push after it: Vecdo looks before a line runs, so one that does both does not run either.`
 
 /** The same in the chat. */
 export const docsHadSecret = (names: string): string =>

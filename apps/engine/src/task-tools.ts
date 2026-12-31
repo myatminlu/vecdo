@@ -1312,6 +1312,8 @@ export class TaskTools {
     if (instead?.shown) return instead.message
     if (instead) throw new Refused(instead.message)
     const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)
+    const leaks = await this.#runner.leaksInPush(caller.turn, command, folders, path, shell)
+    if (leaks) throw new Refused(leaks)
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
