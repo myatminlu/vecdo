@@ -23,20 +23,6 @@
   composes: chevronOpen from "./WakeLine.module.css";
 }
 
-.still {
-  composes: meta from "../type.module.css";
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--status-waiting);
-  font-variant-numeric: tabular-nums;
-}
-
-.still[data-is="problem"] {
-  color: var(--status-danger);
-}
-
 /* Right above the words of its answer. */
 .about {
   display: flex;

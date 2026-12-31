@@ -2,18 +2,14 @@ import { type Woke, wokeLine, wokeTaskLine } from '@vecdo/protocol'
 import { type ReactNode, useContext } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import { Icon } from '../parts/parts.tsx'
-import { TaskMark } from '../parts/TaskMark.tsx'
-import { TaskNames, type Told } from '../parts/TaskNames.tsx'
-import type { MarkIs } from '../parts/task-marks.ts'
-import { Names } from '../state/named-tasks.ts'
+import { OpenMarks, TaskNames, type Told } from '../parts/TaskNames.tsx'
+import { Names, openOf } from '../state/named-tasks.ts'
 import type { Block } from './transcript.ts'
 import styles from './WakeFold.module.css'
 import { LINK_AT_END, VecdoMark } from './WakeLine.tsx'
 import { type Lead, quietWords, stretchOf, type Wake } from './wakes.ts'
 
 type Draw = (step: Block) => ReactNode
-
-const COLOURS = { colour: 'var(--status-running)', done: 'var(--status-done)' }
 
 /** Each task once, as it was called when Vecdo told of it. */
 export const toldOf = ({ tasks }: Woke): Told[] => [
@@ -43,9 +39,6 @@ export function QuietWakes({
   const here = useContext(Names)
   const [first, last] = [wakes[0], wakes.at(-1)]
   if (!first || !last) return null
-  const marks = tasks.flatMap((id) => here?.tasks[id]?.is ?? [])
-  const stopped = marks.filter((is) => is === 'problem').length
-  const needs = marks.filter((is) => is === 'needs' || is === 'asks').length
   const words = quietWords(wakes.length)
   const when = stretchOf(first.at, last.at)
   return (
@@ -53,14 +46,7 @@ export function QuietWakes({
       <button type="button" className={styles.line} aria-expanded={open} data-shows onClick={() => onOpen(!open)}>
         <VecdoMark />
         <span className={styles.words}>{words}</span>
-        {stopped > 0 && <Still is="problem" count={stopped} says={`${stopped} stopped by a problem`} />}
-        {needs > 0 && (
-          <Still
-            is={marks.includes('needs') ? 'needs' : 'asks'}
-            count={needs}
-            says={`${needs} ${needs === 1 ? 'needs' : 'need'} you`}
-          />
-        )}
+        {here && <OpenMarks open={openOf(here, tasks)} />}
         <Chevron open={open} />
         <span className={styles.time}>{when}</span>
       </button>
@@ -68,14 +54,6 @@ export function QuietWakes({
     </div>
   )
 }
-
-/** How many of its tasks still stand so, by the mark alone. */
-const Still = ({ is, count, says }: { is: MarkIs; count: number; says: string }) => (
-  <span className={styles.still} data-is={is} role="img" aria-label={says} title={says}>
-    <TaskMark is={is} {...COLOURS} says="" />
-    {count}
-  </span>
-)
 
 /**
  * Above an answer that Vecdo woke its bot for: the names of the tasks that it is about, and when. The arrow shows what
@@ -138,12 +116,7 @@ const WakeRows = ({ wakes, draw }: { wakes: readonly Wake[]; draw: Draw }) => (
               <span className={styles.what}>{wokeTaskLine(task).replace(LINK_AT_END, '')}</span>
             </div>
           ))}
-          {(woke.waited ?? []).map((what) => (
-            <span key={what} className={styles.what}>
-              {what}
-            </span>
-          ))}
-          {woke.tasks.length + (woke.waited?.length ?? 0) === 0 && (
+          {woke.tasks.length === 0 && (
             <span className={styles.what}>{woke.heartbeat ? 'A look at the open work' : 'Its tasks had news'}</span>
           )}
           {steps.map(draw)}

@@ -107,6 +107,27 @@ export function useNamedTasks({ projects, workspaces, chats }: Known): NamedTask
 /** The names of a chat that shows them, and what a press on one does. `null`: it shows none, like the chat of a task. */
 export const Names = createContext<(NamedTasks & { open: (workspaceId: string) => void }) | null>(null)
 
+const NEEDS: ReadonlySet<MarkIs> = new Set(['needs', 'asks'])
+
+/** Whether a problem stopped it or it needs the user now: as long as that is so, nothing that tells of it hides it. */
+export const isOpen = (task: NamedTask | undefined): boolean =>
+  task !== undefined && (task.is === 'problem' || NEEDS.has(task.is))
+
+/** How many of these tasks a problem stopped and how many need the user now, for where their names do not show. */
+export function openOf(
+  { tasks }: Pick<NamedTasks, 'tasks'>,
+  ids: readonly string[],
+): { is: MarkIs; count: number; says: string }[] {
+  const marks = ids.flatMap((id) => tasks[id]?.is ?? [])
+  const stopped = marks.filter((is) => is === 'problem').length
+  const needs = marks.filter((is) => NEEDS.has(is)).length
+  const which: MarkIs = marks.includes('needs') ? 'needs' : 'asks'
+  return [
+    ...(stopped > 0 ? [{ is: 'problem' as const, count: stopped, says: `${stopped} stopped by a problem` }] : []),
+    ...(needs > 0 ? [{ is: which, count: needs, says: `${needs} ${needs === 1 ? 'needs' : 'need'} you` }] : []),
+  ]
+}
+
 /** The tasks that made the pull requests at these addresses, each once, in their order. */
 export function tasksAt({ pulls }: Pick<NamedTasks, 'pulls'>, urls: readonly string[]): string[] {
   const found = urls.flatMap((url) => {

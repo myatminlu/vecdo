@@ -37,20 +37,24 @@ export interface Lead {
 
 /**
  * The news of a task that may be folded, because how the task stands says it as long as it is so. Of any other, like a
- * branch that is red after a merge, or one of an engine to come, nothing else in the window would tell.
+ * branch that is red after a merge, two tasks that write to each other on and on, or one of an engine to come, nothing
+ * else in the window would tell.
  */
 const FOLDS: ReadonlySet<string> = new Set([
   ...['task.finished', 'task.asks', 'task.left', 'task.failed', 'task.waits', 'task.stuck', 'task.unsolved'],
-  ...['task.round', 'task.handed', 'task.managed', 'task.open', 'pull.red', 'pull.green'],
+  ...['task.handed', 'task.managed', 'task.open', 'pull.red', 'pull.green'],
 ])
 
 type WakeBlock = Extract<Block, { type: 'user' }> & { woke: Woke }
 
 const isWake = (block: Shown | undefined): block is WakeBlock => block?.type === 'user' && block.woke !== undefined
 
-/** That the user handed something over, or that nothing ran for a while, is told by itself. */
-const mayFold = ({ tasks, away, everything, projects = [] }: Woke): boolean =>
-  !away && !everything && projects.length === 0 && tasks.every(({ kind }) => FOLDS.has(kind))
+/**
+ * That the user handed something over, that nothing ran for a while, and what the bot waited for, like a pull request that
+ * was closed, is told by itself: no task has it on its mark.
+ */
+const mayFold = ({ tasks, away, everything, projects = [], waited = [] }: Woke): boolean =>
+  !away && !everything && projects.length + waited.length === 0 && tasks.every(({ kind }) => FOLDS.has(kind))
 
 /** Steps with nothing in them that the user has to see: none failed, was refused or is still under way. */
 function isQuiet(block: Shown | undefined): block is Step {
@@ -124,8 +128,9 @@ export function withWakesFolded(blocks: readonly Shown[]): { shown: Folded[]; le
 
 /** How many of the last blocks of a chat are news: what stands behind the line of its quiet wake-ups is none. */
 export function freshSince(blocks: readonly Block[], seen: string | undefined): number {
-  const later = blocks.slice(blocks.findLastIndex(({ key }) => key === seen) + 1)
-  return withWakesFolded(later).shown.filter(({ type }) => type !== 'quiet').length
+  // All of it is folded first: the last one that they saw can stand in the middle of a wake-up that is folded by now.
+  const later = new Set(blocks.slice(blocks.findLastIndex(({ key }) => key === seen) + 1).map(({ key }) => key))
+  return withWakesFolded(blocks).shown.filter(({ type, key }) => type !== 'quiet' && later.has(key)).length
 }
 
 /** What the line of quiet wake-ups says. */

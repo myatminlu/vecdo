@@ -49,10 +49,28 @@
 
 .more {
   composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding: 0 2px;
   border: none;
   background: transparent;
   font-variant-numeric: tabular-nums;
+}
+
+/* What is wrong with tasks whose names do not show here. */
+.open {
+  composes: meta from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--status-waiting);
+  font-variant-numeric: tabular-nums;
+}
+
+.open[data-is="problem"] {
+  color: var(--status-danger);
 }
 
 .name:focus-visible,

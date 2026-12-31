@@ -93,7 +93,10 @@ test('what failed, was refused, goes on or tells of something that nothing else 
     ['it was stopped', { woke, ends: { type: 'turn.stopped', by: 'user' } as TurnEvent }],
     ['it still works', { woke, does: read(), ends: null }],
     ['a branch is red after a merge', { woke: { tasks: [news('a', 'main.red', 'main of shop')] } }],
+    ['two tasks write to each other on and on', { woke: { tasks: [news('a', 'task.round')] } }],
     ['news of an engine to come', { woke: { tasks: [news('a', 'task.sings')] } }],
+    ['what it waited for has come', { woke: { waited: ['PR #5 was closed without merging'] } }],
+    ['the same beside a task', { woke: { tasks, waited: ['Not yet: the release'] } }],
     ['everything was handed over', { woke: { tasks, everything: true } }],
     ['a project was handed over', { woke: { tasks, projects: ['Shop'] } }],
     ['nothing ran for a while', { woke: { tasks, away: { from: 0, to: 1, why: 'slept', limits: [], wentOn: 0 } } }],
@@ -140,6 +143,14 @@ test('what is new since the user went up does not count the times that there was
   const seen = blocks[2]?.key
   expect(freshSince(blocks.slice(0, 5), seen)).toBe(0)
   expect(freshSince(blocks, seen)).toBe(3)
+  // The user went up while the bot was at one of these: the rest of that is no news either, but what it says then is.
+  const untilThen = (does: TurnEvent[]) =>
+    transcript(chatOf([{ woke: { tasks: [news('a')] }, does: [...read(), ...does] }]))
+  expect(untilThen([]).map((_, n, all) => freshSince(all, all[n]?.key))).toEqual([0, 0, 0])
+  const [woken] = untilThen([])
+  expect(freshSince(untilThen([says('It is done.')]), woken?.key)).toBe(2)
+  // Before anything was seen all of it is new, but what is folded.
+  expect(freshSince(untilThen([]), undefined)).toBe(0)
 })
 
 // ---- In the whole window ----
@@ -238,6 +249,48 @@ test('above an answer stands one line of names: of its first passage, else of th
     ['Colours', '7:00 am', 'Icons'],
     ['Icons', '7:15 am', 'Icons', 'Colours'],
   ])
+})
+
+test('a task that a problem stopped or that needs the user stands above the answer, whatever that is about', async () => {
+  const url = 'https://github.com/acme/shop/pull/2'
+  const pulls = [{ number: 2, url, title: 'x', is: 'green' as const, at: SEVEN }]
+  const { chat, engine } = await window(
+    [
+      {
+        woke: { tasks: [news('a', 'task.failed'), news('b'), news('c', 'task.asks'), news('d')] },
+        does: [says(`See ${url}.`)],
+      },
+    ],
+    [
+      ...[task('a', 'Search', 'problem'), task('b', 'Colours', 'done', { pulls })],
+      ...[task('c', 'Prices', 'needs', { status: 'waiting' }), task('d', 'Icons')],
+    ],
+  )
+  const names = () =>
+    [...chat().querySelectorAll('[data-said] button[title*="shop"]')].map((one) => one.getAttribute('aria-label'))
+  expect(names()).toEqual(['Colours. shop. Done', 'Search. shop. Stopped by a problem', 'Prices. shop. Needs you now'])
+  // Once that is over only the task of the answer is left.
+  engine.chat('a', { state: stands('works', { at: SEVEN }) })
+  engine.chat('c', { status: 'finished', state: stands('done', { at: SEVEN }) })
+  await settle()
+  expect(names()).toEqual(['Colours. shop. Done'])
+})
+
+test('of many names the first show, and beside how many more there are stands what is wrong with these', async () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+  const state = { d: 'problem', e: 'needs', f: 'problem' } as Record<string, 'problem' | 'needs'>
+  const { chat, button, press, marks } = await window(
+    [{ woke: { tasks: ids.map((id) => news(id)) }, does: [says('All of these moved.')] }],
+    ids.map((id) => task(id, `Task ${id}`, state[id] ?? 'done')),
+  )
+  const names = () => chat().querySelectorAll('[data-said] button[title*="shop"]').length
+  const more = button('Show 3 more tasks')
+  expect(names()).toBe(3)
+  expect([more.textContent, marks(more)]).toEqual(['+321', ['2 stopped by a problem', '1 needs you']])
+  // Who hears the screen hears it with the button.
+  expect(more.getAttribute('aria-label')).toBe('Show 3 more tasks, 2 stopped by a problem, 1 needs you')
+  await press(more)
+  expect(names()).toBe(6)
 })
 
 test('two tasks of the same name are told apart, and a passage has the names of whose pull requests it links to', async () => {
