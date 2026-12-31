@@ -109,7 +109,7 @@ type Asking =
   | { kind: 'jobs'; chatIds: string[] | null; tasks: PauseLook[] }
   /** The internet is not there. */
   | { kind: 'offline'; id: string; chatIds: string[] | null; keys?: boolean }
-  /** Tasks that work with an API key, which costs money. */
+  /** Tasks that work with an API key that has no budget for a month. */
   | { kind: 'keys'; id: string; chatIds: string[] | null; tasks: Resumed['keys'] }
 
 export interface Pausing {
@@ -349,7 +349,8 @@ export function usePause({
               },
             })}
       >
-        An API key costs money for what the agent uses. Its budget and the cap of the task still count.
+        An API key costs money for what the agent uses. With a monthly budget, in Settings › Accounts, Vecdo does not
+        ask this.
         <ul className={styles.jobs}>
           {withKeys.map(({ chatId, title, account }) => (
             <li key={chatId}>

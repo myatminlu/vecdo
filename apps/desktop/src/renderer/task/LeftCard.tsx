@@ -89,9 +89,8 @@ const answerWords = (answer: string) => (answer === SKIPPED ? 'Skipped' : `Answe
 
 /**
  * What only the user can decide or do, in the chat, open at once and never folded. What the Decider leaves to them, or
- * what the agent left to them in its status, which is mostly optional, shows one thing at a time with a dot for each,
- * and is answered in the card like a question of an agent, as the owner asked on 2026-12-10; a note that asks them to
- * act shows its words.
+ * what the agent asks them in its status, shows one thing at a time with a dot for each, and is answered in the card like
+ * a question of an agent, as the owner asked on 2026-12-10; a note that asks them to act shows its words.
  */
 export const LeftCard = memo(function LeftCard({
   id,
@@ -117,7 +116,7 @@ export const LeftCard = memo(function LeftCard({
   open: boolean
   /** What the user answered to its question. */
   answered: string | null
-  /** Who left the things: the Decider, or the agent in its status, whose points are optional. */
+  /** Who left the things: the Decider, or the agent in its status. */
   source?: CardSource
   /** The Decider left its things again at the end of a later turn, in a card below, which asks them now. */
   again?: boolean
@@ -191,7 +190,7 @@ function Head({ source, children }: { source: CardSource | null; children?: Reac
       )}
       {source === 'agent' && (
         <span className={styles.from} data-copy="skip">
-          The agent · Optional
+          The agent
         </span>
       )}
       {children}

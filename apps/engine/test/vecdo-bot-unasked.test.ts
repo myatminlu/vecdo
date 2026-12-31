@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { DECIDE_YOURSELF } from '../src/instructions.ts'
-import { textOf } from './helpers.ts'
+import { textOf, withoutBudget } from './helpers.ts'
 import {
   atLimit,
   does,
@@ -195,19 +195,16 @@ test('what is handed over while the bot works is looked at by its next turn, not
   expect(await log('chose')).toEqual([])
 })
 
-test('a task that may spend nothing more with its key waits for the user, who did not say that it may not', async () => {
+test('a task whose key has no budget waits for the user, who did not say that it may spend nothing', async () => {
   const world = await unasked()
-  const { task, client, decisions, has, answer } = world
-  const key = randomUUID()
-  await client().request('account.add', {
-    ...{ id: key, family: 'claude', label: 'Key', home: null },
-    key: { secret: 'sk-test-1234567890', budget: 5 },
-  })
+  const { task, client, decisions, has, answer, restart, data } = world
+  const key = await world.key('Key')
+  await restart(() => withoutBudget(data))
   const paid = await task('Paid')
   const start = { chatId: paid.id, accountId: key, model: 'sonnet', text: 'Hello' }
   await client().request('turn.start', { id: randomUUID(), ...start })
   await has('Paid', 'paused')
-  const why = expect.stringContaining('only you decide how much more it may spend')
+  const why = expect.stringContaining('has no budget for a month, so only you decide how much it may spend')
   expect(await lastOf(world, paid.id)).toMatchObject({ type: 'turn.paused', by: 'user', why })
   expect(await listOf(world)).toMatchObject([{ category: 'spend', name: 'Paid', times: 1 }])
   expect(await decisions()).toEqual([])

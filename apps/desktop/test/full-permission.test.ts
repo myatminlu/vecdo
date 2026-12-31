@@ -508,14 +508,13 @@ test('the first launch has it chosen with the risk under it, and starts only wit
 })
 
 test('the sidebar counts what is set aside beside what waits, in as little room as there is', () => {
-  const count = (waiting: number, left: number, aside: number) => boxCount({ waiting, left, aside })
-  expect(count(0, 0, 0)).toBe('0')
-  expect(count(2, 0, 0)).toBe('2')
-  expect(count(0, 3, 0)).toBe('0 · 3 left')
+  const count = (waiting: number, aside: number) => boxCount({ waiting, aside })
+  expect(count(0, 0)).toBe('0')
+  expect(count(2, 0)).toBe('2')
   // Nothing waits: a 0 beside it would only take the room of its words.
-  expect(count(0, 0, 4)).toBe('4 set aside')
-  expect(count(2, 0, 4)).toBe('2 · 4 aside')
-  expect(count(2, 3, 4)).toBe('2 · 3 left · 4 aside')
+  expect(count(0, 4)).toBe('4 set aside')
+  expect(count(2, 4)).toBe('2 · 4 aside')
+  expect(count(35, 4)).toBe('35 · 4 aside')
 })
 
 test('no words say that agents ask where they do not, or that a guard holds them where none does', () => {

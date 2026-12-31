@@ -1,0 +1,61 @@
+/* The budget of an API key, changed right where it stands: the field with its buttons, and under it what it means now. */
+.budget {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-window);
+}
+
+.field:focus-within {
+  border-color: var(--line-focus);
+}
+
+.digits {
+  composes: uiMedium main from "../type.module.css";
+  width: 60px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.quiet {
+  composes: ui quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.buttons {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.means {
+  composes: meta quiet from "../type.module.css";
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+}

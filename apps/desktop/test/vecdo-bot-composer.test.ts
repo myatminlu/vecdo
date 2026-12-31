@@ -128,6 +128,28 @@ test('"@" lists projects, accounts and tasks by group, with the provider and why
   expect(new Set(rows.map(rowKey)).size).toBe(rows.length)
 })
 
+test('"@" has an API key as one of its tasks can start on it: ticked, with room in its budget, and not paused', () => {
+  const all = world()
+  const [ticked, none, used, paused, other] = [
+    account('Work key', { kind: 'key', budget: 20, spent: 7.6, info: null }),
+    account('Old key', { kind: 'key', budget: null, spent: 3, info: null }),
+    account('Shop key', { kind: 'key', budget: 5, spent: 5, info: null }),
+    account('Night key', { kind: 'key', budget: 5, spent: 0, info: null, pause: { from: 1, until: null } }),
+    account('Other key', { kind: 'key', budget: 50, spent: 0, info: null }),
+  ]
+  const accounts = [ticked, none, used, paused, other]
+  const rules = { ...all.rules, keys: [ticked.id, none.id, used.id, paused.id] }
+  const rows = rowsOf({ ...all, rules, data: { ...all.data, accounts } }, '@', 'key')
+  const of = ({ id }: Account) => rows.find(({ ref }) => ref?.id === id)
+  expect(of(ticked)).toMatchObject({ detail: 'Claude · API key · $12.40 of $20 left this month', closed: false })
+  expect(of(none)).toMatchObject({ detail: 'Claude · API key · No monthly budget', closed: true })
+  expect(of(used)?.detail).toMatch(/^Claude · API key · \$0 of \$5 left this month · Used up until 1 \w+$/)
+  expect(of(used)?.closed).toBe(true)
+  expect(of(paused)).toMatchObject({ detail: 'Claude · API key · $5 of $5 left this month · Paused', closed: true })
+  expect(of(other)).toMatchObject({ closed: true })
+  expect(of(other)?.detail).toContain('not ticked in Settings › Vecdo Bot')
+})
+
 test('names with spaces, Burmese and a provider are found, and a sentence after a name finds nothing', () => {
   const all = world()
   const found = (words: string) => rowsOf(all, '@', words).map(({ chip, name }) => chip ?? name)
@@ -274,7 +296,10 @@ test('each account and model that the bot itself cannot use says why, in a few w
   const all = world()
   const { own } = botPicker({ bot: all.bot, accounts: all.data.accounts, settings: all.settings }, () => {})
   const why = (one: Account) => own.notAccount(one)
-  expect(why(all.key)).toEqual({ short: 'Never a key', long: 'Vecdo Bot never uses an API key.' })
+  expect(why(all.key)).toEqual({
+    short: 'Never a key',
+    long: 'Vecdo Bot itself never works on an API key. Its tasks can use one that you tick in Settings › Vecdo Bot.',
+  })
   expect(why(all.codex)).toMatchObject({ short: 'Claude only', long: expect.stringContaining('tasks can use Codex.') })
   expect(why(all.claude)).toMatchObject({
     short: 'Not ticked for the bot',

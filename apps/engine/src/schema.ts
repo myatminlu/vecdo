@@ -4,6 +4,7 @@ import type {
   Attachment,
   AuthorityClass,
   AutomationTrigger,
+  BudgetTold,
   CardWords,
   Check,
   CiCommand,
@@ -84,6 +85,7 @@ const PASSED_BY = [
   'kept',
   'here',
   'green',
+  'budget',
 ] as const
 
 /** One row per setting that was changed. */
@@ -101,6 +103,8 @@ export const accounts = sqliteTable('account', {
     .notNull()
     .default('login'),
   budget: real(),
+  /** What was told of that budget last, see `Account.budgetTold`. */
+  budgetTold: text('budget_told', { mode: 'json' }).$type<BudgetTold>(),
   /** The last 4 letters of an API key. The key itself is in the keychain. */
   keyHint: text('key_hint'),
   createdAt: integer('created_at').notNull(),
@@ -491,7 +495,9 @@ export const passed = sqliteTable(
  * long, so they do not say all of it. By both the engine tells what the user let its task do from their list (let-do.ts),
  * and Vecdo Bot allows nothing that is cut. `tried`: how a command ended in the guard before it was asked to run outside
  * of it (tried.ts), which teaches nothing and is told with the question. `dropped`: the step that the user took off their
- * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts).
+ * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts). `scripts`: digests of the
+ * scripts that the line runs with all that these load, by which the engine tells that the user allowed exactly them once
+ * and may let them run for the rest of the task (script-for-task.ts).
  */
 export interface Teaches {
   parts: { category: DecisionCategory; title: string; covers: string }[]
@@ -501,6 +507,7 @@ export interface Teaches {
   cut?: true
   tried?: TriedInGuard
   dropped?: string
+  scripts?: string[]
 }
 
 /**

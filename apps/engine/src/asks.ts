@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   type Ask,
   asksIn,
+  type BotAction,
   type BotBoard,
   type BotLeft,
   type Chat,
@@ -14,23 +15,30 @@ import type { Store, TurnBy } from './store.ts'
 import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 
 // What tasks ask the user at the end of an answer, while they handed over everything and are not asked, as the owner said
-// on 2026-12-26: nothing of it stands in their Decision Box meanwhile. Vecdo Bot has it first, and what it leaves stands on
-// their list, "Set aside for you".
+// on 2026-12-26: Vecdo Bot has it first, and what it leaves stands on their list, "Set aside for you". The task itself needs
+// them then (task-states.ts), so that it is in their Decision Box too, as they asked on 2026-12-30, and nothing calls them.
 //
 // A question must never get lost on that way, so none of this goes by what the bot or an agent claims. The list is made
 // from the database each time: what the last answer of a task asks, once the bot had it, and what the bot said that its
 // messages leave open (`stays` in its log), until the user writes in that chat or drops it. Where the engine cannot tell,
-// it stands on the list. When the user takes everything back, the same question waits in their Decision Box again, because
+// it stands on the list. When the user takes everything back, the same question is in their Decision Box at once, because
 // that goes by the same answer, and what does not stand there stays on the list (`handedBack`), also what a turn asks that
 // only ends after that (`asksSinceBack`).
 //
 // The message with which the bot answers is only that, a message of an agent: it allows nothing. What the task does then
 // is asked by itself, like money, a password, production or a release, by the gate in authority.ts.
 
-/** What was asked longer ago than this is only in its chat, as in the Decision Box. */
+/**
+ * So far back the log of the bot is read each time. What still counts of what is older is read once a day (`stillCounts`):
+ * what it left to the user is open until somebody answers it, however long ago that was, like what the last answer of a
+ * task asks itself, and what they dropped stays dropped as long.
+ */
 const LISTED_MS = 14 * 24 * 60 * 60_000
+const OLDER_AGAIN_MS = 24 * 60 * 60_000
+/** The kinds in the log of the bot of what it left to the user, that this was settled, and what they dropped. */
+const STANDS = ['stays', 'settled', 'passed']
 /** How long the bot may take to look at something, before it stands on the list although it did not. */
-const LOOKS_MS = 30 * 60_000
+export const LOOKS_MS = 30 * 60_000
 const ASK_LETTERS = 600
 const MOST_STAYS = 5_000
 
@@ -39,8 +47,13 @@ export interface OpenAsks {
   turnId: string
   at: number
   asks: Ask[]
-  /** The numbers of those that the user dropped: they count along, so that no number ever means another question. */
+  /**
+   * The numbers of those that wait for nobody any more, because the user dropped them or the engine saw that they are
+   * settled: they count along, so that no number ever means another question.
+   */
   dropped: ReadonlySet<number>
+  /** Of these, those that are settled (settled-asks.ts). */
+  settled: ReadonlySet<number>
 }
 
 /** What each ended turn asks, once: it does not change any more. By its id. */
@@ -82,7 +95,7 @@ function asksOfCutOff(events: TurnEvent[]): Ask[] {
 }
 
 /** What the last answer of a chat asks the user, also what they dropped since. */
-function askedLast(store: Store, { id, status, lastTurn }: Chat): Omit<OpenAsks, 'dropped'> | null {
+export function askedLast(store: Store, { id, status, lastTurn }: Chat): Omit<OpenAsks, 'dropped' | 'settled'> | null {
   if (status === 'running') return store.asksAtRest(id)
   if (!lastTurn || lastTurn.status === 'running' || lastTurn.endedAt === null) return null
   const asks = asksOfEnded(store, lastTurn)
@@ -91,21 +104,37 @@ function askedLast(store: Store, { id, status, lastTurn }: Chat): Omit<OpenAsks,
 
 /**
  * What the last answer of a chat asks the user and nobody answered: its agent only waits for its commands, or its turn has
- * ended, also when it was cut off. `null`: nothing, also while it works on.
+ * ended, also when it was cut off. `null`: nothing, also while it works on. `log`: what the log of the bot says of all
+ * chats, for who asks of many (`standingNow`).
  */
-export function openAsks(store: Store, chat: Chat): OpenAsks | null {
+export function openAsks(store: Store, chat: Chat, log?: ReadonlyMap<string, Standing>): OpenAsks | null {
   const last = askedLast(store, chat)
   if (!last) return null
-  const dropped = droppedOf(store, chat.id, last.asks, Date.now())
-  return dropped.size < last.asks.length ? { ...last, dropped } : null
+  const settled = settledOf(store, chat.id, last)
+  const dropped = new Set([...droppedIn(log ?? standing(store, Date.now(), chat.id), chat.id, last.asks), ...settled])
+  return dropped.size < last.asks.length ? { ...last, dropped, settled } : null
 }
 
-/** The same without what the user dropped, for who only tells of it. */
+/** The same without what the user dropped and what is settled, for who only tells of it. */
 export const stillOpen = (open: OpenAsks | null): Ask[] => open?.asks.filter((_, n) => !open.dropped.has(n + 1)) ?? []
 
-/** The numbers of those questions of a chat that the user dropped and did not write there since. */
-export function droppedOf(store: Store, chatId: string, asks: readonly Ask[], now: number): Set<number> {
-  return new Set(asks.length > 0 ? numbersOf(standing(store, now, chatId).get(chatId)?.dropped ?? [], asks) : [])
+/**
+ * The numbers of those questions of a turn that wait for nobody any more: the user dropped them and did not write there
+ * since, or they are settled.
+ */
+export function droppedOf(store: Store, chatId: string, asked: Pick<OpenAsks, 'turnId' | 'asks'>): Set<number> {
+  if (asked.asks.length === 0) return new Set()
+  const dropped = droppedIn(standing(store, Date.now(), chatId), chatId, asked.asks)
+  return new Set([...dropped, ...settledOf(store, chatId, asked)])
+}
+
+const droppedIn = (log: ReadonlyMap<string, Standing>, chatId: string, asks: readonly Ask[]): number[] =>
+  numbersOf(log.get(chatId)?.dropped ?? [], asks)
+
+/** The numbers of what is settled of what a turn asks, as its history says, until the user wrote there. */
+function settledOf(store: Store, chatId: string, { turnId, asks }: Pick<OpenAsks, 'turnId' | 'asks'>): Set<number> {
+  const settled = store.settledIn(turnId).filter(({ at }) => !store.userWroteSince(chatId, at))
+  return new Set(settled.length > 0 ? numbersOf(settled, asks) : [])
 }
 
 const numbersOf = (dropped: readonly Logged[], asks: readonly Ask[]): number[] =>
@@ -113,7 +142,7 @@ const numbersOf = (dropped: readonly Logged[], asks: readonly Ask[]): number[] =
 
 /**
  * What the user dropped of what the last answers of these chats ask, by its number there. Clients read these answers
- * themselves, so without it the Decision Box would ask it again: on another device, or once everything is theirs again.
+ * themselves, so without it their cards would ask it again on another device.
  */
 export function droppedLast(store: Store, chats: readonly Chat[], now: number): NonNullable<BotBoard['dropped']> {
   const all = standing(store, now)
@@ -207,11 +236,12 @@ const notItsOwn = (ask: Ask, ordered: boolean): string =>
   needsHands(ask) ? ' (only the owner can do this)' : isTheirs(ask, ordered) ? ' (only the owner answers this)' : ''
 
 /** Questions with their numbers and choices, as the bot reads them: words of a task. */
-export function asksText({ asks, dropped }: Pick<OpenAsks, 'asks' | 'dropped'>, ordered = false): string {
+export function asksText({ asks, dropped, settled }: Omit<OpenAsks, 'turnId' | 'at'>, ordered = false): string {
   const lines = asks.map((ask, n) => {
     const choices = ask.options.length > 0 ? ` — ${ask.options.map((option) => inLine(option, 120)).join(' · ')}` : ''
     const best = ask.recommended ? ` (it recommends: ${inLine(ask.recommended, 120)})` : ''
-    const whose = dropped.has(n + 1) ? ' (the owner dropped this)' : notItsOwn(ask, ordered)
+    const isOver = settled.has(n + 1) ? ' (this is settled)' : dropped.has(n + 1) ? ' (the owner dropped this)' : null
+    const whose = isOver ?? notItsOwn(ask, ordered)
     return `${n + 1}. ${inLine(ask.text, ASK_LETTERS)}${choices}${best}${whose}`
   })
   return lines.join('\n')
@@ -221,8 +251,11 @@ export function asksText({ asks, dropped }: Pick<OpenAsks, 'asks' | 'dropped'>, 
 const STAYS = 'Left to you: '
 const DROPPED = 'You dropped: '
 
-const wordsOf = ({ text, options }: Pick<Ask, 'text' | 'options'>): string =>
+/** A question as the engine writes it down, by which it is known again (`isSame`). */
+export const wordsOf = ({ text, options }: Pick<Ask, 'text' | 'options'>): string =>
   inLine(options.length > 0 ? `${text} (${options.join(' · ')})` : text, ASK_LETTERS)
+/** What was asked without its choices, for one line, of a question as it was written down (`wordsOf`). */
+export const withoutChoices = (words: string): string => words.replace(/ \([^()]* · [^()]*\)$/, '')
 const plain = (text: string) =>
   text
     .normalize('NFKC')
@@ -232,7 +265,7 @@ const plain = (text: string) =>
  * Whether a task asks again what was left or dropped before. In other words it is another question: rather twice than
  * never.
  */
-const isSame = (left: string, ask: Ask): boolean =>
+export const isSame = (left: string, ask: Pick<Ask, 'text' | 'options'>): boolean =>
   [ask.text, wordsOf(ask)].some((text) => plain(inLine(text, ASK_LETTERS)) === plain(left))
 
 /** A question in the log of the bot, and since when it stands there. */
@@ -240,17 +273,58 @@ interface Logged {
   text: string
   at: number
 }
-interface Standing {
+export interface Standing {
   /** What the messages of the bot left to the user, as the newest of them left it. */
   stays: Logged[]
   /** What the user dropped. */
   dropped: Logged[]
 }
 
+/** What is older than that in the log of a store, the newest first, and from when on the log is read itself. */
+interface Older {
+  from: number
+  rows: BotAction[]
+}
+const older = new WeakMap<Store, Older>()
+
+/**
+ * What still counts of the log from before a time, the newest first: each drop, because it is written only once, and of the
+ * rest the last word about each chat, because what the bot leaves to the user is written anew as a whole each time. None of
+ * it counts once the user wrote there.
+ */
+function stillCounts(store: Store, before: number): BotAction[] {
+  const chats = new Map<string, { last: number; isOver: boolean }>()
+  return store.listBotLog(MOST_STAYS, { kinds: STANDS, to: before - 1 }).filter(({ chatId, kind, at }) => {
+    if (!chatId) return false
+    const one = chats.get(chatId) ?? { last: at, isOver: false }
+    chats.set(chatId, one)
+    if (one.isOver || (kind !== 'passed' && at !== one.last)) return false
+    one.isOver = store.userWroteSince(chatId, at)
+    return !one.isOver
+  })
+}
+
+/** Forgets the log of the bot from before a time, but for what still counts of it. */
+export function forgetLog(store: Store, before: number): void {
+  const keeps = stillCounts(store, before).map(({ id }) => id)
+  store.forgetBotLog(before, keeps)
+}
+
+function olderOf(store: Store, from: number): Older {
+  const known = older.get(store)
+  if (known && from >= known.from && from - known.from < OLDER_AGAIN_MS) return known
+  const found = { from, rows: stillCounts(store, from) }
+  older.set(store, found)
+  return found
+}
+
 /** What the log of the bot says of what chats ask, until the user wrote there, which answers it. By chat, or of one. */
-function standing(store: Store, now: number, chatId?: string): Map<string, Standing> {
-  const kinds = ['stays', 'settled', 'passed']
-  const rows = store.listBotLog(MOST_STAYS, { kinds, from: now - LISTED_MS, ...(chatId ? { chatId } : {}) })
+export function standing(store: Store, now: number, chatId?: string): Map<string, Standing> {
+  const { from, rows: before } = olderOf(store, now - LISTED_MS)
+  const rows = [
+    ...store.listBotLog(MOST_STAYS, { kinds: STANDS, from, ...(chatId ? { chatId } : {}) }),
+    ...before.filter((row) => !chatId || row.chatId === chatId),
+  ]
   const newest = new Map<string, number>()
   const all = new Map<string, Standing>()
   for (const { chatId, kind, text, at } of rows) {
@@ -266,7 +340,9 @@ function standing(store: Store, now: number, chatId?: string): Map<string, Stand
   for (const [id, one] of all) {
     const isOpen = ({ at }: Logged) => !store.userWroteSince(id, at)
     if (one.stays[0] && !isOpen(one.stays[0])) one.stays = []
-    one.dropped = one.dropped.filter(isOpen)
+    // The oldest is the last one, and where that still counts, all of them do.
+    const oldest = one.dropped.at(-1)
+    if (oldest && !isOpen(oldest)) one.dropped = one.dropped.filter(isOpen)
   }
   return all
 }
@@ -313,6 +389,16 @@ export function noteAsks(store: Store, chatId: string, asked: Answered, now: num
     store.logBot({ id: randomUUID(), kind, text: withoutSecrets(text), chatId, decisionId: null, at: now })
 }
 
+/** What it had left to the user of a chat is settled, one of these questions, with why. The others stay as they are. */
+export function noteSettled(store: Store, chatId: string, ask: Pick<Ask, 'text' | 'options'>, why: string, at: number) {
+  const kept = standing(store, at, chatId).get(chatId)?.stays ?? []
+  const rest = kept.filter(({ text }) => !isSame(text, ask))
+  if (rest.length === kept.length) return
+  const row = { chatId, decisionId: null, at }
+  store.logBot({ ...row, id: randomUUID(), kind: 'settled', text: `${why} ${wordsOf(ask)}` })
+  for (const { text } of rest) store.logBot({ ...row, id: randomUUID(), kind: 'stays', text: `${STAYS}${text}` })
+}
+
 const NOTHING: ReadonlySet<number> = new Set()
 /** Who answers what a chat asks with a message: the user, and Vecdo Bot, which says itself what (`#asked` of its tools). */
 const ANSWERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['user', 'voice', 'correction', 'bot'])
@@ -340,15 +426,16 @@ function hasMain(store: Store, { workspaceId }: Chat): boolean {
 }
 
 /**
- * Whether what a chat asks stands in the Decision Box of the user, where they are asked. That has what still runs, and what
- * finished in a task that neither Vecdo Bot nor a main chat leads (`decisionBoxOf` in the app): not a turn that was cut off.
+ * Whether the Decision Box alone is enough for what a chat asks, where the user is asked. Not where an agent may write next
+ * and close it with that, like Vecdo Bot or a main chat in what they lead, nor for a turn that was cut off, which goes on
+ * by itself: that stands on the list too, so that it stays.
  */
 const isInBox = (store: Store, chat: Chat, led: ReadonlySet<string>): boolean =>
   chat.status === 'running' ||
   chat.status === 'waiting' ||
   (chat.status === 'finished' && !led.has(chat.id) && !hasMain(store, chat))
 
-/** What was asked so long ago is only in its chat, and is not looked for any more. */
+/** What was asked so long ago is not written down there any more. */
 const isOld = ({ lastTurn }: Chat, now: number): boolean =>
   typeof lastTurn?.endedAt === 'number' && now - lastTurn.endedAt >= LISTED_MS
 
@@ -412,12 +499,46 @@ export function staysNote(asks: readonly Pick<Ask, 'text'>[]): string {
 }
 
 /** Whether someone who is told of a turn has not had it yet: it waits to be told, or works on what it was told now. */
-function isLooked(store: Store, turnId: string): boolean {
+export function isLooked(store: Store, turnId: string): boolean {
   return store
     .wakesAbout(turnId)
     .some(({ status, turnId: told }) =>
       status === 'waiting' ? true : status === 'sent' && told !== null && store.findTurn(told)?.status === 'running',
     )
+}
+
+/** What a chat asks the user, by which its task needs them (task-states.ts). */
+export interface AsksLeft {
+  /** Since when: what they put away is what they saw until then (`bot.dropLeft`). */
+  at: number
+  asks: Pick<Ask, 'text' | 'options' | 'recommended'>[]
+  /** The turn whose answer asks it. `null`: only the messages of the bot left something open there. */
+  turnId: string | null
+  /** How many of these the messages of the bot left open, which nobody looks at any more. */
+  kept: number
+  /** All of it is something that they do outside the chat, and no question. */
+  hands: boolean
+}
+
+/**
+ * What nobody has answered in a chat: what its last answer asks, and what the messages of the bot left open there. `log`:
+ * what the log of the bot says (`standing`). `null`: nothing.
+ */
+export function asksLeft(store: Store, chat: Chat, log: ReadonlyMap<string, Standing>): AsksLeft | null {
+  const open = openAsks(store, chat, log)
+  const settled = open ? [] : store.settledIn(chat.lastTurn?.id ?? '')
+  const kept = (log.get(chat.id)?.stays ?? []).filter(
+    ({ text }) =>
+      !open?.asks.some((ask) => isSame(text, ask)) && !settled.some((one) => plain(one.text) === plain(text)),
+  )
+  const still = stillOpen(open)
+  const asks = [
+    ...still.map(({ text, options, recommended }) => ({ text, options, recommended })),
+    ...kept.map(({ text }) => ({ text, options: [], recommended: null })),
+  ]
+  if (asks.length === 0) return null
+  const at = Math.max(...(open ? [open.at] : []), ...kept.map((one) => one.at))
+  return { at, asks, turnId: open?.turnId ?? null, kept: kept.length, hands: !kept.length && still.every(needsHands) }
 }
 
 /**
@@ -440,7 +561,7 @@ export function leftToThem(
       const kept = all.get(chat.id)?.stays ?? []
       const isUnasked = unasked.has(chat.id)
       if (kept.length === 0 && !isUnasked && !handed.has(chat.id)) return []
-      const open = isOld(chat, now) ? null : openAsks(store, chat)
+      const open = openAsks(store, chat, all)
       const inBox = !isUnasked && isInBox(store, chat, led)
       const isListed =
         open !== null &&
@@ -471,19 +592,22 @@ export function leftToThem(
 }
 
 /**
- * "Drop": the user does not want what a chat asks them on their list, as they saw it then. It is their no to these
- * questions, on every device: they are not listed again, nor when the bot writes there or their task asks them once more,
- * until the user writes in that chat. Nor do they stand in the Decision Box then, once the user is asked again. Gives
- * whether they are dropped: not when something else stands there now, which the user has not seen.
+ * "Drop", also of the Decision Box: the user does not want what a chat asks them to wait for them, as they saw it then. It
+ * is their no to these questions, on every device: they are not listed again, nor when the bot writes there or their task
+ * asks them once more, until the user writes in that chat. The history of the chat says so too, because the log of the bot
+ * is read only for a while. Gives whether they are dropped: not when something else stands there now, which the user has
+ * not seen.
  */
 export function dropLeft(store: Store, chat: Chat, seen: number, now: number): boolean {
-  const [left] = leftToThem(store, [chat], () => ({ name: '', project: '' }), now)
+  const left = asksLeft(store, chat, standing(store, now, chat.id))
   if (!left) return true
   if (left.at > seen) return false
-  for (const ask of left.asks) {
-    const text = withoutSecrets(`${DROPPED}${wordsOf(ask)}`)
+  const words = left.asks.map(wordsOf)
+  for (const one of words) {
+    const text = withoutSecrets(`${DROPPED}${one}`)
     store.logBot({ id: randomUUID(), kind: 'passed', text, chatId: chat.id, decisionId: null, at: now })
   }
-  store.asksDropped(chat.id)
+  const what = words.length === 1 ? 'this, so it does' : 'these, so they do'
+  if (chat.lastTurn) store.settles(chat.lastTurn, `You put away ${what} not wait for you any more:`, words)
   return true
 }

@@ -329,8 +329,8 @@
       -> guarded: NOTHING
       -> full: NOTHING
 [ordinary] ssh -T git@github.com
-      -> guarded: ASK[deploy] Run this on another computer?
-      -> full: ASK[deploy] Run this on another computer?
+      -> guarded: NOTHING
+      -> full: NOTHING
 [ordinary] eval "$(pyenv init -)"
       -> guarded: NOTHING
       -> full: NOTHING

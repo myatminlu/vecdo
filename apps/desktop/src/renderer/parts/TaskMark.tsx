@@ -1,57 +1,45 @@
-import { type ChatStatus, GOES_ON_SOON } from '@vecdo/protocol'
 import iconDone from '../assets/icon-done-12.svg'
+import iconNext from '../assets/icon-next-12.svg'
+import iconPause from '../assets/icon-pause-12.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
+import iconWatching from '../assets/icon-watching-12.svg'
 import { PixelV } from './PixelV.tsx'
 import { Icon } from './parts.tsx'
 import styles from './TaskMark.module.css'
-
-/** What each status is called, for the pointer resting on its mark. */
-const NAMES: Partial<Record<ChatStatus, string>> = {
-  running: 'Working',
-  waiting: 'Waits for you',
-  finished: 'Done',
-  stopped: 'Stopped',
-  interrupted: 'Stopped',
-  paused: 'Paused',
-  failed: 'Stopped by a problem',
-}
+import { type MarkIs, NAME_OF_MARK } from './task-marks.ts'
 
 /**
- * How a task is, in front of it in the lists of tasks, as the user chose from designs: Pixel V in the colour of its
- * agent while it works, and still marks for the rest — a dot while it waits for the user, a check when it is done, a
- * square when it was stopped, a ring with a stroke when a problem stopped it, and an empty ring while it is paused.
- * The check of a task has the colour of the account that worked on it last too, as the owner asked on 2026-12-23;
- * `done` is another colour for it, where no account stands behind it. `next`: it waits for its turn to go on by itself
- * (`Chat.lined`), a ring in the colour of what works.
+ * How a task is, in front of it in the lists of tasks, by the mark and its colour alone, as the owner chose on 2026-12-30:
+ * Pixel V in the colour of its agent while it works, a triangle when it goes on soon, a dot while it holds an agent up
+ * until the user answers and an empty ring when it only asks them something, an eye while it waits for something that
+ * needs nobody, a ring with a stroke when a problem stopped it, two bars while it is paused, a square when it was stopped,
+ * and a check when it is done. Each has a shape of its own, so that no two differ by their colour alone.
+ *
+ * The check has the colour of the account that worked on the task last too, as the owner asked on 2026-12-23; `done` is
+ * another colour for it, where no account stands behind it. `says`: what it says in words, where that is more than its name.
  */
 export function TaskMark({
-  status,
+  is,
   colour,
   done = colour,
-  next = false,
+  says = NAME_OF_MARK[is],
 }: {
-  status: ChatStatus
+  is: MarkIs
   colour: string
   done?: string
-  next?: boolean
+  says?: string
 }) {
   return (
-    <span className={styles.mark} title={next ? GOES_ON_SOON : NAMES[status]}>
-      {next ? (
-        <span className={styles.next} />
-      ) : status === 'running' ? (
-        <PixelV colour={colour} size={12} />
-      ) : status === 'waiting' ? (
-        <span className={styles.waits} />
-      ) : status === 'finished' ? (
-        <Icon src={iconDone} size={12} colour={done} />
-      ) : status === 'failed' ? (
-        <Icon src={iconProblem} size={12} colour="var(--status-danger)" />
-      ) : status === 'stopped' || status === 'interrupted' ? (
-        <span className={styles.stopped} />
-      ) : status === 'paused' ? (
-        <span className={styles.paused} />
-      ) : null}
+    <span className={styles.mark} role="img" aria-label={says} title={says}>
+      {is === 'works' && <PixelV colour={colour} size={12} />}
+      {is === 'next' && <Icon src={iconNext} size={12} colour="var(--status-running)" />}
+      {is === 'needs' && <span className={styles.needs} />}
+      {is === 'asks' && <span className={styles.asks} />}
+      {is === 'watches' && <Icon src={iconWatching} size={12} colour="var(--status-running)" />}
+      {is === 'problem' && <Icon src={iconProblem} size={12} colour="var(--status-danger)" />}
+      {is === 'paused' && <Icon src={iconPause} size={12} colour="var(--text-quiet)" />}
+      {is === 'stopped' && <span className={styles.stopped} />}
+      {is === 'done' && <Icon src={iconDone} size={12} colour={done} />}
     </span>
   )
 }

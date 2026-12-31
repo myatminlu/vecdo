@@ -165,7 +165,7 @@ export function GeneralPage({
           />
           <SettingsRow
             name="Tell a chat about the tasks it started"
-            detail="Vecdo wakes it when one finishes, asks or fails, with the same account. Never with an API key."
+            detail="Vecdo wakes it when one finishes, asks or fails, with the same account: with an API key as far as its budget."
             control={
               <Toggle
                 on={settings.wakeLeads ?? true}
@@ -503,6 +503,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       "Push the task's own branch and open its pull request, unless you turn that on below.",
       'In the data guard, run a script that Vecdo cannot read first, unless you turn that on below. The chat lists all of them when the work is done.',
       "Move a branch forward to the server's commits, like git pull --ff-only, and open pages of this computer in a browser.",
+      'Work with an API key that you chose, as far as the monthly budget that you set for it.',
     ],
   },
   {
@@ -516,7 +517,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Running a script from the internet, like curl … | sh, and with Full access, once for each task, one that Vecdo cannot read first.',
       'In the data guard, changing or deleting your files outside the task, and a container that reaches more than the folders of the task, which then runs outside it.',
       'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
-      'Spending money, like with an API key or AI credits, and sites in the browser where you are signed in.',
+      'Spending money, like AI credits or an API key without a monthly budget, and sites in the browser where you are signed in.',
     ],
   },
   {
@@ -640,7 +641,8 @@ function AskMeFirst({ ask, change }: { ask: Settings['askBefore']; change: (chan
         />
         <SettingsRow
           name="Spending money"
-          detail="API keys and AI credits are only used when you allow it."
+          detail="AI credits, and an API key without a monthly budget. One with a budget is used as far as that without asking."
+          wrap
           control={<FixedValue>Always on</FixedValue>}
         />
       </SettingsList>

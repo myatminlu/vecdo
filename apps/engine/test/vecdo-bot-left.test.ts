@@ -160,7 +160,10 @@ test('to a task that asks, the bot says what it answers, and never what only the
   await afterTurns(world, shop.id, 2)
   const rest = ['Shop', 'May it cost $10? (Yes · No)', 'Allow the dialog of macOS']
   await vi.waitFor(async () => expect(await leftOf(world)).toEqual([rest]), PATIENTLY)
-  expect((await get()).board.waiting).toEqual([])
+  // It needs the user, so it stands among those that do as well, and not among those that are done.
+  const { waiting, finished } = (await get()).board
+  expect(waiting).toMatchObject([{ name: 'Shop', state: { is: 'needs', waitsFor: 'answer', asks: { count: 2 } } }])
+  expect(finished).toEqual([])
   // Asked again by the task it stands there once.
   plan.tasks.set('Again', ends(PAY))
   await tell('Go', message('Shop', 'Again'))
@@ -263,7 +266,7 @@ test('what the bot left stays on the list after the user took everything back, u
   await tell('Go', message('Shop', 'Do the rest.', []))
   await afterTurns(world, shop.id, 2)
   await handEverything(false)
-  // The answer of "Tests" asks them in the Decision Box again. That of "Shop" says nothing of it any more.
+  // The answer of "Tests" asks them in the Decision Box. That of "Shop" says nothing of it any more.
   await vi.waitFor(
     async () => expect(await leftOf(world)).toEqual([['Shop', 'May it cost $10? (Yes · No)']]),
     PATIENTLY,
@@ -340,7 +343,7 @@ test('what a task asked that the bot still leads stays on the list, taken back o
   await handEverything(false)
   // As the engine wrote it down when it became theirs again.
   const asked = [['Shop', 'Which runner? (Vitest · Jest)', 'May it cost $10? (Yes · No)']]
-  // The Decision Box shows nothing of a finished task that the bot leads, so without the list it would be nowhere.
+  // The next message of the bot closes it in the chat, so without the list it would be nowhere then.
   expect(await led()).toEqual(['Shop'])
   await eventually(world, asked)
 
@@ -349,7 +352,7 @@ test('what a task asked that the bot still leads stays on the list, taken back o
   clock.ahead += HOUR + 1_000
   await vi.waitFor(async () => expect((await get()).everything).toBeNull(), PATIENTLY)
   await eventually(world, asked)
-  // The bot goes on with it, and its task asks one of them once more, which the Decision Box does not show either.
+  // The bot goes on with it, and its task asks one of them once more.
   plan.tasks.set('Again', ends(PAY))
   await tell('Go', message('Shop', 'Again'))
   await afterTurns(world, id, 2)

@@ -49,12 +49,32 @@
   min-width: 0;
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
 .loginName {
   composes: uiMedium main cut from "../type.module.css";
+  margin-block: -5px;
+  padding-block: 5px;
 }
 
 .loginDetail {
   composes: meta quiet cut from "../type.module.css";
+}
+
+.loginDetail[data-low] {
+  color: var(--status-waiting);
+}
+
+/* What is left of a key, and beside it why nothing starts on it. */
+.keyDetail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The budget of a key under its row, in line with its name. */
+.budgeting {
+  padding: 2px 16px 14px 44px;
 }
 
 .number {

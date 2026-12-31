@@ -20,6 +20,7 @@ import type {
 } from '@vecdo/protocol'
 import { answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
+import { THROWN } from './policy.ts'
 import { bytesInWords } from './trash.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
@@ -174,7 +175,7 @@ export const TASK_TOOLS = {
   show_artifact:
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
-    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or what the guard refuses in Docker and other container engines: never to get around a refusal of the user. Run the command as an ordinary one first: before anybody is asked, Vecdo looks at how it ended in the guard, and shows that with the question. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
+    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or what the guard refuses in Docker and other container engines: never to get around a refusal of the user. Run the command as an ordinary one first: before anybody is asked, Vecdo looks at how it ended in the guard, and shows that with the question. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. Nobody is asked for what only lists containers, images, networks, volumes or simulators, like docker ps -a or xcrun simctl list devices, alone in its line: Vecdo looks for you. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
   forward:
     'Gives a port on 127.0.0.1 that leads to a host and port elsewhere, for a program in the data guard that takes no proxy, like the client of a database on another computer: connect the program to that port, and Vecdo connects it on. Never to this computer itself, whose servers the guard reaches directly. It asks nothing.',
   move_to_trash:
@@ -569,7 +570,7 @@ The user gave this project Full access, and Vecdo Bot leads this task in the use
   full
     ? 'only writes down that it is left out, and you go on with the rest.'
     : 'helps only when the user says yes themselves: what Vecdo Bot allows runs in this same guard. So say what you need and why, and ask the user.'
-} ${withoutGuardThen(full, 'data')}`
+} But what only lists what Docker or the Simulator has, like docker ps -a, alone in its line, Vecdo looks up for you with that tool. ${withoutGuardThen(full, 'data')}`
 
 /**
  * For an agent of a task that Vecdo Bot leads: who may answer what it asks (authority.ts). What the bot answers says so
@@ -987,7 +988,7 @@ export const WAKE_TELLS = {
   here: 'Vecdo wakes this chat when it finishes, asks the user or fails, and tells you which. So do not wait for it and do not poll it with read_task or follow_up: go on with other work, or end your answer.',
   lead: 'Vecdo tells the chat that leads this work when it finishes, asks the user or fails, not this chat: read_task shows how it goes.',
   off: 'The user turned off that Vecdo tells a chat about its tasks, so nothing wakes this chat when it ends: read_task shows how it goes.',
-  key: 'This chat works with an API key, which Vecdo never uses by itself, so nothing wakes it when the task ends: read_task shows how it goes.',
+  key: 'This chat works with an API key with which nothing goes on by itself now, like when its budget for the month is not set or used up, so nothing wakes it when the task ends: read_task shows how it goes.',
 }
 
 /** In a run of an automation: the notes that its runs keep for each other, as the owner decided on 2026-12-09 (5A). */
@@ -1490,14 +1491,14 @@ export const STILL_THERE =
   'The last agent of this task did not end when Vecdo told it to, and it may still change files. Nothing new starts here before it has ended, and the chat says when it has. If that takes long, restart the computer.'
 
 /**
- * Why a task pauses, for the user, when it may spend nothing more with a key and they are not asked. `listed`: it stands
- * on their list, where they decide it, and else with full permission, where the budget that they set decides.
+ * Why a task pauses, for the user, when its key has no budget for a month and they are not asked how much it may spend.
+ * `listed`: it stands on their list, where they decide it, and else with full permission, where a budget lets it go on.
  */
 export const spendAside = (label: string, listed: boolean): string =>
-  `It works with "${label}", which costs money, and only you decide how much more it may spend. ${
+  `It works with "${label}", which costs money and has no budget for a month, so only you decide how much it may spend. ${
     listed
       ? 'That is on your list.'
-      : 'It goes on when you give it another account, or set a higher budget for a month in Settings › Accounts.'
+      : 'It goes on when you give it another account, or set a budget for a month in Settings › Accounts.'
   }`
 
 /** Why nothing of a line has run, before how the same is done in another way: with full permission, and else. */
@@ -1523,9 +1524,24 @@ const THIS_WAY: Record<Way, string> = {
   own: 'Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use changes only when the user asked for it, so say in your final answer what was left out.',
 }
 
-/** How an agent is told to do something in another way first, so that nobody has to be asked. `full`: with full permission. */
-export const wayWords = (way: Way, full = false): string =>
-  `Nothing of this has run: ${NOT_THIS_WAY[way][full ? 'full' : 'else']}. ${THIS_WAY[way]}`
+/** What the questions of a > and of a copy to another computer say (policy.ts), and how a new file needs neither. */
+const WRITES_OVER = /\? It may write over data there\.$|^Copy files to another computer\?$/
+const AS_NEW_FILE =
+  "Nothing of this has run: it may write over a file on the other computer, and nothing brings back what was in it. Where it is a new file with data, like a backup, let the shell there keep each file that is there already, with its path written out, in a folder for copies, and with nothing else in the line: ssh shop-1 'set -C && cat > /srv/backups/2026-12-30.sql.gz' < shop.sql.gz. What has to change a file that is there is the user's: leave it out, go on with the rest, and say so in your final answer."
+
+/** The same of what git does in a repository that may be one in a temporary folder (`THROWN` in policy.ts). */
+const IN_THROWAWAY =
+  "Nothing of this has run: it changes the main branch, a branch or the history of a repository, and Vecdo cannot tell that it is one that you made in your temporary folder to try something, whose branches lie there too. Where it is, that needs nobody: make the repository in one command, and name it in the next one by its whole path, like git -C /tmp/demo/repo branch -D try. In the repository of the project it is the user's: leave it out, go on with the rest, and say so in your final answer."
+
+/**
+ * How an agent is told to do something in another way first, so that nobody has to be asked. `full`: with full
+ * permission. `title`: what the question is.
+ */
+export const wayWords = (way: Way, full = false, title = ''): string => {
+  if (way === 'plain' && WRITES_OVER.test(title)) return AS_NEW_FILE
+  if (way === 'plain' && THROWN.has(title)) return IN_THROWAWAY
+  return `Nothing of this has run: ${NOT_THIS_WAY[way][full ? 'full' : 'else']}. ${THIS_WAY[way]}`
+}
 
 /**
  * What an agent reads as the answer to its question when it is not the user's, so that it does not tell them that they
@@ -1984,11 +2000,11 @@ export function readReview(answer: string): { ok: boolean; findings: string } | 
 }
 
 /**
- * For a reviewer with an API key that was stopped where the task had spent what the user allowed, once the user has
- * allowed more: it goes on in its own session, so that what it has done is not paid for twice.
+ * For a reviewer with an API key that was stopped where nothing more could be spent, once there is more, like when the
+ * user has allowed it: it goes on in its own session, so that what it has done is not paid for twice.
  */
 export const REVIEW_GO_ON =
-  'You were stopped because the task had spent what the user allowed for it, and the user has allowed more now. Go on with the review where you stopped. Then answer once more in exactly the form that was asked for, with all that you found, also what you said before you were stopped.'
+  'You were stopped because the task had spent what it was allowed to, and it may spend more now. Go on with the review where you stopped. Then answer once more in exactly the form that was asked for, with all that you found, also what you said before you were stopped.'
 
 /** For a turn that goes on by itself. */
 export const goOn = (why: string, events: TurnEvent[]) =>
