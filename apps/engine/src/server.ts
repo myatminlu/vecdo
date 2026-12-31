@@ -652,6 +652,8 @@ class Connection implements Viewer, Speaker {
       },
       'idea.list': () => store.listIdeas(),
       'idea.save': (params) => ideas.save(params),
+      'idea.append': (params) => ideas.append(params),
+      'idea.undoAppend': (params) => ideas.undoAppend(params),
       'idea.use': (params) => ideas.use(params),
       'idea.remove': ({ id }) => ideas.remove(id),
       'preference.list': () => store.listPreferences(),

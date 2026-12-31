@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { APP_PLACES, methods } from '@vecdo/protocol'
+import { APP_PLACES, type Idea, methods, type SharedFolder } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { BotApp, INSTEAD, PLACES, withoutFiles } from '../src/bot-app.ts'
+import { type IdeaAddition, sumOf } from '../src/idea-additions.ts'
 import { type Because, NotInTheirPlace } from '../src/in-their-place.ts'
 import { APP, type Does, REQUESTS } from '../src/in-their-place-table.ts'
 import { BotRefused } from '../src/vecdo-bot.ts'
@@ -62,6 +63,7 @@ const TASK = {
 const NEW = { workspace: { ...TASK.workspace, id: id(30), name: 'New' }, chat: { id: id(31), lastTurn: null } }
 const LOGIN = { id: id(12), family: 'claude', label: 'YEC', removedAt: null, info: null }
 const IDEA = id(50)
+const SAID = { id: IDEA, text: 'A shop', chips: [], attachments: [], folders: [], projectId: SHOP.id, changedAt: 7 }
 const NIGHTLY = { id: id(40), name: 'Nightly', projectId: SHOP.id }
 
 /** The tools without an engine. `reads`: what a request gives. `refuses`: why nothing is done. */
@@ -73,6 +75,9 @@ function tools({
   because = { by: 'itself' } as Because,
   /** What a task asked and stands on the list of the user. */
   left = undefined as { at: number; asks: { text: string; options: string[] }[] } | undefined,
+  /** What else the idea that is there has, and what was added to it. */
+  idea = {} as Partial<Idea>,
+  additions = [] as Partial<IdeaAddition>[],
 } = {}) {
   interface Did {
     does: string
@@ -95,7 +100,8 @@ function tools({
     findAutomation: () => NIGHTLY,
     findWorkspace: () => ({ ...TASK.workspace, path: folder }),
     findChat: () => ({ ...TASK.chat, title: 'Fix the login' }),
-    findIdea: (one: string) => (one === IDEA ? { text: 'A shop' } : undefined),
+    findIdea: (one: string) => (one === IDEA ? { ...SAID, ...idea } : undefined),
+    additionsTo: () => additions,
     listPreferences: () => [],
     getSettings: () => ({ sound: true, review: true, defaults: {} }),
   }
@@ -245,8 +251,35 @@ test('the log gets what was there before, only of what changes', async () => {
   await does('idea.save', { projectId: 'Shop', text: 'A shop' })
   expect(did[2]?.before).toBeUndefined()
   expect(did[2]?.params).toMatchObject({ projectId: SHOP.id, chips: [], attachments: [] })
-  await does('idea.save', { id: IDEA, text: 'A bigger shop' })
+  await does('idea.save', { id: IDEA, text: 'A bigger shop', since: 7 })
   expect(did[3]?.before).toBe('{"text":"A shop"}')
+  await does('idea.append', { ideaId: IDEA, text: 'With a café' })
+  expect(did[4]?.before).toBeUndefined()
+  expect(did[4]?.params).toMatchObject({ id: expect.any(String), ideaId: IDEA, attachments: [] })
+  // Of what is taken out again it gets just that: it stands behind all else, where a long idea would be cut.
+  const text = `${'A shop. '.repeat(100)}\n\nWith a café`
+  const from = text.lastIndexOf('\n\n')
+  const one = { id: id(51), from, to: text.length, sum: sumOf({ text: 'With a café', chips: [] }) }
+  const adding = tools({ idea: { text }, additions: [one] })
+  await adding.does('idea.undoAppend', { ideaId: IDEA, id: id(51) })
+  expect(adding.did[0]?.before).toBe('{"text":"With a café"}')
+})
+
+test('an idea that is there is written anew only as the bot read it, and never where something would go', async () => {
+  const file = { id: id(52), name: 'plan.png', mediaType: 'image/png', size: 3 }
+  const save = (idea: Partial<Idea>, params: object) => {
+    const { does, did } = tools({ idea })
+    return does('idea.save', { id: IDEA, text: 'A bigger shop', ...params }).then(() => did[0]?.params)
+  }
+  await expect(save({}, {})).rejects.toThrow('"since" is the changedAt')
+  await expect(save({ attachments: [file] }, { since: 7 })).rejects.toThrow('use idea.append')
+  await expect(save({ folders: [{ path: '/a' } as SharedFolder] }, { since: 7 })).rejects.toThrow('idea.append')
+  // Of these it read only the beginning, or not the password.
+  await expect(save({ text: 'x'.repeat(6_001) }, { since: 7 })).rejects.toThrow('idea.append')
+  await expect(save({ text: `Key: ghp_${'a1B2'.repeat(9)}` }, { since: 7 })).rejects.toThrow('idea.append')
+  // It stays in its project, unless they want it out of there.
+  expect(await save({}, { since: 7 })).toMatchObject({ projectId: SHOP.id, since: 7 })
+  expect(await save({}, { since: 7, projectId: null })).toMatchObject({ projectId: null })
 })
 
 test('notes and rules are written over only when the log has all that stood there', async () => {

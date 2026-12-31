@@ -33,6 +33,7 @@ import type {
 import { sql } from 'drizzle-orm'
 import type { Where } from './databases.ts'
 import type { DatabaseAt } from './databases-taken.ts'
+import type { IdeaAddition } from './idea-additions.ts'
 
 /**
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
@@ -853,6 +854,8 @@ export const ideas = sqliteTable('idea', {
   createdAt: integer('created_at').notNull(),
   changedAt: integer('changed_at').notNull(),
   usedAt: integer('used_at'),
+  /** What was added at its end, so that each is added once and can be taken out again (idea-additions.ts). */
+  additions: text({ mode: 'json' }).$type<IdeaAddition[]>().notNull().default([]),
 })
 
 /** How the user likes to work, as agents noticed or the user wrote. */
