@@ -162,17 +162,18 @@ describe('what counts them', () => {
 })
 
 describe('nothing takes one because it is hidden', () => {
-  test('those that nobody used for 30 days, which one press archives, are without it', () => {
+  test('those that nobody used for 30 days, which one press archives, are without it, and it is counted', () => {
     const [old, kept] = [over('Old', NOW - 60 * DAY), hide(over('Kept', NOW - 60 * DAY), NOW - 50 * DAY)]
     const row = ({ workspace }: Task) => ({ workspaceId: workspace.id, bytes: 5, built: 0, busy: false })
     const storage = { projects: [{ projectId: 'shop', tasks: [row(old), row(kept)], history: 0, backups: 0 }] }
-    const { tasks } = unusedTasks(
+    const { tasks, hidden } = unusedTasks(
       storage as unknown as Parameters<typeof unusedTasks>[0],
       [old.workspace, kept.workspace],
       [old.chat, kept.chat],
       NOW,
     )
     expect(tasks.map(({ workspaceId }) => workspaceId)).toEqual([old.workspace.id])
+    expect(hidden).toBe(1)
   })
 })
 

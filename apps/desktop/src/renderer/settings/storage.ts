@@ -83,8 +83,8 @@ export function storageLines(storage: Storage): StorageLine[] {
 
 /**
  * The tasks that have folders and nobody has used for 30 days, which archiving frees. `open`: how many of them stay,
- * because they are not done: one that still asks something would go out of sight with the others. One that the user hid is
- * none of them: they put it away to have it again.
+ * because they are not done: one that still asks something would go out of sight with the others. `hidden`: how many stay
+ * because the user hid them, which they did to have them again.
  */
 export function unusedTasks(
   storage: Storage,
@@ -92,29 +92,40 @@ export function unusedTasks(
   chats: Chat[],
   now = Date.now(),
   after = 30 * 24 * 60 * 60_000,
-): { tasks: TaskStorage[]; open: number } {
+): { tasks: TaskStorage[]; open: number; hidden: number } {
   const chatsOf = (id: string) => chats.filter(({ workspaceId }) => workspaceId === id)
+  const taskOf = (task: TaskStorage) => workspaces.find(({ id }) => id === task.workspaceId)
   const unused = storage.projects
     .flatMap(({ tasks }) => tasks)
     .filter((task) => {
-      if (task.busy) return false
-      const workspace = workspaces.find(({ id }) => id === task.workspaceId)
-      if (!workspace || workspace.hiddenAt) return false
+      const workspace = taskOf(task)
+      if (task.busy || !workspace) return false
       return now - Math.max(workspace.createdAt, ...chatsOf(workspace.id).map(({ updatedAt }) => updatedAt)) >= after
     })
-  const tasks = unused.filter(({ workspaceId }) => chatsOf(workspaceId).every(hasNothingOpen))
-  return { tasks, open: unused.length - tasks.length }
+  const shown = unused.filter((task) => !taskOf(task)?.hiddenAt)
+  const tasks = shown.filter(({ workspaceId }) => chatsOf(workspaceId).every(hasNothingOpen))
+  return { tasks, open: shown.length - tasks.length, hidden: unused.length - shown.length }
 }
 
-/** What archiving these does, and which of them stay. */
-export function unusedDetail({ tasks, open }: { tasks: readonly TaskStorage[]; open: number }): string {
+/** What archiving these does, and how many stay, with why. */
+export function unusedDetail({
+  tasks,
+  open,
+  hidden,
+}: {
+  tasks: readonly TaskStorage[]
+  open: number
+  hidden: number
+}): string {
   const one = tasks.length === 1
   const go =
     tasks.length > 0
       ? `${tasks.length} ${one ? 'task is' : 'tasks are'} archived: their folders go, their chats, branches and changes stay, and Restore brings them back.`
       : 'None. Archived tasks have no folders.'
-  if (open === 0) return go
-  return `${go} ${open} more ${open === 1 ? 'is not done, so it stays' : 'are not done, so they stay'}.`
+  const stay = (count: number, why: string) =>
+    count === 0 ? [] : [`${count} more ${count === 1 ? 'is' : 'are'} ${why}`]
+  const stays = [...stay(open, 'not done'), ...stay(hidden, 'hidden')]
+  return stays.length === 0 ? go : `${go} ${stays.join(' and ')}, so ${open + hidden === 1 ? 'it stays' : 'they stay'}.`
 }
 
 /** Names of projects or tasks in a sentence: "A", "A and B", or "A, B and 3 more". */

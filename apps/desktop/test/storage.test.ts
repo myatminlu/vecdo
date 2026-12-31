@@ -104,14 +104,17 @@ test('a task nobody wrote in for 30 days is unused, unless it works now', () => 
   expect(unused(['old'], chat('old', old), chat('old', old, stands('problem')))).toEqual({ go: [], open: 1 })
 })
 
-test('archiving what nobody uses says how many go, and how many stay because they are not done', () => {
+test('archiving what nobody uses says how many go, and how many stay because they are not done or hidden', () => {
   const [task] = storage().projects[0]?.tasks ?? []
   if (!task) throw new Error('No task')
   const go = 'archived: their folders go, their chats, branches and changes stay, and Restore brings them back.'
-  expect(unusedDetail({ tasks: [], open: 0 })).toBe('None. Archived tasks have no folders.')
-  expect(unusedDetail({ tasks: [task], open: 0 })).toBe(`1 task is ${go}`)
-  expect(unusedDetail({ tasks: [task, task], open: 1 })).toBe(`2 tasks are ${go} 1 more is not done, so it stays.`)
-  expect(unusedDetail({ tasks: [], open: 3 })).toContain('3 more are not done, so they stay.')
+  const says = (tasks: (typeof task)[], open: number, hidden: number) => unusedDetail({ tasks, open, hidden })
+  expect(says([], 0, 0)).toBe('None. Archived tasks have no folders.')
+  expect(says([task], 0, 0)).toBe(`1 task is ${go}`)
+  expect(says([task, task], 1, 0)).toBe(`2 tasks are ${go} 1 more is not done, so it stays.`)
+  expect(says([], 3, 0)).toContain('3 more are not done, so they stay.')
+  expect(says([task], 0, 1)).toBe(`1 task is ${go} 1 more is hidden, so it stays.`)
+  expect(says([task], 1, 2)).toBe(`1 task is ${go} 1 more is not done and 2 more are hidden, so they stay.`)
 })
 
 test('what did not go by itself is named with why, and the rest of many is counted', () => {

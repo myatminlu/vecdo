@@ -160,7 +160,9 @@ export function StoragePage({
   }
   const built = all.filter(({ busy, built: size }) => !busy && size > 0)
   const builtBytes = built.reduce((sum, { built: size }) => sum + size, 0)
-  const unused = storage ? unusedTasks(storage, data.workspaces, data.chats) : { tasks: [], open: 0 }
+  // The chat of Vecdo Bot is no task, and the engine never archives it.
+  const workspaces = data.workspaces.filter(({ id }) => id !== data.bot?.workspaceId)
+  const unused = storage ? unusedTasks(storage, workspaces, data.chats) : { tasks: [], open: 0, hidden: 0 }
   const unusedBytes = unused.tasks.reduce((sum, { bytes }) => sum + bytes, 0)
   const backups = storage?.projects.reduce((sum, project) => sum + project.backups + project.history, 0) ?? 0
   // What the engine does not say of one project, it says of none.
@@ -259,6 +261,7 @@ export function StoragePage({
               <SettingsRow
                 name={`Tasks nobody used for 30 days${unusedBytes > 0 ? ` · ${formatBytes(unusedBytes)}` : ''}`}
                 detail={unusedDetail(unused)}
+                wrap={unused.open + unused.hidden > 0}
                 control={button(
                   'unused',
                   'Archive',

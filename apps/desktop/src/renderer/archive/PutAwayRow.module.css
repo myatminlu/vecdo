@@ -19,7 +19,7 @@
 .back {
   composes: ui soft from "../type.module.css";
   flex: none;
-  min-width: 92px;
+  min-width: 96px;
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--line-card);
