@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
 import {
+  agreed,
   does,
   HOUR,
   MINUTE,
@@ -186,6 +187,8 @@ test.each(['its login was used up', 'Vecdo restarted', 'the user paused it', 'th
       await client().request('turn.stop', { id: lastTurn.id })
       await has('Talks', 'stopped')
       expect(workers()).toHaveLength(before)
+      // Only words that ask for work open what they stopped (enough.ts), and its agent did nothing by which to tell.
+      plan.checks = [agreed('Go on after all')]
       await start(id, 'Go on after all')
     }
     await has('Talks', 'finished')

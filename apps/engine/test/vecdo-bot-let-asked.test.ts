@@ -112,7 +112,8 @@ test('what came back to the list after they were asked can be let once more', as
   await decide(world, back)
   await asked()
   await answer()
-  await has('Shop', 'finished')
+  // Only this step is done where they had stopped the work, and that stays stopped (enough.ts).
+  await has('Shop', 'paused')
   expect(times(await wordsOf(world, shop.id), RAN)).toBe(1)
   expect(await listOf(world)).toEqual([])
 })
