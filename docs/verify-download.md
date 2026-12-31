@@ -8,7 +8,7 @@ It covers every file of a release: `Vecdo.dmg`, `Vecdo-Intel.dmg`, the installer
 
 ## With the GitHub CLI
 
-You need [`gh`](https://cli.github.com) 2.97.0 or newer, signed in with any GitHub account (`gh auth login`). `gh --version` shows yours. Older versions have bugs in exactly this command: one [sends your login to a server that should not get it](https://github.com/advisories/GHSA-8xvp-7hj6-mcj9), and two can let a file pass that should not ([one](https://github.com/advisories/GHSA-mm27-mwq9-fr5g), [the other](https://github.com/advisories/GHSA-fgw4-v983-mgp8)).
+You need [`gh`](https://cli.github.com) 2.97.0 or newer, signed in with any GitHub account (`gh auth login`). `gh --version` shows yours. Older versions have bugs in exactly this command: one [sends your sign-in to a server that should not get it](https://github.com/advisories/GHSA-8xvp-7hj6-mcj9), and two can let a file pass that should not ([one](https://github.com/advisories/GHSA-mm27-mwq9-fr5g), [the other](https://github.com/advisories/GHSA-fgw4-v983-mgp8)).
 
 On a Mac:
 

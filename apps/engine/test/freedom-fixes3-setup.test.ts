@@ -15,7 +15,7 @@ vi.mock('node:os', async (original) => {
 })
 
 import { concernsOf, forReadOnlyTurns, type Outside, SETUP_VARIABLES, setupFiles } from '../src/policy.ts'
-import { temporaryFolder } from './helpers.ts'
+import { temporaryFolder, untilFilesAreNewer } from './helpers.ts'
 
 const homes = join(dirname(fileURLToPath(import.meta.url)), '../node_modules/.probe-homes')
 mkdirSync(homes, { recursive: true })
@@ -115,7 +115,7 @@ function home(files: Record<string, string> = USUAL): string {
   while (Date.now() <= written + 2) {}
   setupFiles.unchangedSince = Date.now()
   setupFiles.byTime = true
-  while (Date.now() <= setupFiles.unchangedSince + 2) {}
+  untilFilesAreNewer(setupFiles.unchangedSince, own)
   return fake.home
 }
 

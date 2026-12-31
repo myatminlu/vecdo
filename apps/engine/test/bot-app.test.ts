@@ -192,6 +192,18 @@ test('the list says of each who has to want it and what it takes, in the words o
   expect(app.list('make coffee')).toContain('Nothing in Vecdo is called "make coffee"')
 })
 
+test('who says login for an account finds the same in the list', () => {
+  const { app } = tools()
+  const found = { pause: 'account.pause', rename: 'account.rename', lend: 'bot.lend', another: 'turn.switch' }
+  for (const [word, does] of Object.entries(found)) {
+    expect(app.list(`${word} account`)).toContain(`${does}: `)
+    expect(app.list(`${word} login`)).toBe(app.list(`${word} account`))
+  }
+  expect(app.list('list logins')).toBe(app.list('list accounts'))
+  // What is called login itself is found by it as before.
+  expect(app.list('mcp login')).toContain('mcp.login: ')
+})
+
 test('a name counts for an id only where that kind of thing is meant', async () => {
   const { does, did, look, looked } = tools()
   await does('project.rename', { id: 'shop', name: 'Fix the login' })
@@ -212,7 +224,7 @@ test('a name counts for an id only where that kind of thing is meant', async () 
   // One that nobody has, and one of another kind, is refused before anything is decided.
   await expect(does('project.rename', { id: 'Fix the login', name: 'x' })).rejects.toThrow('There is no project')
   await expect(does('workspace.archive', { id: 'Shop' })).rejects.toThrow('There is no task')
-  await expect(does('account.rename', { id: 'Nobody', label: 'x' })).rejects.toThrow('There is no login "Nobody"')
+  await expect(does('account.rename', { id: 'Nobody', label: 'x' })).rejects.toThrow('There is no account "Nobody"')
   await expect(does('turn.undo', { id: 'New' })).rejects.toThrow()
   expect(did).toHaveLength(5)
 })
