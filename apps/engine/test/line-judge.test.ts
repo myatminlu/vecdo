@@ -115,7 +115,8 @@ posix('what both find is the owner’s, and what one finds is written more plain
     [NOTHING, found],
   ] as const) {
     const { of } = judge(first, second)
-    expect(await fate(of(READ))).toEqual({ does: 'plainer', why: 'It deploys the shop.' })
+    const why = 'An AI that read it says: “It deploys the shop.”'
+    expect(await fate(of(READ))).toEqual({ does: 'plainer', why })
     // The same line again is decided as it stands, by somebody who reads what one of them found.
     expect(await fate(of(READ))).toEqual({ does: 'asBefore', what: 'It deploys the shop.' })
   }
@@ -285,7 +286,7 @@ posix('a line that was decided as it stands is not sent back in a later turn of 
   // The user may have said yes to exactly this line by now.
   expect((await fate(of(READ, { chat, turn: 'three' }))).does).toBe('asBefore')
   expect((await fate(of(READ, { chat: 'another', turn: 'four' }))).does).toBe('plainer')
-  // It is read all the same: once both find nothing in it, it needs nobody.
+  // Another line is read there like any, and where both find nothing in it, it needs nobody.
   says.sonnet = says.opus = NOTHING
   expect(await fate(of(`${READ} 1`, { chat, turn: 'five' }))).toEqual(RUNS)
 })

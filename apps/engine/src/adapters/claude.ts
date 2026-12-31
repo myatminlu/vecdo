@@ -186,13 +186,14 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   /**
-   * The newest Sonnet and the newest Opus, from the versions on with which it was measured: on 519 lines each of them
-   * alone overlooked one or two that only the user decides, and both together none, while a Haiku overlooked three.
+   * The Sonnet and the Opus with which it was measured, also once the CLI has newer ones: on 519 lines each of them alone
+   * overlooked one or two that only the user decides, and both together none, while a Haiku overlooked three. No other
+   * version reads before somebody has measured it the same way.
    */
   readers({ info }: Account): readonly [string, string] | null {
     // One with a larger window, like `opus[1m]`, may cost extra.
-    const models = (info?.models ?? []).filter(({ id, older }) => !older && !id.includes('['))
-    const [first, second] = ['Sonnet', 'Opus'].map((family) => models.find(({ name }) => isMeasured(name, family))?.id)
+    const models = (info?.models ?? []).filter(({ id }) => !id.includes('['))
+    const [first, second] = MEASURED.map((its) => models.find(({ name }) => name === its)?.id)
     return first === undefined || second === undefined ? null : [first, second]
   }
 
@@ -1768,12 +1769,8 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
   }
 }
 
-/** Whether a model is one of this family, by its name like "Opus 5.6", and none before those that were measured. */
-function isMeasured(name: string, family: string): boolean {
-  const [its, version = ''] = name.split(' ')
-  const [major, minor] = version.split('.').map(Number)
-  return its === family && (Number(major) > 5 || (major === 5 && Number(minor ?? 0) >= 6))
-}
+/** The two models that read command lines, by their names in the CLI. Whoever changes one measures it first. */
+const MEASURED = ['Sonnet 5.6', 'Opus 5.6'] as const
 
 /** The levels of a model, with ultracode after them when the CLI can run it. */
 const withUltracode = (levels: Effort[], workflows: boolean): Effort[] =>

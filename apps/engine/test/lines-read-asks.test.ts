@@ -6,14 +6,22 @@ import { READ, TOLD, toldOf, withScript } from './lines-read-setup.ts'
 import {
   afterTurns,
   atLimit,
+  decide,
   finds,
+  gate,
+  LET,
+  leftRows,
+  listOf,
   PATIENTLY,
   RAN,
+  rowOf,
   type Script,
   setup,
   times,
   together,
+  unasked,
   usedUp,
+  uses,
   type World,
 } from './vecdo-bot-setup.ts'
 
@@ -95,10 +103,171 @@ posix('a deploy may be let go for the task, as where Vecdo finds it itself', asy
   expect(card?.options.map(({ label }) => label)).toContain(PERMISSION.forTask)
   await world.answer(PERMISSION.forTask)
   await world.has('Disk', 'finished')
-  // Of the same kind of line only, whose words the user saw.
+  // Of the same line with the same script only, which is what the user saw.
   await runs(READ)
   await afterTurns(world, disk.id, 2)
   expect((await askedOf(world, disk.id)).length).toBe(1)
+  disk.writes('print 2\n')
+  await runs(READ)
+  expect(await asked(world)).toMatchObject({ title: 'Change what runs or is stored elsewhere?', detail: READ })
+  expect((await toldOf(world, disk.id)).ran).toBe(2)
+})
+
+posix('all that both find is asked, also what only one of them names beside it', async () => {
+  const both = (model: string) =>
+    model === 'opus'
+      ? finds(['elsewhere', 'files'], 'It starts the shop anew and empties the folder Documents.')
+      : finds(['elsewhere'], 'It starts the shop anew.')
+  const { world, runs } = await chat({})
+  world.plan.reads = ({ model }) => both(model)
+  await runs(READ)
+  const card = await asked(world)
+  expect([card, ...(card?.also ?? [])].map((one) => one?.title).toSorted()).toEqual([
+    'Change or delete files outside the task?',
+    'Change what runs or is stored elsewhere?',
+  ])
+  // A deletion is asked each time, so nothing of it is let go for longer.
+  expect(card?.options.map(({ label }) => label)).toEqual([PERMISSION.once, PERMISSION.no])
+  await world.answer(PERMISSION.no)
+  // With Full access the first of these needs nobody, and the other one is asked all the same.
+  await world.client().request('project.access', { id: world.project.id, access: 'full' })
+  const shop = await withScript(world, 'Shop')
+  await world.start(shop.id, `run ${READ}`)
+  expect(await asked(world)).toMatchObject({ title: 'Change or delete files outside the task?', category: 'data' })
+  expect((await toldOf(world, shop.id)).ran).toBe(0)
+})
+
+posix('what the user refused no reader lets go, in these words or others, until they write there', async () => {
+  const { world, disk, runs } = await chat({})
+  const other = 'T=sh; $T go.sh'
+  world.plan.reads = ({ text }) => (text.includes('T=sh') ? finds() : finds([], 'It may be anything.', false))
+  // Told once, and then asked as it stands. The same script behind other words both find nothing in.
+  await runs(READ, READ, other, other)
+  for (const detail of [READ, other, other]) {
+    await vi.waitFor(async () => expect(await asked(world)).toMatchObject({ detail }), PATIENTLY)
+    const card = await asked(world)
+    expect(card?.title).toBe('Run a script that Vecdo cannot read first?')
+    if (detail === other) expect(card?.consequence).toContain('found nothing in it that only you decide')
+    await world.answer(PERMISSION.no)
+  }
+  await world.has('Disk', 'finished')
+  expect((await toldOf(world, disk.id)).ran).toBe(0)
+  // What they write there is newer than their no.
+  await runs(other)
+  await afterTurns(world, disk.id, 2)
+  expect([(await toldOf(world, disk.id)).ran, (await askedOf(world, disk.id)).length]).toEqual([1, 3])
+})
+
+posix('what the words say that a script gets no reader takes away', async () => {
+  const { world, disk, runs } = await chat({})
+  world.plan.reads = () => finds()
+  const line = 'S=sh; $S go.sh "gh pr merge 5 --squash"'
+  await runs(line, line)
+  expect(await asked(world)).toMatchObject({ detail: line })
+  const { said, told, ran } = await toldOf(world, disk.id)
+  expect([told, ran]).toEqual([1, 0])
+  expect(said).toContain('By its words Vecdo takes it for this: Merge the pull request?')
+})
+
+/** What both say of the next line, but only after the user has done something meanwhile. */
+function both({ plan, lines }: World, says: string, meanwhile: () => Promise<unknown>) {
+  const [reads, before] = [gate(), lines().length]
+  plan.reads = () =>
+    async function* () {
+      await reads.opened
+      yield { type: 'text.delta', text: says }
+      yield { type: 'turn.finished' }
+    }
+  return async () => {
+    await vi.waitFor(() => expect(lines().length).toBe(before + 2), PATIENTLY)
+    await meanwhile()
+    reads.open()
+  }
+}
+
+posix('what the user changes in the settings while a line is read counts at once', async () => {
+  const { world, disk, runs } = await chat({})
+  const { client } = world
+  const merge = 'gh pr merge 3 --squash'
+  // They want to be asked before each script that Vecdo cannot read.
+  const askBefore = { push: true, publish: true, branch: false, backedUp: false, unread: true }
+  const first = both(world, finds(), () => client().request('settings.set', { askBefore }))
+  await runs(READ)
+  await first()
+  expect(await asked(world)).toMatchObject({ title: 'Run a script that Vecdo cannot read first?' })
+  expect((await toldOf(world, disk.id)).ran).toBe(0)
+  await world.answer(PERMISSION.no)
+  // They want to be asked nothing any more, while what the policy finds itself is read: no card comes after that.
+  const shop = await withScript(world, 'Shop')
+  const next = both(world, finds(['shared'], 'It merges it.'), () =>
+    client().request('settings.set', { fullPermission: true }),
+  )
+  await world.start(shop.id, `run ${merge}`)
+  await next()
+  await world.has('Shop', 'finished')
+  expect(await world.decisions()).toEqual([])
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([merge])
+})
+
+posix('what the user starts elsewhere while a line is read changes nothing of what becomes of it', async () => {
+  const { world, disk, runs } = await chat({})
+  const other = await withScript(world, 'Shop')
+  const unsure = both(world, finds([], '', false), () => world.start(other.id, 'Look around.'))
+  await runs(READ)
+  await unsure()
+  await world.has('Disk', 'finished')
+  expect(await toldOf(world, disk.id)).toMatchObject({ told: 1, ran: 0 })
+  expect(await askedOf(world, disk.id)).toEqual([])
+})
+
+posix('where the policy finds it itself too, a yes is one to what its script was then', async () => {
+  const { world, disk, runs } = await chat({})
+  const line = 'sh go.sh && gh pr merge 3 --squash'
+  world.plan.reads = () => finds(['shared'], 'It prints 1 and merges pull request 3.')
+  await runs(line)
+  const first = await asked(world)
+  expect(first).toMatchObject({ title: MERGE_PULL, consequence: expect.stringContaining('It prints 1 and merges') })
+  disk.writes('print 2\n')
+  await world.client().request('decision.answer', { id: first?.id ?? '', answer: PERMISSION.once })
+  await vi.waitFor(async () => expect((await asked(world))?.id).not.toBe(first?.id), PATIENTLY)
+  expect(await asked(world)).toMatchObject({ title: MERGE_PULL, detail: line })
+  expect((await toldOf(world, disk.id)).ran).toBe(0)
+})
+
+posix('why something is the user’s is said of that, whatever its kind has in common with others', async () => {
+  const { world, runs } = await chat({})
+  world.plan.reads = () => finds(['people'], 'It mails the customers of the shop.')
+  await runs(READ)
+  const card = await asked(world)
+  expect(card).toMatchObject({ title: 'Send something to people?', authority: { why: expect.any(String) } })
+  expect(card?.authority?.why).toContain('It reaches people, and nothing takes that back.')
+  expect(card?.authority?.why).not.toContain('password')
+})
+
+posix('what they let a task do from their list goes on where the AI says the same in other words', async () => {
+  const world = await unasked()
+  const { plan } = world
+  let says = 'It starts the shop anew.'
+  plan.reads = () => finds(['elsewhere'], says)
+  const shop = await withScript(world, 'Shop')
+  await world.start(shop.id, `run ${READ}`)
+  const row = await rowOf(world, READ)
+  expect(row).toMatchObject({ category: 'deploy', consequence: expect.stringContaining('It starts the shop anew.') })
+  await world.has('Shop', 'finished')
+  // After a restart nobody knows what was read, so it is read once more.
+  says = 'It restarts the containers of the shop.'
+  await world.restart()
+  plan.tasks.set(LET, uses(`run ${READ}`))
+  await decide(world, row)
+  expect(times(await afterTurns(world, shop.id, 2), RAN)).toBe(1)
+  // Another script is not what they read, and stands on their list again.
+  await world.start(shop.id, `run ${READ}`)
+  await afterTurns(world, shop.id, 3)
+  const next = await rowOf(world, READ)
+  shop.writes('print 2\n')
+  await decide(world, next)
+  expect(times(await afterTurns(world, shop.id, 4), RAN)).toBe(1)
+  expect((await listOf(world)).map(({ detail }) => detail)).toEqual([READ])
 })
 
 posix('what they cannot tell its agent writes more plainly before anybody is asked', async () => {
@@ -141,11 +310,16 @@ posix('of a script for a server only that something changes there is left to ask
   for (const { text } of world.lines()) expect(text).toContain('docker start "$1"')
   await world.answer(PERMISSION.forTask)
   await world.has('Disk', 'finished')
-  // Once they allowed that for the task, the next such line needs nobody.
+  // Nothing of it went without a question, so the log of what did has no line of it.
+  expect(await logOf(world, disk.id)).toEqual([])
+  // Once they allowed that for the task, the next such line needs nobody, as long as the script is the same.
   await runs(line)
   await afterTurns(world, disk.id, 2)
   expect((await askedOf(world, disk.id)).length).toBe(1)
   expect((await logOf(world, disk.id)).at(-1)).toMatchObject({ detail: line })
+  disk.writes('docker stop "$1"\n')
+  await runs(line)
+  expect(await asked(world)).toMatchObject({ title: 'Run this on another computer?', detail: line })
 })
 
 posix('what its turn made on a server it may take away, and nothing that is called alike', async () => {

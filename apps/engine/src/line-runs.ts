@@ -371,7 +371,7 @@ export function elementsIn(calls: readonly Call[]): ReadonlyMap<Call, readonly C
 }
 
 /** The parts of a test [[ … ]] of bash, which the reader of sh takes for commands of their own after && and ||. */
-function testsIn(calls: readonly Call[]): Call[] {
+export function testsIn(calls: readonly Call[]): Call[] {
   return calls.flatMap((call, at) => {
     // Between quotes it is a name like any other.
     if (call.words[0] !== '[[' || call.marked?.get('[[') !== `${SPREADS}[${SPREADS}[`) return []

@@ -12,6 +12,7 @@ import {
 } from '@vecdo/protocol'
 import type { GateOfBot } from './authority.ts'
 import { letDoWords, unreadIn } from './instructions.ts'
+import { withoutSaid } from './lines-read.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
 import type { Teaches } from './schema.ts'
@@ -224,7 +225,9 @@ export class LetDo {
   #isAsBefore(first: Decision, known: Teaches | null, { consequence, backup, teaches }: Step): boolean {
     const keepsLess = first.backup?.kept === true && backup?.kept !== true
     const finds = (of: Teaches | null) => [of?.parts, of?.exact]
-    return same(first.consequence, consequence) && same(finds(known), finds(teaches)) && !keepsLess
+    // What an AI made of the line it may say in other words this time: what counts is what the engine found.
+    const isSaid = withoutSaid(first.consequence) === withoutSaid(consequence)
+    return isSaid && same(finds(known), finds(teaches)) && !keepsLess
   }
 
   /**

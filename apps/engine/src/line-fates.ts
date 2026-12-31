@@ -38,8 +38,8 @@ export type Say =
   /** It does nothing of the list that is the user's here, and all of it was shown. */
   | { does: 'runs' }
   /**
-   * Only the user decides it. `what`: in one sentence, for them, or empty. `finds`: all of that kind, the worst first.
-   * `way`: it only may do that, so written more plainly it may need nobody.
+   * Only the user decides it. `what`: in one sentence, for them, or empty. `finds`: all of it that is theirs, the worst
+   * first. `way`: it only may do that, so written more plainly it may need nobody.
    */
   | (IsTheirs & { what: string; finds: Does[] })
   /**
@@ -79,6 +79,12 @@ function theirsHere(does: Does, { held, computer, asks }: Where): [kind: Critica
   return isUnasked(does, asks) ? null : (THEIRS[does] ?? null)
 }
 
+/** Why something of the list is the user's where a line runs, as they read it. */
+export function whyTheirs(does: Does, where: Where): string {
+  const its = theirsHere(does, where)
+  return its ? critical(its[0], its[1]).why : ''
+}
+
 /**
  * What the user does not want to be asked about in general. The list of the reader is coarser than these settings, which
  * never mean what takes data or history away, so such a line it does not decide.
@@ -110,12 +116,19 @@ export function sayOf(reading: Reading | null, seen: Pick<LineFiles, 'whole' | '
 /** The titles by which the policy says no more than that it cannot read something. */
 const CANNOT_READ: ReadonlySet<string> = new Set([UNREADABLE, CHANGED_GIT, TOO_LONG, NOT_READ, TOO_DEEP])
 
+/** What the words of a line say by themselves, like those that a script gets which the policy cannot read. */
+const saidIn = ({ still }: Concern): readonly Concern[] => still?.says ?? []
+
 /**
- * Whether what the policy finds is only that it cannot read something, which a reader can do in its place. Not what runs
- * later, when no guard holds it, nor what may reach a database that people use: there one word of a model is not enough.
+ * Whether a doubt of the policy is no more than that. Not of what runs later, when no guard holds it, nor of what may
+ * reach a database that people use: there one word of a model is not enough. Nor where the words of the line say by
+ * themselves what it may do, like `$X go.sh "gh pr merge 5"`: that the policy has found, and no reader takes it away.
  */
-export const onlyUnread = ({ title, later, still }: Concern): boolean =>
-  CANNOT_READ.has(title) && !later && still?.live !== true
+const isOnlyDoubt = (concern: Concern): boolean =>
+  !concern.later && concern.still?.live !== true && saidIn(concern).length === 0
+
+/** Whether what the policy finds is only that it cannot read something, which a reader can do in its place. */
+export const onlyUnread = (concern: Concern): boolean => CANNOT_READ.has(concern.title) && isOnlyDoubt(concern)
 
 /** What the policy asks of all that changes something on another computer. */
 const CHANGES_THERE = new Set(['Run this on another computer?', 'Copy files to another computer?'])
@@ -123,8 +136,10 @@ const CHANGES_THERE = new Set(['Run this on another computer?', 'Copy files to a
 const UNREAD_THERE = '? Vecdo cannot read it first, and it may delete data there.'
 
 /** Whether what the policy finds is only the doubt what a script on another computer does. */
-const isUnreadThere = ({ title, category, later, still }: Concern): boolean =>
-  category === 'data' && title.startsWith('Run ') && title.endsWith(UNREAD_THERE) && !later && still?.live !== true
+const isUnreadThere = (concern: Concern): boolean => {
+  const { title, category } = concern
+  return category === 'data' && title.startsWith('Run ') && title.endsWith(UNREAD_THERE) && isOnlyDoubt(concern)
+}
 
 /** Whether it is only a doubt of the policy, in the place of which counts what both find who read all of the line. */
 export const isDoubt = (concern: Concern): boolean => onlyUnread(concern) || isUnreadThere(concern)
@@ -190,7 +205,9 @@ export function ofBoth(first: Say, second: Say): Say {
     fuller(both.map((say) => (say.does === 'runs' ? {} : say)))
   if (worst && finds.length === both.length) {
     const way = finds.find((find) => find.way)?.way
-    return { ...worst, what, ...(way ? { way } : {}) }
+    // What only one of them names beside that is asked too: that something of it is the user's both say.
+    const all = ORDER.filter((does) => finds.some((say) => say.finds.includes(does)))
+    return { ...worst, what, finds: all, ...(way ? { way } : {}) }
   }
   if (worst)
     return what === ''
@@ -257,7 +274,7 @@ export function together(open: readonly Concern[], say: Say, told: boolean): Lin
   if (need === 'words') {
     // The rules of the policy go by words, which also stand in a text that nothing runs. No reader lets it run by that.
     const why = say.does === 'runs' ? NONE_OF_THAT : unclearIn(say)
-    const titles = [...new Set(open.map(({ title }) => title))].join(' ')
+    const titles = [...new Set(open.flatMap(titlesOf))].join(' ')
     if (why !== null && !told) return { does: 'plainer', why: `By its words Vecdo takes it for this: ${titles} ${why}` }
     return asBefore(say)
   }
@@ -268,10 +285,30 @@ export function together(open: readonly Concern[], say: Say, told: boolean): Lin
 }
 
 const NONE_OF_THAT = 'Who read it found none of that'
+/** What the policy takes it for: of what it cannot read that is what the words beside that say. */
+const titlesOf = (concern: Concern): string[] => {
+  const said = CANNOT_READ.has(concern.title) ? saidIn(concern) : []
+  return said.length > 0 ? said.map(({ title }) => title) : [concern.title]
+}
 
 /** Why nobody can tell what a line does, where its agent can do something about it. */
-const unclearIn = (say: Exclude<Say, { does: 'runs' }>): string | null =>
-  say.does === 'untold' ? (say.away ? null : say.why) : say.way === 'plain' ? say.what || CANNOT_TELL : null
+function unclearIn(say: Exclude<Say, { does: 'runs' }>): string | null {
+  const said = say.what ? `${BY_AI} ${inQuotes(say.what)}` : CANNOT_TELL
+  if (say.does === 'critical') return say.way === 'plain' ? said : null
+  if (say.away) return null
+  // Its own reason, like what was missing, stands before what a reader makes of the rest.
+  return say.why === say.what ? said : say.why
+}
+
+/** How everybody hears what a reader made of a line: it may be wrong, and it is no word of Vecdo. */
+export const BY_AI = 'An AI that read it says:'
+
+/** Signs with which a text could end the quote in which it stands, and go on as if it were a word of Vecdo. */
+const QUOTES = new Set('"“”„‟«»‹›「」『』〝〞＂[]')
+
+/** What a reader said, as what it is: a script that it read may have wanted it to say so. */
+export const inQuotes = (said: string): string =>
+  `“${[...said].map((letter) => (QUOTES.has(letter) ? "'" : letter)).join('')}”`
 
 /**
  * What the agent is told that writes a line once more. Its line has not run, and nobody was asked. `there`: something of
@@ -281,7 +318,8 @@ export function plainerWords(
   { why, write, how }: { why: string; write?: string; how?: string },
   there = false,
 ): string {
-  const first = `Nothing of this has run yet, and nobody was asked. ${why.endsWith('.') ? why : `${why}.`}`
+  const isWhole = ['.', '”'].some((end) => why.endsWith(end))
+  const first = `Nothing of this has run yet, and nobody was asked. ${isWhole ? why : `${why}.`}`
   if (write !== undefined) return `${first} Write it exactly so, alone in its line:\n${write}`
   if (how !== undefined) return `${first} ${how}`
   return [

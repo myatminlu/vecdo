@@ -99,6 +99,50 @@ test('that a task says it made one is nothing, only what the engine saw end well
   expect(new OwnThere().takes('one', `ssh shop-1 docker rm -f ${ID}`)).toBeNull()
 })
 
+test('one that gets more of that computer than Vecdo knows as harmless is none of its own, and changes something there', () => {
+  const next = 'ssh shop-1 docker create --name try-2 redis:8'
+  for (const options of [
+    ...['-v /srv/shop:/data', '--volume=/srv/shop:/data', '--mount type=bind,src=/srv,dst=/data', '--volumes-from web'],
+    ...['--privileged', '--device /dev/sda', '--pid host', '--cap-add SYS_ADMIN', '--security-opt seccomp=unconfined'],
+    // None of it is guessed: what Vecdo does not know may be any of these, or have the next word as its value.
+    ...['--new-option', '--gpus all', '-dit', '-it'],
+  ]) {
+    const { runs, takes } = turn()
+    runs(`ssh shop-1 docker run -d ${options} --name try-1 redis:8`, { printed: ID })
+    expect([options, takes(`ssh shop-1 docker rm -f ${ID}`)]).toEqual([options, null])
+    // It may have written over what is there, so nothing that comes after it is its own either.
+    runs(next, { printed: REAL })
+    expect([options, takes(`ssh shop-1 docker rm -f ${REAL}`)]).toEqual([options, null])
+  }
+  // What gives it a port, a limit or a value of its own is known.
+  const { runs, takes } = turn()
+  runs(
+    'ssh shop-1 docker run -d --rm -p 8081:80 -e MODE=try --memory=512m --name try-1 redis:8 redis-server --save ""',
+    {
+      printed: ID,
+    },
+  )
+  expect(takes('ssh shop-1 docker rm -f try-1')).toEqual({ write: `ssh shop-1 docker rm -f ${ID}` })
+  // Behind the image stand the words of the program in it, which name nothing.
+  const inner = turn()
+  inner.runs('ssh shop-1 docker run -d redis:8 redis-server --name shop-db', { printed: ID })
+  expect(inner.takes('ssh shop-1 docker rm -f shop-db')).toBeNull()
+  expect(inner.takes(`ssh shop-1 docker rm -f ${ID}`)).toBe('own')
+})
+
+test('after a tool that may change something elsewhere nothing there is its own any more', () => {
+  const rm = `ssh shop-1 docker rm -f ${ID}`
+  const { own, runs, takes } = turn()
+  runs(MAKES, { printed: ID })
+  own.changes('two')
+  expect(takes(rm)).toBe('own')
+  own.changes('one')
+  expect(takes(rm)).toBeNull()
+  // Nor what it makes after that, which may already stand in the place of another one.
+  runs('ssh shop-1 docker create --name try-2 redis:8', { printed: REAL })
+  expect(takes(`ssh shop-1 docker rm -f ${REAL}`)).toBeNull()
+})
+
 test('a container that people may use by now stays the owner’s', () => {
   const rm = `ssh shop-1 docker rm -f ${ID}`
   // Something else was changed in this turn, before it or after it, so that it may have taken the place of another one.

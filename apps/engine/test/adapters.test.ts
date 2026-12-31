@@ -541,7 +541,18 @@ test('claude: a Sonnet and an Opus read command lines, and none that was not mea
     ['haiku', 'Haiku 5.5'],
   ]
   expect(readers(...now, ['claude-opus-5-5', 'Opus 5.5', true])).toEqual(['sonnet', 'opus'])
-  expect(readers(['opus', 'Opus 6'], ['sonnet', 'Sonnet 5.10'])).toEqual(['sonnet', 'opus'])
+  // Where the CLI has newer ones, those that were measured read as long as it has them too, and else nobody does.
+  const newer: [string, string][] = [
+    ['opus', 'Opus 6'],
+    ['sonnet', 'Sonnet 5.10'],
+  ]
+  const [opus, sonnet] = [
+    ['claude-opus-5-6', 'Opus 5.6', true] as const,
+    ['claude-sonnet-5-6', 'Sonnet 5.6', true] as const,
+  ]
+  expect(readers(...newer, [...opus], [...sonnet])).toEqual(['claude-sonnet-5-6', 'claude-opus-5-6'])
+  expect(readers(...newer)).toBeNull()
+  expect(readers(...newer, [...opus])).toBeNull()
   // With one of them alone nothing is read, nor with one that is older, or that may cost extra.
   expect(readers(['opus', 'Opus 5.6'], ['haiku', 'Haiku 5.5'])).toBeNull()
   expect(readers(['opus', 'Opus 5.5'], ['sonnet', 'Sonnet 5.6'])).toBeNull()

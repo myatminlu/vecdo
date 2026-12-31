@@ -14,9 +14,11 @@ import { type Call, callsIn } from './shell.ts'
 // beside that, or on another computer, or to what is only called alike, is asked as before.
 //
 // A container may be what people use by now, like the new one of a shop. So it is its own only for a while (`LASTS`), and
-// only while its turn changed nothing else on another computer, before or after: then nothing was moved over to it, and
-// no other one went to make room for it. It is kept in memory and for one turn: after a restart nobody knows it. Starting
-// one of these containers is no part of it, because what one does was not looked at when it was only made.
+// only while its turn changed nothing else on another computer, before or after, with a command or with a tool of a
+// service: then nothing was moved over to it, and no other one went to make room for it. One that gets a folder of that
+// computer, or more of it than Vecdo knows, may change that itself, so it counts as such a change. What its agent presses
+// on a site is not known here. It is kept in memory and for one turn: after a restart nobody knows it. Starting one of
+// these containers is no part of it, because what one does was not looked at when it was only made.
 
 /** So many turns are kept, and so many things of each, the newest. */
 const MOST_TURNS = 200
@@ -65,15 +67,23 @@ export class OwnThere {
     const making = call && (containerIn(call) ?? copyIn(call, folder))
     const isOwn = making ? !('path' in making) || isTemporary(making.path) : this.takes(turn, line) === 'own'
     if (!making && (!asked || isOwn)) return
-    const its = newest(this.#turns, turn, MOST_TURNS, () => ({
-      ...{ making: new Map(), containers: new Map(), copies: new Map(), more: false },
-    }))
+    const its = this.#of(turn)
     if (asked && !isOwn) its.more = true
     if (!making) return
     // From now on the file there may be the new one, half of it, or still the one before.
     if ('path' in making) its.copies.delete(keyOf(making.host, making.path))
     its.making.set(step, making)
     drop(its.making, MOST_OF_TURN)
+  }
+
+  /** A turn was let change something without a command, like with a tool of a service, and maybe on that computer. */
+  changes(turn: string): void {
+    this.#of(turn).more = true
+  }
+
+  #of(turn: string): Turn {
+    const none = (): Turn => ({ making: new Map(), containers: new Map(), copies: new Map(), more: false })
+    return newest(this.#turns, turn, MOST_TURNS, none)
   }
 
   /** How it ended, with what it printed. */
@@ -179,12 +189,39 @@ function containerIn(call: Call): Making | null {
   const asked = askedThere(call)
   const words = asked?.known ? plainWords(asked.line) : null
   if (!asked || !words) return null
-  const [first, verb, option] = words[1] === 'container' ? [words[0], ...words.slice(2)] : words
-  const isMade = verb === 'create' || (verb === 'run' && (option === '-d' || option === '--detach'))
-  if (first !== 'docker' || !isMade) return null
-  const at = words.indexOf('--name')
-  const name = at < 0 ? words.find((word) => word.startsWith('--name='))?.slice('--name='.length) : words[at + 1]
-  return { host: asked.host, container: name ?? null }
+  const [first = '', verb = '', ...rest] = words[1] === 'container' ? [words[0] ?? '', ...words.slice(2)] : words
+  const isMade = verb === 'create' || (verb === 'run' && (rest[0] === '-d' || rest[0] === '--detach'))
+  const its = first === 'docker' && isMade ? nameIn(rest) : null
+  return its && { host: asked.host, container: its.name }
+}
+
+/** How a container is made that gets nothing else of that computer, like a folder or a device: options with a value. */
+const WITH_VALUE = new Set(
+  `--name -p --publish --expose --network --net --network-alias --add-host --dns -h --hostname -e --env --env-file -l
+  --label --restart -m --memory --memory-swap --memory-reservation --cpus -c --cpu-shares --shm-size --ulimit --pids-limit
+  --tmpfs -w --workdir -u --user --entrypoint --platform --pull --log-driver --log-opt --stop-timeout --stop-signal
+  --health-cmd --health-interval --health-timeout --health-retries --health-start-period`
+    .split(' ')
+    .flatMap((word) => word.split('\n'))
+    .filter((word) => word !== ''),
+)
+/** And without one. */
+const ALONE = new Set(['-d', '--detach', '--rm', '--init', '--read-only', '-P', '--publish-all', '--no-healthcheck'])
+
+/** The name that a container gets by these options, before its image. `null`: it gets more, or Vecdo cannot tell. */
+function nameIn(words: readonly string[]): { name: string | null } | null {
+  let name: string | null = null
+  for (let at = 0; at < words.length; at++) {
+    const word = words[at] ?? ''
+    if (!word.startsWith('-')) return { name }
+    const end = word.indexOf('=')
+    const option = end < 0 ? word : word.slice(0, end)
+    if (ALONE.has(option)) continue
+    if (!WITH_VALUE.has(option)) return null
+    const value = end < 0 ? words[++at] : word.slice(end + 1)
+    if (option === '--name') name = value ?? null
+  }
+  return null
 }
 
 /** Options of scp that change nothing of what is copied, or where. */

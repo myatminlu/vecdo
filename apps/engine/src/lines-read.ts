@@ -1,10 +1,10 @@
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
-import { type Family, leftNow, type Turn } from '@vecdo/protocol'
+import { type Decision, type Family, leftNow, PERMISSION, type Turn } from '@vecdo/protocol'
 import type { AgentAdapter } from './adapter.ts'
 import type { Checker } from './checker.ts'
 import { FOUND } from './line-asks.ts'
-import { isDoubt, needOf, plainerWords } from './line-fates.ts'
+import { BY_AI, inQuotes, isDoubt, isOnServer, needOf, plainerWords, type Where, whyTheirs } from './line-fates.ts'
 import { LineJudge, type LineToJudge, type LineVerdict } from './line-judge.ts'
 import { statOf } from './line-names.ts'
 import { LineReader, type ReadsWith } from './line-reader.ts'
@@ -13,6 +13,7 @@ import type { Concern } from './policy.ts'
 import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
 import { temporaryOf } from './temporaries.ts'
+import { hasRefused } from './their-no.ts'
 import { botRules, brokenLogin, closedFor } from './vecdo-bot-rules.ts'
 
 // How a command line of an agent gets read before anybody is asked about it (line-judge.ts), as the owner asked on
@@ -36,12 +37,19 @@ export interface LineLook {
   told: string | null
   /** What the policy found that nobody is asked about any more. */
   passes: ReadonlyMap<Concern, NeedsNobody>
-  /** What both readers found in it that only the user decides, in the place of the doubts of the policy (`asRead`). */
-  finds: Concern | null
+  /** What the readers found in it that only the user decides, one for each thing, the worst first. */
+  finds: readonly Concern[]
+  /** The doubts of the policy in whose place these stand (`asRead`): none while something of the line was not shown. */
+  gone: readonly Concern[]
   /** They read all of it and are sure, so nobody tells its agent any more to write it in plainer words. */
   whole: boolean
-  /** Whether an answer to that counts this once alone: what it runs may be another thing next time, under the same name. */
+  /** Whether an answer to what they found counts this once alone, however often the line comes. */
   once: boolean
+  /**
+   * What the line runs, once a doubt is gone for which it was asked each time. What an answer for longer lets go is then
+   * only a line that still runs the same, whatever its script is called. `null`: nothing of the policy went.
+   */
+  same: string | null
   /** What it does, in a sentence for whoever decides. */
   says: string | null
   /** Whether all of it is as it was read. To be asked right before it runs: what is not is decided without this. */
@@ -132,6 +140,11 @@ export class LinesRead {
     this.#own.begins(turnId, tool, { line, folder, asked: !isQuiet })
   }
 
+  /** It was let use a tool that may change something, maybe on a computer where it made something itself. */
+  changes(turnId: string): void {
+    this.#own.changes(turnId)
+  }
+
   /** How it ended, with what it printed. */
   ended(turnId: string, tool: string, ok: boolean, printed: string): void {
     this.#own.ended(turnId, tool, ok, printed)
@@ -161,7 +174,7 @@ export class LinesRead {
     if (its.changed.has(line) || (late && !isFound)) return null
     if (isFound && !late) {
       const itsOwn = this.#judge.ofOwn({ line, open, turn: turn.id })
-      return itsOwn && this.#lookOf(turn, given, itsOwn, its)
+      return itsOwn && this.#lookOf(turn, given, itsOwn, its, null)
     }
     const folders = typeof workspace === 'string' ? [workspace] : workspace
     const folder = said === null ? startsIn(line, dialect) : resolve(folders[0] ?? '', said ?? '')
@@ -172,6 +185,12 @@ export class LinesRead {
     const { askBefore } = this.#store.getSettings()
     const temporary = temporaryOf(folders)
     const hides = (text: string) => this.#store.hides(chatId, text)
+    const where: Where = {
+      held: given.held,
+      computer: computer === true && !full,
+      // With full permission a task pushes its own branch, whatever they want to be asked about first.
+      asks: { ...askBefore, branch: askBefore.branch && !full },
+    }
     const verdict = await this.#judge.judge({
       ...{ line, open, turn: turn.id, chat: chatId, system: SYSTEMS[process.platform] ?? process.platform },
       place: {
@@ -179,68 +198,93 @@ export class LinesRead {
         ...(temporary === undefined ? {} : { temporary }),
       },
       branch: branch || null,
-      // With full permission a task pushes its own branch, whatever they want to be asked about first.
-      where: {
-        held: given.held,
-        computer: computer === true && !full,
-        asks: { ...askBefore, branch: askBefore.branch && !full },
-      },
+      where,
       readers: this.#readersOf(turn, its.accountId),
       stop: its.stop.signal,
     })
-    return this.#lookOf(turn, given, verdict, its)
+    return this.#lookOf(turn, given, verdict, its, where)
   }
 
-  #lookOf(turn: Turn, { line, open, full }: LineToLookAt, verdict: LineVerdict, its: Working): LineLook | null {
-    const { fate, there, by, whole = false } = verdict
+  #lookOf(
+    turn: Turn,
+    { line, open, full }: LineToLookAt,
+    verdict: LineVerdict,
+    its: Working,
+    where: Where | null,
+  ): LineLook | null {
+    const { fate, there, by, whole = false, same = '' } = verdict
     const still = () => {
       if (verdict.still()) return true
       its.changed.add(line)
       return false
     }
-    const none = { told: null, passes: new Map<Concern, NeedsNobody>(), finds: null, once: false, says: null }
-    const look = { ...none, whole, still }
+    const none = { told: null, passes: new Map<Concern, NeedsNobody>(), finds: [], gone: [], same: null, says: null }
+    const look = { ...none, once: false, whole, still }
     /** What they say, without a password: they read what the task has as a secret only by its name. */
-    const said = (what: string) => (what === '' ? null : `${BY_AI} “${this.#store.hides(turn.chatId, what)}”`)
+    const said = (what: string) => (what === '' ? null : `${BY_AI} ${inQuotes(this.#store.hides(turn.chatId, what))}`)
     if (fate.does === 'plainer') return { ...look, told: plainerWords(fate, there) }
+    if (by === 'own' && this.#isRefused(turn.chatId, line, isOnServer)) return null
+    // What of the policy goes by what both have read, and what of it nobody lets go by that any more.
+    const counts = this.#counts(turn.chatId, full)
+    const may = by === 'own' || by === 'looks' || (counts && !this.#isRefused(turn.chatId, line, isOfReading))
     if (fate.does === 'runs') {
-      if (by === 'read' && !this.#mayRun(turn.chatId, full)) return { ...look, says: FOUND_NOTHING }
+      if (!may) return { ...look, says: FOUND_NOTHING }
       return { ...look, passes: new Map(open.map((concern) => [concern, by ?? 'read'])) }
     }
     if (fate.does === 'less') {
+      if (!may) return { ...look, says: said(fate.what) }
       const gone = open.filter((concern) => !fate.open.includes(concern))
-      return { ...look, passes: new Map(gone.map((concern) => [concern, 'read'])), says: said(fate.what) }
+      return { ...look, passes: new Map(gone.map((concern) => [concern, 'read'])), same, says: said(fate.what) }
     }
     if (fate.does === 'asBefore') return fate.what === undefined ? null : { ...look, says: said(fate.what) }
-    const { why, way, what, finds } = fate
-    const [worst] = finds
-    if (worst === undefined || worst === 'unseen') return { ...look, says: said(what) }
-    const { title, category } = FOUND[worst]
-    const lasts = LASTS.has(category)
+    const { way, what } = fate
+    const finds = fate.finds.flatMap((does): Concern[] => {
+      if (does === 'unseen' || where === null) return []
+      const { title, category } = FOUND[does]
+      const lasts = LASTS.has(category)
+      return [
+        {
+          title,
+          // With full permission the table says what becomes of each kind. A card shows some of them in a way of their
+          // own, like an amount, so without it they are asked as strictly as a password.
+          category: full || lasts || category === 'data' ? category : 'secret',
+          consequence: whyTheirs(does, where),
+          ...(way === 'plain' ? { varies: true } : {}),
+          ...(does === 'push' ? { own: true } : {}),
+          ...(lasts ? { rule: asLongAs(line, same) } : {}),
+        },
+      ]
+    })
+    // Only in the place of a doubt that stands for what they found, so that no line is ever left with nothing to ask.
+    const gone = finds.length > 0 && whole && counts ? open.filter(isDoubt) : []
     return {
       ...look,
-      finds: {
-        title,
-        // With full permission the table says what becomes of each kind. A card shows some of them in a way of their own,
-        // like an amount, so without it they are asked as strictly as a password.
-        category: full || lasts || category === 'data' ? category : 'secret',
-        consequence: why,
-        ...(way === 'plain' ? { varies: true } : {}),
-        ...(worst === 'push' ? { own: true } : {}),
-      },
-      once: !lasts,
-      says: said(what),
+      ...{ finds, gone, same: gone.length > 0 ? same : null, says: said(what) },
+      once: !whole || finds.some(({ category }) => !LASTS.has(category)),
     }
   }
 
   /**
-   * Whether what both have read runs without a question. Not where the user wants to be asked before each script that
+   * Whether a doubt of the policy goes by what both have read. Not where the user wants to be asked before each script that
    * Vecdo cannot read, nor in a task of Vecdo Bot that read text from outside, which may be what wants it.
    */
-  #mayRun(chatId: string, full: boolean): boolean {
+  #counts(chatId: string, full: boolean): boolean {
     if (full) return true
     if (this.#store.getSettings().askBefore.unread) return false
     return !(this.#store.ledByBot(chatId) && this.#store.outsideOf(chatId))
+  }
+
+  /**
+   * Whether somebody said no to this. What the user refused may come again in other words, so nothing like it goes by
+   * itself until they write there: they are asked, as without a reader. A no of Vecdo Bot is one to exactly this line.
+   */
+  #isRefused(chatId: string, line: string, isLike: (concern: Concern) => boolean): boolean {
+    const isSo = ({ category, title, also }: Decision) =>
+      [{ category, title }, ...(also ?? [])].some((one) => one.category !== 'question' && isLike(one as Concern))
+    if (hasRefused(this.#store, chatId, isSo)) return true
+    const its = this.#store.hides(chatId, line)
+    const isNoOfBot = ({ byBot, answer, detail }: Decision) => byBot && answer === PERMISSION.no && detail === its
+    return this.#store.listDecisions({ status: 'answered', chatId }).some((one) => isNoOfBot(one) && isSo(one))
   }
 
   /** Who may read for this agent now. `nobody`: its CLI has some, but not now. `null`: it has none. */
@@ -267,29 +311,48 @@ export class LinesRead {
  */
 export function asRead(
   concerns: readonly Concern[],
-  { open, stays }: { open: readonly Concern[]; stays: ReadonlyMap<Concern, string> },
-  { finds, passes, whole }: Pick<LineLook, 'finds' | 'passes' | 'whole'>,
+  { open, stays, detail }: { open: readonly Concern[]; stays: ReadonlyMap<Concern, string>; detail: string },
+  { finds, gone, passes, whole, same }: Pick<LineLook, 'finds' | 'gone' | 'passes' | 'whole' | 'same'>,
 ): { concerns: Concern[]; read: Map<Concern, NeedsNobody> } {
   const read = new Map<Concern, NeedsNobody>()
-  const left = finds ? concerns.filter((one) => stays.has(one) || !open.includes(one) || !isDoubt(one)) : [...concerns]
+  const left = concerns.filter((one) => stays.has(one) || !gone.includes(one))
   const now = left.map((one) => {
     const { way, ...rest } = one
     const its = whole && way === 'plain' ? rest : one
     const by = passes.get(one)
     if (by) read.set(its, by)
-    return its
+    const isAsked = by === undefined && open.includes(one) && !stays.has(one)
+    return same !== null && isAsked ? { ...its, rule: asLongAs(one.rule ?? detail, same) } : its
   })
-  return { concerns: finds ? [...now, finds] : now, read }
+  return { concerns: [...now, ...finds], read }
 }
 
 /** What of these an answer may let go for the whole task or for good, as where the policy finds the same itself. */
 const LASTS: ReadonlySet<Concern['category']> = new Set(['deploy', 'publish', 'push'] as const)
+/** What such an answer lets go: this, as long as each file that it runs says the same. So much of its hash tells that. */
+const asLongAs = (rule: string, same: string): string =>
+  `${rule}, while what it runs stays the same (${same.slice(0, 24)})`
+
+const TITLES: ReadonlySet<string> = new Set(Object.values(FOUND).map(({ title }) => title))
+/** Whether a question was about what only readers can tell of a line. */
+const isOfReading = (concern: Concern): boolean => isDoubt(concern) || TITLES.has(concern.title)
 
 const SYSTEMS: Partial<Record<NodeJS.Platform, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
-/** How the user hears what a reader made of a line: it may be wrong, and it is no word of Vecdo. */
-const BY_AI = 'An AI that read it says:'
 const FOUND_NOTHING = 'An AI read all that it runs and found nothing in it that only you decide.'
+
+/** What a question says of a line without what the readers made of it, who may put the same in other words next time. */
+export function withoutSaid(text: string | null | undefined): string {
+  let left = (text ?? '').split(FOUND_NOTHING).join(' ')
+  for (let at = left.indexOf(BY_AI); at >= 0; at = left.indexOf(BY_AI)) {
+    const end = left.indexOf('”', at)
+    left = `${left.slice(0, at)} ${end < 0 ? '' : left.slice(end + 1)}`
+  }
+  return left
+    .split(' ')
+    .filter((word) => word !== '')
+    .join(' ')
+}
 
 /** Puts a line last among those that are kept, of which the oldest goes. */
 function keep(lines: Set<string>, line: string): void {

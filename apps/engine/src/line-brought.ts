@@ -38,7 +38,7 @@ import {
   wholeNames,
 } from './line-names.ts'
 import { printsOf } from './line-prints.ts'
-import { around, callsOf, elementsIn, hasInput, looksInto } from './line-runs.ts'
+import { around, callsOf, elementsIn, hasInput, looksInto, testsIn } from './line-runs.ts'
 import { isShown, mayStart, startsNothing } from './line-shown.ts'
 import { startedBy, startedIn } from './line-starts.ts'
 import { type CopyOf, type There, thereIn } from './line-there.ts'
@@ -126,6 +126,8 @@ const OF_SYSTEM = split(`HOME PWD OLDPWD TMPDIR USER LOGNAME SHELL BASH HOSTNAME
 const OF_PLACES = split('HOME PWD OLDPWD TMPDIR BASH_SOURCE 0')
 /** Those of them that say which shell it is. */
 const OWN_SHELL = split('SHELL BASH')
+/** What stands behind a number with which a shell computes, but for one more number. */
+const COMPUTES = split('+ - / %')
 /** How deep code in the code of a shell is looked into, and values in values. */
 const DEPTH = 4
 /** What keeps nothing, so that nothing is there to run. */
@@ -210,7 +212,8 @@ export class Trail {
   readonly #functions: Functions
   /** The words of each list, like a and b of x=(a b), by the call that sets it. */
   readonly #lists: ReadonlyMap<Call, readonly Call[]>
-  readonly #inLists: ReadonlySet<Call>
+  /** What the reader of sh takes for commands and is none: the words of lists, and in the line itself parts of tests. */
+  readonly #noCommands: ReadonlySet<Call>
   readonly #search: Search
   readonly #runBy = new Map<string, RunBy>()
   readonly #unseen = new Set<string>()
@@ -245,7 +248,8 @@ export class Trail {
     this.#aliases = aliasesIn(calls)
     this.#asked = new Set(this.#aliases.keys())
     this.#lists = elementsIn(calls)
-    this.#inLists = new Set([...this.#lists.values()].flat())
+    // Who runs the line itself knows [[ … ]], which a sh that starts a script may not.
+    this.#noCommands = new Set([...[...this.#lists.values()].flat(), ...(this.#isLine ? testsIn(calls) : [])])
     this.#search = new Search(places)
   }
 
@@ -358,7 +362,7 @@ export class Trail {
   #look(call: Call): void {
     if (!this.#isNew(call, 'look')) return
     const words = ownWords(call)
-    const isNone = this.#inLists.has(call) || this.#functions.isHead(call) || this.#isOfCase(startedIn(call).words)
+    const isNone = this.#noCommands.has(call) || this.#functions.isHead(call) || this.#isOfCase(startedIn(call).words)
     if (!isNone) this.#starts(words, call, NOT_FED)
     // A variable that says what else runs, like EDITOR=./go.sh.
     const lead = leadIn(call, false)
@@ -416,8 +420,10 @@ export class Trail {
     if (isWritten(program)) return null
     const [value] = valuesIn(program)
     if (value?.as === program && OWN_SHELL.has(value.name)) return [['sh']]
-    const list = value?.as === program ? this.#listOf(value) : undefined
-    if (list) return [list]
+    // Once for each command, because a list may have itself as its first word.
+    const isList = value?.as === program && this.#isNew(call, `list ${value.name}`)
+    const lists = isList ? this.#listsOf(value) : undefined
+    if (lists) return lists
     const those = hasCommand(program) ? this.#askedIn(program, call) : this.#waysOf(program, call)
     const all = those?.map((each) => each.split(' ').filter(Boolean)) ?? []
     const isPlain = all.length > 0 && all.every(([first = '']) => isWritten(basename(first)))
@@ -428,17 +434,19 @@ export class Trail {
   #isUnsaid(program: string, args: readonly string[], call: Call): boolean {
     // What a command prints is a whole one itself, and a value that nothing sets is named where it is followed.
     if (isWritten(basename(program))) return false
-    if (hasCommand(program)) return args.length > 0
+    // With only a sign and a number behind it, as in $(( $(cat n) + 1 )), these say nothing to a program.
+    if (hasCommand(program)) return !args.every((word) => COMPUTES.has(word) || isNumber(word))
     const isSet = (value: Value) => !OF_SYSTEM.has(value.name) && this.#meantBy(value, call, DEPTH) !== undefined
     return valuesIn(program).some(isSet)
   }
 
-  /** The words of the one list that a value like ${LIST[@]} means. */
-  #listOf({ name, as }: Value): readonly string[] | undefined {
-    if (!as.endsWith('[@]}') && !as.endsWith('[*]}')) return undefined
+  /** The words of the one list that a value means: all of them for ${LIST[@]}, and for $LIST in bash only the first. */
+  #listsOf({ name, as, isCut }: Value): (readonly string[])[] | undefined {
+    const isAll = as.endsWith('[@]}') || as.endsWith('[*]}')
     const sets = this.#calls.filter(({ words }) => words.some((word) => setBy(word)?.name === name))
-    const [only] = sets.map((call) => this.#lists.get(call))
-    return sets.length === 1 ? only?.flatMap(ownWords) : undefined
+    const words = sets.length === 1 ? this.#lists.get(sets[0] as Call)?.flatMap(ownWords) : undefined
+    if (!words || (isCut && !isAll)) return undefined
+    return isAll ? [words] : [words, words.slice(0, 1)]
   }
 
   /** The programs of which the commands in a word only ask where they are, as in NODE=$(command -v node). */

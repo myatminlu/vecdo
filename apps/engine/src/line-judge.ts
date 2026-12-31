@@ -77,6 +77,8 @@ export interface LineVerdict {
   by?: 'read' | 'looks' | 'own'
   /** Both read all of it and are sure what it does: in other words nobody could tell more of it. */
   whole?: true
+  /** Tells what the line runs, where it was read (`LineFiles.same`). */
+  same?: string
   /** Whether something runs on another computer that could not be shown, as its agent hears with `plainerWords`. */
   there: boolean
   /** Whether the line and all that it runs are what they were when it was read. To be asked right before it runs. */
@@ -193,7 +195,7 @@ export class LineJudge<By extends ReadsWith = ReadsWith> {
     }
     const isSure = fate.does === 'less' || (fate.does === 'critical' && fate.way === undefined)
     const whole = seen.whole && isSure ? { whole: true as const } : {}
-    return { fate, ...(fate.does === 'runs' ? { by: 'read' as const } : {}), ...whole, there, still }
+    return { fate, ...(fate.does === 'runs' ? { by: 'read' as const } : {}), ...whole, same: seen.same, there, still }
   }
 
   /** Whether its agent was told so often that a line is decided as it stands. */

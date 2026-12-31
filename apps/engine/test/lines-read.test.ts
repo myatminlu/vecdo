@@ -79,7 +79,7 @@ posix(
     lines.starts(turn.id, accountId)
     const read = await look(READ)
     expect([...(read?.passes.values() ?? [])]).toEqual(['read'])
-    expect(read).toMatchObject({ told: null, finds: null, says: null })
+    expect(read).toMatchObject({ told: null, finds: [], says: null })
     expect(asked.map(({ model }) => model).toSorted()).toEqual(['opus', 'sonnet'])
     for (const { text } of asked) expect(text).toContain('print 1')
     // Once its turn is over nobody waits for anything of it.
@@ -134,7 +134,7 @@ test('of PowerShell and cmd nothing counts as shown whole: its agent writes it p
     const second = await look(line, { dialect, open })
     expect(second).toMatchObject({
       told: null,
-      finds: null,
+      finds: [],
       says: 'An AI that read it says: “It starts what $next is.”',
     })
     expect([second?.passes.size, asked.length]).toEqual([0, 2])
@@ -155,11 +155,11 @@ posix('what the policy finds itself passes by no reader, and what they find is a
   const read = await look(READ)
   expect(read).toMatchObject({
     ...{ told: null, once: true, says: 'An AI that read it says: “It pays with 🔑 shop for the shop.”' },
-    finds: { title: 'Pay, or move money?', category: 'secret' },
+    finds: [{ title: 'Pay, or move money?', category: 'secret' }],
   })
   expect(read?.passes.size).toBe(0)
   // With full permission the one table says what becomes of it, by its own kind.
-  expect((await look(READ, { full: true }))?.finds).toMatchObject({ category: 'spend' })
+  expect((await look(READ, { full: true }))?.finds).toMatchObject([{ category: 'spend' }])
 })
 
 posix('a line that became another one while it was read is decided without that', async () => {
@@ -195,30 +195,35 @@ test('what they find stands in the place of a doubt alone, and beside all else',
   const doubt: Concern = { category: 'data', title: UNREADABLE, unread: true }
   const merge: Concern = { category: 'push', title: MERGE_PULL }
   const own: Concern = { category: 'push', title: 'Push?', own: true }
-  const finds: Concern = { category: 'spend', title: FOUND.money.title }
-  const none = { finds, passes: new Map(), whole: false }
-  const of = (open: Concern[], stays: [Concern, string][] = []) =>
-    asRead([merge, doubt, own], { open, stays: new Map(stays) }, none).concerns
-  expect(of([merge, doubt])).toEqual([merge, own, finds])
-  // What nobody is asked about is no question that they answered.
-  expect(of([merge])).toEqual([merge, doubt, own, finds])
+  const pays: Concern = { category: 'spend', title: FOUND.money.title }
+  const erases: Concern = { category: 'data', title: FOUND.erases.title }
+  const read = { finds: [pays, erases], gone: [doubt], passes: new Map(), whole: true, same: 'abc'.repeat(21) }
+  const of = (open: Concern[], stays: [Concern, string][] = [], more = {}) =>
+    asRead([merge, doubt, own], { open, stays: new Map(stays), detail: 'go' }, { ...read, ...more }).concerns
+  // An answer for longer to what is left is one to what the line runs now, and of what nobody is asked it changes nothing.
+  const then = { ...merge, rule: `go, while what it runs stays the same (${'abc'.repeat(8)})` }
+  expect(of([merge, doubt])).toEqual([then, own, pays, erases])
+  expect(of([doubt])).toEqual([merge, own, pays, erases])
+  // Where something was not shown, or somebody said no before, the doubt stays beside what they found.
+  expect(of([merge, doubt], [], { gone: [], same: null })).toEqual([merge, doubt, own, pays, erases])
   // What the user keeps for themselves stays, however sure anybody is.
-  expect(of([merge, doubt], [[doubt, 'You keep it.']])).toEqual([merge, doubt, own, finds])
+  expect(of([merge, doubt], [[doubt, 'You keep it.']])).toEqual([then, doubt, own, pays, erases])
 })
 
 test('once they read all of it, nobody is told any more to write it in plainer words', () => {
   const there: Concern = { category: 'deploy', title: 'Run this on another computer?', way: 'plain' }
   const doubt: Concern = { category: 'data', title: UNREADABLE, way: 'plain' }
   const copy: Concern = { category: 'deploy', title: 'Copy files to another computer?', way: 'alone' }
-  const its = { open: [there, doubt, copy], stays: new Map() }
+  const its = { open: [there, doubt, copy], stays: new Map(), detail: 'go' }
   const passes = new Map<Concern, 'read'>([[doubt, 'read']])
+  const none = { finds: [], gone: [], passes, same: null }
   const { way: _, ...plain } = there
   const { way: __, ...known } = doubt
-  const now = asRead(its.open, its, { finds: null, passes, whole: true })
+  const now = asRead(its.open, its, { ...none, whole: true })
   expect(now.concerns).toEqual([plain, known, copy])
   expect([...now.read]).toEqual([[known, 'read']])
   // Where they did not, the policy says what helps, as before.
-  expect(asRead(its.open, its, { finds: null, passes, whole: false }).concerns).toEqual(its.open)
+  expect(asRead(its.open, its, { ...none, whole: false }).concerns).toEqual(its.open)
 })
 
 posix('the folder of a line is the one that it says itself, whole and written out', () => {

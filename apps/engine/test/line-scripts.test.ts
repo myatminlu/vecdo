@@ -80,7 +80,17 @@ posix('a script is shown wherever the command stands that runs it', () => {
       'cp go.txt deep/x; sh deep/x',
       'echo go.txt | xargs sh',
     ],
+    // By a value with several words, of which bash takes only the first of a list and zsh all, and by one of a sum.
+    ...['A=(sh go.txt); $A', 'A=(./go.txt a); $A b', 'A=(sh go.txt); $' + '{A[@]} a'],
+    'tail -n +$(( $(cat go.txt) + 1 )) list',
   ])
+})
+
+posix('what a test compares is no command where the line itself runs it, and may be one in a script for sh', () => {
+  const command = 'X=$(tool state); if [[ $X == a || $X == b ]]; then echo a; fi'
+  const [line, script] = inBoth(folder({}), command)
+  expect(line).toMatchObject({ whole: true, hidden: [] })
+  expect(script).toMatchObject({ whole: false, hidden: expect.arrayContaining(['wrap: What $X is']) })
 })
 
 posix('a script is shown wherever another program starts it', () => {
@@ -327,6 +337,7 @@ posix('which scripts and which folders nobody can tell is named, and so is a fil
     ['cd - && pnpm run go', 'Which folder - is'],
     ['cd "$OLDPWD" && pnpm run go', 'Which folder $OLDPWD is'],
     ['cmd=(npm run); cmd+=(start); "$' + '{cmd[@]}"', 'What $' + '{cmd[@]} is'],
+    ['cmd=($cmd x); $cmd run start', 'What $cmd is'],
     ['cat names | while read d; do pnpm --filter "$d" go; done', 'Which scripts pnpm --filter $d go runs'],
     ['docker exec web pnpm run go', 'What pnpm run go runs on that container or device'],
     [`find apps -name web.txt -exec sh {} ';'`, 'Which files find apps -name web.txt'],

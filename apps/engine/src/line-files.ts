@@ -72,6 +72,8 @@ export interface LineFiles extends Pick<LineToRead, 'command' | 'files' | 'hidde
   onlyThere: boolean
   /** Tells the line, where it runs, and the whole text of all of its files, also of those that are only named. */
   mark: string
+  /** The same for all of its files alone, by their names as they are shown: also from another folder of the project. */
+  same: string
 }
 
 export interface LinePlace {
@@ -129,7 +131,7 @@ function cutOff(line: string, place: LinePlace, why: string): LineFiles {
   const { hides = (text) => text } = place
   const command = hides(withoutSecrets(line.slice(0, MOST.line)))
   const mark = markOf(line, place).digest('hex')
-  return { command, files: [], hidden: [why], there: [], whole: false, onlyThere: false, mark }
+  return { command, files: [], hidden: [why], there: [], whole: false, onlyThere: false, mark, same: mark }
 }
 
 const markOf = (line: string, { folder, folders, shell = 'sh', temporary }: LinePlace) =>
@@ -137,7 +139,12 @@ const markOf = (line: string, { folder, folders, shell = 'sh', temporary }: Line
 
 function look(line: string, place: LinePlace, judged: Judged, left: () => number): LineFiles {
   const { folder, folders, shell = 'sh', temporary, hides = (text) => text, since, copyOf } = place
-  const mark = markOf(line, place)
+  const [mark, same] = [markOf(line, place), createHash('sha256')]
+  /** What a file is, by its own path and by the name under which it is shown. */
+  const marks = (path: string, name: string, ...is: (string | number | null)[]) => {
+    mark.update(JSON.stringify([path, ...is]))
+    same.update(JSON.stringify([name, ...is]))
+  }
   const shown = (text: string) => hides(withoutSecrets(text))
   const command = shown(line)
   const files: LineFiles['files'][number][] = []
@@ -225,7 +232,7 @@ function look(line: string, place: LinePlace, judged: Judged, left: () => number
       const stat = statOf(path)
       if (!stat) {
         // Not there yet: the line itself may write it, which its reader sees, or it does nothing at all.
-        mark.update(JSON.stringify([path, null]))
+        marks(path, name, null)
         const what = `${name}: it is not there now`
         if (depth === 0) missing.push(what)
         if (depth === 0 && !hidden.includes(what)) hidden.push(what)
@@ -235,7 +242,7 @@ function look(line: string, place: LinePlace, judged: Judged, left: () => number
       if (isInstalled(path)) continue
       const only = (why: string, isProgram = false) => {
         // Its size and its time tell another one, where it is too long to be read each time.
-        mark.update(JSON.stringify([path, stat.size, stat.mtimeMs, stat.ctimeMs]))
+        marks(path, name, stat.size, stat.mtimeMs, stat.ctimeMs)
         if (isProgram && wasBefore(path, folders, since))
           hidden.push(`${name}: a program that was there before the task`)
         else lacks(`${name}: ${why}`)
@@ -269,7 +276,7 @@ function look(line: string, place: LinePlace, judged: Judged, left: () => number
         continue
       }
       const sum = createHash('sha256').update(bytes).digest('hex')
-      mark.update(JSON.stringify([path, sum]))
+      marks(path, name, sum)
       letters += seenText.length
       if (hidesMore(own.text, seenText)) whole = false
       if (SCRIPTS_OF_WINDOWS.has(extname(path).toLowerCase())) lacks(`${name}: ${NOT_FOLLOWED}`)
@@ -316,7 +323,8 @@ function look(line: string, place: LinePlace, judged: Judged, left: () => number
   const more = hidden.length - MOST.lacks
   if (more > 0) hidden.splice(MOST.lacks, more, `${more} more`)
   return {
-    ...{ command: command.slice(0, MOST.line), files, hidden, whole, mark: mark.digest('hex') },
+    ...{ command: command.slice(0, MOST.line), files, hidden, whole },
+    ...{ mark: mark.digest('hex'), same: same.digest('hex') },
     ...{ there: [...new Set([...there].map(({ host }) => inLine(host, 100)))], onlyThere: isOnlyThere(calls) },
   }
 }
