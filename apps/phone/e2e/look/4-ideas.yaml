@@ -1,0 +1,46 @@
+appId: dev.vecdo.phone
+name: Ideas
+---
+- runFlow: ../parts/start.yaml
+- startRecording: ${NAME}-4-ideas
+- tapOn:
+    text: "${IDEAS}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-ideas
+- inputText: "The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-ideas-long
+- tapOn:
+    id: "send"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-ideas-kept
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-ideas-list
+- tapOn:
+    id: "idea"
+    index: 0
+- extendedWaitUntil:
+    visible:
+      id: "idea-words"
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea
+- tapOn:
+    id: "idea-words"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea-keyboard
+- inputText: " The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea-long
+- stopRecording

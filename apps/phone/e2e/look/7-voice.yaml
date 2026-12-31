@@ -1,0 +1,45 @@
+appId: dev.vecdo.phone
+name: The big button
+---
+- runFlow: ../parts/start.yaml
+- startRecording: ${NAME}-7-voice
+- tapOn:
+    text: "${TELL}"
+- extendedWaitUntil:
+    visible:
+      id: "voice-words"
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-7-voice
+- inputText: "The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-7-voice-long
+- inputText: " The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-7-voice-longer
+- tapOn:
+    id: "send-to-bot"
+- extendedWaitUntil:
+    visible:
+      id: "bot-says"
+    timeout: 20000
+- waitForAnimationToEnd:
+    timeout: 5000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-7-voice-answer
+- tapOn:
+    text: "${CHAT}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-7-voice-chat
+- tapOn:
+    text: "${TELL}"
+    index: 0
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-7-voice-from-bot
+- stopRecording

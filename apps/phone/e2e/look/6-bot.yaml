@@ -1,0 +1,40 @@
+appId: dev.vecdo.phone
+name: The bot
+---
+- runFlow: ../parts/start.yaml
+- tapOn:
+    text: "${BOT}"
+- extendedWaitUntil:
+    visible:
+      id: "say"
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-6-bot
+- tapOn:
+    id: "say"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-6-bot-keyboard
+- inputText: "The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it. The box needs a label with the number of the order and the name of the person who packed it."
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-6-bot-long
+- tapOn:
+    id: "send"
+- waitForAnimationToEnd:
+    timeout: 7000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-6-bot-answer
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-6-bot-up

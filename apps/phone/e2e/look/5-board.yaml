@@ -1,0 +1,76 @@
+appId: dev.vecdo.phone
+name: The board
+---
+- runFlow: ../parts/start.yaml
+- tapOn:
+    text: "${BOARD}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-board
+- swipe:
+    start: 85%, 50%
+    end: 15%, 50%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-board-2
+- swipe:
+    start: 85%, 50%
+    end: 15%, 50%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-board-3
+- tapOn:
+    text: "${VIEW}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-board-view
+- tapOn:
+    text: "${LIST}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-list
+- swipe:
+    start: 50%, 70%
+    end: 50%, 25%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-list-down
+- tapOn:
+    id: "filter"
+- extendedWaitUntil:
+    visible:
+      id: "show"
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-filter
+- swipe:
+    start: 50%, 70%
+    end: 50%, 25%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-filter-end
+- tapOn:
+    id: "show"
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- tapOn:
+    optional: true
+    text: "${SEARCH}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-search
+- inputText: "pay"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-5-search-words

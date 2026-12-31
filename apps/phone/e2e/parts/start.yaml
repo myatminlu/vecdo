@@ -1,0 +1,18 @@
+appId: dev.vecdo.phone
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: try
+    timeout: 90000
+- tapOn: ${LANGUAGE}
+- waitForAnimationToEnd:
+    timeout: 1000
+- takeScreenshot: ${NAME}-0-welcome
+- tapOn:
+    id: try
+- extendedWaitUntil:
+    visible:
+      id: sentence
+    timeout: 30000
