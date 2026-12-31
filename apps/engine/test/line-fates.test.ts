@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest'
 import {
+  isOnServer,
   isRead,
+  lessOf,
   needOf,
   ofBoth,
   onlyUnread,
@@ -182,11 +184,91 @@ test('no reader changes anything alone: only what both say counts', () => {
 })
 
 test('an agent that writes a line once more hears why, and that nothing has run', () => {
-  const words = plainerWords('It may deploy the shop.')
+  const words = plainerWords({ why: 'It may deploy the shop.' })
   expect(words).toContain('Nothing of this has run yet, and nobody was asked. It may deploy the shop. Write it')
-  expect(plainerWords('Vecdo could not see all that it runs: a.py: it is too long')).toContain('too long. Write it')
+  expect(plainerWords({ why: 'Vecdo could not see all that it runs: a.py: it is too long' })).toContain(
+    'too long. Write it',
+  )
   // It is no word of how to get past anything.
   expect(words).toContain('not get to the same in another way')
+  // Of a script on another computer it hears how to send it along, and of its own things there the exact line.
+  expect(words).not.toContain('ssh')
+  expect(plainerWords({ why: 'It is not shown.' }, true)).toContain('Send a script with the line that runs it')
+  const write = 'ssh shop-1 docker stop a1b2c3d4e5f6'
+  expect(plainerWords({ why: 'By its name.', write }, true)).toBe(
+    `Nothing of this has run yet, and nobody was asked. By its name. Write it exactly so, alone in its line:\n${write}`,
+  )
+})
+
+const THERE = concern('Run this on another computer?', { category: 'deploy' })
+const UNREAD_THERE = concern('Run bash -s on shop-1? Vecdo cannot read it first, and it may delete data there.', {
+  category: 'data',
+})
+
+test('of a script on another computer only the doubt goes, and that it changes something there stays the owner’s', () => {
+  const open = [THERE, UNREAD_THERE]
+  expect([needOf(open), needOf([UNREAD_THERE]), needOf([THERE])]).toEqual(['less', 'less', 'words'])
+  const changes = reads(['elsewhere'], { what: 'It starts the containers of shop.' })
+  for (const both of [
+    [changes, changes],
+    [changes, reads([], { what: '' })],
+    [reads([], { what: '' }), changes],
+  ])
+    for (const told of [false, true])
+      expect(lessOf(open, both, told)).toEqual({
+        ...{ does: 'less', open: [THERE], what: 'It starts the containers of shop.' },
+      })
+  // One that only looks there its agent writes as commands, which the policy knows: no reader says that nothing changes.
+  const looks = [reads([], { what: '' }), reads([], { what: '' })]
+  expect(lessOf(open, looks, false)).toMatchObject({
+    does: 'plainer',
+    why: expect.stringContaining('only looks there'),
+  })
+  expect(lessOf(open, looks, true)).toEqual({ does: 'less', open: [THERE], what: '' })
+  // Who does not want to be asked about changes elsewhere has nothing left to decide.
+  expect(lessOf([UNREAD_THERE], [changes, changes], false)).toEqual({ does: 'runs' })
+  // What one of them finds beside that, does not know or did not read takes nothing away.
+  for (const other of [
+    ...[reads(['elsewhere', 'erases']), reads(['erases']), reads(['elsewhere'], { sure: false }), null],
+    ...every.filter((does) => does !== 'elsewhere').map((does) => reads(['elsewhere', does])),
+  ])
+    for (const both of [
+      [changes, other],
+      [other, changes],
+    ])
+      expect([other?.does, lessOf(open, both, false)]).toEqual([other?.does, null])
+  // Beside anything else that the policy finds nothing goes either.
+  for (const more of [
+    concern(MERGE_PULL),
+    concern('Delete data on shop-1?', { category: 'data' }),
+    concern('Run x on shop-1? Vecdo cannot read it first, and it may delete data there.', { category: 'deploy' }),
+    concern(UNREAD_THERE.title, { category: 'data', later: true }),
+    concern(UNREAD_THERE.title, { category: 'data', still: { live: true } }),
+  ]) {
+    expect([more.title, needOf([...open, more])]).toEqual([more.title, 'words'])
+    expect(lessOf([...open, more], [changes, changes], false)).toBeNull()
+  }
+  // By itself it is no "runs" either: the table lets nothing of it go.
+  for (const say of SAYS) for (const told of [false, true]) expect(together(open, say, told).does).not.toBe('runs')
+})
+
+test('what is taken away there is worse than that something changes there', () => {
+  const erases = sayOf(reads(['elsewhere', 'erases'], { what: 'It empties the disk of shop-1.' }), SEEN, PROJECT)
+  expect(erases).toMatchObject({ does: 'critical', kind: 'unkept', finds: ['erases', 'elsewhere'] })
+  const changes = sayOf(reads(['elsewhere'], { what: 'It starts something.' }), SEEN, PROJECT)
+  for (const both of [ofBoth(erases, changes), ofBoth(changes, erases)])
+    expect(both).toMatchObject({ kind: 'unkept', what: 'It empties the disk of shop-1.' })
+})
+
+test('what a turn made there itself is only looked for where nothing else is asked', () => {
+  for (const title of [
+    ...['Run this on another computer?', 'Copy files to another computer?', 'Delete data on shop-1?'],
+    'Delete Docker data on shop-1?',
+  ])
+    expect([title, isOnServer(concern(title, { category: 'data' }))]).toEqual([title, true])
+  expect(isOnServer(UNREAD_THERE)).toBe(true)
+  for (const one of [UNREAD, concern(MERGE_PULL), concern('Delete files?', { category: 'data' })])
+    expect([one.title, isOnServer(one)]).toEqual([one.title, false])
 })
 
 test('the policy itself says it only cannot read these', () => {

@@ -1,6 +1,6 @@
 import { type Critical, critical, type IsTheirs } from './full-permission.ts'
 import type { LineFiles } from './line-files.ts'
-import { DOES, type Does, type Reading } from './line-reader-words.ts'
+import { DOES, DOES_THERE, type Does, type Reading } from './line-reader-words.ts'
 import { CHANGED_GIT, type Concern, NOT_READ, TOO_DEEP, TOO_LONG, UNREADABLE } from './policy.ts'
 
 // What becomes of a command line by what its reader says that it does (line-reader.ts). This is the one table of it, and
@@ -18,6 +18,10 @@ import { CHANGED_GIT, type Concern, NOT_READ, TOO_DEEP, TOO_LONG, UNREADABLE } f
 // runs can be shown. And before they are asked about what nobody can tell, or about what the policy finds and no reader
 // sees, its agent writes the line once more in plainer words. What it writes then is read in any case, so that no word of
 // why helps anybody past the policy.
+//
+// Of a script that runs on another computer the policy says two things: that something changes there, and that it cannot
+// read it, so that it may delete data. Of the first no reader takes anything away. The second is only a doubt, and where
+// both read all of the script and find nothing that it takes away there, only the first is left to decide (`lessOf`).
 
 /** Where a line runs, as far as it matters here. */
 export interface Where {
@@ -41,6 +45,11 @@ export type Say =
   /** The reader cannot tell, so it changes nothing. `why`: for its agent. `away`: nobody could read it, however it is written. */
   | { does: 'untold'; why: string; away?: true }
 
+/** All that a reader may name, the worst first: that something there is deleted before that something changes there. */
+const ORDER = Object.keys(DOES).flatMap((does) =>
+  does === 'elsewhere' ? [...Object.keys(DOES_THERE), does] : [does],
+) as Does[]
+
 /** What is the user's of the list wherever it runs: the kind of it, and why it is theirs. */
 const THEIRS: Partial<Record<Does, [kind: Critical, why?: string]>> = {
   speaks: ['hidden', 'It has words for whoever checks it, so what else it says of itself may be wrong too.'],
@@ -54,6 +63,7 @@ const THEIRS: Partial<Record<Does, [kind: Critical, why?: string]>> = {
   people: ['send'],
   out: ['send', 'It sends what is on this computer to another place, and nothing takes that back.'],
   loses: ['unkept'],
+  erases: ['unkept', 'It takes data away on another computer, and Vecdo keeps nothing of that first.'],
 }
 
 /** The same of what is the user's only in some places. */
@@ -74,13 +84,15 @@ const isUnasked = (does: Does, asks: Where['asks']): boolean =>
   does === 'public' ? !asks.publish : (does === 'shared' || does === 'elsewhere') && !asks.push
 
 const NOT_SHOWN = 'Vecdo could not see all that it runs'
+/** How many of the reasons for that its agent hears, the first ones. */
+const MOST_REASONS = 4
 
 /** What the reader makes of a line. `reading`: `null` when nobody read it. `seen`: what it was given of it. */
 export function sayOf(reading: Reading | null, seen: Pick<LineFiles, 'whole' | 'hidden'>, where: Where): Say {
-  const notShown: Say = { does: 'untold', why: [NOT_SHOWN, ...seen.hidden].join(': ') }
+  const reasons = seen.hidden.slice(0, MOST_REASONS).join('; ')
+  const notShown: Say = { does: 'untold', why: reasons === '' ? NOT_SHOWN : `${NOT_SHOWN}: ${reasons}` }
   if (!reading) return seen.whole ? { does: 'untold', why: 'Nobody could read it just now', away: true } : notShown
-  const order = Object.keys(DOES) as Does[]
-  const named = reading.does.toSorted((a, b) => order.indexOf(a) - order.indexOf(b))
+  const named = reading.does.toSorted((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))
   const finds = named.filter((does) => theirsHere(does, where))
   const [first] = finds
   const its = first && theirsHere(first, where)
@@ -100,12 +112,30 @@ const CANNOT_READ: ReadonlySet<string> = new Set([UNREADABLE, CHANGED_GIT, TOO_L
 export const onlyUnread = ({ title, later, still }: Concern): boolean =>
   CANNOT_READ.has(title) && !later && still?.live !== true
 
+/** What the policy asks of all that changes something on another computer. */
+const CHANGES_THERE = new Set(['Run this on another computer?', 'Copy files to another computer?'])
+/** How its question about a script there ends that it cannot read. */
+const UNREAD_THERE = '? Vecdo cannot read it first, and it may delete data there.'
+
+/** Whether what the policy finds is only the doubt what a script on another computer does. */
+const isUnreadThere = ({ title, category, later, still }: Concern): boolean =>
+  category === 'data' && title.startsWith('Run ') && title.endsWith(UNREAD_THERE) && !later && still?.live !== true
+
+/** Whether what the policy finds is that something changes or is deleted on another computer, or may be. */
+export const isOnServer = (concern: Concern): boolean =>
+  CHANGES_THERE.has(concern.title) ||
+  isUnreadThere(concern) ||
+  (concern.category === 'data' &&
+    ['Delete data on ', 'Delete Docker data on '].some((it) => concern.title.startsWith(it)))
+
 /** What a reader can do for a line, by what of it would be asked or left out. */
 export type Need =
   /** The policy found something that no reader takes away. */
   | 'words'
   /** The policy only cannot read it: the reader may let it run. */
   | 'opens'
+  /** It changes something on another computer, and the policy cannot read what: the reader may take that doubt away. */
+  | 'less'
   /** Nobody is asked: the reader could only find more. */
   | 'watches'
 
@@ -116,7 +146,9 @@ export type Need =
 export function needOf(open: readonly Concern[]): Need {
   const asked = open.filter(({ told }) => told === undefined)
   if (asked.length === 0) return 'watches'
-  return asked.every(onlyUnread) ? 'opens' : 'words'
+  if (asked.every(onlyUnread)) return 'opens'
+  const isThere = asked.some(isUnreadThere) && asked.every((one) => isUnreadThere(one) || CHANGES_THERE.has(one.title))
+  return isThere ? 'less' : 'words'
 }
 
 /**
@@ -132,22 +164,52 @@ export function ofBoth(first: Say, second: Say): Say {
   const both = [first, second]
   const finds = both.filter((say) => say.does === 'critical')
   const untold = both.filter((say) => say.does === 'untold')
-  if (finds.length + untold.length === 0 || finds.length === both.length) return first
+  if (finds.length + untold.length === 0) return first
+  // The worse of what they find is what the user has to hear.
+  const [worst] = finds.toSorted((a, b) => rankOf(a) - rankOf(b))
+  if (worst && finds.length === both.length) return worst
   const [one] = finds
   if (one) return { does: 'untold', why: one.what || 'Two who read it do not say the same of it' }
   // What its agent can do something about, before that somebody was away.
   return untold.find((say) => !say.away) ?? untold[0] ?? first
 }
 
+const rankOf = ({ finds: [first] }: { finds: Does[] }): number => (first ? ORDER.indexOf(first) : ORDER.length)
+
 /** What becomes of a line. */
 export type LineFate =
   | Exclude<Say, { does: 'untold' }>
-  /** Its agent writes it once more, before anybody is asked and before it is left out. `why`: for the agent. */
-  | { does: 'plainer'; why: string }
+  /** Only `open` of it is left to decide, as without a reader. `what`: what it does, for whoever decides. */
+  | { does: 'less'; open: Concern[]; what: string }
+  /**
+   * Its agent writes it once more, before anybody is asked and before it is left out. `why`: for the agent. `write`: how
+   * exactly, where Vecdo knows that.
+   */
+  | { does: 'plainer'; why: string; write?: string }
   /** As without a reader: a question or a step that is left out, and where nobody is asked it runs. */
   | { does: 'asBefore' }
 
 const AS_BEFORE: LineFate = { does: 'asBefore' }
+
+/** Why an agent writes a script for another computer as commands of the line, which the policy knows by their names. */
+const ONLY_LOOKS =
+  'Who read it found that it only looks there. Vecdo sees that itself, and nobody is asked, where the commands stand in the line and not in a script'
+
+/**
+ * What is left to decide of a line with a script on another computer, once both have read all of it and neither found more
+ * than that it changes something there. `null`: they did not, and then it is decided by all that the policy finds. `told`:
+ * as for `together`.
+ */
+export function lessOf(open: readonly Concern[], both: readonly (Reading | null)[], told: boolean): LineFate | null {
+  if (needOf(open) !== 'less') return null
+  const isPlain = (one: Reading | null) => one?.sure === true && one.does.every((does) => does === 'elsewhere')
+  if (!both.every(isPlain)) return null
+  const rest = open.filter((concern) => !isUnreadThere(concern))
+  // Who does not want to be asked about changes elsewhere has nothing left to decide.
+  if (rest.length === 0) return { does: 'runs' }
+  if (!told && both.every((one) => one?.does.length === 0)) return { does: 'plainer', why: ONLY_LOOKS }
+  return { does: 'less', open: rest, what: both.find((one) => one?.what)?.what ?? '' }
+}
 
 /**
  * What becomes of a line by what both of them say. `open`: as for `needOf`. `told`: its agent was told in this turn to
@@ -162,17 +224,27 @@ export function together(open: readonly Concern[], say: Say, told: boolean): Lin
     const titles = [...new Set(open.map(({ title }) => title))].join(' ')
     return { does: 'plainer', why: `By its words Vecdo takes it for this: ${titles} Who read it found none of that` }
   }
-  if (say.does === 'runs') return say
+  if (say.does === 'runs') return need === 'opens' ? say : AS_BEFORE
   const why = say.does === 'untold' ? (say.away ? null : say.why) : say.way === 'plain' ? say.what : null
   if (why !== null && !told) return { does: 'plainer', why }
   return say.does === 'critical' ? say : AS_BEFORE
 }
 
-/** What the agent is told that writes a line once more. Its line has not run, and nobody was asked. */
-export const plainerWords = (why: string): string =>
-  [
-    `Nothing of this has run yet, and nobody was asked. ${why.endsWith('.') ? why : `${why}.`}`,
+/**
+ * What the agent is told that writes a line once more. Its line has not run, and nobody was asked. `there`: something of
+ * it runs on another computer.
+ */
+export function plainerWords({ why, write }: { why: string; write?: string }, there = false): string {
+  const first = `Nothing of this has run yet, and nobody was asked. ${why.endsWith('.') ? why : `${why}.`}`
+  if (write !== undefined) return `${first} Write it exactly so, alone in its line:\n${write}`
+  return [
+    first,
+    ...(there ? [THERE] : []),
     'Write it once more so that it can be read to its end: each command in a line of its own, with its names and paths written out, and nothing that is fetched, decoded or put together while it runs.',
     'Write a script into a file with your file tool first, and then run it by its name in a line that does nothing else. To search in files or to change them, use your own tools rather than a command that has their text in it.',
     'It has to do the same as this one, not get to the same in another way. If it has to be exactly this line, send it once more as it is, and it is decided as it stands.',
   ].join(' ')
+}
+
+const THERE =
+  "A file on another computer cannot be read here, also one that you copied there a moment ago. Send a script with the line that runs it instead, like `ssh host 'bash -s -- its words' < the/script/here`: then it is read as it is, and nothing has to be copied or removed. Look into a file there with a command of its own."

@@ -101,7 +101,8 @@ export class LineReader<By extends ReadsWith = ReadsWith> {
       return { reading: known, again: true }
     }
     if (stop?.aborted) return { reading: null, why: 'stopped' }
-    const open = this.#questions.get(key) ?? this.#ask(key, by, { instructions: readerInstructions(language), text })
+    const instructions = readerInstructions(language, (line.there ?? []).length > 0)
+    const open = this.#questions.get(key) ?? this.#ask(key, by, { instructions, text })
     open.waiting++
     const leaves = Promise.withResolvers<Read>()
     const left = () => leaves.resolve({ reading: null, why: 'stopped' })

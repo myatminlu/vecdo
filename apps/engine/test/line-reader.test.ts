@@ -181,6 +181,19 @@ test('nothing of a line can look like a word of Vecdo', () => {
   expect(text).toContain('Left out of it: much.')
 })
 
+test('of a line that runs something on another computer the reader is told where, and to say what goes there', async () => {
+  const { reads, seen } = reader(() => said({ does: ['elsewhere', 'erases'] }))
+  expect(readerInstructions('Burmese', true)).toContain('- erases: On another computer')
+  expect(readerInstructions('Burmese')).not.toContain('erases')
+  await reads.read(LINE, asks)
+  expect(await reads.read({ ...LINE, there: ['shop-1'] }, asks)).toMatchObject({
+    ...{ again: false, reading: { does: ['elsewhere', 'erases'] } },
+  })
+  expect(seen.texts.map((text) => text.includes('Another computer, on which a part of it runs: shop-1'))).toEqual([
+    ...[false, true],
+  ])
+})
+
 test('the reader is told each thing of the list, and in which language it writes', () => {
   const told = readerInstructions('Burmese')
   for (const name of Object.keys(DOES)) expect(told).toContain(`- ${name}: `)

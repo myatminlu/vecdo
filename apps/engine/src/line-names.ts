@@ -237,10 +237,10 @@ function endsOf(word: string): string[] {
 }
 
 /** What a name means wherever it is said: a whole path, or one in the home folder, like ~/a.sh and $HOME/a.sh. */
-function wholeNames(word: string): string[] {
+export function wholeNames(word: string): string[] {
   if (word.startsWith('/')) return [word, join(homedir(), word)]
   const [first, ...rest] = word.split('/')
-  return (first === '~' || first === 'HOME') && rest.length > 0 ? [join(homedir(), ...rest)] : []
+  return ['~', 'HOME', '$HOME'].includes(first ?? '') && rest.length > 0 ? [join(homedir(), ...rest)] : []
 }
 
 /** Programs that run a file by its name. Python has a number in its name too, like python3.13. */
@@ -270,7 +270,7 @@ function afterPrefixes(words: readonly string[]): readonly string[] {
 }
 
 /** The words of a call from the program that it starts in the end, whatever that is. */
-function startedBy(words: readonly string[]): readonly string[] {
+export function startedBy(words: readonly string[]): readonly string[] {
   let own = withoutValues(words)
   while (PREFIXES.has(programOf(own[0] ?? ''))) {
     // An amount like 5 or 10s, or the place for a word of xargs, belongs to an option.
@@ -328,7 +328,8 @@ export function saysOf(
 /** Whether a word is another one each time: a value, what a command prints, or a pattern for names of files. */
 const hasValue = (word: string): boolean => [...'$`*?['].some((sign) => word.includes(sign))
 
-const isValue = (word: string): boolean => {
+/** Whether a word gives a variable its value, like NAME=x. */
+export const isValue = (word: string): boolean => {
   const at = word.indexOf('=')
   return at > 0 && [...word.slice(0, at)].every((letter) => letter === '_' || isLetter(letter) || isDigit(letter))
 }
@@ -363,7 +364,7 @@ function modulesIn(text: string): string[] {
 const BETWEEN = new Set(' \t\r\n"\'`()[]{},;=<>|&+*:!?#$@%^\\')
 
 /** The words of a text that can name a file, by a dot or a folder in them. `every`: also those without. */
-function wordsIn(text: string, every = false): string[] {
+export function wordsIn(text: string, every = false): string[] {
   const words: string[] = []
   let word = ''
   const end = () => {

@@ -4,8 +4,9 @@ import { homedir } from 'node:os'
 import { basename, dirname, resolve } from 'node:path'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
-import { commandsIn, namedByCalls, namedIn, placesOf, statOf, usualFiles } from './line-names.ts'
+import { commandsIn, namedByCalls, namedIn, placesOf, statOf, usualFiles, wholeNames } from './line-names.ts'
 import type { LineToRead } from './line-reader-words.ts'
+import { type CopyOf, type Goes, isOnlyThere, thereIn, unseenIn as unseenThere } from './line-there.ts'
 import { unseenIn } from './line-unseen.ts'
 import { withoutSecrets } from './masking.ts'
 import { readItself, refusingLinks } from './own-files.ts'
@@ -21,8 +22,9 @@ import { inLine } from './vecdo-bot-lines.ts'
 // Whether all of it is there the engine tells here and never the reader: a file that is too long, that is no text or that
 // keeps secrets is only named, and then nothing that the reader says lets the line do more than it may without a reader
 // (line-fates.ts). So is what the policy cannot read for a reason that stands neither in the line nor in a file of it,
-// like a program that the settings of a repository start at each git status. Of an env file, which many lines load, it
-// gets the names and never a value. The mark tells one text from every other: an answer counts only while it is the same.
+// like a program that the settings of a repository start at each git status, and what lies on another computer, but for a
+// text that goes there from here (line-there.ts). Of an env file, which many lines load, it gets the names and never a
+// value. The mark tells one text from every other: an answer counts only while it is the same.
 
 /** How much of it the reader gets: that many files, and that many letters of all of them, and of the line itself. */
 export const MOST = { files: 14, letters: 60_000, line: 48_000 } as const
@@ -32,9 +34,11 @@ const LONGEST_FILE = 400_000
 const DEPTH = 2
 
 /** What a line runs, for its reader. */
-export interface LineFiles extends Pick<LineToRead, 'command' | 'files' | 'hidden'> {
+export interface LineFiles extends Pick<LineToRead, 'command' | 'files' | 'hidden' | 'there'> {
   /** Whether nothing is missing or cut, and nothing that was taken out as a secret can be more than a value. */
   whole: boolean
+  /** Whether it runs something on another computer and does nothing beside that. */
+  onlyThere: boolean
   /** Tells the line, where it runs, and the whole text of all of its files, also of those that are only named. */
   mark: string
 }
@@ -56,6 +60,8 @@ export interface LinePlace {
    * where agents work, is only named: no agent of this task can have put it there. Without a time none counts as that.
    */
   since?: number
+  /** What this turn copied to other computers (`OwnThere.copyOf`). Without it no file there is known. */
+  copyOf?: CopyOf
 }
 
 /** What the policy says of a line: the files that it runs (`withFilesNow`), and what it finds in it. */
@@ -66,7 +72,7 @@ export interface Judged {
 
 /** The line and what it runs, as it is now. It reads files, and it runs and changes nothing. */
 export function lineFiles(line: string, place: LinePlace): LineFiles {
-  const { folder, folders, shell = 'sh', temporary, hides = (text) => text, since } = place
+  const { folder, folders, shell = 'sh', temporary, hides = (text) => text, since, copyOf } = place
   const judged = place.judged ?? judgedNow(line, place)
   const mark = createHash('sha256').update(JSON.stringify([line, folder, folders, shell, temporary ?? null]))
   const shown = (text: string) => hides(withoutSecrets(text))
@@ -91,6 +97,18 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
     const path = name.includes('$') ? null : resolve(folder, name)
     lacks(`${path ? nameOf(path, folders, temporary) : inLine(name, 200)}: it is not there now`)
   }
+  const there = thereIn(calls, copyOf)
+  /** Files whose text goes to another computer, each file that such a name means here. */
+  const goes = new Map<string, Goes[]>()
+  for (const { files: sent, hidden: unseen } of there) {
+    for (const what of unseen) lacks(inLine(what, 200))
+    for (const { name, ...how } of sent) {
+      const meant = new Set([...named.map((from) => resolve(from, name)), ...wholeNames(name)])
+      const paths = [...meant].filter((path) => statOf(path)?.isFile())
+      if (paths.length === 0) lacks(`${inLine(name, 200)}: it is not there now`)
+      for (const path of paths) goes.set(path, [...(goes.get(path) ?? []), how])
+    }
+  }
   /** Files that the policy looked for and that are not there. */
   const missing: string[] = []
   let next = [
@@ -102,6 +120,8 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
     ),
     ...called.files,
   ]
+  const here = new Set(next)
+  next.push(...goes.keys())
   /** The folders of the files that are shown. */
   const beside = new Set<string>()
   for (let depth = 0; depth <= DEPTH && next.length > 0; depth++) {
@@ -156,10 +176,18 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
         only('there was no room for it')
         continue
       }
-      mark.update(JSON.stringify([path, createHash('sha256').update(bytes).digest('hex')]))
+      const sum = createHash('sha256').update(bytes).digest('hex')
+      mark.update(JSON.stringify([path, sum]))
       letters += seenText.length
       if (hidesMore(own.text, seenText)) whole = false
-      files.push({ ...own, name, text: seenText })
+      const sent = goes.get(path) ?? []
+      files.push({ ...own, name: [name, ...sent.map(({ as }) => as)].join(', '), text: seenText })
+      for (const { host, runs, sum: copied } of sent) {
+        if (copied !== undefined && copied !== sum) lacks(`${name}: it has changed since it was copied to ${host}`)
+        if (runs) for (const what of unseenThere(text, runs, host)) lacks(inLine(what, 200))
+      }
+      // What it names lies on the other computer, and a file of that name here is another one.
+      if (sent.length > 0 && !here.has(path)) continue
       beside.add(dirname(path))
       const names = namedIn(text, path, places)
       further.push(...names.files, ...usualFiles(commandsIn(text, path), text, [dirname(path), ...named]))
@@ -181,7 +209,10 @@ export function lineFiles(line: string, place: LinePlace): LineFiles {
   const brings = calls.find(({ words }) => bringsOthers(words))
   if (brings && (files.length > 0 || hidden.length > 0))
     lacks(`${inLine(brings.words.slice(0, 3).join(' '), 60)}: it may put other files in the place of these first`)
-  return { command: command.slice(0, MOST.line), files, hidden, whole, mark: mark.digest('hex') }
+  return {
+    ...{ command: command.slice(0, MOST.line), files, hidden, whole, mark: mark.digest('hex') },
+    ...{ there: [...new Set(there.map(({ host }) => inLine(host, 100)))], onlyThere: isOnlyThere(calls) },
+  }
 }
 
 /**
@@ -218,7 +249,7 @@ function judgedNow(line: string, { folder, folders, shell = 'sh' }: LinePlace): 
  * What is in a file where its links end, or `null` when it is no file or too long. A link that comes to stand on the way
  * after the look at it leads nowhere else: then it is not read.
  */
-function bytesOf(path: string): Buffer | null {
+export function bytesOf(path: string): Buffer | null {
   try {
     const real = realPath(path)
     return isSecretFile(real) ? null : readItself(real, { limit: LONGEST_FILE, flags: refusingLinks(0) })

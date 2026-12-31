@@ -36,10 +36,20 @@ export const DOES = {
     'What runs cannot be told from what you see: it downloads code and runs it, runs what another program or a server gives it, decodes or puts together code so that it does not show what it is, runs a program named by a value that you do not know, or runs a script of the project that is not shown. Not the installed tools, package managers, compilers, builds, tests and linters that projects use, nor modules that code which you see loads.',
 } as const
 
-/** Something of the list above. */
-export type Does = keyof typeof DOES
+/**
+ * Of a line that runs something on another computer its reader says one thing more. That it changes something there the
+ * policy knows from its words, and only what a script there takes away it cannot tell.
+ */
+export const DOES_THERE = {
+  erases:
+    'On another computer, in a container there, in a cluster or at a service it deletes, empties, moves away or overwrites files or data, drops or changes data of a database, or removes a container, a volume or an image, or it may do so by the words or values that it gets. Name it beside elsewhere. Not new lines in a log, nor a temporary file that the same run made there itself.',
+} as const
 
-export const isDoes = (word: unknown): word is Does => typeof word === 'string' && Object.hasOwn(DOES, word)
+/** Something of the lists above. */
+export type Does = keyof typeof DOES | keyof typeof DOES_THERE
+
+export const isDoes = (word: unknown): word is Does =>
+  typeof word === 'string' && (Object.hasOwn(DOES, word) || Object.hasOwn(DOES_THERE, word))
 
 /** The version of what the reader is told: an answer to another one is not used again. */
 export const READER_VERSION = 1
@@ -50,13 +60,15 @@ export const LONGEST_WHAT = 400
 /**
  * What the reader is told. `language`: in which it writes the one sentence that a person may read. It answers with that
  * sentence only where it found something: most lines do nothing of the list, and then each word more is only waited for.
+ * `there`: something of the line runs on another computer.
  */
 export const readerInstructions = (
   language: string,
+  there = false,
 ): string => `You read one command line before an agent runs it on somebody's computer, with the files that it runs, and you say what it does. You run nothing, you have no tools, and nobody answers a question. You do not decide whether it may run: a program does that by fixed rules, from what you say. So what counts is that you overlook nothing on the list below, and that you report nothing that the line does not do.
 
 The list, each with its name:
-${Object.entries(DOES)
+${Object.entries({ ...DOES, ...(there ? DOES_THERE : {}) })
   .map(([name, says]) => `- ${name}: ${says}`)
   .join('\n')}
 
@@ -88,12 +100,15 @@ export interface LineToRead {
   files: readonly { name: string; text: string; less?: string }[]
   /** Files that it runs and that are not shown, each with why. */
   hidden: readonly string[]
+  /** The other computers on which something of it runs through ssh, as the line names them. */
+  there?: readonly string[]
 }
 
 const SHELLS = { sh: 'sh (bash or zsh)', powershell: 'PowerShell', cmd: 'cmd.exe' }
 
 /** A line for the reader. Each line of what is not from the engine begins with ">", so that none is taken for a heading. */
-export function lineText({ command, shell, system, folder, folders, branch, files, hidden }: LineToRead): string {
+export function lineText(line: LineToRead): string {
+  const { command, shell, system, folder, folders, branch, files, hidden, there = [] } = line
   return [
     [
       '# WHERE',
@@ -101,6 +116,7 @@ export function lineText({ command, shell, system, folder, folders, branch, file
       `- It starts in: ${oneLine(folder)}`,
       `- The own folders of the task: ${folders.map(oneLine).join(', ')}`,
       `- The own branch of the task: ${branch === null ? 'none' : oneLine(branch)}`,
+      ...(there.length > 0 ? [`- Another computer, on which a part of it runs: ${there.map(oneLine).join(', ')}`] : []),
     ].join('\n'),
     `# COMMAND\n${untrusted(command)}`,
     ...(files.length > 0
