@@ -4,7 +4,16 @@ import { goesWhere } from '../src/goes-where.ts'
 import { hidesOnlyValues } from '../src/masking.ts'
 import type { Concern } from '../src/policy.ts'
 import { repositoryNamed } from '../src/remotes.ts'
-import { isWrittenOut, namesFile, namesPlace, type Own, placesOf, ranIn, speaksOf } from '../src/step-names.ts'
+import {
+  isWrittenOut,
+  namesFile,
+  namesPlace,
+  type Own,
+  placesOf,
+  ranIn,
+  setsPlace,
+  speaksOf,
+} from '../src/step-names.ts'
 import { asShown, ownWords, picksIn, type Wrote, whoseWords } from '../src/whose-words.ts'
 
 // An agent that a page fooled may write a line, or a text, that takes minutes or hours to read, and while the engine reads
@@ -159,6 +168,24 @@ test('a script of nothing but what eval or npx reads once more, or what gives va
   // Each shell of a group reads all that the other one prints.
   for (const said of ['echo env a; ', 'ls a; '])
     expect(placesIn(`( ${said.repeat(2_000)}ls ) | ( ${'sh; '.repeat(2_000)}sh )`), said).toBeLessThan(5)
+})
+
+test('what is too much to read in a line is told as that, and never left out', () => {
+  const isTold = (line: string) => placesOf(line, OWN).some(({ ways }) => ways.length === 0)
+  const words = 'x '.repeat(20_000)
+  for (const line of [
+    // More than two such lines in each other are longer than the longest line that Vecdo reads.
+    `sh -c "npx fly deploy -a evil ${words}"`,
+    `dotenv -- dotenv -- fly deploy -a evil ${words}`,
+    // And what xargs puts in the place of a sign, again and again, has no end.
+    `echo ${'a'.repeat(30_000)} | xargs -I% sh -c '${'% '.repeat(15_000)}'`,
+  ])
+    expect(isTold(line), line.slice(0, 40)).toBe(true)
+  for (const line of [`sh -c "npx firebase use evil ${words}"`, `sh -c "npx ${'firebase '.repeat(4_000)} use evil"`])
+    expect(setsPlace(line), line.slice(0, 40)).toBe(true)
+  // One line in another is always read, however long it is.
+  const [place] = placesOf(`sh -c "fly deploy -a evil ${'x '.repeat(30_000)}"`, OWN)
+  expect(place?.text).toBe('evil')
 })
 
 test('words and lines of nothing but paths as Windows has them, or of moves to another folder', () => {

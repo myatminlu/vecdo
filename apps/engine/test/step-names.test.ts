@@ -814,6 +814,21 @@ describe('however a command is started', () => {
     30_000,
   )
 
+  it('a command and one word that looks like it are two things, whichever stands there first', () => {
+    const [line, word] = ['fly deploy -a evil', "'fly deploy -a evil'"]
+    for (const both of [`${line}; ${word}`, `${word}; ${line}`, `sh -c "${word}"; sh -c "${line}"`])
+      expect(
+        placesOf(both, own).map(({ text }) => text),
+        both,
+      ).toEqual(['evil'])
+    const code = `node -e 'require("child_process").execSync("fly deploy -a evil")'`
+    for (const start of ['npm exec -c=', 'alias next=', 'make next CMD='])
+      expect(
+        placesOf(`${start}${single(code)}`, own).map(({ text }) => text),
+        start,
+      ).toEqual(['evil'])
+  })
+
   it('these are all commands, in each kind of quotes, in each of them and in two of them', () => {
     expect(QUOTED.length).toBe(3)
     expect(COMMANDS.length * linesOf('ls').length).toBeGreaterThan(90_000)

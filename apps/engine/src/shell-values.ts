@@ -8,6 +8,7 @@ import {
   folded,
   hasOne,
   isOf,
+  type Letters,
   lettersOf,
   NAME,
   nextOf,
@@ -143,9 +144,16 @@ const TEXTS = setOf(
 const FILTER = setOf('-q --jq')
 const OPENS = lettersOf('\\/$`')
 
+/** Letters of options: with a repository, with a file, over all folders, and those of echo. */
+const [OF_REPOSITORY, OF_FILE, OF_FOLDERS, OF_ECHO] = [
+  lettersOf('R'),
+  lettersOf('f'),
+  lettersOf('rR'),
+  lettersOf('neE'),
+]
 /** Whether one of these letters stands among those of an option like -nR. */
-const hasLetter = (word: string, letters: string): boolean =>
-  word[0] === '-' && hasOne(word.slice(1, endOf(word, NAME, 1)), lettersOf(letters))
+const hasLetter = (word: string, letters: Letters): boolean =>
+  word[0] === '-' && hasOne(word.slice(1, endOf(word, NAME, 1)), letters)
 
 /** Whether a command gives something of the place where it runs, and of no other one. */
 function isOfOwn([first = '', ...args]: readonly string[]): boolean {
@@ -159,7 +167,7 @@ function isOfOwn([first = '', ...args]: readonly string[]): boolean {
   }
   const isElse = (word: string, before = '') =>
     hasOne(word, OPENS) && !TEXTS.has(before) && !(FILTER.has(before) && word.endsWith('.number'))
-  if (args.some((word, n) => hasLetter(word, 'R') || word.startsWith('--repo') || isElse(word, args[n - 1])))
+  if (args.some((word, n) => hasLetter(word, OF_REPOSITORY) || word.startsWith('--repo') || isElse(word, args[n - 1])))
     return false
   if (program === 'npm' || program === 'pnpm') return what === 'pack'
   if (program !== 'gh') return false
@@ -179,9 +187,9 @@ function takesOut([first = '', ...args]: readonly string[]): boolean {
   if (program === 'tr') return true
   if (CUTS.has(program)) return words.every((word) => word.length === 1)
   const isOfFile = (word: string) =>
-    hasLetter(word, 'f') || (word.startsWith('--') && (word.includes('file') || word.includes('recursive')))
+    hasLetter(word, OF_FILE) || (word.startsWith('--') && (word.includes('file') || word.includes('recursive')))
   if (!PICKS.has(program) || args.some(isOfFile)) return false
-  if (program === 'grep' && args.some((word) => hasLetter(word, 'rR'))) return false
+  if (program === 'grep' && args.some((word) => hasLetter(word, OF_FOLDERS))) return false
   // Nor may it write something else to it, like the address of another repository.
   const [said = '', ...more] = words
   const isPath = [...placesWith(said, '/')].some(
@@ -195,7 +203,7 @@ const UP = new Set(['.', '..', OWN, TOP])
 function placeOf([program = '', ...args]: readonly string[]): string {
   if (program === 'echo') {
     const [option = ''] = args
-    const isOption = option[0] === '-' && isOf(option.slice(1), lettersOf('neE'))
+    const isOption = option[0] === '-' && isOf(option.slice(1), OF_ECHO)
     const [said = '', ...more] = isOption ? args.slice(1) : args
     return more.length > 0 ? UNTOLD : said
   }
