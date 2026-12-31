@@ -58,6 +58,7 @@ export function fillSetup(platform: 'darwin' | 'win32'): void {
     pickFolder: async () => app.folder,
     pathOf: (file: File & { path?: string }) => file.path ?? '',
     open: async (page: string) => void app.opened.push(page),
+    reveal: async (path: string) => void app.opened.push(path),
     updates: {
       status: async () => null,
       onStatus: (listener: (status: UpdateStatus) => void) => {
