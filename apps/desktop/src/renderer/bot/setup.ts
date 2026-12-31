@@ -189,20 +189,20 @@ const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.l
 const sameWorker = (a: Draft['worksOn'], b: Draft['worksOn']) =>
   a?.accountId === b?.accountId && a?.model === b?.model && (a?.effort ?? null) === (b?.effort ?? null)
 
-/** What of the choices the settings do not have yet, which is all that is written into them. */
+/** What `to` has other than `from`: all that is written into the settings, or given back to them. */
 export function changesOf(
-  own: BotSettings | null | undefined,
-  { logins, keys, worksOn }: Draft,
-): Partial<Pick<BotSettings, 'logins' | 'keys' | 'worksOn'>> {
+  from: Draft,
+  { logins, keys, worksOn, answers }: Draft,
+): Partial<Pick<BotSettings, 'logins' | 'keys' | 'worksOn' | 'answers'>> {
   return {
-    ...(sameIds(own?.logins ?? [], logins) ? {} : { logins: [...logins] }),
-    ...(sameIds(own?.keys ?? [], keys) ? {} : { keys: [...keys] }),
-    ...(sameWorker(own?.worksOn ?? null, worksOn) ? {} : { worksOn }),
+    ...(sameIds(from.logins, logins) ? {} : { logins: [...logins] }),
+    ...(sameIds(from.keys, keys) ? {} : { keys: [...keys] }),
+    ...(sameWorker(from.worksOn, worksOn) ? {} : { worksOn }),
+    ...(from.answers === answers ? {} : { answers }),
   }
 }
 
-export const isSame = (a: Draft, b: Draft): boolean =>
-  sameIds(a.logins, b.logins) && sameIds(a.keys, b.keys) && sameWorker(a.worksOn, b.worksOn) && a.answers === b.answers
+export const isSame = (a: Draft, b: Draft): boolean => Object.keys(changesOf(a, b)).length === 0
 
 /** Whether the first step asks something: not where there is one account alone, on which the bot can work. */
 export function asksAccounts(accounts: readonly Account[], now = Date.now()): boolean {

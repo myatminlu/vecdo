@@ -128,9 +128,14 @@ function world({
       tell({ kind: 'settings', settings: settingsNow() })
       return settingsNow()
     },
-    'bot.switch': ({ on, workspaceId, chatId }, tell) => {
+    // Turned on it keeps with that whether it answers, and turned off it leaves that as it is.
+    'bot.switch': ({ on, answers, workspaceId, chatId }, tell) => {
       switching = switching.then(async () => {
         if (on) await works
+        if (on && answers !== undefined) {
+          state.own = { ...state.own, answers: Boolean(answers) }
+          tell({ kind: 'settings', settings: settingsNow() })
+        }
         const isFirst = on && state.ids.chatId === null
         if (isFirst) state.ids = { projectId, workspaceId: String(workspaceId), chatId: String(chatId) }
         state.on = Boolean(on)
@@ -144,6 +149,8 @@ function world({
       })
       return switching
     },
+    // What Settings asks once there is a bot.
+    'bot.notes': () => [],
     'account.pause': ({ id, pause }, tell) => change(String(id), { pause } as Partial<Account>, tell),
     // What a sign-in needs. It waits for the browser until the test brings the user back.
     'agent.list': () =>
@@ -288,6 +295,16 @@ const rowOf = (label: string) => {
 const begin = (view: View) => press(SET_UP, view.holder)
 const isInItsChat = (view: View) =>
   dialog() === null && view.composer() !== null && document.activeElement === view.editor()
+/** Opens Settings › Vecdo Bot, and gives that page. */
+async function openSettings(view: View) {
+  await view.press('Settings')
+  await act(async () =>
+    buttonsOf(view.holder)
+      .findLast((one) => one.textContent?.trim() === 'Vecdo Bot')
+      ?.click(),
+  )
+  return view.holder.querySelector('main') as HTMLElement
+}
 /** Where the sidebar has the bot. Only once: its chat is never one of the tasks. */
 const botRows = (view: View) =>
   buttonsOf(view.holder).flatMap((one) => nameOf(one)?.match(/^(Vecdo Bot|This computer).*/)?.[0] ?? [])
@@ -308,13 +325,7 @@ test('one button with one name opens it in the sidebar, on the empty page of the
   expect(asks()).toBe(STEPS[0])
   await press('Close')
   // In Settings nothing else turns it on, and what is about a bot that is there is not there yet.
-  await view.press('Settings')
-  await act(async () =>
-    buttonsOf(view.holder)
-      .findLast((one) => one.textContent?.trim() === 'Vecdo Bot')
-      ?.click(),
-  )
-  const settings = view.holder.querySelector('main') as HTMLElement
+  const settings = await openSettings(view)
   expect(settings.querySelector('[role="switch"]')).toBeNull()
   expect(settings.textContent).toContain('What it may do')
   await press(SET_UP, settings)
@@ -754,6 +765,36 @@ test('the engine is still at it when the connection is back: the bot never gets 
   await settle()
   expect(at.state).toMatchObject({ on: true, own: { logins: ['Personal', 'Work'] } })
   expect(isInItsChat(view)).toBe(true)
+})
+
+test('"Answers for you" was turned off in a press that did not work: Settings has it as before, and the dialog keeps it', async () => {
+  const at = world({ accounts: [account('Work', 38), account('Personal', 11)] })
+  const view = await open(at)
+  await begin(view)
+  await press('Continue')
+  await press('Continue')
+  await press('Vecdo Bot answers for you')
+  const ends = at.takesTime()
+  at.fail('bot.switch', LOST, true)
+  await press('Turn on')
+  await settle()
+  await view.connects(at.connect())
+  await settle()
+  await act(async () => ends())
+  await settle()
+  expect(line()).toBe('It is not turned on: the connection to the engine was lost. Your choices are kept.')
+  expect(at.state).toMatchObject({ on: false, own: { logins: [], answers: true } })
+  await press('Close')
+  const isOn = (within: ParentNode) => find('Vecdo Bot answers for you', within).getAttribute('aria-checked')
+  const page = await openSettings(view)
+  expect(isOn(page)).toBe('true')
+  // What was chosen is still there, as it said, and the next press is that one.
+  await press(SET_UP, page)
+  expect(line()).toBe('Your choices from before are still here.')
+  expect(isOn(box())).toBe('false')
+  await press('Turn on')
+  await settle()
+  expect(at.state).toMatchObject({ on: true, own: { logins: ['Work', 'Personal'], answers: false } })
 })
 
 test('the connection is away while it is open: the choices stay, and it can be turned on once it is back', async () => {
