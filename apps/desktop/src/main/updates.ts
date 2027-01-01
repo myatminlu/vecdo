@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import { readInfo, stopEngine } from '@vecdo/engine/launch'
 import type { InstallNow } from '@vecdo/protocol'
-import { app, autoUpdater, net, powerMonitor } from 'electron'
+import { app, autoUpdater, net, powerMonitor, session } from 'electron'
 import electronUpdater from 'electron-updater'
 import {
   canScheduleAuto,
@@ -13,6 +13,7 @@ import {
   type UpdaterEvent,
 } from '../shared/update-machine.ts'
 import {
+  ASK_AS_ANYBODY,
   CHECK_EVERY_MS,
   type DownloadProgress,
   feedUrl,
@@ -32,7 +33,9 @@ import { startRelay } from './update-relay.ts'
 // Vecdo updates itself with Squirrel.Mac of Electron. It looks at the feed of the newest release on GitHub when it starts
 // and every four hours, downloads the delta from this version or else the whole app in the background, and checks its
 // digest and that Apple's signature is of the same developer. The update is installed when the app restarts: with
-// Restart, or when the user quits it. Nothing else is sent anywhere.
+// Restart, or when the user quits it. Nothing else is sent anywhere, and nothing by which GitHub knows this installation
+// from another: no cookie (ASK_AS_ANYBODY), and not the random number that electron-updater would send from Windows, which
+// patches/electron-updater@….patch takes out (test/update-requests.test.ts).
 //
 // On Windows electron-updater does the same with the installer of the release (latest.yml), of which it downloads only
 // the parts that changed. Without a signature of Vecdo, as the owner decided for now, it checks the digest that the
@@ -195,12 +198,24 @@ async function fetchFeed(
   method: 'GET' | 'HEAD' = 'GET',
 ): Promise<{ status: number; body: string } | null> {
   try {
-    const response = await net.fetch(url, { method, cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+    const response = await net.fetch(url, { method, ...ASK_AS_ANYBODY, signal: AbortSignal.timeout(10_000) })
     const body = method === 'HEAD' || !response.ok ? '' : await response.text()
     return { status: response.status, body }
   } catch {
     return null
   }
+}
+
+/**
+ * Takes away the numbers by which GitHub could know this installation again, which Vecdo until 0.1.11 kept and sent: the
+ * file of electron-updater, and the cookies of GitHub. Nothing else has cookies there: the browser of the app keeps its
+ * own (BROWSER_PARTITION). What cannot be removed now is never sent, and goes at the next start.
+ */
+function forgetNumbers(): void {
+  try {
+    rmSync(join(app.getPath('userData'), '.updaterId'), { force: true })
+  } catch {}
+  void session.defaultSession.clearStorageData({ storages: ['cookies'] }).catch(() => {})
 }
 
 /** Starts the updates, when the app is ready. */
@@ -224,6 +239,7 @@ export async function startUpdates(): Promise<void> {
   status = { version, auto: saved.auto, checkedAt: null, state, updatedFrom, notInstalled, waitingFor: null }
   change({}) // for a window that asked before
   if (state.kind !== 'idle' || !url) return
+  forgetNumbers()
 
   let started: Updater
   try {
