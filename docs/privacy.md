@@ -82,7 +82,7 @@ The last three, MCP servers, the browser and your voice, can carry what is in yo
 | Skills | GitHub, or the git server that you name | When you add or update one | Do not add one from there |
 | English spelling | On a Mac nowhere: macOS checks. On Windows, Electron [gets its dictionaries from a server of Google by default](https://www.electronjs.org/docs/latest/tutorial/spellchecker), and Vecdo names no other. Your words are not sent | Not checked on Windows | Settings › Voice and spelling › **Underline English words that are not right** |
 | MCP servers | Those that you add. Those that you already have in Claude Code, Codex or Antigravity for all projects come in by themselves | Vecdo connects to all of them when it starts. After that they get what an agent calls them with | Settings › MCP and skills |
-| The browser in the app | The pages that you or an agent open. What you type in its address box and is no address goes to a search at Google | When it is used | Do not use it. An agent can open pages in it too |
+| The browser in the app | The pages that you or an agent open. Each site sees that the browser is Vecdo, with the first two numbers of its version. What you type in its address box and is no address goes to a search at Google | When it is used | Do not use it. An agent can open pages in it too |
 | Your voice | `generativelanguage.googleapis.com`, with your own key of Google AI Studio | Only when you gave a key, and while the microphone is on. See the next part | Remove the key |
 
 The window of the app itself loads no fonts, pictures or scripts from the web. [Its policy](../apps/desktop/src/renderer/index.html) allows it to connect only to this computer.
