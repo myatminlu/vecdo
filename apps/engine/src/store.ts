@@ -57,6 +57,7 @@ import {
   followReset,
   fullPermissionSubject,
   type GoOn,
+  type Held,
   handedEverythingSubject,
   handedProjectSubject,
   handedSubject,
@@ -825,6 +826,10 @@ export class Store {
   readonly #resting = new Map<string, Resting>()
   /** The chats that wait for their turn to go on by themselves, as `start-line.ts` has them. */
   readonly #lined = new Map<string, Lined>()
+  /** The chats of which a command has not begun yet, because something else goes first. */
+  readonly #held = new Map<string, Held>()
+  /** The turns whose agents only wait now, by their ids, see `setIdle`. */
+  readonly #idle = new Set<string>()
   /** The turns that began without the data guard and whose agents are still there, by their ids, see `setUnguarded`. */
   readonly #unguarded = new Set<string>()
   /** Whose agent stopped these turns, `null` for the user, which does not change any more, see `stoppedByAgent`. */
@@ -3461,6 +3466,29 @@ export class Store {
   }
 
   /**
+   * What of the agent of a chat waits for its turn to begin (command-places.ts, agent-places.ts), `null` when nothing does
+   * any more.
+   */
+  setHeld(id: string, held: Held | null): void {
+    if (held) this.#held.set(id, held)
+    else if (!this.#held.delete(id)) return
+    if (this.findChat(id)) this.#chatChanged(id)
+  }
+
+  /**
+   * That the agent of a turn does nothing now but wait, for the user or for a command in the background that does not use
+   * the computer much (`Runner`), or that it works again. Such a one does not count among those that work at once.
+   */
+  setIdle(turnId: string, isIdle: boolean): void {
+    if (isIdle) this.#idle.add(turnId)
+    else this.#idle.delete(turnId)
+  }
+
+  isIdle(turnId: string): boolean {
+    return this.#idle.has(turnId)
+  }
+
+  /**
    * That the agent of a turn works without the data guard, which every client shows of its chat, or that it is gone. One
    * that does not end when it is told to is still there after its turn, and may change every file until it has ended.
    */
@@ -3744,11 +3772,13 @@ export class Store {
     const isBot = lastTurn !== null && chatId === botId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
     const lined = this.#lined.get(chat.id)
+    const held = this.#held.get(chat.id)
     const isUnguarded = lastTurn !== null && this.#unguarded.has(lastTurn.id)
     const chosen = lastTurn && this.#chosenStill(lastTurn, isLed)
     const next = chosen && { next: { accountId: chosen.accountId, model: chosen.model, effort: chosen.effort } }
     return {
       ...(lined ? { lined } : {}),
+      ...(held ? { held } : {}),
       ...this.#asksFor(chat, status, lastTurn?.id),
       ...(isUnguarded ? { unguarded: true } : {}),
       ...{

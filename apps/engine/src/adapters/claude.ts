@@ -1021,6 +1021,12 @@ export class Inbox {
 }
 
 /**
+ * The kinds of jobs that are agents which the CLI started itself: they work like the one of the chat. Only the first was
+ * measured (2.1.358). The other kinds are commands, what only watches something, and what runs on another computer.
+ */
+const OWN_AGENTS: unknown[] = ['local_agent', 'local_workflow', 'in_process_teammate']
+
+/**
  * The commands that the agent runs in the background, which the CLI lists with `background_tasks_changed` whenever they
  * change: a long render, a build, or a watcher that ends when the user has done something outside Vecdo. Like Claude Code
  * itself, a run that may wait does not end with the answer while one of them runs: the CLI wakes the agent when one ends,
@@ -1077,6 +1083,7 @@ export class Background {
       id: String(task.task_id ?? ''),
       title: String(task.description || 'A command in the background'),
       since: Number.isSafeInteger(task.start_time) ? task.start_time : Date.now(),
+      ...(OWN_AGENTS.includes(task.task_type) ? { works: true as const } : {}),
     }))
     if (this.#jobs.some(({ id }) => !jobs.some((job) => job.id === id))) {
       this.#ended = true
@@ -1185,6 +1192,8 @@ async function* follow(
   const shell = new ShellFolder(input.cwd)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
+  /** The steps that go on in the background, whose results are no end of them. */
+  const goOn = new Set<string>()
   // When the CLI said on stderr that it could not use the keychain: right after macOS shows its own dialog about it, or
   // before. A login that could not be renewed is renewed outside the guard, and the runner says so itself.
   let keychain = false
@@ -1279,7 +1288,11 @@ async function* follow(
     // A message of the user that is still in the queue of the CLI gets another round too.
     if (answered && background.over && !inbox.pending) return yield* end(answered)
     watchTheClock()
-    for (const { tool, ok, printed } of claudeResults(line)) input.ended?.(tool, ok, printed)
+    for (const { tool, job } of claudeJobs(line)) {
+      goOn.add(tool)
+      input.goesOn?.(tool, job)
+    }
+    for (const { tool, ok, printed } of claudeResults(line)) if (!goOn.has(tool)) input.ended?.(tool, ok, printed)
     for (const event of parse(line)) {
       // From this event on the engine takes the message for read. A task that is paused, stopped or cut off in the round
       // of the CLI before that would lose it: the agent has no word of it, and nothing would say it again.
@@ -1485,27 +1498,54 @@ interface ClaudeQuestion {
 
 const thought = (text: string): AgentEvent => ({ type: 'thinking', text })
 
-/** How Claude says that a command goes on in the background: that is no end of it (2.1.340). */
-const IN_BACKGROUND = /^Command running in background with ID/
+/** How Claude says with the result of a command that it goes on in the background (2.1.340). */
+const IN_BACKGROUND = /^Command running in background with ID: (\w+)/
 
-/** How tools ended, with what they gave the agent, also those of agents that Claude started itself. */
+/** What a line of the CLI says, `null` for one that is no part of its protocol, like a warning. */
+function saidIn(line: string): Json | null {
+  try {
+    return JSON.parse(line)
+  } catch {
+    return null
+  }
+}
+
+/** The results of tools in a line, also those of agents that Claude started itself. */
+function resultsIn(said: Json | null): Json[] {
+  const content = said?.type === 'user' ? said.message?.content : null
+  if (!Array.isArray(content)) return []
+  return content.filter((block) => block?.type === 'tool_result' && typeof block.tool_use_id === 'string')
+}
+
+/**
+ * Which steps go on in the background, and as which of the jobs that the CLI lists. It says so once it has listed the job
+ * and before the step has its result: of a command that the agent left there, of one that the CLI moved there because its
+ * time was over, and of its tool that watches something, also where an agent that it started itself did that (2.1.358). An
+ * older one says it only with that result.
+ */
+export function claudeJobs(line: string): { tool: string; job: string }[] {
+  if (line.includes('"subtype":"task_started"')) {
+    const { type, tool_use_id, task_id, is_backgrounded } = saidIn(line) ?? {}
+    const isSaid = type === 'system' && typeof tool_use_id === 'string' && typeof task_id === 'string'
+    return isSaid && is_backgrounded === true ? [{ tool: tool_use_id, job: task_id }] : []
+  }
+  if (!line.includes('"tool_result"')) return []
+  const said = saidIn(line)
+  const results = resultsIn(said)
+  // What the CLI says of a result besides its words is about the one result of such a line.
+  const named = results.length === 1 ? said?.tool_use_result?.backgroundTaskId : undefined
+  return results.flatMap((block) => {
+    const job = typeof named === 'string' ? named : IN_BACKGROUND.exec(printedIn(block.content))?.[1]
+    return job ? [{ tool: block.tool_use_id, job }] : []
+  })
+}
+
+/** How tools ended, with what they gave the agent, unless they go on in the background (`claudeJobs`). */
 export function claudeResults(line: string): { tool: string; ok: boolean; printed: string }[] {
   if (!line.includes('"tool_result"')) return []
-  // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
-  let message: any
-  try {
-    message = JSON.parse(line)
-  } catch {
-    return []
-  }
-  const content = message?.type === 'user' ? message.message?.content : null
-  if (!Array.isArray(content)) return []
-  return content.flatMap((block) => {
-    if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') return []
-    const printed = printedIn(block.content)
-    if (IN_BACKGROUND.test(printed)) return []
-    return [{ tool: block.tool_use_id, ok: !block.is_error, printed }]
-  })
+  return resultsIn(saidIn(line)).map((block) => ({
+    ...{ tool: block.tool_use_id, ok: !block.is_error, printed: printedIn(block.content) },
+  }))
 }
 
 /** The words of a result, which is a text or a list of blocks with texts and pictures. */

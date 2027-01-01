@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { availableParallelism, homedir, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { APP } from '@vecdo/protocol'
@@ -7,7 +7,7 @@ import { AntigravityAdapter } from './adapters/antigravity.ts'
 import { ClaudeAdapter, claudeCheckDir, claudeTmpDir } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
-import { computerIsCrowded } from './check-queue.ts'
+import { computerIsCrowded, placesOn } from './check-queue.ts'
 import { closesInTime, ENDS_WITHIN_MS } from './closing.ts'
 import { computerEyes } from './computer-look.ts'
 import { dataDir } from './data-dir.ts'
@@ -77,7 +77,10 @@ const engine = await startEngine(dataDir, adapters, {
   ...(network ? { network } : {}),
   defaultLogins: true,
   titles: true,
-  checkQueue: { crowded: computerIsCrowded() },
+  checkQueue: {
+    crowded: computerIsCrowded(),
+    places: placesOn({ cores: availableParallelism(), memory: totalmem() }),
+  },
   importTools: true,
   watchLimits: true,
   local: localEyes,

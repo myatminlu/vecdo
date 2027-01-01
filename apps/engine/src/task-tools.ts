@@ -1334,6 +1334,8 @@ export class TaskTools {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const isThere = this.#decisions.whileThere(caller.turn)
+    await this.#runner.untilPlace(caller.turn)
+    if (!isThere()) throw new TurnEnded()
     const project = this.#store.getProject(caller.projectId)
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
     const { path } = this.#store.getWorkspace(workspaceId)
@@ -1394,11 +1396,11 @@ export class TaskTools {
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
     // It may write where the data guard let nothing write, like over the `.env` of the user's own checkout.
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
-    this.#runner.beginsOutside(caller.turn)
+    const isOver = this.#runner.beginsOutside(caller.turn, command, { folders, folder: path, dialect: shell })
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
     const { output, code, stopped } = await asTheUserLet(folders, () =>
       runOutside(command, path, ended, within, noHooks === undefined ? process.env : withoutHooks(noHooks)),
-    )
+    ).finally(isOver)
     const isWell = code === 0 && !stopped
     this.#store.endAside(used, endOf(command, isWell))
     this.#store.endPassed(caller.turn, command, endOf(command, isWell))

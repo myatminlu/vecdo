@@ -440,15 +440,25 @@ export function keptFrom(
  * The chats of Vecdo Bot's tasks whose agent has a turn now, also while it waits for the user. One that a shutdown cut off
  * keeps its place while it waits for its turn to go on, so that nothing new takes it meanwhile.
  */
-export function workingForBot(store: Store): string[] {
+function turnsForBot(store: Store): Chat[] {
   const led = store.ledChats()
   if (led.size === 0) return []
   const works = ({ status, lined }: Chat) =>
     status === 'running' || status === 'waiting' || (status === 'interrupted' && lined !== undefined)
-  return store.listChats().flatMap((chat) => (led.has(chat.id) && works(chat) ? [chat.id] : []))
+  return store.listChats().filter((chat) => led.has(chat.id) && works(chat))
 }
 
-/** How many more agents work when a message starts a chat: none where it keeps its place already. */
+export const workingForBot = (store: Store): string[] => turnsForBot(store).map(({ id }) => id)
+
+/**
+ * Those of them that count where the user allows only so many at once, as the owner asked on 2027-01-01: not one that does
+ * nothing now but wait (`Store.isIdle`), for which others work meanwhile. One that has something to do again counts, also
+ * while it waits for its place (agent-places.ts), so that nothing new begins in front of it.
+ */
+export const atWorkForBot = (store: Store): Chat[] =>
+  turnsForBot(store).filter(({ lastTurn }) => lastTurn === null || !store.isIdle(lastTurn.id))
+
+/** How many more agents work when a message starts a chat: none where it has a turn, which the message goes to. */
 export const agentsMore = (store: Store, chatId: string): number => (workingForBot(store).includes(chatId) ? 0 : 1)
 
 /**
@@ -458,7 +468,7 @@ export const agentsMore = (store: Store, chatId: string): number => (workingForB
  */
 export function isFull(store: Store, chatId: string): boolean {
   const { agents } = botSettings(store.getSettings())
-  return agents !== null && store.ledByBot(chatId) && workingForBot(store).length >= agents
+  return agents !== null && store.ledByBot(chatId) && atWorkForBot(store).length >= agents
 }
 
 /**

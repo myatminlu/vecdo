@@ -360,8 +360,11 @@ export const Tokens = z.object({
 })
 export type Tokens = z.infer<typeof Tokens>
 
-/** A command that an agent runs in the background, with what it said it does, and since when it runs. */
-export const Job = z.object({ id: z.string(), title: z.string(), since: z.int() })
+/**
+ * A command that an agent runs in the background, with what it said it does, and since when it runs. `works`: it is an
+ * agent that its CLI started itself, which works like the one of the chat.
+ */
+export const Job = z.object({ id: z.string(), title: z.string(), since: z.int(), works: z.literal(true).optional() })
 export type Job = z.infer<typeof Job>
 
 export const AgentEvent = z.discriminatedUnion('type', [
@@ -2845,8 +2848,10 @@ export const BotSettings = z.object({
    */
   keysAtLimit: z.boolean().optional(),
   /**
-   * How many agents of its tasks work at once at most, also those that wait for the user. `null`, as Vecdo begins: no
-   * number, as the owner asked on 2026-12-26. Each starts when this computer has room for it (`Lined`).
+   * How many agents of its tasks work at once at most. Since 2027-01-01, as the owner asked, one that only waits does not
+   * count: for the user, or for a command in the background that does nothing itself, like one that looks whether a check
+   * on GitHub has ended. `null`, as Vecdo begins: no number, as the owner asked on 2026-12-26. Each starts when this
+   * computer has room for it (`Lined`).
    */
   agents: z.int().min(1).max(30).nullable(),
   /** Percent of every login that is kept for the user: below it the bot and its tasks start nothing new there. */
@@ -3934,6 +3939,22 @@ export const Lined = z.object({
 })
 export type Lined = z.infer<typeof Lined>
 
+/**
+ * A command of an agent that works which has not begun yet, because something else goes first. Nobody has to do anything
+ * about it: it begins by itself. Only for showing it.
+ */
+export const Held = z.object({
+  /** What of the command needs its turn, in a word or two, like "vitest" or "pnpm build". `null` for any command. */
+  what: z.string().nullable(),
+  since: z.int(),
+  /**
+   * `turn`: other tests, builds and checks run, as many as the computer has room for. `computer`: it is very busy, hot or
+   * short of memory. `agents`: as many agents of Vecdo Bot work as the user allowed at once.
+   */
+  waitsFor: z.enum(['turn', 'computer', 'agents']),
+})
+export type Held = z.infer<typeof Held>
+
 export const Chat = z.object({
   id: Id,
   workspaceId: Id,
@@ -3962,6 +3983,8 @@ export const Chat = z.object({
   rests: Rests.nullable().optional(),
   /** While it waits for its turn to go on by itself. Older engines do not say it. */
   lined: Lined.optional(),
+  /** While a command of its agent waits for its turn: the one that has waited the longest. Older engines do not say it. */
+  held: Held.optional().catch(undefined),
   /**
    * While the agent of its last turn works that began with Full access, so without the data guard. What holds an agent is
    * chosen when its turn begins: it goes on that way until its answer ends, also where Full access is off by now, and one

@@ -693,7 +693,7 @@ export function authorityText(
   return [
     agents.of === null
       ? `- Agents that work now: ${agents.used}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
-      : `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
+      : `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends or only waits' : ''}.`,
     `- Tasks started today: ${tasks.used}${tasks.of === null ? '' : ` of ${tasks.of}`}.`,
     `- Wake-ups today: ${wakes.used}.`,
     `- Accounts for your tasks: ${open.map(named).join(', ') || 'none now'}.`,

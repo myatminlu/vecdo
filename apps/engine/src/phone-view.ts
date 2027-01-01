@@ -59,7 +59,7 @@ export function phoneBot(bot: Omit<VecdoBot, 'board'>, chat: { status: string; r
 export type IsAway = (chatId: string) => boolean
 
 /** Whether a question waits for the user now: not one that the Decider thinks about or that Vecdo Bot looks at first. */
-const isUsers = ({ deciding, bot }: Decision) => !deciding && bot?.did !== 'looks'
+export const isUsers = ({ deciding, bot }: Decision) => !deciding && bot?.did !== 'looks'
 
 /**
  * What a phone is told of each kind of question when nobody said it (`OnPhone`): the `same` as the computer, where the

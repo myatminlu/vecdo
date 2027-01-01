@@ -51,6 +51,8 @@ const MOST_NAMES = 6
 const MOST_PORTS = 8
 /** What still ends by itself after a turn, or began just now, is not left behind. */
 const SETTLES_MS = 60_000
+/** What went to the disk and nobody needs again: 2.2 GB lay there for hours on 2027-01-02, with 20 GB of memory free. */
+const FORGOTTEN = 2.5 * 2 ** 30
 
 /** A task as far as the computer goes: whose folders they are, and whether somebody still works there. */
 export interface TaskHere {
@@ -282,6 +284,14 @@ function most<T extends ComputerUse>(rows: T[], each: number): T[] {
   const byMemory = rows.toSorted((a, b) => b.memory - a.memory)
   const kept = new Set([...byCores.slice(0, each), ...byMemory.slice(0, each)])
   return byCores.filter((row) => kept.has(row))
+}
+
+/**
+ * Whether so much more fits into the memory. What lies on the disk instead counts as well, because it has to come back
+ * when somebody needs it, but for what everybody has forgotten there. What a system does not say holds nothing back.
+ */
+export function hasMemoryFor(bytes: number, { total, used, swapped }: ComputerNow['memory']): boolean {
+  return used === null || used + Math.max(0, (swapped ?? 0) - FORGOTTEN) + bytes <= total
 }
 
 export class Computer {

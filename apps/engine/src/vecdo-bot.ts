@@ -41,6 +41,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
+import type { AgentPlaces } from './agent-places.ts'
 import {
   type Answered,
   type AsksLeft,
@@ -100,6 +101,7 @@ import { addedShort } from './vecdo-bot-files.ts'
 import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import type { BotPulls } from './vecdo-bot-pulls.ts'
 import {
+  atWorkForBot,
   botOpensAgainAt,
   botRules,
   botSettings,
@@ -211,6 +213,10 @@ export class VecdoBot implements BotWakes {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
+  /** Who of its tasks works now, and the places of agents that are being started, of which the database has no chat yet. */
+  readonly #places: AgentPlaces
+  /** A new agent was refused, because as many work as the user allows, and the bot was not told since that there is room. */
+  #wantsPlace = false
   readonly #pauses: Pauses
   readonly #skills: Pick<Skills, 'list'>
   readonly #rules: () => { all: string; style: string; likes: string[] }
@@ -254,8 +260,6 @@ export class VecdoBot implements BotWakes {
   #awakeSince = 0
   /** When it was last stopped, or everything paused: its goals do not stand still because of that. */
   #heldAt = 0
-  /** Agents that are being started, whose chats the database does not have yet. */
-  #starting = 0
   /** Who writes to whom, so that it is told when tasks write to each other on and on. */
   readonly #toAndFro = new ToAndFro()
   /** The wake-up that is due waited for the look at the computer already. */
@@ -268,6 +272,7 @@ export class VecdoBot implements BotWakes {
     store: Store
     workspaces: Workspaces
     runner: Runner
+    places: AgentPlaces
     pauses: Pauses
     skills: Pick<Skills, 'list'>
     /** The folder of all notes of Vecdo. */
@@ -293,6 +298,7 @@ export class VecdoBot implements BotWakes {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
+    this.#places = parts.places
     this.#pauses = parts.pauses
     this.#skills = parts.skills
     this.#rules = parts.rules
@@ -1215,6 +1221,10 @@ export class VecdoBot implements BotWakes {
     }
     if (wake.kind === 'bot.round' && (!this.#looksAround() || this.#rounds.due(now).things.length === 0))
       return { gone: 'Nothing is open any more that it was not told, or it does not look around by itself.' }
+    if (wake.kind === 'bot.place' && !this.#hasRoom(1)) {
+      this.#wantsPlace = true
+      return { gone: 'As many agents work again as the user allows.' }
+    }
     if (wake.kind === 'bot.waited') {
       const { what: detail, why: note } = wake.about.waited ?? { what: '', why: '' }
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null, note } }
@@ -1370,13 +1380,14 @@ export class VecdoBot implements BotWakes {
    */
   reserve(agents: number, tasks: number): () => void {
     this.mayStart(agents, tasks)
-    this.#starting += agents
+    if (agents > 0) this.#wantsPlace = false
+    const leave = this.#places.reserve(agents)
     this.#startingTasks += tasks
     let open = true
     return () => {
       if (!open) return
       open = false
-      this.#starting -= agents
+      leave()
       this.#startingTasks -= tasks
     }
   }
@@ -1386,9 +1397,10 @@ export class VecdoBot implements BotWakes {
     this.mayAct()
     const settings = botSettings(this.#store.getSettings())
     const brakes = this.#brakes(settings, this.#now())
-    if (agents > 0 && isOver(brakes.agents, agents)) {
+    if (agents > 0 && !this.#hasRoom(agents)) {
+      this.#wantsPlace = true
       throw new BotRefused(
-        `${brakes.agents.used} agents work now, and the owner allows ${brakes.agents.of} at once. Put it into the todo list: you are woken when one ends.`,
+        `${brakes.agents.used} agents work now, and the owner allows ${brakes.agents.of} at once. One that only waits does not count. Put it into the todo list: you are woken when there is room for one more.`,
       )
     }
     if (tasks > 0 && isOver(brakes.tasks, tasks)) {
@@ -1396,6 +1408,15 @@ export class VecdoBot implements BotWakes {
         `${brakes.tasks.used} tasks were started today, and the owner allows ${brakes.tasks.of} a day. Put it into the todo list for tomorrow, or write to a task that is there.`,
       )
     }
+  }
+
+  /**
+   * Whether so many more agents may begin by the number that the user chose. Who has worked before and needs a place again
+   * comes before a new one.
+   */
+  #hasRoom(more: number): boolean {
+    const { agents } = botSettings(this.#store.getSettings())
+    return agents === null || atWorkForBot(this.#store).length + this.#places.reserved + more <= agents
   }
 
   /** Whether it looks around by itself, which the user can turn off (`BotSettings.looksAround`). */
@@ -1536,8 +1557,9 @@ export class VecdoBot implements BotWakes {
 
   #brakes(settings: BotSettings, now: number): VecdoBotState['board']['brakes'] {
     const today = dayStart(now)
+    const works = atWorkForBot(this.#store).filter(({ lastTurn }) => !lastTurn || !this.#places.lacks(lastTurn.id))
     return {
-      agents: { used: this.#working().length + this.#starting, of: settings.agents },
+      agents: { used: works.length + this.#places.reserved, of: settings.agents },
       tasks: { used: this.#store.countBotLog(['start'], today) + this.#startingTasks, of: settings.tasksADay },
       wakes: { used: this.#store.countBotLog(['wake'], today), of: null },
     }
@@ -1648,6 +1670,11 @@ export class VecdoBot implements BotWakes {
     // How long something stands still is told by the clock, and by nothing that changes.
     this.#touch()
     this.#waits.tick(now)
+    // An agent that began to wait gives its place away without an end that the bot would hear of.
+    if (this.#wantsPlace && this.#hasRoom(1)) {
+      this.#wantsPlace = false
+      this.#wake('bot.place', `place:${now}`, chatId, {}, now + this.#delays.soonMs)
+    }
     for (const id of this.#working()) {
       const chat = this.#store.findChat(id)
       const turnId = chat?.lastTurn?.id
@@ -1930,9 +1957,11 @@ export class VecdoBot implements BotWakes {
     // The end of a wait for room is no event of the turn, and only then its agent began.
     const moved = last === null ? null : Math.max(last, this.#runner.begunAt(turnId) ?? 0)
     if (moved === null || now - Math.max(moved, this.#awakeSince) < this.#delays.stuckMs) return null
-    // Its checks wait for those of other tasks (check-queue.ts), or its agent for room (start-line.ts): both always go on
-    // by themselves.
-    return this.#runner.waitsToCheck(turnId) || this.#runner.waitsForRoom(turnId) ? null : moved
+    // Its checks or a command wait for those of other tasks (check-queue.ts), its agent for room (start-line.ts) or for
+    // its place (agent-places.ts): all of these go on by themselves.
+    const waits =
+      this.#runner.waitsToCheck(turnId) || this.#runner.waitsForRoom(turnId) || this.#runner.waitsToRun(turnId)
+    return waits ? null : moved
   }
 
   /** Nothing ran for a while although work was open: the user is told when they come back, if everything was handed over. */
@@ -2163,6 +2192,8 @@ export class VecdoBot implements BotWakes {
 
   /** What the gate has to know of a turn of the bot: whose words it has before it, and which questions. */
   #begins(turnId: string, { from, asks }: { from: string[]; asks: string[] }): void {
+    // It reads on its board that there is room, so nothing has to tell it.
+    if (this.#hasRoom(1)) this.#wantsPlace = false
     this.#gate?.reads(turnId, from)
     this.#gate?.shows(turnId, asks)
     this.#todoAt = { turnId, todo: this.notes.todo, goals: this.#store.getGoals()?.list ?? [] }
@@ -2341,6 +2372,7 @@ const OWN_REASONS: Record<string, string> = {
   'bot.lent': 'you lent it an account',
   'bot.card': 'you pressed a card that it had prepared',
   'bot.cut': 'its last turn was cut off',
+  'bot.place': 'there is room for another agent again',
 }
 
 /** What a wake-up was for, in a line for the log, with the same words as in its chat. */
@@ -2424,6 +2456,8 @@ export function newsText(
       return `- The owner handed you the whole project "${inLine(name, 70)}", with ${detail}. You lead all its tasks from now on, also those that begin there later, but none that they keep for themselves. Look at those that wait, failed or stand still, and go on with what can go on. What the finished ones left open Vecdo looks up and tells you by itself.`
     if (kind === 'bot.cut')
       return '- Your last turn was cut off before its end. Look at what it was doing, in the last words, on the board and with list_open, and do what is left of it.'
+    if (kind === 'bot.place')
+      return '- There is room for another agent now. One was refused before, because as many worked as the owner allows. Go on with what waits for that in your todo list, or tell the main chat that wanted to start it.'
     if (kind === 'bot.round') return roundText(round ?? { things: [], more: 0 })
     if (kind === 'bot.waited')
       return `- What you waited for: ${detail}. You wrote then why: "${inLine(note ?? '', 400)}". Vecdo looked itself, and tells it once. Go on with it as things stand now, or let it be when it needs nothing any more.`

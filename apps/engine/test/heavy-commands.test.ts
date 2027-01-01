@@ -1,0 +1,229 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { expect, test } from 'vitest'
+import { type Heavy, heavyIn } from '../src/heavy-commands.ts'
+import type { Dialect } from '../src/shell.ts'
+import { temporaryFolder } from './helpers.ts'
+
+// Which commands of agents wait for their turn with the checks. Nothing is run here: only the words are read, and the
+// scripts to which they lead.
+
+const posix = test.skipIf(process.platform === 'win32')
+
+function folder(files: Record<string, string>): string {
+  const path = temporaryFolder()
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(path, name)), { recursive: true })
+    writeFileSync(join(path, name), text)
+  }
+  return path
+}
+/** A folder that is not there, so that only the words of a line count. */
+const nowhere = join(tmpdir(), 'vecdo-nowhere')
+const heavy = (line: string, cwd = nowhere, dialect: Dialect = 'sh'): Heavy | null =>
+  heavyIn(line, { folders: [cwd], folder: cwd, dialect })
+/** What is heavy in each line, `null` for nothing. What stays is told with a word behind it. */
+const told = (line: string, cwd?: string, dialect?: Dialect): string | null => {
+  const found = heavy(line, cwd, dialect)
+  return found && found.name + (found.ends ? '' : ' and stays')
+}
+const ofEach = (lines: readonly string[], cwd?: string, dialect?: Dialect) =>
+  Object.fromEntries(lines.map((line) => [line, told(line, cwd, dialect)]))
+
+test('tests, type checks, linters and builds are heavy, in whatever way they are started', () => {
+  const lines = {
+    'vitest run': 'vitest',
+    'npx vitest run src/a.test.ts': 'vitest',
+    'pnpm exec vitest run --maxWorkers=2 a.test.ts b.test.ts': 'vitest',
+    'pnpm --dir apps/web exec vitest run': 'vitest',
+    'npm exec -- jest --ci': 'jest',
+    'yarn jest --ci': 'jest',
+    'bunx jest@29 -c jest.config.js': 'jest',
+    'npx playwright test -c pw.config.mjs': 'playwright',
+    'CI=1 npx playwright test --headed': 'playwright',
+    'node node_modules/typescript/bin/tsc -p .': 'tsc',
+    'node --test test/': 'node --test',
+    'npx tsc --noEmit -p apps/web': 'tsc',
+    'pnpm exec eslint .': 'eslint',
+    'pnpm exec biome check .': 'biome',
+    'npx prettier --check src': 'prettier',
+    'npx next build': 'next',
+    'npx nest build': 'nest',
+    'npx vite build --mode production': 'vite',
+    'bun test': 'bun test',
+    'deno test -A': 'deno',
+    'deno task build': 'deno build',
+    'python3 -m pytest -q tests/test_a.py': 'pytest',
+    'python manage.py test': 'manage',
+    'poetry run pytest': 'pytest',
+    'uv run pytest -x': 'pytest',
+    'bundle exec rspec spec/a_spec.rb': 'rspec',
+    'php artisan test': 'artisan',
+    './vendor/bin/phpunit': 'phpunit',
+    'go test ./...': 'go',
+    'cargo +nightly clippy --all': 'cargo',
+    'cargo build --release': 'cargo',
+    'flutter build apk': 'flutter',
+    'flutter test': 'flutter',
+    './gradlew :app:assembleDebug': 'gradlew',
+    'mvn -q -DskipTests package': 'mvn',
+    'xcodebuild -scheme App -sdk iphonesimulator build': 'xcodebuild',
+    'dotnet test': 'dotnet',
+    make: 'make',
+    'make -j8 test': 'make test',
+    'cmake --build build': 'cmake',
+    'npx turbo run build --filter=web': 'turbo build',
+    'npx nx run-many -t lint test': 'nx lint',
+    'docker build -t app .': 'docker build',
+    'docker compose up -d --build': 'docker build',
+    'docker compose exec -T api pnpm test': 'pnpm test',
+    'docker run --rm -v "$PWD":/w -w /w node:22 sh -c \'npm ci && npm test\'': 'npm test',
+  }
+  expect(ofEach(Object.keys(lines))).toEqual(lines)
+})
+
+test('a line counts by all that it runs: behind others, in a shell, in a loop, with a time limit', () => {
+  const lines = {
+    'cd apps/web && pnpm exec vitest run 2>&1 | tail -40': 'vitest',
+    'pnpm install && pnpm exec tsc --noEmit; echo done': 'tsc',
+    'timeout 600 npx jest': 'jest',
+    'time nice -n 10 pnpm exec vitest run': 'vitest',
+    "bash -lc 'cd app && npx jest'": 'jest',
+    "bash <<'EOF'\nset -e\nnpx vitest run\nEOF": 'vitest',
+    'for app in a b; do (cd $app && npx tsc -p .); done': 'tsc',
+    'if npx eslint .; then echo fine; fi': 'eslint',
+    'git diff --name-only | xargs npx eslint': 'eslint',
+    'sleep 30 & npx vitest run': 'vitest',
+  }
+  expect(ofEach(Object.keys(lines))).toEqual(lines)
+})
+
+test('what only looks, installs or takes a moment runs at once', () => {
+  const lines = [
+    ...['ls -la', 'git status', 'rg vitest', 'cat jest.config.js', 'echo "pnpm test"', 'git commit -m "vitest run"'],
+    ...[
+      'pnpm install',
+      'npm ci',
+      'yarn',
+      'pnpm add -D vitest',
+      'pnpm why jest',
+      'npm view vitest version',
+      'pip install x',
+    ],
+    ...[
+      'npx vitest --version',
+      'npx jest --listTests',
+      'npx playwright test --list',
+      'npx tsc --showConfig',
+      'cargo -V',
+    ],
+    ...['npx prettier --write src/a.ts src/b.ts', 'npx eslint src/a.ts', 'pnpm exec biome check --write a.ts'],
+    ...['make clean', 'make --dry-run test', './gradlew tasks', 'mvn --version', 'xcodebuild -list', 'docker ps'],
+    ...['docker compose up -d db', 'docker compose exec -T db psql -c "select 1"', 'docker logs build', 'go version'],
+    ...['python3 scripts/build.py', 'node scripts/test-data.mjs', 'gh run watch 12', 'sleep 300', 'pnpm', '', '   '],
+  ]
+  expect(Object.entries(ofEach(lines)).filter(([, name]) => name !== null)).toEqual([])
+})
+
+test('what never ends by itself never waits, because it would keep its place for good', () => {
+  const lines = [
+    ...['npx vite', 'npx vite preview', 'npx next dev', 'npx next start', 'pnpm dev', 'pnpm start', 'yarn start:web'],
+    ...['npx vitest --watch', 'npx vitest watch', 'npx vitest --ui', 'npx jest --watch', 'yarn jest --watchAll'],
+    ...[
+      'npx tsc -w -p .',
+      'npx tsc --watch',
+      'pnpm test:watch',
+      'pnpm --dir web exec tsc --watch',
+      'npx playwright test --ui',
+    ],
+    ...['emulator -avd Pixel -no-window', 'npx expo start', 'python manage.py runserver', 'flask run', 'nodemon a.js'],
+    ...['docker compose up', './gradlew bootRun', 'ng serve', 'npx storybook dev', 'node --watch server.js'],
+    ...['npx serve dist', 'uvicorn app:app --reload', 'hugo server', 'npx nx serve web', 'npx playwright show-report'],
+  ]
+  expect(Object.entries(ofEach(lines)).filter(([, name]) => name !== null)).toEqual([])
+})
+
+test('what builds first and then stays says so', () => {
+  const lines = {
+    'pnpm build && pnpm start': 'pnpm build and stays',
+    'npx next build && npx next start -p 4000': 'next and stays',
+    'npx expo run:ios': 'expo and stays',
+    'cargo run --release': 'cargo and stays',
+    'docker compose up --build': 'docker build and stays',
+    'npx vitest run && npx vite preview &': 'vitest and stays',
+    // Nobody can tell what this one does.
+    'pnpm build:serve': 'pnpm build:serve and stays',
+  }
+  expect(ofEach(Object.keys(lines))).toEqual(lines)
+})
+
+posix('the scripts of a package.json and of the shell are followed to what they run', () => {
+  const cwd = folder({
+    'package.json': JSON.stringify({
+      scripts: {
+        ...{
+          unit: 'vitest run',
+          look: 'node look.mjs',
+          all: 'npm run unit && npm run look',
+          ship: 'bash scripts/ship.sh',
+        },
+        ...{ go: 'next dev', verify: 'echo nothing', watch: 'vitest', lint: 'eslint .' },
+      },
+    }),
+    'scripts/ship.sh': '#!/bin/sh\nset -e\npnpm exec tsc -p .\n',
+    'scripts/plain.sh': 'echo hello\n',
+    'scripts/deep.sh': './scripts/ship.sh\n',
+  })
+  const lines = {
+    'npm run unit': 'vitest',
+    'pnpm unit -- a.test.ts': 'vitest',
+    'npm run all': 'vitest',
+    'npm run look': null,
+    'npm run ship': 'tsc',
+    'bash scripts/ship.sh': 'tsc',
+    './scripts/ship.sh': 'tsc',
+    './scripts/plain.sh': null,
+    './scripts/deep.sh': 'tsc',
+    'pnpm go': null,
+    // The name alone says it here, and a name that says too much costs a moment.
+    'npm run verify': 'npm verify',
+    'pnpm lint': 'eslint',
+    // It runs them all first.
+    'pnpm watch': 'vitest and stays',
+  }
+  expect(ofEach(Object.keys(lines), cwd)).toEqual(lines)
+  // Where nobody knows in which folder the shell stands, the name has to be enough.
+  expect(heavyIn('pnpm test', { folders: [cwd], folder: null })).toEqual({ name: 'pnpm test', ends: true })
+})
+
+test('on Windows the same, by the words of PowerShell and cmd', () => {
+  const powerShell = {
+    'npx.cmd vitest run': 'vitest',
+    'pnpm test; if ($?) { pnpm build }': 'pnpm test',
+    '& "C:\\Program Files\\dotnet\\dotnet.exe" build': 'dotnet',
+    '.\\gradlew.bat assembleDebug': 'gradlew',
+    'Get-ChildItem -Recurse': null,
+    'npm.cmd run dev': null,
+  }
+  expect(ofEach(Object.keys(powerShell), nowhere, 'powershell')).toEqual(powerShell)
+  const cmd = {
+    'cd app && npm.cmd test': 'npm test',
+    'gradlew.bat test': 'gradlew',
+    dir: null,
+  }
+  expect(ofEach(Object.keys(cmd), nowhere, 'cmd')).toEqual(cmd)
+  expect(told('cmd.exe /c "npx tsc -p ."')).toBe('tsc')
+  expect(told('powershell.exe -NoProfile -Command "npx jest"')).toBe('jest')
+})
+
+test('a line that nobody can read, or one made to take long, is no work and no mistake', () => {
+  expect(heavy('x'.repeat(2_000_000))).toBeNull()
+  expect(heavy('echo "')).toBeNull()
+  const nested = `${"sh -c '".repeat(40)}npx jest${"'".repeat(40)}`
+  expect(() => heavy(nested)).not.toThrow()
+  const many = Array.from({ length: 3_000 }, (_, at) => `docker run --rm image${at} a b c d e f`).join(' && ')
+  const from = performance.now()
+  heavy(many.slice(0, 90_000))
+  expect(performance.now() - from).toBeLessThan(5_000)
+})

@@ -134,6 +134,12 @@ export interface TurnInput {
    * before the event that says so. Also one of an agent that the CLI started itself, which shows nowhere else.
    */
   ended?(tool: string, ok: boolean, printed: string): void
+  /**
+   * A command of the agent goes on in the background, by the id that `permit` had, as the job with this id in the list of
+   * `jobs`: the agent left it there, or its CLI moved it there because it took long. Its end is that this list has it no
+   * more, and not that its tool has ended.
+   */
+  goesOn?(tool: string, job: string): void
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }

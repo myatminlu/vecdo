@@ -14,6 +14,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { AccountPauses } from './account-pauses.ts'
+import { AgentPlaces, type PlaceTimes } from './agent-places.ts'
 import { Attachments } from './attachments.ts'
 import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
@@ -23,7 +24,7 @@ import { Browser, BrowserTools } from './browser.ts'
 import type { AnyCardKind } from './cards/kind.ts'
 import { CARD_KINDS } from './cards/kinds.ts'
 import { Cards } from './cards.ts'
-import type { Crowded } from './check-queue.ts'
+import { besideIn, type Crowded } from './check-queue.ts'
 import { Checker } from './checker.ts'
 import { CleanUp } from './clean-up.ts'
 import { closesInTime } from './closing.ts'
@@ -215,10 +216,13 @@ interface Options {
    */
   finished?: { afterMs?: number; everyMs?: number; fetchMs?: number }
   /**
-   * When the checks of a task wait for their turn: `crowded` says whether the computer is very busy, which tests pretend,
-   * and otherwise it never is. The times are shorter in tests.
+   * When the checks of a task, and the tests and builds of its agent, wait for their turn: `crowded` says whether the
+   * computer is very busy, which tests pretend, and otherwise it never is. `places`: how many run at once at most. The
+   * times are shorter in tests.
    */
-  checkQueue?: { crowded?: Crowded; patienceMs?: number; lookMs?: number }
+  checkQueue?: { crowded?: Crowded; places?: number; patienceMs?: number; lookMs?: number }
+  /** How long an agent of Vecdo Bot only waits before it counts no more as one that works. Shorter in tests. */
+  agentPlaces?: PlaceTimes
   /**
    * How long tasks that go on by themselves wait for each other (`start-line.ts`). Whether the computer is very busy
    * they ask as the checks do, with the `crowded` of `checkQueue`. The times are shorter in tests.
@@ -564,7 +568,19 @@ export async function startEngine(
   mcp.connectAll()
   const attachments = new Attachments(join(dataDir, 'attachments'), guard)
   const online = options.online ?? networkProbe()
+  // How this computer is and what uses it, for whoever asks.
+  const computer = new Computer({
+    ...{ eyes: options.computer ?? null, store, folder: dataDir, gapMs: options.computerGapMs },
+    // The internet is there when one of the hosts can be reached that the agents of the user need.
+    online: async () => {
+      const families = new Set(store.listAccounts().map(({ family }) => family))
+      const hosts = [...families].flatMap((family) => adapters[family].reaches ?? [])
+      const reached = await Promise.all((hosts.length > 0 ? hosts : [null]).map((host) => online(host)))
+      return reached.includes(true)
+    },
+  })
   const ownBranches = new OwnBranches(store)
+  const places = new AgentPlaces(store, options.agentPlaces)
   const runner = new Runner({
     attachments,
     store,
@@ -583,6 +599,8 @@ export async function startEngine(
     dataDir,
     ...options,
     online,
+    checkQueue: { ...options.checkQueue, beside: besideIn(computer) },
+    places,
   })
   const pauses = new Pauses({ store, runner, adapters, online })
   const preferences = new Preferences(store)
@@ -625,18 +643,11 @@ export async function startEngine(
     void automations.tick()
     void followUps.tick()
   }
-  // How this computer is and what uses it, for whoever asks.
-  const computer = new Computer({
-    ...{ eyes: options.computer ?? null, store, folder: dataDir, gapMs: options.computerGapMs },
-    // The internet is there when one of the hosts can be reached that the agents of the user need.
-    online: async () => {
-      const families = new Set(store.listAccounts().map(({ family }) => family))
-      const hosts = [...families].flatMap((family) => adapters[family].reaches ?? [])
-      const reached = await Promise.all((hosts.length > 0 ? hosts : [null]).map((host) => online(host)))
-      return reached.includes(true)
-    },
+  const room = roomIn(computer, {
+    ...{ crowded: options.checkQueue?.crowded, patienceMs: options.roomMs },
+    agents: (withinMs) => runner.agents(withinMs),
   })
-  runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
+  runner.useLine(goingOn, room)
   // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
   // is settled. The clock of Vecdo Bot looks at them, also while it is off.
   const pulls = new BotPulls({
@@ -656,7 +667,7 @@ export async function startEngine(
   })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({
-    ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
+    ...{ store, workspaces, runner, pauses, computer, places, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
     ...{ pulls, stateOf: (chat) => states.of(chat) },
     looked: async (now) => {

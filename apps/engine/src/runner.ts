@@ -20,6 +20,7 @@ import {
   type Family,
   hideInChat,
   isPaused,
+  type Job,
   type Keep,
   type LetDo,
   type LocalCi,
@@ -52,6 +53,7 @@ import {
   type WordsPlace,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import type { AgentPlaces } from './agent-places.ts'
 import { asidesOfTask, isAsideOutside, settleRan, waitsElsewhere, waitsOutside } from './around-aside.ts'
 import { asksBefore } from './asks.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
@@ -84,9 +86,10 @@ import {
   scriptsOf,
   setupFor,
 } from './checks.ts'
+import { CommandPlaces } from './command-places.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
-import { type Decisions, IN_SHELL, JudgedAgain, onlyLooking } from './decisions.ts'
+import { type Decisions, IN_SHELL, JudgedAgain, onlyLooking, TurnEnded } from './decisions.ts'
 import { Delivery } from './delivered.ts'
 import type { DockerFilter } from './docker-filter.ts'
 import { type ChangedIn, type DocsOffers, type Due, docsTold, type Found } from './docs-offer.ts'
@@ -95,6 +98,7 @@ import { FINISH_HERE } from './enough-words.ts'
 import { toolFate } from './full-permission.ts'
 import type { GoingOn } from './going-on.ts'
 import { type Guard, NoGuard, ownBranch, throughProxy, withDocker } from './guard.ts'
+import type { HeavyPlace } from './heavy-commands.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -194,6 +198,7 @@ import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
 import type { OwnBranches } from './own-branches.ts'
 import { passedText } from './passed-on.ts'
+import { isUsers } from './phone-view.ts'
 import { isInside } from './platform.ts'
 import { concernsOf, isPush } from './policy.ts'
 import type { Brought, Lack, ProjectServices } from './project-services.ts'
@@ -335,6 +340,10 @@ type Running = {
   isLast?: boolean
   /** Its agent has answered and only waits for its commands. */
   resting?: boolean
+  /** What its agent runs that uses much of the computer. Not of a reviewer, which has its own time. */
+  places?: CommandPlaces | null
+  /** Whether the agent that works now only waits, while so many of its questions and permissions wait for the user. */
+  waits?: ((asked: number) => boolean) | null
 }
 
 /** So many turns that were cut off one after the other are looked through for what their agents wrote. */
@@ -646,8 +655,10 @@ export class Runner {
    * runs nothing again. Lost when the engine stops, which only makes it check once more.
    */
   readonly #green = new Map<string, Green>()
-  /** Lets the checks of a few tasks run at once, and the others wait for their turn. */
+  /** Lets the checks of a few tasks run at once, and the heavy commands of agents, and the others wait for their turn. */
   readonly #checkQueue: CheckQueue
+  /** Who of the tasks of Vecdo Bot works now, where the user allows only so many at once. */
+  readonly #agentPlaces: AgentPlaces
   /** How far each API key is spent, by all that work with it. */
   readonly #budget: KeyBudget
   /** The turns whose checks wait for their turn now, also those of a merge. */
@@ -691,6 +702,7 @@ export class Runner {
     online?: Online | undefined
     /** When the checks of a task wait for their turn, see `CheckQueue`. */
     checkQueue?: ConstructorParameters<typeof CheckQueue>[0]
+    places: AgentPlaces
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
@@ -717,13 +729,39 @@ export class Runner {
     this.#networkPollMs = parts.networkPollMs ?? NETWORK_POLL_MS
     this.#online = parts.online ?? networkProbe()
     this.#checkQueue = new CheckQueue(parts.checkQueue)
+    this.#agentPlaces = parts.places
     this.#budget = new KeyBudget(parts.store)
     // A question that waits now, also one that a tool of the hub asks: the turn does nothing until it is answered, so a
     // pause that waited for its step need not wait any longer.
-    this.#store.onDecision(({ turnId, status }) => {
+    this.#store.onDecision(({ chatId, turnId, status }) => {
       if (status === 'waiting') this.#running.get(turnId)?.settle?.()
+      this.#looksIdle({ id: turnId, chatId })
+    })
+    // What the user answers themselves goes on without waiting for a place. Each answer is such an event, once.
+    this.#store.onEvent(({ turnId, event }) => {
+      if (event.type !== 'decision.answered' || event.byBot || event.instead !== undefined) return
+      const { byDecider, byVecdo } = this.#store.findDecision(event.decisionId) ?? {}
+      if (!byDecider && !byVecdo) this.#agentPlaces.theirs(turnId)
     })
     this.#titles = parts.titles ?? false
+  }
+
+  /**
+   * Whether the agent of a turn works now or only waits, for the user or for commands in the background that do little: an
+   * agent that only waits gives its place to others (agent-places.ts).
+   */
+  #looksIdle({ id, chatId }: Pick<Turn, 'id' | 'chatId'>): void {
+    const running = this.#running.get(id)
+    if (!running) return
+    const waiting = this.#store.listDecisions({ status: 'waiting', chatId })
+    const asked = waiting.filter((decision) => decision.turnId === id && isUsers(decision)).length
+    // While no agent works on it, like when Vecdo asks what to do about checks that fail, only such a question waits.
+    this.#agentPlaces.waits(id, running.waits?.(asked) ?? asked > 0)
+  }
+
+  /** Whether a command of its agent waits for its turn or for a place, so that nothing moves for a while. */
+  waitsToRun(turnId: string): boolean {
+    return this.#running.get(turnId)?.places?.isWaiting === true || this.#agentPlaces.lacks(turnId)
   }
 
   /**
@@ -850,6 +888,20 @@ export class Runner {
     this.#room = room
   }
 
+  /**
+   * How many agents work on this computer now, and how many of these began within so long a time. Not one that only
+   * waits, nor Vecdo Bot, which runs no command.
+   */
+  agents(withinMs: number): { working: number; begun: number } {
+    const since = Date.now() - withinMs
+    const began = [...this.#running].flatMap(([id, { begunAt }]) => {
+      if (this.#awaitingRoom.has(id) || this.#awaitingCli.has(id) || this.#store.isIdle(id)) return []
+      const turn = this.#store.findTurn(id)
+      return turn?.status === 'running' && !this.#isBot(turn.chatId) ? [begunAt ?? turn.createdAt] : []
+    })
+    return { working: began.length, begun: began.filter((at) => at > since).length }
+  }
+
   /** Whether the agent of a turn has not begun, because this computer has no room for it yet. */
   waitsForRoom(turnId: string): boolean {
     return this.#awaitingRoom.has(turnId)
@@ -880,9 +932,10 @@ export class Runner {
       go()
       return true
     }
-    line.inTurn(turn.chatId, { wanted: () => !isOver(), start, room: this.#room })
-    if (isOver()) return
+    // First of all, so that the line does not take this one for an agent that works already.
     this.#awaitingRoom.set(turn.id, go)
+    line.inTurn(turn.chatId, { wanted: () => !isOver(), start, room: this.#room })
+    if (isOver()) return void this.#awaitingRoom.delete(turn.id)
     try {
       while (!isOver()) await this.#sleep(running, ROOM_LOOK_MS)
     } finally {
@@ -989,11 +1042,26 @@ export class Runner {
   }
 
   /**
-   * A command of a turn is about to run outside the guard of its task, where it may change another computer: also one in
-   * which the policy found nothing, as it was to run in the guard.
+   * Before a command of the agent of a turn: one that only waited has given its place to others, and runs nothing more
+   * before it has one again (agent-places.ts). Not a reviewer, which has a time of its own.
    */
-  beginsOutside({ id }: Turn): void {
+  async untilPlace({ id }: Turn): Promise<void> {
+    const places = this.#running.get(id)?.places
+    if (places) await this.#agentPlaces.comes(id, places.over)
+  }
+
+  /**
+   * A command of a turn is about to run outside the guard of its task, where it may change another computer: also one in
+   * which the policy found nothing, as it was to run in the guard. One that uses much of this computer has its place at
+   * once (command-places.ts), because somebody has just let it go on. Gives what says that it has ended.
+   */
+  beginsOutside({ id }: Turn, command: string, where: HeavyPlace): () => void {
     this.#lines?.changes(id)
+    const places = this.#running.get(id)?.places
+    const step = randomUUID()
+    places?.of(step, command, where)
+    places?.begins(step)
+    return () => places?.ended(step)
   }
 
   /** What a project has on this computer already is told to its tasks, and sees what their commands reach. */
@@ -1137,8 +1205,9 @@ export class Runner {
     const added = lastTurn && working ? this.#add(lastTurn.id, params, message) : null
     if (added) {
       carries()
-      // What the user wants never waits for room.
+      // What the user wants never waits for room, nor for a place.
       if (by === 'user' || by === 'voice') this.#awaitingRoom.get(lastTurn?.id ?? '')?.()
+      if (BY_HAND.has(by) || by === 'letDo') this.#agentPlaces.theirs(added.id)
       return added
     }
     // An API key that nobody chose for the chat is left for the first login that has something again.
@@ -1208,6 +1277,9 @@ export class Runner {
 
     const also = [woke, quote, letDo, passes, phone, wentOn] as const
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, ...also)
+    // What the user begins themselves has its place, also a follow-up that they start by hand or what they let it do.
+    const isBegunByThem = pressed || by === 'letDo' || (typeof by === 'object' && byHand) || wentOn?.pressed === true
+    this.#agentPlaces.begins(turn, isBegunByThem)
     carries()
     if (login) this.#notice(turn, leavesKey(key, login))
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
@@ -1266,8 +1338,11 @@ export class Runner {
         said?: string | null,
         about?: string | null,
         shell?: Dialect,
+        tool?: string,
       ): Promise<Permission> => {
         const isThere = this.#decisions.whileThere(turn)
+        await this.untilPlace(turn)
+        if (!isThere()) throw new TurnEnded()
         // Where nobody says it, it is judged as in the folder of the task, but counts as nothing that ran there.
         const folder = said ?? undefined
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
@@ -1277,7 +1352,10 @@ export class Runner {
         if (waits) return { allowed: false, message: waits }
         const leaks = readOnly ? null : await this.leaksInPush(turn, command, paths, folder, shell)
         if (leaks) return { allowed: false, message: leaks }
-        return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded, isThere)
+        const where = { folders: paths, folder: said === null ? null : resolve(cwd, said ?? ''), dialect: shell }
+        // Only by the id of its step it is known when it ends.
+        const place = tool === undefined ? undefined : running.places?.of(tool, command, where)
+        return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded, isThere, place)
       },
     }
     const attachments = [...late, ...files].map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
@@ -1315,6 +1393,8 @@ export class Runner {
       running.left = { there: mayChange(running) }
       this.#left.set(turn.id, running)
       this.#hub.close(token)
+      running.places?.close()
+      this.#agentPlaces.ends(turn.id)
       this.#endWithout(turn, running)
       // While its agent is still there, this waits for its end like after any turn.
       if (!running.left.there) void look()
@@ -1338,6 +1418,7 @@ export class Runner {
       .finally(() => {
         if (running.clock) clearTimeout(running.clock)
         this.#running.delete(turn.id)
+        this.#agentPlaces.ends(turn.id)
         this.#left.delete(turn.id)
         this.#unguarded.delete(turn.id)
         // Only now where its turn had ended without it (`leave`). While the engine ends, nobody hears it any more.
@@ -1622,6 +1703,7 @@ export class Runner {
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
     running.pausing = null
     this.#decisions.cancel(turnId)
+    running.places?.stops()
     this.#endsSoon(running)
     running.run?.stop()
     running.check?.abort()
@@ -2028,6 +2110,7 @@ export class Runner {
       running.stoppedBy ??= by
       if (running.pausing?.timer) clearTimeout(running.pausing.timer)
       this.#decisions.cancel(turnId)
+      running.places?.stops()
       // Not when the engine ends, which has a time of its own for all of them (closing.ts).
       if (by === 'user') this.#endsSoon(running)
       running.run?.stop()
@@ -2143,6 +2226,7 @@ export class Runner {
     running.run?.stop()
     running.check?.abort()
     this.#decisions.cancel(turnId)
+    running.places?.stops()
     running.wake?.()
   }
 
@@ -4558,6 +4642,23 @@ export class Runner {
         timer.refresh()
       })
     }
+    // What its agent runs that uses much of the computer waits for its turn with the checks. Who only looks has a time in
+    // which it has to end, like a reviewer, and mostly reads.
+    const places = new CommandPlaces({
+      ...{ queue: this.#checkQueue, chatId: turn.chatId },
+      told: (held) => this.#store.setHeld(turn.chatId, held),
+      changed: () => this.#looksIdle(turn),
+    })
+    running.places = input.readOnly ? null : places
+    /** What goes on in the background, as its CLI said it last. */
+    let jobs: Job[] = []
+    running.waits = (asked) => {
+      if (places.isBusy || jobs.some(({ works }) => works)) return false
+      // Not every CLI says that a step began before it asks for it, and some never say which step that is.
+      const unsaid = [...asking].filter((step) => !steps.has(step)).length
+      return running.resting || (asked > 0 && Math.max(steps.size + unsaid, askingUnnamed) <= asked)
+    }
+    this.#looksIdle(turn)
     try {
       if (spender) this.#logSpending(turn, input.account)
       this.#lines?.starts(turn.id, id)
@@ -4569,6 +4670,8 @@ export class Runner {
           input.log(line)
         },
         ended: (tool, ok, printed) => {
+          places.ended(tool)
+          this.#looksIdle(turn)
           // Shown to the user when they are asked, so without what is secret in it, of which nothing is kept here.
           const hide = (line: string) => hideInChat(line, { fence: null }, () => null, 0, known())
           const state = this.#tried.ended(turn.chatId, tool, ok, printed, hide)
@@ -4579,6 +4682,7 @@ export class Runner {
           if (step && ok && state !== 'blocked')
             settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
         },
+        goesOn: (tool, job) => places.goesOn(tool, job),
         // What the agent wants here is work, and not every CLI says that it began a step for it, like Claude with its own
         // tool for questions. Taken for an agent that did nothing, it would do the same once more.
         useTool: (server, tool, args) => {
@@ -4596,12 +4700,17 @@ export class Runner {
           worked = true
           if (tool) asking.add(tool)
           else askingUnnamed++
+          // An agent that only waited works again, before it has to have a place for this.
+          this.#looksIdle(turn)
           let permission: Permission
           try {
-            const asked = wait<Permission>(input.permit(command, folder, about, shell))
+            const asked = wait<Permission>(input.permit(command, folder, about, shell, tool))
             // A pause need not wait for this command: it has not run, and does not before this answers.
             settled()
             permission = await asked
+          } catch (error) {
+            if (tool) places.ended(tool)
+            throw error
           } finally {
             if (tool) asking.delete(tool)
             else askingUnnamed--
@@ -4609,6 +4718,9 @@ export class Runner {
           // An agent that ends what it fixes, as the user ended the work, still needs its commands for that.
           const isStopped = running.stoppedBy !== null && running.stoppedBy !== 'enough'
           const refused = !permission.allowed || isStopped
+          if (tool && refused) places.ended(tool)
+          else if (tool) places.begins(tool)
+          this.#looksIdle(turn)
           const at = folder === null ? null : resolve(input.cwd, folder ?? '')
           if (tool && !input.readOnly && !this.isUnguarded(turn.id))
             this.#tried.begins(turn.chatId, tool, command, at, shell, refused)
@@ -4664,10 +4776,13 @@ export class Runner {
         if (event.type === 'tool.started' && event.kind === 'command') told.started(event.id, event.title)
         // An agent that waits for its jobs in the background is quiet until one ends, which may take hours.
         if (event.type === 'jobs') {
-          running.resting = event.waiting && event.jobs.length > 0
+          jobs = event.jobs
+          places.jobs(jobs.map(({ id }) => id))
+          running.resting = event.waiting && jobs.length > 0
           if (running.resting) busy.add(JOBS)
           else busy.delete(JOBS)
         }
+        if (['tool.started', 'tool.finished', 'jobs'].includes(event.type)) this.#looksIdle(turn)
         worked ||= isWork(event)
         // A password or a key in what the agent writes is kept and hidden before it is stored, as the owner decided
         // on 2026-12-10 (5a). Words that wait for the end of their line go before anything else, so the order holds.
@@ -4717,8 +4832,11 @@ export class Runner {
       const passes = !final && retry === 'often' && !(error instanceof RequestError)
       end = { type: 'turn.failed', reason: passes ? 'crashed' : 'other', message }
     }
-    // First of all, so that nothing that fails here holds what is left of the budget of its key.
+    // First of all, so that nothing that fails here holds what is left of the budget of its key, or a place of others.
     spender?.end()
+    places.close()
+    running.places = null
+    running.waits = null
     clearTimeout(timer)
     shownAll()
     thoughts.end()
@@ -4736,6 +4854,7 @@ export class Runner {
       this.#tried.runEnded(turn.id)
     }
     running.resting = false
+    this.#looksIdle(turn)
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
     // What the answer hands over shows with it, before the checks and the review, which may take long.

@@ -316,7 +316,7 @@ test('the rules of the bot are short, the same each time, and have those of the 
   for (const part of ['Never deploy on Friday.', 'Always reply in Burmese', '- Short answers'])
     expect(text).toContain(part)
   expect(authorityText(board({ brakes: { ...board().brakes, agents: { used: 6, of: 6 } } }), null)).toContain(
-    'Agents at once: 6 of 6. Full: new_task is refused until one ends.',
+    'Agents at once: 6 of 6. Full: new_task is refused until one ends or only waits.',
   )
 })
 

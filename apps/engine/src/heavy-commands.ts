@@ -1,0 +1,488 @@
+import { basename, extname } from 'node:path'
+import { bytesOf } from './line-files.ts'
+import { split } from './line-forms.ts'
+import { callsOfScript } from './line-names.ts'
+import { callsOf } from './line-runs.ts'
+import { startedBy } from './line-starts.ts'
+import { concernsOf, MAX_LINE, runnerCommand, runs, withFilesNow } from './policy.ts'
+import { type Call, cmdLine, type Dialect, ownWords, powerShellRuns, programOf, SHELLS, shellRuns } from './shell.ts'
+
+// Which commands of agents use much of this computer for a while: tests, type checks, linters and builds. They wait for
+// their turn with the checks of the engine (check-queue.ts), as the owner asked on 2027-01-01, because users said that
+// their computers stood at 100 %. Measured the day after: an agent that thinks or waits takes 80 to 185 MB and nearly no
+// processor, one whose tests run 2 to 3 GB and four cores. So it is these commands that make a computer slow, and not
+// how many agents there are.
+//
+// It goes by names, each word compared whole with lists of what is known, and follows the scripts of a package.json and
+// of the shell to what they run. What is on no list runs at once, as before: this allows and refuses nothing, and a
+// command that it does not know is seen in what the computer measures. One that it takes for heavy and is not waits for a
+// moment at most, when others run.
+//
+// What does not end by itself, like a server, a watcher or an emulator, never waits here: it would keep its place for
+// good. What builds first and then stays has one for as long as most builds take (`ends`).
+
+/** What a command runs that uses much of the computer. */
+export interface Heavy {
+  /** In a word or two, like vitest or pnpm build. */
+  name: string
+  /** Whether it ends by itself. `pnpm build && pnpm start` does not, and with some nobody can tell. */
+  ends: boolean
+}
+
+/** Where a command runs, as the policy takes it. */
+export interface HeavyPlace {
+  folders: string | readonly string[]
+  /** `null` where nobody knows in which folder the shell stands. */
+  folder?: string | null | undefined
+  dialect?: Dialect
+}
+
+/** How much work of the engine the scripts of one command may take. What is not followed by then counts by its name. */
+const FOLLOW_MS = 300
+/** How deep a command in a word of another one is followed, like in `docker exec app sh -c 'timeout 60 pnpm test'`. */
+const DEEPEST = 6
+/** Programs that read each file by itself take a moment for so many that are named one by one. */
+const MOST_FILES = 10
+
+/** Tests and type checks, with whatever words but those below. */
+const WHOLE = split(`
+  vitest jest mocha ava jasmine karma wdio nightwatch testcafe test-storybook bats
+  pytest py.test unittest tox nox behave robot rspec cucumber parallel_rspec parallel_test minitest
+  phpunit pest paratest codecept ctest gotestsum ginkgo
+  tsc tsgo vue-tsc svelte-check mypy pyright basedpyright phpstan psalm staticcheck dialyzer
+  webpack rspack rsbuild rslib rollup parcel tsup tsdown unbuild microbundle electron-builder electron-packager
+  typedoc knip madge depcruise detekt ninja
+`)
+/** Linters, which take a moment for a few files. */
+const BY_FILE = split('eslint stylelint biome prettier rubocop pylint flake8 black isort ktlint phpcs php-cs-fixer')
+
+/** Programs that do such work with one of these as their first word. */
+const WITH_WORD: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Object.entries({
+    playwright: 'test',
+    cypress: 'run',
+    detox: 'build test',
+    next: 'build lint',
+    nest: 'build',
+    nuxt: 'build generate typecheck',
+    nuxi: 'build generate typecheck',
+    vite: 'build',
+    'electron-vite': 'build',
+    'electron-forge': 'make package',
+    vinxi: 'build',
+    remix: 'build vite:build',
+    'react-router': 'build',
+    astro: 'build check',
+    gatsby: 'build',
+    docusaurus: 'build',
+    vitepress: 'build',
+    vuepress: 'build',
+    storybook: 'build',
+    'react-scripts': 'build test',
+    craco: 'build test',
+    'vue-cli-service': 'build lint test:unit',
+    ng: 'build lint',
+    ember: 'build test',
+    quasar: 'build',
+    tauri: 'build',
+    expo: 'export prebuild',
+    'react-native': 'build-ios build-android bundle',
+    cap: 'build',
+    vercel: 'build',
+    netlify: 'build',
+    deno: 'test check lint bench compile',
+    go: 'test build vet install generate',
+    'golangci-lint': 'run',
+    cargo: 'test t build b check c clippy bench doc d nextest install miri tarpaulin llvm-cov package rustc fix',
+    'wasm-pack': 'build test',
+    trunk: 'build',
+    swift: 'build test',
+    pod: 'install update',
+    carthage: 'build update bootstrap',
+    tuist: 'build test generate',
+    flutter: 'build test analyze drive',
+    dart: 'test analyze compile',
+    build_runner: 'build',
+    dotnet: 'test build publish pack',
+    bazel: 'build test coverage',
+    bazelisk: 'build test coverage',
+    buck2: 'build test',
+    pants: 'test check lint package',
+    meson: 'compile test',
+    dune: 'build test runtest',
+    stack: 'build test bench install',
+    cabal: 'build test bench install',
+    zig: 'build test',
+    nix: 'build flake',
+    mix: 'test compile dialyzer credo release',
+    rebar3: 'ct eunit compile dialyzer release',
+    crystal: 'build spec',
+    lein: 'test compile uberjar',
+    sbt: 'test compile package assembly',
+    mill: 'test compile assembly',
+    rails: 'test test:all test:system assets:precompile',
+    manage: 'test',
+    artisan: 'test',
+    hatch: 'test build',
+    coverage: 'run',
+    hugo: 'build',
+    jekyll: 'build',
+  }).map(([name, words]) => [name, split(words)]),
+)
+
+/** With these words a program only tells something and ends at once, whatever it does else. */
+const ONLY_TELLS = split(`
+  --help --version --listTests --list-tests --showConfig --show-config --print-config --list --collect-only
+  --co --init --clearCache --env-info --dry-run --stop --status
+`)
+const TELLS_ALONE = split('-v -V -h -version list init')
+/** And with these it stays until somebody ends it. */
+const STAYS_WITH = split(`
+  --watch --watchAll --watch-all --watch=true --ui --serve --continuous --no-exit --debug --open watch dev serve
+`)
+/** Of these, -w is to watch and not to write, to warn or to name a workspace. */
+const SHORT_WATCH = split('vitest tsc tsgo vue-tsc mocha ava webpack rollup rspack')
+
+/** Programs that stay until somebody ends them, by themselves or with one of these as their first word. */
+const SERVERS = split(`
+  nodemon webpack-dev-server http-server live-server serve vite-node ts-node-dev browser-sync json-server uvicorn
+  gunicorn hypercorn daphne streamlit jupyter emulator metro ngrok cloudflared air watchexec entr
+`)
+const SERVES: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Object.entries({
+    next: 'dev start',
+    nuxt: 'dev start preview',
+    nuxi: 'dev start preview',
+    vite: 'dev serve preview',
+    'electron-vite': 'dev preview',
+    'electron-forge': 'start',
+    astro: 'dev preview',
+    remix: 'dev vite:dev',
+    gatsby: 'develop serve',
+    docusaurus: 'start serve',
+    storybook: 'dev',
+    'react-scripts': 'start',
+    ng: 'serve test',
+    expo: 'start',
+    'react-native': 'start',
+    playwright: 'show-report codegen open',
+    cypress: 'open',
+    rails: 'server s',
+    artisan: 'serve',
+    manage: 'runserver',
+    flask: 'run',
+    wrangler: 'dev',
+    firebase: 'emulators:start serve',
+    hugo: 'server serve',
+    jekyll: 'serve',
+    deno: 'serve',
+    dotnet: 'watch',
+    turbo: 'watch',
+    nx: 'watch serve',
+  }).map(([name, words]) => [name, split(words)]),
+)
+/** Those that build first, and then run what they built, which may be a server. */
+const BUILDS_AND_STAYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Object.entries({
+    expo: 'run:ios run:android',
+    'react-native': 'run-ios run-android',
+    flutter: 'run',
+    cargo: 'run r',
+    dotnet: 'run',
+    swift: 'run',
+    tauri: 'dev',
+  }).map(([name, words]) => [name, split(words)]),
+)
+
+const PACKAGE_MANAGERS = split('npm pnpm yarn bun')
+const BY_NPX = split('npx bunx pnpx')
+/** Commands of theirs that are no script of a project, whatever their name is. */
+const OF_MANAGER = split(`
+  add remove rm uninstall un install i ci update up upgrade why ls list ll info view show outdated audit config get set
+  cache store init create link unlink publish pack whoami patch patch-commit dedupe prune rebuild root bin
+  env import fetch licenses doctor completion version pkg search docs repo bugs fund star stars token owner team access
+`)
+/** With these they start a program of the project, or of a package that they get for it. */
+const STARTS_PROGRAM = split('exec dlx x')
+/** Their options with a value of its own, which is no name of a script. */
+const TAKES_VALUE = split(
+  '-C --dir --prefix --cwd -F --filter -w --workspace --loglevel --reporter -f --file -p --project',
+)
+/** They run a file by its name, like `bundle exec rspec`, `xcrun xcodebuild` or `php artisan`. */
+const BY_FILE_NAME = split('php ruby bundle xcrun fvm')
+const CONTAINERS = split('docker podman nerdctl docker-compose podman-compose')
+/** What they do that may be such work, and what else: the first of both says it, as one may have a container called build. */
+const IN_CONTAINERS = split('build bake up exec run')
+const ELSE_IN_CONTAINERS = split(`
+  logs ps images inspect stop start kill rm rmi pull push tag cp stats top events info version network
+  volume system context config restart pause unpause wait port attach create save load import export commit diff history
+  rename search update down ls prune watch
+`)
+/** They run the scripts of several packages, or several scripts, by their names. */
+const RUNS_NAMES = split('turbo nx lerna rush moon wireit npm-run-all npm-run-all2 run-p run-s wsrun ultra composer')
+/** They run what a file of theirs says behind a name. */
+const BY_TARGET = split('make gmake nmake just task go-task rake invoke inv poe gulp grunt jake mage mise fastlane')
+/** Without a name these build what stands first in their file. */
+const BUILDS_ALONE = split('make gmake nmake')
+
+/** Parts of the names that people give to scripts and targets that do such work. */
+const NAMES = split(`
+  test tests testing spec unit integration e2e coverage bench build builds compile bundle lint eslint typecheck types tsc
+  check checks ci verify validate analyze clippy vet
+`)
+/** And for the targets of make and the like also these. */
+const TARGETS = split('all release dist package image')
+/** One with such a part stays, and with one of the others nobody can tell. */
+const WATCHED = split('watch watcher')
+const UNSURE = split('dev start serve server ui open debug live preview')
+
+/** The tasks of Gradle that only look, tidy up or run the program. */
+const LIGHT_IN_GRADLE = split(`
+  tasks projects properties dependencies dependencyInsight help clean wrapper init signingReport buildEnvironment
+  outgoingVariants components model
+`)
+const RUNS_IN_GRADLE = split('run bootRun runServer runClient')
+/** The steps of Maven from the first that compiles on. */
+const OF_MAVEN = split('compile test-compile test package integration-test verify install deploy site')
+/** What xcodebuild only tells or sets up. */
+const TELLS_IN_XCODE = split(`
+  -version -list -showsdks -showBuildSettings -showdestinations -showTestPlans -checkFirstLaunchStatus -help -usage
+  -license -runFirstLaunch -downloadPlatform -downloadAllPlatforms
+`)
+
+/** What stands in a line, as far as its words say it. */
+interface Seen {
+  /** What is heavy for sure, and what only its name says. */
+  heavy: string[]
+  named: string[]
+  /** Something in it stays until somebody ends it. */
+  stays: boolean
+  /** It runs scripts that say more: those of a package.json, or files of the shell. */
+  follows: boolean
+}
+
+/** What a command starts: a line for a shell, or the words of another command. */
+type Started = { line: string; dialect?: Dialect } | { words: readonly string[] }
+
+/** What of a command of an agent uses much of this computer, `null` for one of which nothing is known to. */
+export function heavyIn(line: string, { folders, folder, dialect = 'sh' }: HeavyPlace): Heavy | null {
+  if (line.length > MAX_LINE) return null
+  const seen: Seen = { heavy: [], named: [], stays: false, follows: false }
+  lookAt(callsOf(line, dialect) ?? [], seen)
+  if (seen.follows) {
+    const judge = () => concernsOf(line, folders, folder, 0, false, dialect)
+    const { scripts, files } = withFilesNow(judge, FOLLOW_MS)
+    for (const script of scripts) lookAt(callsOf(script.line) ?? [], seen)
+    for (const file of files) lookAt(callsOfScript(bytesOf(file)?.toString('utf8') ?? '', file) ?? [], seen)
+  }
+  const name = seen.heavy[0] ?? seen.named[0]
+  return name === undefined ? null : { name, ends: !seen.stays && !isUnsure(name) }
+}
+
+function lookAt(calls: readonly Call[], seen: Seen, depth = 0): void {
+  for (const call of calls) ofWords(ownWords(call), seen, depth, call)
+}
+
+/** A command by its words, and what it starts in them. */
+function ofWords(words: readonly string[], seen: Seen, depth = 0, call?: Call): void {
+  if (depth > DEEPEST) return
+  for (const next of startsOf(words, seen, call)) {
+    if ('words' in next) ofWords(next.words, seen, depth + 1)
+    else lookAt(callsOf(next.line, next.dialect ?? 'sh') ?? [], seen, depth + 1)
+  }
+}
+
+function startsOf(words: readonly string[], seen: Seen, call?: Call): Iterable<Started> {
+  const started = startedBy(words).words
+  if (started.length === 0) return []
+  if (BY_NPX.has(programOf(started[0] ?? ''))) return ofNpx(started.slice(1))
+  const { path, args, inner } = runs(words)
+  if (inner !== null) return [{ line: inner }]
+  const program = programOf(path)
+  if (SHELLS.has(program)) {
+    const ran = shellRuns(args)
+    if (ran === 'input') return [{ line: call?.stdin ?? '' }]
+    if (ran === 'nothing') return []
+    if ('line' in ran) return [{ line: ran.line }]
+    seen.follows = true
+    return []
+  }
+  if (program === 'powershell' || program === 'pwsh') {
+    const { line, file } = powerShellRuns(args)
+    if (file) seen.follows = true
+    return line ? [{ line, dialect: 'powershell' }] : []
+  }
+  if (program === 'cmd') return [{ line: cmdLine(args) ?? '', dialect: 'cmd' }]
+  const elsewhere = runnerCommand(program, args)
+  if (elsewhere) return elsewhere.commands.map((command) => ({ words: command }))
+  if (PACKAGE_MANAGERS.has(program)) return ofPackage(program, args, seen)
+  if (CONTAINERS.has(program)) return ofContainer(args, seen)
+  if (program === 'node' || program === 'tsx' || program === 'ts-node') return ofNode(args, seen)
+  if (program.startsWith('python') || program === 'py') return ofPython(args, seen)
+  if (BY_FILE_NAME.has(program)) {
+    const at = args.findIndex((word) => !word.startsWith('-'))
+    return at < 0 ? [] : [{ words: [withoutEnding(args[at] ?? ''), ...args.slice(at + 1)] }]
+  }
+  const does = kindOf(program, args)
+  if (does === 'heavy' || does === 'builds') seen.heavy.push(program)
+  if (does === 'named') seen.named.push([program, nameIn(args)].join(' '))
+  if (does === 'stays' || does === 'builds') seen.stays = true
+  // A script of the shell by its own name.
+  if (does === null && (path.includes('/') || path.includes('\\') || extname(path) !== '')) seen.follows = true
+  return []
+}
+
+/** `builds`: first, and then it stays. */
+type Kind = 'heavy' | 'named' | 'stays' | 'builds' | null
+
+/** What a program does by its name and its words. */
+function kindOf(program: string, args: readonly string[]): Kind {
+  if (SERVERS.has(program)) return 'stays'
+  if (args.some((word) => ONLY_TELLS.has(word))) return null
+  if (TELLS_ALONE.has(args[0] ?? '') && args.length === 1) return null
+  const words = after(args)
+  const [first = ''] = words
+  const isWatched =
+    args.some((word) => word.startsWith('--') && STAYS_WITH.has(word)) ||
+    (SHORT_WATCH.has(program) && args.includes('-w'))
+  if (program === 'gradle' || program === 'gradlew') return ofGradle(args, isWatched)
+  if (program === 'mvn' || program === 'mvnw' || program === 'mvnd')
+    return words.some((word) => OF_MAVEN.has(word)) ? 'heavy' : null
+  if (program === 'xcodebuild') return args.some((word) => TELLS_IN_XCODE.has(word)) ? null : 'heavy'
+  if (program === 'cmake') return args[0] === '--build' ? 'heavy' : null
+  if (program === 'ng' && first === 'test')
+    return args.includes('--watch=false') || args.includes('--no-watch') ? 'heavy' : 'stays'
+  if (program === 'deno' && first === 'task') return isNamed(words[1] ?? '') ? 'named' : null
+  if (BUILDS_AND_STAYS.get(program)?.has(first)) return 'builds'
+  if (SERVES.get(program)?.has(first)) return 'stays'
+  if (WHOLE.has(program)) return isWatched || STAYS_WITH.has(first) ? 'stays' : 'heavy'
+  if (BY_FILE.has(program)) return namesFiles(words) ? null : 'heavy'
+  // With a toolchain in front, like `cargo +nightly test`.
+  const verb = words.find((word) => !word.startsWith('+')) ?? ''
+  if (WITH_WORD.get(program)?.has(verb)) return isWatched ? 'stays' : 'heavy'
+  if (RUNS_NAMES.has(program)) {
+    const names = args.flatMap((word) => word.split('=')).flatMap((word) => word.split(','))
+    return names.some((name) => isNamed(name)) ? 'named' : null
+  }
+  if (!BY_TARGET.has(program)) return null
+  const targets = words.filter((word) => !word.includes('='))
+  if (targets.length === 0) return BUILDS_ALONE.has(program) ? 'heavy' : null
+  return targets.some((name) => isNamed(name) || TARGETS.has(name)) ? 'named' : null
+}
+
+/** A script of a package.json by its name, or the program of the project that a package manager starts. */
+function ofPackage(program: string, args: readonly string[], seen: Seen): Started[] {
+  const own = placesOfWords(args)
+  const isRun = ['run', 'run-script'].includes(args[own[0] ?? 0] ?? '')
+  const at = own[isRun ? 1 : 0]
+  const name = args[at ?? args.length]
+  if (at === undefined || name === undefined || (!isRun && OF_MANAGER.has(name))) return []
+  if (STARTS_PROGRAM.has(name) && !isRun) {
+    const program = args.slice(at + 1).findIndex((word) => !word.startsWith('-'))
+    return program < 0 ? [] : [{ words: args.slice(at + 1 + program) }]
+  }
+  if (args.some((word) => ONLY_TELLS.has(word))) return []
+  seen.follows = true
+  if (args.includes('--watch') || staysByName(name)) seen.stays = true
+  else if (isNamed(name)) seen.named.push(`${program} ${name}`)
+  // All but npm also start a program of the project by its name, like `yarn jest`.
+  return program === 'npm' ? [] : [{ words: args.slice(at) }]
+}
+
+/** What npx and the like run: what stands behind their own options is the program's, like -c in `npx jest -c x.js`. */
+function ofNpx(args: readonly string[]): Started[] {
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at] ?? ''
+    if (word === '-c' || word === '--call') return [{ line: args[at + 1] ?? '' }]
+    if (word === '-p' || word === '--package') at++
+    else if (!word.startsWith('-')) return [{ words: [withoutVersion(word), ...args.slice(at + 1)] }]
+  }
+  return []
+}
+
+/** `node --test`, or a program that node runs by its file, like node_modules/typescript/bin/tsc. */
+function ofNode(args: readonly string[], seen: Seen): Started[] {
+  if (args.includes('--watch') || args[0] === 'watch') seen.stays = true
+  else if (args.includes('--test')) seen.heavy.push('node --test')
+  const at = args.findIndex((word) => !word.startsWith('-'))
+  const file = args[at]?.replaceAll('\\', '/') ?? ''
+  return file.includes('node_modules/') ? [{ words: [withoutEnding(file), ...args.slice(at + 1)] }] : []
+}
+
+/** A module, like `python -m pytest`, or a file like manage.py. */
+function ofPython(args: readonly string[], seen: Seen): Started[] {
+  const at = args.indexOf('-m')
+  const from = at < 0 ? args.findIndex((word) => !word.startsWith('-')) : at + 1
+  const name = args[from] ?? ''
+  if (at >= 0 && name === 'build') seen.heavy.push('python -m build')
+  return at >= 0 || basename(name) === 'manage.py' ? [{ words: [withoutEnding(name), ...args.slice(from + 1)] }] : []
+}
+
+/** Building an image, or a command in a container of this computer. */
+function* ofContainer(args: readonly string[], seen: Seen): Generator<Started> {
+  const at = args.findIndex((word) => IN_CONTAINERS.has(word) || ELSE_IN_CONTAINERS.has(word))
+  const command = args[at] ?? ''
+  const rest = args.slice(at + 1)
+  if (!IN_CONTAINERS.has(command) || args.includes('--help')) return
+  if (command === 'build' || command === 'bake' || (command === 'up' && rest.includes('--build')))
+    seen.heavy.push('docker build')
+  if (command === 'up' && !['-d', '--detach', '--wait'].some((word) => rest.includes(word))) seen.stays = true
+  if (command !== 'exec' && command !== 'run') return
+  // Behind its options and the name of the container or the image stands the command. Which word is which only Docker
+  // knows, so the first that is known counts.
+  const before = seen.heavy.length + seen.named.length
+  for (const from of rest.keys()) {
+    if (seen.stays || seen.heavy.length + seen.named.length > before) return
+    if (!rest[from]?.startsWith('-')) yield { words: rest.slice(from) }
+  }
+}
+
+function ofGradle(args: readonly string[], isWatched: boolean): Kind {
+  const tasks = after(args).map((word) => word.split(':').at(-1) ?? '')
+  if (isWatched || args.includes('-t') || tasks.some((task) => RUNS_IN_GRADLE.has(task))) return 'stays'
+  return tasks.some((task) => task !== '' && !LIGHT_IN_GRADLE.has(task)) ? 'heavy' : null
+}
+
+/** Where in a command its words stand that are neither options nor the value of one that is known to take one. */
+function placesOfWords(args: readonly string[]): number[] {
+  const places: number[] = []
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at] ?? ''
+    if (TAKES_VALUE.has(word)) at++
+    else if (word !== '' && !word.startsWith('-')) places.push(at)
+  }
+  return places
+}
+const after = (args: readonly string[]): string[] => placesOfWords(args).map((at) => args[at] ?? '')
+
+/** Whether the name of a script or a target says that it is such work, like test:unit, web#build or type-check. */
+const isNamed = (name: string): boolean => {
+  const parts = partsOf(name)
+  return parts.some((part) => NAMES.has(part)) && !parts.some((part) => WATCHED.has(part))
+}
+const isUnsure = (name: string): boolean => partsOf(name.split(' ').at(-1) ?? '').some((part) => UNSURE.has(part))
+/** Like dev, start or test:watch. */
+const staysByName = (name: string): boolean =>
+  partsOf(name).some((part) => WATCHED.has(part)) || (isUnsure(name) && !isNamed(name))
+const partsOf = (name: string): string[] =>
+  [':', '-', '_', '.', '/', '#'].reduce((parts, sign) => parts.flatMap((part) => part.split(sign)), [name])
+
+const nameIn = (args: readonly string[]): string => after(args).find(isNamed) ?? after(args)[0] ?? ''
+
+/** Whether all that a linter gets are a few files by their names. */
+function namesFiles(words: readonly string[]): boolean {
+  const named = words.filter((word) => !['check', 'lint', 'format', 'ci'].includes(word))
+  return named.length > 0 && named.length <= MOST_FILES && named.every(isFile)
+}
+const isFile = (word: string): boolean =>
+  extname(word) !== '' && !['*', '?', '{', '$', '`'].some((sign) => word.includes(sign))
+
+/** A package without the version that npx gets, like typescript@5. */
+const withoutVersion = (name: string): string => {
+  const at = name.lastIndexOf('@')
+  return at > 0 ? name.slice(0, at) : name
+}
+const withoutEnding = (file: string): string => {
+  const name = basename(file.replaceAll('\\', '/'))
+  return name.slice(0, name.length - extname(name).length) || name
+}

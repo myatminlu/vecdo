@@ -260,8 +260,10 @@ export async function setup({
   computer = undefined as ComputerEyes | undefined,
   /** The kinds of cards that the bot can prepare. Those of Vecdo, unless a test pretends some. */
   cards = undefined as readonly AnyCardKind[] | undefined,
-  /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
-  checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
+  /** When the checks of its tasks, and the tests of their agents, wait for their turn. Never, unless a test wants it. */
+  checkQueue = undefined as { crowded?: () => boolean; lookMs: number; places?: number } | undefined,
+  /** How long an agent only waits before it counts no more as one that works. */
+  agentPlaces = undefined as { givesUpMs: number; lookMs: number } | undefined,
   /** What the CLIs of its logins can do besides, like sign in to a server themselves. */
   cli = {} as Partial<AgentAdapter>,
   /** For how long what agents start waits at most until the computer has room for it. */
@@ -403,6 +405,7 @@ export async function setup({
         ...(phones ? { phones } : {}),
         ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
+        ...(agentPlaces ? { agentPlaces } : {}),
         ...(roomMs === undefined ? {} : { roomMs }),
         ...(goOnTickMs === undefined ? {} : { goOnTickMs }),
         ...(merging ? { merging } : {}),
