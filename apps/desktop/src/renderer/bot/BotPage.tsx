@@ -34,6 +34,7 @@ import { accountColour, Button } from '../parts/parts.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
+import { Under } from '../shell/under.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
 import { useProblemOf } from '../task/answering.ts'
 import { useAtEnd, wayBackShows } from '../task/at-end.ts'
@@ -214,10 +215,12 @@ export function BotPage(props: PageProps) {
   }, [])
   // How this computer is, measured only while the user sees it: over all tasks, or in its tab.
   const tabShown = pages.list.find(({ name }) => name === pages.shown) ?? null
-  const seesTasks = chatId !== null && board && !tabShown
+  // Under another chat nobody sees them.
+  const under = useContext(Under)
+  const seesTasks = chatId !== null && board && !tabShown && !under
   const seesOwn = useSideView().open.includes('bot') && seesTasks
   const computerNow = useComputer(state.client, 'computer.now', seesTasks && onPages !== undefined)
-  const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
+  const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer' && !under)
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)
   /** Puts away what stands beside the chat, or over it in a narrow window. The message box has the keys then. */

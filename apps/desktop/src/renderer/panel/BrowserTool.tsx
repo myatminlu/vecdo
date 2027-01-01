@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   addressOf,
   type Bounds,
@@ -20,10 +20,12 @@ import { Confirm } from '../parts/Confirm.tsx'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
+import { Under } from '../shell/under.ts'
 import styles from './BrowserTool.module.css'
 import type { Browsed } from './browsed.ts'
 import { answerImportOffer, keepAddress, lastAddress, offersImport } from './browser.ts'
 import { ImportDialog, ImportedDialog } from './ImportDialog.tsx'
+import { isFree, placePage, putPageAway } from './placing.ts'
 
 const boxOf = (element: Element): Bounds => {
   const { left, top, width, height } = element.getBoundingClientRect()
@@ -244,18 +246,23 @@ function BrowserPage({ tab, primary, focus }: { tab: string; primary: boolean; f
   }, [browser, tab, covered])
 
   const blank = state === null || state.url === '' || state.url === 'about:blank'
-  const showPage = !blank && state?.problem === null && frozen === null
+  /** The chat of this browser lies under another one. */
+  const under = useContext(Under)
+  const shows = !under && !blank && state?.problem === null
+  const showPage = shows && frozen === null
   /** Under a menu or a dialog, with its picture in its place: the user still looks at it, so it keeps its size. */
-  const coveredPage = !blank && state?.problem === null && frozen !== null
+  const coveredPage = shows && frozen !== null
+  /** This tool, for whose page is over the window. */
+  const [me] = useState(() => ({}))
 
   // The page follows its place in the window, also while the panel slides or the window changes its size.
   useEffect(() => {
     if (!browser) return
     if (coveredPage) {
-      browser.place(tab, null)
-      return () => browser.place(null, null)
+      placePage(me, tab, null)
+      return () => putPageAway(me)
     }
-    if (!showPage) return browser.place(null, null)
+    if (!showPage) return putPageAway(me)
     let last = ''
     let frame = 0
     const follow = () => {
@@ -266,25 +273,25 @@ function BrowserPage({ tab, primary, focus }: { tab: string; primary: boolean; f
         const room = slide && !slide.hasAttribute('data-whole') ? boxOf(slide) : boxOf(page)
         const bounds = inside(roomOf(page), room)
         const key = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`
-        if (key !== last) {
+        if (key !== last || isFree()) {
           last = key
-          browser.place(tab, bounds)
+          placePage(me, tab, bounds)
         }
         // Not when they went on elsewhere meanwhile, like to a message, whose next letters would go into the page.
         if (opened.current && document.activeElement === document.body) browser.focus(tab)
         opened.current = false
       } else if (last !== 'hidden') {
         last = 'hidden'
-        browser.place(null, null)
+        putPageAway(me)
       }
       frame = requestAnimationFrame(follow)
     }
     follow()
     return () => {
       cancelAnimationFrame(frame)
-      browser.place(null, null)
+      putPageAway(me)
     }
-  }, [browser, tab, showPage, coveredPage])
+  }, [browser, tab, showPage, coveredPage, me])
 
   /** The keys go on to the page, from the field or the button with which the user opened something in it. */
   const goesOn = () => {

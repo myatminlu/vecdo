@@ -335,7 +335,7 @@ test('under a panel nobody speaks into the message box, and what was said until 
   message.checkVisibility = () => false
   const elsewhere = document.body.appendChild(document.createElement('button'))
   elsewhere.focus()
-  await draw(createElement(TalkAtEnd, { voice: screen.voice, covered: true }))
+  await draw(createElement(TalkAtEnd, { voice: screen.voice, covered: 'the panel' }))
   expect(screen.strip()).toContain('Writing it…')
   await screen.engine.says({ kind: 'words', text: 'the panel' })
   await screen.engine.says({ kind: 'ended', why: 'done' })
@@ -623,7 +623,7 @@ test('what only a click does says why, and counts no seconds', async () => {
 test('where no message box is on the screen Talk shows at the end of the window, and nowhere twice', async () => {
   const { TalkAtEnd } = window_
   const screen = await composer()
-  const end = await draw(createElement(TalkAtEnd, { voice: screen.voice, covered: false }))
+  const end = await draw(createElement(TalkAtEnd, { voice: screen.voice, covered: '' }))
   await screen.press('Talk')
   expect(screen.talk()).not.toBeNull()
   expect(end.textContent).toBe('')
@@ -632,7 +632,7 @@ test('where no message box is on the screen Talk shows at the end of the window,
   message.checkVisibility = () => false
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   unmounts.push(() => act(() => root.unmount()))
-  act(() => root.render(createElement(TalkAtEnd, { voice: screen.voice, covered: true })))
+  act(() => root.render(createElement(TalkAtEnd, { voice: screen.voice, covered: 'the panel' })))
   expect(screen.talk()).toBeNull()
   expect(end.textContent).toContain('End')
 })

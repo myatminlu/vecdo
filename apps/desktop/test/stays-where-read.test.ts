@@ -245,7 +245,8 @@ test.each(CHATS)(
         answers: { 'turn.start': () => promise },
       })
       const press = (words: string) => {
-        const all = [...holder.querySelectorAll('button')]
+        // The page that waits under the chat has buttons of the same names.
+        const all = [...holder.querySelectorAll('button')].filter((one) => !one.closest('[inert]'))
         const button = all.find((one) => [one.textContent ?? '', one.ariaLabel].some((says) => says?.startsWith(words)))
         if (!button) throw new Error(`There is no "${words}"`)
         reads()

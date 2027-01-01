@@ -185,8 +185,9 @@ export function TaskView({
   panel,
   onPanel,
   whole = false,
-  onWhole = () => {},
+  onWhole,
   wholeNews = null,
+  tucked = false,
   pages,
   onPages,
   mac,
@@ -212,11 +213,17 @@ export function TaskView({
   /** The tool panel on the right, with the same tools for every task. */
   panel: PanelState
   onPanel: (panel: PanelState) => void
-  /** The panel lies over the whole window, the chat under it where it was, as the owner chose on 2026-12-10 (1A). */
-  whole?: boolean
-  onWhole?: (whole: boolean) => void
+  /**
+   * The panel lies over the whole window, the chat under it where it was, as the owner chose on 2026-12-10 (1A), or only
+   * over this `chat`, where there is no room for it beside that.
+   */
+  whole?: boolean | 'chat'
+  /** None where the panel stands beside its chat and another chat beside that. */
+  onWhole?: ((whole: boolean) => void) | undefined
   /** What the chat has that the user has not seen while the panel is over it, for Back to the chat, and its words. */
   wholeNews?: { icon: ReactNode; label: string } | null
+  /** The user left the panel open, and it only waits until another chat makes room for it again. */
+  tucked?: boolean
   /** The pages of this task opened beside the chat, as tabs of the panel. */
   pages: TaskPages
   onPages: (change: (pages: TaskPages) => TaskPages) => void
@@ -638,6 +645,8 @@ export function TaskView({
     ...{ running, stop: () => {}, latest: () => {}, folded, open: () => {} },
     ...{ whole, leaveWhole: () => {}, write: (_: boolean) => {} },
   })
+  /** Brings the chat back from under the panel. */
+  const leaveWhole = () => onWhole?.(false)
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
@@ -866,12 +875,12 @@ export function TaskView({
   const toLatest = () => end.toEnd(lessMotion() ? 'auto' : 'smooth')
   keys.current = {
     ...{ running, stop, latest: toLatest, folded, open: () => fold(false) },
-    ...{ whole, leaveWhole: () => onWhole(false), write: toBox },
+    ...{ whole, leaveWhole, write: toBox },
   }
 
   const openDiff = useSteady((file: TaskFile) => {
     // A file opened from the panel over the whole window shows beside the chat, so the panel goes back there first.
-    if (whole) onWhole(false)
+    if (whole) leaveWhole()
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
     setShownFile(file)
   })
@@ -981,7 +990,8 @@ export function TaskView({
     if (decision) return goToQuestion(0)
     requestAnimationFrame(() => {
       const card = [...(end.scroller.current?.querySelectorAll<HTMLElement>('[data-left]') ?? [])].at(-1)
-      if (!card) return
+      // One that asks nothing is where they write next.
+      if (!card) return toBox(false)
       followNoMore()
       card.scrollIntoView?.({ block: 'start' })
     })
@@ -989,25 +999,28 @@ export function TaskView({
 
   // An archived task has no folder to look into until it is restored.
   const panelOpen = panel.open && task.workspace.archivedAt === null
-  useKeysBack({ on: panelOpen && (panel.shown === 'terminal' || panel.shown === 'browser'), beside: true })
+  useKeysBack({
+    on: (panelOpen || tucked) && (panel.shown === 'terminal' || panel.shown === 'browser'),
+    beside: true,
+  })
   /** The task of this page, and whether the panel was open already when it came: then nobody opened it here. */
   const came = useRef({ task: task.workspace.id, withPanel: panel.open })
   if (came.current.task !== task.workspace.id) came.current = { task: task.workspace.id, withPanel: panel.open }
-  else if (!panel.open) came.current.withPanel = false
+  else if (!panel.open && !tucked) came.current.withPanel = false
   const width = panelWidth(chosenWidth, pageBeside !== null || panel.shown === 'browser', room, windowWidth)
   const chooseWidth = (chosen: number | null) => {
     setChosenWidth(chosen)
     keepPanelWidth(chosen)
   }
 
-  const wholeNow = whole && panelOpen
+  const wholeNow = Boolean(whole) && panelOpen
   /**
    * What the panel does in the chat, like Message and Answer of the tasks of a main chat: over the whole window the panel
    * goes back beside the chat first, so that it is seen, and the composer can take the keys once it shows.
    */
   const inSight = (then: () => void) => {
     if (!wholeNow) return then()
-    onWhole(false)
+    leaveWhole()
     requestAnimationFrame(then)
   }
   // The keys stay in reach: from the chat, which goes under the panel, they go to the button that brings it back.
@@ -1405,9 +1418,16 @@ export function TaskView({
             onReset={() => chooseWidth(null)}
           />
         )}
-        <Slide open={panelOpen} side="right" width="var(--panel-width)" still={resizing} whole={wholeNow}>
+        <Slide
+          open={panelOpen}
+          side="right"
+          width="var(--panel-width)"
+          still={resizing}
+          whole={wholeNow}
+          keeps={tucked}
+        >
           <ToolPanel
-            whole={wholeNow}
+            whole={wholeNow && whole}
             onWhole={onWhole}
             news={wholeNews}
             state={state}

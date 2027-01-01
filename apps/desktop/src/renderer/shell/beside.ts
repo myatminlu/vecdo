@@ -1,43 +1,8 @@
+import type { ColumnIs } from '../board/plan.ts'
 import { CHAT_LEAST, PANEL_LEAST } from '../panel/tools.ts'
 
-// The chat of a task that comes in from the right, as the owner asked on 2027-01-01: only the list of tasks in the sidebar
-// opens the whole page of a task. Whatever else names one shows its chat here, so that the user stays on the page where
-// they are. What is open there and how wide it is, without React, so that tests can check both.
-
-/** What the panel at the right shows: the chat of a task. */
-export interface Step {
-  kind: 'task'
-  workspaceId: string
-}
-
-/** What was opened there one from another, the last one on the screen. Back goes to the one before. */
-export type Trail = readonly Step[]
-
-export const CLOSED: Trail = []
-
-export const taskStep = (workspaceId: string): Step => ({ kind: 'task', workspaceId })
-
-const isSame = (a: Step, b: Step): boolean => a.workspaceId === b.workspaceId
-
-/** Opened from the page or the sidebar: only this. What is on the screen already stays as it is, with its way back. */
-export function opened(trail: Trail, step: Step): Trail {
-  const last = trail.at(-1)
-  return last && isSame(last, step) ? trail : [step]
-}
-
-/** Opened from a chat in the panel itself, like one of the tasks of a main chat: Back goes to that chat. */
-export function followed(trail: Trail, step: Step): Trail {
-  const at = trail.findIndex((one) => isSame(one, step))
-  return at === -1 ? [...trail, step] : trail.slice(0, at + 1)
-}
-
-export const back = (trail: Trail): Trail => trail.slice(0, -1)
-
-/** Without tasks that are gone, so that what was open before them shows again. */
-export function without(trail: Trail, ids: { has: (id: string) => boolean }): Trail {
-  const left = trail.filter(({ workspaceId }) => !ids.has(workspaceId))
-  return left.length === trail.length ? trail : left
-}
+// How wide the chat of a task is that came in from the right (frame.ts), and how it lies there. Without React, so that tests
+// can check it.
 
 /** How the panel lies in the frame of the window, in which the page is. */
 export interface Lies {
@@ -50,8 +15,12 @@ export interface Lies {
   covers: boolean
 }
 
-/** A chat is never narrower than this, in the panel as on its page. */
-export const BESIDE_LEAST = CHAT_LEAST
+/**
+ * A chat in the panel is never narrower than this. It is a little less than what one keeps on its page (`CHAT_LEAST`), so
+ * that in the window of a small laptop the tasks beside the chat of Vecdo Bot stay in sight, where the user goes on
+ * pressing.
+ */
+export const BESIDE_LEAST = 400
 /** What a chat needs to have its full width, with the room around it. */
 const ROOMY = 760
 /** Between the columns of the Board. */
@@ -68,7 +37,7 @@ const within = (wanted: number, most: number): number =>
 /** Where the columns of the Board stand in the frame: the right edge of "Needs you", and the left edge of each other one. */
 export interface Laid {
   needs: number
-  others: readonly number[]
+  others: readonly { is: ColumnIs; left: number }[]
 }
 
 /**
@@ -78,12 +47,16 @@ export interface Laid {
  */
 export function overBoard(frame: number, laid: Laid | null, chosen: number | null): Lies {
   if (frame <= 0) return NOWHERE
-  const most = Math.floor(laid ? frame - laid.needs - GAP : frame - BESIDE_LEAST)
+  const most = Math.floor(laid ? frame - laid.needs - GAP : frame - CHAT_LEAST)
   if (most < BESIDE_LEAST) return { width: frame, most: frame, over: true, covers: true }
-  const starts = (laid?.others ?? []).map((left) => frame - left).filter((width) => width <= most + GAP)
+  const starts = (laid?.others ?? []).map(({ left }) => frame - left).filter((width) => width <= most + GAP)
   const first = starts.filter((width) => width >= ROOMY).sort((a, b) => a - b)[0] ?? Math.max(most, ...starts)
   return { width: within(chosen ?? Math.min(first, most), most), most, over: true, covers: false }
 }
+
+/** The columns of which nothing is left to see beside a panel of this width, so that the keys do not go there. */
+export const coveredBy = (width: number, frame: number, laid: Laid | null): ColumnIs[] =>
+  (laid?.others ?? []).filter(({ left }) => left >= frame - width - 2).map(({ is }) => is)
 
 /**
  * Beside any other page, which makes room: half of it for each at first. `beside`: what the page needs to keep what stands
@@ -91,9 +64,26 @@ export function overBoard(frame: number, laid: Laid | null, chosen: number | nul
  */
 export function besidePage(frame: number, chosen: number | null, beside = 0): Lies {
   if (frame <= 0) return NOWHERE
-  const most = frame - BESIDE_LEAST
+  const most = frame - CHAT_LEAST
   if (most < BESIDE_LEAST) return { width: frame, most: frame, over: false, covers: true }
   const half = frame / 2
   const first = beside > 0 && frame - beside >= BESIDE_LEAST ? Math.min(half, frame - beside) : half
   return { width: within(chosen ?? first, most), most, over: false, covers: false }
+}
+
+/** Over the Board and beside other pages it has a width each, as the user made it, the same for every task. */
+export type WidthOf = 'board' | 'page'
+
+const KEYS: Record<WidthOf, string> = { board: 'vecdo.besideBoard', page: 'vecdo.besideWidth' }
+
+/** The width that the user gave it on this computer. `null` while they have not. */
+export function keptWidth(of: WidthOf): number | null {
+  const kept = Number(localStorage.getItem(KEYS[of]))
+  return Number.isFinite(kept) && kept >= BESIDE_LEAST ? Math.round(kept) : null
+}
+
+/** Keeps it, or forgets it with `null`, which gives back the width that it has at first. */
+export function keepWidth(of: WidthOf, width: number | null): void {
+  if (width === null) localStorage.removeItem(KEYS[of])
+  else localStorage.setItem(KEYS[of], String(Math.round(width)))
 }

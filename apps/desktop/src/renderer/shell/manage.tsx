@@ -87,9 +87,9 @@ export function useManage({
   onProjectGone: (projectId: string) => void
   /** Shows the finished tasks of a project to clean them up. */
   onCleanUp: (projectId: string) => void
-  /** The tasks on the screen, which Undo shows again. */
+  /** The tasks on the screen, which Undo shows again, with `again`, where they were. */
   openIds?: readonly string[]
-  onOpen?: (workspaceId: string) => void
+  onOpen?: (workspaceId: string, again?: boolean) => void
 }): {
   taskRows: (task: Task) => MenuRow[]
   projectRows: (project: Project, tasks: number) => MenuRow[]
@@ -159,7 +159,7 @@ export function useManage({
     if (hidden) onTaskGone(...ids)
     const undo = async () => {
       await giveBack(ids, were, !hidden)
-      if (hidden) for (const id of open) onOpen?.(id)
+      if (hidden) for (const id of open) onOpen?.(id, true)
     }
     return { ids, words: hidNote(picked, ids.length, hidden), undo }
   }
@@ -190,7 +190,7 @@ export function useManage({
         await lasting.request('workspace.restore', { id })
         // Restoring shows it, and before it was hidden.
         if (hidden) await giveBack([id], were, true)
-        if (open) onOpen?.(id)
+        if (open) onOpen?.(id, true)
       }
       const lost = without === null || without.length > 0
       onNote({

@@ -1,0 +1,90 @@
+/*
+ * What is under the title bar: the page, and the chat of a task that came in from the right. Each view has all of it, and
+ * `--beside-width` says how wide the chat is, also while its edge is dragged. In a low window the notes over it scroll away.
+ */
+.frame {
+  position: relative;
+  flex: 1;
+  min-height: 320px;
+  overflow: hidden;
+}
+
+.view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  outline: none;
+}
+
+/* The page makes room for it, but the Board, over which it lies. */
+.frame[data-beside="room"] > .view[data-view="page"] {
+  right: var(--beside-width);
+}
+
+/* Over all that a page has over itself, and under the menus of the page. */
+.view[data-view="beside"],
+.view[data-view="leaves"] {
+  left: auto;
+  z-index: 6;
+  width: var(--beside-width);
+  overflow: hidden;
+  border-left: 1px solid var(--line-card);
+  background: var(--bg-panel);
+}
+
+/* In a narrow window it has all of it, also before the window is measured. */
+.frame[data-beside="covers"] > .view[data-view="beside"] {
+  width: 100%;
+  border-left: none;
+}
+
+.view[data-comes] {
+  animation: comes var(--motion) var(--ease-out);
+}
+
+.view[data-view="leaves"] {
+  animation: goes var(--motion) var(--ease-out) forwards;
+}
+
+@keyframes comes {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes goes {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* What waits under another one is not drawn, whatever a part of it says of itself, and nothing in it moves meanwhile. */
+.view[data-view="under"] {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.view[data-view="under"] * {
+  animation-play-state: paused;
+}
+
+/* A page with the keys, like after Back, says so, but not one that was only pressed. */
+.view:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--line-focus);
+}
+
+/* The line that the user drags, as high as the chat. */
+.edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  display: flex;
+}
+
+:root[data-motion="less"] .view {
+  animation: none;
+}

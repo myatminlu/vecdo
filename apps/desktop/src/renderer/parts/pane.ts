@@ -26,8 +26,12 @@ export function paneInFront(): Pane {
   return !isThere(last) && isThere(other) ? other : last
 }
 
-/** Whether a key of the window is for the part that has this element. What is in no pane shares the window with nothing. */
+/**
+ * Whether a key of the window is for the part that has this element. What is in no pane shares the window with nothing, and
+ * what lies under a chat or another page waits there and hears none.
+ */
 export const isInFront = (element: Element | null | undefined): boolean => {
+  if (element?.closest('[inert]')) return false
   const pane = paneOf(element)
   return pane === null || pane === paneInFront()
 }
@@ -42,6 +46,24 @@ export function toFront(pane: Pane): void {
  * are, like on the card that was pressed.
  */
 export const byKeys = (): boolean => keys
+
+/**
+ * Gives the keys to a whole view, so that Tab, the arrows and Page Down go on in it. It takes them only from here: a press
+ * on the words in it gives them to nobody, as everywhere in the window, also while it has them. So whatever looks for
+ * "nobody has the keys", like a message box that comes back, finds that as before.
+ */
+export function keysToView(view: HTMLElement): void {
+  const ends = new AbortController()
+  const { signal } = ends
+  const takesNoMore = () => {
+    view.removeAttribute('tabindex')
+    ends.abort()
+  }
+  view.tabIndex = -1
+  view.focus({ preventScroll: true })
+  view.addEventListener('blur', takesNoMore, { signal })
+  view.addEventListener('pointerdown', () => view.blur(), { signal, capture: true })
+}
 
 /** Listens to which pane the user touches, with the pointer or with the keys. Gives what ends it. */
 export function watchPanes(): () => void {
