@@ -5,7 +5,7 @@ name: While the Mac sleeps
 - tapOn:
     text: "Mac, .*"
 - tapOn:
-    text: "${SLEEP}"
+    id: "${SLEEP}"
     point: 92%, 50%
 - waitForAnimationToEnd:
     timeout: 1200
@@ -14,6 +14,11 @@ name: While the Mac sleeps
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-9-home
+- scrollUntilVisible:
+    element:
+      text: "${TASK}"
+    centerElement: true
+    timeout: 15000
 - tapOn:
     text: "${TASK}"
     index: 0
@@ -35,6 +40,8 @@ name: While the Mac sleeps
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-9-voice
+- tapOn:
+    id: "voice-words"
 - inputText: "Add gift cards"
 - tapOn:
     optional: true

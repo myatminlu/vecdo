@@ -2,6 +2,11 @@ appId: dev.vecdo.phone
 name: A question in own words
 ---
 - runFlow: ../parts/start.yaml
+- scrollUntilVisible:
+    element:
+      id: "first-ask"
+    centerElement: true
+    timeout: 15000
 - tapOn:
     id: "first-ask"
 - waitForAnimationToEnd:

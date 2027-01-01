@@ -14,7 +14,7 @@ name: The lock
     timeout: 1200
 - takeScreenshot: ${NAME}-9-lock-off
 - tapOn:
-    text: "Open with Face ID"
+    id: "Open with Face ID"
     point: 92%, 50%
 - takeScreenshot: ${NAME}-9-lock-asks
 - tapOn:
@@ -44,6 +44,8 @@ name: The lock
     visible:
       id: "voice-words"
     timeout: 12000
+- tapOn:
+    id: "voice-words"
 - inputText: "Add gift cards"
 - swipe:
     start: 50%, 99%

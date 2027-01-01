@@ -15,6 +15,11 @@ name: The Mac and a task
     timeout: 1200
 - takeScreenshot: ${NAME}-2-mac-end
 - runFlow: ../parts/back.yaml
+- scrollUntilVisible:
+    element:
+      text: "${TASK}"
+    centerElement: true
+    timeout: 15000
 - tapOn:
     text: "${TASK}"
     index: 0
