@@ -1063,14 +1063,24 @@ export function cmdLine(args: readonly string[]): string | null {
   return null
 }
 
+/** The programs of GNU that Homebrew installs with a g before their names, beside those of macOS, like gtimeout. */
+const WITH_G: ReadonlySet<string> = new Set(
+  `b2sum base32 base64 basename cat chgrp chmod chown chroot cksum comm cp csplit cut date dd df dirname du echo egrep
+  env expand expr false fgrep find fmt fold grep head id install join kill link ln locate ls make md5sum mkdir mkfifo
+  mktemp mv nice nl nohup nproc numfmt od paste patch printenv printf pwd readlink realpath rm rmdir seq sha1sum sha256sum
+  sha512sum shred shuf sleep sort split stat stdbuf stty sum sync tac tail tar tee test time timeout touch tr true truncate
+  tsort tty uname unexpand uniq unlink uptime users wc which who whoami xargs yes`.split(/\s+/),
+)
+
 /**
  * The name of a program as the rules know it: without its folder, written with either slash, and on Windows without
- * its ending, like `git` for `C:\Program Files\Git\cmd\git.exe`, in small letters there.
+ * its ending, like `git` for `C:\Program Files\Git\cmd\git.exe`, in small letters there. And timeout for gtimeout.
  */
 export function programOf(path: string): string {
   const name = path.split(/[\\/]/).at(-1) ?? ''
   const bare = name.replace(/\.(exe|cmd|bat|com|ps1)$/i, '')
-  return bare === name ? name : bare.toLowerCase()
+  const known = bare === name ? name : bare.toLowerCase()
+  return known.startsWith('g') && WITH_G.has(known.slice(1)) ? known.slice(1) : known
 }
 
 /** The shells of macOS and Linux, by their names. */

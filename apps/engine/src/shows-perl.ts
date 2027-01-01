@@ -2,6 +2,8 @@
 // value of a variable into a pattern and into a text, and runs what stands in the [ ] or { } after it: only $1 and the
 // like are known to run nothing. What is not known here counts as code that may do anything.
 
+import { BLANKS, endOf, lettersOf, NAME, placesWith } from './letters.ts'
+
 /** After a $ in a pattern: it is the end of a line there, and no variable. */
 const ENDS_LINE = /^(?:[)|]|$)/
 /** After a $ in a text: a variable without a place in it. */
@@ -62,6 +64,40 @@ function afterCondition(code: string): string | null {
     if (end < 0) return null
     rest = rest.slice(end + 1).replace(/^[gimsx]*/, '')
   }
+}
+
+/** Words by which perl starts a program, opens one in the place of a file, loads a module or reaches another computer. */
+const MAY_START = new Set(
+  'system exec qx readpipe open pipe syscall socket connect require use no CORE goto'.split(' '),
+)
+/** And these two with a text or a name behind them, but not with a block, whose words stand there too. */
+const TAKES_BLOCK = new Set(['do', 'eval'])
+/** What perl calls by a name that the code makes, like &{"…"}(…) and $name->(…). */
+const CALLS_BY_NAME = ['&{', '&$', '&"', "&'", '*{', '->(', '->$', '->&']
+/** The letters that may stand behind s/…/…/: two e among them run what the change gives as code once more. */
+const FLAGS = lettersOf('msixpodualngcre')
+
+/**
+ * Whether code of perl surely starts no program and loads none, whatever else it does, like while (/…/g) { print "$1\n" }.
+ * It goes by the words of the code wherever these stand, also in a text or a pattern, because what stands between two
+ * of its quotes may be code too.
+ */
+export function perlStartsNothing(code: string): boolean {
+  if (code.includes('`') || CALLS_BY_NAME.some((sign) => code.includes(sign))) return false
+  for (let at = 0; at < code.length; at++) {
+    if (!NAME.has(code[at] ?? '')) continue
+    const end = endOf(code, NAME, at)
+    const word = code.slice(at, end)
+    const before = code[at - 1] ?? ' '
+    const next = code[endOf(code, BLANKS, end)]
+    if (MAY_START.has(word) || (TAKES_BLOCK.has(word) && next !== '{')) return false
+    // Files that the code names itself, where one that ends with | is a program.
+    if (word === 'ARGV' && (before !== '$' || next === '[')) return false
+    const isBehindPattern = !BLANKS.has(before)
+    if (isBehindPattern && endOf(word, FLAGS) === word.length && [...placesWith(word, 'e')].length > 1) return false
+    at = end
+  }
+  return true
 }
 
 export function perlShows(code: string): boolean {

@@ -76,7 +76,7 @@ const READS = split(`
 const WRITES = split('cp mv ln tee')
 const WRITES_WITH = /^-[afinprsvLPHR]+$/
 /** Programs before another one, which run just that. */
-const WRAPS = split('xargs time timeout gtimeout nohup nice command env exec')
+const WRAPS = split('xargs time timeout nohup nice command env exec')
 /** Words of the shell itself that run something, load it or change what a name means. */
 const CHANGERS = split(`
   . alias bind builtin caller command compgen complete compopt coproc dirs disown enable eval exec fc fg bg hash help

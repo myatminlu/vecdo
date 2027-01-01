@@ -223,7 +223,7 @@ class Reader {
       this.#say(said, words)
       return
     }
-    // A program that Vecdo does not know may run what it is given, like gtimeout 60 git push or concurrently "git push".
+    // A program that Vecdo does not know may run what it is given, like setsid-wrapper git push or concurrently "git push".
     const isLoop = LOOPS.test(program)
     for (const [n, word] of args.entries()) {
       const name = programOf(word).toLowerCase()
@@ -406,7 +406,7 @@ function runsWhatComes(other: Call, written: Written, depth = 0): boolean {
   const inside = own === 'cmd' ? cmdLine(args) : line
   const goesOn = (each: Call) => runsWhatComes(each, { call, code, dialect: own }, depth + 1)
   if (inside !== null && callsOf({ text: inside, dialect: own }).some(goesOn)) return true
-  // After words of a program that Vecdo does not know, like gtimeout 9 bash go.sh. One of Windows takes all behind it.
+  // After words of a program that Vecdo does not know, like setsid-wrapper bash go.sh. One of Windows takes all behind it.
   const first = args.findIndex((arg) => SHELLS_OF_WINDOWS.test(programOf(arg).toLowerCase()))
   const isAfter = (arg: string, n: number) =>
     (SHELLS.has(programOf(arg)) || n === first) && runsWhatComes({ ...other, words: args.slice(n) }, written, depth + 1)

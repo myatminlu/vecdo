@@ -1,5 +1,6 @@
 import { type Form, form, formsOf, setBy, takenApart } from './line-forms.ts'
 import { type Call, ownWords, programOf, SPLITS, SPREADS } from './shell.ts'
+import { behindPerl } from './shell-words.ts'
 
 // What a command starts in the end, like docker in `sudo -u nginx timeout 5 docker ps`. Some programs start the one that
 // stands after their options, and the value of an option may be called like a program too: kill in `timeout -s kill 5
@@ -12,12 +13,15 @@ const TIMEOUT = form({
   letters: 'vfp',
   takes: 'sk',
 })
+const LOCKF = form({ letters: 'knsw', takes: 't' })
+/** These have a word of their own before the program: how long it may take, or the file that is locked. */
+const HAS_OWN: ReadonlySet<Form> = new Set([TIMEOUT, LOCKF])
 
 /** Programs, and words of the shell, that start the command after them, with the options that they may have before it. */
 const STARTERS: ReadonlyMap<string, Form> = formsOf({
   // As in `time { ls; }`, which comes as one command.
   '{': form({}),
-  arch: form({ alone: '-arm64 -arm64e -x86_64 -i386' }),
+  arch: form({ alone: '-arm64 -arm64e -x86_64 -x86_64h -i386 -32 -64', valued: '-arch', letters: 'c', takes: 'de' }),
   builtin: form({}),
   caffeinate: form({ letters: 'dimsu', takes: 'tw' }),
   command: form({ letters: 'pvV' }),
@@ -25,10 +29,11 @@ const STARTERS: ReadonlyMap<string, Form> = formsOf({
   // Not -S, by which one word is a whole command, nor -P, which says where the program is looked for.
   env: form({ alone: '--ignore-environment --null --debug', valued: '--unset --chdir', letters: 'i0v', takes: 'uC' }),
   exec: form({ letters: 'cl', takes: 'a' }),
-  gtimeout: TIMEOUT,
   ionice: form({ alone: '--ignore', valued: '--class --classdata', letters: 't', takes: 'cn' }),
+  lockf: LOCKF,
   nice: form({ valued: '--adjustment', takes: 'n', numbers: true }),
   nohup: form({}),
+  'sandbox-exec': form({ takes: 'Dfnp' }),
   stdbuf: form({ valued: '--input --output --error', takes: 'ioe' }),
   // Not -i, -s and -e, which start a shell and an editor, -A and -R, which name a program and a folder of programs, -h,
   // which names another computer, and -S, which reads the first line of what comes in.
@@ -39,7 +44,8 @@ const STARTERS: ReadonlyMap<string, Form> = formsOf({
     letters: 'EHnbkKBP',
     takes: 'ugpCDT',
   }),
-  taskpolicy: form({ letters: 'bB', takes: 'cdgtl' }),
+  // Not -p, which names a program that runs already.
+  taskpolicy: form({ letters: 'bBas', takes: 'cdgjlmSt' }),
   time: form({
     alone: '--portability --verbose --append',
     valued: '--format --output',
@@ -89,6 +95,13 @@ export function startedBy(all: readonly string[]): Started {
   for (;;) {
     const [program = '', ...args] = words
     const name = programOf(program)
+    const behind = behindPerl(words)
+    // One word alone it gives a shell, as a line.
+    if (behind > 0 && behind < words.length - 1) {
+      by.push(program)
+      words = words.slice(behind)
+      continue
+    }
     const known = STARTERS.get(name)
     const taken = known ? takenApart(args, known, true) : null
     if (!taken) return started(words)
@@ -101,8 +114,7 @@ export function startedBy(all: readonly string[]): Started {
       if (option === 'I') fills.push(value)
       if (option === 'i' || option === '--replace') fills.push(value || '{}')
     }
-    // How long it may take stands before the program.
-    const rest = known === TIMEOUT ? taken.others.slice(1) : taken.others
+    const rest = known && HAS_OWN.has(known) ? taken.others.slice(1) : taken.others
     words = GIVES.has(name) ? withoutValues(rest) : rest
   }
 }

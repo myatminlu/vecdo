@@ -2,6 +2,7 @@ import { type Dirent, existsSync, lstatSync, readdirSync, readlinkSync, type Sta
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { DecisionCategory, Way } from '@vecdo/protocol'
+import { begunByPython, begunByScript, isStarter, isPlain as saysNoCode } from './code-starts.ts'
 import { mayRunWhatComes } from './comes-in.ts'
 import {
   builtImage,
@@ -25,6 +26,7 @@ import {
   staysInside,
   toolWhere,
   type Where,
+  WRAPPERS,
   withoutWrappers,
   wordsShown,
 } from './databases.ts'
@@ -43,8 +45,9 @@ import { gitSettings, hooksInSettings, pathInSettings, settingsFrom } from './gi
 import { givenTo } from './given-to.ts'
 import { programFolders } from './guard.ts'
 import { leavesClients } from './in-container.ts'
-import { endOf, hasOne, isOf, lettersOf, NAME, placesWith, setOf } from './letters.ts'
+import { endOf, hasOne, isOf, lettersOf, NAME, placesWith, setOf, wordsIn } from './letters.ts'
 import { elementsIn } from './line-runs.ts'
+import { mayBecomeMore } from './line-starts.ts'
 import { onlyEdits as onlyEditsFiles, onlyReads } from './only-edits.ts'
 import { onlyLookedFor, onlyShown, readsOf, textsShown } from './only-shown.ts'
 import { askedOfSsh, isGitServer, isHost } from './over-ssh.ts'
@@ -70,6 +73,7 @@ import { type GitFolders, writtenBy } from './refs.ts'
 import { isHarmless } from './repository-settings.ts'
 import { type Beginning, SaidIn } from './said-in-line.ts'
 import { holdsSecrets, namesSecret, ROOT_CERTIFICATES, saysSecret, secretWords, USES_KEYS } from './secret-paths.ts'
+import { codeOfSed, ranBySed } from './sed-code.ts'
 import {
   ASSIGNMENT,
   type Call,
@@ -86,8 +90,9 @@ import {
   spacedOut,
   ownWords as wordsWithoutFiles,
 } from './shell.ts'
-import { cutBy, namedByOptions, PASSED } from './shell-words.ts'
+import { behindPerl, cutBy, namedByOptions, PASSED } from './shell-words.ts'
 import { isHarmlessName, kubectlWords, showsAlways, showsWith, UNKNOWN } from './shows-only.ts'
+import { perlShows, perlStartsNothing } from './shows-perl.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, type Fill, isUnseen } from './sql.ts'
 import { knowsHost } from './ssh-hosts.ts'
 import { notesOf, temporaryOf } from './temporaries.ts'
@@ -492,6 +497,38 @@ const GIT_RUNS =
 const RUNS_PROGRAM =
   /^(GIT_ALLOW_PROTOCOL|GIT_SSH|GIT_SSH_COMMAND|GIT_PAGER|GIT_EXTERNAL_DIFF|GIT_ASKPASS|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PROXY_COMMAND|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|PAGER|PSQL_PAGER|MYSQL_PAGER|MANPAGER|LESSOPEN|EDITOR|VISUAL|DOCKER_CONFIG|DOCKER_HOST|DOCKER_CONTEXT|CONTAINER_HOST|KUBECONFIG)$/
 
+/** Of these the ones whose value is a command that shows, edits or compares a text: a line by itself, like cat. */
+const FOR_TEXTS = new Set(
+  `GIT_PAGER PAGER PSQL_PAGER MYSQL_PAGER MANPAGER GIT_EDITOR GIT_SEQUENCE_EDITOR EDITOR VISUAL
+  GIT_EXTERNAL_DIFF`.split(/\s+/),
+)
+
+/**
+ * Whether the value of a setting of git says all that it does, like core.pager=cat or core.hooksPath=/dev/null
+ * (`settingCommands`): not one that leads git to a server in another way, like url.….insteadOf.
+ */
+function saysItself(key: string): boolean {
+  const [section = '', ...rest] = key.toLowerCase().split('.')
+  const last = rest.at(-1) ?? ''
+  if (section === 'core') return ['pager', 'editor', 'fsmonitor', 'hookspath'].includes(last)
+  if (section === 'credential') return last === 'helper'
+  if (section === 'gpg') return last === 'program'
+  return ['pager', 'sequence', 'protocol', 'diff', 'merge', 'filter', 'hook'].includes(section)
+}
+
+/**
+ * Whether an option of git itself, before its command, may lead it somewhere that nobody can tell from it: to settings
+ * that stand elsewhere, or by one that Vecdo does not know as harmless. What those do that say it themselves
+ * `gitCommands` tells.
+ */
+function mayLeadGit(options: readonly string[], n: number): boolean {
+  const option = options[n] ?? ''
+  if (option.startsWith('--config-env') || option.startsWith('--exec-path=')) return true
+  if (!option.startsWith('-c')) return false
+  const [key = '', ...value] = (option === '-c' ? (options[n + 1] ?? '') : option.slice(2)).split('=')
+  return !saysItself(key) && (key.toLowerCase().startsWith('alias.') || !isHarmless(key, value.join('=')))
+}
+
 /** Whether git runs an alias of its settings that is a shell command, like alias.x = !ssh prod. */
 function shellAlias(folder: string, name: string): boolean {
   return aliasesIn(folder, name).some((value) => value.startsWith('!'))
@@ -531,20 +568,34 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
   const placed = placedIn(calls, { workspace: [cwd], folder: cwd, computer: false, dialect, line: command })
   return withCalls(placed, (each) => eachPlace(placed).some(({ call, at }) => each(call, () => reaches(call, at))))
 
-  function reaches(call: Call, at: Place): boolean {
+  // `source`: the call of the line, where the words of this one are what a variable in it stands for.
+  function reaches(call: Call, at: Place, source = call): boolean {
     const ran = runs(call.words)
     const inner = (text: string | null | undefined, language: Dialect = 'sh', folder = cwd) =>
       typeof text === 'string' && text !== '' && reachesOtherComputers(text, folder, depth + 1, language)
     if (ran.inner !== null) return inner(ran.inner)
     const { path, args: rest, env } = ran
-    if (Object.keys(env).some((name) => RUNS_PROGRAM.test(name))) return true
+    const asks = (line: string) => concernsOf(line, cwd, at.folder, depth + 1).length > 0 || inner(line)
+    const isLed = ([name, value]: [string, string]) => {
+      if (!RUNS_PROGRAM.test(name)) return false
+      if (FOR_TEXTS.has(name)) return asks(value)
+      // With a key that it names and nothing else, see SSH in repository-settings.ts.
+      if (name === 'GIT_SSH_COMMAND') return !isHarmless('core.sshcommand', value)
+      return !GIT_UNREAD_VARIABLES.test(name) || !givesGitNothing(name, value)
+    }
+    if (Object.entries(env).some(isLed)) return true
     // What variables run or load, see `hiddenLines` and `loadsCode`.
     if (dialect === 'sh' && (hiddenLines(call, at).some((line) => inner(line)) || loadsCode(env, at))) return true
+    // A program whose name a variable has, like $PY of PY=.venv/bin/python.
+    if (dialect === 'sh' && /[$`]/.test(path)) {
+      const named = standsFor(path, call, at)
+      return named?.some((words) => reaches({ ...call, words: [...words, ...rest] }, at, source)) ?? true
+    }
     const program = nameOfProgram(path, dialect)
     const verb = rest.find((word) => !word.startsWith('-')) ?? ''
     // A script of the project: what it runs counts, and one that cannot be read could run anything. Not the programs
-    // that the packages of the project installed. In sh every program named with a folder, like scripts/x.sh, and in
-    // cmd a script of the folder by its name.
+    // that the packages of the project installed, nor others that are installed, which count by their names. In sh every
+    // program named with a folder, like scripts/x.sh, and in cmd a script of the folder by its name.
     const named =
       dialect === 'sh'
         ? path.includes('/')
@@ -553,7 +604,8 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       if (/\.(ba|z|k)?sh$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread')
       if (/\.psm?1$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread', 'powershell')
       if (/\.(cmd|bat)$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread', 'cmd')
-      return true
+      if (dialect !== 'sh') return true
+      if (!isOfTool(path, at) && !wasThere(path, at)) return inner(ownScript(path, at) ?? 'unread', 'sh', at.folder)
     }
     if (path === 'unread') return true
     if (RUNS_FILE.has(program)) return true
@@ -567,10 +619,20 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       // What comes through a pipe cannot be read here, like echo 'ssh prod …' | sh.
       return call.piped === true || inner(call.stdin)
     }
-    // Programs of languages that run what they are given, like python3 -c or node -e: what that does cannot be read.
-    if (INTERPRETERS.test(program) && rest.some((arg) => givesCode(program, arg))) {
-      return true
+    // Code that the line gives a program of a language, like node -e, python3 - <<'EOF' or npx tsx -e: by what it starts.
+    const given = runsCode(call, at)
+    if (given?.inline) return codeReaches(program, [...rest, ...Object.values(env)], given, at)
+    // Code that comes in with something in it that nobody knows, like <<EOF with $(…).
+    if (given?.unknown && given.files.length === 0 && (call.stdin !== '' || call.piped === true)) return true
+    // Behind a file or a module these options are its own, like -p of node tsc -p tsconfig.json.
+    const isKnown = given !== null && !given.unknown
+    if (!isKnown && INTERPRETERS.test(program) && rest.some((arg) => givesCode(program, arg))) return true
+    // What the line gives all programs behind it, like export GIT_PAGER=…
+    const passesOn = (word: string) => {
+      const [, name] = ASSIGNMENT.exec(word) ?? []
+      return name !== undefined && isLed([name, word.slice(word.indexOf('=') + 1)])
     }
+    if (dialect === 'sh' && GIVES_VALUES.has(program) && rest.some(passesOn)) return true
     // A program whose name is in a variable or made by a command, like $S or $(echo ssh).
     if (/[$`]/.test(path)) return true
     // What a tool prints to set up a shell, but not the hooks of direnv and mise, which run what the files of a project
@@ -630,19 +692,16 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     }
     if (/^(enter-pssession|etsn|new-pssession|nsn|invoke-wsmanaction|enter-pshostprocess)$/.test(program)) return true
     if (program === 'git') {
-      // -c and --config-env before the command of git, and a shell alias of its settings.
-      const keys = rest.flatMap((arg, at) =>
-        rest[at - 1] === '-c' || rest[at - 1] === '--config-env' ? [arg.split('=')[0] ?? ''] : [],
-      )
-      if (keys.some((key) => GIT_RUNS.test(key))) return true
+      const { options } = gitParts(rest, at)
+      if (options.some((_, n) => mayLeadGit(options, n))) return true
+      // What its options, the variables of the line and the settings of the repository run (S6).
+      if (gitCommands(rest, at, env).some((line) => line === null || inner(line))) return true
       const named = rest.find(
         (arg, at) =>
           !arg.startsWith('-') &&
           !['-c', '-C', '--config-env', '--git-dir', '--work-tree', '--namespace'].includes(rest[at - 1] ?? ''),
       )
       if (named && shellAlias(cwd, named)) return true
-      // What the settings of the repository and its hooks run (S6).
-      if (repositoryCommands(gitParts(rest, at).at.folder).some((line) => line === null || inner(line))) return true
       if (hooksFor(call, () => gitHookScripts(rest, at)).some((text) => text === null || inner(text))) return true
     }
     const client = clientIn(call)
@@ -651,7 +710,7 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       if (clientWhere(client, { folder: cwd, task: [cwd] }) !== 'here') return true
       // A pager of the client is a program of its own choice.
       if (client.args.some((arg) => /^--pager(=|$)/.test(arg) || /^pager[\s=]/i.test(arg))) return true
-      const { commands, server } = clientEscapes(client, calls, calls.indexOf(call), cwd)
+      const { commands, server } = clientEscapes(client, calls, calls.indexOf(source), cwd)
       if ([...commands, ...server].some((text) => inner(text))) return true
     }
     if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return packageReaches(program, rest, cwd, depth)
@@ -683,6 +742,40 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     if (program === 'aws') return /\bssm\s+start-session\b/.test(rest.join(' '))
     if (program === 'az') return /\b(ssh|bastion)\b/.test(rest.join(' '))
     return false
+  }
+
+  /**
+   * The same of code that stands in the line: each command that it starts is looked at like a line of its own. `args`: its
+   * words, and the values of the variables that it gets.
+   */
+  function codeReaches(
+    program: string,
+    args: readonly string[],
+    { text, whole, unknown, words }: NonNullable<ReturnType<typeof runsCode>>,
+    at: Place,
+  ): boolean {
+    const texts = whole ? [text] : words.length === 1 ? templatesOf(words[0] ?? '', at) : []
+    if (unknown || texts.length === 0 || texts.some((each) => each.includes(ANY))) return true
+    // Perl loads a module with -M and -m, and takes a file whose name begins or ends with | for a program.
+    const mayStart = (arg: string) => ['-M', '-m', '|'].some((sign) => arg.startsWith(sign)) || arg.endsWith('|')
+    if (program === 'perl' && args.some((arg) => !words.includes(arg) && mayStart(arg))) return true
+    return texts.some((each) => {
+      if (program === 'perl') return !perlShows(each) && !perlStartsNothing(each)
+      const isPython = /^python/.test(program)
+      const begun = isPython ? begunByPython(each) : OF_SCRIPT.has(program) ? begunByScript(each) : null
+      if (!begun || begun.isHidden || begun.reaches.length > 0) return true
+      // The name of a module that it gets from its line, like of require(process.argv[1]), and words that it may run.
+      const gets = args.filter((arg) => !words.includes(arg))
+      if (gets.some(isStarter)) return true
+      if (begun.runsWords && gets.some((arg) => !templatesOf(arg, at).every(saysNoCode))) return true
+      // A variable that it gives these may make them start another program.
+      const isLed = (word: string) => RUNS_PROGRAM.test(word) || Object.hasOwn(LOADS_CODE, word)
+      if (begun.lines.length > 0 && begun.words.some(isLed)) return true
+      return begun.lines.some(
+        (line) =>
+          concernsOf(line, cwd, at.folder, depth + 1).length > 0 || reachesOtherComputers(line, at.folder, depth + 1),
+      )
+    })
   }
 }
 
@@ -2710,32 +2803,6 @@ const onDrive = (path: string, at: Place): string => (at.dialect === 'sh' ? with
 const isOfGitBash = (path: string): boolean => sep === '\\' && withDrive(path).startsWith('/')
 
 const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'function']) // time is a wrapper, with -p
-const WRAPPERS = new Set([
-  'sudo',
-  'env',
-  'command',
-  'exec',
-  'nohup',
-  'nice',
-  'timeout',
-  'xargs',
-  'caffeinate',
-  'time',
-  'stdbuf',
-  'ionice',
-  // Of sh and zsh, which run the next word like command does.
-  'builtin',
-  'noglob',
-  'nocorrect',
-  'setsid',
-  'flock',
-  'doas',
-  'unbuffer',
-  'chronic',
-  'cross-env',
-  // The Linux of Windows.
-  'wsl',
-])
 /** The options with which wsl works on its Linux itself, instead of running a command there. */
 const WSL_ITSELF = /^(--(?!(exec|distribution|distribution-id|user|cd|shell-type|system)$).+|-[ltv]|)$/
 /** Programs that are a runner of a package manager by another name. */
@@ -2909,7 +2976,10 @@ export function runs(words: readonly string[]): {
     else if (assignment) {
       env[assignment[1] ?? ''] = assignment[2] ?? ''
       rest = rest.slice(1)
-    } else if (WRAPPERS.has(programOf(first)) && !(programOf(first) === 'wsl' && WSL_ITSELF.test(second))) {
+    } else if (
+      (WRAPPERS.has(programOf(first)) && !(programOf(first) === 'wsl' && WSL_ITSELF.test(second))) ||
+      behindPerl(rest) > 0
+    ) {
       // The options of the wrapper only, like sudo -u postgres, never those of the program after it.
       const { start, env: set, split } = withoutWrappers(rest)
       Object.assign(env, set)
@@ -4368,6 +4438,37 @@ const PACKAGE_VALUES = [
 /** The options of npm, pnpm, yarn and bun that make them work in another folder. */
 const FOLDER_OPTIONS = ['-C', '--dir', '--prefix', '--cwd']
 
+/** The options by which these choose packages, and whether they stand only before the name of the command. */
+const CHOOSES_PACKAGES = new Map([
+  ['npm', { options: ['-w', '--workspace'], isBefore: false }],
+  ['pnpm', { options: ['-F', '--filter', '--filter-prod'], isBefore: true }],
+  ['bun', { options: ['-F', '--filter'], isBefore: true }],
+  ['turbo', { options: ['-F', '--filter'], isBefore: false }],
+  ['lerna', { options: ['--scope', '--ignore'], isBefore: false }],
+])
+
+/**
+ * Where a call says in which packages it works, like ./packages/* of pnpm --filter './packages/*' build. That names no
+ * file that it writes: what the scripts of these packages write their own lines tell.
+ */
+function choosesPackages(program: string, args: readonly string[]): number[] {
+  const chooses = CHOOSES_PACKAGES.get(program)
+  const found: number[] = []
+  for (let n = 0; chooses && n < args.length; n++) {
+    const arg = args[n] ?? ''
+    if (arg === '--') break
+    if (!arg.startsWith('-')) {
+      // What stands behind the name of a script is for that, but run and exec have that name behind them.
+      if (chooses.isBefore && !['run', 'run-script', 'exec', 'x'].includes(arg)) break
+      continue
+    }
+    const [option = '', value] = arg.split('=', 2)
+    if (chooses.options.includes(option)) found.push(value === undefined ? ++n : n)
+    else if (value === undefined && [...FOLDER_OPTIONS, ...PACKAGE_VALUES].includes(option)) n++
+  }
+  return found
+}
+
 /** The commands of npm, pnpm, yarn and bun themselves, which are no program of the project. */
 const PACKAGE_COMMANDS = new Set(
   `install i add remove rm uninstall un update up upgrade outdated list ls why link unlink pack publish run run-script
@@ -4857,7 +4958,7 @@ function touchesByName(name: string, line: string): boolean {
 /** The assignments of a variable that `valuesOf` reads, like NVM_DIR="$HOME/.nvm" or export ZSH=…. */
 function assignmentsOf(name: string): RegExp {
   return new RegExp(
-    `(?:^|[\\s;&|(])(?:(?:export|declare|typeset|local|readonly)(?:\\s+-\\w+)*\\s+)?${name}=("([^"]*)"|'([^']*)'|([^\\s;&|]*))`,
+    `(?:^|[\\s;&|(])(?:(?:export|declare|typeset|local|readonly)(?:\\s+-\\w+)*\\s+)?${name}=("([^"]*)"|'([^']*)'|(\\$\\(\\s*mktemp[^()'"\`$;&|<>]*\\)|[^\\s;&|]*))`,
     'g',
   )
 }
@@ -6904,31 +7005,9 @@ function codeLinesOf(program: string, args: string[], fed: boolean): Code {
     return { lines, unread }
   }
   if (program === 'sed' || program === 'gsed') {
-    // The scripts of -e and -f, or else any word that is no option: the script is one of them, as -i of macOS takes a
-    // word of its own.
-    const given: string[] = []
-    const loose: string[] = []
-    const files: string[] = []
-    for (let n = 0; n < args.length; n++) {
-      const arg = args[n] ?? ''
-      const [option = '', joined] = arg.split(/=(.*)/s, 2)
-      if (option === '--expression') given.push(joined ?? args[++n] ?? '')
-      else if (option === '--file') files.push(joined ?? args[++n] ?? '')
-      else if (option === '--line-length') {
-        if (joined === undefined) n++
-      } else if (/^-[a-zA-Z]/.test(arg) && !arg.startsWith('--')) {
-        for (let index = 1; index < arg.length; index++) {
-          const letter = arg[index] ?? ''
-          if (!'efl'.includes(letter)) continue
-          const value = arg.length > index + 1 ? arg.slice(index + 1) : args[++n]
-          if (letter === 'e') given.push(value ?? '')
-          if (letter === 'f') files.push(value ?? '')
-          break
-        }
-      } else if (!arg.startsWith('-')) loose.push(arg)
-    }
+    const { codes, files } = codeOfSed(args)
+    lines.push(...codes.flatMap(ranBySed))
     const read = files.length > 0
-    lines.push(...sedLines(given.length > 0 || read ? given : loose))
     return { lines, unread: read || lines.some((line) => line.includes('$CODE')), ...(read ? { files } : {}) }
   }
   if (AWK.test(program)) {
@@ -6964,29 +7043,6 @@ function codeLinesOf(program: string, args: string[], fed: boolean): Code {
     return { ...own, unread: unread || read || own.unread, ...(read ? { files, includes, source: code ?? '' } : {}) }
   }
   return { lines, unread: false }
-}
-
-/** What scripts of sed run, see `codeLines`. */
-function sedLines(scripts: string[]): string[] {
-  const lines: string[] = []
-  for (const script of scripts) {
-    // e of GNU sed, with a command or the text of the line, and the e flag of s, which runs the text after it.
-    const address = String.raw`(?:\d+|\$|\/(?:\\.|[^/])*\/)`
-    for (const [, command = ''] of script.matchAll(
-      new RegExp(
-        String.raw`(?:^|[;\n{}])\s*(?:${address}(?:\s*,\s*${address})?)?\s*!?\s*e(?:[ \t]+([^;\n}]*))?(?=$|[;\n}])`,
-        'g',
-      ),
-    )) {
-      lines.push(command.trim() === '' ? '$CODE' : command)
-    }
-    for (const [, , , replacement = '', flags = ''] of script.matchAll(
-      /(?:^|[;\n{}\s\d$/])s([^\s\\\n])((?:\\.|(?!\1)[^\n])*)\1((?:\\.|(?!\1)[^\n])*)\1([a-zA-Z0-9]*)/g,
-    )) {
-      if (flags.includes('e')) lines.push(replacement.replace(/&|\\\d/g, '$CODE'))
-    }
-  }
-  return lines
 }
 
 /** What code of awk runs, see `codeLines`. */
@@ -7033,7 +7089,7 @@ function codeOf(program: string, args: string[], fed: boolean, at: Place): strin
   }
   if (texts.includes('$CODE')) return [...code.lines, '$CODE']
   return program === 'sed' || program === 'gsed'
-    ? [...code.lines, ...sedLines(texts)]
+    ? [...code.lines, ...texts.flatMap(ranBySed)]
     : awkLines([...texts, source].join('\n')).lines
 }
 
@@ -9619,14 +9675,17 @@ function writeOf(
       ? undefined
       : { text: null, append: false }
   }
+  if (onlyTalks(call, at)) return undefined
   if (program === 'git') {
     const kept = gitKeeps(call, args, at, path)
     if (kept !== undefined) return kept ? undefined : { text: null, append: false }
     // git add x.sh, git diff x.sh or git commit -m "… x.sh" only read the files that they name.
     if (gitOnlyLooks(args, at)) return undefined
   }
-  // Nor a call that only sets variables, like P=./x.sh before "$P", whose value names the file, without $(…) in it.
-  if (own.length > 0 && own.every((word) => ASSIGNMENT.test(word) && !/\$\(|`|[<>]\(/.test(word))) return undefined
+  // Nor a call that only sets variables, like P=./x.sh before "$P", whose value names the file. What $(…) in it runs is a
+  // call of its own in sh, like git remote get-url origin of R=$(git remote get-url origin).
+  const runsInIt = (word: string) => at.dialect !== 'sh' && /\$\(|`|[<>]\(/.test(word)
+  if (own.length > 0 && own.every((word) => ASSIGNMENT.test(word) && !runsInIt(word))) return undefined
   // What $(…) in it runs is a call of its own, by which whoever is shown the file as it is now tells it.
   if (standing && ran.path === '' && ran.inner === null) return undefined
   if (changesFiles(program, args)) return { text: null, append: false }
@@ -9713,6 +9772,7 @@ function writeOf(
     const takes = SHELLS.has(program) ? shellRuns(args) : null
     if (typeof takes === 'object' && takes !== null && 'file' in takes)
       skipped.add(first + 1 + args.indexOf(takes.file))
+    for (const index of choosesPackages(program, args)) skipped.add(first + 1 + index)
   }
   // The file of curl also without a space after its option, like -opackage.json or -sLopackage.json.
   const joinedTo = program === 'curl' ? args.flatMap((arg) => /^-[^-o]*o(.+)$/s.exec(arg)?.[1] ?? []) : []
@@ -10107,6 +10167,8 @@ function dividesInAwk(bare: string): boolean | null {
 /** Programs that run a file of code that they are given, like node x.mjs or npx tsx x.ts. */
 const RUNS_CODE = /^(python\d*(\.\d+)?|node|nodejs|deno|bun|ruby|perl|php|lua|tclsh|tsx|ts-node|vite-node|jiti)$/
 export const CODE_FILE = /\.([cm]?[jt]sx?|py|rb|pl|php|lua|tcl)$/i
+/** Those among them that run JavaScript. */
+const OF_SCRIPT = new Set(['node', 'nodejs', 'deno', 'bun', 'tsx', 'ts-node', 'vite-node', 'jiti'])
 
 /**
  * The options of these programs that Vecdo knows: `load` runs a file or a module of the project first, `value` takes the
@@ -10237,7 +10299,8 @@ function runsCode(
     else if (flag.test(name) || flag.test(arg)) ends ||= /^-+(version|help|test|check|[hvV])$/.test(name)
     else if (
       (/^python/.test(program) ? /^-\w*c$/ : /^(-\w*e|--eval(=.*)?|-p|--print(=.*)?)$/).test(arg) ||
-      (program === 'php' && arg === '-r')
+      (program === 'php' && ['-r', '-B', '-R', '-E'].includes(arg)) ||
+      (program === 'perl' && /^-\w*E$/.test(arg))
     ) {
       code(joined === undefined ? (args[n + 1] ?? '$') : arg)
       // Node reads its own options after the code too; what comes after the code of python is what the code gets.
@@ -10686,6 +10749,48 @@ function isOfTool(path: string, at: Place): boolean {
   return isInstalled(whole)
 }
 
+/** How a file begins that the system runs itself, on Linux and on a Mac, and not by another program that reads it. */
+const PROGRAM_BEGINS = ['7f454c46', 'cffaedfe', 'cefaedfe', 'cafebabe']
+
+/**
+ * Whether a program stands outside the folders of the task, where it was as it is now before the chat began, like that of
+ * an app, /Applications/Blender.app/Contents/MacOS/Blender. No script, which says itself what it runs.
+ */
+function wasThere(path: string, at: Place): boolean {
+  if (!isKnownPlace(path, at)) return false
+  const whole = placeOf(path, at)
+  const place = realOf(whole)
+  const isOfTask = (one: string) => isTemporary(one) || at.workspace.some((folder) => isInside(one, folder))
+  if (isOfTask(whole) || isOfTask(place) || writtenText(whole) !== undefined || !unchangedSinceStart(whole))
+    return false
+  const begins = readItself(place, { most: 4, limit: Number.MAX_SAFE_INTEGER })
+  return PROGRAM_BEGINS.includes(begins?.toString('hex') ?? '')
+}
+
+/**
+ * What stands in the place of a program that a variable of the line names, like $PY of PY=.venv/bin/python or $D of
+ * D="git diff main": the words of each value that it may have. `null` where nobody can tell them all.
+ */
+function standsFor(path: string, call: Call, at: Place): string[][] | null {
+  const line = at.line ?? ''
+  const names = templatesOf(path, at, (name) => {
+    const all = valuesFor(name, at)
+    if (!setsFirst(name, line) && !setFirst(line, at).has(name)) return all
+    // Not the value that it had before the line gave it one.
+    const own = valuesOf(name, line)
+    return all?.filter((value) => value !== (process.env[name] ?? '') || own.includes(value)) ?? null
+  })
+  if (names.length === 0 || names.some((name) => firstSpecial(name) >= 0)) return null
+  const isWhole = typeof call.marked?.get(path) === 'string' && !mayBecomeMore([path], call)
+  if (isWhole) return names.map((name) => [name])
+  // Some shells take a value without quotes as one word, and others as several.
+  const isThere = (word: string) => word.includes('/') && exists(placeOf(word, at))
+  return names.flatMap((name) => {
+    const words = wordsIn(name)
+    return words.length < 2 || !isThere(name) ? [words] : isThere(words[0] ?? '') ? [[name], words] : [[name]]
+  })
+}
+
 /**
  * Whether a program is in a folder of the system or in one that the guard keeps as it is, like those of PATH. In any
  * other an agent may have put it, also outside the folders of the task: on a Mac new files can be made nearly
@@ -11090,6 +11195,44 @@ const GIT_COMMAND_VARIABLES = new Set([
 /** Variables that give git settings or programs of a place that Vecdo does not read first. */
 const GIT_UNREAD_VARIABLES =
   /^GIT_(CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|CONFIG_GLOBAL|CONFIG_SYSTEM|EXEC_PATH|TEMPLATE_DIR)$/
+/** What these are when git gets nothing by them: empty, none of them, or a file with nothing in it. */
+const GIT_NOTHING = new Map([
+  ['GIT_CONFIG_COUNT', ['0']],
+  ['GIT_CONFIG_GLOBAL', ['/dev/null']],
+  ['GIT_CONFIG_SYSTEM', ['/dev/null']],
+])
+const givesGitNothing = (name: string, value: string): boolean =>
+  value === '' || GIT_NOTHING.get(name)?.includes(value) === true
+
+/** The commands of a shell that give variables a value by the words behind them. */
+const GIVES_VALUES = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
+
+/** In how many of its words a call takes the value of a variable of git away, like unset X, env -u X … and X= …. */
+function takenAway(name: string, call: Call): number {
+  const { words } = call
+  const first = words[0] ?? ''
+  const { start } = withoutWrappers(words)
+  const isEmptied = (word: string) => word.startsWith(`${name}=`) && givesGitNothing(name, word.slice(name.length + 1))
+  return words.filter((word, n) => {
+    if (word === name) return first === 'unset' || (n < start && ['-u', '--unset'].includes(words[n - 1] ?? ''))
+    if (n < start && [`-u${name}`, `--unset=${name}`].includes(word)) return true
+    return (n < start || GIVES_VALUES.has(first)) && isEmptied(word)
+  }).length
+}
+
+/**
+ * Whether a line may give git settings or programs that Vecdo does not read first, by one of `GIT_UNREAD_VARIABLES`: not
+ * where it only looks for such a name, shows it or takes its value away, like env -u GIT_CONFIG_PARAMETERS git status.
+ */
+function givesGitUnread(line: string): boolean {
+  return once('git variables', line, () => {
+    const names = new Set([...line.matchAll(/\bGIT_\w+/g)].map(([name]) => name))
+    const gives = (name: string) =>
+      judging?.allSh !== true || buildsNames(line) || !onlyLookedFor(name, line, (call) => takenAway(name, call))
+    return [...names].some((name) => GIT_UNREAD_VARIABLES.test(name) && gives(name))
+  })
+}
+
 /** The hooks of git, which commands like commit, merge or push run from the hooks folder of a repository. */
 const GIT_HOOKS =
   `applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg
@@ -11149,13 +11292,8 @@ function gitCommands(args: string[], at: Place, env: Record<string, string>): (s
       else if (value) lines.push(value)
     }
   }
-  if (Object.keys(env).some((name) => GIT_UNREAD_VARIABLES.test(name))) lines.push(null)
-  if (
-    once('git variables', line, () =>
-      [...line.matchAll(/\bGIT_\w+/g)].some(([name]) => GIT_UNREAD_VARIABLES.test(name)),
-    )
-  )
-    lines.push(null)
+  const isUnread = ([name, value]: [string, string]) => GIT_UNREAD_VARIABLES.test(name) && !givesGitNothing(name, value)
+  if (Object.entries(env).some(isUnread) || givesGitUnread(line)) lines.push(null)
   // A shell alias, with the words after its name, which git gives the shell.
   const raw = gitParts(args, at)
   if (raw.command !== '' && !GIT_COMMANDS.has(raw.command)) {
@@ -11659,7 +11797,7 @@ function gitAlias(name: string, options: string[], at: Place): string | null | u
   })
   if (own !== undefined) return own
   const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
-  if (lines.some((line) => /\bGIT_CONFIG_(PARAMETERS|COUNT|KEY_|VALUE_|GLOBAL|SYSTEM)/.test(line))) return null
+  if (lines.some(givesGitUnread)) return null
   // git config alias.p '…' in the line, or one judged with it, before the call or after it in a loop.
   let inLine: string | null | undefined
   for (const { call, at: there } of judgedNow()?.calls ?? []) {
@@ -12814,17 +12952,31 @@ function isSteady(at: Place, below: boolean, harmless: (call: Call, at: Place) =
 /** What gh only asks GitHub or tells it, with nothing that it brings here. */
 const TALKS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['pr', setOf('checks comment create diff edit list ready status view')],
-  ['run', setOf('list view watch')],
-  ['issue', setOf('comment create list view')],
-  ['workflow', setOf('list view')],
+  ['run', setOf('cancel list rerun view watch')],
+  ['issue', setOf('close comment create edit list reopen status view')],
+  ['workflow', setOf('list run view')],
   ['release', setOf('list view')],
-  ['repo', setOf('view')],
+  ['repo', setOf('list view')],
+  ['label', setOf('list')],
+  ['cache', setOf('list')],
+  ['search', setOf('code commits issues prs repos')],
   ['auth', setOf('status')],
 ])
-const onlyTalks = (call: Call, at: Place): boolean => {
+/** Whether a call is one of these, or gh api, which only prints what it gets, also with -R and a repository before it. */
+function onlyTalks(call: Call, at: Place): boolean {
   const { path, args } = runs(call.words)
-  return nameOfProgram(path, at.dialect) === 'gh' && TALKS.get(args[0] ?? '')?.has(args[1] ?? '') === true
+  if (nameOfProgram(path, at.dialect) !== 'gh') return false
+  // One that the shell may part into words could bring a command of its own.
+  const isOne = (word = '') => (at.dialect === 'sh' ? !mayBecomeMore([word], call) : !hasOne(word, PUTS_IN))
+  const [first = ''] = args
+  const isAlone = first === '-R' || first === '--repo'
+  const isJoined = first.startsWith('--repo=') || (first.startsWith('-R') && !isAlone)
+  const before = (isAlone && isOne(args[1]) && 2) || (isJoined && isOne(first) && 1) || 0
+  const [what = '', how = ''] = args.slice(before)
+  return what === 'api' || TALKS.get(what)?.has(how) === true
 }
+/** By these PowerShell and cmd put something else into a word. */
+const PUTS_IN = lettersOf('$`%!@(')
 
 /** A function of the line's own by the name of git or gh, as sh, fish and PowerShell write one. */
 const OWN_GIT = /(?:^|[\s;&|({])(?:function\s+(?:\w+:)?(?:git|gh)(?:\.exe)?(?![\w.-])|(?:git|gh)\s*\(\s*\))/i

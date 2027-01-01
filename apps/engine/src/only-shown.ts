@@ -124,9 +124,10 @@ export const readsOf = (name: string): RegExp =>
 
 /**
  * Whether a line of sh names a variable only in such texts, like DOCKER_HOST of env | grep DOCKER_HOST, and in $NAME:
- * then it does not set it. Each place where the name stands has to be one of these.
+ * then it does not set it. Each place where the name stands has to be one of these, or of those that `besides` counts in
+ * a call, like the one of unset DOCKER_HOST.
  */
-export function onlyLookedFor(name: string, line: string): boolean {
+export function onlyLookedFor(name: string, line: string, besides: (call: Call) => number = () => 0): boolean {
   const names = new RegExp(`(?<![\\w$])${name}(?!\\w)`, 'g')
   const count = (text: string) => text.replace(readsOf(name), '').match(names)?.length ?? 0
   let calls: Call[]
@@ -140,7 +141,7 @@ export function onlyLookedFor(name: string, line: string): boolean {
   for (const call of calls) {
     const texts = shown.has(call) ? textsShown(new Set([call])) : []
     const all = [...call.words, call.stdin].reduce((sum, text) => sum + count(text), 0)
-    const looked = texts.reduce((sum, text) => sum + count(text), 0)
+    const looked = texts.reduce((sum, text) => sum + count(text), 0) + besides(call)
     if (all > looked) return false
     found += looked
   }

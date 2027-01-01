@@ -55,6 +55,8 @@ const PLAIN = new Set(
     // Where it pushes is on the card (`serversOf` in project-folder.ts).
     remote: 'pushdefault',
     rerere: 'autoupdate enabled',
+    // Git takes these from the user and from its own words alone.
+    safe: 'barerepository directory',
     stash: 'showincludeuntracked showpatch showstat',
     status:
       'aheadbehind branch displaycommentprefix relativepaths renamelimit renames short showstash showuntrackedfiles',

@@ -70,24 +70,30 @@ const OPENS: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' }
 /** The longest code that it looks at, so that nobody waits for it. */
 const LONGEST = 400_000
 
-interface Token {
+export interface Token {
   kind: 'name' | 'text' | 'number' | 'sign' | 'line'
   /** What stands there, of a text without its quotes. */
   text: string
   /** Where a text stands in the code itself, not where it is in what another one runs between its braces. */
   place?: { from: number; to: number }
+  /** The letters right before the quotes of a text, like the f of f'…', and what such a one runs between its braces. */
+  prefix?: string
+  puts?: Token[][]
 }
 
 /** All of `code` only reads, compares and writes texts and files. */
 export function onlyEdits(code: string): boolean {
+  const tokens = tokensOfPython(code)
+  return tokens !== null && unknownIn(tokens) === null
+}
+
+/** Whether Python takes the letters of its code for what they are here. */
+function isReadAsItStands(code: string): boolean {
   // Letters that no editor shows, which Python takes for the end of a line or stops at.
   if (code.length > LONGEST || /[^\P{Cc}\n\t]/u.test(code)) return false
   // Python reads its code as this comment says, so the same letters may be other ones to it than here.
   const [first = '', second = ''] = code.split('\n', 2)
-  if ([first, second].some((line) => /^\s*#.*coding[=:]/.test(line) && !/coding[=:]\s*utf-?8(?![\w-])/i.test(line)))
-    return false
-  const tokens = tokensOf(code, 0)
-  return tokens !== null && unknownIn(tokens) === null
+  return ![first, second].some((line) => /^\s*#.*coding[=:]/.test(line) && !/coding[=:]\s*utf-?8(?![\w-])/i.test(line))
 }
 
 /**
@@ -172,6 +178,9 @@ export function textsOfPython(code: string): { text: string; from: number; to: n
   return tokensOf(code, 0)?.flatMap(({ text, place }) => (place ? [{ text, ...place }] : [])) ?? null
 }
 
+/** All of the code taken apart, for who looks at more than its names. */
+export const tokensOfPython = (code: string): Token[] | null => (isReadAsItStands(code) ? tokensOf(code, 0) : null)
+
 /** The code taken apart, `null` where it cannot tell for sure what is a text and what runs. */
 function tokensOf(code: string, depth: number): Token[] | null {
   if (depth > 3) return null
@@ -194,13 +203,20 @@ function tokensOf(code: string, depth: number): Token[] | null {
       const text = textAt(code, at)
       if (text === null) return null
       if (isPrefix) tokens.pop()
-      tokens.push({ kind: 'text', text: text.body, ...(depth === 0 ? { place: { from: at, to: text.end } } : {}) })
+      const token: Token = {
+        ...{ kind: 'text', text: text.body },
+        ...(depth === 0 ? { place: { from: at, to: text.end } } : {}),
+        ...(isPrefix ? { prefix: before.text } : {}),
+      }
+      tokens.push(token)
       if (isPrefix && /[ft]/i.test(before.text)) {
         const inner = expressionsIn(text.body)
         if (inner === null) return null
+        token.puts = []
         for (const expression of inner) {
           const found = tokensOf(expression, depth + 1)
           if (found === null) return null
+          token.puts.push(found)
           tokens.push({ kind: 'sign', text: '(' }, ...found, { kind: 'sign', text: ')' })
         }
       }

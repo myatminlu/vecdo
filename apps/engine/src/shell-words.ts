@@ -11,6 +11,7 @@ import {
   NAME,
   nextOf,
   PLAIN,
+  partsBetween,
   setOf,
 } from './letters.ts'
 import { programOf } from './shell.ts'
@@ -53,6 +54,33 @@ export function optionOf(word: string): { name: string; value?: string } | null 
 
 /** What the shell passes over before the program of a command, which runs in the shell itself all the same. */
 export const PASSED = setOf('command builtin exec noglob nocorrect ! time')
+
+const ENDS_STATEMENT = lettersOf(';')
+const PARTS_WORDS = lettersOf([...BLANKS, ...'(){}'].join(''))
+
+/**
+ * Where the command begins that perl only gives some time, like pnpm in perl -e 'alarm 60; exec @ARGV' pnpm test, as on a
+ * Mac, which has no timeout. 0 where its code does anything else, or where nothing stands behind it. `from`: where perl
+ * itself stands.
+ */
+export function behindPerl(words: readonly string[], from = 0): number {
+  const option = words[from + 1]
+  const code = words[from + 2] ?? ''
+  if ((option !== '-e' && option !== '-E') || programOf(words[from] ?? '') !== 'perl') return 0
+  const [first = [], second = [], ...more] = partsBetween(code, ENDS_STATEMENT)
+    .map((each) => partsBetween(each, PARTS_WORDS))
+    .filter((each) => each.length > 0)
+  const [alarm, time = '', of = '@ARGV'] = first
+  const takesTime = time === 'shift' && of === '@ARGV' && first.length <= 3
+  const isTimed = alarm === 'alarm' && (takesTime || (isOf(time, DIGITS) && first.length === 2))
+  if (!isTimed || more.length > 0 || !STARTS_REST.has(second.join(' '))) return 0
+  const isMarked = words[from + 3] === '--'
+  // Another option of perl itself.
+  if (!isMarked && words[from + 3]?.startsWith('-')) return 0
+  const at = from + 3 + (isMarked ? 1 : 0) + (takesTime ? 1 : 0)
+  return at < words.length ? at : 0
+}
+const STARTS_REST = new Set(['exec @ARGV', 'exec $ARGV[0] @ARGV'])
 
 /** After which letters of its options a command of the shell itself names what it gives a value, like v of printf -v D. */
 const NAMES_AFTER: ReadonlyMap<string, string> = new Map(
