@@ -8209,10 +8209,11 @@ function gitSources(command: string, rest: string[]): GitSource[] | null {
  * of their own.
  */
 function gitKeeps(call: Call, args: string[], at: Place, path: string): boolean | undefined {
-  const { at: place, command, rest } = gitIn(args, at)
-  if (!changesFiles('git', [command])) return undefined
-  const leaves = gitLeaves(command, rest, place, path)
+  const { at: place, command, rest, options } = gitIn(args, at)
+  // With other files than those of its folder, like git --work-tree=.git checkout, it may write over these as well.
+  const leaves = worksThere(options) ? gitLeaves(command, rest, place, path) : undefined
   if (leaves !== undefined) return leaves
+  if (!changesFiles('git', [command])) return undefined
   if (!READ_BY_GIT_KEEPS.has(command)) return false
   const context = judgedNow()
   if (!context || at.unsure || context.home) return false
@@ -8231,10 +8232,10 @@ function gitKeeps(call: Call, args: string[], at: Place, path: string): boolean 
   return script !== null && sameInSources(script, sources)
 }
 
-/** The git commands that change files and commits of a work tree, and leave it on the branch on which it stands. */
-const STAYS_ON_BRANCH = new Set(['restore', 'reset', 'pull', 'merge', 'cherry-pick', 'revert', 'rm', 'mv', 'clean'])
-/** All that only do that, or go onto another branch or commit. */
-const CHANGES_WORK_TREE = new Set([...READ_BY_GIT_KEEPS, ...STAYS_ON_BRANCH])
+/** The git commands that change files, commits or names, and leave a work tree on the branch on which it stands. */
+const STAYS_ON_BRANCH = setOf('restore reset pull merge cherry-pick revert rm mv clean push tag merge-base')
+/** All that do no more than that, or go onto another branch or commit. */
+const KNOWN_TO_LEAVE = new Set([...READ_BY_GIT_KEEPS, ...STAYS_ON_BRANCH])
 
 /**
  * Whether a file of git's own still says what it says now, once one of these commands ran in `place`: where the
@@ -8244,7 +8245,7 @@ const CHANGES_WORK_TREE = new Set([...READ_BY_GIT_KEEPS, ...STAYS_ON_BRANCH])
  * other file or command, and where git mv may put one of its files there.
  */
 function gitLeaves(command: string, rest: string[], place: Place, path: string): boolean | undefined {
-  if (!CHANGES_WORK_TREE.has(command)) return undefined
+  if (!KNOWN_TO_LEAVE.has(command)) return undefined
   if (command === 'mv') {
     const into = rest.filter((word) => !word.startsWith('-')).at(-1) ?? '.'
     const isOfGit = into.split(/[\\/]/).some((name) => name.toLowerCase() === '.git')
@@ -8267,14 +8268,34 @@ function gitLeaves(command: string, rest: string[], place: Place, path: string):
   return isOne || isName || undefined
 }
 
-/** Whether one of `CHANGES_WORK_TREE` leaves the work tree on its branch: only where its words say so. */
+/** Whether one of `KNOWN_TO_LEAVE` leaves the work tree on its branch: only where its words say so. */
 function staysOnBranch(command: string, rest: string[]): boolean {
   if (STAYS_ON_BRANCH.has(command)) return true
-  // With nothing behind it, -- only says that the word before it is a branch.
-  if (command === 'checkout') return rest.includes('--') && rest.indexOf('--') < rest.length - 1
+  if (command === 'checkout') return bringsFiles(rest)
   if (command !== 'rebase' && command !== 'stash') return false
   // git rebase goes elsewhere and comes back, but for one that names the branch to go onto first, as git stash branch does.
   return gitSources(command, rest)?.every((source) => !('branch' in source)) === true
+}
+
+/** What a shell reads in a word: one with it may be none any more when the line runs, like $FILES where that is empty. */
+const READ_BY_SHELL = lettersOf('$`*?[{(%!@')
+
+/**
+ * Whether git checkout surely only brings files of a commit and goes onto no branch: behind -- stands a path that is there
+ * whatever the shell makes of the line. With nothing behind it, -- only says that the word before it is a branch.
+ */
+const bringsFiles = (rest: string[]): boolean =>
+  rest.includes('--') && rest.slice(rest.indexOf('--') + 1).some((word) => word !== '' && !hasOne(word, READ_BY_SHELL))
+
+/** Whether the options of git itself leave it the files of the folder in which it stands. */
+function worksThere(options: string[]): boolean {
+  for (let n = 0; n < options.length; n++) {
+    const option = options[n] ?? ''
+    if (!PLAIN_OF_GIT.has(option)) return false
+    if (option === '-c' && !isPlainSetting((options[n + 1] ?? '').split('=')[0] ?? '')) return false
+    if (option === '-c' || option === '-C') n++
+  }
+  return true
 }
 
 /** Whether no folder from `folder` up has a .git, which git would take as its repository. */
@@ -11351,7 +11372,7 @@ function mayChangeWhatGitRuns({ call, at }: Placed): boolean | undefined {
  * command of an alias of its settings, like push --force of git p with alias.p = push --force, as the re-review of
  * ad28958 found (aliases). A shell alias, or one that Vecdo cannot read, stays the word that names it.
  */
-function gitIn(args: string[], start: Place): { at: Place; command: string; rest: string[] } {
+function gitIn(args: string[], start: Place): ReturnType<typeof gitParts> {
   const parts = gitParts(args, start)
   const expanded = gitAliased(args, parts.at)
   return expanded === args ? parts : gitParts(expanded, start)
@@ -12594,6 +12615,8 @@ function toKnownRemote(rest: string[], options: string[], settings: string[], at
     last(`branch.${branch}.remote`) ??
     (servers.size === 1 ? [...servers.keys()][0] : 'origin')
   if (remote === undefined || !servers.has(remote)) return false
+  // Without the name of a server it takes that of the branch that this one follows.
+  if (named === undefined && setsUpstream(at, remote)) return false
   if (set.has(`remote.${remote}.push`) || set.has(`remote.${remote}.vcs`)) return false
   if (set.get(`remote.${remote}.mirror`)?.some((value) => !/^(false|no|off|0)$/i.test(value))) return false
   // With push.default = upstream, also a branch that is named goes to the one that it follows, like main.
@@ -12654,14 +12677,19 @@ function pushOf(rest: string[], options: string[], settings: string[], at: Place
   const ofBranch = (name: string) => (current === null ? undefined : last(`branch.${current}.${name}`))
   const usual = () => (servers.size === 1 ? ([...servers][0] ?? 'origin') : 'origin')
   const server = words.server ?? ofBranch('pushremote') ?? last('remote.pushdefault') ?? ofBranch('remote') ?? usual()
-  const to = words.server === null && current === null ? null : addressesOf(server, set, top)
+  const isOpen = words.server === null && (current === null || setsUpstream(at, server))
+  const to = isOpen ? null : addressesOf(server, set, top)
   const remotes = [...servers].flatMap((name) => addressesOf(name, set, top) ?? [])
   const more = [...set].flatMap(([key, values]) => (values.some((value) => takesMore(key, value)) ? [key] : []))
   const how = last('push.default')?.toLowerCase() ?? 'simple'
+  // Which branch another one follows nobody can tell once a git command of the line has set that.
+  const isSet = TO_UPSTREAM.has(how) && setsUpstream(at)
   /** What a branch without another name beside it is called there. */
   const there = (name: string): string | null => {
+    if (!TO_UPSTREAM.has(how)) return name
+    if (isSet) return null
     const follows = set.get(`branch.${name}.merge`)
-    if (!TO_UPSTREAM.has(how) || !follows) return name
+    if (!follows) return name
     const [one = ''] = follows
     const branch = one.startsWith('refs/heads/') ? one.slice('refs/heads/'.length) : ''
     return follows.length === 1 && isRefName(branch) ? branch : null
@@ -12784,15 +12812,59 @@ function withNameOfServer(rest: string[], folder: string): string[] {
   return repository === null || name === undefined ? rest : rest.map((arg, n) => (n === at ? name : arg))
 }
 
+/** The other git commands of the line, with their words. */
+function otherGits(at: Place): { command: string; rest: string[] }[] {
+  const running = judgedNow()?.running.at(-1)
+  return (judgedNow()?.calls ?? []).flatMap(({ call, at: there }) => {
+    const { path, args } = runs(call.words)
+    return call === running || nameOfProgram(path, there.dialect) !== 'git' ? [] : [gitIn(args, at)]
+  })
+}
+
 /** Whether something else in the line may put the task on another branch, like git switch develop before a push. */
 function switchesBranch(at: Place): boolean {
-  const running = judgedNow()?.running.at(-1)
-  return (judgedNow()?.calls ?? []).some(({ call, at: there }) => {
-    const { path, args } = runs(call.words)
-    if (call === running || nameOfProgram(path, there.dialect) !== 'git') return false
-    const { command, rest } = gitIn(args, at)
+  return otherGits(at).some(({ command, rest }) => {
     if (command === 'branch') return rest.some((arg) => /^(-[mM]|--move)$/.test(arg))
-    return ['checkout', 'switch', 'symbolic-ref'].includes(command) && !rest.includes('--')
+    if (command === 'checkout') return !bringsFiles(rest)
+    return command === 'switch' || command === 'symbolic-ref'
+  })
+}
+
+/** The git commands that surely leave alone which branch of which server another branch follows. */
+const KEEPS_UPSTREAM = setOf(
+  `add am annotate apply archive bisect blame bundle cat-file check-ignore checkout-index cherry cherry-pick clean clone
+  commit commit-tree config count-objects describe diff diff-files diff-index diff-tree for-each-ref format-patch fsck gc
+  grep hash-object help init interpret-trailers lfs log ls-files ls-remote ls-tree maintenance merge merge-base mktree mv
+  name-rev notes prune range-diff read-tree rebase reflog remote rerere reset restore rev-list rev-parse revert rm shortlog
+  show show-branch show-ref sparse-checkout stash status tag update-index update-ref var verify-commit version whatchanged
+  write-tree`,
+)
+
+/**
+ * Whether another git command of the line may set which branch of which server one follows, like
+ * git checkout -b one origin/main. `server`: only for the branch on which the folder stands, and only on another server
+ * than this, so not git push -u origin one before a git push. Of a setting that is written itself `steersGit` knows.
+ */
+function setsUpstream(at: Place, server?: string): boolean {
+  const sets = (word: string) => word.startsWith('--set') || word.startsWith('--tr')
+  const isShort = (word: string) => !word.startsWith('--') && word.startsWith('-') && word.includes('u')
+  /** Whether that names another server, first of its words. Without one it takes the one that is there already. */
+  const isElsewhere = (words: string[], isNone: boolean) => {
+    if (server === undefined) return true
+    const word = words.map((one) => (sets(one) && one.includes('=') ? one.slice(one.indexOf('=') + 1) : one))
+    const first = word.find((one) => !one.startsWith('-'))
+    return first === undefined ? isNone : first !== server && !first.startsWith(`${server}/`)
+  }
+  return otherGits(at).some(({ command, rest }) => {
+    if (command === 'checkout') return !bringsFiles(rest)
+    if (command === 'branch') {
+      const isItself = rest.some((word) => isShort(word) || sets(word))
+      return isItself ? isElsewhere(rest, true) : server === undefined && rest.some((word) => !word.startsWith('-'))
+    }
+    if (command === 'pull' || command === 'fetch') return rest.some(sets) && isElsewhere(rest, false)
+    if (command === 'push') return rest.some((word) => sets(word) || isShort(word)) && isElsewhere(rest, false)
+    if (command === 'worktree') return server === undefined && rest[0] !== 'list'
+    return !KEEPS_UPSTREAM.has(command)
   })
 }
 

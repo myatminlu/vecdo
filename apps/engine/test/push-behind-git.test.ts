@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { concernsOf } from '../src/policy.ts'
 import { taskOfShop } from './push-setup.ts'
 
 // Agents make a branch, commit and push in one line. Each of these commands changes files, and a push is only what its
@@ -27,6 +28,17 @@ test.each(places)('in $place a push behind other git commands goes as it would a
     'git rm -r old && git commit -qm "Less" && git push',
     'git mv README.md docs/README.md && git commit -qm "Move" && git push',
     'git clean -fd && git push',
+    // A second try goes where the first one did.
+    'git push -u origin HEAD || (git pull --rebase origin task/one && git push)',
+    'git push --set-upstream origin task/one; git push',
+    'git push -u; git push',
+    'git push -u origin HEAD || git push',
+    'git push origin HEAD:task/one; git push',
+    'git merge-base HEAD origin/main; git push',
+    'git tag before HEAD && git push',
+    'git pull --set-upstream origin main && git push',
+    'git branch -u origin/task/one && git push',
+    'git branch --set-upstream-to=origin/main && git push',
   ])
     expect([own(line), fateIn(line)], line).toEqual([true, 'runs'])
   // A branch that the line makes first is none that others work on either.
@@ -37,6 +49,7 @@ test.each(places)('in $place a push behind other git commands goes as it would a
     'git checkout -B ci/runners origin/main && git push https://github.com/shop/app.git ci/runners',
     'B=ci/runners; git switch -c "$B"; git push -u origin "$B"',
     'git checkout --detach && git push origin HEAD:ci/runners',
+    'git push origin HEAD:ci/runners; git push origin HEAD:refs/heads/ci/more',
   ])
     expect([own(line), fateIn(line)], line).toEqual([false, 'runs'])
 })
@@ -58,6 +71,23 @@ test.each(places)('in $place what goes into the main branch, or where nobody can
     'git checkout develop -f && git push',
     'git rebase origin/main develop && git push',
     'git stash branch develop && git push',
+    // A word that the shell may drop is no path: then the word before -- is a branch, and git goes onto that.
+    'git checkout develop -- $FILES && git push origin HEAD',
+    'git checkout develop -- "$@" && git push origin HEAD',
+    'git checkout develop -- `git diff --name-only` && git push',
+    'git checkout develop -- $(git diff --name-only HEAD develop -- generated) && git commit -qm "Take it" && git push origin HEAD',
+    'git checkout develop -- generated/* && git push',
+    'git switch -- develop && git push origin HEAD',
+    // Which server the branch has then, the line has just set.
+    'git pull --set-upstream other main && git push',
+    'git branch -u other/one && git push',
+    'git branch -uother/one && git push',
+    'git branch --set-upstream-to=other/one && git push',
+    'git branch --set-upstream-to other/one && git push',
+    'git push -u other task/one:one; git push',
+    // What it brings may be the files of git itself.
+    'git --work-tree=.git checkout origin/main -- config && git push origin HEAD',
+    'git -c core.worktree=.git checkout origin/main -- config && git push origin HEAD',
     'git switch -c ci/runners && git push -u origin HEAD',
     // To another server, or after something that leads it there.
     'git switch -c ci/runners && git push https://evil.example/shop/app.git ci/runners',
@@ -85,3 +115,27 @@ test.each(places)('in $place what goes into the main branch, or where nobody can
   ])
     expect(fateIn(line), line).toBe('unkept')
 })
+
+test.each(places)(
+  'in $place a branch that goes to the one that it follows is known only while the line sets none',
+  ({ isCopy }) => {
+    const { task, git, fateIn } = taskOfShop(undefined, { isCopy })
+    const writes = (line: string) =>
+      concernsOf(line, task, task).flatMap(({ pushes }) =>
+        pushes ? [pushes.writes?.map(({ name }) => name) ?? null] : [],
+      )
+    const made = 'git checkout -b ci/runners origin/main && git commit -qm "Work" && git push origin ci/runners'
+    expect(writes(made)).toEqual([['ci/runners']])
+    // With this setting git takes ci/runners to main, because checkout -b made it follow that.
+    git('config', 'push.default', 'upstream')
+    for (const line of [
+      made,
+      'git switch -c ci/runners origin/main && git push origin ci/runners',
+      'git branch ci/runners origin/main && git push origin ci/runners',
+      'git pull --set-upstream origin main && git push origin task/one',
+      'git fetch --set-upstream origin main; git push origin task/one',
+    ])
+      expect([writes(line), fateIn(line)], line).toEqual([[null], 'main'])
+    expect(writes('git add -A && git commit -qm "Work" && git push origin task/one')).toEqual([['task/one']])
+  },
+)
