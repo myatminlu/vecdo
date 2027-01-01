@@ -589,8 +589,6 @@ function statusOf(task: BotTask): string {
   return words ?? `${STATUS_WORDS[is === 'needs' ? 'waiting' : status] ?? status}${left}`
 }
 
-/** What the bot reads calls the user as its instructions do. */
-
 /** What says which task it is. One that is hidden the owner sees only when they look for it. */
 const calledOf = ({ chatId, name, hidden }: BotTask): string =>
   `${shortId(chatId)} "${inLine(name, 70)}"${hidden ? ' (hidden by the owner)' : ''}`

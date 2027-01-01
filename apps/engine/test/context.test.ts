@@ -178,7 +178,7 @@ test('the notes tell what was asked, done and decided', async () => {
   const { 'decisions.md': decisions, 'tasks.md': tasks } = await notes({ projectId: project.id })
   expect(decisions).toMatch(/Price: \*\*Which currency\?\*\* Kyat/)
   expect(decisions).not.toContain('Push') // permissions are not decisions about the project
-  expect(tasks).toMatch(/`vecdo\/price`, finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
+  expect(tasks).toMatch(/`vecdo\/price`, last turn finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
 })
 
 test('a password in a message reaches its agent, but the notes have it hidden, and what the agent writes is kept', async () => {
