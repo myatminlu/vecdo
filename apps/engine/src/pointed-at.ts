@@ -55,6 +55,17 @@ function shortOf(part: string): { number: number; repository: string }[] {
   return repository === null ? [] : [{ number: Number(number), repository: repositoryNamed(repository) }]
 }
 
+/** The words of each link of Markdown in a text, with the address behind them. */
+function linksIn(text: string): { words: string; address: string }[] {
+  const links: { words: string; address: string }[] = []
+  for (let at = text.indexOf(']('); at >= 0; at = text.indexOf('](', at + 2)) {
+    const [from, line] = [text.lastIndexOf('[', at), text.lastIndexOf('\n', at)]
+    const end = text.indexOf(')', at)
+    if (from > line && end > at) links.push({ words: text.slice(from + 1, at), address: text.slice(at + 2, end) })
+  }
+  return links
+}
+
 /** A text without its comments and tags, which the app does not show. The address behind a link is still there. */
 const withoutHidden = (text: string): string =>
   withoutTags(
@@ -66,15 +77,20 @@ const withoutHidden = (text: string): string =>
 
 /**
  * Whether a text that they had read names a pull request of theirs, so that "merge these" may mean that one too. `null`: it
- * does not, or it may be another one of the same number. `isLinked`: its address stands there, which says whose it is.
+ * does not, or it may be another one of the same number. `isLinked`: its address stands there where they see it, or behind
+ * words with its number, which says whose it is. One behind other words, or that the app does not show, says nothing to them.
  */
 export function namesOurs(text: string, { number, repo, ours }: NamedPull): { isLinked: boolean } | null {
   const shown = asShown(text)
   if (ours === undefined || !namesPull(shown, number)) return null
-  const linked = pullsIn(withoutHidden(text)).filter((one) => one.number === number)
-  const isLinked = linked.some(({ repository }) => repository === repositoryNamed(ours))
-  const isMeant = linked.length > 0 ? isLinked : repo === null || namesRepository(shown, repo)
-  return isMeant ? { isLinked } : null
+  const all = withoutHidden(text)
+  const isOne = (some: string) =>
+    pullsIn(some).some((one) => one.number === number && one.repository === repositoryNamed(ours))
+  const isAny = pullsIn(all).some((one) => one.number === number)
+  if (isAny ? !isOne(all) : repo !== null && !namesRepository(shown, repo)) return null
+  return {
+    isLinked: isOne(shown) || linksIn(all).some(({ words, address }) => namesPull(words, number) && isOne(address)),
+  }
 }
 
 /** A message of the user in a chat, by its place there. */

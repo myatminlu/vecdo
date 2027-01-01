@@ -749,14 +749,14 @@ export class OwnMerges {
       return { live: null, tip, why, from, needed: [] }
     }
     const files = { tip: atTip, head: atHead, parted }
-    const { why, publishes, workflows } = await goesLive(this.#github, { repo, base, tip, head, files })
+    const { why, workflows } = await goesLive(this.#github, { repo, base, tip, head, files })
     const needed = workflows.flatMap((workflow): Needed[] => {
       const event = runsForEachPull(workflow, { base, head: pr.headRefName })
       return event ? [{ path: workflow.path, name: workflow.name, event }] : []
     })
     if (why === null) return { live: null, tip, why, from, needed }
-    // A merge that goes live deploys, or publishes, whatever their order to finish everything covers.
-    const kept = staysTheirs(this.#store, turn.chatId, publishes ? ['deploy', 'publish'] : ['deploy'])
+    // A merge that goes live deploys or publishes, whatever their order to finish everything covers.
+    const kept = staysTheirs(this.#store, turn.chatId, ['deploy', 'publish'])
     if (kept !== null) return { live: null, tip, why: `${why} ${kept}`, from, needed }
     const order = this.#order?.forTask(turn.chatId) ?? null
     if (!order || 'why' in order) return { live: null, tip, why: order ? `${why} ${order.why}` : why, from, needed }

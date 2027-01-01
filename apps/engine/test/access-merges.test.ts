@@ -21,10 +21,7 @@ const LINE = `gh pr merge 12 --repo ${SHOP} --merge --match-head-commit ${HEAD}`
 const YES: BotCheck = { says: 'yes', why: 'Nothing that they wrote is against it.' }
 const NOW = Date.parse('2027-01-01T18:00:00')
 const MINUTE = 60_000
-const LIVE = {
-  ...{ why: 'Something may go live with it: a webhook tells another server of what happens in it.', publishes: true },
-}
-const NOT_LIVE = { why: null, publishes: false }
+const LIVE = { why: 'Something may go live with it: a webhook tells another server of what happens in it.' }
 
 /** A folder with git of its own, which knows this address as its server. */
 function knows(folder: string, address: string): string {
@@ -43,13 +40,19 @@ function asks({
   keeps = {} as object,
   /** Another task of the project, on the branch of the pull request. */
   other = null as { leads?: 'you' | 'bot'; stop?: object; isElsewhere?: boolean; of?: string } | null,
+  /** More tasks on that branch, before this one. */
+  more = [] as { id: string; archivedAt?: number; projectId?: string }[],
   said = YES as BotCheck,
+  /** What GitHub says of it once the check has looked. */
+  later = {} as object | null,
+  /** How the turns of a task ended, the newest first, by the task. */
+  ends = {} as Record<string, object[][]>,
   /** When its newest commit came to GitHub, `null` where that does not say it, and what was checked on the main branch. */
   pushed = (NOW - 30 * MINUTE) as number | null,
   ci = [{ name: 'test', state: 'pass', reason: null }] as object[],
 } = {}) {
   const pull: PullLook = {
-    ...{ repo: SHOP, isOwn: true, isOurs: true, live: LIVE, facts: ['It is pull request #12.'] },
+    ...{ repo: SHOP, isOwn: true, isOurs: true, live: LIVE, openedAt: null, facts: ['It is pull request #12.'] },
     now: {
       ...{ number: 12, title: 'Shop', state: 'OPEN', isDraft: false, author: 'me', isCrossRepository: false },
       ...{ baseRefName: 'main', headRefName: 'vecdo/shop', headRefOid: HEAD, mergeable: 'MERGEABLE' },
@@ -67,36 +70,48 @@ function asks({
   // Its folder may stand on another branch than the one from which it opened the pull request.
   const branch = other?.isElsewhere ? 'vecdo/cart' : 'vecdo/shop'
   const cart = { id: 'cart', name: 'Cart', branch, archivedAt: null, leadChatId: 'cart-main' }
+  const leads = new Map([
+    ['shop', 'main'],
+    ['cart', 'cart-main'],
+    ['cart-main', 'cart-above'],
+  ])
   const path = knows(temporaryFolder(), `git@github.com:${SHOP}.git`)
   const clock = { now: NOW }
   // Another project, with a copy of the same repository or of another one.
   const beside = other?.of ? { id: 'q', path: knows(temporaryFolder(), `https://github.com/${other.of}`) } : null
   const parts = {
     bars: vi.fn((): string | null => null),
-    still: vi.fn(async (): Promise<string | null> => null),
+    still: vi.fn((): object | null => later && { ...pull.now, ...later }),
     widens: vi.fn(async (): Promise<string | null> => null),
     check: vi.fn(async (..._: unknown[]) => said),
     wrote: vi.fn(() => 1),
-    look: vi.fn(async (): Promise<object> => ({ pull, still: () => parts.still() })),
+    look: vi.fn(async (): Promise<object> => ({ pull })),
   }
   const merges = new AccessMerges({
     store: {
       projectOf: () => 'p',
       getProject: () => ({ id: 'p', name: 'Shop', path, access: 'full', computer: false, ...project }),
       getChat: (id: string) => ({ id, workspaceId: id }),
-      getWorkspace: () => ({ leadChatId: 'main' }),
+      getWorkspace: (id: string) => ({ leadChatId: leads.get(id) ?? null }),
       ownBranches: () => [],
       listProjects: () => [{ id: 'p', path }, ...(beside ? [beside] : [])],
-      listWorkspaces: () => (other ? [{ ...cart, projectId: beside?.id ?? 'p' }] : []),
+      listWorkspaces: () => [
+        ...more.map((one) => ({ ...cart, name: 'Before', projectId: 'p', ...one })),
+        ...(other ? [{ ...cart, projectId: beside?.id ?? 'p' }] : []),
+      ],
       ownerWords: () => [{ seq: parts.wrote() }],
       listDecisions: () => [],
-      listChats: (id: string) => [{ id }],
+      // Each task has a second chat.
+      listChats: (id: string) => [{ id }, { id: `${id} 2` }],
+      lastTurns: (id: string) => (ends[id] ?? []).map((_, n) => ({ id: `${id}/${n}`, createdAt: -n })),
+      endsOf: (ids: string[]) =>
+        new Map(ids.map((id) => [id, ends[id.split('/')[0] ?? '']?.[Number(id.split('/')[1])] ?? []])),
       stopOf: (id: string) => (id === 'cart' ? (other?.stop ?? null) : null),
-      unaskedChats: () => new Set(['shop', ...(other?.leads === 'you' ? [] : ['cart'])]),
+      unaskedChats: () => new Set(['shop', ...(other?.leads === 'you' ? [] : ['cart', 'cart 2']), 'old', 'old 2']),
       fullAccess: () => ({ merge: 'nowhere', deploy: 'nowhere', publish: 'nowhere', ...keeps }),
       getChecks: () => null,
       getBot: () => ({ chatId: 'bot' }),
-      findChat: () => ({ lastTurn: { id: 'bot-turn', chatId: 'bot' } }),
+      findChat: (id: string) => ({ workspaceId: id, lastTurn: { id: 'bot-turn', chatId: 'bot' } }),
     } as never,
     github: {
       parted: async () => ({ commit: PARTED, tree: PARTED }),
@@ -107,6 +122,7 @@ function asks({
       textAt: async (_repo: string, path: string, commit: string) => sides.get(commit)?.[path] ?? '',
       pushesTo: async () => (pushed === null ? Promise.reject(new Error('Not Found')) : [{ at: pushed, to: HEAD }]),
       ci: async () => ci,
+      pullNow: async () => parts.still(),
       branchMade: async () => ({ at: NOW, by: 'me', commit: HEAD }),
     } as never,
     branches: { whoPushed: async (tasks) => (other?.isElsewhere ? (tasks[0] ?? null) : null) },
@@ -134,8 +150,9 @@ test('a merge with which something may go live goes on as its line stands, once 
   expect(check).toHaveBeenCalledTimes(1)
   const [turn, command, , rule] = check.mock.calls[0] ?? []
   expect(turn).toMatchObject({ chatId: 'bot' })
-  // What they wrote in the main chat of the task may hold it up too.
-  expect(command).toMatchObject({ chatId: 'shop', detail: LINE, alsoIn: [{ chatId: 'main', as: null }] })
+  // What they wrote in another chat of the task, or in its main chat, may hold it up too.
+  const chats = ['main', 'main 2', 'shop', 'shop 2'].map((chatId) => ({ chatId, as: null }))
+  expect(command).toMatchObject({ chatId: 'shop', detail: LINE, alsoIn: chats })
   expect(rule).toMatchObject({ by: 'user', why: expect.stringContaining('You gave this project Full access') })
   expect(rule).toMatchObject({ why: expect.stringContaining('It is pull request #12.') })
 })
@@ -212,25 +229,109 @@ test('one whose checks still run is asked for again later', async () => {
   expect(check).not.toHaveBeenCalled()
 })
 
-test('one whose checks have not begun yet is waited for, and where none will come nobody waits', async () => {
+test('one whose checks may not all be there yet is waited for, and where none will come nobody waits', async () => {
   const none = { checks: [], rollup: null }
   const early = asks({ now: none, pushed: NOW - 1_000 })
-  expect(await early.asked()).toEqual({ told: expect.stringContaining('GitHub does not show yet how the checks') })
-  expect(await early.asked()).toEqual({ why: 'Its checks on GitHub have not ended yet.' })
+  const waits = (seconds: number) => ({
+    told: expect.stringContaining(`wait ${seconds} seconds in a command of its own`),
+  })
+  expect(await early.asked()).toEqual(waits(179))
+  // Who asks again before that hears how long it still is, and nobody is asked about it.
+  early.clock.now += 2 * MINUTE
+  expect(await early.asked()).toEqual(waits(59))
   expect(early.check).not.toHaveBeenCalled()
+  early.clock.now += MINUTE
+  expect(await early.asked()).toEqual({ goes: true })
+  // A quick one that passed says nothing of the others: of those that the main branch has, or of a workflow of its own.
+  const quick = { checks: [{ name: 'CLA', state: 'pass' }] }
+  const workflow = (on: string) => ({
+    '.github/workflows/ci.yml': `on: ${on}\njobs: { a: { runs-on: ubuntu-latest, steps: [] } }`,
+  })
+  const files = (on: string): [Record<string, string>, Record<string, string>] => [workflow(on), workflow(on)]
+  const justNow = NOW - 1_000
+  for (const how of [{ now: quick }, { now: quick, ci: [], files: files('pull_request') }])
+    expect(await asks({ ...how, pushed: justNow }).asked()).toHaveProperty('told')
+  // One that was opened just now from a branch that was there for long.
+  expect(await asks({ now: none, look: { openedAt: justNow } }).asked()).toHaveProperty('told')
+  for (const how of [
+    {},
+    { now: quick, ci: [] },
+    { now: quick, ci: [], files: files('schedule') },
+    { now: none, ci: [] },
+  ])
+    expect(await asks({ ...how, pushed: justNow }).asked(), JSON.stringify(how)).toEqual({ goes: true })
   // More checks than Vecdo reads, of which GitHub only says that they have not ended.
   for (const rollup of ['PENDING', 'EXPECTED'])
     expect(await asks({ now: { more: true, rollup } }).asked()).toHaveProperty('told')
-  // None came for a while, or this repository has none at all.
+  // None came for a while. Where GitHub does not say when it came, that is when Vecdo saw it first.
   expect(await asks({ now: none, pushed: NOW - 10 * MINUTE }).asked()).toEqual({ goes: true })
-  expect(await asks({ now: none, pushed: NOW - 1_000, ci: [] }).asked()).toEqual({ goes: true })
-  // Where GitHub does not say when it came, that is when Vecdo saw it first.
   const unsaid = asks({ now: none, pushed: null })
-  expect(await unsaid.asked()).toHaveProperty('told')
-  unsaid.clock.now += 2 * MINUTE
-  expect(await unsaid.asked()).toHaveProperty('why')
-  unsaid.clock.now += 2 * MINUTE
+  expect(await unsaid.asked()).toEqual(waits(180))
+  unsaid.clock.now += 4 * MINUTE
   expect(await unsaid.asked()).toEqual({ goes: true })
+})
+
+test('what becomes of it on GitHub while it is looked at counts as it did before', async () => {
+  const ran = { name: 'test', state: 'pass' }
+  for (const [later, what] of [
+    [{ isDraft: true }, 'It is a draft.'],
+    [{ changesAskedBy: ['ann'] }, 'ann asked for changes in a review on GitHub.'],
+    [{ mergeable: 'CONFLICTING' }, 'It conflicts with the branch'],
+    [{ checks: [{ ...ran, state: 'failed' }] }, 'test failed on GitHub meanwhile.'],
+    [{ more: true, rollup: 'FAILURE' }, 'GitHub says that its checks did not pass.'],
+    [{ headRefOid: PARTED }, 'It changed on GitHub while Vecdo looked at it.'],
+    [null, 'GitHub did not say any more how it stands.'],
+  ] as const)
+    expect(await asks({ later }).asked(), what).toEqual({ why: expect.stringContaining(what) })
+  const again = await asks({ later: { checks: [{ ...ran, state: 'waiting' }] } }).asked()
+  expect(again).toEqual({ told: expect.stringContaining('test still runs on GitHub') })
+})
+
+test('what the review of Vecdo or its checks found last in its task is solved first', async () => {
+  const review = (ok: boolean, more: object = {}) => ({ type: 'review.finished', ok, findings: '', ...more })
+  const serious = review(false, { serious: ['The price is charged twice.'] })
+  const check = (ok: boolean, more: object = {}) => ({ type: 'check.finished', name: 'test', ok, ...more })
+  const found = asks({ ends: { shop: [[], [check(true), serious], [review(true)]] } })
+  const what = "Vecdo's review of this task found a serious problem: “The price is charged twice.”."
+  expect(await found.asked()).toEqual({ told: expect.stringContaining(`${what} Solve that, commit and push it`) })
+  expect(await found.asked()).toEqual({ why: `${what} Nobody has looked at it again.` })
+  expect(found.check).not.toHaveBeenCalled()
+  // The same in the task whose pull request it is, also where another chat of it had that turn.
+  const ofCart = asks({ look: { isOwn: false }, other: { leads: 'bot' }, ends: { 'cart 2': [[serious]] } })
+  expect(await ofCart.asked()).toEqual({ told: expect.stringContaining('has to be solved in “Cart” first') })
+  // Solved since, or nothing that loses or opens anything, or of another task than the one whose pull request it is.
+  for (const how of [
+    { ends: { shop: [[review(true)], [serious]] } },
+    { ends: { shop: [[review(false)]] } },
+    { ends: { shop: [[{ ...serious, merge: true }]] } },
+    { look: { isOwn: false }, other: { leads: 'bot' as const }, ends: { shop: [[serious]] } },
+  ])
+    expect(await asks(how).asked(), JSON.stringify(how)).toEqual({ goes: true })
+  // A check that failed here counts where nothing passed on GitHub, and one that only lacked a service says nothing.
+  const none = { now: { checks: [], rollup: null }, ci: [] }
+  const failed = { shop: [[check(false)]] }
+  expect(await asks({ ...none, ends: failed }).asked()).toEqual({
+    told: expect.stringContaining('check “test” failed'),
+  })
+  expect(await asks({ ends: failed }).asked()).toEqual({ goes: true })
+  expect(await asks({ ...none, ends: { shop: [[check(false, { needs: 'Docker' })]] } }).asked()).toEqual({ goes: true })
+  expect(await asks({ ...none, ends: { shop: [[check(false), check(true)]] } }).asked()).toEqual({ goes: true })
+})
+
+test('where more than one task had a branch of this name, each of them counts that is not put away', async () => {
+  const yours = { look: { isOwn: false }, other: { leads: 'you' as const } }
+  const why = { why: 'It is the pull request of “Cart”, which you lead yourself.' }
+  expect(await asks({ ...yours, more: [{ id: 'old', archivedAt: 1 }] }).asked()).toEqual(why)
+  expect(await asks({ ...yours, more: [{ id: 'old' }] }).asked()).toEqual(why)
+  const both = asks({ look: { isOwn: false }, other: { leads: 'bot' }, more: [{ id: 'old' }] })
+  expect(await both.asked()).toEqual({ goes: true })
+  const ofTasks = ['old', 'old 2'].map((chatId) => ({ chatId, as: 'Before' }))
+  const command = both.check.mock.calls[0]?.[1]
+  expect(command).toMatchObject({ alsoIn: expect.arrayContaining([...ofTasks, { chatId: 'cart 2', as: 'Cart' }]) })
+  // No other task has it: then the one that was put away is the one that says what they wanted there.
+  const gone = asks({ look: { isOwn: false }, more: [{ id: 'old', archivedAt: 1 }] })
+  expect(await gone.asked()).toEqual({ goes: true })
+  expect(JSON.stringify(gone.check.mock.calls[0]?.[1])).toContain('"as":"Before"')
 })
 
 test('what they write while it is looked at is read as well before it goes on', async () => {
@@ -264,10 +365,7 @@ test('the check hears why the engine left the merge to Full access, and nothing 
 })
 
 test('with nothing that goes live, and with a database that only grows, what they keep of a deploy holds nothing', async () => {
-  expect(await asks({ look: { live: NOT_LIVE }, keeps: { deploy: 'all' } }).asked()).toEqual({ goes: true })
-  // Nor what they keep of a release, where it surely only deploys.
-  const deploys = { ...LIVE, publishes: false }
-  expect(await asks({ look: { live: deploys }, keeps: { publish: 'all' } }).asked()).toEqual({ goes: true })
+  expect(await asks({ look: { live: { why: null } }, keeps: { deploy: 'all' } }).asked()).toEqual({ goes: true })
   const grows = { 'migrations/2.sql': 'CREATE TABLE carts (id int);\n' }
   expect(await asks({ files: [{}, grows] }).asked()).toEqual({ goes: true })
 })
@@ -281,7 +379,7 @@ test('one that changes what its checks run goes too, and the check hears that it
   }
   const said = 'It changes “pnpm-workspace.yaml”, which decides how it is checked or goes live'
   // Into the main branch and into another one, and also where nothing goes live with it.
-  for (const live of [LIVE, null, NOT_LIVE])
+  for (const live of [LIVE, null, { why: null }])
     expect(await why({ look: { live }, files: [workspaces('apps/*'), workspaces('sites/*')] })).toContain(said)
   expect(await why({ files: [workspaces('apps/*'), workspaces('apps/*')] })).not.toContain('decides how it is checked')
   expect(await why({ files: [{}, { '.github/workflows/ci.yml': 'on: push' }] })).toContain('.github/workflows/ci.yml')
@@ -292,9 +390,11 @@ test('that of another task goes when Vecdo Bot leads that, and what they wrote t
   expect(await asked()).toEqual({ goes: true })
   expect(check.mock.calls[0]?.[1]).toMatchObject({
     alsoIn: [
-      { chatId: 'main', as: null },
-      { chatId: 'cart-main', as: null },
-      { chatId: 'cart', as: 'Cart' },
+      // Of both tasks the main chats, up to the first.
+      ...['main', 'cart-main', 'cart-above', 'shop']
+        .flatMap((id) => [id, `${id} 2`])
+        .map((chatId) => ({ chatId, as: null })),
+      ...['cart', 'cart 2'].map((chatId) => ({ chatId, as: 'Cart' })),
     ],
   })
 })
@@ -347,9 +447,6 @@ test('their no counts more, whoever reads it, and so does what comes while it is
   const meanwhile = asks()
   meanwhile.bars.mockReturnValueOnce(null).mockReturnValueOnce(no)
   expect(await meanwhile.asked()).toEqual({ why: no })
-  const changed = asks()
-  changed.still.mockResolvedValueOnce('test failed on GitHub meanwhile.')
-  expect(await changed.asked()).toEqual({ why: 'test failed on GitHub meanwhile.' })
   // What lets agents do more is no matter of one project.
   const wider = asks()
   wider.widens.mockResolvedValueOnce('It changes what agents may do (.husky/pre-push).')

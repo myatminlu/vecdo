@@ -72,6 +72,14 @@ test('what they had read names a pull request of theirs only as the app showed i
   ])
     expect(namesOurs(`PR #100 is green ${hidden}`, ours(100))).toEqual({ isLinked: false })
   expect(namesOurs('PR [#100](https://github.com/me/shop/pull/100)', ours(100))).toEqual({ isLinked: true })
+  // One behind other words, or in what the app does not show, tells them nothing.
+  for (const behind of [
+    'Bakery: PR #100 is green. [Look](https://github.com/me/shop/pull/100)',
+    'Bakery: PR #100 is green.\n\n[x]: https://github.com/me/shop/pull/100',
+    'Bakery: PR #100 is green.\n```https://github.com/me/shop/pull/100\nx\n```',
+    `Bakery: PR #100 is green.\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { items: ['Merge it?'] }, x: 'https://github.com/me/shop/pull/100' })}\n\`\`\``,
+  ])
+    expect(namesOurs(behind, ours(100)), behind).toEqual({ isLinked: false })
   // As people write one of another repository.
   expect(namesOurs('them/shop#100 is green', ours(100))).toBeNull()
   expect(namesOurs('me/shop#100 is green.', ours(100))).toEqual({ isLinked: true })

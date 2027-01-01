@@ -12812,22 +12812,46 @@ function withNameOfServer(rest: string[], folder: string): string[] {
   return repository === null || name === undefined ? rest : rest.map((arg, n) => (n === at ? name : arg))
 }
 
-/** The other git commands of the line, with their words. */
-function otherGits(at: Place): { command: string; rest: string[] }[] {
+/** The other commands of the line. */
+function otherCalls(at: Place): Placed[] {
   const running = judgedNow()?.running.at(-1)
-  return (judgedNow()?.calls ?? []).flatMap(({ call, at: there }) => {
-    const { path, args } = runs(call.words)
-    return call === running || nameOfProgram(path, there.dialect) !== 'git' ? [] : [gitIn(args, at)]
-  })
+  return at.unsure ? [] : (judgedNow()?.calls ?? []).filter(({ call }) => call !== running)
 }
+
+/** Those of them that are git, with their words, but one that only says which git it is. */
+const otherGits = (at: Place): { command: string; rest: string[] }[] =>
+  otherCalls(at).flatMap(({ call, at: there }) => {
+    const { path, args } = runs(call.words)
+    const isGit = nameOfProgram(path, there.dialect) === 'git' && !(args.length === 1 && args[0] === '--version')
+    return isGit ? [gitIn(args, at)] : []
+  })
 
 /** Whether something else in the line may put the task on another branch, like git switch develop before a push. */
 function switchesBranch(at: Place): boolean {
-  return otherGits(at).some(({ command, rest }) => {
-    if (command === 'branch') return rest.some((arg) => /^(-[mM]|--move)$/.test(arg))
+  const isMove = (word: string) =>
+    word.startsWith('--')
+      ? word.startsWith('--mo')
+      : word.startsWith('-') && !word.startsWith('-u') && hasOne(word, OF_MOVE)
+  const isGit = otherGits(at).some(({ command, rest }) => {
+    if (command === 'branch') return rest.some(isMove)
     if (command === 'checkout') return !bringsFiles(rest)
-    return command === 'switch' || command === 'symbolic-ref'
+    if (command === 'rebase' || command === 'stash') return !staysOnBranch(command, rest) && namesBranch(command, rest)
+    return !LEAVES_BRANCH.has(command)
   })
+  return isGit || otherCalls(at).some(({ call, at: there }) => goesOntoPull(call, there))
+}
+/** git branch -m, also among other short options. */
+const OF_MOVE = lettersOf('mM')
+/** Whether git rebase or git stash has the name of a branch to go onto, or Vecdo cannot tell. */
+const namesBranch = (command: string, rest: string[]): boolean =>
+  command === 'stash' ? rest[0] === 'branch' : rest.filter((word) => !word.startsWith('-')).length > 1
+/** Whether gh goes onto the branch of a pull request or an issue. */
+function goesOntoPull({ words }: Call, { dialect }: Place): boolean {
+  const { path, args } = runs(words)
+  const program = nameOfProgram(path, dialect)
+  // gh takes its options, like the repository, before its command as well.
+  const said = args.filter((word) => !word.startsWith('-')).slice(0, 4)
+  return program === 'hub' || (program === 'gh' && ['checkout', 'co', 'develop'].some((word) => said.includes(word)))
 }
 
 /** The git commands that surely leave alone which branch of which server another branch follows. */
@@ -12838,6 +12862,11 @@ const KEEPS_UPSTREAM = setOf(
   name-rev notes prune range-diff read-tree rebase reflog remote rerere reset restore rev-list rev-parse revert rm shortlog
   show show-branch show-ref sparse-checkout stash status tag update-index update-ref var verify-commit version whatchanged
   write-tree`,
+)
+
+/** Those that surely leave a work tree on the branch on which it stands, whatever their words are. */
+const LEAVES_BRANCH = new Set(
+  [...KEEPS_UPSTREAM, ...setOf('fetch pull push worktree')].filter((name) => name !== 'bisect'),
 )
 
 /**

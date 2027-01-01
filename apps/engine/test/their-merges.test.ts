@@ -203,7 +203,7 @@ test('who lets it go by what they allowed for the project gets the same of it, w
   if (!('pull' in look)) throw new Error('not looked at')
   const { facts, now, ...of } = look.pull
   const why = 'Vecdo could not find out whether something goes live with it.'
-  expect(of).toEqual({ repo: REPO, isOwn: true, isOurs: true, live: { why, publishes: true } })
+  expect(of).toEqual({ repo: REPO, isOwn: true, isOurs: true, live: { why }, openedAt: OPENED })
   expect(now.headRefOid).toBe(HEAD)
   expect(facts.join(' ')).toContain('failed: “test”. Nothing shows that all of it works.')
   expect(look.facts.join(' ')).toContain('failed: “test”. Nothing shows that all of it works, so only words')

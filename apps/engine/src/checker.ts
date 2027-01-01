@@ -14,7 +14,7 @@ import { filesText, type Script } from './bot-scripts.ts'
 import { run } from './decider.ts'
 import { ENOUGH_INSTRUCTIONS, type EnoughTold, enoughText } from './enough-words.ts'
 import { cliMaintenance } from './install.ts'
-import { plainly } from './letters.ts'
+import { folded, inOneForm, plainly, setOf } from './letters.ts'
 import { withoutSecrets } from './masking.ts'
 import { outsideTold } from './outside-mark.ts'
 import { repliedTo } from './pointed-at.ts'
@@ -37,7 +37,7 @@ import {
   WIDENS_INSTRUCTIONS,
   widensText,
 } from './vecdo-bot-words.ts'
-import { asOnPhone, isToAnother, quotedTo, TO_ANOTHER, whoseAnswer, whoseWords } from './whose-words.ts'
+import { asOnPhone, inRoom, isToAnother, quotedTo, TO_ANOTHER, whoseAnswer, whoseWords } from './whose-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
@@ -57,17 +57,13 @@ const LETTERS = 8_000
  * ask for a step, what may only take it back and what they said have so much each (`asked`).
  */
 const LETTERS_SINCE = 24_000
-/** How much room there is for messages: so many letters for all, and so many of each. */
-interface Room {
-  all: number
-  each: number
-}
-const ROOM: Room = { all: LETTERS, each: LETTERS }
 /**
- * And so many messages of each chat, in so much room, where nobody else reads what they wrote there, like for a merge by
- * Full access (`alsoIn`). No long one among them, like a log, takes the place of a "not yet" before it.
+ * Of each chat where nobody else reads what they wrote there, like for a merge by Full access (`alsoIn`): of so many
+ * messages the newest in so much room, and of those before them so many that may hold something back (`mayHold`), so that
+ * neither a log that they pasted nor a long talk about something else pushes a "not yet" out. One that an app of theirs
+ * signed has no more than 4,000 letters, so that there is room for all of it with what it answers.
  */
-const ALONE = { words: 40, room: { all: LETTERS_SINCE, each: 4_000 } }
+const ALONE = { messages: 400, letters: LETTERS_SINCE, each: LETTERS, older: 20 }
 /** Of so many of their messages in a chat, the newest, it reads as well to what they were a reply. */
 const REPLIES = 6
 export const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
@@ -96,6 +92,8 @@ type ToCheck = Pick<Decision, 'chatId' | 'category' | 'title' | 'detail' | 'also
      * another one. `as`: what the task is called whose pull request it is, `null` where it is none of that.
      */
     alsoIn?: readonly { chatId: string; as: string | null }[]
+    /** Whether a part of a text names what it is about, which is read of a long one and of an old one all the same. */
+    names?: (part: string) => boolean
   }
 
 type Works = Extract<ReturnType<typeof botWorker>, { model: string }>
@@ -472,44 +470,46 @@ export class Checker {
    */
   #words(
     chatIds: string[],
-    { chatId: ofTask, alsoIn }: Pick<ToCheck, 'chatId' | 'alsoIn'>,
+    { chatId: ofTask, alsoIn, names = () => false }: Pick<ToCheck, 'chatId' | 'alsoIn' | 'names'>,
     order: { at: number } | null,
   ): { written: string; heard: string } | null {
     const others = new Map(alsoIn?.map(({ chatId, as }) => [chatId, as]))
-    const [most, room] = alsoIn ? [ALONE.words, ALONE.room] : [WORDS, ROOM]
     const said = [...new Set([...chatIds, ...others.keys()])].map((id) => {
       const as = others.get(id)
       const there = as ? `[in the chat of “${quotedTo(as, 80)}”, the task whose pull request this is] ` : ''
-      const answers = alsoIn ? this.#answersIn(id).map((one) => ({ ...one, text: there + one.text })) : []
-      const words = this.#store.ownerWords(id, most, order?.at).map((word, n, all) => {
-        const place = { chatId: id, seq: word.seq }
-        const { shown } = whoseWords(typedBy(word), this.#store.wroteBefore(id, word.seq))
+      const rows = this.#store.ownerWords(id, alsoIn ? ALONE.messages : WORDS, order?.at)
+      const answers = alsoIn ? this.#answersIn(id) : []
+      const all = alsoIn ? thatCount([...rows, ...answers], names) : rows
+      return all.map((one, n) => {
+        if (!('seq' in one)) return { ...one, text: there + one.text, to: '' }
+        const place = { chatId: id, seq: one.seq }
+        const { shown } = whoseWords(typedBy(one), this.#store.wroteBefore(id, one.seq))
         const isOfOther = isToAnother(this.#store, place, ofTask)
         const where = there || (isOfOther ? TO_ANOTHER : '')
         // "Wait with the second one" says which only together with what it is a reply to.
         const to = isOfOther || n < all.length - REPLIES ? '' : repliedTo(this.#store, place)
-        return { ...word, text: where + this.#store.quoted(id, shown), to }
+        return { ...one, text: where + this.#store.quoted(id, shown), to }
       })
-      return [...words, ...answers]
     })
-    const rooms = (alsoIn ? said : [said.flat()]).map((words) => apart(words, order?.at ?? null, room))
-    if (rooms.includes(null)) return null
-    const parts = rooms.flatMap((words) => words ?? [])
+    const parts = alsoIn
+      ? said.flat().map((one) => ({ ...one, part: partOf({ ...one, text: inRoom(one.text, ALONE.each, names) }) }))
+      : apart(said.flat(), order?.at ?? null)
+    if (!parts) return null
     return { written: inOrder(parts.filter(isWritten)), heard: inOrder(parts.filter((one) => !isWritten(one))) }
   }
 
-  /** What they answered in a chat to questions of its agents, each with the question: a "not yet" may stand there as well. */
+  /**
+   * What they answered in a chat to questions of its agents, and in words of their own to a permission that was asked for,
+   * each with what was asked: a "not yet" may stand there as well.
+   */
   #answersIn(chatId: string): (Heard & { byVoice: boolean })[] {
-    return this.#store
-      .listDecisions({ status: 'answered', chatId })
-      .filter(({ category, answer, byBot, byDecider, byVecdo }) => {
-        return category === 'question' && answer && !byBot && !byDecider && !byVecdo
-      })
-      .slice(-ALONE.words)
-      .map((decision) => ({
-        ...{ at: decision.answeredAt ?? 0, byVoice: false, onPhone: false },
-        text: this.#store.quoted(chatId, whoseAnswer(this.#store, decision).shown),
-      }))
+    return this.#store.listDecisions({ status: 'answered', chatId }).flatMap((decision) => {
+      const { category, answer, answeredAt, byBot, byDecider, byVecdo } = decision
+      if (!answer || byBot || byDecider || byVecdo) return []
+      const { shown, wrote } = whoseAnswer(this.#store, decision)
+      if (category !== 'question' && wrote.trim() === '') return []
+      return [{ at: answeredAt ?? 0, byVoice: false, onPhone: false, text: this.#store.quoted(chatId, shown) }]
+    })
   }
 
   /**
@@ -592,11 +592,7 @@ export class Checker {
  * The newest messages that fit, the newest first, each as a check reads it. `from`: all since then has to be there and
  * whole, else it gives `null`, so that no "but not that one" is ever left out without a sign.
  */
-export function fitting<T extends Written>(
-  words: readonly T[],
-  from: number | null,
-  { all, each }: Room = ROOM,
-): (T & { part: string })[] | null {
+export function fitting<T extends Written>(words: readonly T[], from: number | null): (T & { part: string })[] | null {
   const parts: (T & { part: string })[] = []
   const letters = { since: 0, before: 0 }
   for (const one of words.toSorted((a, b) => b.at - a.at)) {
@@ -608,12 +604,13 @@ export function fitting<T extends Written>(
       parts.push({ ...one, part })
       continue
     }
+    letters.before += part.length - to
+    if (letters.before > LETTERS && parts.length > 0) break
     // Of one that is longer its end counts as much, where a "but not yet" may stand.
-    const isLong = part.length > each + to
-    const read = isLong ? `${part.slice(0, to + each / 2)}\n…\n${part.slice(-each / 2)}` : part
-    letters.before += Math.min(read.length - to, each)
-    if (letters.before > all && parts.length > 0) break
-    parts.push({ ...one, part: read })
+    parts.push({
+      ...one,
+      part: part.length > LETTERS + to ? partOf({ ...one, text: inRoom(one.text, LETTERS) }) : part,
+    })
   }
   return parts
 }
@@ -622,19 +619,45 @@ export function fitting<T extends Written>(
  * The same of what was written on a phone and of the rest, each as much as fits by itself: a long message on a phone,
  * which may be in other hands, leaves out no "not yet" that they wrote in an app or said.
  */
-function apart<T extends Heard>(
-  words: readonly T[],
-  from: number | null,
-  room: Room = ROOM,
-): (T & { part: string })[] | null {
+function apart<T extends Heard>(words: readonly T[], from: number | null): (T & { part: string })[] | null {
   const [onPhone, rest] = [true, false].map((phone) =>
     fitting(
       words.filter((one) => one.onPhone === phone),
       from,
-      room,
     ),
   )
   return onPhone && rest ? [...onPhone, ...rest] : null
+}
+
+/** Words that hold something back, or say who lets it go, in English and in Burmese. */
+const HOLDS = setOf(
+  `merge main approve approval wait hold stop pause never until before don't dont yet later
+  မလုပ် မတင် မထည့် မသွင်း မပို့ ခဏ စောင့် ရပ် နဲ့ဦး နောက်မှ ပြီးမှ ပေးမှ ခွင့်`,
+)
+/** Whether a message has one of these. That decides nothing: of messages for which there is no room a check reads those. */
+const mayHold = (text: string): boolean => {
+  const said = folded(inOneForm(text))
+  return [...HOLDS].some((word) => said.includes(word))
+}
+
+/** What a check reads of a chat where nobody else does (`ALONE`), the oldest first. What is from a phone has room of its own. */
+function thatCount<T extends Heard>(words: readonly T[], names: (part: string) => boolean): T[] {
+  return [true, false]
+    .flatMap((phone) => {
+      const newest = words.filter((one) => one.onPhone === phone).toSorted((a, b) => b.at - a.at)
+      let [count, letters] = [0, 0]
+      for (const { text } of newest) {
+        letters += Math.min(text.length, ALONE.each)
+        if (letters > ALONE.letters) break
+        count++
+      }
+      // Of those before them first what names it.
+      const [near, older] = [newest.slice(0, count), newest.slice(count)]
+      const [named, others] = [true, false].map((is) => older.filter(({ text }) => names(text) === is))
+      const held = [...(named ?? []), ...(others ?? []).filter(({ text }) => mayHold(text))]
+      return [...near, ...held.slice(0, ALONE.older)]
+    })
+    .toSorted((a, b) => a.at - b.at)
 }
 
 /** Whether a kept file is there as it was kept, and no link or anything else in its place. */

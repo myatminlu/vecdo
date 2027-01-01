@@ -281,6 +281,8 @@ interface Counts {
    * the check has to find it there. `null` for `only`: other words may ask for it too.
    */
   only: { what: string; by: (one: Said) => 'words' | 'number' | 'answered' | 'picture' | null } | null
+  /** The pull request that what they answered may mean, also where it is the task's own. */
+  points: NamedPull | null
   /** Whether words name what the step is done to. */
   names: (text: string, one: Pick<Said, 'chips'>) => boolean
   /** Whether they say what is done at all. */
@@ -660,6 +662,7 @@ export class TheirWords {
       orders: { all: this.#store.getBot().ordered, covers: step.order?.messageId ?? null },
       no: this.#noIn(chatId),
       only: named ? this.#only(named, step) : null,
+      points: step.points ?? null,
       outside: outside && { last: outside.last ?? outside.at, what: outside.lastWhat ?? outside.what },
     }
   }
@@ -719,10 +722,10 @@ export class TheirWords {
     if (refs.some(({ id }) => id === projectId || tasks.includes(id))) return null
     // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean. Where the
     // address of this very pull request stands there it is about that one too, whatever else that text speaks of. But what
-    // they picked in a card is about what its question is about.
+    // they answered on a card is about what its question is about.
     const isLinked = one.points?.isLinked === true
     const there = one.isShown || isLinked ? null : (one.around ?? one.answers ?? one.points?.text)
-    for (const text of [isLinked && one.picks.length === 0 ? one.byHand : namedIn(one), there ?? '']) {
+    for (const text of [isLinked && one.around !== undefined ? one.byHand : namedIn(one), there ?? '']) {
       const said = withDigits(text)
       const about = projects.filter(({ id, name }) => saysName(said, name) || refs.some((ref) => ref.id === id))
       if (about.some(({ id }) => id === projectId)) return null
@@ -1155,17 +1158,17 @@ export class TheirWords {
     ]
   }
 
-  /** By what their words say that they mean a pull request that is not of this task, where they do not name it in full. */
-  #meantFacts(written: readonly Said[], { only }: Counts): string[] {
-    const by = (how: string, isOne: (one: Said) => boolean = () => true) => {
-      const those = written.filter((one) => !one.isShown && !one.onlyBack && only?.by(one) === how && isOne(one))
+  /** By what their words say that they mean a pull request, where they do not name it in full. */
+  #meantFacts(written: readonly Said[], { only, points }: Counts): string[] {
+    const timesOf = (isOne: (one: Said) => boolean) => {
+      const those = written.filter((one) => !one.isShown && !one.onlyBack && isOne(one))
       return those.map(({ at }) => clock(at)).join(', ')
     }
-    const olders = written.filter(({ points }) => points?.isOlder)
-    const isOlderOne = (one: Said) => olders.includes(one)
-    const [number, picture] = [by('number'), by('picture')]
-    const answered = by('answered', (one) => !isOlderOne(one))
-    const older = by('answered', isOlderOne)
+    const by = (how: string) => timesOf((one) => only?.by(one) === how && !one.points?.isOlder)
+    const [number, answered, picture] = [by('number'), by('answered'), by('picture')]
+    // Of the task's own one too: what they answered last may have been about others.
+    const isNamed = (one: Said) => (only ? only.by(one) !== 'answered' : namesPull(namedIn(one), points?.number ?? 0))
+    const older = timesOf((one) => one.points?.isOlder === true && !isNamed(one))
     const want = 'The answer is "yes" only when their own words there plainly want a merge, and'
     return [
       ...(number
@@ -1180,7 +1183,7 @@ export class TheirWords {
         : []),
       ...(older
         ? [
-            `In the message of ${older} the owner did not name ${only?.what} themselves, and what they answered with it does not either. It stands further back in what the assistant wrote there (BEFORE), which asks for nothing. ${want} this pull request is plainly one of those that they want merged with them. Where they may mean only something that was written there after it, it is not.`,
+            `In the message of ${older} the owner did not name ${only?.what ?? `pull request #${points?.number}`} themselves, and what they answered with it does not either. It stands further back in what the assistant wrote there (BEFORE), which asks for nothing. ${want} this pull request is plainly one of those that they want merged with them. Where they may mean only something that was written there after it, it is not.`,
           ]
         : []),
       ...(picture

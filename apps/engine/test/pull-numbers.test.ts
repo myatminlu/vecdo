@@ -100,9 +100,17 @@ test('a text that is made to take long holds up nothing', () => {
 })
 
 test('what the words before a number call something else is no pull request', () => {
-  expect(namesAnyPull('Merge both, and close issue #45?')).toBe(false)
-  expect(namesPull('close issue  #45', 45)).toBe(false)
-  expect(namesPull('close issue 3, and merge #45', 45)).toBe(true)
+  const texts = [
+    'Merge both, and close issue #45?',
+    'Merge both? They fix #45 and #46.',
+    'Merge both (closes  #45, #46)?',
+  ]
+  for (const text of texts) expect(namesAnyPull(text), text).toBe(false)
+  for (const text of ['Merge #45?', 'Close issue #3, then merge #45?', 'PR #45 fixes #46'])
+    expect(namesAnyPull(text), text).toBe(true)
+  // On GitHub nothing else has the number of a pull request, so whoever calls it an issue means that one.
+  expect(namesPull('merge issue #45', 45)).toBe(true)
+  expect(namesPull('the fix #45 can go in', 45)).toBe(true)
   for (const text of ["merge PR's 12 and 13", 'merge PRs 12 and 13'])
     expect([named(text), beside(text)], text).toEqual([[12, 13], []])
 })

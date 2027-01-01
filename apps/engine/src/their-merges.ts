@@ -56,11 +56,10 @@ export interface PullLook {
   isOwn: boolean
   /** The account of the user opened it, from a branch of the repository itself. */
   isOurs: boolean
-  /**
-   * What may go live with it, and why, or `why: null`. `publishes`: it may publish something, and not only deploy. `null`:
-   * it goes into another branch, of which nobody knows that.
-   */
-  live: { why: string | null; publishes: boolean } | null
+  /** What may go live with it, and why, or `why: null`. `null`: it goes into another branch, of which nobody knows that. */
+  live: { why: string | null } | null
+  /** When it was opened, as far as GitHub says it. */
+  openedAt: number | null
   /** What GitHub says of it, without what that means for words of the user. */
   facts: string[]
 }
@@ -322,15 +321,7 @@ export class TheirMerges {
       ...(checks === null ? [] : [standsNow(inLine(main, 80), tip, checks)]),
       `Its title there, which is no word of the owner and asks for nothing: “${quotedTo(pr.title, 200)}”`,
     ]
-    const failed = (of: PullNow) => new Set(of.checks.filter(({ state }) => state === 'failed').map(({ name }) => name))
-    const before = failed(now)
-    const still = async () => {
-      const then = await github.pullNow(repo, pr.number).catch(() => null)
-      if (!then) return 'GitHub did not say any more how it stands.'
-      if (then.state !== 'OPEN' || then.headRefOid !== head || then.baseRefName !== pr.baseRefName) return CHANGED
-      const [worse] = [...failed(then)].filter((name) => !before.has(name))
-      return worse === undefined ? null : `${worse} failed on GitHub meanwhile.`
-    }
+    const still = async () => changedSince(now, await github.pullNow(repo, pr.number).catch(() => null))
     const itself = {
       ...{ number: pr.number, repo: repo === ofProject ? null : repo },
       ...(isOnly && { isInFolder: true }),
@@ -355,7 +346,7 @@ export class TheirMerges {
     return {
       ...{ facts: factsOf(true), warns, untold, into: goesInto, stops: bad?.stops === true, still, since },
       ...{ named: own ? null : itself, points: isPointed ? itself : null },
-      pull: { repo, now, isOwn: own, isOurs, live, facts: factsOf(false) },
+      pull: { repo, now, isOwn: own, isOurs, live, openedAt, facts: factsOf(false) },
     }
   }
 
@@ -396,7 +387,7 @@ export class TheirMerges {
       const isMains =
         others.length > 0 && commits.length < SHOWN && (await Promise.all(others.map(isIn))).every(Boolean)
       const of = isMains ? inLine(main.name, 80) : 'another branch'
-      commits.push(`“${inLine(one.title, 100)}”${others.length > 0 ? `, which is a merge of ${of} into it` : ''}`)
+      commits.push(`“${quotedTo(one.title, 100)}”${others.length > 0 ? `, which is a merge of ${of} into it` : ''}`)
       at = first
     }
     if (at !== from) return 'Its history was written anew since then.'
@@ -453,15 +444,25 @@ export class TheirMerges {
       const at = [main.tip, head, commit].map((of) => filesAt(github, repo, of))
       const [tip, atHead, parted] = (await Promise.all(at)) as [Files, Files, Files]
       const files = { tip, head: atHead, parted }
-      const { why, publishes } = await goesLive(github, { repo, base, tip: main.tip, head, files })
-      return { why, publishes }
+      const { why } = await goesLive(github, { repo, base, tip: main.tip, head, files })
+      return { why }
     } catch {
-      return { why: 'Vecdo could not find out whether something goes live with it.', publishes: true }
+      return { why: 'Vecdo could not find out whether something goes live with it.' }
     }
   }
 }
 
 const CHANGED = 'It changed on GitHub while Vecdo looked at it.'
+
+/** Why a pull request is not what was looked at any more, by what GitHub says of it then, else `null`. */
+export function changedSince(before: PullNow, then: PullNow | null): string | null {
+  if (!then) return 'GitHub did not say any more how it stands.'
+  const { headRefOid: head, baseRefName: base } = before
+  if (then.state !== 'OPEN' || then.headRefOid !== head || then.baseRefName !== base) return CHANGED
+  const failed = ({ checks }: PullNow) => checks.filter(({ state }) => state === 'failed').map(({ name }) => name)
+  const worse = failed(then).find((name) => !failed(before).includes(name))
+  return worse === undefined ? null : `${inLine(worse, 80)} failed on GitHub meanwhile.`
+}
 
 /** What a repository is called without its owner. */
 const nameOf = (repository: string): string => {

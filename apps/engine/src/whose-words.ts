@@ -577,6 +577,69 @@ export const quotedTo = (text: string, most: number): string =>
     .slice(0, most)
 export const quoted = (text: string): string => quotedTo(text, SHOWN)
 
+/** How much of each quote stays where a message is too long, and how long the pieces of their own words are. */
+const QUOTE = 200
+const PIECE = 400
+
+/** What stands in brackets, with no more than the beginning of each quote in it. */
+const shortened = (mark: string): string =>
+  mark
+    .split('“')
+    .map((part, n) => {
+      const end = part.indexOf('”')
+      return n > 0 && end > QUOTE ? `${part.slice(0, QUOTE)}…${part.slice(end)}` : part
+    })
+    .join('“')
+
+/** A message in parts: each bracket whole, in which an agent's words stand, and the rest in pieces that end at a gap. */
+function piecesOf(text: string): string[] {
+  const pieces: string[] = []
+  const add = (own: string) => {
+    for (let at = 0; at < own.length; ) {
+      const gap = own.lastIndexOf(' ', at + PIECE)
+      const end = at + PIECE >= own.length ? own.length : gap > at + PIECE / 2 ? gap + 1 : at + PIECE
+      pieces.push(own.slice(at, end))
+      at = end
+    }
+  }
+  let from = 0
+  for (let at = text.indexOf('['); at >= 0; at = text.indexOf('[', from)) {
+    const end = text.indexOf(']', at)
+    if (end < 0) break
+    add(text.slice(from, at))
+    pieces.push(shortened(text.slice(at, end + 1)))
+    from = end + 1
+  }
+  add(text.slice(from))
+  return pieces
+}
+
+/**
+ * A message in so much room, as a check reads it: of a long one the beginning, the end, and of what is between them what
+ * `names` something. No bracket is cut open, or what an agent wrote would stand there as if the user had written it.
+ */
+export function inRoom(text: string, room: number, names: (part: string) => boolean = () => false): string {
+  if (text.length <= room) return text
+  const pieces = piecesOf(text)
+  const taken = new Set<number>()
+  const take = (order: number[], most: number, isOne: (piece: string) => boolean = () => true) => {
+    let letters = 0
+    for (const n of order) {
+      const piece = pieces[n] ?? ''
+      if (taken.has(n) || !isOne(piece)) continue
+      letters += piece.length
+      if (letters > most) return
+      taken.add(n)
+    }
+  }
+  const all = [...pieces.keys()]
+  take(all, room / 4)
+  take(all.toReversed(), room / 2)
+  take(all, room / 4, names)
+  const read = all.filter((n) => taken.has(n))
+  return read.map((n, at) => `${at > 0 && read[at - 1] !== n - 1 ? '\n…\n' : ''}${pieces[n]}`).join('')
+}
+
 /** Something that can be picked, with what is said of it there. */
 export interface Offered {
   label: string

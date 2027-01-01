@@ -12,22 +12,17 @@ import { couldPutLive, mayRunAfterMerge, readWorkflow, type Workflow } from './g
 /** The files of a commit, by their paths, each with the id of what is in it. */
 export type Files = ReadonlyMap<string, string>
 
-/** Files by which a host builds and deploys a branch. */
+/** Files by which a host, or another CI than that of GitHub, builds and deploys a branch. */
 const HOST_FILES = [
   /(^|\/)(vercel|now|firebase|railway|Dockerrun\.aws)\.json$/,
   /(^|\/)(netlify|fly|railway|nixpacks|wrangler)\.toml$/,
   /(^|\/)wrangler\.jsonc?$/,
   /(^|\/)(render|app|apphosting|apprunner|amplify|cloudbuild|buildspec|appspec)\.ya?ml$/,
   /(^|\/)(deployment|kustomization|helmfile|Chart)\.ya?ml$/,
-  /(^|\/)(Procfile|captain-definition)$/,
-  /^\.(do|platform)\//,
-]
-/** The same of another CI than that of GitHub, which may publish too. */
-const CI_FILES = [
   /(^|\/)(azure-pipelines|bitbucket-pipelines|appveyor|codemagic|bitrise)\.ya?ml$/,
-  /(^|\/)Jenkinsfile$/,
+  /(^|\/)(Procfile|Jenkinsfile|captain-definition)$/,
   /^\.(gitlab-ci|travis|drone|woodpecker)\.ya?ml$/,
-  /^\.(circleci|buildkite|semaphore|woodpecker)\//,
+  /^\.(circleci|buildkite|semaphore|woodpecker|do|platform)\//,
   // Beside the app that it is of, which may be in a folder of its own.
   /(^|\/)\.eas\/workflows\//,
 ]
@@ -40,6 +35,7 @@ const CHECKS_IT = [/^\.github\//, /(^|\/)action\.ya?ml$/, /^(docs\/)?CODEOWNERS$
 /** How many webhooks work, of those in an answer of GitHub. */
 const COUNT_ACTIVE = '[.[] | select(.active)] | length'
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/
+export const isWorkflow = (path: string): boolean => WORKFLOW.test(path)
 
 /** Apps of GitHub that build and deploy nothing. */
 const HARMLESS_APPS = new Set(
@@ -71,8 +67,7 @@ export async function filesAt(github: Pick<GitHub, 'look'>, repo: string, commit
  * nothing. `null`: nothing. What the checks themselves run is in weakens-checks.ts.
  */
 export function changesItsChecks(parted: Files, head: Files): string | null {
-  const counts = (path: string) =>
-    CHECKS_IT.some((pattern) => pattern.test(path)) || isOne([...HOST_FILES, ...CI_FILES], path)
+  const counts = (path: string) => CHECKS_IT.some((pattern) => pattern.test(path)) || isOne(HOST_FILES, path)
   const paths = new Set([...parted.keys(), ...head.keys()])
   return [...paths].filter(counts).find((path) => parted.get(path) !== head.get(path)) ?? null
 }
@@ -111,22 +106,18 @@ export interface IntoMain {
 export async function goesLive(
   github: Pick<GitHub, 'look' | 'query' | 'textAt'>,
   merge: IntoMain,
-): Promise<{ why: string | null; publishes: boolean; workflows: Workflow[] }> {
+): Promise<{ why: string | null; workflows: Workflow[] }> {
   const { repo, base, tip, files } = merge
-  const live = (what: string, publishes = false) => ({
-    ...{ why: `A merge into ${base} goes live there: ${what}.`, publishes, workflows: [] },
-  })
+  const live = (what: string) => ({ why: `A merge into ${base} goes live there: ${what}.`, workflows: [] })
   const unknown = (what: string) => ({
     why: `Vecdo cannot tell whether a merge into ${base} goes live there: ${what}.`,
-    publishes: true,
     workflows: [],
   })
   const all = new Set([...files.tip.keys(), ...files.head.keys()])
   for (const path of all) {
-    const isOfCi = isOne(CI_FILES, path)
-    if (isOfCi || isOne(HOST_FILES, path))
-      return live(`it has ${path}, by which something else than GitHub builds and deploys it`, isOfCi)
-    if (isOne(TAKEN_FROM_MAIN, path)) return live(`it has ${path}, which others take straight from ${base}`, true)
+    if (isOne(HOST_FILES, path))
+      return live(`it has ${path}, by which something else than GitHub builds and deploys it`)
+    if (isOne(TAKEN_FROM_MAIN, path)) return live(`it has ${path}, which others take straight from ${base}`)
   }
 
   const asked = <T>(what: Promise<unknown>) => what.then((said) => said as T).catch(() => null)
@@ -189,7 +180,7 @@ export async function goesLive(
 
   const workflows: Workflow[] = []
   for (const path of files.tip.keys()) {
-    if (!WORKFLOW.test(path)) continue
+    if (!isWorkflow(path)) continue
     const text = await github.textAt(repo, path, tip).catch(() => null)
     const workflow = text === null ? null : readWorkflow(path, text)
     if (!workflow) return unknown(`it cannot read ${path}`)
@@ -206,5 +197,5 @@ export async function goesLive(
     })
     if (why) return unknown(why)
   }
-  return { why: null, publishes: false, workflows }
+  return { why: null, workflows }
 }

@@ -1838,10 +1838,17 @@ export const ciStillRuns = (names: string): string =>
 
 /** Before a merge for which Vecdo does not wait itself, like of a pull request that is not the task's own. */
 export const stillRuns = (number: number, repo: string, names: readonly string[]): string =>
-  `${andList([...names])} still ${names.length === 1 ? 'runs' : 'run'} on GitHub. Do the rest of your work first, wait until that has ended, like with gh pr checks ${number} --repo ${repo} --watch, and ask for the merge once more when it passed.`
+  `${names.length === 0 ? 'Some of its checks' : andList([...names])} still ${names.length === 1 ? 'runs' : 'run'} on GitHub. Do the rest of your work first, wait until that has ended, like with gh pr checks ${number} --repo ${repo} --watch, and ask for the merge once more when it passed.`
 
-export const notBegunYet = (number: number, repo: string): string =>
-  `GitHub does not show yet how the checks of its newest commit end. Do the rest of your work first, wait a few minutes until they have begun and ended, like with gh pr checks ${number} --repo ${repo} --watch, and ask for the merge once more when they passed.`
+/** The checks of a commit begin one after the other, so for a while nobody can tell whether all of them are there. */
+export const notBegunYet = (seconds: number): string =>
+  `GitHub may not show all checks of its newest commit yet. Do the rest of your work first, wait ${seconds} seconds in a command of its own, and then ask for exactly this merge once more, alone in its line.`
+
+/** What Vecdo's own look at the work of a task found and nobody has looked at again. `task`: another one than that of the agent. */
+export const solveFirst = (what: string, task: string | null): string =>
+  task === null
+    ? `${what} Solve that, commit and push it, and end your answer: Vecdo looks at it again then. Ask for the merge after that.`
+    : `${what} That has to be solved in ${task} first, and Vecdo looks at it again at the end of its answer. Ask for the merge after that.`
 
 export const ciDidNotRun = (names: string): string =>
   `${names} did not run on the newest commit of the pull request, like when its message skips it, so nothing on GitHub shows that it works. Push a new commit that lets it run.`

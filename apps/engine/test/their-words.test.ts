@@ -1487,6 +1487,8 @@ test('where the address of a pull request stands in what they answered, they mea
       words: { [BOT]: [word('Merge the one of Bakery? — Yes, merge it', NOW - HOUR, { seq: 1 })] },
     }
     expect(await mergedAfter(picked, named, { points: THEIRS })).toMatchObject(aboutBakery)
+    const typed = { [BOT]: [word('Merge the one of Bakery? — yes, merge it now', NOW - HOUR, { seq: 1 })] }
+    expect(await mergedAfter({ ...picked, words: typed }, named, { points: THEIRS })).toMatchObject(aboutBakery)
     // Their own words say more than what they answered, and a number alone may be that of Bakery.
     expect(await of(`${THESE} (Bakery)`, list, named)).toMatchObject(aboutBakery)
     expect(await of(THESE, 'Of Bakery PR #12 is green.', named)).toMatchObject(aboutBakery)
@@ -1509,6 +1511,7 @@ test('a list that an agent wrote a little before a short note may be what they m
   const own = { led: true, words: { [BOT]: wrote }, ...said(LIST, note) }
   const ofItself = await mergedAfter(own, null, { points: THEIRS })
   expect([ofItself.goes, ofItself.told?.before?.includes('PR #12 the report')]).toEqual([true, true])
+  expect(ofItself.told?.facts.join('\n')).toContain('the owner did not name pull request #12 themselves, and what they')
   // Too far back, or beside what they replied to, it is none that they mean, and what the last text names is that.
   const refused = { isAsked: false, why: NOT_NAMED(12) }
   expect(await mergedBy(wrote, said(LIST, note, note, note, note))).toMatchObject(refused)
