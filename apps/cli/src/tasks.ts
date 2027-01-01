@@ -9,6 +9,8 @@ import {
   type Effort,
   type Family,
   GOES_ON_SOON,
+  goesOnAt,
+  isOutOfSight,
   newTaskModel,
   newTaskStart,
   type Project,
@@ -63,6 +65,12 @@ export async function listTasks(client: EngineClient): Promise<Task[]> {
     return chat ? [{ workspace, chat }] : []
   })
 }
+
+/**
+ * Those of them that the lists show, as in the app: a task that the user hid is left out until it needs them for something
+ * new (`isOutOfSight`). It is there all the same, so what goes on with everything goes on with it too.
+ */
+export const inSight = (tasks: Task[]): Task[] => tasks.filter(({ workspace, chat }) => !isOutOfSight(workspace, chat))
 
 /** How a task stands in words, as the app shows it by a mark (`stateOf`), and what is left of it in one line. */
 export function standsNow(chat: Chat): { is: string; left: string | null } {
@@ -207,8 +215,12 @@ export async function resumeTasks(
   // Not without a yes to what costs money: the others go on.
   if (withKeys.length > 0) answer = await client.request('pause.resume', { id, chatIds, keys: false, offline: true })
   const lines: string[] = []
-  if (answer.resumed.length > 0)
-    lines.push(`Going on: ${answer.resumed.map((chatId) => name(chatId, chatId)).join(', ')}.`)
+  const { waits = [], workOn = [] } = answer
+  // One whose agent still ended a step works on, and one that waits, like for the reset of a limit, does not work yet.
+  const going = [...workOn, ...answer.resumed].filter((id) => !waits.some(({ chatId }) => chatId === id))
+  if (going.length > 0) lines.push(`Going on: ${going.map((chatId) => name(chatId, chatId)).join(', ')}.`)
+  for (const { chatId, title, why, until } of waits)
+    lines.push(`${name(chatId, title)} goes on later: ${why}.${until ? ` ${goesOnAt(until)}` : ''}`)
   for (const { chatId, title, why } of answer.failed) lines.push(`${name(chatId, title)} could not go on: ${why}`)
   if (withKeys.length > 0) {
     const tasks = withKeys.map(({ chatId, title, account }) => `${name(chatId, title)} (${account})`)

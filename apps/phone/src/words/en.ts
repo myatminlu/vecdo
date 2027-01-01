@@ -72,6 +72,7 @@ export const en = {
     today: 'done today',
     doneToday: 'Done today',
     add: 'New',
+    madeUp: 'Made-up tasks. No Mac is connected yet.',
   },
 
   stop: {

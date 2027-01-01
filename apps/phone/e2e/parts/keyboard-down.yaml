@@ -1,0 +1,8 @@
+# On Android the first "back" only takes the keyboard away. A sheet of the iPhone closes with it.
+appId: dev.vecdo.phone
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard

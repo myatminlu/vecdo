@@ -7,6 +7,8 @@ name: An address that an agent wrote opens only after a question
 - scrollUntilVisible:
     element: https://example.com
     timeout: 20000
+    # Not behind what the user writes in.
+    centerElement: true
 # Where the address begins, because the text goes on over the whole width.
 - tapOn:
     text: https://example.com

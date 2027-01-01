@@ -100,8 +100,9 @@ export class Drawer {
       return { ideas, unopened }
     })
   }
-  file(idea: string, file: string): Promise<string> {
-    return this.#next(() => this.#safe.give(fileOf(idea, file)))
+  /** Opens a file. `shows` puts it before the user in the same moment, because what nobody sees is thrown away (`tidy`). */
+  file(idea: string, file: string, shows: (uri: string) => void): Promise<void> {
+    return this.#next(async () => shows(await this.#safe.give(fileOf(idea, file))))
   }
   /** Leaves no open copy of a file but of those that are shown when it comes to it, so after each was kept that has to be. */
   tidy(shown: () => readonly string[]): Promise<void> {
@@ -121,18 +122,21 @@ export class Drawer {
     return this.#next(async () => this.#remove(id))
   }
 
-  /** What the user began to write at a place. A file that does not open is not worth to lose the words for. */
-  begun(place: string): Promise<Unsent | null> {
+  /**
+   * What the user began to write at a place. A file that does not open is not worth to lose the words for. `shows`: as for
+   * `file`.
+   */
+  begun(place: string, shows: (begun: Unsent | null) => void): Promise<void> {
     const name = `${BEGUN}${place}`
     return this.#next(async () => {
-      if (!this.#safe.names().includes(name)) return null
+      if (!this.#safe.names().includes(name)) return shows(null)
       const { text, files }: Unsent = JSON.parse(await this.#safe.read(name))
       const opened: Attached[] = []
       for (const file of files) {
         const uri = await this.#safe.give(fileOf(name, file.id)).catch(() => null)
         if (uri !== null) opened.push({ ...file, uri })
       }
-      return { text, files: opened }
+      shows({ text, files: opened })
     })
   }
   begin(place: string, { text, files }: Unsent): Promise<void> {

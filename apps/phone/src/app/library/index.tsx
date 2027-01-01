@@ -31,12 +31,21 @@ function Tile({ sign, name, n, to }: { sign: SignName; name: string; n: number; 
   )
 }
 
-function Row({ sign, name, side, to }: { sign: SignName; name: string; side?: string; to: Href }) {
+interface RowProps {
+  sign: SignName
+  name: string
+  side?: string
+  to: Href
+  testID?: string
+}
+
+function Row({ sign, name, side, to, testID }: RowProps) {
   const look = useLook()
   const router = useRouter()
   return (
     <Tap
       onPress={() => router.navigate(to)}
+      testID={testID}
       style={{
         flexDirection: 'row',
         alignItems: 'center',
@@ -80,7 +89,7 @@ export default function Library() {
       <Card style={{ paddingVertical: 4 }}>
         <Row sign="mac" name={t.mac.title} side={t.mac.demo} to="/mac" />
         <Line from={50} />
-        <Row sign="settings" name={library.settings} to="/settings" />
+        <Row sign="settings" name={library.settings} to="/settings" testID="settings" />
       </Card>
     </Page>
   )

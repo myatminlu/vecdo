@@ -53,7 +53,11 @@ public class ThisPhoneModule: Module {
       self.cover?.removeFromSuperview()
       self.cover = nil
     }
-    AsyncFunction("closeQuestions") { self.closeQuestions() }.runOnQueue(.main)
+    AsyncFunction("closeQuestions") {
+      self.closeQuestions()
+      // React Native closes the keyboard only of its own fields, and not of the search in a bar.
+      self.windows.forEach { $0.endEditing(true) }
+    }.runOnQueue(.main)
 
     // The system moves a page to the cursor only as somebody writes, and not when the keyboard or a button comes over it.
     AsyncFunction("showCursor") { self.showCursor() }.runOnQueue(.main)

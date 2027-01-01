@@ -12,6 +12,8 @@ import { createPortal } from 'react-dom'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconSearch from '../assets/icon-search-14.svg'
+import { useKeysBack } from '../composer/cursor.ts'
+import { composing } from '../composer/MessageEditor.tsx'
 import styles from './Menu.module.css'
 import { Icon } from './parts.tsx'
 import { usePlacement, useSidePlacement } from './placement.ts'
@@ -31,6 +33,8 @@ export interface MenuRow {
   under?: string
   /** Quiet, on the right, like the branch of a repository, "No git", or what a row that opens a menu is set to now. */
   detail?: string
+  /** All that it stands for, like every word of an idea, in which the search looks for each of its words too. */
+  finds?: string
   selected?: boolean
   /** A row that is turned on and off, like one of several choices: the menu stays open after it. */
   toggles?: boolean
@@ -82,6 +86,16 @@ const HOVER_MS = 120
 /** In the place of the row that is lit: the first that the search found, whatever comes and goes meanwhile. */
 const FOUND = -2
 
+/** The same letters however they were typed: a Burmese keyboard may write the signs of one in another order. */
+const plain = (text: string) => text.normalize('NFC').toLowerCase()
+
+function isFound({ name, under, finds }: MenuRow, wanted: string): boolean {
+  if (plain(`${name}\n${under ?? ''}`).includes(wanted)) return true
+  if (finds === undefined) return false
+  const all = plain(finds)
+  return wanted.split(/\s+/).every((word) => all.includes(word))
+}
+
 /**
  * What Enter means after a search: the first row that it found, or else one under them that can be done instead, like
  * "Add a folder…". Never one above them that always stays, like "All projects", which nobody searched for.
@@ -107,6 +121,7 @@ export function Menu({
   search,
   sections,
   width,
+  fits = false,
   searchEnd,
   status,
   pinLast = false,
@@ -121,6 +136,8 @@ export function Menu({
   sections: MenuSection[]
   /** 300 when not given, like the menus of folders and branches. */
   width?: number
+  /** At least `width`, and wider where the name of a row needs it, like "Change account of 24 tasks…". */
+  fits?: boolean
   /** At the end of the search field, like Sync in the menu of branches. */
   searchEnd?: ReactNode
   /** Between the search field and the rows, like the line of Sync in the menu of branches. */
@@ -129,9 +146,13 @@ export function Menu({
   pinLast?: boolean
   /** Its button is in a dialog, over which it opens. */
   overDialog?: boolean
-  /** `keys`: with Escape, after which the keys belong to the button that opened it again. */
+  /**
+   * `keys`: with a key, Escape or the one that chose a row, unless what that row did took the keyboard elsewhere. The
+   * keys then belong to the button that opened it again.
+   */
   onClose: (by?: 'keys') => void
 }) {
+  useKeysBack()
   const menu = useRef<HTMLDivElement>(null)
   const sideBox = useRef<HTMLDivElement>(null)
   /**
@@ -182,6 +203,7 @@ export function Menu({
         box={menu}
         place={overDialog ? { ...placement, style: { ...placement.style, zIndex: 21 } } : placement}
         width={width}
+        fits={fits}
         search={search}
         searchEnd={searchEnd}
         status={status}
@@ -236,7 +258,7 @@ function Side({
   keys: boolean
   onEnter: () => void
   onBack: () => void
-  onClose: () => void
+  onClose: (by?: 'keys') => void
 }) {
   const place = useSidePlacement(beside, opener, box)
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when it opens
@@ -265,6 +287,7 @@ function Panel({
   box,
   place,
   width,
+  fits = false,
   search,
   searchEnd,
   status,
@@ -284,6 +307,7 @@ function Panel({
   box: RefObject<HTMLDivElement | null>
   place: { style: CSSProperties; 'data-popup'?: string }
   width?: number
+  fits?: boolean
   search?: string
   searchEnd?: ReactNode
   status?: ReactNode
@@ -302,7 +326,7 @@ function Panel({
   /** Back to the menu it is beside, with the left arrow. */
   onBack?: () => void
   onEscape: () => void
-  onClose: () => void
+  onClose: (by?: 'keys') => void
 }) {
   const [words, setWords] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -321,14 +345,11 @@ function Panel({
     if (search === undefined && autoFocus && !onBack) box.current?.focus()
   }, [])
 
-  const wanted = words.trim().toLowerCase()
+  const wanted = plain(words.trim())
   const shown = sections
     .map((section) => ({
       ...section,
-      rows:
-        section.searched && wanted
-          ? section.rows.filter((r) => `${r.name}\n${r.under ?? ''}`.toLowerCase().includes(wanted))
-          : section.rows,
+      rows: section.searched && wanted ? section.rows.filter((row) => isFound(row, wanted)) : section.rows,
     }))
     .filter((section) => section.rows.length > 0 || (section.note && !wanted))
   const nothing = wanted !== '' && !shown.some((section) => section.searched && section.rows.length > 0)
@@ -344,7 +365,8 @@ function Panel({
     if (!row || row.disabled) return
     if (row.opens) return onOpen?.(row.key, keys)
     row.onPick?.()
-    if (!row.toggles && !row.stays) return onClose()
+    if (!row.toggles && !row.stays)
+      return onClose(!pointed && box.current?.contains(document.activeElement) ? 'keys' : undefined)
     if (!row.toggles) return
     // What is typed next is a new search, so that several things are found one after the other. A row that was reached
     // with Tab keeps the keys: in Chromium, "select" would take them too.
@@ -361,7 +383,9 @@ function Panel({
     return -1
   }
 
-  const keys = (event: KeyboardEvent) => {
+  const keys = (event: KeyboardEvent<HTMLElement>) => {
+    // Enter then ends the word that is being written in the search, like one in Burmese, and picks nothing.
+    if (composing(event)) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (rows.length === 0) return
@@ -470,9 +494,9 @@ function Panel({
   return (
     <div
       ref={box}
-      className={styles.menu}
+      className={`${styles.menu} ${fits ? styles.fits : ''}`}
       {...place}
-      style={{ ...place.style, width }}
+      style={{ ...place.style, [fits ? 'minWidth' : 'width']: width }}
       role="menu"
       aria-activedescendant={search === undefined && at >= 0 ? rowId(at) : undefined}
       tabIndex={-1}

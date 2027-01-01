@@ -293,14 +293,15 @@ test('what only git has of a folder keeps it: stashes of its own, a rebase, comm
   mkdirSync(join(own, 'modules', 'library'), { recursive: true })
   expect(await why(rebase.workspace)).toBe('It has submodules')
 
-  // A repository that was cloned into it, of which the main branch only names a commit: git says nothing of its files.
+  // A repository that was cloned into it, of which the main branch only names a commit: git says nothing of its files. So
+  // the user reads which one it is.
   const nested = await finished('Nested', projectId)
   const library = join(nested.workspace.path, 'vendor', 'library')
   git(repository, 'clone', '--quiet', repository, library)
   merged(nested.workspace, 'uses.txt')
   write(join(library, 'fix.txt'), 'Nobody has this\n')
   expect(git(nested.workspace.path, '-c', 'diff.ignoreSubmodules=dirty', 'status', '--porcelain')).toBe('')
-  expect(await why(nested.workspace)).toBe('It has submodules')
+  expect(await why(nested.workspace)).toBe('Only its folder has vendor/library/')
 
   // What git keeps for each worktree by itself: a lock, a ref, and the log of what was done in it.
   const marked = await finished('Marked', projectId)

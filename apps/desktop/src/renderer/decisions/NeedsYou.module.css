@@ -1,0 +1,406 @@
+/*
+ * What needs the user, all on one page: a group for what waits for them and one for what goes on by itself. Each task has
+ * its name, what its agent said in two lines, and under it the cards of its chat, as wide as they are there.
+ */
+.list {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  padding-top: 6px;
+  outline: none;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 14px;
+  outline: none;
+}
+
+.groupHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 28px;
+  padding: 0 2px 8px;
+}
+
+.groupName {
+  composes: uiStrong main from "../type.module.css";
+  margin: 0;
+}
+
+.count {
+  composes: ui quiet from "../type.module.css";
+  font-variant-numeric: tabular-nums;
+}
+
+/* Around a button that hears only a press that is meant for it (`useMeant`). */
+.meant {
+  display: flex;
+}
+
+/* Like "Go on now" in a card, for all of the group. */
+.goOn {
+  composes: meta main from "../type.module.css";
+  margin-left: 4px;
+  padding: 3px 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/*
+ * At the end of the line of the first group, over the times and "Put away" of the tasks. That line leaves it room, and
+ * takes two where both do not fit.
+ */
+.filter {
+  position: relative;
+  z-index: 1;
+  align-self: flex-end;
+  display: flex;
+  max-width: 45cqw;
+  height: 28px;
+  margin-bottom: -28px;
+}
+
+.filter + .group > .groupHead {
+  min-height: 36px;
+  padding-right: calc(45cqw + 8px);
+}
+
+/* A task: a line above it tells it from the one before. */
+.task {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 2px 18px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 28px;
+}
+
+.name {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  margin: 0;
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.title {
+  composes: uiStrong main cut from "../type.module.css";
+  margin-left: -6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 0 1 auto;
+  max-width: 30%;
+  padding-block: 4px;
+}
+
+.time {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.quietButton {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.quietButton:disabled,
+.goOn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* What it said and its cards stand under its name, after the mark. */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 22px;
+}
+
+/* In a chat a card has room around it, which the gap gives here. */
+.body > section {
+  margin-block: 0;
+}
+
+.said {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.first {
+  composes: reading soft from "../type.module.css";
+  display: -webkit-box;
+  margin: 0;
+  padding-bottom: 2px;
+  overflow: hidden;
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.moreSaid {
+  composes: meta quiet from "../type.module.css";
+  align-self: flex-start;
+  padding: 1px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.moreSaid:hover {
+  color: var(--text-main);
+}
+
+/* What it needs, where only its chat can give it. */
+.need {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.needWords {
+  composes: reading soft from "../type.module.css";
+  flex: 1 1 260px;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
+  overflow-wrap: anywhere;
+}
+
+/* One that goes on by itself: each question with the answer that it goes on with, and when. */
+.goes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 2px 16px;
+}
+
+.went {
+  flex: 1 1 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+}
+
+.one {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.asked {
+  composes: ui soft from "../type.module.css";
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.goes > .asked {
+  flex: 1 1 340px;
+  padding: 4px 0;
+}
+
+.answer {
+  composes: uiMedium main from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.when {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+}
+
+.whenWords {
+  composes: ui quiet from "../type.module.css";
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* What does not need them any more, where its cards stood. */
+.answered {
+  border-top: 1px solid var(--line-soft);
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+:root[data-motion="less"] .answered {
+  animation: none;
+}
+
+/* With what they picked there and did not send. */
+.answered > .body {
+  margin: 0 2px;
+  padding-bottom: 14px;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px 2px;
+}
+
+.lineTitle {
+  composes: ui soft cut from "../type.module.css";
+  flex: 0 1 auto;
+  margin-left: -6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.since {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1 1 0;
+  min-width: 72px;
+  padding-block: 4px;
+}
+
+.showMore {
+  composes: ui soft from "../type.module.css";
+  align-self: flex-start;
+  height: 28px;
+  margin-top: 4px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 14px;
+  background: var(--bg-control);
+  cursor: pointer;
+}
+
+.showMore:hover {
+  color: var(--text-main);
+}
+
+.over {
+  composes: ui quiet from "../type.module.css";
+  margin: 0;
+  padding-inline: 2px;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  min-width: 0;
+  margin: 0;
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * Over the end of the page once several cards only wait for Send, above where the page fades out, and as wide as its words.
+ */
+.together {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 14px;
+  max-width: 100%;
+  padding: 7px 8px 7px 16px;
+  border: 1px solid var(--line-card);
+  border-radius: 13px;
+  background: var(--bg-raised);
+  box-shadow: 0 6px 16px rgb(0 0 0 / calc(0.4 * var(--shadow)));
+  animation: vecdo-rise var(--motion-fast) var(--ease-out);
+}
+
+:root[data-motion="less"] .together {
+  animation: none;
+}
+
+.togetherWords {
+  composes: ui main from "../type.module.css";
+  min-width: 0;
+}
+
+.title:hover,
+.lineTitle:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.title:focus-visible,
+.lineTitle:focus-visible,
+.goOn:focus-visible,
+.quietButton:focus-visible,
+.moreSaid:focus-visible,
+.showMore:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+.quietButton:hover:enabled {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.goOn:hover:enabled {
+  background: var(--line-card);
+}
+
+/* Narrow: the cards have all of the width, and the name of a task has the room of its project, which its tooltip says. */
+@container (width < 560px) {
+  .body {
+    padding-left: 0;
+  }
+
+  .head .project,
+  .line .project {
+    display: none;
+  }
+}

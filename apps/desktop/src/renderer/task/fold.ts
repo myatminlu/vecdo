@@ -2,7 +2,8 @@ import { useSyncExternalStore } from 'react'
 
 // The card of a decision folded while the user reads, as the owner chose on 2026-12-10: in its place a bar of one line
 // with the question, which opens it again. Folding never answers or skips a decision, and what the user picked or typed
-// in the card stays. It opens on a click, with ⌘L, or when a new decision comes, never because the chat moved.
+// in the card stays. It opens on a click, with ⌘L, or when a new decision comes, never because the chat moved. While the
+// user writes in the message box a new one comes folded, so that the box stays under it (box-stays.ts).
 
 /** By chat: the decisions that waited when the user folded its card. */
 export type Folds = ReadonlyMap<string, readonly string[]>

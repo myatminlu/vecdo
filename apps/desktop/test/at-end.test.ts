@@ -2,7 +2,7 @@
 import { act, createElement, type RefObject, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
-import { showOpened, useStaysAtEnd } from '../src/renderer/task/at-end.ts'
+import { openInPlace, useStaysAtEnd } from '../src/renderer/task/at-end.ts'
 
 /** What looks at the height of the box. In the app it does so once a frame, after the scrolls were told. */
 let look: () => void = () => {}
@@ -80,23 +80,27 @@ test('A scroll that is told with another height is not one of the user, so the c
   expect(byUser()).toBe(true)
 })
 
-/** Something that was opened in a chat that shows 600 px, from 50 px under the top of the window. How far the chat moved. */
-function opening([top, height]: [number, number], among?: [number, number]) {
+/**
+ * A line of 30 px in a box that shows 600 px, from 50 px under the top of the window, and `height` of it with what the
+ * press opens. How far the box moved.
+ */
+function opening([top, height]: [number, number], open = true) {
   const box = document.body.appendChild(document.createElement('div'))
   const told = vi.fn()
   box.style.overflowY = 'auto'
   box.scrollTop = 5000
   box.addEventListener('scroll', told)
-  const at = (parent: HTMLElement, top: number, height: number) => {
-    const one = parent.appendChild(document.createElement('div'))
-    one.getBoundingClientRect = () => ({ top, bottom: top + height, height }) as DOMRect
-    return one
-  }
   box.getBoundingClientRect = () => ({ top: 50, bottom: 650, height: 600 }) as DOMRect
-  const all = among && at(box, ...among)
-  showOpened(at(all ?? box, top, height), all)
-  // It is told where it is once, moved or not: else it goes on to its end, which it showed before.
-  expect(told).toHaveBeenCalledTimes(1)
+  const whole = box.appendChild(document.createElement('div')).appendChild(document.createElement('section'))
+  let now = open ? 30 : height
+  whole.getBoundingClientRect = () => ({ top, bottom: top + now, height: now }) as DOMRect
+  const change = vi.fn((is: boolean) => {
+    now = is ? height : 30
+  })
+  openInPlace(whole, open, change)
+  expect(change).toHaveBeenCalledExactlyOnceWith(open)
+  // It is told where it is once, moved or not: else a chat goes on to its end, which it showed before.
+  expect(told).toHaveBeenCalledTimes(open ? 1 : 0)
   return box.scrollTop - 5000
 }
 
@@ -106,17 +110,21 @@ test('What was opened shows whole where there is room for it, and what the user 
   expect(opening([60, 300])).toBe(-30)
 })
 
-test('What is higher than the chat shows from its beginning, also when it reaches over both of its edges', () => {
+test('What is higher than the box shows from its beginning, also when it reaches over both of its edges', () => {
   expect(opening([500, 900])).toBe(410)
   expect(opening([60, 900])).toBe(-30)
 })
 
-test('What it stands among shows too, where there is room for all of that', () => {
-  expect(opening([300, 100], [200, 450])).toBe(40)
-  expect(opening([300, 100], [200, 900])).toBe(0)
+test('What is folded moves nothing: its line stays under the pointer', () => {
+  expect(opening([500, 300], false)).toBe(0)
+  expect(opening([60, 900], false)).toBe(0)
 })
 
-test('Where nothing scrolls, nothing is asked for', () => {
+test('Where nothing scrolls it only opens', () => {
   const alone = document.body.appendChild(document.createElement('div'))
-  expect(() => showOpened(alone)).not.toThrow()
+  for (const whole of [alone, null]) {
+    const change = vi.fn()
+    openInPlace(whole, true, change)
+    expect(change).toHaveBeenCalledExactlyOnceWith(true)
+  }
 })

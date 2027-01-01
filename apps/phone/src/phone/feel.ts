@@ -12,7 +12,7 @@ const ANDROID = process.env.EXPO_OS === 'android'
 export function feel(what: 'pick' | 'done' | 'stop'): void {
   const felt = ANDROID
     ? performAndroidHapticsAsync(
-        { pick: AndroidHaptics.Segment_Tick, done: AndroidHaptics.Confirm, stop: AndroidHaptics.Reject }[what],
+        { pick: AndroidHaptics.Clock_Tick, done: AndroidHaptics.Confirm, stop: AndroidHaptics.Reject }[what],
       )
     : what === 'pick'
       ? selectionAsync()

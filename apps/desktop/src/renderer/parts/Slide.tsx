@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import styles from './Slide.module.css'
 
 /** How long a panel takes to slide in or out, like `--motion` of the styles. */
@@ -29,6 +29,12 @@ export function Slide({
 }) {
   const [there, setThere] = useState(open)
   const [shown, setShown] = useState(open)
+  const box = useRef<HTMLDivElement>(null)
+  // On its way out it takes no keys: what is typed then would still go into it, like into a shell.
+  useLayoutEffect(() => {
+    const has = document.activeElement
+    if (!open && has instanceof HTMLElement && box.current?.contains(has)) has.blur()
+  }, [open])
   useEffect(() => {
     if (open) {
       setThere(true)
@@ -49,6 +55,7 @@ export function Slide({
   if (!there) return null
   return (
     <div
+      ref={box}
       className={styles.slide}
       data-side={side}
       data-shown={shown || undefined}

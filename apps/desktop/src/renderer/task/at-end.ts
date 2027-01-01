@@ -1,4 +1,5 @@
 import { type RefCallback, type RefObject, useCallback, useRef } from 'react'
+import { flushSync } from 'react-dom'
 
 /**
  * Keeps a chat that shows its end there, also when its box gets lower or higher because of what stands under it, like a
@@ -33,25 +34,25 @@ export function useStaysAtEnd(
   return { box, byUser }
 }
 
-/** So far from the edges of a chat, where it fades out, what was opened in it comes to rest. */
+/** So far from the edges of a box, where it fades out, what was opened in it comes to rest. */
 const EDGE_PX = 40
 
 /**
- * Shows what the user just opened in a chat: all that it stands `among` where there is room for that, and else it, from
- * its beginning. What they see moves no further than that needs. The chat is told where it is now also when nothing moved:
- * it may have shown its end, and would go on to the end of what was opened.
+ * Opens or folds what stands behind a line, and shows what was opened: at the end of its box it would be under the edge of
+ * that, as if the press had done nothing. `whole`: the line with what it opens. All of that comes into sight where there is
+ * room for it, and else its beginning, and what the user sees moves no further than that needs. A chat is told where it is
+ * now also when nothing moved: it may have shown its end, and would go on to the end of what was opened.
  */
-export function showOpened(opened: HTMLElement, among: HTMLElement = opened): void {
-  let box = opened.parentElement
+export function openInPlace(whole: HTMLElement | null, open: boolean, change: (open: boolean) => void): void {
+  flushSync(() => change(open))
+  let box = open ? (whole?.parentElement ?? null) : null
   while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement
-  if (!box) return
+  if (!box || !whole) return
   const view = box.getBoundingClientRect()
-  const room = view.height - 2 * EDGE_PX
-  const all = among.getBoundingClientRect()
-  const { top, bottom, height } = all.height <= room ? all : opened.getBoundingClientRect()
+  const { top, bottom, height } = whole.getBoundingClientRect()
   const above = top - (view.top + EDGE_PX)
   const below = bottom - (view.bottom - EDGE_PX)
-  if (height > room || above < 0) box.scrollTop += above
+  if (height > view.height - 2 * EDGE_PX || above < 0) box.scrollTop += above
   else if (below > 0) box.scrollTop += below
   box.dispatchEvent(new Event('scroll'))
 }

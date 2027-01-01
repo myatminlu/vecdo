@@ -64,6 +64,8 @@ function setup({
   tags = {} as Record<string, string>,
   /** What they wrote in this turn, and what the check says of it. */
   written = [] as string[],
+  /** What they write on their phone in it, after that. */
+  onPhone = [] as string[],
   check = 'yes' as 'yes' | 'no' | 'unsure',
   meanwhile = () => {},
   /** What they keep for themselves. */
@@ -100,10 +102,12 @@ function setup({
     waitedAt: () => false,
     wroteBefore: () => [],
     eventsOf: () =>
-      written.map((text, n) => ({
-        ...{ at: NOW - 60_000 + n, seq: n + 1 },
-        event: { type: 'message.added', id: `w${n}`, text },
-      })),
+      [...written.map((text) => ({ text })), ...onPhone.map((text) => ({ text, fromPhone: 'Pixel' }))].map(
+        (said, n) => ({
+          ...{ at: NOW - 60_000 + n, seq: n + 1 },
+          event: { type: 'message.added', id: `w${n}`, ...said },
+        }),
+      ),
     getPulls: () => ({ list: [], others: [] }),
     listLeftOut: () => [],
     passedByWords: () => [],
@@ -121,7 +125,11 @@ function setup({
       return Object.keys(tags).map((tag) => `refs/tags/${tag}`)
     }),
   }
-  const orders = vi.fn(async (_turn: unknown, told: { words: { id: string; text: string; own: string }[] }) => {
+  interface Told {
+    words: { id: string; text: string; own: string }[]
+    heard: { at: number; text: string }[]
+  }
+  const orders = vi.fn(async (_turn: unknown, told: Told) => {
     meanwhile()
     return { says: check, why: 'So.', from: check === 'yes' ? (told.words.at(-1)?.id ?? null) : null }
   })
@@ -380,6 +388,34 @@ test('it begins only with words that they wrote to the bot in this turn, once th
   // The bot may end it whenever.
   expect(begins.standing.end()).toContain('The order is over.')
   expect(begins.standing.now()).toBeNull()
+})
+
+test('no order to finish everything is given on a phone, however plain, and a no from there reaches the check', async () => {
+  for (const text of [ALL, 'Do all that is needed until it is finished.', 'yes, I order it', 'အကုန် merge လုပ်']) {
+    const phone = setup({ order: null, onPhone: [text] })
+    await expect(phone.standing.give(phone.turn), text).rejects.toThrow('what they write on their phone is none')
+    expect(phone.orders).not.toHaveBeenCalled()
+    expect(phone.state.bot.order).toBeNull()
+    // Beside something else in the app it is only heard, and a yes for it is none.
+    const beside = setup({ order: null, written: ['How far is it?'], onPhone: [text] })
+    beside.orders.mockResolvedValue({ says: 'yes', why: 'They order it.', from: 'w1' })
+    await expect(beside.standing.give(beside.turn), text).rejects.toThrow('does not find in what the owner wrote')
+    expect(beside.orders.mock.calls[0]?.[1]).toMatchObject({
+      ...{ words: [{ id: 'w0', text: 'How far is it?' }], heard: [{ text, onPhone: true }] },
+    })
+    expect(beside.state.bot.order).toBeNull()
+  }
+  // The order of the app with a no from the phone after it: the check has both.
+  const both = setup({ order: null, written: [ALL], onPhone: ['No, wait until I am back.'], check: 'no' })
+  await expect(both.standing.give(both.turn)).rejects.toThrow('does not find in what the owner wrote')
+  expect(both.orders.mock.calls[0]?.[1].heard).toEqual([
+    { at: expect.any(Number), text: 'No, wait until I am back.', onPhone: true },
+  ])
+  // And one that comes while it looks.
+  const onPhone: string[] = []
+  const late = setup({ order: null, written: [ALL], onPhone, meanwhile: () => void onPhone.push('No, wait.') })
+  await expect(late.standing.give(late.turn)).rejects.toThrow('wrote or changed something while Vecdo looked at it')
+  expect(late.state.bot.order).toBeNull()
 })
 
 test('what takes data away is no part of it: no revert brings that back', async () => {

@@ -9,6 +9,12 @@ const SAME_PX = 2
 /** Where nothing is drawn, like in most tests, what is there is seen at once, and nothing moves by itself. */
 const draws = () => 'elementFromPoint' in document
 
+/**
+ * The second half of a double click: the first half took a row away, and the one that came into its place is not meant. That
+ * is the least to look at where a press takes a row away. `useMeant` looks at more.
+ */
+export const isSecondHalf = (event: { detail: number }): boolean => event.detail > 1
+
 /** Where a button stands, what of it is in sight, and since when the user sees it so. */
 interface Place {
   sides: number[]
@@ -20,12 +26,14 @@ const buttonOf = (target: EventTarget | null): Element | null =>
   target instanceof Element ? target.closest('button') : null
 
 function placeOf(button: Element): Omit<Place, 'since'> {
-  const { left, top, width, height } = button.getBoundingClientRect()
+  // One that shows only while the pointer is on its row comes with the pointer. What the user saw there before is the row.
+  const stands = button.closest('[data-stands]') ?? button
+  const { left, top, width, height } = stands.getBoundingClientRect()
   // Something can cover only a part of it, and a part can be outside the window, where nothing is.
   const seen = [0.25, 0.75].flatMap((across) =>
     [0.25, 0.75].map((down) => {
       const point = [left + width * across, top + height * down] as const
-      return !draws() || buttonOf(document.elementFromPoint(...point)) === button ? '+' : '-'
+      return !draws() || stands.contains(document.elementFromPoint(...point)) ? '+' : '-'
     }),
   )
   return { sides: [left, top, left + width, top + height], seen: seen.join('') }
@@ -37,8 +45,9 @@ function placeOf(button: Element): Omit<Place, 'since'> {
  * it: an earlier one was meant for what the user saw there before. That is so however it came there: because the list
  * changed, because something over the list grew or went, or because a card or a page that covered it is gone. And it is
  * so wherever the pointer was meanwhile, which a window is not always told. A button that only shows something, like the
- * task of a row, says so with `data-shows`: whoever scrolls to it need not wait. Gives the ref for that part. `key`: what
- * its buttons are about, where that can change while they stay in their place.
+ * task of a row, says so with `data-shows`: whoever scrolls to it need not wait. A row whose buttons show only while the
+ * pointer is on it says so with `data-stands`: then it is the row that has to stand still. Gives the ref for that part.
+ * `key`: what its buttons are about, where that can change while they stay in their place.
  */
 export function useMeant(key: string): RefCallback<HTMLElement> {
   /** Since when the user sees what the buttons are about. */

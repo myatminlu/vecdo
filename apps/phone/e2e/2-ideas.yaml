@@ -25,7 +25,7 @@ name: An idea is written down at once, is changed in its place, and outlives the
 # It goes where the finger was, in the middle of the words.
 - inputText: " and the bag"
 - takeScreenshot: 2-idea
-- hideKeyboard
+- runFlow: parts/keyboard-down.yaml
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible: .*and the bag.*
@@ -51,7 +51,10 @@ name: An idea is written down at once, is changed in its place, and outlives the
 - takeScreenshot: 2-idea-again
 # What was an idea for a moment waits in the sheet for something new as well, whatever it became after that.
 - runFlow: parts/back.yaml
-- tapOn: Home
+# A phone with three buttons has a Home of its own, which is not beside the Board.
+- tapOn:
+    text: Home
+    leftOf: Board
 - tapOn: New
 - extendedWaitUntil:
     visible:
@@ -61,7 +64,7 @@ name: An idea is written down at once, is changed in its place, and outlives the
 - inputText: A card for a gift
 - tapOn: Task
 - takeScreenshot: 2-new
-- hideKeyboard
+- runFlow: parts/keyboard-down.yaml
 - runFlow: parts/back.yaml
 - tapOn: New
 - extendedWaitUntil:

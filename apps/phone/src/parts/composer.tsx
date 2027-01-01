@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { Alert, ScrollView, View } from 'react-native'
+import { ScrollView, View } from 'react-native'
 import { type FilesChange, setFiles, setUnsent, useUnsent } from '@/data/drafts'
 import type { Attached } from '@/data/world'
+import { tell } from '@/lock/question'
 import { BAR } from '@/look/bar-icons'
 import { SIDE, TOUCH, useLook } from '@/look/look'
 import { feel } from '@/phone/feel'
@@ -31,9 +32,9 @@ export function AddFiles({ files, onFiles }: FilesProps) {
       const why: string[] = []
       if (tooLarge.length > 0) why.push(t.files.tooLarge(tooLarge.join(', ')))
       if (tooMany > 0) why.push(t.files.tooMany(MOST_FILES))
-      if (why.length > 0) Alert.alert(t.files.notAll, why.join('\n\n'))
+      if (why.length > 0) tell(t.files.notAll, why.join('\n\n'))
     } catch {
-      Alert.alert(t.files.failed, t.files.failedWhy)
+      tell(t.files.failed, t.files.failedWhy)
     }
   }
   return (
@@ -72,7 +73,7 @@ export function Files({ files, onFiles }: FilesProps) {
     >
       {files.map((file) => (
         <View key={file.id}>
-          <File file={file} size={64} />
+          <File wide file={file} size={64} />
           <Tap
             onPress={() => onFiles((before) => before.filter(({ id }) => id !== file.id))}
             hitSlop={12}
@@ -100,18 +101,34 @@ interface ComposerProps {
   /** Short words for who does not want to write. */
   quick?: readonly string[]
   off?: boolean
+  /** Hears when the user begins to write, and when they stop. */
+  onWrites?: (writes: boolean) => void
   input?: FieldProps['input']
   testID?: string
 }
 
 /** Where the user writes a message, with what goes along. */
-export function Composer({ place, hint, onSend, sends, quick = [], off = false, input, testID }: ComposerProps) {
+export function Composer({
+  place,
+  hint,
+  onSend,
+  sends,
+  quick = [],
+  off = false,
+  onWrites,
+  input,
+  testID,
+}: ComposerProps) {
   const look = useLook()
   const t = useWords()
   const { text, files } = useUnsent(place)
   const onFiles = (change: FilesChange) => setFiles(place, change)
   const [writes, setWrites] = useState(false)
   const ready = !off && (text.trim() !== '' || files.length > 0)
+  const writing = (now: boolean) => {
+    setWrites(now)
+    onWrites?.(now)
+  }
   const send = (words: string) => {
     feel('done')
     setUnsent(place, { text: '', files: [] })
@@ -135,8 +152,8 @@ export function Composer({ place, hint, onSend, sends, quick = [], off = false, 
               text={text}
               onText={(words) => setUnsent(place, { text: words })}
               hint={hint}
-              onFocus={() => setWrites(true)}
-              onBlur={() => setWrites(false)}
+              onFocus={() => writing(true)}
+              onBlur={() => writing(false)}
               editable={!off}
               multiline
               size="text"

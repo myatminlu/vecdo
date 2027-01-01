@@ -418,6 +418,7 @@ export class Hub {
       const { name: tool, annotations } = found.tool
       const deletes = annotations?.destructiveHint
       const permission = await this.#decisions.allowTool(caller.turn, `Use ${tool} of ${found.server}`, detail, trust, {
+        onPhone: 'same',
         reach: toolOf(tool, { trusted: found.trusted, deletes }),
         fate: toolFate(tool, { deletes, args }),
         whole: `${found.server}: ${tool}\n${JSON.stringify(shown, null, 2)}`,
@@ -529,12 +530,14 @@ export class Hub {
       const { name, description } = frontMatter(written)
       if (!name || !description)
         return failure('Its SKILL.md needs a name and a description of when to use it, in the front matter at its top')
+      const title = `Add the skill ${name} for every project`
       const permission = await this.#decisions.allowTool(
         turn,
-        `Add the skill ${name} for every project`,
+        title,
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
         null,
         {
+          onPhone: { title, detail: description, rest: 'Every agent then reads it. Your computer says where it is.' },
           // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
           ...{ alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND },
           fate: SKILL_FATE,
@@ -588,8 +591,8 @@ export class Hub {
       if (what !== 'asked' || !this.#bot?.is(chatId)) this.#gate?.spreads(chatId, turn.chatId, turnId)
     const day = (at: number) => new Date(at).toISOString().slice(0, 10)
     const lines = found.map(
-      ({ task, branch, at, what, text }) =>
-        `## ${task} (branch ${branch}, ${day(at)}), ${what}:\n${withoutSecrets(text).slice(0, 1_500)}`,
+      ({ task, branch, at, what, text, onPhone }) =>
+        `## ${task} (branch ${branch}, ${day(at)}), ${what}${onPhone ? ' on their phone' : ''}:\n${withoutSecrets(text).slice(0, 1_500)}`,
     )
     return text(lines.join('\n\n'))
   }

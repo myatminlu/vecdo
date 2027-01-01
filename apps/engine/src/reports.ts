@@ -136,11 +136,13 @@ export const conversation = (...all: Parameters<typeof writesConversation>): str
 
 /**
  * Whose words a turn began with, when Vecdo wrote them itself: to wake the chat with news of the tasks that it started,
- * or because the user let its task do a step of their list. `null`: the user's, or of who wrote for them.
+ * because nobody answered what the task asked, or because the user let it do a step of their list. `null`: the user's, or
+ * of who wrote for them.
  */
 export const begunIn = ([started]: TurnEvent[]): string | null => {
   if (started?.type !== 'turn.started') return null
   if (started.woke) return 'Vecdo, which woke the chat, not the user'
+  if (started.wentOn) return 'Vecdo, because nobody answered in time, not the user'
   return started.letDo ? 'Vecdo, because the user let it do a step of their list' : null
 }
 

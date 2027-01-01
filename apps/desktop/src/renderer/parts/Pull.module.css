@@ -1,0 +1,95 @@
+/* The colour of how a pull request stands, `--pull`, for its mark and for what holds one. */
+.colour {
+  --pull: var(--text-quiet);
+}
+
+.colour[data-is="none"] {
+  --pull: var(--text-soft);
+}
+
+.colour[data-is="running"] {
+  --pull: var(--status-running);
+}
+
+.colour[data-is="green"] {
+  --pull: var(--status-done);
+}
+
+.colour[data-is="red"],
+.colour[data-is="conflicts"] {
+  --pull: var(--status-danger);
+}
+
+.colour[data-is="merged"] {
+  --pull: var(--status-merged);
+}
+
+/* What GitHub said a while ago keeps its shape and loses its colour. */
+.colour[data-old] {
+  --pull: var(--text-quiet);
+}
+
+.mark {
+  composes: colour;
+  flex: none;
+  fill: none;
+  stroke: var(--pull);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Not known: a ring that is not whole. */
+.mark[data-is="unknown"] {
+  stroke-dasharray: 1.7 1.75;
+}
+
+/* In a sentence, before a number or the words of a link: as large and as low as the letters, whatever size they have. */
+.inWords {
+  composes: mark;
+  width: 0.97em;
+  height: 0.97em;
+  margin-right: 0.32em;
+  vertical-align: -0.12em;
+}
+
+/*
+ * A pull request in a sentence or a list: its mark and its number on the colour of how it stands. It is a little lower
+ * than the line around it, whatever that is, so that it makes none higher, and as wide in each state, so that nothing
+ * moves when it changes.
+ */
+.chip {
+  composes: colour;
+  display: inline-block;
+  padding: 0 6px 0 5px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--pull) 15%, transparent);
+  color: color-mix(in srgb, var(--pull) 25%, var(--text-main));
+  font-size: max(11px, 0.88em);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: calc(1lh - 4px);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.chip:hover {
+  background: color-mix(in srgb, var(--pull) 26%, transparent);
+}
+
+/* On a card, which is what opens. */
+.tag {
+  composes: chip;
+  cursor: inherit;
+}
+
+.tag:hover {
+  background: color-mix(in srgb, var(--pull) 15%, transparent);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}

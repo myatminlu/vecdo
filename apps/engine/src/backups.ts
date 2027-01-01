@@ -234,14 +234,54 @@ async function hashesOf(cwd: string, paths: string[]): Promise<string[]> {
  * With the files that git was told not to look at, when they are there: what changed in one is in no commit, and nobody
  * is told of it. `env` names an index of the engine's own, so that the one of the folder still leaves them alone. And with
  * those that a sparse checkout leaves out and that are there all the same, which `add` passes over without a word.
+ *
+ * Another repository in the folder is only the commit that it is at. One that has none yet git does not add, and then
+ * nothing else either: so such ones are left out, and all else is added. `exact`: it fails there and says so, for where
+ * nothing may be in the folder that the index does not say, like before a merge, and in the folder of the user itself.
  */
-export async function addAll(cwd: string, env: { GIT_INDEX_FILE: string } & Record<string, string>): Promise<void> {
+export async function addAll(
+  cwd: string,
+  env: { GIT_INDEX_FILE: string } & Record<string, string>,
+  { exact = false }: { exact?: boolean } = {},
+): Promise<void> {
   const listed = await listedIn(cwd, env)
   const unlooked = listed.filter((file) => file.unlooked.length > 0 && isThere(cwd, file))
   await tellToLook(cwd, unlooked, true, env)
-  const submodules = listed.filter(({ submodule }) => submodule)
-  const paths = ['.', ...submodules.map(({ path }) => `:(exclude,literal)${path}`)].map((path) => `${path}\0`).join('')
-  await gitWith(cwd, ['add', '--all', '--sparse', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
+  const add = (without: string[]) => {
+    const paths = ['.', ...without.map((path) => `:(exclude,literal)${path}`)].map((path) => `${path}\0`).join('')
+    return gitWith(cwd, ['add', '--all', '--sparse', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
+  }
+  const submodules = listed.filter(({ submodule }) => submodule).map(({ path }) => path)
+  try {
+    await add(submodules)
+  } catch (error) {
+    const others = exact ? [] : await unnamedIn(cwd, env)
+    if (others.length === 0) throw error
+    await add([...submodules, ...others.map((path) => path.replace(/\/$/, ''))])
+  }
+}
+
+/** The repositories in a folder that its index does not name, like one that was cloned there, as in `repositoriesIn`. */
+async function unnamedIn(cwd: string, env: Record<string, string> = {}): Promise<string[]> {
+  const args = ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z']
+  // Git goes into every other folder, and names what is in it.
+  return (await gitWith(cwd, args, '', env)).split('\0').filter((path) => path.endsWith('/'))
+}
+
+/**
+ * The repositories in a folder that are not its own, like `vendor/lib/`: those that somebody cloned or began there, another
+ * worktree, and the submodules that are set up. No copy of the folder has what is in one, only at which commit it is,
+ * because the git that makes it goes into none (`UNGUARDED_GIT`), and nobody can say what of it is elsewhere too, because an
+ * agent can write what one says of its servers. Not those in what git ignores, and not one that was begun in a folder of
+ * which the project has files: these are kept like all others.
+ */
+export async function repositoriesIn(cwd: string): Promise<string[]> {
+  const isSetUp = ({ path }: Listed) => {
+    const found = foundAt(cwd, path)
+    return found !== null && !(found.isDirectory() && readdirSync(join(cwd, path)).length === 0)
+  }
+  const submodules = (await listedIn(cwd)).filter((file) => file.submodule && isSetUp(file))
+  return [...(await unnamedIn(cwd)), ...submodules.map(({ path }) => `${path}/`)]
 }
 
 /** Has an index look at these files again, or leave them alone as it did before. */
@@ -314,19 +354,22 @@ export async function keepPlain(repository: string): Promise<void> {
  * `whole`: every file is read, for the last copy of a folder that goes. Git takes a file whose size and time are those in
  * its index for the one that the index names, and an index can say so of a file that is another one. One that is as git
  * checked it out stays as it was committed, see `asCheckedOut`.
+ *
+ * `exact`: it fails where `addAll` would leave out a part of the folder, for whoever takes the tree for all that is there.
  */
 export async function currentTree(
   path: string,
   index: string,
-  { keep = false, whole = false }: { keep?: boolean; whole?: boolean } = {},
+  { keep = false, whole = false, exact = false }: { keep?: boolean; whole?: boolean; exact?: boolean } = {},
 ): Promise<string> {
+  const how = { keep, whole, exact }
   try {
     if (whole) forgetTree(index)
-    return await treeOf(path, index, keep, whole)
+    return await treeOf(path, index, how)
   } catch (error) {
     if (!keep) throw error
     forgetTree(index) // made afresh, as the next copy would be
-    return treeOf(path, index, keep, whole)
+    return treeOf(path, index, how)
   }
 }
 
@@ -340,7 +383,7 @@ export async function treeAfresh(path: string, index: string): Promise<string> {
   rmSync(index, { force: true })
   try {
     await git(path, ['read-tree', 'HEAD'], own)
-    await addAll(path, own)
+    await addAll(path, own, { exact: true })
     return await git(path, ['write-tree'], own)
   } finally {
     rmSync(index, { force: true })
@@ -353,7 +396,11 @@ export async function treeAfresh(path: string, index: string): Promise<string> {
  */
 const INDEX_LIMIT = 256 * 1024 * 1024
 
-async function treeOf(path: string, index: string, keep: boolean, whole: boolean): Promise<string> {
+async function treeOf(
+  path: string,
+  index: string,
+  { keep, whole, exact }: { keep: boolean; whole: boolean; exact: boolean },
+): Promise<string> {
   const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
   const tracked = keep ? await gitWith(path, ['ls-files', '--stage', '-z'], '') : ''
   const seed = `${index}.tracked`
@@ -373,7 +420,7 @@ async function treeOf(path: string, index: string, keep: boolean, whole: boolean
   const own = { ...US, GIT_INDEX_FILE: index }
   const named = whole ? await listedIn(path, own) : []
   try {
-    await addAll(path, own)
+    await addAll(path, own, { exact })
     if (whole) await asCheckedOut(path, index, named)
     if (keep) await leaveOutIgnored(path, index, tracked)
     const tree = await git(path, ['write-tree'], own)
@@ -539,6 +586,14 @@ async function putBack(path: string, branch: string, commit: string): Promise<vo
   }
 }
 
+/** The files of a commit of `save` for a folder that is on the one before it. No branch is changed or moved. */
+async function layOut(path: string, commit: string): Promise<void> {
+  await git(path, ['read-tree', '--reset', '-u', commit])
+  await writeLeftOut(path, commit)
+  // What was not committed then is not committed now.
+  await git(path, ['reset', '--quiet', '--', '.'])
+}
+
 /**
  * Writes what a commit of `save` has beyond the one before it where a sparse checkout leaves it out: git passes over it
  * without a word, and nothing would say that work of the task is not back.
@@ -612,18 +667,25 @@ export class Backups {
   }
 
   /**
-   * Keeps all branches, and the files of the folder as they are now, also the ones that were never committed. Returns
-   * the tree of the files. `whole`: see `currentTree`.
+   * Keeps all branches, where the folder stands (`stoodOn`), and its files as they are now, also the ones that were never
+   * committed. Returns the tree of the files. `whole`: see `currentTree`.
    */
   async save(kept: Kept, name: string, { whole = false }: { whole?: boolean } = {}): Promise<string> {
     const backup = await this.#repository(kept)
     const { path } = kept
     const tree = await currentTree(path, this.#indexOf(kept), { keep: kept.plain, whole })
-    // The copy before, as a second parent: git then sends the backup only what is new. Else it sent every file that the
-    // worktree does not track again each time, like all the videos an agent had made. Undo goes by the first parent.
-    const before = await this.#latest(kept, backup, path)
-    const parents = ['-p', 'HEAD', ...(before ? ['-p', before] : [])]
-    const commit = await git(path, ['commit-tree', tree, ...parents, '-m', `Before ${name}`], US)
+    const [before, on] = await Promise.all([
+      // The copy before, as a second parent: git then sends the backup only what is new. Else it sent every file that the
+      // worktree does not track again each time, like all the videos an agent had made. Undo goes by the first parent.
+      this.#latest(kept, backup, path),
+      git(path, ['symbolic-ref', '--quiet', 'HEAD']).catch(() => NO_BRANCH),
+    ])
+    // The commit of its own branch goes along where the folder is not on that, because it may be deleted since.
+    const itsOwn = `${BRANCHES}${kept.branch}`
+    const own = on === itsOwn ? '' : await git(path, ['rev-parse', '--verify', '--quiet', itsOwn]).catch(() => '')
+    const parents = ['HEAD', before, own].flatMap((parent) => (parent ? ['-p', parent] : []))
+    const stood = [`${STOOD_ON}${on}`, ...(own ? [`${OWN_AT}${own}`] : [])].join('\n')
+    const commit = await git(path, ['commit-tree', tree, ...parents, '-m', `Before ${name}`, '-m', stood], US)
     // The hooks of the project are for real pushes.
     const branches = '+refs/heads/*:refs/heads/*'
     await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(kept, name)}`, branches])
@@ -653,8 +715,11 @@ export class Backups {
     )
   }
 
-  /** Puts the branch and the files of the folder back to what `save` has kept under this name. */
-  async restore(kept: Kept, name: string): Promise<void> {
+  /**
+   * Puts the branch and the files of the folder back to what `save` has kept under this name. `there`: the folder is on
+   * the commit already that it was on then, wherever that is, and gets only the files.
+   */
+  async restore(kept: Kept, name: string, there = false): Promise<void> {
     const { path } = kept
     const backup = await this.#repository(kept)
     try {
@@ -671,7 +736,7 @@ export class Backups {
     )
     try {
       await tellToLook(path, unlooked, true)
-      await putBack(path, kept.branch, commit)
+      await (there ? layOut(path, commit) : putBack(path, kept.branch, commit))
     } finally {
       await leaveAlone(path, unlooked)
     }
@@ -685,17 +750,40 @@ export class Backups {
   }
 
   /**
+   * Where the folder stood when `save` kept this name. `on`: its branch, `null` when it was on a commit without one, like
+   * after `git checkout --detach`, or on one with a name that a program would read as an option. `own`: the commit of the
+   * branch of the task itself, where the folder was on another one. `null`: nobody knows it, like of what an older Vecdo
+   * kept.
+   */
+  async stoodOn(kept: Kept, name: string): Promise<{ on: string | null; own: string | null } | null> {
+    const backup = join(this.#root, `${kept.backup}.git`)
+    if (!existsSync(backup)) return null
+    const said = await git(backup, ['log', '-1', '--format=%b', refOf(kept, name), '--']).catch(() => '')
+    const [where = '', own = ''] = said.split('\n')
+    if (!where.startsWith(STOOD_ON)) return null
+    const ref = where.slice(STOOD_ON.length)
+    const branch = ref.startsWith(BRANCHES) ? ref.slice(BRANCHES.length) : ''
+    return {
+      on: branch && !branch.startsWith('-') ? branch : null,
+      own: own.startsWith(OWN_AT) ? own.slice(OWN_AT.length) : null,
+    }
+  }
+
+  /**
    * Brings the commits of what `save` kept under this name into `repository` when git has cleaned them up there, like
    * those of a branch that was deleted since, so that the branch can start there again.
    */
   async bring(kept: Kept, name: string, repository: string): Promise<void> {
     const head = await this.headOf(kept, name)
     if (!head) return
-    const there = await git(repository, ['cat-file', '-e', `${head}^{commit}`]).then(
-      () => true,
-      () => false,
-    )
-    if (!there) await git(repository, ['fetch', '--quiet', '--no-tags', this.folderOf(kept.backup), refOf(kept, name)])
+    const { own } = (await this.stoodOn(kept, name)) ?? { own: null }
+    const isThere = (commit: string) =>
+      git(repository, ['cat-file', '-e', `${commit}^{commit}`]).then(
+        () => true,
+        () => false,
+      )
+    if ((await isThere(head)) && (own === null || (await isThere(own)))) return
+    await git(repository, ['fetch', '--quiet', '--no-tags', this.folderOf(kept.backup), refOf(kept, name)])
   }
 
   /**
@@ -719,6 +807,16 @@ export class Backups {
     // The folder has cleaned it up: it comes back from the backup, without changing a branch or a file.
     await git(path, ['fetch', '--quiet', '--no-tags', backup, refOf(kept, name)]).catch(() => null)
     return (await there()) ? tree : null
+  }
+
+  /**
+   * The files that `save` kept under this name and that are not like this in the commit `since`, as git lists the
+   * differences of two trees. Without it in the one that the folder was on, so those that no commit had then. Read in the
+   * copy itself, so also when the folder is gone.
+   */
+  changedIn(kept: Kept, name: string, since?: string): Promise<string> {
+    const ref = refOf(kept, name)
+    return gitWith(this.folderOf(kept.backup), ['diff-tree', '-r', '-z', '--no-renames', since ?? `${ref}^`, ref], '')
   }
 
   /** Forgets what was kept of a task that is deleted. Its commits go when git cleans up. */
@@ -1742,6 +1840,11 @@ export class Backups {
     if (lstatSync(join(path, '.gitmodules'), { throwIfNoEntry: false })) {
       throw new NotKept('it has submodules, and what is not committed in them cannot be kept')
     }
+    // Nor can what any other repository in it has, like one that was cloned there: the copy says only at which commit that
+    // is. Where an agent may write the settings, a worktree with such a one counts as open below (`isOpen`).
+    if (!repository.inside && (await repositoriesIn(path)).length > 0) {
+      throw new NotKept('it has another repository in it, and what is in that cannot be kept')
+    }
     // Only a worktree that the task surely made itself goes without a question: one in its own folder, or in a
     // temporary one. Any other may be one that the user made, with work of theirs in it.
     const own = isInside(realOf(repository.path) ?? repository.path, path) || isTemporary(path)
@@ -1794,7 +1897,7 @@ export class Backups {
         const { inside } = repository
         const tree = inside
           ? await run(path, ['rev-parse', `${head}^{tree}`])
-          : await currentTree(path, join(kept, 'index'))
+          : await currentTree(path, join(kept, 'index'), { exact: true })
         const made = ['commit-tree', tree, '-p', head, '-m', 'Before the worktree was removed']
         const snapshot = inside ? head : await git(path, made, US)
         const { bundle, bytes: commits } = await this.#commits(id, kept, repository, path, [snapshot])
@@ -2045,6 +2148,15 @@ export class Backups {
 }
 
 const refOf = (kept: Kept, name: string) => `refs/vecdo/${kept.workspaceId}/${name}`
+
+/**
+ * How a commit of `save` says where the folder stood: on a branch, by its full name, or on none. And where the branch of the
+ * task itself was when that was another one.
+ */
+const STOOD_ON = 'The folder was on '
+const NO_BRANCH = 'no branch'
+const OWN_AT = 'The branch of the task was at '
+const BRANCHES = 'refs/heads/'
 
 /** The refs of what commands took away, in the copy of a repository: `refs/vecdo/kept/<backup>/<n>`. */
 const KEPT_REFS = 'refs/vecdo/kept/'

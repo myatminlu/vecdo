@@ -1,5 +1,6 @@
 import { type ReactNode, useRef, useState } from 'react'
 import iconBranch from '../assets/icon-branch-14.svg'
+import iconHide from '../assets/icon-hide.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconPanelRight from '../assets/icon-panel-right.svg'
@@ -24,6 +25,8 @@ export type TitleBarProps =
         onProject?: () => void
         /** A new title for the task, from Rename in its menu. */
         onRename?: (title: string) => void
+        /** The user hid it: why it is in no list, or is there all the same, and one press shows it again. */
+        hidden?: { words: string; onShow: () => void }
       }
     /** A page of its own, like New conversation, or one in a part of the app, like "Settings / Agents". */
     | {
@@ -42,7 +45,7 @@ export type TitleBarProps =
      * The tool panel of a task: the panel button opens and closes it, and is lit while it is open. `dot`: a quiet dot
      * on the button for something new in the closed panel, like what an agent did in the browser, as the owner chose on
      * 2026-12-11 (5a). Its words are for screen readers and the tooltip. `name` and `title` when it is something else,
-     * like the board of Vecdo Bot.
+     * like the tasks beside the chat of Vecdo Bot.
      */
     panel?: { open: boolean; onToggle: () => void; dot?: string | undefined; name?: string; title?: string }
     /** While the sidebar is hidden: a button that shows it, after the buttons of macOS. */
@@ -112,6 +115,17 @@ export function TitleBar(props: TitleBarProps) {
             </span>
           ) : (
             <span className={styles.title}>{props.title}</span>
+          )}
+          {props.hidden && (
+            <button
+              type="button"
+              className={styles.hidden}
+              title={`${props.hidden.words}. Press to show it again.`}
+              aria-label={`${props.hidden.words}. Show it again`}
+              onClick={props.hidden.onShow}
+            >
+              <Icon src={iconHide} />
+            </button>
           )}
           {props.branch &&
             (props.onBranch ? (

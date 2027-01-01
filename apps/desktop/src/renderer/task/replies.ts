@@ -8,6 +8,9 @@ import type { Block } from './transcript.ts'
 /** How much of a message the composer keeps to show. The engine quotes it from its own database, all of it. */
 const SHOWN = 1_000
 
+/** Whether Vecdo wrote it itself to begin a turn, so that it shows as a line of Vecdo and is no message. */
+const isLine = ({ woke, letDo, wentOn }: Extract<Block, { type: 'user' }>): boolean => Boolean(woke || letDo || wentOn)
+
 /** Whether it is a message that the engine does not have yet. */
 const isSending = (block: Block): boolean =>
   block.type === 'user'
@@ -21,7 +24,7 @@ export function quoteOfBlock(block: Block, chatId: string): Quote | null {
     const text = wordsOfAnswer(block.text)
     return text ? { chatId, seq: Number(block.key), who: 'agent', at: block.at ?? 0, text: text.slice(0, SHOWN) } : null
   }
-  if (block.type === 'user' && !block.woke && !block.letDo) {
+  if (block.type === 'user' && !isLine(block)) {
     const text = shownOf(block.text, block.chips ?? []).trim()
     return { chatId, seq: Number(block.key), who: block.by ?? 'user', at: block.at, text: text.slice(0, SHOWN) }
   }
@@ -66,9 +69,7 @@ function wordsOfAnswer(text: string): string {
  */
 export function placeOf(quote: Pick<Quote, 'chatId' | 'seq'>, blocks: Block[], chatId: string): string | null {
   if (quote.chatId === chatId) {
-    const said = blocks.filter(
-      (block) => (block.type === 'user' && !block.woke && !block.letDo) || block.type === 'text',
-    )
+    const said = blocks.filter((block) => (block.type === 'user' && !isLine(block)) || block.type === 'text')
     const exact = [...said, ...blocks.filter(({ type }) => type === 'steps')].find(
       ({ key }) => Number(key) === quote.seq,
     )

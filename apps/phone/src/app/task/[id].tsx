@@ -175,14 +175,19 @@ export default function TaskPage() {
   const source = useSource()
   const { tasks, asks, projects, computer } = useWorld()
   const [past, setPast] = useState(false)
-  const wrote = useRef(false)
-  const { moves, toEnd, fromTop } = useEnds(() => {
-    if (wrote.current) toEnd()
-    wrote.current = false
-  })
   const task = tasks.find((one) => one.id === id)
   const ask = asks.find(({ taskId }) => taskId === id)
   const here = computer.is === 'here'
+  const answers = ask !== undefined && !ask.onMac
+  const wrote = useRef(false)
+  const writes = useRef(false)
+  const question = useRef(0)
+  const { moves, toEnd, toPlace, fromTop } = useEnds(() => {
+    if (wrote.current) toEnd()
+    // The keyboard has come, and would cover what they answer.
+    else if (writes.current && answers) toPlace(question.current)
+    wrote.current = false
+  })
 
   useEffect(() => {
     if (task?.unread) source.readTask(task.id)
@@ -237,9 +242,12 @@ export default function TaskPage() {
           <Composer
             place={`task-${task.id}`}
             testID="tell"
-            hint={ask && !ask.onMac ? t.task.answer : task.state === 'done' ? t.task.again : t.task.say}
+            hint={answers ? t.task.answer : task.state === 'done' ? t.task.again : t.task.say}
             quick={task.state === 'working' ? t.task.quick : []}
             off={!here}
+            onWrites={(now) => {
+              writes.current = now
+            }}
             onSend={(text, files) => {
               wrote.current = true
               source.tell(task.id, text, files)
@@ -249,7 +257,17 @@ export default function TaskPage() {
       >
         <Head task={task} colour={projectColour(projects.findIndex(({ name }) => name === task.project))} />
         <Stages task={task} />
-        {ask ? <Question ask={ask} /> : <Now task={task} onGoOn={here ? goOn : undefined} />}
+        {ask ? (
+          <View
+            onLayout={({ nativeEvent }) => {
+              question.current = nativeEvent.layout.y
+            }}
+          >
+            <Question ask={ask} />
+          </View>
+        ) : (
+          <Now task={task} onGoOn={here ? goOn : undefined} />
+        )}
         <Parts task={task} />
         <Changed files={task.changed} />
         {task.picture && !ask?.picture && (

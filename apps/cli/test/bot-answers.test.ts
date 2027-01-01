@@ -151,6 +151,31 @@ test('what the user let a task do from their list is a line of Vecdo, without th
   }
 })
 
+test('with what a task went on because nobody answered is told as that, without the words for its agent', () => {
+  const words = 'This is from Vecdo, the app: the user wrote nothing.'
+  const event: TurnEvent = {
+    ...{ type: 'turn.started', accountId: 'a1', model: 'opus', effort: null, text: words, byVecdo: true },
+    wentOn: { asks: [{ text: 'Which colour?', answer: 'Blue' }], stays: ['Release it?'], minutes: 15 },
+  }
+  const screen = new Screen(() => 'Saya')
+  screen.show({ event, at: 0 })
+  const print = vi.spyOn(console, 'log').mockImplementation(() => {})
+  new Printer([], 'Checkout').show({ event, at: 0, seq: 1, turnId: 't1', chatId: 'c1' } as ChatEvent)
+  const printed = print.mock.calls.flat().join('\n')
+  print.mockRestore()
+  for (const shown of [screen.render(120).join('\n'), printed]) {
+    const rows = stripVTControlCharacters(shown)
+      .split('\n')
+      .map((row) => row.trim())
+      .filter(Boolean)
+    expect(rows.slice(0, 4)).toEqual([
+      ...['Went on without you:', 'Which colour? → Blue', 'Left to you:', 'Release it?'],
+    ])
+    expect(shown).not.toContain(words)
+    expect(shown).not.toContain('while you were away')
+  }
+})
+
 test('what Vecdo Bot learned stands in its chat, and a rule is handed over only in the app', () => {
   const event = { type: 'learned' as const, did: 'widened' as const, text: 'It may now push by itself.', rules: [] }
   expect(learnedWords(event)).toBe('It may now push by itself.')

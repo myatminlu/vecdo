@@ -42,7 +42,15 @@ export const safe: Safe = {
   },
 }
 
-const isInbox = ({ name }: Directory | File) => name.endsWith('-Inbox')
+const isInbox = (one: Directory | File): one is Directory => one instanceof Directory && one.name.endsWith('-Inbox')
+/** What is in a folder. This runs before the app begins, so one that cannot be looked into must not end it. */
+function inside(folder: Directory): (Directory | File)[] {
+  try {
+    return folder.exists ? folder.list() : []
+  } catch {
+    return []
+  }
+}
 /**
  * Of each photo and file that the user takes, the system puts a copy into folders of the app and never removes it. Those
  * that nothing shows any more go: what is to be kept is in the safe.
@@ -52,10 +60,9 @@ function tidy(shown: readonly string[]): void {
   const names = new Set(shown.map((uri) => nameOf(uri).normalize()))
   // On the iPhone the files come into a folder for what is temporary, beside the one of the cache.
   const temporary = new Directory(Paths.cache, '..', '..', 'tmp')
-  const inboxes = process.env.EXPO_OS === 'ios' && temporary.exists ? temporary.list().filter(isInbox) : []
+  const inboxes = process.env.EXPO_OS === 'ios' ? inside(temporary).filter(isInbox) : []
   for (const folder of [opened, new Directory(Paths.cache, 'ImagePicker'), ...inboxes]) {
-    if (!(folder instanceof Directory) || !folder.exists) continue
-    for (const copy of folder.list()) {
+    for (const copy of inside(folder)) {
       try {
         if (!names.has(copy.name.normalize())) copy.delete()
       } catch {

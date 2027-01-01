@@ -1,5 +1,7 @@
 import type { BotFamily, Manages } from '@vecdo/protocol'
 import { useState } from 'react'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { type MarkIs, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { BotMark } from './BotMark.tsx'
 import styles from './Families.module.css'
 import { BOT_NAME, familyWord, MANAGERS, taskWord } from './plan.ts'
@@ -33,8 +35,8 @@ export function Families({
     })
   return families.map((family) => {
     const { main, tasks, of, manages, chosen } = family
-    const { text, tone } = familyWord(family)
-    const open = (tone !== 'done') !== turned.has(main.chatId)
+    const { is, text } = familyWord(family)
+    const open = (is !== 'done') !== turned.has(main.chatId)
     return (
       <div key={main.chatId} className={styles.family}>
         <div className={styles.row}>
@@ -44,14 +46,14 @@ export function Families({
             title={[`${main.project} · ${main.name}`, main.detail].filter(Boolean).join('\n')}
             onClick={() => onOpen(main.workspaceId)}
           >
-            <span className={styles.dot} data-tone={tone ?? undefined} aria-hidden />
+            <Mark is={is} says={NAME_OF_MARK[is]} />
             <span className={styles.name}>{main.name}</span>
             <BotMark led />
           </button>
           <button
             type="button"
             className={styles.count}
-            data-tone={tone === 'done' ? tone : undefined}
+            data-done={is === 'done' || undefined}
             aria-expanded={open}
             aria-label={`${text}. ${open ? 'Hide' : 'Show'} the tasks of ${main.name}`}
             onClick={() => turn(main.chatId)}
@@ -73,11 +75,10 @@ export function Families({
                     .join('\n')}
                   onClick={() => onOpen(task.workspaceId)}
                 >
+                  <Mark is={word.is} says={word.text} />
                   <span className={styles.number}>{task.number}</span>
                   <span className={styles.name}>{task.name}</span>
-                  <span className={styles.word} data-tone={word.tone ?? undefined}>
-                    {task.led ? word.text : `${word.text} · yours`}
-                  </span>
+                  {!task.led && <span className={styles.word}>yours</span>}
                 </button>
               )
             })}
@@ -108,3 +109,8 @@ export function Families({
     )
   })
 }
+
+/** How one of them stands, by its mark alone, as in every other list. */
+const Mark = ({ is, says }: { is: MarkIs; says: string }) => (
+  <TaskMark is={is} colour="var(--status-running)" done="var(--status-done)" says={says} />
+)

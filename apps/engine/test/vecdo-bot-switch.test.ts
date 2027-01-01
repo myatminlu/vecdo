@@ -79,6 +79,8 @@ async function switchWorld({ settings = {}, ...options }: Parameters<typeof setu
     // Only its first turn runs the command. What goes on after it works until it is stopped.
     let first = true
     world.plan.tasks.set(name, (input, stopped) => {
+      // Whoever goes on with it is told to go on, and not the name of the task again.
+      world.working.add(input.cwd)
       const which = first ? script : works
       first = false
       return which(input, stopped)

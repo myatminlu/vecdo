@@ -375,3 +375,28 @@ test('what is read of a chat grows with it, and nothing after a message counts a
   expect(store.wroteBefore(chatId, second?.seq ?? 0).map(({ text: words }) => words)).toEqual(['One', 'abc'])
   expect(store.wroteBefore(chatId, 99).map(({ text: words }) => words)).toEqual(['One', 'abc', 'Two', 'd'])
 })
+
+test('words from a phone never take the place of those from the app, and are not when the user wrote last', () => {
+  const { store, chatId, turn, add, later } = setup()
+  const onPhone = (to: Turn, words: string) => {
+    later(MINUTE)
+    store.append(to, { type: 'message.added', id: randomUUID(), text: words, fromPhone: 'Pixel' })
+  }
+  const last = (most: number, since?: number) => store.ownerWords(chatId, most, since).map(({ text: words }) => words)
+  expect(store.lastWordAt(chatId)).toBe(0)
+  const runs = turn('Build it')
+  add(runs, 'Not before Monday')
+  const at = Date.now() - MINUTE
+  for (let n = 1; n <= 13; n++) onPhone(runs, `Phone ${n}`)
+  // So many of the rest, and beside them so many from there, as they were written.
+  expect(last(3)).toEqual(['Build it', 'Not before Monday', 'Phone 11', 'Phone 12', 'Phone 13'])
+  expect(last(1)).toEqual(['Not before Monday', 'Phone 13'])
+  expect(last(1, Date.now() - MINUTE)).toEqual(['Not before Monday', 'Phone 11', 'Phone 12', 'Phone 13'])
+  expect(store.ownerWords(chatId, 1).map(({ onPhone }) => onPhone)).toEqual([false, true])
+  expect(store.lastWordAt(chatId)).toBe(at)
+  // Without one among the last nothing is otherwise than without a phone.
+  for (const words of ['One', 'Two', 'Three']) add(runs, words)
+  expect(last(3)).toEqual(['One', 'Two', 'Three'])
+  expect(last(4)).toEqual(['Not before Monday', 'Phone 10', 'Phone 11', 'Phone 12', 'Phone 13', 'One', 'Two', 'Three'])
+  expect(store.lastWordAt(chatId)).toBe(Date.now() - MINUTE)
+})

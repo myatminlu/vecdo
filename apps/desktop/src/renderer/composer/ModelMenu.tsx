@@ -39,7 +39,9 @@ import {
   reordered,
   shortcutOf,
 } from './choice.ts'
+import { useKeysBack } from './cursor.ts'
 import { rememberEffort, rememberedEffort } from './efforts.ts'
+import { composing } from './MessageEditor.tsx'
 import styles from './ModelMenu.module.css'
 
 /** The logos of the providers, for the models and the headings of the menu. */
@@ -119,6 +121,7 @@ export function ModelMenu({
   own?: OwnChoice | undefined
   onClose: () => void
 }) {
+  useKeysBack()
   const menu = useRef<HTMLDivElement>(null)
   const openers = {
     account: useRef<HTMLButtonElement>(null),
@@ -218,7 +221,9 @@ export function ModelMenu({
   }
 
   const listed = wanted ? foundModels : main
-  const keys = (event: KeyboardEvent) => {
+  const keys = (event: KeyboardEvent<HTMLElement>) => {
+    // Enter then ends the word that is being written in the search, and picks nothing.
+    if (composing(event)) return
     const rows = listed.length + (wanted ? 0 : SIDES.length)
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -597,7 +602,8 @@ function ModelList({
   useEffect(() => {
     list.current?.querySelector(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [highlighted])
-  const keys = (event: KeyboardEvent) => {
+  const keys = (event: KeyboardEvent<HTMLElement>) => {
+    if (composing(event)) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (found.length === 0) return

@@ -9,6 +9,7 @@ import { Say } from '@/parts/say'
 import { closeQuestions, hideInSwitcher } from '@/phone'
 import { useWords } from '@/words'
 import { howItAsks, isTheUser, since } from './ask'
+import { tellUnread, wereClosed } from './question'
 import { isLocked, LONGEST } from './when'
 
 const IOS = process.env.EXPO_OS === 'ios'
@@ -46,7 +47,10 @@ export function useLock(): Lock {
   useEffect(() => hideInSwitcher(lock), [lock])
 
   useEffect(() => {
-    if (!lock) return setLocked(false)
+    if (!lock) {
+      setLocked(false)
+      return tellUnread()
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     let away = false
     const look = (asksToo: boolean) => {
@@ -56,10 +60,12 @@ export function useLock(): Lock {
       if (!isLocked(since, now)) {
         since.left = null
         timer = setTimeout(() => look(true), (since.opened ?? now) + LONGEST - now)
-        return setLocked(false)
+        setLocked(false)
+        return tellUnread()
       }
       Keyboard.dismiss()
       closeQuestions()
+      wereClosed()
       setLocked(true)
       if (asksToo && AppState.currentState === 'active') open()
     }
@@ -72,6 +78,7 @@ export function useLock(): Lock {
         since.left ??= Date.now()
         // At once, so that nothing of the app is seen while it comes back and looks at the clock.
         setCovered(true)
+        wereClosed()
       }
       if (state === 'active') {
         look(away)

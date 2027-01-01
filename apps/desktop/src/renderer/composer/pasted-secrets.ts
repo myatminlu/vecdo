@@ -61,6 +61,10 @@ export const notFound = (names: string[]): string =>
     ? `Kept as ${names[0]}. Its value was not found in the message any more: check that it is not in it before you send.`
     : `Kept. The values of ${names.join(', ')} were not found in the message any more: check that they are not in it before you send.`
 
+/** Why one was not kept as a secret. */
+export const notKept = (name: string, error: unknown): string =>
+  `${name} was not kept: ${error instanceof Error ? error.message : String(error)}`
+
 /** A secret that was kept, with the value that the words of the message have for it. */
 export interface KeptSecret {
   value: string

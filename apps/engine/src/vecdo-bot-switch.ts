@@ -4,28 +4,24 @@ import {
   type Chat,
   EFFORT_NAMES,
   Effort,
-  leftNow,
-  leftOfBudget,
   type Params,
   type Project,
   RequestError,
   type Turn,
-  type TurnEvent,
-  tightestLimit,
   type Workspace,
   type WorksWith,
 } from '@vecdo/protocol'
-import { APART_MS, type GoingOn, isSameWork } from './going-on.ts'
+import { type GoingOn, isSameWork } from './going-on.ts'
 import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { costsNote } from './key-budget.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import type { Move as Moved, Switched, Switching } from './switching.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { alike, loginNamed, modelNamed } from './vecdo-bot-named.ts'
-import { isOwners } from './vecdo-bot-owner.ts'
+import { isOwners, mayAsk } from './vecdo-bot-owner.ts'
 import { botRules, closedFor, type LoginRules } from './vecdo-bot-rules.ts'
 
 // The user writes to Vecdo Bot that tasks are to go on with another login, model or effort, and it is done at once, as
@@ -42,9 +38,8 @@ import { botRules, closedFor, type LoginRules } from './vecdo-bot-rules.ts'
 // - Something is lost. A step that runs ends first, and so does a question that waits. What the user chooses in a task
 //   themselves, their Stop and their pause count more, and nothing that rests is started by it.
 
-type Switched = Extract<TurnEvent, { type: 'tasks.switched' }>
 type Task = { chat: Chat & { lastTurn: Turn }; workspace: Workspace }
-type Move = Task & { from: WorksWith; to: WorksWith }
+type Move = Task & Moved
 
 /** What the user wants, as the bot understood it. */
 export interface SwitchAsked {
@@ -71,16 +66,18 @@ export class BotSwitches {
   readonly #store: Store
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'is' | 'noteAction' | 'freshen'>
   readonly #place: Pick<InTheirPlace, 'do'>
-  readonly #runner: Pick<Runner, 'switch' | 'check'>
-  readonly #goingOn: Pick<GoingOn, 'goesOn' | 'chosen'>
+  readonly #runner: Pick<Runner, 'check'>
+  readonly #goingOn: Pick<GoingOn, 'goesOn'>
+  readonly #switching: Pick<Switching, 'move' | 'warning'>
   readonly #now: () => number
 
   constructor(parts: {
     store: Store
     bot: Pick<VecdoBot, 'mayAct' | 'is' | 'noteAction' | 'freshen'>
     place: Pick<InTheirPlace, 'do'>
-    runner: Pick<Runner, 'switch' | 'check'>
-    goingOn: Pick<GoingOn, 'goesOn' | 'chosen'>
+    runner: Pick<Runner, 'check'>
+    goingOn: Pick<GoingOn, 'goesOn'>
+    switching: Pick<Switching, 'move' | 'warning'>
     now?: (() => number) | undefined
   }) {
     this.#store = parts.store
@@ -88,6 +85,7 @@ export class BotSwitches {
     this.#place = parts.place
     this.#runner = parts.runner
     this.#goingOn = parts.goingOn
+    this.#switching = parts.switching
     this.#now = parts.now ?? Date.now
   }
 
@@ -256,7 +254,7 @@ export class BotSwitches {
   #mustBeNew(turn: Turn): void {
     const after = this.#takenBackAt(turn)
     if (after === null) return
-    if (!this.#store.eventsOf(turn.id).some(({ at, event }) => isOwners(event) && at > after))
+    if (!this.#store.eventsOf(turn.id).some(({ at, event }) => mayAsk(event) && at > after))
       throw new BotRefused(
         'The owner took the last switch back after they wrote this. Only what they write now counts.',
       )
@@ -342,28 +340,7 @@ export class BotSwitches {
       ? `Gave ${tasks(n)} back what ${n === 1 ? 'it' : 'they'} had.`
       : `Switched ${tasks(n)} to ${what}.`
     const title = n > 0 ? done : back ? 'Nothing was taken back.' : `Nothing was switched to ${what}.`
-    let running = 0
-    const moved = moves.map(({ chat, from, to }): Switched['moved'][number] => {
-      const { id: chatId, lastTurn } = chat
-      if (lastTurn.status === 'running') {
-        try {
-          this.#runner.switch({ id: lastTurn.id, ...to }, 'bot', running * APART_MS)
-          if (isSameWork(lastTurn, to)) return { chatId, from, to, when: 'kept' }
-          running++
-          return { chatId, from, to, when: 'step' }
-        } catch {
-          // Its answer has ended in this moment: then it is for what comes next there, like for the others.
-        }
-      }
-      this.#store.choose(chatId, isSameWork(lastTurn, to) ? null : { ...to, by: 'bot' })
-      return {
-        chatId,
-        from,
-        to,
-        when: this.#store.held(chatId) || this.#goingOn.goesOn(chatId) === 'no' ? 'next' : 'soon',
-      }
-    })
-    this.#goingOn.chosen(moved.flatMap(({ chatId, when }) => (when === 'soon' ? [chatId] : [])))
+    const moved = this.#switching.move(moves, 'bot')
     const of = (when: Switched['moved'][number]['when']) => moved.filter((one) => one.when === when).length
     const [step, kept, soon, next] = [of('step'), of('kept'), of('soon'), of('next')]
     const parts = [
@@ -378,40 +355,11 @@ export class BotSwitches {
     const event: Switched = {
       ...{ type: 'tasks.switched', id, said: inLine(said, 600), moved, not },
       text: [title, parts.length > 0 ? `${parts.join(', ')}.` : '', stay].filter(Boolean).join(' '),
-      warning: this.#warning(moved),
+      warning: this.#switching.warning(moved),
       ...(back ? { back } : {}),
     }
     this.#store.append(turn, event)
     return event
-  }
-
-  /** What many tasks on one login mean for it, as far as Vecdo knows. */
-  #warning(moved: Switched['moved']): string | null {
-    const came = moved.filter(
-      ({ from, to, when }) => from.accountId !== to.accountId && (when === 'step' || when === 'soon'),
-    )
-    const chats = came.length > 0 ? this.#store.listChats().filter(({ id }) => !this.#bot.is(id)) : []
-    const lines = [...new Set(came.map(({ to }) => to.accountId))].map((id) => {
-      const account = this.#store.getAccount(id)
-      const model = came.find(({ to }) => to.accountId === id)?.to.model ?? null
-      const { left } = leftNow(account, model, this.#now())
-      const resets = tightestLimit(account.info?.limits ?? [], model, this.#now())?.resetsAt
-      const budget = leftOfBudget(account)
-      const works = chats.filter(({ id: chatId, status, lastTurn }) => {
-        const goesOn = status === 'running' || status === 'waiting' || this.#goingOn.goesOn(chatId) !== 'no'
-        return goesOn && lastTurn && this.#store.goesOnAs(lastTurn).accountId === id
-      }).length
-      const has = budget
-        ? `${budget} is left there of its budget for this month`
-        : left === null
-          ? 'nobody knows how much is left there'
-          : `${Math.floor(left)}% is left there`
-      const until = resets ? `, and its limit resets at ${clock(resets)}` : ''
-      const together = works > 1 ? ' Together they may use it up at the same time.' : ''
-      return `With this, ${tasks(works)} ${works === 1 ? 'works' : 'work'} on ${loginName(account)}: ${has}${until}.${together}`
-    })
-    if (lines.length === 0) return null
-    return `${lines.join(' ')} The first step on another account uses more, because it reads the conversation from the beginning.`
   }
 
   #modelName({ accountId, model }: WorksWith): string {

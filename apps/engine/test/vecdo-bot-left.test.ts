@@ -644,6 +644,8 @@ test('what is about money, passwords, production or a release is the user’s to
   ])
     expect([text, ask(text)]).toEqual([text, true])
   expect(ask('Which one?', 'The free one', 'The one for €5')).toBe(true)
+  // Whatever it is about, where they said that they want to choose it.
+  expect(isTheirs({ text: 'Which colour?', options: ['Blue', 'Green'], theirs: true }, true)).toBe(true)
   for (const text of [
     'Which runner?',
     'Which colour has the new button?',

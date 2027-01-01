@@ -257,11 +257,12 @@ export default function Home() {
               {why}
             </Say>
           )}
-          {IOS && (
-            <View style={{ paddingTop: 6 }}>
-              <DemoTag />
-            </View>
-          )}
+          <View style={{ alignItems: 'center', gap: 6, paddingTop: 5 }}>
+            {IOS && <DemoTag />}
+            <Say size="side" soft centred testID="made-up">
+              {t.home.madeUp}
+            </Say>
+          </View>
         </View>
         <View style={{ gap: 12, opacity: away ? 0.55 : 1 }}>
           <View style={{ flexDirection: 'row' }}>

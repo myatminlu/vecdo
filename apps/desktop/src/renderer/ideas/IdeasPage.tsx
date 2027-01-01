@@ -13,15 +13,21 @@ import { Button, Icon } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile } from '../parts/viewer.ts'
+import { isAway, isHidden } from '../shell/hiding.ts'
 import type { Task } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { ChipWords, usePicture } from '../task/ChipWords.tsx'
 import { IdeaBox } from './IdeaBox.tsx'
 import { IdeaEditor } from './IdeaEditor.tsx'
 import styles from './Ideas.module.css'
+import type { AddedTo } from './keeping.ts'
 import { after, canDrop, composerOf, droppedOf, ideasOf, NEW_IDEA, opensCard, textOfDropped } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Said when somebody else changed an idea while the user did, like in another window. */
+const BESIDE =
+  'This idea was changed somewhere else while you wrote. Both are here now: what you wrote is an idea of its own.'
 
 /**
  * Ideas: cards that the user keeps for later, like feedback to send once an agent is done, as the owner chose on
@@ -34,6 +40,7 @@ export function IdeasPage({
   tasks,
   onStart,
   onOpenTask,
+  onAdded,
 }: {
   state: EngineState
   data: EngineData
@@ -41,6 +48,8 @@ export function IdeasPage({
   /** Opens a new conversation, whose composer has the idea. */
   onStart: (projectId: string | null) => void
   onOpenTask: (workspaceId: string) => void
+  /** Words of its field went to the end of an older idea, which the window says, with Undo. */
+  onAdded: (added: AddedTo) => void
 }) {
   const { client } = state
   const [text, setText] = useDraft(NEW_IDEA)
@@ -68,13 +77,24 @@ export function IdeasPage({
       (error: unknown) => setProblem(messageOf(error)),
     )
 
+  /** The ideas that are on their way into a composer: one whose button is pressed twice is there once. */
+  const going = useRef(new Set<string>())
   /** Puts an idea into a composer, after what it has already, and marks it used. */
   const use = async (idea: Idea, draft: string, then: () => void) => {
-    saveDraft(draft, after(readDraft(draft), await composerOf(idea, reads, true)))
-    await client.request('idea.use', { id: idea.id, used: true })
+    if (going.current.has(idea.id)) return
+    going.current.add(idea.id)
+    try {
+      const words = await composerOf(idea, reads, true)
+      saveDraft(draft, after(readDraft(draft), words))
+      await client.request('idea.use', { id: idea.id, used: true })
+    } finally {
+      going.current.delete(idea.id)
+    }
     then()
   }
   const edit = async (idea: Idea) => setEditing({ idea, text: await composerOf(idea, reads, false) })
+  /** As it is now: somebody may have added to it since it was opened, or since a task was looked for. */
+  const newest = (idea: Idea) => data.ideas.find(({ id }) => id === idea.id) ?? idea
 
   const card = (idea: Idea) => {
     return (
@@ -122,7 +142,8 @@ export function IdeasPage({
 
   const chats = tasks
     .filter(({ workspace }) => workspace.archivedAt === null)
-    .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+    // Those that the user hid are last: they are no less a place for an idea, and only not in the way.
+    .toSorted((a, b) => Number(isAway(a)) - Number(isAway(b)) || b.chat.updatedAt - a.chat.updatedAt)
   return (
     <section
       className={dropping ? styles.pageDropping : styles.page}
@@ -155,7 +176,10 @@ export function IdeasPage({
           What you want to say later: words, pictures, files, or a message dragged here. No agent sees it until you send
           it.
         </p>
-        <IdeaEditor client={client} projects={data.projects} text={text} onText={setText} />
+        <IdeaEditor
+          {...{ client, projects: data.projects, ideas: data.ideas }}
+          {...{ text, onText: setText, onAdded }}
+        />
         {problem && (
           <p className={styles.problem} role="alert">
             {problem}
@@ -192,13 +216,18 @@ export function IdeasPage({
           idea={editing.idea}
           first={editing.text}
           actions={{
-            onStart: (idea) => void act(use(idea, 'new', () => onStart(idea.projectId))),
+            // One that was changed in the box is the newest, also before the window hears of it.
+            onStart: (kept) => {
+              const idea = kept === editing.idea ? newest(kept) : kept
+              void act(use(idea, 'new', () => onStart(idea.projectId)))
+            },
             onAdd: (idea) => {
               // The box is gone: the list opens at the card, like from its own button.
               addAnchor.current = document.querySelector<HTMLElement>(`[data-idea="${idea.id}"] [data-add]`)
               setAdding(idea)
             },
           }}
+          onKept={({ beside }) => setProblem(beside ? BESIDE : null)}
           onClose={() => setEditing(null)}
         />
       )}
@@ -212,15 +241,19 @@ export function IdeasPage({
               key: 'tasks',
               searched: true,
               ...(chats.length === 0 ? { note: 'No tasks yet' } : {}),
-              rows: chats.map(({ workspace, chat }) => ({
-                key: chat.id,
-                name: chat.title,
-                detail: data.projects.find(({ id }) => id === workspace.projectId)?.name ?? '',
-                onPick: () => {
-                  setAdding(null)
-                  void act(use(adding, `chat:${chat.id}`, () => onOpenTask(workspace.id)))
-                },
-              })),
+              rows: chats.map((task) => {
+                const { workspace, chat } = task
+                const project = data.projects.find(({ id }) => id === workspace.projectId)?.name
+                return {
+                  key: chat.id,
+                  name: chat.title,
+                  detail: [project, isHidden(task) && 'hidden'].filter(Boolean).join(' · '),
+                  onPick: () => {
+                    setAdding(null)
+                    void act(use(newest(adding), `chat:${chat.id}`, () => onOpenTask(workspace.id)))
+                  },
+                }
+              }),
             },
           ]}
           onClose={() => setAdding(null)}

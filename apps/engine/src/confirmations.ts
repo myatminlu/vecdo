@@ -18,6 +18,7 @@ import {
 } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // What `vecdo` in a terminal asks that only an app grants, as the owner chose on 2026-12-19: the terminal waits, the app
 // shows what it would do, and nothing changes until the user says yes there (`devices.ts`).
@@ -274,6 +275,17 @@ function taskOf(store: Store, chatId: unknown): string {
   return (chat && store.findWorkspace(chat.workspaceId)?.name) || 'a task'
 }
 
+/** The tasks of a request for many by their names, which their ids say to nobody. */
+function those(store: Store, given: unknown): string {
+  const ids = Array.isArray(given) ? given.map((one: { workspaceId?: unknown }) => String(one?.workspaceId ?? '')) : []
+  const names = ids.map((id) => `“${inLine(store.findWorkspace(id)?.name ?? 'a task that is gone', 60)}”`)
+  const more = names.length > NAMED ? ` and ${names.length - NAMED} more` : ''
+  return `${ids.length} ${ids.length === 1 ? 'task' : 'tasks'}: ${names.slice(0, NAMED).join(', ')}${more},`
+}
+
+/** How many tasks a question names. */
+const NAMED = 12
+
 /** What a request would do, in words after "From the terminal:", and the exact request without secrets. */
 export function describe(store: Store, method: string, params: unknown): { title: string; detail: string | null } {
   const given = (params ?? {}) as Record<string, unknown>
@@ -344,7 +356,10 @@ export function describe(store: Store, method: string, params: unknown): { title
     'checks.set': `set the checks of ${named('project', given.projectId)}`,
     'ci.set': `set the CI on this computer of ${named('project', given.projectId)}`,
     'project.remove': `forget ${named('project', given.id)} and delete its tasks`,
+    'workspace.archive': 'archive a task with files that only its folder has, which go for good',
     'workspace.delete': 'delete a task with its folder',
+    'workspace.archiveMany': `archive ${those(store, given.tasks)} with files that only their folders have, which go for good`,
+    'workspace.deleteMany': `delete ${those(store, given.tasks)} with their folders`,
     'storage.clean': 'delete what Vecdo keeps on the disk',
     'branch.cleanup': `delete the merged branches of ${named('project', given.projectId)}`,
     'account.add': `add the account ${String(given.label ?? '')}${given.key ? ' with an API key' : ''}`,

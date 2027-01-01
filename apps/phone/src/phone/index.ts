@@ -14,6 +14,7 @@ interface ThisPhone {
   unsealFile(from: string, to: string): Promise<void>
   hideInSwitcher(hides: boolean): void
   /** Only on Android. */
+  setDark?(dark: boolean): void
   forgetRights?(): void
   nameOf?(file: string): string | null
   /** Only on the iPhone. */
@@ -29,6 +30,9 @@ export function language(): Language | null {
   return isLanguage(said) ? said : null
 }
 export const setLanguage = (language: Language): void => phone?.setLanguage(language)
+
+/** Says which colours the clock and the buttons of the phone lie on. Each page of an iPhone says that itself. */
+export const setDark = (dark: boolean): void => phone?.setDark?.(dark)
 
 /** Keeps the app out of the pictures that the list of open apps shows. */
 export const hideInSwitcher = (hides: boolean): void => phone?.hideInSwitcher(hides)

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { BudgetField } from '../accounts/BudgetField.tsx'
 import { budgetEnded } from '../accounts/plan.ts'
 import { leftLabel } from '../composer/choice.ts'
+import { leavesKeys } from '../composer/cursor.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import { AccountTile, Button, CheckBox, KeyMark } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
@@ -61,7 +62,7 @@ export function LimitCard({
     if (failed) setProblem(messageOf(failed.reason))
   }
   return (
-    <section className={styles.card} aria-label="Go on with another account">
+    <section className={styles.card} aria-label="Go on with another account" {...leavesKeys}>
       <div className={styles.top}>
         <p className={styles.title}>{limitTitle(move)}</p>
         <button type="button" className={styles.later} onClick={onClose}>

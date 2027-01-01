@@ -1,5 +1,6 @@
-import { View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useEffect, useRef } from 'react'
+import { Animated, View } from 'react-native'
+import { useSafeAreaFrame, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useKeyboard } from '@/look/keyboard'
 import { useLook } from '@/look/look'
 import { Sign } from './sign'
@@ -14,22 +15,29 @@ const SHAPE = IOS ? { width: 70, height: 70, borderRadius: 35 } : { width: 64, h
  * The big button in the middle of the bar of the tabs, from everywhere to the bot. No system has room for one in its bar, so
  * this is drawn over a tab that opens nothing. Whoever hears the screen finds that one, which says and does the same.
  */
-export function VoiceButton({ end, onPress }: { end: number | null; onPress: () => void }) {
+export function VoiceButton({ end, under, onPress }: { end: number | null; under: boolean; onPress: () => void }) {
   const look = useLook()
+  const light = useRef(new Animated.Value(1)).current
+  // The sheets of the iPhone are of glass like its keyboard, and the colour of the button would shine through both.
+  useEffect(() => {
+    if (IOS) Animated.timing(light, { toValue: under ? 0 : 1, duration: 150, useNativeDriver: true }).start()
+  }, [light, under])
+  const { height } = useSafeAreaFrame()
   const { bottom } = useSafeAreaInsets()
   const writes = useKeyboard() > 0
-  // The bar of the iPhone floats at one height over the end of the screen. On Android it begins where the pages end.
+  // The bar of Android begins where the pages end. For a moment at first it leaves no room for the buttons of the phone.
+  const isThere = end !== null && height - end - bottom >= SHAPE.height + 8
+  // The one of the iPhone floats at one height over the end of the screen.
   const place = IOS
     ? { bottom: Math.max(bottom - 13, 4) - RING }
-    : end !== null && { top: end, bottom, justifyContent: 'center' as const }
-  // The keyboard of the iPhone is of glass, and the colour of the button would shine through it.
+    : isThere && { top: end, bottom, justifyContent: 'center' as const }
   if (!place || writes) return null
   return (
-    <View
+    <Animated.View
       pointerEvents="box-none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={{ position: 'absolute', left: 0, right: 0, alignItems: 'center', ...place }}
+      style={{ position: 'absolute', left: 0, right: 0, alignItems: 'center', opacity: light, ...place }}
     >
       <View style={IOS && { padding: RING, borderRadius: SHAPE.borderRadius + RING, backgroundColor: look.ground }}>
         <Tap
@@ -39,6 +47,6 @@ export function VoiceButton({ end, onPress }: { end: number | null; onPress: () 
           <Sign name="mic" size={IOS ? 29 : 26} colour={look.onEmber} />
         </Tap>
       </View>
-    </View>
+    </Animated.View>
   )
 }

@@ -14,9 +14,12 @@ export function useBars(): { top: number; bottom: number } {
   return IOS ? { top, bottom } : { top: 0, bottom: 0 }
 }
 
+/** What is free above the first thing in a page. */
+export const FIRST = 8
+
 /**
- * Moves a page to its top and its end, and says how far it is from them. What a scroll view of the iPhone says there and
- * where it is sent counts without the bars, so they are counted here.
+ * Moves a page to its top, its end and a place in it, and says how far it is from them. What a scroll view of the iPhone
+ * says there and where it is sent counts without the bars, so they are counted here.
  */
 export function useEnds(onGrown?: () => void) {
   const { top, bottom } = useBars()
@@ -36,6 +39,8 @@ export function useEnds(onGrown?: () => void) {
   return {
     moves,
     toTop: () => page.current?.scrollTo({ y: -top, animated: true }),
+    /** So that what begins there is the first that is seen. */
+    toPlace: (y: number) => page.current?.scrollTo({ y: y - FIRST - top, animated: true }),
     toEnd(animated = true) {
       const { all, seen } = heights.current
       if (seen > 0) page.current?.scrollTo({ y: Math.max(-top, all - seen + bottom), animated })
@@ -73,7 +78,8 @@ export function useStaysAtEnd() {
   useEffect(() => {
     if (!focused) return
     settle()
-    const last = setTimeout(settle, SETTLES)
+    // Not once the user has moved it, or it would jump away under their finger.
+    const last = setTimeout(() => moved.current.byHand || settle(), SETTLES)
     return () => clearTimeout(last)
   }, [focused, top, bottom])
   return {

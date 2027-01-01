@@ -126,14 +126,17 @@ export function PagePreview({
 }
 
 /** The page over the whole window. Esc closes it. */
-function WholePage({
+export function WholePage({
   title,
   frame,
+  opens = 'Preview beside',
   onOpen,
   onClose,
 }: {
   title: string
   frame: { src: string } | { srcDoc: string }
+  /** What the button does that leaves it, `onOpen`: beside the chat here, and elsewhere the chat itself. */
+  opens?: string
   onOpen: () => void
   onClose: () => void
 }) {
@@ -157,7 +160,7 @@ function WholePage({
         <span className={styles.kind}>Page</span>
         <span className={styles.space} />
         <button type="button" className={styles.action} onClick={onOpen}>
-          Preview beside
+          {opens}
         </button>
         <button type="button" className={styles.icon} aria-label="Close" onClick={onClose}>
           <Icon src={iconClose} size={16} />

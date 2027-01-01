@@ -13,6 +13,7 @@ import { shortPath } from '../../shared/paths.ts'
 import { keyState } from '../accounts/plan.ts'
 import { type Chip, partsOf } from '../composer/chips.ts'
 import { commandRows, fitting, MOST_ROWS, type Suggestion, type Typed } from '../composer/mentions.ts'
+import { isAway, isHidden } from '../shell/hiding.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { loginDetail } from './plan.ts'
@@ -63,12 +64,14 @@ const STATUS: Partial<Record<Chat['status'], string>> = {
   paused: 'paused',
 }
 
-const projectsOf = ({ projects }: Rows): Project[] =>
+/** The projects to choose from, the one that was used last first. */
+export const projectsOf = ({ projects }: Pick<Rows, 'projects'>): Project[] =>
   projects
     .filter(({ hiddenAt, computer }) => hiddenAt === null && !computer)
     .toSorted((a, b) => (b.usedAt ?? 0) - (a.usedAt ?? 0))
 
-const openTasks = ({ workspaces, chats, bot }: Rows): Task[] =>
+/** The tasks that are not put away, the one in which something happened last first. */
+export const openTasks = ({ workspaces, chats, bot }: Pick<Rows, 'workspaces' | 'chats' | 'bot'>): Task[] =>
   tasksOf(workspaces, chats)
     .filter(({ workspace }) => workspace.archivedAt === null && workspace.id !== bot?.workspaceId)
     .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
@@ -97,18 +100,22 @@ export function atBotRows(data: Rows, rules: Rules, words: string): Suggestion[]
       }
     })
     .toSorted((a, b) => Number(a.closed) - Number(b.closed))
-  const tasks = openTasks(data).map(
-    ({ workspace, chat }): Suggestion => ({
+  // One that the user hid is there once they type something, like in Search.
+  const offered = openTasks(data).filter((task) => words.trim() !== '' || !isAway(task))
+  const tasks = offered.map((task): Suggestion => {
+    const { workspace, chat } = task
+    return {
       ...{ kind: 'task', group: 'Tasks', name: workspace.name },
       detail: [
         data.projects.find(({ id }) => id === workspace.projectId)?.name,
+        isHidden(task) && 'hidden',
         chat.lined ? 'goes on soon' : STATUS[chat.status],
       ]
         .filter(Boolean)
         .join(' · '),
       ref: { kind: 'task', id: chat.id },
-    }),
-  )
+    }
+  })
   const most = (group: keyof typeof FIRST) => (words.trim() ? MOST_FOUND : FIRST[group])
   return [
     ...fitting(projects, words).slice(0, most('project')),

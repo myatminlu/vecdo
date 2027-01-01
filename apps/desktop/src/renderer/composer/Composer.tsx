@@ -83,6 +83,7 @@ import {
 } from './chips.ts'
 import { type Choice, choiceForAccount, hasSelectableChoice, modelChoices, pickModel, shownModels } from './choice.ts'
 import { ownCommand } from './commands.ts'
+import { isOfAnswer, keepsKeys } from './cursor.ts'
 import { readDraft, saveDraft } from './drafts.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
@@ -92,7 +93,15 @@ import { composing, type EditorHandle, MessageEditor, type Range } from './Messa
 import { ModelMenu, type OwnChoice } from './ModelMenu.tsx'
 import { chipParts, inserted, rowKey, type Suggestion, typedAt } from './mentions.ts'
 import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
-import { chipInPlaceOf, chipsInPlace, inWords, notFound, type PastedSecret, secretsOfPaste } from './pasted-secrets.ts'
+import {
+  chipInPlaceOf,
+  chipsInPlace,
+  inWords,
+  notFound,
+  notKept,
+  type PastedSecret,
+  secretsOfPaste,
+} from './pasted-secrets.ts'
 import { SecretDialog } from './SecretDialog.tsx'
 import type { Mentions } from './useMentions.ts'
 
@@ -248,6 +257,8 @@ export interface ComposerProps {
   onSend: () => void
   /** Words that are kept, not sent, like those of an automation: no send button, and Enter does what `onSend` does. */
   sendless?: boolean
+  /** Files are read for the words: `done` once they are in them, with `false` when one does not come. */
+  onReading?: (done: Promise<boolean>) => void
   onStop?: () => void
   /** Goes up each time Send was pressed at 0%, and makes the usage jump. */
   bounces?: number
@@ -319,6 +330,7 @@ export function Composer({
   sending = false,
   onSend,
   sendless = false,
+  onReading,
   onStop,
   bounces = 0,
   picker,
@@ -352,12 +364,12 @@ export function Composer({
   )
   /**
    * What was pasted and clearly looks like a password or a key, which is offered to be kept as a secret, each value
-   * once (4a), and all of them in one line.
+   * once (4a), and all of them in one line. `of`: in which message, because the box shows one after the other.
    */
-  const [offer, setOffer] = useState<PastedSecret[]>([])
+  const [offer, setOffer] = useState<(PastedSecret & { of: string | undefined })[]>([])
   const offered = useRef(new Set<string>())
   /** What the line of the offer says when keeping did not go as asked, like a value that the message no longer has. */
-  const [offerNote, setOfferNote] = useState<string | null>(null)
+  const [offerNote, setOfferNote] = useState<{ of: string | undefined; text: string } | null>(null)
   /** Several secrets are being kept, which a second click does not start again, also before the button says so. */
   const [keepingAll, setKeepingAll] = useState(false)
   const keepingNow = useRef(false)
@@ -498,32 +510,54 @@ export function Composer({
   /** Send, but while the user speaks it only finishes that: what was heard is never sent before they saw it. */
   const send = () => {
     if (dictate?.on) return dictate.finish()
+    if (isOfAnswer()) return
     // Nobody can work on it yet, so the box connects an account first. What Vecdo does itself, like "/mcp", needs none.
     if (here.missing && !sendless && flat.trim() && !ownCommand(outgoing(text).words)) return here.send()
     onSend()
+    // Pressed with the keys, the button goes with the words.
+    editor.current?.focus()
   }
 
   // The same box shows one chat after the other: whose message it has now.
   const shown = useRef(draftKey)
   shown.current = draftKey
-  const coming = useRef<Promise<void>>(Promise.resolve())
+  /** What this message is kept under, once the box shows another one, or is gone: what comes for it late goes there. */
+  const elsewhere = () => (draftKey && (shown.current !== draftKey || !editor.current) ? draftKey : null)
+  // What is open over the box is about its message, like a secret for its task: another one comes without it. Its box
+  // has the keys of a menu that goes, but not those of the secret, whose last letters would stand in the message.
+  const [over, setOver] = useState({ of: draftKey, menu: false })
+  if (over.of !== draftKey) {
+    setOver({ of: draftKey, menu: menuOpen || adding || chipMenu !== null || viewing !== null })
+    setKeeping(null)
+    setChipMenu(null)
+    setViewing(null)
+    setAdding(false)
+    setMenuOpen(false)
+    setUsage(null)
+  }
+  useEffect(() => {
+    if (over.menu) editor.current?.focus()
+  }, [over])
+  const coming = useRef<Promise<unknown>>(Promise.resolve())
   /**
    * What comes in goes one after the other: reading files takes a moment, and the next has to know what room is left. It
    * goes into the message that it was added to, also when the box shows another one by then, or is gone.
    */
   const bring = (take: (text: string) => Promise<Taken>, range: Range | null) => {
     const had = words.current
-    const elsewhere = () => (draftKey && (shown.current !== draftKey || !editor.current) ? draftKey : null)
     const work = async () => {
       const away = elsewhere()
       const { parts, problem } = await take(away ? readDraft(away) : words.current)
       if (problem) chips?.onProblem(problem)
       const left = elsewhere()
-      if (!left) return place(parts, range && rangeIn(words.current, range, had))
-      const before = readDraft(left)
-      if (parts.length > 0) saveDraft(left, before + textOf(apart(parts, flatOf(before).at(-1), '')))
+      const before = left ? readDraft(left) : ''
+      if (!left) place(parts, range && rangeIn(words.current, range, had))
+      else if (parts.length > 0) saveDraft(left, before + textOf(apart(parts, flatOf(before).at(-1), '')))
+      return problem === null
     }
-    coming.current = coming.current.then(work, work)
+    const done = coming.current.then(work, work)
+    coming.current = done
+    onReading?.(done)
   }
 
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
@@ -555,16 +589,26 @@ export function Composer({
    */
   const keepSecret = async (name: string, value: string) => {
     if (!secrets || !keeping) return
-    const kept = await secrets.add(name, value)
+    const kept = await secrets.add(name, value).catch((error: unknown) => {
+      // The dialog that says it is gone with its message, which says it once it is back.
+      if (elsewhere()) setOfferNote({ of: draftKey, text: notKept(name, error) })
+      throw error
+    })
     const chip = chipOfKept(secrets.chatId, kept)
+    const left = elsewhere()
+    const now = left ? readDraft(left) : words.current
+    const next = keeping.pasted ? chipInPlaceOf(now, keeping.value, chip) : { text: now, places: 0 }
+    if (left) {
+      const atItsEnd = () => now + textOf(apart([chip], flatOf(now).at(-1), ''))
+      return saveDraft(left, next.places > 0 ? next.text : atItsEnd())
+    }
     if (keeping.pasted) {
-      const next = chipInPlaceOf(words.current, keeping.value, chip)
       if (next.places > 0) onText(next.text)
       else place([chip], null)
-      setOfferNote(next.places > 0 ? null : notFound([kept.name]))
+      setOfferNote(next.places > 0 ? null : { of: draftKey, text: notFound([kept.name]) })
       setOffer((now) => now.filter((other) => other.value !== keeping.value))
     } else place([chip], keeping.range)
-    setKeeping(null)
+    setKeeping((asks) => (asks === keeping ? null : asks))
     editor.current?.focus()
   }
   /**
@@ -583,17 +627,20 @@ export function Composer({
       try {
         kept.push({ value, chip: chipOfKept(chatId, await secrets.add(name, value)) })
       } catch (error) {
-        problem = `${name} was not kept: ${error instanceof Error ? error.message : String(error)}`
+        problem = notKept(name, error)
         break
       }
     }
-    // The words as they are now, after the engine answered: what was typed meanwhile stays.
-    const next = chipsInPlace(words.current, kept)
-    if (next.text !== words.current) onText(next.text)
-    setOffer((now) => now.filter((other) => !kept.some(({ value }) => value === other.value)))
-    setOfferNote(problem ?? (next.missing.length > 0 ? notFound(next.missing.map(({ chip }) => nameOf(chip))) : null))
     keepingNow.current = false
     setKeepingAll(false)
+    // The words as they are now, after the engine answered: what was typed meanwhile stays.
+    const left = elsewhere()
+    const next = chipsInPlace(left ? readDraft(left) : words.current, kept)
+    const says = problem ?? (next.missing.length > 0 ? notFound(next.missing.map(({ chip }) => nameOf(chip))) : null)
+    setOffer((now) => now.filter((other) => !kept.some(({ value }) => value === other.value)))
+    setOfferNote(says === null ? null : { of: draftKey, text: says })
+    if (left) return saveDraft(left, next.text)
+    if (next.text !== words.current) onText(next.text)
     editor.current?.focus()
   }
   /**
@@ -605,18 +652,18 @@ export function Composer({
     const found = secretsOfPaste(pasted, offered.current)
     if (found.length === 0) return
     for (const { value } of found) offered.current.add(value)
-    setOffer((now) => [...now, ...found])
+    setOffer((now) => [...now, ...found.map((one) => ({ ...one, of: draftKey }))])
     setOfferNote(null)
   }
   // An offer goes once its words are no longer in the message, like after Send, and what the line said with it.
   useEffect(() => {
-    setOffer((now) =>
-      now.every(({ value }) => inWords(text, value)) ? now : now.filter(({ value }) => inWords(text, value)),
-    )
-    if (text === '') setOfferNote(null)
-  }, [text])
+    const stays = (one: (typeof offer)[number]) => one.of !== draftKey || inWords(text, one.value)
+    setOffer((now) => (now.every(stays) ? now : now.filter(stays)))
+    if (text === '') setOfferNote((now) => (now?.of === draftKey ? null : now))
+  }, [text, draftKey])
   /** What is offered now: only what the words of the message still have. */
-  const offering = offer.filter(({ value }) => inWords(text, value))
+  const offering = offer.filter(({ of, value }) => of === draftKey && inWords(text, value))
+  const offerSays = offerNote && offerNote.of === draftKey ? offerNote.text : null
 
   /** What the menu of a chip offers: preview a file, show it or a folder in Finder, copy it, take it out. */
   const chipRows = (chip: Chip, element: HTMLElement): MenuRow[] => {
@@ -651,10 +698,14 @@ export function Composer({
     ]
   }
 
-  // At 0% Send does not send: the usage jumps, and then Menu / Limits opens with the other logins to send it with.
+  // At 0% Send does not send: the usage jumps, and then Menu / Limits opens with the other logins to send it with. Only
+  // for a press here: not for another message that the box shows by then, nor in a box that comes back later.
+  const jumped = useRef(bounces)
   useEffect(() => {
-    if (bounces === 0) return
-    const timer = setTimeout(() => setUsage('usedUp'), BOUNCE_MS)
+    if (bounces === jumped.current) return
+    jumped.current = bounces
+    const pressedIn = shown.current
+    const timer = setTimeout(() => shown.current === pressedIn && setUsage('usedUp'), BOUNCE_MS)
     return () => clearTimeout(timer)
   }, [bounces])
 
@@ -725,12 +776,13 @@ export function Composer({
     if (secrets && SECRET_KEYS && event.altKey && event.metaKey && event.code === 'KeyV') {
       event.preventDefault()
       const range = editor.current?.selection() ?? null
+      const ask = (name: string, value: string) => !elsewhere() && setKeeping({ name, value, range, pasted: false })
       void (bridge?.clipboardText() ?? navigator.clipboard.readText()).then(
         (copied) => {
           const [found] = secretsOfPaste(copied)
-          setKeeping({ name: found?.name ?? '', value: found?.value ?? copied.trim(), range, pasted: false })
+          ask(found?.name ?? '', found?.value ?? copied.trim())
         },
-        () => setKeeping({ name: '', value: '', range, pasted: false }),
+        () => ask('', ''),
       )
       return
     }
@@ -760,7 +812,8 @@ export function Composer({
     }
     if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
     event.preventDefault()
-    if (sending) return
+    // Return that chose something in a menu, held down a little longer, sends nothing.
+    if (sending || event.repeat) return
     send()
   }
 
@@ -773,6 +826,7 @@ export function Composer({
       className={dropping ? `${styles.composer} ${styles.dropping}` : styles.composer}
       aria-label="Message"
       data-takes-files={chips ? '' : undefined}
+      {...keepsKeys}
       onDragOver={(event) => {
         if (!chips || !event.dataTransfer.types.includes('Files')) return
         event.preventDefault()
@@ -878,6 +932,7 @@ export function Composer({
         <MessageEditor
           ref={editor}
           value={text}
+          draftKey={sendless ? undefined : draftKey}
           onChange={(now) => {
             words.current = now
             onText(now)
@@ -914,11 +969,11 @@ export function Composer({
           onWords={pastedWords}
         />
       </ChipPeek>
-      {(offering.length > 0 || offerNote) && (
+      {(offering.length > 0 || offerSays) && (
         <div className={styles.offer} role="status">
           <Icon src={iconKey} size={14} />
           <span className={styles.offerWords}>
-            {offerNote ??
+            {offerSays ??
               (offering.length === 1 ? (
                 <>
                   <span className={styles.offerStrong}>This looks like a password.</span> Keep it as a secret, out of
@@ -952,7 +1007,7 @@ export function Composer({
             className={styles.offerClose}
             aria-label={offering.length > 0 ? 'Not now' : 'Close'}
             onClick={() => {
-              setOffer([])
+              setOffer((now) => now.filter(({ of }) => of !== draftKey))
               setOfferNote(null)
             }}
           >

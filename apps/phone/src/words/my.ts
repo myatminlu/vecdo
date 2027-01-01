@@ -68,6 +68,7 @@ export const my: Words = {
     today: 'ဒီနေ့ ပြီး',
     doneToday: 'ဒီနေ့ ပြီးတာ',
     add: 'အသစ်',
+    madeUp: 'နမူနာ task တွေပါ။ Mac နဲ့ မချိတ်ရသေးဘူး။',
   },
 
   stop: {

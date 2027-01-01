@@ -455,19 +455,24 @@ test('a second app waits until an accepted app says it is the user own, and what
   await expect(second.request('project.access', { id: project.id, access: 'full' })).rejects.toMatchObject(REFUSED)
   await expect(second.request('turn.stop', { id })).rejects.toMatchObject(REFUSED)
 
-  // An accepted app adds a device that proved nothing to the engine yet, like a phone, which then is the user's.
-  const phone = appOf(dataDir, 'Phone')
-  const bare: DeviceSigner = { ...phone, prove: async (c) => ({ ...(await phone.prove(c)), introduction: null }) }
+  // An app that proved nothing to the engine comes in no other way: what an accepted app adds without that is a phone,
+  // which has a key of another kind and a door of its own (`phones.test.ts`).
+  const other = appOf(dataDir, 'Other app')
+  const bare: DeviceSigner = { ...other, prove: async (c) => ({ ...(await other.prove(c)), introduction: null }) }
+  const asPhone = { id: other.id, kind: 'phone' as const, name: 'Other app', publicKey: other.publicKey, tied: true }
+  await expect(app.request('device.add', asPhone)).rejects.toThrow('This is not the key of a phone')
+  for (const kind of ['app', 'terminal', undefined]) {
+    await expect(app.request('device.add', { ...asPhone, kind } as never)).rejects.toMatchObject({ code: 'invalid' })
+  }
   expect((await connect(engine, bare)).level).toBe('read')
-  await app.request('device.add', { id: phone.id, name: 'Phone', publicKey: phone.publicKey, tied: true })
-  const onPhone = await connect(engine, bare)
-  expect(onPhone.level).toBe('app')
-  expect(onPhone.device).toMatchObject({ state: 'accepted', addedBy: app.device?.id })
 
   // Only the first app takes over what waits: one that came later brings in nothing that was written in between.
-  const waits = (await onPhone.request('grant.unproven', {})).map(({ what, value }) => ({ what, value }))
+  const third = await connect(engine, appOf(dataDir, 'Third app'))
+  const came = third.device as NonNullable<typeof third.device>
+  await app.request('device.accept', { id: came.id, publicKey: came.publicKey })
+  const waits = (await third.request('grant.unproven', {})).map(({ what, value }) => ({ what, value }))
   expect(waits.map(({ what }) => what)).toEqual([accessSubject(project.id).what, 'setting review'])
-  expect(await onPhone.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 0 })
+  expect(await third.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 0 })
   expect((await app.request('project.list', {}))[0]?.access).toBe('guarded')
   expect(await app.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 2 })
   expect((await app.request('project.list', {}))[0]?.access).toBe('full')
@@ -778,6 +783,30 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   expect(await handedAt()).toBeNull()
   await app.request('bot.hand', { workspaceId: workspace.id, to: true })
   expect(await handedAt()).toEqual(expect.any(Number))
+})
+
+test('turned off while it is still being turned on, Vecdo Bot is off: the engine does one after the other', async () => {
+  // On this rests "Turn on" of its setup, when the connection ended before the engine said that the bot is on
+  // (`turn-on.ts` of the app).
+  const app = await connect((await start()).engine)
+  const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+  const [, off] = await Promise.all([
+    app.request('bot.switch', { on: true, answers: false, ...places }),
+    app.request('bot.switch', { on: false, ...places }),
+  ])
+  // Its chat is there, so the first one was done to its end before.
+  expect(off).toMatchObject({ on: false, chatId: places.chatId })
+  expect(await app.request('bot.get', {})).toMatchObject({ on: false })
+  // Whether it answers stays as the first one said, so the app gives that back by itself, and it turns nothing on.
+  const said = async () => (await app.request('settings.get', {})).vecdoBot
+  expect(await said()).toMatchObject({ on: false, answers: false })
+  await app.request('settings.set', { vecdoBot: { answers: true } })
+  expect(await said()).toMatchObject({ on: false, answers: true })
+  expect(await app.request('bot.get', {})).toMatchObject({ on: false })
+  // Of a request with an account that is not there nothing is done, so each thing is given back in one of its own.
+  const gone = { logins: [randomUUID()], answers: false }
+  await expect(app.request('settings.set', { vecdoBot: gone })).rejects.toThrow()
+  expect(await said()).toMatchObject({ logins: [], answers: true })
 })
 
 test('what a request grants comes from its own words, and a signature covers exactly that', () => {

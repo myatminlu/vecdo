@@ -1,12 +1,11 @@
 import { type ComponentRef, type Ref, useLayoutEffect, useRef, useState } from 'react'
 import { TextInput, type TextInputProps, View, type ViewStyle } from 'react-native'
-import { isTall } from '@/look/letters'
+import { inField, isTall } from '@/look/letters'
 import { inkOf, useLetters, useLook } from '@/look/look'
+import { BURMESE } from './burmese'
 import { Say, SIZES } from './say'
 
 const IOS = process.env.EXPO_OS === 'ios'
-/** How high an iPhone makes a line for letters of this size: its own, and those of its font for Burmese. */
-const NATURAL = { own: 1.193, burmese: 2.184 }
 
 export interface FieldProps extends Omit<TextInputProps, 'placeholder' | 'value' | 'onChangeText' | 'style'> {
   text: string
@@ -19,7 +18,7 @@ export interface FieldProps extends Omit<TextInputProps, 'placeholder' | 'value'
 interface Props extends FieldProps {
   size: 'text' | 'sentence'
   /** Its free space and its height, also while only the hint stands in it. */
-  room: ViewStyle & { minHeight: number }
+  room: ViewStyle & { minHeight: number; maxHeight?: number; paddingVertical: number }
   from: 'top' | 'center'
   style?: ViewStyle
 }
@@ -45,20 +44,19 @@ function useMeasuredAnew(text: string, onText: (text: string) => void) {
 
 /**
  * Where the user writes. The app draws the hint itself, as high as its letters are: a field of Android gives one no more room
- * than what is written in it, and cuts off Burmese. One of the iPhone cuts it off as soon as its lines get a height.
+ * than what is written in it, and cuts off Burmese.
  */
-export function Field({ text, onText, hint, input, size, room: given, from, style, ...rest }: Props) {
+export function Field({ text, onText, hint, input, size, room, from, style, ...rest }: Props) {
   const look = useLook()
-  const { fontSize, lineHeight } = useLetters()(SIZES[size].fontSize, text || hint)
+  const letters = useLetters()(SIZES[size].fontSize, text || hint)
   const [high, setHigh] = useState(0)
   const [anew, write] = useMeasuredAnew(text, onText)
   const empty = text === ''
-  const line = fontSize * (isTall(text || hint) ? NATURAL.burmese : NATURAL.own)
-  // Android puts one line into the middle by itself.
-  const room =
-    IOS && from === 'center' ? { ...given, paddingVertical: Math.max(4, (given.minHeight - line) / 2) } : given
+  // A field for one line alone is another one on the iPhone, and puts it into its middle by itself, as Android does with each.
+  const isBurmese = isTall(text || hint) && rest.multiline === true
+  const { edge, ...stands } = IOS ? inField(letters, isBurmese, from, room) : { edge: 0, field: room, hint: room }
   // As high as the hint, which may need more than one line.
-  const least = Math.max(room.minHeight, empty ? high : 0)
+  const least = Math.max(stands.field.minHeight, empty ? high : 0)
   return (
     <View style={style}>
       <TextInput
@@ -71,8 +69,10 @@ export function Field({ text, onText, hint, input, size, room: given, from, styl
         {...rest}
         style={[
           room,
-          IOS ? { fontSize } : { fontSize, lineHeight },
-          { color: look.text, textAlignVertical: from, minHeight: anew ? least + 0.01 : least },
+          stands.field,
+          IOS && !isBurmese ? { fontSize: letters.fontSize } : letters,
+          IOS && isBurmese && { fontFamily: BURMESE },
+          { color: look.text, textAlignVertical: from, marginVertical: edge, minHeight: anew ? least + 0.01 : least },
           IOS && empty && { height: least },
         ]}
       />
@@ -83,11 +83,12 @@ export function Field({ text, onText, hint, input, size, room: given, from, styl
           onLayout={({ nativeEvent }) => setHigh(Math.ceil(nativeEvent.layout.height))}
           style={[
             room,
-            { position: 'absolute', left: 0, right: 0, top: 0, pointerEvents: 'none' },
+            stands.hint,
+            { position: 'absolute', left: 0, right: 0, top: edge, pointerEvents: 'none' },
             { justifyContent: from === 'top' ? 'flex-start' : 'center' },
           ]}
         >
-          <Say soft natural={IOS} size={size} style={{ fontWeight: '400' }}>
+          <Say soft natural={IOS && !isBurmese} size={size} style={{ fontWeight: '400' }}>
             {hint}
           </Say>
         </View>

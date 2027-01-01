@@ -28,6 +28,8 @@ interface Props extends Omit<TextProps, 'allowFontScaling' | 'maxFontSizeMultipl
   centred?: boolean
   /** Each line as high as the system makes it for its letters, like in a field where somebody writes. */
   natural?: boolean
+  /** How wide its place is, where that is much less than a page. */
+  room?: number
 }
 
 /** All text of the app. Its lines are as high as its letters need, and it grows with the letters of the phone. */
@@ -38,6 +40,7 @@ export function Say({
   soft,
   centred,
   natural = false,
+  room,
   numberOfLines,
   style,
   children,
@@ -50,7 +53,7 @@ export function Say({
   const set = natural
     ? { children, lines: { fontSize: letters.fontSize } }
     : IOS && isTall(words)
-      ? inBurmese(children, letters, style)
+      ? inBurmese(children, letters, style, room)
       : { children, lines: letters }
   // Large letters get one line more before their words are cut off.
   const more = letters.fontSize > fontSize * 1.25 ? 1 : 0

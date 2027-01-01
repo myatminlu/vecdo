@@ -61,6 +61,7 @@ const bridge: Bridge = {
   browser: {
     go: (tab, url) => ipcRenderer.send('vecdo:browser-go', tab, url),
     act: (tab, action) => ipcRenderer.send('vecdo:browser-act', tab, action),
+    focus: (tab) => ipcRenderer.send('vecdo:browser-focus', tab),
     place: (tab, bounds) => ipcRenderer.send('vecdo:browser-place', tab, bounds),
     state: (tab) => ipcRenderer.invoke('vecdo:browser-state', tab),
     still: (tab) => ipcRenderer.invoke('vecdo:browser-still', tab),

@@ -11,7 +11,9 @@ name: The bot answers, and everything can be stopped
 - waitForAnimationToEnd:
     timeout: 6000
 - takeScreenshot: 5-bot
-- tapOn: Home
+- tapOn:
+    text: Home
+    leftOf: Board
 - tapOn: Stop everything
 - extendedWaitUntil:
     visible: Vecdo Bot and .*

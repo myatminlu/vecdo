@@ -297,11 +297,13 @@ export class Demo implements Source {
     for (const { id, files } of kept) {
       for (const file of files) {
         if (file.picture) continue
-        const uri = await this.#drawer?.file(id, file.id).catch(() => null)
-        if (!uri) continue
-        const opened = (one: Attached) => (one.id === file.id ? { ...one, uri } : one)
-        this.#ideas = this.#ideas.map((idea) => (idea.id === id ? { ...idea, files: idea.files.map(opened) } : idea))
-        this.#changed()
+        const shows = (uri: string) => {
+          const opened = (one: Attached) => (one.id === file.id ? { ...one, uri } : one)
+          this.#ideas = this.#ideas.map((idea) => (idea.id === id ? { ...idea, files: idea.files.map(opened) } : idea))
+          this.#changed()
+        }
+        // One that does not open keeps its name in the idea.
+        await this.#drawer?.file(id, file.id, shows).catch(() => {})
       }
     }
   }

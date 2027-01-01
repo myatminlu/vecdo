@@ -49,6 +49,14 @@ const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 const SESSION = 5 * 60
 const WEEK = 7 * 24 * 60
+/**
+ * Noon in the middle of this month, where a test begins that goes hours ahead and then looks what was spent with a key:
+ * that counts for one month, so on the last evening of one those hours would lead into the next, with nothing spent.
+ */
+const midMonth = () => {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), 15, 12).getTime()
+}
 /** Longer than everything waits here, so that what was not to happen would have happened. */
 const settled = (ms = 700) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -94,9 +102,11 @@ async function world({
   line = { gapMs: 0, lookMs: 20 } as LineTimes,
   /** The next that waits for its turn begins only once the agent before it has ended, however slow this computer is. */
   oneByOne = false,
+  /** How far the clock of the test is ahead of the real one when it begins. */
+  ahead = 0,
 } = {}) {
   const real = Date.now.bind(Date)
-  const clock = { ahead: 0 }
+  const clock = { ahead }
   vi.spyOn(Date, 'now').mockImplementation(() => real() + clock.ahead)
   onTestFinished(() => void vi.restoreAllMocks())
   const known = new Map(Object.entries(logins))
@@ -1115,8 +1125,10 @@ test.each([
 )
 
 test('once the user turned that on, a task of the bot goes on with a ticked key at the limit, and after its budget with the login again', async () => {
-  const until = Date.now() + 3 * HOUR
+  const from = midMonth()
+  const until = from + 3 * HOUR
   const { task, key, client, clock, plan, idOf, spentOf } = await world({
+    ahead: from - Date.now(),
     logins: { Saya: { windows: [session(100, until)] } },
     bot: { keysAtLimit: true },
   })
@@ -1230,8 +1242,10 @@ test.each(['the engine starts again', 'everything is resumed'])(
 )
 
 test('a key without a tick, and no login with anything left: the task of the bot waits for the login', async () => {
-  const until = Date.now() + 3 * HOUR
+  const from = midMonth()
+  const until = from + 3 * HOUR
   const { task, key, client, clock, plan, ran, restart, idOf, spentOf } = await world({
+    ahead: from - Date.now(),
     logins: { Saya: { windows: [session(100, until)] } },
     bot: {},
   })

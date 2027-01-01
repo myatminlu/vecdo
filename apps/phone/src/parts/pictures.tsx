@@ -117,24 +117,39 @@ export function OptionPicture({ name, height = 52 }: { name: 'button' | 'words' 
 
 const isPhoto = ({ name, uri }: Attached) => uri !== null && /\.(png|jpe?g|heic|webp|gif)$/i.test(name)
 
-/** A picture or a file that goes along with words. */
-export function File({ file, size }: { file: Attached; size: number }) {
+/** A picture or a file that goes along with words. `wide`: a small one that has its name beside it, unless it is a picture. */
+export function File({ file, size, wide = false }: { file: Attached; size: number; wide?: boolean }) {
   const look = useLook()
-  const shape = { width: size, height: size, borderRadius: size * 0.18, borderCurve: 'continuous' } as const
-  if (file.picture) return <Picture name={file.picture} style={shape} />
+  const shape = { borderRadius: size * 0.18, borderCurve: 'continuous' } as const
+  const square = { ...shape, width: size, height: size }
+  if (file.picture) return <Picture name={file.picture} style={square} />
   if (file.uri && isPhoto(file)) {
-    return <Image source={{ uri: file.uri }} style={shape} accessible accessibilityLabel={file.name} />
+    return <Image source={{ uri: file.uri }} style={square} accessible accessibilityLabel={file.name} />
   }
+  const width = size * 2.5
+  const sign = Math.min(26, size * 0.4)
   return (
     <View
       style={[
-        shape,
-        { backgroundColor: look.control, alignItems: 'center', justifyContent: 'center', gap: 2, padding: 6 },
+        { borderWidth: 1, borderColor: look.line, backgroundColor: look.control },
+        { alignItems: 'center', justifyContent: 'center' },
+        // Large letters make a wide one higher. A square stays one, so its letters grow less.
+        wide
+          ? [
+              shape,
+              { flexDirection: 'row', width, minHeight: size, gap: 8 },
+              { paddingVertical: 6, paddingHorizontal: 10 },
+            ]
+          : [square, { gap: 2, padding: 6 }],
       ]}
     >
-      <Sign name="file" size={Math.min(26, size * 0.4)} colour={look.soft} />
-      {size > 80 && (
-        <Say size="small" soft centred numberOfLines={2}>
+      <Sign name="file" size={sign} colour={look.soft} />
+      {(wide || size > 80) && (
+        <Say
+          {...{ size: 'small', soft: true, centred: !wide, most: wide ? 1.5 : 1.25, numberOfLines: 2 }}
+          room={wide ? width - sign - 30 : size - 14}
+          style={{ flexShrink: 1 }}
+        >
           {file.name}
         </Say>
       )}

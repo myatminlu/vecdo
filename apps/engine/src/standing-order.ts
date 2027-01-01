@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path'
 import { type Turn, wordsSubject } from '@vecdo/protocol'
-import type { Checker } from './checker.ts'
+import type { Checker, Heard } from './checker.ts'
 import type { Critical } from './full-permission.ts'
 import { type GitHub, repositoryOf } from './github.ts'
 import { withoutSecrets } from './masking.ts'
@@ -14,7 +14,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { stateOf } from './vecdo-bot-pulls.ts'
-import { answersTo, asShown, isOwners, ownWords, typedBy, whoseWords } from './whose-words.ts'
+import { answersTo, asShown, isOwners, mayAsk, ownWords, typedBy, whoseWords } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // "Do all that is needed until it is finished", as the owner asked on 2026-12-27: one sentence to Vecdo Bot that names no
@@ -34,7 +34,7 @@ import type { Workspaces } from './workspaces.ts'
 //
 // - A text that the bot read makes it call this. It counts only for a message of this turn that the user wrote to the bot
 //   and their app signed, and an independent check has to say that it is an order for all of it, not a question, a wish
-//   for the app, a quote or words of an agent.
+//   for the app, a quote or words of an agent. What is written on a phone is never the order, and may take it back.
 // - It outlives what they meant. It ends with what they handed over, for good: "Take everything back", its time, Stop, a
 //   no in the chat of the bot, full permission or the bot turned off. Nothing of it comes back by itself.
 // - It runs over a no. What they stopped or refused in a task stays so until they write there or name it, and each step
@@ -180,9 +180,12 @@ export class StandingOrder {
     const stands = this.now()
     if (stands) return this.#stands(stands)
     const written = this.#written(turn)
+    const heard = this.#heard(turn)
     if (written.length === 0)
       throw new BotRefused(
-        'No order of the owner stands, and they wrote nothing in this turn that could be one. Only their own message to you counts, like "do all that is needed until it is finished".',
+        heard.length > 0
+          ? 'No order of the owner stands, and what they write on their phone is none, however plain it is. Tell them in a sentence that they write it in the app on their computer.'
+          : 'No order of the owner stands, and they wrote nothing in this turn that could be one. Only their own message to you counts, like "do all that is needed until it is finished".',
       )
     if (!this.#store.getSettings().fullPermission)
       throw new BotRefused(
@@ -200,6 +203,7 @@ export class StandingOrder {
     const answered = before?.chatId === chatId ? before.text : null
     const check = await this.#checker.orders(turn, {
       words: written.map(({ id, at, shown, own }) => ({ id, at, text: shown, own })),
+      heard,
       answered: answered ? withoutSecrets(asShown(answered)).trim().slice(-1_500) : null,
     })
     const from = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
@@ -207,9 +211,10 @@ export class StandingOrder {
       throw new BotRefused(
         `Vecdo does not find in what the owner wrote that they want you to finish everything now${check.why ? `: ${inLine(check.why, 300)}` : '.'} What goes live or out is still left out. When they want it, they write it as an order, like "do all that is needed until it is finished".`,
       )
-    // They may have written more, stopped it or taken it back while it was looked at.
+    // They may have written more, also on a phone, stopped it or taken it back while it was looked at.
     this.#bot.mayAct()
-    const isSame = this.#written(turn).at(-1)?.id === written.at(-1)?.id
+    const isSame =
+      [this.#written(turn).length, this.#heard(turn).length].join() === [written.length, heard.length].join()
     if (!isSame || this.#store.handedEverything(this.#now())?.at !== everything.at)
       throw new BotRefused('The owner wrote or changed something while Vecdo looked at it. Read that first.')
     const order: Order = { messageId: from.id, words: from.text, at: from.at, everythingAt: everything.at }
@@ -235,10 +240,17 @@ export class StandingOrder {
     return 'The order is over. What goes live or out is left out again, until they order it anew.'
   }
 
+  /** What they wrote on a phone in a turn, for the check: it may take the order back. */
+  #heard(turn: Turn): Heard[] {
+    return this.#store.eventsOf(turn.id).flatMap(({ at, event }) => {
+      return isOwners(event) && !mayAsk(event) ? [{ at, text: typedBy(event), onPhone: true }] : []
+    })
+  }
+
   /** What the user wrote themselves in a turn, signed, with the words of agents in it told apart. */
   #written(turn: Turn) {
     return this.#store.eventsOf(turn.id).flatMap(({ at, seq, event }) => {
-      if (!isOwners(event) || event.byVoice) return []
+      if (!mayAsk(event) || event.byVoice) return []
       const id = event.type === 'message.added' ? event.id : turn.id
       if (!this.#store.isGranted(wordsSubject(id, event.text))) return []
       const before = this.#store.wroteBefore(turn.chatId, seq)
