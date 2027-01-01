@@ -71,6 +71,10 @@
   padding-top: 10px;
 }
 
+.tabs + button {
+  margin-top: 8px;
+}
+
 /* Like that of the pages: thin, without a track. */
 .scroll::-webkit-scrollbar {
   width: 8px;

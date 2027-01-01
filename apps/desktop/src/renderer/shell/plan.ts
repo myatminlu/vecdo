@@ -375,9 +375,12 @@ const STATUS_GROUPS: readonly MarkIs[] = [
  * Under which of them a task stands: whether its agent waits for the user or not, both need them, and it is done also where
  * only they say so.
  */
-const groupOf = ({ chat }: Task): MarkIs => {
+function groupOf({ chat }: Task): MarkIs {
+  if (stateOf(chat).is === 'needs') return 'asks'
   const is = markOf(chat)
-  return stateOf(chat).is === 'needs' ? 'asks' : saysDone(is) ? 'done' : is
+  if (saysDone(is)) return 'done'
+  // One that Vecdo Bot looks at stands among those that work, as on the Board.
+  return is === 'looks' ? 'works' : is
 }
 
 /** The order of the tasks under a heading. Your own order is for projects: tasks go by when they did something. */
@@ -485,7 +488,7 @@ export interface TabMark {
 export function tabMark(chat: ReadSide & Stood, colour: string, seen: boolean): TabMark | null {
   const is = markOf(chat)
   if (stateOf(chat).is === 'needs') return { is, colour, news: 'question' }
-  if (is === 'works') return { is, colour, news: 'working' }
+  if (is === 'works' || is === 'looks') return { is, colour, news: 'working' }
   if (isUnreadChat(chat, seen)) return { is: 'fresh', colour, news: 'answer' }
   return saysDone(is) || is === 'stopped' || is === 'new' ? null : { is, colour, news: null }
 }

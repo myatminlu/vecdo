@@ -74,7 +74,7 @@ export const KINDS = {
   problem: { column: 'needs', name: STATE_NAMES.problem, mark: 'problem', rests: true },
 
   works: { column: 'works', name: null, mark: 'works' },
-  looks: { column: 'works', name: 'Vecdo Bot looks at what they ask', mark: 'works' },
+  looks: { column: 'works', name: 'Vecdo Bot looks at what they ask', mark: 'looks' },
   next: { column: 'works', name: GOES_ON_SOON, mark: 'next' },
 
   green: { column: 'watches', name: PULL_NAMES.green, mark: 'watches' },
@@ -312,6 +312,9 @@ function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now
     older: older.toSorted(newestFirst),
   }
 }
+
+/** Whether an agent works in one of the tasks of a column now: not one that waits for its turn or for what somebody says. */
+export const hasWork = ({ groups }: Pick<BoardColumn, 'groups'>): boolean => groups.some(({ is }) => is === 'works')
 
 /** What all of several cards say, so that it is said once. */
 function sharedLine(cards: readonly BoardCard[]): string | null {

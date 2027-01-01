@@ -4,6 +4,7 @@ import {
   type ComputerNow,
   type ComputerTone,
   type ComputerUse,
+  computerSays,
   computerTones,
   diskText,
   memoryText,
@@ -12,13 +13,18 @@ import {
   simulatorText,
 } from '@vecdo/protocol'
 
-// How the computer is, in the words of the board of Vecdo Bot and of its tab Computer, as the owner chose on 2026-12-23
-// (B1), without React, so that tests can check them.
+// How the computer is, in the words of the line over the tasks of Vecdo Bot and of its tab Computer, as the owner chose on
+// 2026-12-23 (B1), without React, so that tests can check them.
 
-/** A part of the computer: `word` is all of it in one line of the board, `value` and `note` stand under each other. */
+/**
+ * A part of the computer: `short` is how full or how hot it is, for beside its icon, `word` all of it in one line, and
+ * `value` and `note` stand under each other.
+ */
 export interface PartOfComputer {
   key: 'cpu' | 'memory' | 'disk' | 'heat'
   name: string
+  /** `null`: this system says it only in words. */
+  short: string | null
   word: string
   value: string
   note: string
@@ -40,18 +46,19 @@ export function partsOf(now: ComputerNow): PartOfComputer[] {
   const busy = `${Math.round(cpu.busy)}%`
   const load = cpu.load === null ? null : `load ${Math.round(cpu.load)}`
   const [used, total] = [memory.used === null ? null : memoryText(memory.used), memoryText(memory.total)]
+  const filled = memory.used === null ? null : percentOf(memory.used, memory.total)
   // The same unit is said once: "42 of 48 GB".
   const one = (text: string) => text.replace(/ GB$/, '')
   const swapped = memory.swapped !== null && memory.swapped >= memory.total / 100 ? memoryText(memory.swapped) : null
   const parts: PartOfComputer[] = [
     {
-      ...{ key: 'cpu', name: 'CPU', word: joined([busy, load], ' · '), value: busy },
+      ...{ key: 'cpu', name: 'CPU', short: busy, word: joined([busy, load], ' · '), value: busy },
       ...{ note: joined([load, `${cpu.cores} cores`], ' on '), percent: cpu.busy, tone: tones.cpu },
     },
     {
       ...{ key: 'memory', name: 'Memory', word: used ? `${one(used)} of ${total}` : 'not known', value: used ?? '–' },
       note: `${used ? '' : 'not known, '}${swapped ? `of ${one(total)} · swap ${swapped}` : `of ${total}`}`,
-      ...{ percent: memory.used === null ? null : percentOf(memory.used, memory.total), tone: tones.memory },
+      ...{ short: filled === null ? '–' : `${Math.round(filled)}%`, percent: filled, tone: tones.memory },
     },
   ]
   if (disk) {
@@ -59,17 +66,25 @@ export function partsOf(now: ComputerNow): PartOfComputer[] {
     // Rounded up it would be full while something fits on it still.
     const percent = Math.min(disk.free > 0 ? 99 : 100, Math.round(full))
     parts.push({
-      ...{ key: 'disk', name: 'Disk', word: `${free} free`, value: free, note: `free · ${percent}% full` },
-      ...{ percent: full, tone: tones.disk },
+      ...{ key: 'disk', name: 'Disk', short: `${percent}%`, word: `${free} free`, value: free },
+      ...{ note: `free · ${percent}% full`, percent: full, tone: tones.disk },
     })
   }
   if (heat) {
-    const value = heat.celsius === null ? HEAT[heat.level] : `${heat.celsius} °C`
+    const short = heat.celsius === null ? null : `${heat.celsius} °C`
+    const value = short ?? HEAT[heat.level]
     const slower = system === 'macos' ? 'slowed down by macOS' : 'runs slower'
     const note = tones.heat ? slower : 'full speed'
-    parts.push({ key: 'heat', name: 'Heat', word: value, value, note, percent: null, tone: tones.heat })
+    parts.push({ key: 'heat', name: 'Heat', short, word: value, value, note, percent: null, tone: tones.heat })
   }
   return parts
+}
+
+/** All of it in words, a line for each part, and before these what needs a look. */
+export function computerWords(now: ComputerNow): string[] {
+  const { level, title, text } = computerSays(now)
+  const parts = partsOf(now).map(({ name, word }) => `${name}: ${word}`)
+  return level === 'free' ? parts : [`${title} ${text}`, ...parts]
 }
 
 /** What else there is to know of it, in one quiet line. */

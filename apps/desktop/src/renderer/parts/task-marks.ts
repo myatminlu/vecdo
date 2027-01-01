@@ -22,9 +22,10 @@ import { urlIn, withoutUrl } from '../task/left.ts'
  * What the mark in front of a task shows: how it stands, with two of these told apart. `asks`: it needs the user, but it
  * holds no agent up, like a question at the end of an answer. `later`: the same, and it goes on by itself with all of it
  * where nobody answers (`goesOnWithAll`), so nothing there waits for them. `next`: it works in a moment, at its turn
- * (`Chat.lined`). `marked`: it is done because the user says so, with whatever was left, and not by what its agent did.
+ * (`Chat.lined`). `looks`: its agent waits until Vecdo Bot has looked at what it asks, so nothing in it moves meanwhile.
+ * `marked`: it is done because the user says so, with whatever was left, and not by what its agent did.
  */
-export type MarkIs = TaskIs | 'asks' | 'later' | 'next' | 'marked'
+export type MarkIs = TaskIs | 'asks' | 'later' | 'next' | 'looks' | 'marked'
 
 /** What each mark says, for the pointer that rests on it and for who hears the screen: the mark itself has no words. */
 export const NAME_OF_MARK: Record<MarkIs, string> = {
@@ -35,6 +36,7 @@ export const NAME_OF_MARK: Record<MarkIs, string> = {
   asks: STATE_NAMES.needs,
   later: `${STATE_NAMES.needs}, or goes on by itself`,
   next: GOES_ON_SOON,
+  looks: 'Vecdo Bot looks at what it asks',
 }
 
 /** The colour of how a task stands, for what shows it besides its mark, like its number. */
@@ -42,7 +44,7 @@ export type MarkTone = 'waiting' | 'running' | 'failed' | 'done' | 'quiet'
 
 export function toneOfMark(is: MarkIs): MarkTone {
   if (is === 'needs' || is === 'asks' || is === 'later') return 'waiting'
-  if (is === 'works') return 'running'
+  if (is === 'works' || is === 'looks') return 'running'
   if (is === 'problem') return 'failed'
   return is === 'done' ? 'done' : 'quiet'
 }
@@ -57,7 +59,8 @@ export const holdsUp = (chat: Stood): boolean => isHeldUp(stateOf(chat), chat)
 export function markOfState(state: TaskState, task: Pick<Stood, 'status' | 'lined'>): MarkIs {
   if (state.is === 'done' && state.byUser) return 'marked'
   if (state.is === 'needs') return isHeldUp(state, task) ? 'needs' : goesOnWithAll(state) ? 'later' : 'asks'
-  return state.is === 'works' && task.lined ? 'next' : state.is
+  if (state.is !== 'works') return state.is
+  return task.lined ? 'next' : state.waitsFor === 'bot' ? 'looks' : 'works'
 }
 
 export const markOf = (chat: Stood): MarkIs => markOfState(stateOf(chat), chat)

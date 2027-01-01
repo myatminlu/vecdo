@@ -5,7 +5,7 @@ import type { Block } from '../task/transcript.ts'
 import { firstChoice, type HowLong, howMany, keptIn } from './hand-overs.ts'
 import { lasted, untilWord } from './plan.ts'
 
-// "Hand over everything, and stop asking me", as the owner chose it on 2026-12-24: what its card, its banner and its
+// "Hand over everything, and stop asking me", as the owner chose it on 2026-12-24: what its card, its places and its
 // buttons say. All of it is from the data of the engine (`VecdoBot`). Nothing here hands anything over: only the press of
 // the user does, which their app signs and without which the engine takes nothing (`bot.handEverything`).
 
@@ -41,6 +41,10 @@ export interface EverythingNow extends AllOfIt {
   stays: string
   /** What they took back since it was handed over (`takenWords`), which asks them. `null`: nothing. */
   taken: string | null
+  /** What it does besides leading them, or why it cannot (`farWords`). `null`: nothing. */
+  far: string | null
+  /** What is so once they took all of it back (`backWords`). `null`: they handed something over by itself again. */
+  back: string | null
   /** Begins it, or changes until when: a time, or `null` until the user takes it back. */
   hand: (until: number | null) => Promise<unknown>
   takeBack: () => Promise<unknown>
@@ -196,34 +200,18 @@ export function takenWords(
 }
 
 /**
- * What the banner over the chat says while everything is handed over, by how the engine treats it then: stopped or
- * paused, its tasks ask as always. Without a login nobody is asked, but it is not the bot that answers.
+ * What has to stand wherever the user sees that everything is handed over, besides until when: that it does also what is
+ * left out otherwise, because they told it to finish everything, or that it cannot work, and who answers then. `null`:
+ * nothing. While it is stopped or all is paused its tasks ask as always (`asksAnyway`), and why it answers nothing any more
+ * stands over its chat.
  */
-export function bannerWords(
+export function farWords(
   { stopped, halted, problem, order }: Pick<VecdoBot, 'stopped' | 'halted' | 'problem' | 'order'>,
-  handed: Handed,
-  { paused, taken, now }: { paused: boolean; taken: string | null; now: number },
-): { strong: string; rest: string } {
-  const still = 'Everything is still handed over'
-  const left = leftWords(handed, now)
-  const said = (strong: string, ...rest: (string | null)[]) => ({ strong, rest: rest.filter(Boolean).join(' · ') })
-  const asks = asksAnyway({ stopped }, paused)
-  if (asks) return said(still, asks, left)
-  // Why, and who answers then, stands in the banner about that.
-  if (halted) return said(still, left, taken)
-  if (problem) {
-    const instead = 'You are not asked: Vecdo answers what its tasks ask, or leaves it undone'
-    return said('Vecdo Bot leads everything, but cannot work now', instead, left)
-  }
-  // They told it to finish everything: then it does what is left out otherwise, which has to stand where they see it.
-  if (order)
-    return said(
-      'Vecdo Bot finishes everything and does not ask you',
-      'It merges, deploys and releases too',
-      left,
-      taken,
-    )
-  return said('Vecdo Bot leads everything and does not ask you', left, taken)
+  paused: boolean,
+): string | null {
+  if (asksAnyway({ stopped }, paused) || halted) return null
+  if (problem) return 'It cannot work now: Vecdo answers what its tasks ask, or leaves it undone'
+  return order ? 'You told it to finish everything, so it merges, deploys and releases too' : null
 }
 
 /**
@@ -248,12 +236,12 @@ export const isAboutAll = (block: Block): boolean =>
  * What stands there after "Take everything back". `left`: the tasks that the bot still leads, because it started them.
  * `paused`: they were paused before, with the bot or all at once, and nothing goes on by itself.
  */
-export function backWords(left: number, paused = false): { strong: string; rest: string } {
+export function backWords(left: number, paused = false): string {
   const its = left === 0 ? '' : ` It still leads the ${left === 1 ? 'one' : left} that it started itself.`
   const tasks = paused
     ? 'Tasks are yours again, and stay paused until you resume them.'
     : 'Tasks work on as your own, and ask you again.'
-  return { strong: 'You took everything back', rest: `${tasks}${its}` }
+  return `You took everything back. ${tasks}${its}`
 }
 
 /** The workspaces of the tasks in which nobody asks the user now, as the engine has it (`Store.withoutAsking`). */

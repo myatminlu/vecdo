@@ -20,7 +20,7 @@ import styles from './BotPanel.module.css'
 import { type BotPages, type BotTab, closeTabs, TASKS } from './panel.ts'
 
 /** What closing a tab does, at the end of its menu. */
-const CLOSING_NOTE = 'They open again from the question or from “Vecdo Bot” in Tasks.'
+const CLOSING_NOTE = 'They open again from the question, or from the line over your tasks.'
 
 const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
 
@@ -49,12 +49,15 @@ interface TabsProps {
  */
 export function BotPanel({
   state,
+  over,
   list,
   computer,
   onOpenBoard,
   ...tabs
 }: TabsProps & {
   state: EngineState
+  /** What stands over the tasks and does not scroll away with them: how this computer is (ComputerRow.tsx). */
+  over: ReactNode
   /** The tasks, the goals and the bot itself (SideList.tsx, GoalCards.tsx, Board.tsx). */
   list: ReactNode
   /** What the tab Computer shows. */
@@ -64,13 +67,24 @@ export function BotPanel({
 }) {
   const { pages, onPages } = tabs
   const shown = pages.list.find(({ name }) => name === pages.shown) ?? null
+  const panel = useRef<HTMLDivElement>(null)
+  const before = useRef(shown?.name)
+  // What opened a tab may go away with that, like the line over the tasks, and a tab goes when it closes: the keys stay here.
+  useEffect(() => {
+    if (before.current === shown?.name) return
+    before.current = shown?.name
+    if (document.activeElement !== document.body) return
+    const at = (what: string) => panel.current?.querySelector<HTMLElement>(what)
+    ;(at('[role="tab"][aria-selected="true"]') ?? at('[data-over-tasks]') ?? at('button'))?.focus()
+  }, [shown?.name])
   return (
-    <div className={styles.panel} data-whole={tabs.whole || undefined}>
+    <div ref={panel} className={styles.panel} data-whole={tabs.whole || undefined}>
       {pages.list.length > 0 ? (
         <Tabs {...tabs} />
       ) : (
         <Head beside={tabs.beside} onOpenBoard={onOpenBoard} onClose={tabs.onClose} />
       )}
+      {!shown && over}
       {/* It stays while a tab is before it, with its lines as they were opened. */}
       <aside className={shown ? styles.behind : styles.scroll} aria-label="Tasks and Vecdo Bot">
         <div className={styles.list}>{list}</div>
