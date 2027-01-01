@@ -1,0 +1,4 @@
+# As long as somebody needs to see what just came. Before that no press on it counts (`src/look/meant.ts`).
+appId: dev.vecdo.phone
+---
+- evalScript: ${ const until = Date.now() + 1000; while (Date.now() < until) {} }

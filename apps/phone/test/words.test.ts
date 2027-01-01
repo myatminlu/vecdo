@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { DEMO } from '@/data/demo-words'
-import { ROOM, whole } from '@/look/letters'
+import { isTall, ROOM, whole } from '@/look/letters'
 import { WORDS } from '@/words/all'
 
 const ALL = { app: WORDS, demo: DEMO }
@@ -54,6 +54,7 @@ test('what the app says in Burmese is Burmese, but for the names that everybody 
       ".board.title": "Board",
       ".bot.name": "Vecdo Bot",
       ".demo": "Demo",
+      ".ideas.title": "Idea",
       ".library.automations": "Automations",
       ".library.projects": "Projects",
       ".library.settings": "Settings",
@@ -75,6 +76,11 @@ test('what the app says in Burmese is Burmese, but for the names that everybody 
       ".tabs.library": "Library",
     }
   `)
+})
+
+test('the bar below has the same names in Burmese, which stand there as high as in English', () => {
+  // It has one font for all four, and that of Burmese would lift them and the icons over them.
+  expect(Object.values(WORDS.my.tabs).filter(isTall)).toEqual([])
 })
 
 test('no line of Burmese ends in the middle of what is read as one', () => {

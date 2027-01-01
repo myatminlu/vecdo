@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { NEW, ticks } from '@/look/meant'
+import { SOON, ticks } from '@/look/meant'
 
 let begin: (() => void) | null = null
 
@@ -10,7 +10,7 @@ let begin: (() => void) | null = null
  */
 export const shield = (): void => begin?.()
 
-/** What takes that tap. It stands over all pages. */
+/** What takes that tap, and each that follows it. It stands over all pages. */
 export function Shield() {
   const [since, setSince] = useState(0)
   useEffect(() => {
@@ -23,8 +23,17 @@ export function Shield() {
   }, [])
   useEffect(() => {
     if (since === 0) return
-    const timer = setTimeout(() => setSince(0), NEW)
+    const timer = setTimeout(() => setSince(0), SOON)
     return () => clearTimeout(timer)
   }, [since])
-  return since !== 0 && <View collapsable={false} testID="shield" style={StyleSheet.absoluteFill} />
+  return (
+    since !== 0 && (
+      <View
+        collapsable={false}
+        testID="shield"
+        onTouchStart={() => setSince(ticks())}
+        style={StyleSheet.absoluteFill}
+      />
+    )
+  )
 }

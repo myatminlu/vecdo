@@ -10,7 +10,7 @@ export function useStopAll(): () => void {
   return () => {
     const working = source.now().tasks.filter(({ state }) => state === 'working').length
     ask({
-      ...{ title: t.stop.button, why: t.stop.ask(working), cancel: t.cancel, yes: t.stop.button },
+      ...{ title: t.stop.button, why: t.stop.ask(working), cancel: t.cancel, yes: t.stop.button, stops: true },
       act() {
         feel('stop')
         source.stopAll()

@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { type StyleProp, useWindowDimensions, type ViewStyle } from 'react-native'
 import { useLook } from '@/look/look'
 import { useLanguage } from '@/words'
+import { APART } from './written'
 
 export interface HostProps {
   children: ReactNode
@@ -11,9 +12,6 @@ export interface HostProps {
   matchContents?: boolean | { vertical?: boolean; horizontal?: boolean }
   style?: StyleProp<ViewStyle>
 }
-
-/** An iPhone draws the lines of Burmese as near to each other as those of English, where they touch. */
-const APART = 7
 
 /**
  * Where the system draws parts of its own, as light or dark as the app. Everything of `@expo/ui` stands in this one, so

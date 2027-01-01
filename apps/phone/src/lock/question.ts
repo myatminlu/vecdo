@@ -1,6 +1,6 @@
 import { Alert, type AlertButton, AppState } from 'react-native'
 import { kept } from '@/data/kept'
-import { AGAIN, firstTaps, NEW, ticks } from '@/look/meant'
+import { firstTaps, SOON, ticks } from '@/look/meant'
 import { since } from './ask'
 import { isLocked } from './when'
 
@@ -20,29 +20,33 @@ interface Question {
   yes: string
   /** Whether a yes takes something away. */
   severe?: boolean
+  /** Whether it only stops something. Who is in a hurry with that is heard as soon as they can have read the question. */
+  stops?: boolean
   act: () => void
 }
 
 const isFirst = firstTaps()
 
 /** A question of the system, whose yes counts only while Vecdo is open. */
-export function ask({ title, why, cancel, yes, severe = true, act }: Question): void {
+export function ask({ title, why, cancel, yes, severe = true, stops = false, act }: Question): void {
   // An iPhone would put a second one over the first.
   if (!isFirst()) return
+  const first = ticks()
   const show = () => {
     const since = ticks()
     // The second tap of a double one was for the button that asks. Here it would be an answer, or on Android, beside the
     // question, a no to it, before anybody has read that.
-    const read =
-      (then?: () => void, after = NEW) =>
-      () =>
-        ticks() - since < after ? show() : then?.()
+    const read = (then?: () => void, from = since) => {
+      return () => (ticks() - from < SOON ? show() : then?.())
+    }
+    // A press that came too early brings the question anew. Whoever taps and taps to stop something has read it by then.
+    const onYes = read(() => isClosed() || act(), stops ? first : since)
     const buttons: AlertButton[] = [
       { text: cancel, style: 'cancel', onPress: read() },
-      { text: yes, style: severe ? 'destructive' : 'default', onPress: read(() => isClosed() || act()) },
+      { text: yes, style: severe ? 'destructive' : 'default', onPress: onYes },
     ]
     // On Android going back is a no to it, as everywhere.
-    Alert.alert(title, why, buttons, { cancelable: true, onDismiss: read(undefined, AGAIN) })
+    Alert.alert(title, why, buttons, { cancelable: true, onDismiss: read() })
   }
   show()
 }
@@ -70,7 +74,7 @@ export function tellUnread(): void {
     const since = ticks()
     const onPress = () => {
       // A press that was meant for what stood there before it read nothing.
-      if (ticks() - since < NEW) notice.stands = false
+      if (ticks() - since < SOON) notice.stands = false
       else unread.delete(notice)
       tellUnread()
     }

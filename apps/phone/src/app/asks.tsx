@@ -13,6 +13,7 @@ import { Doll } from '@/parts/doll'
 import { NO_TITLE, Page, useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
+import { shield } from '@/parts/shield'
 import { Sign } from '@/parts/sign'
 import { Tap } from '@/parts/tap'
 import { Title } from '@/parts/title'
@@ -54,7 +55,12 @@ export default function Asks() {
   // It keeps the one that the user reads, however the others come, go and change their places.
   if (ask && ask.id !== id) setId(ask.id)
   const next = asks[(at + 1) % asks.length]
-  const later = () => (next && next.id !== ask?.id ? setId(next.id) : close())
+  const later = () => {
+    if (!next || next.id === ask?.id) return close()
+    // An answer of the next question may come where this button is.
+    shield()
+    setId(next.id)
+  }
 
   if (!ask) {
     const { working } = countsOf(tasks, Date.now())
@@ -99,20 +105,24 @@ export default function Asks() {
             </View>
             <About ask={ask} size="title" testID="question" />
             <Answers ask={ask} onAnswered={() => next && setId(next.id)}>
-              <View
-                style={{
-                  ...{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
-                  ...{ columnGap: 16, paddingTop: 2 },
-                }}
-              >
-                <Press kind="quiet" label={t.later} onPress={later} testID="later" />
-                <Press
-                  kind="quiet"
-                  label={t.ask.askBot}
-                  onPress={() => router.navigate({ pathname: '/ask-bot', params: { about: ask.taskId } })}
-                  testID="ask-bot"
-                />
-              </View>
+              {(isMeant) => (
+                <View
+                  style={{
+                    ...{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
+                    ...{ columnGap: 16, paddingTop: 2 },
+                  }}
+                >
+                  <Press kind="quiet" label={t.later} onPress={() => isMeant() && later()} testID="later" />
+                  <Press
+                    kind="quiet"
+                    label={t.ask.askBot}
+                    onPress={() =>
+                      isMeant() && router.navigate({ pathname: '/ask-bot', params: { about: ask.taskId } })
+                    }
+                    testID="ask-bot"
+                  />
+                </View>
+              )}
             </Answers>
           </Card>
         </Comes>

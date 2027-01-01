@@ -9,9 +9,7 @@ name: An answer can be taken back before it goes
       id: option
     timeout: 10000
 - takeScreenshot: 4-ask
-# A card that just came takes no press for half a second.
-- waitForAnimationToEnd:
-    timeout: 1500
+- runFlow: parts/read.yaml
 # The answer waits four seconds. Pressed once more meanwhile, it is taken back. Both presses are one step here, because
 # a slow computer needs longer than that for two.
 - tapOn:
@@ -27,6 +25,7 @@ name: An answer can be taken back before it goes
     timeout: 3000
 - assertVisible:
     id: option
+- runFlow: parts/read.yaml
 # Pressed once, it goes: the next question comes.
 - tapOn:
     id: option
