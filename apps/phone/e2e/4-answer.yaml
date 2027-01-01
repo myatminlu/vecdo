@@ -10,19 +10,21 @@ name: An answer can be taken back before it goes
     timeout: 10000
 - takeScreenshot: 4-ask
 - runFlow: parts/read.yaml
-# The answer waits four seconds. Pressed once more meanwhile, it is taken back. Both presses are one step here, because
-# a slow computer needs longer than that for two.
+# The answer waits four seconds. Pressed once more meanwhile, it is taken back, and the same question still waits. Both
+# presses are one step here, because a slow computer needs longer than that for two. The second comes halfway, so that a
+# phone which hears only half of that time takes it for a new one all the same.
 - tapOn:
     id: option
     index: 0
     repeat: 2
-    delay: 1000
+    delay: 2000
     retryTapIfNoChange: false
     waitToSettleTimeoutMs: 200
 - extendedWaitUntil:
     notVisible:
       id: undo
     timeout: 3000
+- assertVisible: 1 of 3
 - assertVisible:
     id: option
 - runFlow: parts/read.yaml
