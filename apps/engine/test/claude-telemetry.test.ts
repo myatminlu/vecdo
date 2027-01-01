@@ -146,7 +146,10 @@ test('on, as at first, no Claude Code that Vecdo starts hears anything of it, an
 
 test('what the user turned off for Vecdo itself stays off while the switch is on, and an empty value counts as none', async () => {
   startedWith({ DISABLE_TELEMETRY: '0', DO_NOT_TRACK: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' })
-  expect(await everyWay(true)).toEqual(all({ DISABLE_TELEMETRY: '0', DO_NOT_TRACK: '1' }))
+  const kept = { DISABLE_TELEMETRY: '0', DO_NOT_TRACK: '1' }
+  // Vecdo drops what begins with CLAUDE, but for the installer of Windows, which gets all that Vecdo has.
+  const installer = isWindows ? { ...kept, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } : kept
+  expect(await everyWay(true)).toEqual({ ...all(kept), installer })
   // Off, the empty one of the engine turns nothing on again.
   startedWith({ DISABLE_TELEMETRY: '', DISABLE_ERROR_REPORTING: '' })
   expect(await everyWay(false)).toEqual(all({ DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' }))
