@@ -9,7 +9,10 @@ const TRACE = '(UIKitCore) [com.apple.UIKit.tracing:UITraceManager]'
 const FIRST = `2027-01-01 16:59:14.540672+0000  localhost Vecdo[69412]: ${TRACE} UITraceInitialize: registering notify listener`
 const SECOND = `2027-01-01 16:59:14.541271+0000  localhost Vecdo[69412]: ${TRACE} handle_trace_notification: received notify (state=0)`
 
-const nothing = (): Said => ({ began: new Map(), asks: false })
+// And this one of a run in which its Mac gave what was out of sight no time for a minute.
+const ENDED = `2027-01-01 18:20:44.133349+0000  localhost runningboardd[25981]: (RunningBoard) [com.apple.runningboard:process] [app<dev.vecdo.phone((null))>:48377] Terminating with context: <RBSTerminateContext| code:0x2182BAD2 explanation:Timed-out waiting for process [app<dev.vecdo.phone((null))>:48377] to invalidate assertion with identifier 25981-48377-4673 and explanation 'Shared Background Assertion 1 for dev.vecdo.phone'. Direct this report to owners of that process reportType:None maxTerminationResistance:Interactive>`
+
+const nothing = (): Said => ({ began: new Map(), ended: new Set(), asks: false })
 
 describe('what the iPhone of the flows says itself', () => {
   test('a start counts from the first line that Vecdo writes', () => {
@@ -29,6 +32,29 @@ describe('what the iPhone of the flows says itself', () => {
     expect(said.asks).toBe(true)
     hear(said, GONE, 3)
     expect(said.asks).toBe(false)
+  })
+
+  test('that the phone ended Vecdo counts for that process and that reason alone', () => {
+    const said = nothing()
+    expect(hear(said, ENDED, 1)).toBe(
+      'The phone ended Vecdo, as process 48377, which was not done in time out of sight',
+    )
+    expect(said).toEqual({ ...nothing(), ended: new Set([48377]) })
+    const others = [
+      // A main thread that stood still, a fault in Vecdo, another app, and one who only tells of it.
+      ENDED.replace('0x2182BAD2', '0x8BADF00D'),
+      ENDED.replace(
+        /Terminating with context.*/,
+        'Process exited: <RBSProcessExitStatus| domain:signal(2) code:SIGSEGV(11)>',
+      ),
+      ENDED.replaceAll('dev.vecdo.phone', 'dev.vecdo.phone.other'),
+      ENDED.replace('runningboardd[25981]', 'SpringBoard[25978]'),
+    ]
+    for (const line of others) {
+      const heard = nothing()
+      expect(hear(heard, line, 1), line).toBeNull()
+      expect(heard).toEqual(nothing())
+    }
   })
 
   test('nobody else speaks for Vecdo or for the system', () => {

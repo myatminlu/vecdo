@@ -10,4 +10,4 @@ appId: dev.vecdo.phone
       - inputText: ${WORDS}
       - extendedWaitUntil:
           visible: ${WORDS}
-          timeout: 5000
+          timeout: 15000

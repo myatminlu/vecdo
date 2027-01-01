@@ -16,8 +16,12 @@ const OWN = 60_000
 const run = promisify(execFile)
 const inPhone = (...words: string[]) => run('xcrun', ['simctl', 'spawn', phone, ...words])
 
-const said: Said = { began: new Map(), asks: false }
-const which = 'process == "Vecdo" OR (process == "coreauthd" AND eventMessage CONTAINS "UI")'
+const said: Said = { began: new Map(), ended: new Set(), asks: false }
+const which = [
+  'process == "Vecdo"',
+  '(process == "coreauthd" AND eventMessage CONTAINS "UI")',
+  '(process == "runningboardd" AND eventMessage CONTAINS "Terminating with context")',
+].join(' OR ')
 const log = spawn('xcrun', ['simctl', 'spawn', phone, 'log', 'stream', '--style', 'syslog', '--predicate', which], {
   stdio: ['ignore', 'pipe', 'inherit'],
 })
@@ -49,6 +53,9 @@ async function began(): Promise<number | null> {
   return null
 }
 
+/** The Vecdo that was out of sight in the last minute of rest, by the number of its process. */
+let away = 0
+
 const answers: Record<string, () => Promise<string>> = {
   '/them': () => shows('match', 4),
   // Only twice, because after five in a row the phone looks at none any more.
@@ -64,6 +71,18 @@ const answers: Record<string, () => Promise<string>> = {
     while (at && !said.asks && Date.now() < at + OWN) await rest(500)
     return at && said.asks ? 'yes' : 'no'
   },
+  /**
+   * A minute, and nobody asks the phone for anything meanwhile. Maestro reads the whole screen again and again while it
+   * waits for something, and what is out of sight gets little of a Mac that is busy with that.
+   */
+  '/rest': async () => {
+    // The last one that began is the one that was open until then.
+    away = [...said.began.keys()].at(-1) ?? 0
+    await rest(62_000)
+    return ''
+  },
+  /** Whether the phone ended the Vecdo of that minute since, and for that reason. */
+  '/ended': async () => (said.ended.has(away) ? 'yes' : 'no'),
 }
 
 createServer(async ({ url = '' }, answer) => {

@@ -6,7 +6,7 @@ name: The board counts, filters and gives all back
 - extendedWaitUntil:
     visible:
       id: column-done
-    timeout: 10000
+    timeout: 30000
 - takeScreenshot: 3-board-columns
 - tapOn: View
 - tapOn: List
@@ -14,20 +14,20 @@ name: The board counts, filters and gives all back
     id: column-done
 - extendedWaitUntil:
     visible: ".*hidden"
-    timeout: 5000
+    timeout: 15000
 - takeScreenshot: 3-board-done
 # The same press once more gives all back.
 - tapOn:
     id: column-done
 - extendedWaitUntil:
     notVisible: ".*hidden"
-    timeout: 5000
+    timeout: 15000
 - tapOn:
     id: filter
 - extendedWaitUntil:
     visible:
       id: show
-    timeout: 10000
+    timeout: 30000
 - tapOn: Watching
 - waitForAnimationToEnd:
     timeout: 1000
@@ -37,5 +37,5 @@ name: The board counts, filters and gives all back
     id: show
 - extendedWaitUntil:
     visible: Prepare version 2.4.*
-    timeout: 5000
+    timeout: 15000
 - takeScreenshot: 3-board-filtered

@@ -7,14 +7,14 @@ name: The search finds a task, and whoever leaves it has all of them again
 - extendedWaitUntil:
     visible:
       id: task-orders
-    timeout: 10000
+    timeout: 30000
 - runFlow:
     file: parts/search.yaml
     env: { WORDS: payment }
 - extendedWaitUntil:
     notVisible:
       id: task-orders
-    timeout: 5000
+    timeout: 15000
 - assertVisible:
     id: task-pay
 - takeScreenshot: 11-search
@@ -31,7 +31,7 @@ name: The search finds a task, and whoever leaves it has all of them again
       - pressKey: Enter
 - extendedWaitUntil:
     visible: Remove “payment”
-    timeout: 5000
+    timeout: 15000
 - assertVisible:
     id: task-pay
 - takeScreenshot: 11-search-rests
@@ -39,7 +39,7 @@ name: The search finds a task, and whoever leaves it has all of them again
 - extendedWaitUntil:
     visible:
       id: task-orders
-    timeout: 5000
+    timeout: 15000
 - takeScreenshot: 11-search-over
 # So does the button of the system beside the words: on an iPhone it closes the field, and on Android it empties it first.
 - runFlow:
@@ -48,11 +48,11 @@ name: The search finds a task, and whoever leaves it has all of them again
 - extendedWaitUntil:
     notVisible:
       id: task-orders
-    timeout: 5000
+    timeout: 15000
 - tapOn: Close|close|Cancel|Clear query
 - extendedWaitUntil:
     visible:
       id: task-orders
-    timeout: 5000
+    timeout: 15000
 - assertNotVisible: Remove “payment”
 - takeScreenshot: 11-search-closed

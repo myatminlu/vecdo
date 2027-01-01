@@ -59,23 +59,35 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
 - extendedWaitUntil:
     visible:
       id: sentence
-    timeout: 10000
-# A minute out of sight closes it too, with all that was open. What was written there is still there after that.
+    timeout: 30000
+# A minute out of sight closes it too, with all that was open. What was written there is still there after that. It is an
+# idea, because what was begun of that outlives the app as well, and the system may end any app that is out of sight.
 - tapOn: New
 - extendedWaitUntil:
     visible:
       id: what
-    timeout: 10000
+    timeout: 30000
+- tapOn: Idea
 - runFlow:
     file: parts/write.yaml
     env:
       FIELD: what
       WORDS: Add gift cards
+- takeScreenshot: 9-written
 - pressKey: Home
-- extendedWaitUntil:
-    visible: Nothing says this
-    timeout: 62000
-    optional: true
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible: Nothing says this
+          timeout: 62000
+          optional: true
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - evalScript: ${http.get('http://localhost:8931/rest')}
 - launchApp:
     stopApp: false
 - runFlow: parts/not-me.yaml
@@ -88,8 +100,25 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
 - tapOn:
     id: unlock
 - runFlow: parts/it-is-me.yaml
+# Once the Mac of GitHub gave all that was out of sight no time for a minute, and the iPhone ended Vecdo for that. Only when
+# the phone says so itself, the sheet is opened once more. What was written has to be there all the same.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - evalScript: ${output.ended = http.get('http://localhost:8931/ended').body}
+      - runFlow:
+          when:
+            true: ${output.ended == 'yes'}
+          commands:
+            - extendedWaitUntil:
+                visible:
+                  id: sentence
+                timeout: 30000
+            - takeScreenshot: 9-ended-by-the-phone
+            - tapOn: New
 - extendedWaitUntil:
     visible: Add gift cards
-    timeout: 10000
+    timeout: 30000
 - assertNotVisible:
     id: locked

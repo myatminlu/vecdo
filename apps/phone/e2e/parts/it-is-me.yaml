@@ -12,6 +12,6 @@ appId: dev.vecdo.phone
     commands:
       - extendedWaitUntil:
           visible: (Unlock|Lock) Vecdo.*
-          timeout: 10000
+          timeout: 30000
       - inputText: "1234"
       - pressKey: Enter

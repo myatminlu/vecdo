@@ -8,7 +8,7 @@ name: The strip over the bar leads to the bot from every page, and back to the s
 - extendedWaitUntil:
     visible:
       id: no-voice
-    timeout: 5000
+    timeout: 15000
 - takeScreenshot: 7-no-voice
 - runFlow:
     file: parts/write.yaml
@@ -24,7 +24,7 @@ name: The strip over the bar leads to the bot from every page, and back to the s
 - extendedWaitUntil:
     visible:
       id: say
-    timeout: 10000
+    timeout: 30000
 - assertVisible: Add gift cards to the shop
 - waitForAnimationToEnd:
     timeout: 8000
@@ -35,24 +35,24 @@ name: The strip over the bar leads to the bot from every page, and back to the s
 - extendedWaitUntil:
     visible:
       id: column-done
-    timeout: 10000
+    timeout: 30000
 - tapOn:
     id: open-bot
 - extendedWaitUntil:
     visible:
       id: say
-    timeout: 10000
+    timeout: 30000
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible:
       id: column-done
-    timeout: 10000
+    timeout: 30000
 - tapOn:
     id: tab-home
 - extendedWaitUntil:
     visible:
       id: sentence
-    timeout: 10000
+    timeout: 30000
 # From a task the chat opens over its page and says what is asked about, and what is written about that stays there. It is
 # one that waits for a check, because one that works asks something itself after a while, and then the bot tells it nothing.
 - runFlow:
@@ -62,7 +62,7 @@ name: The strip over the bar leads to the bot from every page, and back to the s
 - extendedWaitUntil:
     visible:
       id: about
-    timeout: 10000
+    timeout: 30000
 - runFlow:
     file: parts/write.yaml
     env:
@@ -85,33 +85,33 @@ name: The strip over the bar leads to the bot from every page, and back to the s
 - extendedWaitUntil:
     visible:
       id: tell
-    timeout: 10000
+    timeout: 30000
 - tapOn: Ask Vecdo Bot about this
 - extendedWaitUntil:
     visible:
       id: about
-    timeout: 10000
+    timeout: 30000
 - runFlow: parts/keyboard-down.yaml
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible:
       id: tell
-    timeout: 10000
+    timeout: 30000
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible:
       id: bot-stands
-    timeout: 10000
+    timeout: 30000
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible:
       id: tell
-    timeout: 10000
+    timeout: 30000
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible:
       id: speak
-    timeout: 10000
+    timeout: 30000
 # A half-written idea waits at its own place, whatever page is opened meanwhile.
 - tapOn:
     id: tab-ideas
@@ -130,4 +130,4 @@ name: The strip over the bar leads to the bot from every page, and back to the s
     id: send
 - extendedWaitUntil:
     visible: A scarf in the colour of the bag.*
-    timeout: 5000
+    timeout: 15000

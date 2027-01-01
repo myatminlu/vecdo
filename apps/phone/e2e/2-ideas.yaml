@@ -13,14 +13,14 @@ name: An idea is written down at once, is changed in its place, and outlives the
     id: send
 - extendedWaitUntil:
     visible: Print the order number on the box.*
-    timeout: 5000
+    timeout: 15000
 - takeScreenshot: 2-ideas-kept
 - hideKeyboard
 - tapOn: Print the order number on the box.*
 - extendedWaitUntil:
     visible:
       id: idea-words
-    timeout: 10000
+    timeout: 30000
 - tapOn:
     id: idea-words
 # It goes where the finger was, in the middle of the words.
@@ -30,7 +30,7 @@ name: An idea is written down at once, is changed in its place, and outlives the
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible: .*and the bag.*
-    timeout: 5000
+    timeout: 15000
 - stopApp
 - launchApp:
     stopApp: false
@@ -42,13 +42,13 @@ name: An idea is written down at once, is changed in its place, and outlives the
     id: tab-ideas
 - extendedWaitUntil:
     visible: .*and the bag.*
-    timeout: 10000
+    timeout: 30000
 - hideKeyboard
 - tapOn: .*and the bag.*
 - extendedWaitUntil:
     visible:
       id: start-idea
-    timeout: 10000
+    timeout: 30000
 - assertVisible: Choose a project to start it.
 - takeScreenshot: 2-idea-again
 # What was an idea for a moment waits in the sheet for something new as well, whatever it became after that.
@@ -59,7 +59,7 @@ name: An idea is written down at once, is changed in its place, and outlives the
 - extendedWaitUntil:
     visible:
       id: make
-    timeout: 10000
+    timeout: 30000
 - tapOn: Idea
 - inputText: A card for a gift
 - tapOn: Task
@@ -69,4 +69,4 @@ name: An idea is written down at once, is changed in its place, and outlives the
 - tapOn: New
 - extendedWaitUntil:
     visible: A card for a gift
-    timeout: 10000
+    timeout: 30000

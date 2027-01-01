@@ -16,7 +16,7 @@ name: An address that an agent wrote opens only after a question
     point: 10%, 50%
 - extendedWaitUntil:
     visible: Open example.com\?
-    timeout: 5000
+    timeout: 15000
 - takeScreenshot: 8-link
 - runFlow: parts/read.yaml
 - tapOn: Cancel

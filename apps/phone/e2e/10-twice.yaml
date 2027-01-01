@@ -8,7 +8,7 @@ name: Taps after the first neither do the same once more nor undo it
 - extendedWaitUntil:
     visible:
       id: later
-    timeout: 10000
+    timeout: 30000
 - runFlow: parts/read.yaml
 - tapOn:
     id: option
@@ -32,7 +32,7 @@ name: Taps after the first neither do the same once more nor undo it
 - extendedWaitUntil:
     visible:
       id: go-on
-    timeout: 5000
+    timeout: 15000
 - waitForAnimationToEnd:
     timeout: 1200
 - assertVisible:
@@ -45,7 +45,7 @@ name: Taps after the first neither do the same once more nor undo it
 - extendedWaitUntil:
     visible:
       id: show
-    timeout: 10000
+    timeout: 30000
 - waitForAnimationToEnd:
     timeout: 1200
 - doubleTapOn:
@@ -62,7 +62,7 @@ name: Taps after the first neither do the same once more nor undo it
 - extendedWaitUntil:
     visible:
       id: say
-    timeout: 10000
+    timeout: 30000
 - waitForAnimationToEnd:
     timeout: 1200
 - assertNotVisible: Photos
@@ -80,7 +80,7 @@ name: Taps after the first neither do the same once more nor undo it
 - extendedWaitUntil:
     visible:
       id: say
-    timeout: 10000
+    timeout: 30000
 - assertVisible: Add gift cards to the shop
 - assertNotVisible:
     text: Add gift cards to the shop

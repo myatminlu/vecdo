@@ -13,4 +13,4 @@ appId: dev.vecdo.phone
 - extendedWaitUntil:
     visible:
       id: tell
-    timeout: 10000
+    timeout: 30000

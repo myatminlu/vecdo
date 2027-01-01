@@ -21,7 +21,7 @@ appId: dev.vecdo.phone
 - extendedWaitUntil:
     visible:
       id: show
-    timeout: 10000
+    timeout: 30000
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-filter
