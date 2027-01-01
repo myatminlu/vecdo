@@ -5,7 +5,7 @@ import type { ShownPage } from '../task/shown.ts'
 // What stands beside the chat of Vecdo Bot: all tasks, and what is opened there as tabs after them, like those of the panel of
 // a task, as the owner chose on 2026-12-23, without React, so that tests can check them.
 
-/** How this computer is now, opened from what is about the bot itself. */
+/** How this computer is now, opened from the line over all tasks. */
 export interface ComputerTab {
   name: 'computer'
   title: string

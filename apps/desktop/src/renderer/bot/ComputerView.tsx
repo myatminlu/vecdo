@@ -3,7 +3,6 @@ import { computerSays, memoryText } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
 import { Segmented } from '../parts/parts.tsx'
 import styles from './Computer.module.css'
-import { Meter } from './ComputerPart.tsx'
 import {
   appRows,
   coresText,
@@ -22,6 +21,15 @@ import type { Seen } from './useComputer.ts'
 /** How many rows of a list show before the user asks for all of them. */
 const SHOWN = 12
 
+/** How full something is. Its number is beside it in words. */
+function Meter({ percent, tone }: { percent: number; tone: string | null }) {
+  return (
+    <span className={styles.meter} aria-hidden>
+      <span className={styles.full} data-tone={tone ?? undefined} style={{ width: `${percent}%` }} />
+    </span>
+  )
+}
+
 /**
  * The tab Computer beside the chat of Vecdo Bot: how this computer is and what uses it, by task and by app, what
  * finished tasks left running, and the simulators and containers. It only shows: nothing here ends a program.
@@ -31,7 +39,7 @@ export function ComputerView({
   seen: { look, problem },
   onOpenTask,
 }: {
-  /** The numbers of the board, which are there before the first look at all programs is. */
+  /** The numbers over the tasks, which are there before the first look at all programs is. */
   now: ComputerNow | null
   seen: Seen<ComputerLook>
   onOpenTask: (workspaceId: string) => void

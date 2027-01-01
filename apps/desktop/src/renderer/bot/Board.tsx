@@ -7,7 +7,7 @@ import { PullChip } from '../parts/Pull.tsx'
 import { Button, KeyMark, WarnMark } from '../parts/parts.tsx'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
-import { EverythingOnBoard } from './Everything.tsx'
+import { EverythingBeside, HandedMark } from './Everything.tsx'
 import { Everything } from './everything.ts'
 import { Families } from './Families.tsx'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
@@ -30,7 +30,6 @@ export function Board({
   own,
   picker,
   notes,
-  computer = null,
   onOpenTask,
   onManage,
   onOpenProject,
@@ -44,8 +43,6 @@ export function Board({
   picker: Picker | null
   /** What there is to know about that choice now (`choiceNotes`). */
   notes: string[]
-  /** How this computer is, which all tasks share (ComputerPart.tsx): first, so that it is in the same place always. */
-  computer?: ReactNode
   onOpenTask: (workspaceId: string) => void
   /** The user says who manages the tasks of a main chat. */
   onManage: (workspaceId: string, who: Manages) => void
@@ -60,17 +57,16 @@ export function Board({
   return (
     <section data-part="bot" aria-label={BOT_NAME}>
       <SideHead part="bot" mark={<BotMark />} name={BOT_NAME}>
-        {/* What holds it now says so also while the rest is folded. */}
+        {/* What counts now says so also while the rest is folded. */}
+        <HandedMark />
         {isReached(agents) && <Reached {...agents} what="agents" />}
         {isReached(tasks) && <Reached {...tasks} what="tasks today" />}
       </SideHead>
       {open && (
         <div className={styles.parts}>
-          {computer}
-
           {bot.on && (everything || handed.length > 0) && (
             <Part title="Handed over">
-              <EverythingOnBoard />
+              <EverythingBeside />
               {handed.slice(0, SHOWN).map((row) => (
                 <Handed
                   key={row.id}
