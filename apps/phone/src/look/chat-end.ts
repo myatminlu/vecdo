@@ -5,6 +5,9 @@ export interface Stands {
   at: number
 }
 
+/** Sends a page to its end as the app knows it, and says where that is. `from`: it is only sent on from there, and not back. */
+type ToEnd = (glides: boolean, from?: number) => number
+
 /** Nearer than this is the end. */
 const NEAR = 60
 /** The app and the phone round a place in their own way, and differ by less than this. */
@@ -13,40 +16,77 @@ const SAME = 1
 const NOTHING = 0.1
 /** So soon it is looked whether the page has arrived, then after twice as long each time, and after this for the last time. */
 const [SOON, LAST] = [20, 2560]
+/** By then a page that glides is mostly there: Android takes a quarter of a second for it, and an iPhone not much longer. */
+const GLIDES = 400
+/** So often a page that glides is sent there again. */
+const TRIES = 5
 
 /**
  * Keeps a chat at its end until the user moves it back. With each message the end is farther away, and the page has yet to
  * go there: that it is not there says nothing of where the user reads.
  *
- * `late`: for Android, where React Native does what a page is told before it draws what has grown. The page then stops where
- * the end was before, and nobody hears of it. So it is sent there again until the phone itself says that it has arrived.
+ * `late`: for Android, where React Native does what a page is told before it draws what has grown. So the page stops where
+ * the end was before, and nobody hears of it. It is sent there again until the phone itself says that it has arrived.
+ *
+ * `begun`: not on a page that is more than a chat. It is left alone until the user does something there.
  */
-export function chatEnd(late: boolean) {
-  let stays = true
-  let said: Stands = { all: 0, seen: 0, at: 0 }
+export function chatEnd(late: boolean, begun = true) {
+  let stays = begun
+  // A page of the iPhone begins above its bars, and until it has moved nobody says where that is.
+  let said: Stands = { all: 0, seen: 0, at: late ? 0 : Number.NEGATIVE_INFINITY }
   let again: ReturnType<typeof setTimeout> | undefined
+  /** While it glides. */
+  let way: ReturnType<typeof setTimeout> | undefined
   /** Where the page was sent, as long as it may still be on its way. */
   let sent: number[] = []
   const rest = (): void => {
     clearTimeout(again)
+    clearTimeout(way)
+    way = undefined
     sent = []
   }
   const look = (toEnd: () => number, end: number, wait: number): void => {
     again = setTimeout(() => {
-      if (Math.abs(said.at - end) > SAME) toEnd()
+      if (late && Math.abs(said.at - end) > SAME) toEnd()
       if (wait < LAST) look(toEnd, end, 2 * wait)
       else sent = []
     }, wait)
   }
+  /** Something came or went, or the page is shown. `toEnd` sends it to its end as the app knows it, and says where that is. */
+  const changed = (toEnd: () => number): void => {
+    if (!stays || way) return
+    clearTimeout(again)
+    const end = toEnd()
+    sent = [...sent.slice(-9), end]
+    look(toEnd, end, SOON)
+  }
+  const glide = (toEnd: ToEnd, tries: number): void => {
+    // A phone goes back by itself when the end comes nearer. Sent there as well, it would still go back once more has come.
+    const end = toEnd(true, said.at)
+    way = setTimeout(() => {
+      // A busy Android may have yet to begin.
+      if (late && tries > 0 && Math.abs(said.at - end) > SAME) return glide(toEnd, tries - 1)
+      way = undefined
+      changed(() => toEnd(false))
+    }, GLIDES)
+  }
+  /** From now on it stays at its end again. */
+  const wanted = (): void => {
+    begun = stays = true
+  }
   return {
-    /** Something came or went, or the page is shown. `toEnd` sends it to its end as the app knows it, and says where that is. */
-    changed(toEnd: () => number): void {
+    changed,
+    wanted,
+    /**
+     * It goes to its end so that the user sees it go, for what they do themselves, and stays there from now on. Until it has
+     * arrived it is told nothing else: Android goes on with a way that it has begun whatever it hears meanwhile, and would
+     * pull the page back to where the end was then.
+     */
+    glides(toEnd: ToEnd): void {
       clearTimeout(again)
-      if (!stays) return
-      const end = toEnd()
-      if (!late) return
-      sent = [...sent.slice(-9), end]
-      look(toEnd, end, SOON)
+      clearTimeout(way)
+      wanted()
+      glide(toEnd, TRIES)
     },
     /** The page was moved. Says whether it still stays at its end. `bySystem`: this one means nothing. */
     moved(now: Stands, bySystem = false): boolean {
@@ -58,13 +98,16 @@ export function chatEnd(late: boolean) {
       said = now
       if (bySystem) return stays
       if (isBack) rest()
-      if (left < NEAR) stays = true
+      if (left < NEAR) stays = begun
       else if (isBack) stays = false
       return stays
     },
-    /** From now on it stays at its end again. */
-    wanted(): void {
-      stays = true
+    /** The user has their finger on it and moves it. Where it glides, they stop it there. */
+    begins(): void {
+      begun = true
+      if (!way) return
+      rest()
+      stays = false
     },
     gone: rest,
   }

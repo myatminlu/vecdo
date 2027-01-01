@@ -49,11 +49,11 @@ export function useEnds(onGrown?: () => void) {
     toTop: () => page.current?.scrollTo({ y: -top, animated: true }),
     /** So that what begins there is the first that is seen. */
     toPlace: (y: number) => page.current?.scrollTo({ y: y - FIRST - top, animated: true }),
-    /** Says where the end is, as far as the app knows how high the page is. */
-    toEnd(animated = true): number {
+    /** Says where the end is, as far as the app knows how high the page is. `from`: it is only sent on from there, and not back. */
+    toEnd(glides: boolean, from = Number.NEGATIVE_INFINITY): number {
       const { all, seen } = heights.current
       const y = Math.max(-top, all - seen + bottom)
-      if (seen > 0) page.current?.scrollTo({ y, animated })
+      if (seen > 0 && y > from) page.current?.scrollTo({ y, animated: glides })
       return y
     },
     fromTop: ({ contentOffset }: NativeScrollEvent) => contentOffset.y + top,
@@ -63,6 +63,13 @@ export function useEnds(onGrown?: () => void) {
       at: contentOffset.y,
     }),
   }
+}
+
+/** For a page that has a chat at its end. `begun`: see `chatEnd`. */
+export function useChatEnd(begun = true) {
+  const [end] = useState(() => chatEnd(!IOS, begun))
+  useEffect(() => end.gone, [end])
+  return end
 }
 
 /** So long after a page is shown an iPhone still puts it in its place. */
@@ -75,7 +82,7 @@ const SETTLES = 600
 export function useStaysAtEnd() {
   const focused = useIsFocused()
   const { top, bottom } = useBars()
-  const [end] = useState(() => chatEnd(!IOS))
+  const end = useChatEnd()
   const moved = useRef({ byHand: false, settled: 0 })
   const [below, setBelow] = useState(false)
   const { moves, toEnd, stands } = useEnds(() => stay())
@@ -92,7 +99,6 @@ export function useStaysAtEnd() {
     const last = setTimeout(() => moved.current.byHand || settle(), SETTLES)
     return () => clearTimeout(last)
   }, [focused, top, bottom])
-  useEffect(() => end.gone, [end])
   return {
     moves: {
       ...moves,
@@ -102,6 +108,7 @@ export function useStaysAtEnd() {
       },
       onScrollBeginDrag() {
         moved.current.byHand = true
+        end.begins()
       },
       onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
         const { byHand, settled } = moved.current
@@ -111,7 +118,7 @@ export function useStaysAtEnd() {
     } satisfies Omit<PageProps, 'children'>,
     /** Whether something newer stands below what the user reads. */
     below,
-    toEnd,
+    toEnd: () => end.glides(toEnd),
     /** From now on it stands at its end again. */
     stayAtEnd: end.wanted,
   }

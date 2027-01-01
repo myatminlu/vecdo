@@ -11,47 +11,96 @@ afterEach(() => {
 /** So much of the chat is seen. */
 const SEEN = 700
 const FRAME = 16
+/** So long a page is on its way when it glides. */
+const WAY = 250
 
 /**
- * The page of a chat as a phone moves it. `late`: as on Android, where a frame first does what the page was told and only
- * then draws what came or went. An iPhone does that in its order. Neither moves a page beyond the end that it has drawn.
+ * The page of a chat as a phone moves it, and the app, which hears of that in its order and maybe late. `late`: as on
+ * Android, where a frame first does what the page was told and only then draws what came or went. An iPhone does that the
+ * other way round. Neither moves a page beyond the end that it has drawn.
  */
 function phone(late: boolean, chat = chatEnd(late)) {
   const page = { all: 0, seen: SEEN, at: 0 }
-  const told: number[] = []
+  const heard: (() => void)[] = []
+  const told: { to: number; glides: boolean }[] = []
   let all = 0
+  let known = 0
   let calls = 0
   let stays = true
+  let time = 0
+  let way: { from: number; to: number; since?: number } | undefined
   const move = (to: number) => {
     const at = Math.max(0, Math.min(to, page.all - page.seen))
     if (at === page.at) return
     page.at = at
-    stays = chat.moved({ ...page })
+    const now = { ...page }
+    heard.push(() => {
+      stays = chat.moved(now)
+    })
   }
   const obey = () => {
-    for (const to of told.splice(0)) move(to)
+    for (const { to, glides } of told.splice(0)) {
+      // To where it is just then it does not go, and for that it does not end what it has begun.
+      if (to === page.at) continue
+      if (glides) way = { from: page.at, to }
+      else {
+        // An iPhone alone ends the way of a page that jumps.
+        if (!late) way = undefined
+        move(to)
+      }
+    }
+  }
+  const goes = () => {
+    if (!way) return
+    way.since ??= time
+    const part = Math.min(1, (time - way.since) / WAY)
+    const to = way.from + (way.to - way.from) * part
+    if (part === 1) way = undefined
+    move(to)
   }
   const frame = () => {
     if (late) obey()
+    goes()
     page.all = all
     move(page.at)
-    obey()
+    if (!late) obey()
   }
-  const comes = (by: number) => {
+  const toEnd = (glides: boolean, from = Number.NEGATIVE_INFINITY) => {
+    const to = Math.max(0, known - SEEN)
+    calls++
+    if (to > from) told.push({ to, glides })
+    return to
+  }
+  const grows = (by: number) => {
     all += by
-    chat.changed(() => {
-      const end = Math.max(0, all - SEEN)
-      calls++
-      told.push(end)
-      return end
+    const now = all
+    heard.push(() => {
+      known = now
+      chat.changed(() => toEnd(false))
     })
   }
-  /** So many milliseconds in which the phone draws. */
+  /** So many milliseconds of the app alone. */
+  const runs = (ms: number) => {
+    for (const one of heard.splice(0)) one()
+    vi.advanceTimersByTime(ms)
+    time += ms
+  }
+  const comes = (by: number) => {
+    grows(by)
+    runs(0)
+  }
+  /** So many milliseconds of both. */
   const goesOn = (ms: number) => {
     for (let gone = 0; gone < ms; gone += FRAME) {
-      vi.advanceTimersByTime(FRAME)
+      runs(FRAME)
       frame()
     }
+    runs(0)
+  }
+  /** What the user does to the page, or the phone for who hears it. */
+  const moves = (by: number) => {
+    move(page.at + by)
+    runs(0)
   }
   comes(3000)
   goesOn(200)
@@ -59,10 +108,22 @@ function phone(late: boolean, chat = chatEnd(late)) {
     chat,
     page,
     frame,
+    grows,
+    runs,
     comes,
     goesOn,
-    /** What the user does with their finger, or the phone for who hears it. */
-    moves: (by: number) => move(page.at + by),
+    moves,
+    /** With their finger. */
+    drags(by: number) {
+      way = undefined
+      chat.begins()
+      moves(by)
+    },
+    /** They press what leads to the end, or write on a page that glides there. */
+    glides() {
+      runs(0)
+      chat.glides(toEnd)
+    },
     left: () => page.all - page.seen - page.at,
     stays: () => stays,
     /** How often it was sent to its end. */
@@ -106,23 +167,140 @@ test('it goes there also on a phone that is too busy to draw for seconds', () =>
   expect(left()).toBe(0)
 })
 
-test('whatever comes and goes, and however late a phone draws it, a chat ends at its end', () => {
+test('whatever comes and goes, and however late a phone draws it or the app hears of it, a chat ends at its end', () => {
   let seed = 7
   const some = (most: number) => {
     seed = (seed * 48271) % 2147483647
     return seed % most
   }
-  for (let round = 0; round < 300; round++) {
-    const { page, comes, frame, goesOn, left, stays } = phone(some(2) === 0)
+  for (let round = 0; round < 600; round++) {
+    const { page, grows, runs, frame, glides, goesOn, left, stays } = phone(some(2) === 0)
+    const press = some(20)
     for (let n = 0; n < 12; n++) {
-      comes(some(3) === 0 ? -some(300) : some(300))
-      if (some(2) === 0) vi.advanceTimersByTime(some(90))
+      grows(some(3) === 0 ? -some(300) : some(300))
+      if (n === press) glides()
+      if (some(2) === 0) runs(some(90))
       if (some(2) === 0) frame()
+      if (some(4) === 0) goesOn(some(300))
     }
     goesOn(5000)
-    expect([round, left(), stays()]).toEqual([round, 0, true])
+    expect([round, left() > 1, stays()]).toEqual([round, false, true])
     expect(page.at).toBeGreaterThan(0)
   }
+})
+
+test.each([
+  ['Android', true],
+  ['an iPhone', false],
+])(
+  'on %s who goes to the end, or writes there, sees the page go, and also gets to what came meanwhile',
+  (_name, late) => {
+    const { page, comes, glides, goesOn, moves, left, stays, calls } = phone(late)
+    moves(-800)
+    expect(stays()).toBe(false)
+    glides()
+    goesOn(100)
+    // It is on its way, and no message makes it jump there.
+    expect(page.at).toBeGreaterThan(1500)
+    expect(page.at).toBeLessThan(2100)
+    const before = calls()
+    comes(300)
+    comes(-40)
+    goesOn(100)
+    expect([calls(), stays()]).toEqual([before, true])
+    expect(page.at).toBeLessThan(2300)
+    goesOn(300)
+    expect([page.at, left(), stays()]).toEqual([2560, 0, true])
+    goesOn(6000)
+    expect([left(), vi.getTimerCount()]).toEqual([0, 0])
+  },
+)
+
+test('when the keyboard goes and something else comes in its place, a page that has glided before stays at its end', () => {
+  for (let wait = 0; wait < 600; wait += 50) {
+    for (let ahead = 0; ahead < 16; ahead++) {
+      const { grows, frame, glides, goesOn, moves, left, stays } = phone(true)
+      moves(-400)
+      glides()
+      goesOn(wait)
+      for (const [by, frames] of [
+        [-312, ahead % 4],
+        [140, ahead >> 2],
+      ] as const) {
+        grows(by)
+        // So many frames the phone has it before the app hears of it.
+        for (let n = 0; n < frames; n++) frame()
+        goesOn(40)
+      }
+      goesOn(1500)
+      expect([wait, ahead, left(), stays()]).toEqual([wait, ahead, 0, true])
+    }
+  }
+})
+
+test('a page that need not move, or has not moved yet, is sent from where it begins, and what comes next is not missed', () => {
+  // A page of the iPhone begins above its bars.
+  for (const [late, top] of [
+    [true, 0],
+    [false, -100],
+  ] as const) {
+    const chat = chatEnd(late, false)
+    const sent: number[] = []
+    let end: number = top
+    const toEnd = (_glides: boolean, from = Number.NEGATIVE_INFINITY) => {
+      if (end > from) sent.push(end)
+      return end
+    }
+    // All of it is seen, so nobody says anything.
+    chat.glides(toEnd)
+    vi.advanceTimersByTime(500)
+    end = top + 30
+    chat.changed(() => toEnd(false))
+    expect(sent.at(-1)).toBe(end)
+    const other = chatEnd(late, false)
+    sent.length = 0
+    other.glides(toEnd)
+    expect(sent).toEqual([end])
+  }
+})
+
+test('who takes hold of a page that glides stops it there', () => {
+  for (const by of [-30, 0, 30]) {
+    const { page, comes, drags, glides, goesOn, moves } = phone(true)
+    moves(-2000)
+    glides()
+    goesOn(100)
+    const at = page.at
+    drags(by)
+    comes(200)
+    goesOn(3000)
+    expect(page.at).toBe(at + by)
+  }
+})
+
+test('a page that is more than a chat is left alone until the user does something there', () => {
+  const toEnd = vi.fn(() => 300)
+  const end = chatEnd(false, false)
+  end.changed(toEnd)
+  // So short that its end is always near, and the phone puts it in its place when it is shown.
+  expect(end.moved({ all: 700, seen: SEEN, at: 0 })).toBe(false)
+  end.changed(toEnd)
+  expect(toEnd).not.toHaveBeenCalled()
+  // They go to its end themselves, and back.
+  end.begins()
+  expect(end.moved({ all: 1000, seen: SEEN, at: 300 })).toBe(true)
+  end.changed(toEnd)
+  expect(toEnd).toHaveBeenCalledOnce()
+  expect(end.moved({ all: 1000, seen: SEEN, at: 100 })).toBe(false)
+  end.changed(toEnd)
+  expect(toEnd).toHaveBeenCalledOnce()
+  // Or they write there.
+  const other = chatEnd(false, false)
+  other.glides(toEnd)
+  expect(other.moved({ all: 1000, seen: SEEN, at: 300 })).toBe(true)
+  other.changed(toEnd)
+  vi.runAllTimers()
+  expect(toEnd).toHaveBeenCalledTimes(3)
 })
 
 test('that a message makes the way to the end longer is no move of the user', () => {
@@ -205,13 +383,23 @@ test('where the iPhone itself moves a page that is shown, that says nothing of w
 
 test('a page that never says where it is is not sent there forever, and one that is gone not at all', () => {
   const toEnd = vi.fn(() => 2300)
-  chatEnd(true).changed(toEnd)
+  const chat = chatEnd(true)
+  chat.changed(toEnd)
   vi.runAllTimers()
   expect(toEnd.mock.calls.length).toBeLessThan(12)
   toEnd.mockClear()
-  const gone = chatEnd(true)
-  gone.changed(toEnd)
-  gone.gone()
+  // Also when they press twice.
+  chat.glides(toEnd)
+  chat.glides(toEnd)
+  expect(vi.getTimerCount()).toBe(1)
   vi.runAllTimers()
-  expect(toEnd).toHaveBeenCalledOnce()
+  expect(toEnd.mock.calls.length).toBeLessThan(20)
+  for (const begins of ['changed', 'glides'] as const) {
+    toEnd.mockClear()
+    const gone = chatEnd(true)
+    gone[begins](toEnd)
+    gone.gone()
+    vi.runAllTimers()
+    expect(toEnd).toHaveBeenCalledOnce()
+  }
 })
