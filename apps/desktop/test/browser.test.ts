@@ -11,15 +11,17 @@ import { browserWidth } from '../src/renderer/panel/tools.ts'
 import {
   addressOf,
   boundsOf,
+  browserUserAgent,
   isAppKey,
   isBrowserTab,
   isEscapeKey,
   isLocal,
+  opensIn,
   opensInBrowser,
   overlaps,
+  PRESS_MS,
   type PressedKey,
   pageKey,
-  plainUserAgent,
   problemOf,
   shownAddress,
 } from '../src/shared/browser.ts'
@@ -131,12 +133,63 @@ test('what the window sends is checked: names of pages, and bounds', () => {
   expect(overlaps({ x: 0, y: 0, width: 10, height: 10 }, { x: 10, y: 0, width: 5, height: 5 })).toBe(false)
 })
 
-test('sites see the user agent of Chrome, without Electron and Vecdo in it', () => {
-  const agent =
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Vecdo/0.0.0 Chrome/140.0.7339.0 Electron/45.6.1 Safari/537.36'
-  expect(plainUserAgent(agent, 'Vecdo/0.0.0')).toBe(
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7339.0 Safari/537.36',
-  )
+test('sites see Chromium with the name of Vecdo, never only Chrome, which Google refuses, and nothing of Electron', () => {
+  const gecko = 'AppleWebKit/537.36 (KHTML, like Gecko)'
+  for (const [system, app] of [
+    ['(Macintosh; Intel Mac OS X 10_15_7)', 'Vecdo/0.1.11'],
+    ['(Windows NT 10.0; Win64; x64)', 'Vecdo/0.1.11'],
+    // While Vecdo is developed, the app has the name of its package.
+    ['(Macintosh; Intel Mac OS X 10_15_7)', '@vecdo/desktop/0.0.0'],
+  ]) {
+    const agent = `Mozilla/5.0 ${system} ${gecko} ${app} Chrome/140.0.7339.0 Electron/45.6.1 Safari/537.36`
+    expect(browserUserAgent(agent, '0.1.11')).toBe(
+      `Mozilla/5.0 ${system} ${gecko} Chrome/140.0.0.0 Safari/537.36 Vecdo/0.1`,
+    )
+  }
+})
+
+test('a page opens another one only after a press: that of the user in a tab, that of an agent where it is', () => {
+  const now = 100_000
+  const user = { at: now - 300, byAgent: false }
+  expect(opensIn('https://accounts.google.com/o/oauth2/auth', user, now)).toBe('tab')
+  // `window.open()` first and the address a moment later, as many sign-ins do it.
+  for (const url of ['', 'about:blank']) expect(opensIn(url, user, now)).toBe('tab')
+  expect(opensIn('https://example.com', { at: now - 300, byAgent: true }, now)).toBe('same')
+  // Like an advertisement, when the page loads or long after the press.
+  expect(opensIn('https://example.com', undefined, now)).toBeNull()
+  expect(opensIn('https://example.com', { at: now - PRESS_MS - 1, byAgent: false }, now)).toBeNull()
+  for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'vecdo-page://page/1', 'chrome://settings'])
+    expect(opensIn(url, user, now)).toBeNull()
+})
+
+test('the window of a sign-in is a tab beside the page that opened it, which shows again when it closes itself', () => {
+  const pages = new Browsed()
+  pages.opened('shop', 'sign-in', true)
+  expect(pages.pages('shop')).toEqual({ extra: ['sign-in'], selected: 'sign-in' })
+  // The page for the agent is the first one, also for what that window opens.
+  pages.opened('sign-in', 'help', true)
+  expect(pages.pages('shop')).toEqual({ extra: ['sign-in', 'help'], selected: 'help' })
+  pages.closed('help')
+  expect(pages.pages('shop').selected).toBe('sign-in')
+  pages.closed('sign-in')
+  expect(pages.pages('shop')).toEqual({ extra: [], selected: null })
+
+  // Opened from another tab, it goes back to that one and not to its neighbour.
+  const first = pages.add('shop')
+  const second = pages.add('shop')
+  pages.select('shop', first)
+  pages.opened(first, 'sign-in', true)
+  expect(pages.pages('shop')).toEqual({ extra: [first, 'sign-in', second], selected: 'sign-in' })
+  pages.closed('sign-in')
+  expect(pages.pages('shop')).toEqual({ extra: [first, second], selected: first })
+
+  // What opens behind, or from a page that the user does not look at, takes nothing from the screen.
+  pages.opened(first, 'behind', false)
+  pages.opened(second, 'elsewhere', true)
+  expect(pages.pages('shop').selected).toBe(first)
+  // A page that is not there, like one that the user closed a moment before.
+  pages.closed('gone')
+  expect(pages.pages('shop').extra).toEqual([first, 'behind', second, 'elsewhere'])
 })
 
 test('the panel is wider for the browser, within bounds', () => {
