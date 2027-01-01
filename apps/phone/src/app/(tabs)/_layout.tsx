@@ -1,4 +1,4 @@
-import { usePathname, useRouter } from 'expo-router'
+import { usePathname, useRouter, useSegments } from 'expo-router'
 import { NativeTabs } from 'expo-router/native-tabs'
 import { useState } from 'react'
 import { View } from 'react-native'
@@ -18,6 +18,8 @@ export default function Tabs() {
   const t = useWords()
   const router = useRouter()
   const place = usePathname()
+  const [page] = useSegments()
+  const sheet = page === 'filter' || page === 'voice' || page === 'new' || page === 'idea'
   const { tasks, bot } = useWorld()
   const { turn } = countsOf(tasks, Date.now())
   const [end, setEnd] = useState<number | null>(null)
@@ -72,7 +74,7 @@ export default function Tabs() {
           </NativeTabs.Trigger>
         </NativeTabs>
       </PagesEnd>
-      <VoiceButton end={end} onPress={talk} />
+      <VoiceButton end={end} under={sheet} onPress={talk} />
     </View>
   )
 }
