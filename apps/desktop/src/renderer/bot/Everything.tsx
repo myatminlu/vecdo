@@ -1,18 +1,15 @@
-import type { ChatEvent, VecdoBot } from '@vecdo/protocol'
+import type { ChatEvent } from '@vecdo/protocol'
 import { type ContextType, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import iconHandedOver from '../assets/icon-handed-over.svg'
 import { Confirm } from '../parts/Confirm.tsx'
-import { Button } from '../parts/parts.tsx'
+import { Button, Icon } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
-import type { EngineData } from '../state/engine-state.ts'
 import { useEveryMinute } from '../state/same.ts'
 import { MEANT_MS } from '../voice/presses.ts'
 import board from './Board.module.css'
-import { BotMark } from './BotMark.tsx'
 import styles from './Everything.module.css'
 import {
   ALLOWS,
-  backWords,
-  bannerWords,
   Everything,
   type EverythingNow,
   endWord,
@@ -35,8 +32,8 @@ import card from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 
 // "Hand over everything, and stop asking me" on the screen: the card in the chat of Vecdo Bot, the same as a dialog for
-// where the user finds it without the chat, the banner while it is so, and its place on the board. It is the most that
-// they can hand over, so it begins and changes only with a press of one button, right after what that means was read.
+// where the user finds it without the chat, and its place beside the chat, where it is taken back. It is the most that they
+// can hand over, so it begins and changes only with a press of one button, right after what that means was read.
 
 /** What the user hands over, for all that is inside: one by one (`each`), and everything at once. */
 export function AllHandOvers({
@@ -309,105 +306,102 @@ export const BACK = 'All of it is yours again at once, also what you handed over
 const notBack = (problem: string) => `It is not taken back: ${problem}`
 
 /**
- * Over the chat of Vecdo Bot while everything is handed over: how it stands, how long, and "Take everything back". It is
- * gone right when the time is over. After it was taken back here it says what is so now, until the user closes that or
- * hands something over again.
+ * "Take everything back", and what is so then (`back`), until something is handed over again. `button` is that button, and
+ * the one in its place once it took all of it back: the keys stay there, also when it did not work.
  */
-export function EverythingBanner({
-  bot,
-  data: { projects, workspaces, pause },
-  led,
-}: {
-  bot: VecdoBot
-  data: Pick<EngineData, 'projects' | 'workspaces' | 'pause'>
-  /** The workspaces of the tasks that the bot leads. */
-  led: ReadonlySet<string>
-}) {
-  const here = useContext(Everything)
-  const { now, handed } = useHanded(here)
+export function useTakeBack(here: EverythingNow | null, handed: Handed | null) {
   const { busy, problem, say } = useSaying()
+  const button = useRef<HTMLButtonElement>(null)
   /** What the user took back here, by when it was handed over. */
-  const [back, setBack] = useState<number | null>(null)
+  const [taken, setTaken] = useState<number | null>(null)
   const newest = useRef<number | null>(null)
   if (handed) newest.current = handed.at
-  if (!here) return null
-  if (!handed) {
-    if (back === null || back !== newest.current) return null
-    if ([...projects, ...workspaces].some(({ handedAt }) => handedAt)) return null
-    const left = workspaces.filter(({ id, archivedAt }) => archivedAt === null && led.has(id)).length
-    const { strong, rest } = backWords(left, pause.all !== null || (bot.stopped?.tasks ?? 0) > 0)
-    return (
-      <div className={styles.banner} role="status" data-bot="taken-back">
-        <span className={styles.words}>
-          <span className={styles.strong}>{strong}.</span> {rest}
-        </span>
-        <Button look="ghost" onClick={() => setBack(null)}>
-          OK
-        </Button>
-      </div>
-    )
-  }
-  const { strong, rest } = bannerWords(bot, handed, { paused: pause.all !== null, taken: here.taken, now })
-  const takeBack = async () => {
-    await here.takeBack()
-    setBack(handed.at)
-  }
+  const back = here && !handed && taken !== null && taken === newest.current ? here.back : null
+  const isOver = !busy && (back !== null || problem !== null)
+  useEffect(() => {
+    if (isOver && document.activeElement === document.body) button.current?.focus()
+  }, [isOver])
+  const takeBack = () =>
+    say(async () => {
+      const at = handed?.at ?? null
+      await here?.takeBack()
+      setTaken(at)
+    })
+  return { busy, problem: problem && notBack(problem), back, takeBack, button }
+}
+
+/**
+ * Beside the chat of Vecdo Bot, first of what is handed over: everything with until when, what it does then and the way
+ * back, or the button with which it begins. It stands here and in the settings, and not over the chat any more, as the
+ * owner asked on 2027-01-01.
+ */
+export function EverythingBeside() {
+  const here = useContext(Everything)
+  const { now, handed } = useHanded(here)
+  const { busy, problem, back, takeBack, button } = useTakeBack(here, handed)
+  if (!here?.on) return null
+  // While its tasks ask as always, nothing else about that counts.
+  const also = here.asks ?? [here.far, here.taken].filter(Boolean).join('. ')
   return (
-    <section className={styles.banner} aria-label="Everything is handed over" data-bot="everything">
-      <BotMark />
-      <span className={styles.words}>
-        {/* Only what changes seldom is read out, not every minute how long it still is. */}
-        <span className={styles.strong} role="status">
-          {strong}
-        </span>{' '}
-        {rest}
-        {problem && (
-          <span className={styles.problem} role="alert">
-            {` ${notBack(problem)}`}
-          </span>
-        )}
-      </span>
-      <Button look="ghost" disabled={busy} onClick={here.ask}>
-        Change how long…
-      </Button>
-      <Button look="secondary" disabled={busy} title={BACK} onClick={() => say(takeBack)}>
-        {problem ? 'Try again' : 'Take everything back'}
-      </Button>
-    </section>
+    <div>
+      {handed ? (
+        <div className={board.handed}>
+          <button type="button" className={board.handedWhat} title="Change how long…" onClick={here.ask}>
+            <span className={board.handedName}>Everything</span>
+            <span className={board.handedUntil}>{endWord(handed, now)}</span>
+          </button>
+          <Button
+            ref={button}
+            look="ghost"
+            disabled={busy}
+            aria-label="Take everything back"
+            title={BACK}
+            onClick={takeBack}
+          >
+            {problem ? 'Try again' : 'Take back'}
+          </Button>
+        </div>
+      ) : (
+        <span className={styles.offer}>
+          <Button
+            ref={button}
+            look="ghost"
+            title="Every task of every project, and you are not asked"
+            onClick={here.ask}
+          >
+            Hand over everything…
+          </Button>
+        </span>
+      )}
+      {problem && handed && (
+        <p className={styles.problem} role="alert">
+          {problem}
+        </p>
+      )}
+      {handed && also && <p className={styles.also}>{also}.</p>}
+      {back && (
+        <p className={styles.also} role="status">
+          {back}
+        </p>
+      )}
+    </div>
   )
 }
 
-/** On the board, first of what is handed over: everything with until when, or the button with which it begins. */
-export function EverythingOnBoard() {
+/**
+ * At the name of all that is about the bot, also while that is folded: that everything is handed over. It has no words but
+ * for the pointer and for who hears the screen, and no colour, because it is as the user wanted it.
+ */
+export function HandedMark() {
   const here = useContext(Everything)
   const { now, handed } = useHanded(here)
-  const { busy, problem, say } = useSaying()
-  if (!here?.on) return null
-  if (!handed) {
-    return (
-      <span className={styles.offer}>
-        <Button look="ghost" title="Every task of every project, and you are not asked" onClick={here.ask}>
-          Hand over everything…
-        </Button>
-      </span>
-    )
-  }
+  if (!here?.on || !handed) return null
+  const more = here.asks ?? here.far
+  const says = `Everything is handed over ${endWord(handed, now)}${more ? `. ${more}` : ''}`
   return (
-    <div className={board.handed}>
-      <button type="button" className={board.handedWhat} title="Change how long…" onClick={here.ask}>
-        <span className={board.handedName}>Everything</span>
-        <span className={board.handedUntil}>{problem ? notBack(problem) : endWord(handed, now)}</span>
-      </button>
-      <Button
-        look="ghost"
-        disabled={busy}
-        aria-label="Take everything back"
-        title={BACK}
-        onClick={() => say(here.takeBack)}
-      >
-        {problem ? 'Try again' : 'Take back'}
-      </Button>
-    </div>
+    <span className={styles.mark} role="img" aria-label={says} title={says}>
+      <Icon src={iconHandedOver} size={14} />
+    </span>
   )
 }
 

@@ -71,7 +71,9 @@ function task(title: string, state: TaskState | undefined, fields: Partial<Chat>
   return { workspace, chat }
 }
 
-const MARKS: MarkIs[] = ['works', 'next', 'needs', 'asks', 'later', 'watches', 'problem', 'paused', 'stopped', 'done']
+const MARKS: MarkIs[] = [
+  ...(['works', 'looks', 'next', 'needs', 'asks', 'later', 'watches', 'problem', 'paused', 'stopped', 'done'] as const),
+]
 
 test('each mark has a shape of its own and no word on it, and says what it is to the pointer and a screen reader', async () => {
   const shapes = new Set<string>()
@@ -113,6 +115,11 @@ test('what is left of a task is one line under its title, and nothing where its 
     'Done: #12 was merged',
   )
   expect(standsWords(stood('running'))).toBe('Working')
+  // Nothing moves of a task whose agent does not work now: what waits for its turn, or for what Vecdo Bot says.
+  const looks = stands('works', { waitsFor: 'bot', what: 'Vecdo Bot looks at what it asks', detail: 'Which green?' })
+  const lined = { since: 1, before: 0, waitsFor: 'turn' as const }
+  expect([markOf(stood('waiting', { state: looks })), markOf(stood('running', { lined }))]).toEqual(['looks', 'next'])
+  expect(standsWords(stood('waiting', { state: looks }))).toBe('Vecdo Bot looks at what it asks')
   // Only what holds an agent up is a dot: a question at the end of an answer is a ring, and so is a step that waits.
   expect([markOf(stood('waiting')), markOf(stood('finished', { state: merge }))]).toEqual(['needs', 'asks'])
   expect(markOf(stood('finished', { state: stands('needs', { waitsFor: 'step' }) }))).toBe('asks')

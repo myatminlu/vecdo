@@ -77,7 +77,7 @@ export const SideList = memo(function SideList({
 })
 
 function Part({
-  column: { is, name, count, groups, older },
+  column,
   open,
   draw,
   onPutAway,
@@ -87,11 +87,12 @@ function Part({
   draw: DrawRow
   onPutAway: CardActions['onPutAway']
 }) {
+  const { is, name, count, groups, older } = column
   const needs = is === 'needs'
   const problems = groups.find((group) => group.is === 'problem')?.cards.length ?? 0
   return (
     <section data-part={is} aria-label={name}>
-      <SideHead part={is} mark={<ColumnMark is={is} />} name={name}>
+      <SideHead part={is} mark={<ColumnMark column={column} />} name={name}>
         <span className={styles.count} data-needs={needs && count > 0 ? '' : undefined}>
           {count}
         </span>
@@ -109,7 +110,10 @@ function Part({
           {needs ? (
             <Needs groups={groups} draw={draw} onPutAway={onPutAway} />
           ) : (
-            groups.map((group) => <Group key={group.is} group={group} draw={draw} />)
+            // Where agents work each row shows it itself, as in the sidebar.
+            groups.map((group) => (
+              <Group key={group.is} group={group} draw={(card) => draw(card, { marked: is === 'works' })} />
+            ))
           )}
           <Older count={older.length}>
             <CardList cards={older} most={MOST} drawCard={(card) => draw(card, { full: needs, marked: true })} />
@@ -214,7 +218,13 @@ function NeedsGroup({
 }
 
 /** The tasks that work, wait or are done for the same reason, which is said once above them. */
-function Group({ group: { is, name, says, cards }, draw }: { group: BoardGroup; draw: DrawRow }) {
+function Group({
+  group: { is, name, says, cards },
+  draw,
+}: {
+  group: BoardGroup
+  draw: (card: BoardCard) => ReactNode
+}) {
   return (
     <section data-is={is} aria-label={name ?? undefined}>
       {(name || says) && (
@@ -224,7 +234,7 @@ function Group({ group: { is, name, says, cards }, draw }: { group: BoardGroup; 
           {says && <span className={styles.says}>{says}</span>}
         </h4>
       )}
-      <CardList cards={cards} most={MOST} drawCard={(card) => draw(card)} />
+      <CardList cards={cards} most={MOST} drawCard={draw} />
     </section>
   )
 }

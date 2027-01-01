@@ -4,14 +4,15 @@ import iconNext from '../assets/icon-next-12.svg'
 import iconPause from '../assets/icon-pause-12.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconWatching from '../assets/icon-watching-12.svg'
-import { PixelV } from './PixelV.tsx'
+import { PixelV, StillV } from './PixelV.tsx'
 import { Icon } from './parts.tsx'
 import styles from './TaskMark.module.css'
 import { type MarkIs, NAME_OF_MARK } from './task-marks.ts'
 
 /**
  * How a task is, in front of it in the lists of tasks, by the mark and its colour alone, as the owner chose on 2026-12-30:
- * Pixel V in the colour of its agent while it works, a triangle when it goes on soon, a dot while it holds an agent up
+ * Pixel V in the colour of its agent while it works, the same standing still while its agent waits for what Vecdo Bot says,
+ * a triangle when it goes on soon, a dot while it holds an agent up
  * until the user answers and an empty ring when it only asks them something, a clock when it goes on by itself with all
  * that it asks where nobody answers, an eye while it waits for something that needs nobody, a ring with a stroke when a
  * problem stopped it, two bars while it is paused, a square when it was stopped, and a check when it is done. Each has a
@@ -38,6 +39,7 @@ export function TaskMark({
       {...(says ? { role: 'img', 'aria-label': says, title: says } : { 'aria-hidden': true })}
     >
       {is === 'works' && <PixelV colour={colour} size={12} />}
+      {is === 'looks' && <StillV size={12} />}
       {is === 'next' && <Icon src={iconNext} size={12} colour="var(--status-running)" />}
       {is === 'needs' && <span className={styles.needs} />}
       {is === 'asks' && <span className={styles.asks} />}

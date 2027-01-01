@@ -9,7 +9,7 @@ Four things to know first:
 - **Your code goes to the company whose agent you use:** Anthropic for Claude Code, OpenAI for Codex, Google for Antigravity. Their programs send it themselves, as they do without Vecdo.
 - **There is no server of Vecdo and no Vecdo account.** Nothing in the code sends your code, your messages or your files to the author of Vecdo.
 - **There is no telemetry, analytics or crash report in the code of Vecdo.** A search of the code for them, and for the names of known services, found none. The programs that Vecdo starts can have their own, see the next part.
-- **Vecdo does connect to the internet by itself**, for example to look for a new version. On Windows that also sends a random number, which stays the same for your installation. [Each connection that was found](#what-vecdo-itself-connects-to) is in a table below.
+- **Vecdo does connect to the internet by itself**, for example to look for a new version. Up to version 0.1.11 that also sends a random number, which stays the same for your installation. Newer versions send none. [Each connection that was found](#what-vecdo-itself-connects-to) is in a table below.
 
 ## What the agents send
 
@@ -60,7 +60,7 @@ The last three, MCP servers, the browser and your voice, can carry what is in yo
 
 | What | Where | When | Turn it off |
 |---|---|---|---|
-| A new version of Vecdo | The [releases on GitHub](https://github.com/myatminlu/vecdo/releases) | When the app starts, every four hours and when the computer wakes. It downloads by itself. On Windows, the updater also sends a random number that it makes once and keeps, `x-user-staging-id` | Settings › General › Updates › **Update by itself** |
+| A new version of Vecdo | The [releases on GitHub](https://github.com/myatminlu/vecdo/releases) | When the app starts, every four hours and when the computer wakes. It downloads by itself. Up to version 0.1.11 it also sends random numbers that stay the same for your installation: on Windows `x-user-staging-id`, which the updater makes, and the cookie `_octo`, which GitHub gives. Newer versions send neither, and delete what was kept | Settings › General › Updates › **Update by itself** |
 | Installing and updating the programs of the agents | `claude.ai`, `downloads.claude.ai`, `chatgpt.com`, `releases.openai.com`, `antigravity.google`, and where their own installers go from there | When you install one, or press an account whose program is missing, and once a day | Settings › Accounts › **Automatic CLI updates** |
 | Git, on a computer without it | GitHub: Git for Windows, or the git of GitHub Desktop for a Mac. On Windows also `winget` | On Windows once, when it is needed. On a Mac only when you press **Install git**. A newer version of it comes with a newer Vecdo | Install git yourself before |
 | The GitHub CLI, `gh`, on a computer without it | GitHub | When you press **Connect GitHub**. A newer version of it comes with a newer Vecdo | Install `gh` yourself before, or do not connect GitHub |
@@ -134,11 +134,11 @@ The programs of the agents, and what they keep in folders like `~/.claude`, `~/.
 
 ## What was not checked
 
-- **No traffic was recorded.** All of this comes from the code and from the pages of others. A connection that the search did not find would not be on this page.
+- **No traffic was recorded**, but for the look for a new version of Vecdo. All else comes from the code and from the pages of others. A connection that the search did not find would not be on this page.
 - **Electron**, with which the app is made, is a browser inside. Whether it connects to something by itself was not checked.
-- **What stands in each request**, like the version of the app or the system, was not looked at, but for the random number on Windows. That one was read in the code of the updater.
+- **What stands in each request**, like the version of the app or the system, was looked at only when Vecdo looks for a new version and downloads it. After version 0.1.11 no number of your installation is in it, and a test checks that. What it does say is which program asks, and mostly your system and your language. On a Mac, macOS downloads a new version itself when Vecdo cannot. What it sends then was not looked at.
 - **What the programs of the agents send** is what their companies say. It was not checked.
-- **Windows:** nothing on this page was tried there.
+- **Windows:** nothing on this page was tried there, but for the look for a new version and its download.
 - **Deleted data:** the table says what Vecdo itself leaves behind. Whether a file that it did remove can still be found on the disk was not checked.
 - **The steps to delete all of it** come from the code and were not tried from start to end.
 

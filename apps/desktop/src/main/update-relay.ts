@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { DownloadProgress } from '../shared/updates.ts'
+import { ASK_AS_ANYBODY, type DownloadProgress } from '../shared/updates.ts'
 
 // How far the download of an update is, on macOS. Squirrel.Mac downloads without saying how much it has, so Vecdo hands
 // it the feed and the files itself, from a server that only this computer reaches, and counts what goes through. Nothing
@@ -45,7 +45,7 @@ export async function startRelay({
   now = () => Date.now(),
 }: {
   feed: string
-  fetch: (url: string, init: { signal: AbortSignal; cache: 'no-store' }) => Promise<Response>
+  fetch: (url: string, init: { signal: AbortSignal } & typeof ASK_AS_ANYBODY) => Promise<Response>
   onProgress: (progress: DownloadProgress) => void
   now?: () => number
 }): Promise<Relay> {
@@ -97,7 +97,7 @@ export async function startRelay({
     let from: Response
     let body: string
     try {
-      from = await fetch(feed, { signal, cache: 'no-store' })
+      from = await fetch(feed, { signal, ...ASK_AS_ANYBODY })
       body = await from.text()
     } catch (error) {
       if (signal.aborted) throw error
@@ -113,7 +113,7 @@ export async function startRelay({
   const sendFile = async (file: File, response: ServerResponse, signal: AbortSignal) => {
     let from: Response
     try {
-      from = await fetch(file.url, { signal, cache: 'no-store' })
+      from = await fetch(file.url, { signal, ...ASK_AS_ANYBODY })
       if (!from.ok || !from.body) throw new Error(`HTTP ${from.status}`)
     } catch (error) {
       if (signal.aborted) throw error

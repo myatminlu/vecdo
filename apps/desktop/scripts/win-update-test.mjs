@@ -16,6 +16,11 @@
 // them go on. After "Restart now" nothing of them may run any more or have held the folder of Vecdo, and in the new
 // version Settings › Accounts has to install again what was cut off.
 //
+// The server gives a cookie with a number with each answer, as GitHub does, and writes down what comes with each request:
+// a version that is built here, and the new one, may send nothing by which it would know this installation again. What
+// Vecdo asks itself goes to GitHub also in this test, so there the cookies that the app keeps are looked at. What an
+// earlier release kept of such numbers is gone in the new version.
+//
 //   node apps/desktop/scripts/win-update-test.mjs <folder of Vecdo-Setup-<earlier>.exe> <folder of the new release>
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -155,6 +160,12 @@ async function windowOf() {
     async shot(file) {
       const picture = await send('Page.captureScreenshot', { format: 'png' })
       if (picture?.data) writeFileSync(file, Buffer.from(picture.data, 'base64'))
+    },
+    /** The names of the cookies of GitHub that the app keeps, and would send with what it asks there next. */
+    async cookies() {
+      const kept = (await send('Network.getCookies', { urls: ['https://github.com/'] }))?.cookies
+      if (!kept) throw new Error('The window does not say which cookies the app keeps')
+      return kept.map(({ name }) => `the cookie ${name} of GitHub`)
     },
     close: () => socket.close(),
   }
@@ -353,6 +364,7 @@ function filesOfRelease() {
 
 // What runs in the window.
 const updateStatus = () => window.vecdo.updates.status()
+const lookNow = () => window.vecdo.updates.check()
 const sidebarShown = () => document.querySelector('nav[aria-label="Sidebar"]') !== null
 /** The one of these buttons that is there, or null. */
 const buttonShown = (words) =>
@@ -413,12 +425,29 @@ const wanted = /^sha512: (\S+)$/m.exec(latest)?.[1]
 console.log(`The release of ${AFTER}: ${readdirSync(releaseFolder).join(', ')}`)
 console.log(latest.trim().replace(/^/gm, '  latest.yml: '))
 const served = []
+/** The headers of each of these requests. */
+const heard = []
+/** What says the same for everybody with this version of Vecdo, this system and this language. */
+const OF_ANYBODY = [
+  ...['accept', 'accept-encoding', 'accept-language', 'cache-control', 'connection', 'host', 'range', 'user-agent'],
+  ...['sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site'],
+]
+/** Where electron-updater keeps the random number that it sends, unless patches/ takes that out. */
+const numberFile = join(userData, '.updaterId')
+/** By what GitHub could know this installation again: in the requests from this one on, and in what the app keeps. */
+async function knownBy(from) {
+  const names = new Set(heard.slice(from).flatMap((headers) => Object.keys(headers)))
+  const sent = [...names].filter((name) => !OF_ANYBODY.includes(name))
+  return [...sent, ...(existsSync(numberFile) ? [numberFile] : []), ...(await window.cookies())]
+}
 const server = createServer((request, response) => {
   const name = basename(decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname))
   const file = join(releaseFolder, name)
   const found = existsSync(file)
   const range = request.headers.range ? ` (${request.headers.range})` : ''
   served.push(`${request.method} ${name} ${found ? 200 : 404}${range}`)
+  heard.push(request.headers)
+  response.setHeader('set-cookie', `_octo=GH1.1.${heard.length}; Max-Age=31536000; path=/; SameSite=Lax`)
   if (!found) return response.writeHead(404).end()
   response.writeHead(200, { 'content-length': statSync(file).size })
   if (request.method === 'HEAD') return response.end()
@@ -572,6 +601,22 @@ try {
   console.log(`  ${downloaded}: sha512 ${digest === wanted ? 'equals' : 'DIFFERS FROM'} that of latest.yml`)
   if (digest !== wanted) throw new Error('The download is not the installer of the release')
 
+  step(`What ${BEFORE} says of this installation when it asks`)
+  // While a version is ready, Vecdo looks at the feed of GitHub itself, whose answer brings a cookie with a number.
+  const { checkedAt } = await window.run(updateStatus)
+  await window.run(lookNow)
+  await until(
+    'Vecdo to look at the feed itself',
+    async () => (await window.run(updateStatus))?.checkedAt > checkedAt,
+    60,
+  )
+  for (const name of ['user-agent', 'accept-language'])
+    console.log(`  ${name}: ${[...new Set(heard.map((headers) => headers[name]))].join(' | ')}`)
+  const told = await knownBy(0)
+  console.log(`  After ${heard.length} requests, what is only of this installation: ${told.join(', ') || 'nothing'}`)
+  // Releases until 0.1.11 do that.
+  if (told.length > 0 && !isRelease) throw new Error(`GitHub could know this installation by ${told.join(', ')}`)
+
   step('The card in the sidebar says so')
   const card = await until('the card of the update in the sidebar', () => window.run(readyCard), 30)
   console.log(`  The card: "${card}"`)
@@ -634,6 +679,7 @@ try {
     90,
   )
   console.log(`  ${at()} the app quit (${app.exitCode ?? app.signalCode})`)
+  const sinceQuit = heard.length
   await until(`${AFTER} to be installed`, () => versionOf() === AFTER, 300)
   console.log(`  ${at()} installed: ${versionOf()}`)
   await until(`${AFTER} to start by itself`, () => lastVersion() === AFTER, 120)
@@ -716,6 +762,13 @@ try {
   const opened = (await window.run(updateStatus))?.version
   console.log(`  ${at()} the window of ${opened} shows the sidebar, ${isOldSetup ? 'without' : 'after'} the setup`)
   if (opened !== AFTER) throw new Error(`The window is of ${opened}`)
+  // It looked for a newer version at both starts.
+  await until('the new version to look at the feed', () => heard.length >= sinceQuit + 2, 60)
+  const still = await knownBy(sinceQuit)
+  console.log(
+    `  After its ${heard.length - sinceQuit} requests, what is only of this installation: ${still.join(', ') || 'nothing'}`,
+  )
+  if (still.length > 0) throw new Error(`GitHub could know ${AFTER} by ${still.join(', ')}`)
   await openAccounts()
   const again = []
   for (const agent of cut) {

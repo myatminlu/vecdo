@@ -6,6 +6,7 @@ settings:
 
 patchedDependencies:
   '@earendil-works/pi-tui@1.8.0': e4b0ce7dc253ba923b29457edffab47f9c2d4a6b21b0f59999d54632cf202b64
+  electron-updater@6.8.11: 629cb1936efaefb90c4de6c5b7154b97a5d906151e87ad6dfaeb8045192c30cf
 
 importers:
 
@@ -74,7 +75,7 @@ importers:
         version: 6.0.0
       electron-updater:
         specifier: 6.8.11
-        version: 6.8.11
+        version: 6.8.11(patch_hash=629cb1936efaefb90c4de6c5b7154b97a5d906151e87ad6dfaeb8045192c30cf)
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -2774,7 +2775,7 @@ snapshots:
 
   electron-to-chromium@1.5.501: {}
 
-  electron-updater@6.8.11:
+  electron-updater@6.8.11(patch_hash=629cb1936efaefb90c4de6c5b7154b97a5d906151e87ad6dfaeb8045192c30cf):
     dependencies:
       builder-util-runtime: 9.7.0
       fs-extra: 10.1.0
