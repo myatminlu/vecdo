@@ -10,8 +10,10 @@ import android.os.LocaleList
 import android.provider.OpenableColumns.DISPLAY_NAME
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -30,7 +32,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * What only the system can do for Vecdo: the language of this app in the settings of the phone, the key that closes what
- * waits here, the bars of the phone over the app, and the picture of it that the list of apps keeps.
+ * waits here, the bars of the phone over the app, where its cursor is, and the picture of it that the list of apps keeps.
  */
 class ThisPhoneModule : Module() {
   private var hides = false
@@ -96,6 +98,7 @@ class ThisPhoneModule : Module() {
     OnActivityEntersForeground {
       hide()
       showBars()
+      keepCursor()
     }
 
     OnCreate {
@@ -133,6 +136,27 @@ class ThisPhoneModule : Module() {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) activity.setRecentsScreenshotEnabled(!hides)
       // Before Android 13 there is only an app of which nobody takes a picture, also not its user.
       else activity.window.setFlags(if (hides) FLAG_SECURE else 0, FLAG_SECURE)
+    }
+  }
+
+  /**
+   * Before Android 9 the system puts the cursor into the first field that it shows, without the keyboard, and one that has
+   * the cursor does not bring that for a press either. So the window itself has it, as long as nobody writes, and closes the
+   * keyboard of a field that went away, as the system does by itself since then.
+   */
+  private fun keepCursor() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return
+    val activity = appContext.currentActivity ?: return
+    activity.runOnUiThread {
+      (activity.window.decorView as ViewGroup).run {
+        descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        isFocusableInTouchMode = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) defaultFocusHighlightEnabled = false
+        setOnFocusChangeListener { _, has ->
+          if (has) activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
+        }
+        if (!hasFocus()) requestFocus()
+      }
     }
   }
 
