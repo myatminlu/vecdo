@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Socket } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -123,8 +123,10 @@ test('what an agent leaves running ends with it', async () => {
 // answer and the engine could not end, so that no update came in (2026-12-25).
 test('an agent that has ended counts as ended, also while a program that it left holds its output', async () => {
   const folder = temporaryFolder()
+  const file = join(folder, 'pids')
+  const runsOn = [fileURLToPath(new URL('fakes/runs-on.mjs', import.meta.url)), file]
   const holds = `
-    const holder = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    const holder = require('node:child_process').spawn(process.execPath, ${JSON.stringify(runsOn)}, {
       stdio: ['ignore', 'inherit', 'inherit'],
       detached: true,
     })
@@ -133,9 +135,7 @@ test('an agent that has ended counts as ended, also while a program that it left
     console.log('done')`
   const agent = new AgentProcess([process.execPath, '-e', holds], { cwd: folder, env: process.env })
   const started = readPids(folder)
-  onTestFinished(async () => {
-    for (const pid of await started) if (isAlive(pid)) process.kill(pid, 'SIGKILL')
-  })
+  onTestFinished(() => rmSync(file, { force: true })) // what it left ends then
   const lines = []
   for await (const line of agent.lines) lines.push(line)
   expect(lines).toEqual(['done'])
