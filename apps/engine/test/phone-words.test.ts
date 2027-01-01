@@ -381,10 +381,13 @@ test('"good, stop there" on the phone lets a task only rest, and in the app it e
   })
   plan.reads = [endsWith(good('Mail'))]
   expect(await write(world, good('Mail'), stops('Mail'))).toContain('Yes, the user ended the work in "Mail"')
-  expect(await has('Mail', 'stopped')).toMatchObject({
-    enough: { left: ['its agent had not finished'] },
-    state: { is: 'done', what: ENDED_HERE },
-  })
+  // What is left as it is, Vecdo looks for once its agent has ended.
+  await vi.waitFor(async () => {
+    expect(await has('Mail', 'stopped')).toMatchObject({
+      enough: { left: ['its agent had not finished'] },
+      state: { is: 'done', what: ENDED_HERE },
+    })
+  }, PATIENTLY)
 })
 
 test('what they stopped the bot does not begin in another task either for what they write on the phone', async () => {
