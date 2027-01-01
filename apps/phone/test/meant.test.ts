@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { AGAIN, firstTaps, NEW } from '@/look/meant'
+import { firstTaps, place, SOON } from '@/look/meant'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -7,21 +7,60 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
 })
+const wait = (ms: number) => vi.advanceTimersByTime(ms)
 
 test('the second tap of a double one is no new press, also by a slow finger or on a slow phone', () => {
   const isFirst = firstTaps()
   expect(isFirst()).toBe(true)
-  // So long there was between two taps in a row on a slow iPhone, and the second let go on what the first had stopped.
-  vi.advanceTimersByTime(530)
+  // So long there was between two taps in a row on a slow iPhone.
+  wait(530)
   expect(isFirst()).toBe(false)
   // Who goes on tapping means no more by it.
-  vi.advanceTimersByTime(530)
+  wait(530)
   expect(isFirst()).toBe(false)
-  vi.advanceTimersByTime(AGAIN)
+  wait(SOON)
   expect(isFirst()).toBe(true)
 })
 
-test('who takes back what they just picked is heard, as soon as they can have seen it', () => {
-  expect(AGAIN).toBeGreaterThan(NEW)
-  expect(AGAIN).toBeLessThanOrEqual(900)
+test.each([150, 300, 450, 530, 700])('who taps "Stop" every %i ms does not let the task go on again', (gap) => {
+  const button = place()
+  button.came('working')
+  wait(5000)
+  expect(button.isMeant('working')).toBe(true)
+  // "Go on" comes there a moment later.
+  wait(40)
+  button.came('paused')
+  wait(gap - 40)
+  for (let n = 0; n < 8; n += 1) {
+    expect(button.isMeant('paused'), `tap ${n + 2}`).toBe(false)
+    wait(gap)
+  }
+  wait(SOON)
+  expect(button.isMeant('paused')).toBe(true)
+})
+
+test('who taps it before they can have seen it is heard as soon as they can', () => {
+  const button = place()
+  button.came('working')
+  wait(400)
+  expect(button.isMeant('working')).toBe(false)
+  wait(300)
+  expect(button.isMeant('working')).toBe(false)
+  wait(300)
+  expect(button.isMeant('working')).toBe(true)
+})
+
+test('what came by itself under a finger was not meant, nor is a button that is not there any more', () => {
+  const button = place()
+  expect(button.isMeant()).toBe(false)
+  button.came('working')
+  wait(5000)
+  // The computer stopped it, and the page does not know yet.
+  button.came('paused')
+  expect(button.isMeant('working')).toBe(false)
+  wait(200)
+  expect(button.isMeant('paused')).toBe(false)
+  wait(SOON)
+  expect(button.isMeant('working')).toBe(false)
+  expect(button.isMeant('paused')).toBe(true)
 })

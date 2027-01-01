@@ -20,6 +20,7 @@ name: The bot answers, and everything can be stopped
     visible: Vecdo Bot and .*
     timeout: 5000
 - takeScreenshot: 5-stop-asks
+- runFlow: parts/read.yaml
 - tapOn: Cancel
 - assertVisible:
     id: sentence

@@ -132,7 +132,7 @@ test('the second tap neither answers a question nor takes it away before it was 
   // Beside it, by a slow finger, and then on it.
   vi.advanceTimersByTime(530)
   phone.told.at(-1)?.dismiss()
-  vi.advanceTimersByTime(200)
+  vi.advanceTimersByTime(700)
   phone.told.at(-1)?.press(1)
   expect(act).not.toHaveBeenCalled()
   expect(titles()).toHaveLength(3)

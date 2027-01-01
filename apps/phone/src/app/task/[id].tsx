@@ -5,7 +5,7 @@ import { useSource, useWorld } from '@/data/source'
 import type { Ask, Part, Task } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
 import { inBar, projectColour, useLook } from '@/look/look'
-import { firstTaps, useMeant } from '@/look/meant'
+import { useMeant } from '@/look/meant'
 import { About } from '@/parts/about'
 import { Answers } from '@/parts/answers'
 import { Mine, Theirs } from '@/parts/bubbles'
@@ -186,7 +186,6 @@ export default function TaskPage() {
   // "Go on" comes where "Stop" was, and the other way round: for who stops something in a hurry and taps twice, and also
   // when the computer stops it in that moment. Who taps twice on a task that is paused did not mean "Go on" either.
   const isMeant = useMeant(task?.state)
-  const [isFirst] = useState(firstTaps)
   const { moves, toEnd, toPlace, fromTop } = useEnds(() => {
     if (wrote.current) toEnd()
     // The keyboard has come, and would cover what they answer.
@@ -200,12 +199,12 @@ export default function TaskPage() {
 
   if (!task) return <Gone />
   const goOn = () => {
-    if (!isMeant() || !isFirst()) return
+    if (!isMeant()) return
     feel('done')
     source.goOn(task.id)
   }
   const stop = () => {
-    if (!isMeant() || !isFirst()) return
+    if (!isMeant()) return
     feel('stop')
     source.stopTask(task.id)
   }
