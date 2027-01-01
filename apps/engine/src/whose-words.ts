@@ -203,7 +203,7 @@ const withoutUnseen = (text: string): string =>
     .join('')
 
 /** Only up to the last sign that ends one: a long text of nothing but beginnings would hold up the engine. */
-function withoutTags(text: string): string {
+export function withoutTags(text: string): string {
   const end = text.lastIndexOf('>') + 1
   const upTo = text.slice(0, end).replace(/<(?![a-z][a-z0-9+.-]*:|[\w.+-]+@)[/!?]?[a-z][^>]*>/gi, ' ')
   return upTo + text.slice(end)

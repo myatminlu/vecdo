@@ -184,6 +184,7 @@ function setup({
   interface Told {
     words: Word[]
     heard: { at: number; text: string; onPhone: boolean }[]
+    before?: string
     answered: string | null
     pictures: { at: number; file: object }[]
     facts: string[]
@@ -1360,14 +1361,15 @@ const mergedAfter = async (
     number = 12,
     untold = null,
     into = ['main', 'master'],
-  }: Partial<Pick<TheirStep, 'untold' | 'into'>> & {
+    points = named?.ours === undefined ? null : named,
+  }: Partial<Pick<TheirStep, 'untold' | 'into' | 'points'>> & {
     number?: number
   } = {},
 ) => {
   const title = 'Merge a pull request?'
   const line = `gh pr merge ${number} --merge --match-head-commit 0123abc`
   const { ask, told, asked } = setup(more)
-  const answer = await ask(step('main', { line, named, untold, into, title, titles: [title] }))
+  const answer = await ask(step('main', { line, named, points, untold, into, title, titles: [title] }))
   const why = answer && 'why' in answer ? answer.why : ''
   return { goes: answer !== null && 'words' in answer, answer, why, told: told(), isAsked: asked.mock.calls.length > 0 }
 }
@@ -1460,6 +1462,58 @@ test('words that only say "merge these" mean each pull request of theirs that st
   expect(await mergedAfter({ words: { [MAIN]: wrote }, quotes: toPrices }, THEIRS)).toMatchObject({
     ...{ isAsked: false, why: 'You wrote that as a reply to another task, so it counts for that one.' },
   })
+})
+
+test('where the address of a pull request stands in what they answered, they mean it too, whatever else that is about', async () => {
+  const of = (text: string, list: string, named: TheirStep['named']) =>
+    mergedAfter(
+      {
+        ...{ led: true, projects: ['Bakery'], quotes: { [BOT]: inReplyTo(list) } },
+        words: { [BOT]: [word(text, NOW - HOUR, { seq: 1 })] },
+      },
+      named,
+      { points: THEIRS },
+    )
+  const list = 'Two are green:\n- Bakery: PR #7\n- https://github.com/me/shop/pull/12'
+  const aboutBakery = { isAsked: false, why: 'You wrote that about Bakery, so it asks for nothing here.' }
+  // That of the task itself, and that of another one.
+  for (const named of [null, THEIRS]) {
+    for (const text of [THESE, 'merge these two', 'merge it', 'ဒါကို merge လိုက်ပါ'])
+      expect((await of(text, list, named)).goes, text).toBe(true)
+    // What they only picked in a card there is about what its question is about.
+    const card = withPoint({ text: 'Merge the one of Bakery?', options: ['Yes, merge it', 'No'] }, list)
+    const picked = {
+      ...{ led: true, projects: ['Bakery'], said: { [BOT]: [{ text: card, at: NOW - 2 * HOUR }] } },
+      words: { [BOT]: [word('Merge the one of Bakery? — Yes, merge it', NOW - HOUR, { seq: 1 })] },
+    }
+    expect(await mergedAfter(picked, named, { points: THEIRS })).toMatchObject(aboutBakery)
+    // Their own words say more than what they answered, and a number alone may be that of Bakery.
+    expect(await of(`${THESE} (Bakery)`, list, named)).toMatchObject(aboutBakery)
+    expect(await of(THESE, 'Of Bakery PR #12 is green.', named)).toMatchObject(aboutBakery)
+  }
+})
+
+test('a list that an agent wrote a little before a short note may be what they mean, and the check reads both', async () => {
+  const note = 'The checks of Prices passed.'
+  const wrote = [word(THESE, NOW - HOUR, { seq: 1 })]
+  const said = (...texts: string[]) => ({
+    said: { [BOT]: texts.map((text, n) => ({ text, at: NOW - 2 * HOUR + n * MINUTE })) },
+  })
+  const { goes, told } = await mergedBy(wrote, said(LIST, note))
+  expect([goes, told?.answered]).toEqual([true, note])
+  expect(told?.before).toContain('PR #12 the report')
+  expect(told?.facts.join('\n')).toContain('It stands further back in what the assistant wrote there (BEFORE)')
+  for (const says of ['no', 'unsure'] as const)
+    expect(await mergedBy(wrote, { ...said(LIST, note), says })).toMatchObject({ goes: false, isAsked: true })
+  // Of the task itself nobody doubts which one it is, and the check reads the list all the same.
+  const own = { led: true, words: { [BOT]: wrote }, ...said(LIST, note) }
+  const ofItself = await mergedAfter(own, null, { points: THEIRS })
+  expect([ofItself.goes, ofItself.told?.before?.includes('PR #12 the report')]).toEqual([true, true])
+  // Too far back, or beside what they replied to, it is none that they mean, and what the last text names is that.
+  const refused = { isAsked: false, why: NOT_NAMED(12) }
+  expect(await mergedBy(wrote, said(LIST, note, note, note, note))).toMatchObject(refused)
+  expect(await mergedBy(wrote, { ...said(LIST, note), quotes: { [BOT]: inReplyTo(note) } })).toMatchObject(refused)
+  expect((await mergedBy(wrote, said('PR #11 is green.', LIST))).told?.before).toBe('')
 })
 
 test('what an agent wrote there asks for no merge by itself: not without words of theirs, nor after a no', async () => {

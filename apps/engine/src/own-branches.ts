@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import type { Turn } from '@vecdo/protocol'
+import type { Turn, Workspace } from '@vecdo/protocol'
 import { type BranchMade, repositoryOf } from './github.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { readItself } from './own-files.ts'
@@ -52,6 +52,9 @@ const CLOCKS_MS = 10_000
 /** The log of where a folder stood is read to its end, but no file that grew without one. */
 const MOST_OF_LOG = 32 * 1024 * 1024
 
+/** A branch of a repository on the server, by what GitHub says of how it was made. */
+export type MadeThere = { repo: string; branch: string } & Pick<BranchMade, 'at' | 'commit'>
+
 export class OwnBranches {
   readonly #store: Store
   readonly #starts = new Map<string, Start>()
@@ -99,13 +102,24 @@ export class OwnBranches {
    * Whether the task of a turn made a branch of this repository on the server itself, without going onto it, by what GitHub
    * says of how that was made.
    */
-  async hasPushed(
-    { chatId }: Pick<Turn, 'chatId'>,
-    { repo, branch, at, commit }: { repo: string; branch: string } & Pick<BranchMade, 'at' | 'commit'>,
+  hasPushed({ chatId }: Pick<Turn, 'chatId'>, made: MadeThere): Promise<boolean> {
+    return this.#hasMade(this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId), made)
+  }
+
+  /** Which of some tasks made a branch on the server so, or `null`. Only one that worked then can have. */
+  async whoPushed(tasks: readonly Workspace[], made: MadeThere): Promise<Workspace | null> {
+    const worked = this.#store.workedBetween(made.at - CLOCKS_MS, made.at + CLOCKS_MS)
+    for (const task of tasks) if (worked.has(task.id) && (await this.#hasMade(task, made))) return task
+    return null
+  }
+
+  async #hasMade(
+    { id, path }: Pick<Workspace, 'id' | 'path'>,
+    { repo, branch, at, commit }: MadeThere,
   ): Promise<boolean> {
-    const { id: workspaceId, path } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
-    if (isShared(branch) || this.#isOfAnother(workspaceId, branch) || !(await isMadeIn(path, commit))) return false
-    const ran = this.#store.ranBetween(workspaceId, at - CLOCKS_MS, at + CLOCKS_MS)
+    if (isShared(branch) || this.#isOfAnother(id, branch)) return false
+    const ran = this.#store.ranBetween(id, at - CLOCKS_MS, at + CLOCKS_MS)
+    if (ran.length === 0 || !(await isMadeIn(path, commit))) return false
     const stoodThere = await stoodThen(path, branch, at)
     return ran.some((line) => pushes(line, path, repo, { branch, stoodThere }))
   }

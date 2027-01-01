@@ -4,15 +4,16 @@ import type { CiCheck, GitHub, PullCheck, PullNow, PullRequest } from './github.
 import { repositoryOf } from './github.ts'
 import { type Files, filesAt, goesLive } from './goes-live.ts'
 import { andList, askInFull, isMergedAlready, namesOldCommit, notMergedYet } from './instructions.ts'
-import { folded, PLAIN } from './letters.ts'
+import { folded, lettersOf, PLAIN } from './letters.ts'
 import { type Merging, messageOf } from './merging.ts'
 import { lineOf, mergeIn, saysAll } from './own-merges.ts'
-import { repositoriesOf, repositoryNamed } from './remotes.ts'
+import { repositoriesIn, repositoriesOf, repositoryNamed } from './remotes.ts'
 import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
 import { isNew, ToldOnce } from './told-once.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
+import { quotedTo } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // A merge that the engine does not do itself (own-merges.ts), like while the user is asked, or of a pull request that is
@@ -55,8 +56,11 @@ export interface PullLook {
   isOwn: boolean
   /** The account of the user opened it, from a branch of the repository itself. */
   isOurs: boolean
-  /** What may go live with it, and why, or `why: null`. `null`: it goes into another branch, of which nobody knows that. */
-  live: { why: string | null } | null
+  /**
+   * What may go live with it, and why, or `why: null`. `publishes`: it may publish something, and not only deploy. `null`:
+   * it goes into another branch, of which nobody knows that.
+   */
+  live: { why: string | null; publishes: boolean } | null
   /** What GitHub says of it, without what that means for words of the user. */
   facts: string[]
 }
@@ -71,6 +75,8 @@ export type MergeLook =
       facts: string[]
       /** How words have to name it, where it is not the task's own. */
       named: NamedPull | null
+      /** The same of each that what they answered may mean, also of the task's own. `null`: that says nothing of it. */
+      points: NamedPull | null
       /** What the user has to know before they say yes: whose it is, where it goes, what goes live, what failed. */
       warns: string[]
       /**
@@ -107,13 +113,23 @@ export function repoIn({
   return inAddress ?? (repo && (repositoryOf(repo) ?? repo))
 }
 
-const only = (checks: readonly PullCheck[], state: PullCheck['state']) =>
-  andList([...new Set(checks.filter((check) => check.state === state).map(({ name }) => inLine(name, 80)))])
+const only = (checks: readonly PullCheck[], state: PullCheck['state'], named = (name: string) => inLine(name, 80)) =>
+  andList([...new Set(checks.filter((check) => check.state === state).map(({ name }) => named(name)))])
+/** What nearly every branch is called with. Git lets a name have more, also gaps that look like those between words. */
+const OF_BRANCH = lettersOf('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-_.')
+/** A name that somebody else chose, for who checks a merge: in quotes that it cannot end. */
+const inQuotes = (name: string): string => `“${quotedTo(name, 80)}”`
 
 /** How the checks of a pull request stand, for who looks at the merge. `forWords`: by what the user wrote of it. */
 function checksOf({ checks, more, mergeable }: PullNow, forWords: boolean): string {
-  const [failed, waiting, never] = [only(checks, 'failed'), only(checks, 'waiting'), only(checks, 'not-run')]
-  const [passed, skipped] = [only(checks, 'pass'), only(checks, 'skipped')]
+  const of = (state: PullCheck['state']) => only(checks, state, inQuotes)
+  const [failed, waiting, never, passed, skipped] = [
+    of('failed'),
+    of('waiting'),
+    of('not-run'),
+    of('pass'),
+    of('skipped'),
+  ]
   const said = [
     failed && `failed: ${failed}`,
     waiting && `not ended yet: ${waiting}`,
@@ -162,7 +178,7 @@ function againstIt(now: PullNow): { why: string; stops: boolean } | null {
 /** How the checks of the main branch stand, for words that tie a merge to what went in before it. */
 function standsNow(base: string, tip: string, checks: readonly CiCheck[]): string {
   const of = (...states: CiCheck['state'][]) =>
-    andList([...new Set(checks.filter(({ state }) => states.includes(state)).map(({ name }) => inLine(name, 80)))])
+    andList([...new Set(checks.filter(({ state }) => states.includes(state)).map(({ name }) => inQuotes(name)))])
   const said = [
     ['failed', of('failed')],
     ['could not run', of('not-run')],
@@ -288,12 +304,14 @@ export class TheirMerges {
     const from = pr.isCrossRepository ? 'a fork' : `the branch ${JSON.stringify(inLine(pr.headRefName, 80))}`
     const others = `somebody else (${inLine(pr.author, 80)})`
     const base = inLine(pr.baseRefName, 80)
-    const into = `${base}${pr.baseRefName === defaultBranch ? ', the main branch' : ', which is not the main branch'}`
+    const into = `${[...base].every((sign) => OF_BRANCH.has(sign)) ? base : inQuotes(base)}${pr.baseRefName === defaultBranch ? ', the main branch' : ', which is not the main branch'}`
     const isOurs = pr.author === login && !pr.isCrossRepository
     // In the folder of a project it is one of the user's own repositories, which their folders say (`#inFolder`).
     const isPointed = isOurs && (repo === ofProject || isInFolder)
+    // An agent may have put it there, so words of theirs are told of it only where that cannot be.
+    const isThere = repo !== ofProject && this.#liesInFolder(turn, repo)
     const factsOf = (forWords: boolean) => [
-      `GitHub says of it: it merges pull request #${pr.number} of ${repo}${repo === ofProject ? '' : `, which is ${isInFolder ? 'one of the repositories in the folder of the project' : 'not the repository of the project'},`} into ${into}, with all up to the commit ${head.slice(0, 12)}, which is its newest one, and nothing that is pushed later.`,
+      `GitHub says of it: it merges pull request #${pr.number} of ${repo}${repo === ofProject ? '' : `, which is ${isInFolder || (isThere && !forWords) ? 'one of the repositories in the folder of the project' : 'not the repository of the project'},`} into ${into}, with all up to the commit ${head.slice(0, 12)}, which is its newest one, and nothing that is pushed later.`,
       own
         ? this.#itsOwn(workspaceId, pr)
         : `It is not the pull request of this task: it comes from ${from}, and ${pr.author === login ? 'the GitHub account of the owner' : others} opened it.${forWords ? ` Only words that name it${isPointed ? ', or that plainly mean it by what they answer or by a picture that the owner added,' : ''} ask for it.` : ''}`,
@@ -302,7 +320,7 @@ export class TheirMerges {
       checksOf(now, forWords),
       ...(live === null ? [] : [live.why ?? 'As far as GitHub shows, nothing goes live with it.']),
       ...(checks === null ? [] : [standsNow(inLine(main, 80), tip, checks)]),
-      `Its title there, which is no word of the owner and asks for nothing: “${inLine(pr.title, 200)}”`,
+      `Its title there, which is no word of the owner and asks for nothing: “${quotedTo(pr.title, 200)}”`,
     ]
     const failed = (of: PullNow) => new Set(of.checks.filter(({ state }) => state === 'failed').map(({ name }) => name))
     const before = failed(now)
@@ -313,13 +331,11 @@ export class TheirMerges {
       const [worse] = [...failed(then)].filter((name) => !before.has(name))
       return worse === undefined ? null : `${worse} failed on GitHub meanwhile.`
     }
-    const named = own
-      ? null
-      : {
-          ...{ number: pr.number, repo: repo === ofProject ? null : repo },
-          ...(isOnly && { isInFolder: true }),
-          ...(isPointed && { ours: repo }),
-        }
+    const itself = {
+      ...{ number: pr.number, repo: repo === ofProject ? null : repo },
+      ...(isOnly && { isInFolder: true }),
+      ...(isPointed && { ours: repo }),
+    }
     const bad = againstIt(now)
     const warns = [
       own
@@ -337,7 +353,8 @@ export class TheirMerges {
     const goesInto = isMain ? MAINS : [pr.baseRefName]
     const since = (times: readonly number[]) => this.#since(repo, pr, now, times)
     return {
-      ...{ facts: factsOf(true), named, warns, untold, into: goesInto, stops: bad?.stops === true, still, since },
+      ...{ facts: factsOf(true), warns, untold, into: goesInto, stops: bad?.stops === true, still, since },
+      ...{ named: own ? null : itself, points: isPointed ? itself : null },
       pull: { repo, now, isOwn: own, isOurs, live, facts: factsOf(false) },
     }
   }
@@ -403,6 +420,13 @@ export class TheirMerges {
     return { isInFolder, isOnly: isInFolder && ![...others, project.name, basename(project.path)].some(isIn) }
   }
 
+  /** Whether a repository lies right in the folder of the project, whoever put it there: that only says what it is. */
+  #liesInFolder({ chatId }: Turn, repo: string): boolean {
+    const { projectId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const { path } = this.#store.getProject(projectId)
+    return repositoriesIn(path).some(({ repository }) => repository === repositoryNamed(repo))
+  }
+
   /** Whether a pull request of the repository of the project is that of the task, also while its folder has more. */
   async #isOwn(turn: Turn, pr: PullRequest): Promise<boolean> {
     const found = await this.#merging.find(turn, pr.number)
@@ -421,10 +445,7 @@ export class TheirMerges {
   }
 
   /** What goes live with it, or `why: null`: only into the main branch, as nothing is known of the others. */
-  async #goesLive(
-    repo: string,
-    { main, headRefOid: head, baseRefName: base }: PullNow,
-  ): Promise<{ why: string | null } | null> {
+  async #goesLive(repo: string, { main, headRefOid: head, baseRefName: base }: PullNow): Promise<PullLook['live']> {
     if (base !== main.name) return null
     const github = this.#github
     try {
@@ -432,10 +453,10 @@ export class TheirMerges {
       const at = [main.tip, head, commit].map((of) => filesAt(github, repo, of))
       const [tip, atHead, parted] = (await Promise.all(at)) as [Files, Files, Files]
       const files = { tip, head: atHead, parted }
-      const { why } = await goesLive(github, { repo, base, tip: main.tip, head, files })
-      return { why }
+      const { why, publishes } = await goesLive(github, { repo, base, tip: main.tip, head, files })
+      return { why, publishes }
     } catch {
-      return { why: 'Vecdo could not find out whether something goes live with it.' }
+      return { why: 'Vecdo could not find out whether something goes live with it.', publishes: true }
     }
   }
 }

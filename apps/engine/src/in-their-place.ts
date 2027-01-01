@@ -356,7 +356,7 @@ export class InTheirPlace {
           ...(row.takes ? [TO_ITSELF, ...this.#taken(row, params)] : this.#others(things)),
           ...timesIn(params),
           ...known,
-          ...readAlready(this.#store, place, { lines: adds, ...(isYes ? { answered: answered.text } : {}) }),
+          ...readAlready(this.#store, place, { lines: adds, ...(isYes ? { answered: answered.all } : {}) }),
           ...answered.facts,
           ...this.#doneSince(Math.min(...some.map(({ at }) => at))),
         ],
@@ -434,16 +434,18 @@ export class InTheirPlace {
     { chatId }: Turn,
     newest: Written | undefined,
     names: Names,
-  ): { text: string | null; facts: string[]; seq?: number | undefined } {
-    if (!newest) return { text: null, facts: [] }
+  ): { text: string | null; all: string | null; facts: string[]; seq?: number | undefined } {
+    const nothing = { text: null, all: null, facts: [] }
+    if (!newest) return nothing
     // Words of their own, or of Vecdo, that they reply to are no offer of an agent: these stand before the message itself.
     const quote = this.#store.quoteAt(chatId, newest.seq)
-    if (quote && quote.who !== 'agent') return { text: null, facts: [] }
+    if (quote && quote.who !== 'agent') return nothing
     const said = textBefore(this.#store, { chatId, seq: newest.seq, at: newest.at })
-    const { text, facts } = answeredBy(said, ownWords(newest.text), names)
+    const { text, all, facts } = answeredBy(said, ownWords(newest.text), names)
     const wrote = quote || text === null ? [] : this.#store.wroteBefore(chatId, newest.seq)
     return {
       text,
+      all,
       facts,
       seq: quote?.seq ?? wrote.findLast((one) => one.by === 'agent' && one.text === said?.text)?.seq,
     }

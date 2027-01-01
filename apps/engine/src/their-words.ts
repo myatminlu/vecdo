@@ -21,8 +21,10 @@ import {
   namesOurs,
   namesRepository,
   picturesOf,
+  saidBefore,
   textBefore,
   toThis,
+  wroteLast,
 } from './pointed-at.ts'
 import { namesAnyPull, namesPull, standsAlone, standsBesidePulls } from './pull-numbers.ts'
 import { type Push, unsaidOf } from './pushes.ts'
@@ -182,6 +184,8 @@ export interface TheirStep {
   facts?: readonly string[]
   /** Of a merge that is not of the task's own pull request: only words that mean that one count (their-merges.ts). */
   named?: NamedPull | null
+  /** The same of the pull request of the task itself too, for what they answered, which may mean it (pointed-at.ts). */
+  points?: NamedPull | null
   /** Of a merge, what a question about it may have left out: that something may go live, or into which branch it goes. */
   untold?: string | null
   /**
@@ -242,7 +246,7 @@ interface Said extends Whose {
    * All of what they answered or replied to, where that names the pull request of theirs that a line merges and they had
    * surely read it (pointed-at.ts). `isLinked`: with its address.
    */
-  points?: { text: string; isLinked: boolean }
+  points?: { text: string; isLinked: boolean; isOlder?: boolean }
   /** Vecdo had shown them exactly this step where they wrote it, and asked for their answer. */
   isShown?: boolean
   /**
@@ -469,6 +473,9 @@ export class TheirWords {
     const came = (await step.since?.(written.map(({ at }) => at))) ?? null
     const replied = this.#repliedIn(read, newest, step)
     const mayAsk = written.filter((one) => whyNot(one) === null)
+    // Where the list that they may mean stands before something else, the check reads both, and what was said between them.
+    const pointing = mayAsk.findLast(({ points }) => points?.isOlder)
+    const placed = read.flatMap(({ chatId: of, seq }) => (of === pointing?.chatId && seq !== undefined ? [seq] : []))
 
     const check = await this.#checker.asked(
       turn,
@@ -486,6 +493,14 @@ export class TheirWords {
           }
         }),
         heard: said.flatMap(({ heard, at, onPhone }) => (heard === null ? [] : [{ at, text: heard, onPhone }])),
+        before:
+          pointing?.seq === undefined
+            ? ''
+            : saidBefore(
+                this.#store,
+                { chatId: pointing.chatId, seq: pointing.seq },
+                { names: isAbout(step), elsewhere: placed },
+              ),
         answered: answered.text,
         // Those of their newest words, and where only a picture can say which pull request they mean.
         pictures: mayAsk.filter((one) => one === newest || counts.only?.by(one) === 'picture').flatMap(picturesIn),
@@ -702,11 +717,12 @@ export class TheirWords {
     const projects = this.#store.listProjects().filter(({ name }) => name.trim().length >= 3)
     const refs = (one.chips ?? []).flatMap(({ ref }) => (ref ? [ref] : []))
     if (refs.some(({ id }) => id === projectId || tasks.includes(id))) return null
-    // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean. With the
-    // address of this very pull request it is about that one, whatever else stands there.
-    const isPlain = one.isShown || one.points?.isLinked
-    const there = isPlain ? null : (one.around ?? one.answers ?? one.points?.text)
-    for (const text of [namedIn(one), there ?? '']) {
+    // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean. Where the
+    // address of this very pull request stands there it is about that one too, whatever else that text speaks of. But what
+    // they picked in a card is about what its question is about.
+    const isLinked = one.points?.isLinked === true
+    const there = one.isShown || isLinked ? null : (one.around ?? one.answers ?? one.points?.text)
+    for (const text of [isLinked && one.picks.length === 0 ? one.byHand : namedIn(one), there ?? '']) {
       const said = withDigits(text)
       const about = projects.filter(({ id, name }) => saysName(said, name) || refs.some((ref) => ref.id === id))
       if (about.some(({ id }) => id === projectId)) return null
@@ -762,10 +778,10 @@ export class TheirWords {
    */
   #said(
     chatId: string,
-    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named' | 'pushes'>,
+    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named' | 'points' | 'pushes'>,
     from = Number.POSITIVE_INFINITY,
   ): Said[] {
-    const { order, named } = step
+    const { order, points } = step
     const isMerge = mergeOf(step.line) !== null
     const isNow = ({ at }: { at: number }) => this.#now() - at < STANDS_MS || (order && at >= order.at)
     const { chatId: bot } = this.#store.getBot()
@@ -820,7 +836,7 @@ export class TheirWords {
                   : { onlyBack: 'notSigned' as const }),
           }))
           .map((one) => (isMerge ? this.#withAsked(one) : one))
-          .map((one) => (named?.ours === undefined ? one : this.#withPoints(one, named))),
+          .map((one) => (points ? this.#withPoints(one, points) : one)),
         ...this.#answersIn(id, from)
           .filter(isNow)
           .map((one) => ({ ...one, isHere: id === chatId })),
@@ -853,16 +869,24 @@ export class TheirWords {
    * A message that answers or replies to what names a pull request of theirs, which "merge these" may mean (pointed-at.ts).
    * Not one that an agent wrote in the moment in which they wrote theirs, because nobody knows whether they had read it.
    * What they only picked in a card is about the pull requests that its question and that choice name, where these name any,
-   * and about none that stands elsewhere in the same answer.
+   * and about none that stands elsewhere in the same answer. Where the text that they answer names it not, a list that an
+   * agent wrote a little before that may be what they mean (`isOlder`), but never what stands beside something that they
+   * replied to.
    */
   #withPoints(one: Said, named: NamedPull): Said {
     const { chatId, seq, at, onlyBack, heard, isToAnother: another, picks, byHand, seen } = one
     if (seq === undefined || onlyBack || heard !== null || another) return one
     if (picks.length > 0 && byHand.trim() === '' && namesAnyPull(seen.join('\n'))) return one
     const said = textBefore(this.#store, { chatId, seq, at })
-    const isRead = said?.isQuote || (said?.at !== undefined && at - said.at >= READ_MS)
-    const found = said?.text !== undefined && isRead ? namesOurs(said.text, named) : null
-    return found && said?.text !== undefined ? { ...one, points: { text: asShown(said.text), ...found } } : one
+    const isRead = (when: number | undefined) => when !== undefined && at - when >= READ_MS
+    const found = said?.text !== undefined && (said.isQuote || isRead(said.at)) ? namesOurs(said.text, named) : null
+    if (found && said?.text !== undefined) return { ...one, points: { text: asShown(said.text), ...found } }
+    if (!said || said.isQuote || said.shown) return one
+    for (const { text, at: when } of wroteLast(this.#store, { chatId, seq })) {
+      const older = isRead(when) ? namesOurs(text, named) : null
+      if (older) return { ...one, points: { text: asShown(text), ...older, isOlder: true } }
+    }
+    return one
   }
 
   /**
@@ -877,7 +901,8 @@ export class TheirWords {
       const { id, chatId, seq, at, isToAnother: another, around, points } = one
       if (one === newest || seq === undefined || another || around !== undefined || marks.size === REPLIES) continue
       const quote = this.#store.quoteAt(chatId, seq)
-      if (quote?.steps || (!quote && !points)) continue
+      // What stands further back is told apart (`saidBefore`).
+      if (quote?.steps || (!quote && (!points || points.isOlder))) continue
       const text = quote ? textBefore(this.#store, { chatId, seq, at })?.text : points?.text
       const mark = toThis({ who: quote?.who ?? 'agent', text: text ?? '' }, isAbout(step))
       letters += mark.length
@@ -1132,11 +1157,15 @@ export class TheirWords {
 
   /** By what their words say that they mean a pull request that is not of this task, where they do not name it in full. */
   #meantFacts(written: readonly Said[], { only }: Counts): string[] {
-    const by = (how: string) => {
-      const those = written.filter((one) => !one.isShown && !one.onlyBack && only?.by(one) === how)
+    const by = (how: string, isOne: (one: Said) => boolean = () => true) => {
+      const those = written.filter((one) => !one.isShown && !one.onlyBack && only?.by(one) === how && isOne(one))
       return those.map(({ at }) => clock(at)).join(', ')
     }
-    const [number, answered, picture] = [by('number'), by('answered'), by('picture')]
+    const olders = written.filter(({ points }) => points?.isOlder)
+    const isOlderOne = (one: Said) => olders.includes(one)
+    const [number, picture] = [by('number'), by('picture')]
+    const answered = by('answered', (one) => !isOlderOne(one))
+    const older = by('answered', isOlderOne)
     const want = 'The answer is "yes" only when their own words there plainly want a merge, and'
     return [
       ...(number
@@ -1147,6 +1176,11 @@ export class TheirWords {
       ...(answered
         ? [
             `In the message of ${answered} the owner did not name ${only?.what} themselves. What they answered with it names it, and that alone asks for nothing. ${want} this pull request is plainly one of those that they want merged with them.`,
+          ]
+        : []),
+      ...(older
+        ? [
+            `In the message of ${older} the owner did not name ${only?.what} themselves, and what they answered with it does not either. It stands further back in what the assistant wrote there (BEFORE), which asks for nothing. ${want} this pull request is plainly one of those that they want merged with them. Where they may mean only something that was written there after it, it is not.`,
           ]
         : []),
       ...(picture

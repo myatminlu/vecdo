@@ -952,6 +952,7 @@ export class Decisions {
             order: covers?.order ?? null,
             facts: [...(step.facts ?? []), ...more],
             named: merge?.named ?? null,
+            points: merge?.points ?? null,
             untold: merge?.untold ?? null,
             into: merge?.into ?? [],
             since: merge?.since ?? null,
@@ -1219,7 +1220,7 @@ export class Decisions {
     if (this.#letDo?.hasLet(turn.chatId, line, folder)) return this.#merges.asLet(line, dialect)
     const merged = await this.#merges.instead(turn, line, { folder, dialect })
     if (!merged || 'told' in merged || merged.holds || isHeld === null) return merged
-    const access = (await this.#access?.look(turn, line, { folder, dialect, isHeld })) ?? null
+    const access = (await this.#access?.look(turn, line, { folder, dialect, isHeld, left: merged.aside })) ?? null
     if (access === null) return merged
     if ('goes' in access) return null
     return 'told' in access ? access : { aside: access.why }

@@ -136,7 +136,9 @@ test('the check hears from GitHub what it merges, and never from the line or its
   )
   expect(whose).toBe('It is the pull request of this task itself.')
   expect(opened).toBe(`It was opened at ${clock(OPENED)}.`)
-  expect(state).toContain('failed: test; not ended yet: e2e; skipped, so it looked at nothing: CLA; passed: lint')
+  expect(state).toContain(
+    'failed: “test”; not ended yet: “e2e”; skipped, so it looked at nothing: “CLA”; passed: “lint”',
+  )
   expect(state).toContain('only words that want it merged all the same ask for that')
   expect(main).toContain(`The checks and deploys of main at its newest commit, ${'b'.repeat(12)}, as far as GitHub`)
   expect(called).toBe(`Its title there, which is no word of the owner and asks for nothing: “${title}”`)
@@ -201,10 +203,10 @@ test('who lets it go by what they allowed for the project gets the same of it, w
   if (!('pull' in look)) throw new Error('not looked at')
   const { facts, now, ...of } = look.pull
   const why = 'Vecdo could not find out whether something goes live with it.'
-  expect(of).toEqual({ repo: REPO, isOwn: true, isOurs: true, live: { why } })
+  expect(of).toEqual({ repo: REPO, isOwn: true, isOurs: true, live: { why, publishes: true } })
   expect(now.headRefOid).toBe(HEAD)
-  expect(facts.join(' ')).toContain('failed: test. Nothing shows that all of it works.')
-  expect(look.facts.join(' ')).toContain('failed: test. Nothing shows that all of it works, so only words')
+  expect(facts.join(' ')).toContain('failed: “test”. Nothing shows that all of it works.')
+  expect(look.facts.join(' ')).toContain('failed: “test”. Nothing shows that all of it works, so only words')
   const isOurs = async (pr: object) => {
     const look = await setup({ own: false, pr: pull(pr) }).look()
     return 'pull' in look ? [look.pull.isOwn, look.pull.isOurs, look.pull.facts[1]] : look
@@ -256,7 +258,7 @@ test('how the main branch stands is told for a merge that they tied to it, and o
   expect(await said()).toContain('as far as GitHub knows them now: none. That matters only where their words tie')
   const state = (name: string, state: string) => ({ name, state, reason: null })
   github.ci.mockResolvedValue([state('Deploy', 'running'), state('test', 'pass'), state('e2e', 'failed')])
-  expect(await said()).toContain('failed: e2e; not ended yet: Deploy; passed: test. That matters')
+  expect(await said()).toContain('failed: “e2e”; not ended yet: “Deploy”; passed: “test”. That matters')
   expect(github.ci).toHaveBeenLastCalledWith(REPO, 'b'.repeat(40))
   // What GitHub does not say holds nothing up.
   github.ci.mockRejectedValueOnce(new Error('no answer'))

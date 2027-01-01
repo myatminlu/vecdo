@@ -21,9 +21,11 @@ import {
 const CALLS = setOf('pr prs pull pulls ပီအာ')
 /** What may stand between that and the first of them. Behind any other word a number is one of something else. */
 const BEFORE = [
-  ...setOf('request requests number numbers no no. nr နံပါတ် နံပတ် အမှတ် တွေ များ က ထဲက ဖြစ်တဲ့ ခု ခုလုံး ခုစလုံး'),
+  ...setOf('request requests s number numbers no no. nr နံပါတ် နံပတ် အမှတ် တွေ များ က ထဲက ဖြစ်တဲ့ ခု ခုလုံး ခုစလုံး'),
   ...[...BLANKS, ...'-:*_`"\'“”‘’(['],
 ]
+/** With one of these before it, # says that the number is that of something else. */
+const OTHERS = setOf('issue issues ticket tickets discussion discussions')
 /** What joins another one to them, and what may stand around each. */
 const JOINS = [...setOf('and then also plus နဲ့ နှင့် ရော ရယ် အပြင် ပြီးရင် ပြီးတော့'), ...',&+၊']
 const AROUND = [...setOf('ကို ပါ လည်း လဲ တို့'), ...[...BLANKS, ...'*_`"\'“”‘’()[]']]
@@ -55,6 +57,7 @@ type Place = 'before' | 'number' | 'join' | null
 function numbersIn(said: string): Set<string> {
   const numbers = new Set<string>()
   let place: Place = null
+  let last = { word: '', end: 0 }
   for (let at = 0; at < said.length; ) {
     const digits = endOf(said, DIGITS, at)
     if (digits > at) {
@@ -71,6 +74,12 @@ function numbersIn(said: string): Set<string> {
     const isPart = letters > at && (said[at - 1] === '_' || DIGITS.has(said[at - 1] ?? ''))
     const word = letters > at ? said.slice(at, letters) : ''
     const called = word === '' ? longest(said, at, CALLS) : CALLS.has(word) && !isPart ? word.length : 0
+    if (word !== '') last = { word, end: letters }
+    else if (said[at] === '#' && OTHERS.has(last.word) && endOf(said, BLANKS, last.end) === at) {
+      place = null
+      at++
+      continue
+    }
     if (called > 0 || said[at] === '#') {
       place = 'before'
       at += Math.max(called, 1)

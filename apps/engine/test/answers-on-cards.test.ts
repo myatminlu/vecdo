@@ -155,7 +155,7 @@ test('one answer for two pull requests, the second once the deploy is fine, lets
   expect(checks()).toHaveLength(before + 2)
   // For the second the check hears that the first is no reason against it, and what their condition is about.
   expect(heard()).toContain('like the second of two pull requests that they name, is still to be done')
-  expect(heard()).toMatch(/^> The checks and deploys of main at its newest commit, \w+, .* passed: Deploy\. /m)
+  expect(heard()).toMatch(/^> The checks and deploys of main at its newest commit, \w+, .* passed: “Deploy”\. /m)
 })
 
 test('what was pushed after they answered in a card they have not seen, and the check hears what it is', async () => {

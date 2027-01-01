@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { namesPull, standsBesidePulls } from '../src/pull-numbers.ts'
+import { namesAnyPull, namesPull, standsBesidePulls } from '../src/pull-numbers.ts'
 
 // Which pull requests words name by their numbers (pull-numbers.ts). What is overlooked here is refused before anybody
 // reads what the user meant, and what is taken for one that is none only lets somebody read it.
@@ -97,4 +97,12 @@ test('a text that is made to take long holds up nothing', () => {
     standsBesidePulls(text, 13)
   }
   expect(performance.now() - before).toBeLessThan(10_000)
+})
+
+test('what the words before a number call something else is no pull request', () => {
+  expect(namesAnyPull('Merge both, and close issue #45?')).toBe(false)
+  expect(namesPull('close issue  #45', 45)).toBe(false)
+  expect(namesPull('close issue 3, and merge #45', 45)).toBe(true)
+  for (const text of ["merge PR's 12 and 13", 'merge PRs 12 and 13'])
+    expect([named(text), beside(text)], text).toEqual([[12, 13], []])
 })

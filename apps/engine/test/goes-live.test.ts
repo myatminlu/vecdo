@@ -371,6 +371,19 @@ describe('a merge that goes live, or of which Vecdo cannot tell', () => {
     expect((await asksGitHub(said)).why).toContain(why)
   })
 
+  test('whether that may publish something, and not only deploy', async () => {
+    const publishes = async (said: Said) => (await asksGitHub(said)).publishes
+    for (const said of [
+      { tip: { 'vercel.json': '' } },
+      { pages: true },
+      { deployments: [{ app: 'render', by: 'me' }] },
+    ])
+      expect([said, await publishes(said)]).toEqual([said, false])
+    const mays = ['action.yml', 'Jenkinsfile', 'apps/a/.eas/workflows/b.yml'].map((path) => ({ tip: { [path]: '' } }))
+    for (const said of [...mays, { hooks: 1 }]) expect([said, await publishes(said)]).toEqual([said, true])
+    expect(await publishes({})).toBe(false)
+  })
+
   test('a script with more rights that the pull request changes', async () => {
     const steps = 'steps: [{ uses: actions/github-script@v9, with: { script: "require(\'./a.cjs\')()" } }]'
     const path = `${WORKFLOWS}/a.yml`

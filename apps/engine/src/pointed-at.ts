@@ -2,7 +2,7 @@ import type { Attachment, Quote } from '@vecdo/protocol'
 import { isPicture } from './attachments.ts'
 import type { Pictured } from './checker.ts'
 import { repositoryOf } from './github.ts'
-import { BLANKS, DIGITS, endOf, lettersOf, partsBetween, plainly } from './letters.ts'
+import { BLANKS, DIGITS, endOf, folded, inOneForm, lettersOf, partsBetween } from './letters.ts'
 import { withoutSecrets } from './masking.ts'
 import { namesPull } from './pull-numbers.ts'
 import { repositoryNamed } from './remotes.ts'
@@ -11,7 +11,7 @@ import { saysName } from './step-names.ts'
 import type { Store } from './store.ts'
 import type { NamedPull } from './their-merges.ts'
 import { clock } from './vecdo-bot-board.ts'
-import { answeredFor, answersTo, asShown, quotedTo, type SaidLast, type Wrote } from './whose-words.ts'
+import { answeredFor, answersTo, asShown, quotedTo, type SaidLast, type Wrote, withoutTags } from './whose-words.ts'
 
 // "Merge these" says what is done, and not with what. That stands in what they answered or replied to, or on a picture that
 // they added, as the owner asked on 2027-01-01: who has four pull requests before them does not type the number of each. So
@@ -31,11 +31,12 @@ export const namesRepository = (text: string, repo: string): boolean => saysName
 /** What ends an address in a text: a gap, or a sign that people and Markdown put around one. */
 const AROUND = lettersOf([...BLANKS, ...'<>()[]{}"\'`“”‘’«»|\\,;၊။'].join(''))
 
-/** The pull requests to which the addresses in a text lead. */
+/** The pull requests to which the addresses in a text lead, also one that is written like me/shop#12. */
 export function pullsIn(text: string): { number: number; repository: string }[] {
   return partsBetween(text, AROUND).flatMap((part) => {
     const address = part.slice(Math.max(0, part.indexOf('http')))
-    if (!address.startsWith('http') || !URL.canParse(address)) return []
+    if (!address.startsWith('http')) return shortOf(part)
+    if (!URL.canParse(address)) return []
     const { host, pathname } = new URL(address)
     const [, owner = '', name = '', kind, of = ''] = pathname.split('/')
     const number = of.slice(0, endOf(of, DIGITS))
@@ -44,6 +45,25 @@ export function pullsIn(text: string): { number: number; repository: string }[] 
   })
 }
 
+/** The pull request of a part like me/shop#12. */
+function shortOf(part: string): { number: number; repository: string }[] {
+  const at = part.indexOf('#')
+  const [owner = '', name = '', ...more] = part.slice(0, Math.max(0, at)).split('/')
+  const number = part.slice(at + 1, endOf(part, DIGITS, at + 1))
+  if (at < 0 || owner === '' || name === '' || more.length > 0 || number === '') return []
+  const repository = repositoryOf(`https://github.com/${owner}/${name}`)
+  return repository === null ? [] : [{ number: Number(number), repository: repositoryNamed(repository) }]
+}
+
+/** A text without its comments and tags, which the app does not show. The address behind a link is still there. */
+const withoutHidden = (text: string): string =>
+  withoutTags(
+    text
+      .split('<!--')
+      .map((part, n) => (n === 0 ? part : part.includes('-->') ? part.slice(part.indexOf('-->') + 3) : ''))
+      .join(' '),
+  )
+
 /**
  * Whether a text that they had read names a pull request of theirs, so that "merge these" may mean that one too. `null`: it
  * does not, or it may be another one of the same number. `isLinked`: its address stands there, which says whose it is.
@@ -51,7 +71,7 @@ export function pullsIn(text: string): { number: number; repository: string }[] 
 export function namesOurs(text: string, { number, repo, ours }: NamedPull): { isLinked: boolean } | null {
   const shown = asShown(text)
   if (ours === undefined || !namesPull(shown, number)) return null
-  const linked = pullsIn(text).filter((one) => one.number === number)
+  const linked = pullsIn(withoutHidden(text)).filter((one) => one.number === number)
   const isLinked = linked.some(({ repository }) => repository === repositoryNamed(ours))
   const isMeant = linked.length > 0 ? isLinked : repo === null || namesRepository(shown, repo)
   return isMeant ? { isLinked } : null
@@ -110,12 +130,16 @@ export function textBefore(
   return { ...said, text: wholeQuote(store, message.chatId, quote), isQuote: true }
 }
 
-/** What the check reads of what words of the user (`own`) answer, and what it is told of that. */
-export function answeredBy(said: SaidLast | null, own: string, names: Names): { text: string | null; facts: string[] } {
+/** What the check reads of what words of the user (`own`) answer, and what it is told of that. `all`: nothing left out. */
+export function answeredBy(
+  said: SaidLast | null,
+  own: string,
+  names: Names,
+): { text: string | null; all: string | null; facts: string[] } {
   const { text, facts } = answeredFor(said, own)
   const all = text === null ? '' : withoutSecrets(text).trim()
   const read = mostOf(all, names)
-  return { text: read || null, facts: read === all ? facts : [...facts, ONLY_PARTS] }
+  return { text: read || null, all: all || null, facts: read === all ? facts : [...facts, ONLY_PARTS] }
 }
 
 /** Who wrote what a message of the user replied to, where that was no agent. */
@@ -157,6 +181,18 @@ const isSaid = ({ asked, steps, left, text }: Wrote): boolean => !asked && !step
 const seenOf = ({ by, text }: Wrote): string => (by === 'agent' ? asShown(text) : text)
 
 /**
+ * What agents wrote in a chat before a message of the user, the newest first, among so many last messages as a check is
+ * always told (`saidBefore`): a list may stand before a short note that came after it.
+ */
+export function wroteLast(store: Pick<Store, 'wroteBefore'>, { chatId, seq }: Place): Wrote[] {
+  const last = store.wroteBefore(chatId, seq).slice(-LOOKED_AT).filter(isSaid).slice(-LAST)
+  return last.filter(({ by }) => by === 'agent').toReversed()
+}
+
+/** In the brackets stands who wrote it, which no text of somebody says itself. */
+const withoutBrackets = (text: string): string => text.replaceAll('[', '(').replaceAll(']', ')')
+
+/**
  * What was said in a chat before a message of the user, the oldest first. Their words may point further back than to what
  * they answer, like to what was offered an hour ago, with other messages between. It asks for nothing. `elsewhere`: the
  * places of what the check reads apart from that.
@@ -175,11 +211,26 @@ export function saidBefore(
   const older = all.slice(0, -LAST).filter((one) => names(seenOf(one)))
   return [...older.slice(-OLDER), ...all.slice(-LAST)]
     .map((one) => {
-      const said = withoutSecrets(store.quoted(chatId, seenOf(one))).trim()
+      const said = withoutBrackets(withoutSecrets(store.quoted(chatId, seenOf(one))).trim())
       const when = one.at === undefined ? '' : `, ${clock(one.at)}`
       return `[${SPEAKERS[one.by]}${when}] ${mostOf(said, names, MOST_BEFORE)}`
     })
     .join('\n\n')
+}
+
+/** What Markdown and people put around words, beside which they read the same. */
+const MARKS = lettersOf('*`"\'“”‘’«»')
+/** What stands before a line of a list, and what may end one. */
+const OF_LIST = lettersOf('-+• \t')
+const ENDS = lettersOf('.။၊ ')
+/** A text as it reads, for what has to be the very same: each sign counts, like the point in 1.5 or in ./build. */
+const asItReads = (text: string): string =>
+  partsBetween([...folded(inOneForm(text))].filter((sign) => !MARKS.has(sign)).join(''), BLANKS).join(' ')
+const asLine = (line: string): string => {
+  const read = asItReads(line)
+  let until = read.length
+  while (until > 0 && ENDS.has(read[until - 1] ?? '')) until--
+  return read.slice(endOf(read, OF_LIST), until)
 }
 
 /**
@@ -191,10 +242,10 @@ export function readAlready(
   { chatId, seq }: Place,
   { lines, answered }: { lines: readonly string[]; answered?: string | null },
 ): string[] {
-  const all = lines.map(plainly).filter(Boolean)
+  const all = lines.map(asLine).filter(Boolean)
   if (all.length === 0) return []
   const hasAll = (text: string) => {
-    const said = plainly(text)
+    const said = asItReads(text)
     return all.every((line) => said.includes(line))
   }
   const wrote = answered === undefined ? store.wroteBefore(chatId, seq).slice(-LOOKED_AT).filter(isSaid) : []

@@ -1006,7 +1006,7 @@ test('while the user leads it, their words merge exactly what GitHub shows, and 
   const asked = checks().at(-1)?.text ?? ''
   expect(asked).toContain(`it merges pull request #12 of ${REPO} into main, the main branch`)
   expect(asked).toContain('It is the pull request of this task itself.')
-  expect(asked).toContain('Its checks on GitHub passed: check.')
+  expect(asked).toContain('Its checks on GitHub passed: “check”.')
   expect(asked).toContain('As far as GitHub shows, nothing goes live with it.')
   expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: 'Merge it.' }])
 
@@ -1084,7 +1084,7 @@ test('words that tie a merge to its checks are read with how GitHub says that th
   github(RED)
   plan.checks.push(says('no', 'Its CI did not pass.'))
   expect(await writes(ONCE_GREEN, `run ${whole()}`)).toContain(LEFT_OUT)
-  expect(asked()).toContain('Its checks on GitHub failed: check.')
+  expect(asked()).toContain('Its checks on GitHub failed: “check”.')
   // By no word of its agent, and never the other one, another repository or another branch than they named.
   github({
     ...GREEN,
@@ -1117,7 +1117,7 @@ test('words that tie a merge to its checks are read with how GitHub says that th
   const now = 'ရပြီ၊ #12 ကို merge လုပ်ပါ'
   plan.checks.push(answers(agreed(now)))
   expect(await writes(now, `run ${whole()}`)).toContain(RAN)
-  expect(asked()).toContain('Its checks on GitHub passed: check.')
+  expect(asked()).toContain('Its checks on GitHub passed: “check”.')
   expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: now }])
 })
 

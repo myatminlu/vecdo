@@ -3504,7 +3504,7 @@ export class Runner {
     if (!ok) {
       const count = problemsIn(findings)
       step({ kind: 'review', state: 'failed', text: `found ${count === 1 ? 'a problem' : `${count} problems`}` })
-      return { ok: false, fix: true, why: 'The review found problems.', work: reviewFound(findings) }
+      return { ok: false, fix: true, why: 'The review found problems.', work: reviewFound(findings), holds: true }
     }
     green.reviewed = { from, to: tree }
     step({ kind: 'review', state: 'ok', text: 'found nothing' })

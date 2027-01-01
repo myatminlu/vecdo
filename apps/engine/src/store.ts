@@ -3912,6 +3912,14 @@ export class Store {
     return this.#db.select({ start: turns.createdAt, end: turns.endedAt }).from(turns).all()
   }
 
+  /** The tasks in which an agent worked at some moment between two times. */
+  workedBetween(from: number, until: number): Set<string> {
+    const then = and(lte(turns.createdAt, until), or(isNull(turns.endedAt), gte(turns.endedAt, from)))
+    const ids = this.#db.selectDistinct({ id: chats.workspaceId }).from(turns)
+    const all = ids.innerJoin(chats, eq(turns.chatId, chats.id)).where(then).all()
+    return new Set(all.map(({ id }) => id))
+  }
+
   /** How many turns run now, also those that wait for a decision. */
   runningTurns(): number {
     return this.#db.select({ id: turns.id }).from(turns).where(eq(turns.status, 'running')).all().length

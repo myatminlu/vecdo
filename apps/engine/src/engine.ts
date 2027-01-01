@@ -885,7 +885,8 @@ export async function startEngine(
   decisions.useOrder(order)
   const theirMerges = new TheirMerges({ store, github, workspaces, merging })
   // With Full access agents merge by themselves, so what the engine leaves of that goes on as its line stands.
-  decisions.useAccess(new AccessMerges({ store, github, merges: ownMerges, theirs: theirMerges, widens, checker }))
+  const access = { store, github, branches: ownBranches, merges: ownMerges, theirs: theirMerges, widens, checker }
+  decisions.useAccess(new AccessMerges({ ...access, now: options.vecdoBot?.now }))
   // And what they asked for in their own words is done there, without a press.
   decisions.useWords(new TheirWords({ store, checker, now: options.vecdoBot?.now }), theirMerges)
   decisions.useWidens(widens)

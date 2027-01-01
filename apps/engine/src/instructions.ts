@@ -1840,6 +1840,9 @@ export const ciStillRuns = (names: string): string =>
 export const stillRuns = (number: number, repo: string, names: readonly string[]): string =>
   `${andList([...names])} still ${names.length === 1 ? 'runs' : 'run'} on GitHub. Do the rest of your work first, wait until that has ended, like with gh pr checks ${number} --repo ${repo} --watch, and ask for the merge once more when it passed.`
 
+export const notBegunYet = (number: number, repo: string): string =>
+  `GitHub does not show yet how the checks of its newest commit end. Do the rest of your work first, wait a few minutes until they have begun and ended, like with gh pr checks ${number} --repo ${repo} --watch, and ask for the merge once more when they passed.`
+
 export const ciDidNotRun = (names: string): string =>
   `${names} did not run on the newest commit of the pull request, like when its message skips it, so nothing on GitHub shows that it works. Push a new commit that lets it run.`
 

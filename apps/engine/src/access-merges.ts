@@ -5,8 +5,9 @@ import type { Checker } from './checker.ts'
 import { notMerged } from './enough-words.ts'
 import type { GitHub } from './github.ts'
 import { changesItsChecks, type Files, filesAt } from './goes-live.ts'
-import { stillRuns } from './instructions.ts'
-import { messageOf } from './merging.ts'
+import { notBegunYet, stillRuns } from './instructions.ts'
+import { messageOf, NO_CHECKS_MS } from './merging.ts'
+import type { OwnBranches } from './own-branches.ts'
 import { mergeIn, type OwnMerges } from './own-merges.ts'
 import { MERGE_PULL } from './policy.ts'
 import { ownRepository, repositoriesIn, repositoryNamed, rootOf } from './remotes.ts'
@@ -17,6 +18,7 @@ import { takesData } from './takes-data.ts'
 import { CONFLICTS, checksThat, type PullLook, repoIn, type TheirMerges } from './their-merges.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { weakensChecks } from './weakens-checks.ts'
+import { quotedTo } from './whose-words.ts'
 import { type Widens, withoutNamed } from './widens.ts'
 
 // With Full access the agents of a project merge by themselves, as the user reads it before they give it
@@ -29,9 +31,11 @@ import { type Widens, withoutNamed } from './widens.ts'
 //
 // - A line that does not say all of the merge (their-merges.ts), or that is more than one.
 // - Another repository than those of the project, and what somebody else opened, or comes from a fork.
-// - A draft, a conflict, a check that failed and a review that wants changes. What still runs is waited for.
+// - A draft, a conflict, a check that failed and a review that wants changes, also Vecdo's own. What still runs, or has not
+//   begun yet, is waited for.
 // - A no of theirs: to this merge, in what they keep for themselves (stays-yours.ts), in a task that they stopped or lead
-//   themselves and whose pull request it is, and in what they wrote, which the independent check reads (checker.ts).
+//   themselves and whose pull request it is, and in what they wrote, which the independent check reads (checker.ts), also
+//   while it looks.
 // - What no revert brings back once it is live (takes-data.ts), and what lets agents do more than before (widens.ts).
 //
 // One that changes what its checks run never counts as green for the engine (weakens-checks.ts), and goes here all the
@@ -46,6 +50,9 @@ export type AccessLook = { goes: true } | { told: string } | { why: string }
 const OURS =
   'With Full access agents merge only what your own GitHub account opened in the repository itself. Somebody else opened this one, or it comes from a fork.'
 const ELSEWHERE = 'With Full access agents merge only in the repositories of this project.'
+const WROTE_ON = 'You wrote something each time that Vecdo looked at it.'
+/** Of so many commits it is kept when they were seen first. */
+const MOST_SEEN = 200
 
 /** Another task of the project, whose pull request it is. */
 interface Whose {
@@ -53,39 +60,52 @@ interface Whose {
   chats: Chat[]
 }
 
+/** Where a line would run, from the folder of the task, and who holds its agent. `left`: why the engine did not merge. */
+interface How {
+  folder: string | null
+  dialect: Dialect
+  isHeld: boolean
+  left?: string | undefined
+}
+
+type Asked = Pick<GitHub, 'look' | 'textAt' | 'parted' | 'pushesTo' | 'ci' | 'branchMade'>
+
 export class AccessMerges {
   readonly #store: Store
-  readonly #github: Pick<GitHub, 'look' | 'textAt' | 'parted'>
+  readonly #github: Asked
+  readonly #branches: Pick<OwnBranches, 'whoPushed'>
   readonly #merges: Pick<OwnMerges, 'bars'>
   readonly #theirs: Pick<TheirMerges, 'look' | 'first'>
   readonly #widens: Pick<Widens, 'ofLine'>
   readonly #checker: Pick<Checker, 'check'>
+  readonly #now: () => number
+  /** When Vecdo saw a commit without any check first, by its repository. */
+  readonly #sawFirst = new Map<string, number>()
 
   constructor(parts: {
     store: Store
-    github: Pick<GitHub, 'look' | 'textAt' | 'parted'>
+    github: Asked
+    branches: Pick<OwnBranches, 'whoPushed'>
     merges: Pick<OwnMerges, 'bars'>
     theirs: Pick<TheirMerges, 'look' | 'first'>
     widens: Pick<Widens, 'ofLine'>
     checker: Pick<Checker, 'check'>
+    now?: (() => number) | undefined
   }) {
     this.#store = parts.store
     this.#github = parts.github
+    this.#branches = parts.branches
     this.#merges = parts.merges
     this.#theirs = parts.theirs
     this.#widens = parts.widens
     this.#checker = parts.checker
+    this.#now = parts.now ?? Date.now
   }
 
   /**
    * What becomes of a `line` that the engine did not merge itself, by the Full access of the project. `null`: it has none.
-   * `folder`: where it would run, from the folder of the task. `isHeld`: the data guard holds its agent.
    */
-  async look(
-    turn: Turn,
-    line: string,
-    how: { folder: string | null; dialect: Dialect; isHeld: boolean },
-  ): Promise<AccessLook | null> {
+  async look(turn: Turn, line: string, how: How): Promise<AccessLook | null> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     if (project.access !== 'full' || project.computer) return null
     try {
@@ -95,43 +115,58 @@ export class AccessMerges {
     }
   }
 
-  async #look(
-    turn: Turn,
-    line: string,
-    how: { folder: string | null; dialect: Dialect; isHeld: boolean },
-    project: Project,
-  ): Promise<AccessLook> {
+  async #look(turn: Turn, line: string, how: How, project: Project): Promise<AccessLook> {
     const isHere = how.folder === null || !isAbsolute(how.folder)
     const asked = mergeIn(line, how.dialect)
     if (!asked || (!isHere && asked.repo === null)) return { why: 'Its line is more than one plain merge.' }
-    const own = [ownRepository(rootOf(project.path) ?? project.path), ...repositoriesIn(project.path).map(nameOf)]
-    const isOfProject = (repo: string) => own.includes(repositoryNamed(repo))
     const named = repoIn(asked)
     // GitHub is asked nothing about another one.
-    if (named !== null && !isOfProject(named)) return { why: ELSEWHERE }
+    if (named !== null && !hasRepository(project, named)) return { why: ELSEWHERE }
     const look = await this.#theirs.look(turn, line, how)
     if (!('pull' in look)) return 'told' in look ? { told: look.told } : { why: look.why }
     const { pull, still } = look
-    if (!isOfProject(pull.repo)) return { why: ELSEWHERE }
-    const against = this.#stands(turn, pull)
+    if (!hasRepository(project, pull.repo)) return { why: ELSEWHERE }
+    const against = await this.#stands(turn, pull)
     if (against) return against
-    const whose = this.#whose(turn, pull, project)
+    const whose = await this.#whose(turn, pull, project)
     const bars = () => this.#bars(turn, pull, whose)
     const held = bars()
     if (held !== null) return { why: held }
     const { takes, checks } = await this.#brings(pull, project)
     const why = takes ?? (await this.#widens.ofLine(turn, line, how.dialect))
     if (why !== null) return { why: withoutNamed(why) }
-    const facts = checks === null ? pull.facts : [...pull.facts, changesThem(checks)]
-    const check = await this.#check(turn, line, facts, whose)
-    if (check.says !== 'yes') return { why: saidOf(check) }
-    // What they said or changed meanwhile counts, and so does what came to it on GitHub.
-    const since = bars() ?? (await still())
-    return since === null ? { goes: true } : { why: since }
+    const facts = [
+      ...pull.facts,
+      ...(checks === null ? [] : [changesThem(checks)]),
+      ...(how.left === undefined ? [] : [notItself(how.left)]),
+    ]
+    const alsoIn = this.#alsoIn(turn, whose)
+    // What they write, say or change while it is looked at counts too, like "not yet", and so does what comes to it on GitHub.
+    for (let tries = 0; tries < 3; tries++) {
+      const read = this.#newestIn(turn, alsoIn)
+      const check = await this.#check(turn, line, facts, alsoIn)
+      if (check.says !== 'yes') return { why: saidOf(check) }
+      const since = (await still()) ?? bars()
+      if (since !== null) return { why: since }
+      if (this.#newestIn(turn, alsoIn) === read) return { goes: true }
+    }
+    return { why: WROTE_ON }
+  }
+
+  /** What they wrote last in each chat that the check reads, and answered there, by where it stands. */
+  #newestIn({ chatId }: Turn, alsoIn: readonly { chatId: string }[]): string {
+    const { chatId: bot } = this.#store.getBot()
+    return [chatId, ...(bot ? [bot] : []), ...alsoIn.map((one) => one.chatId)]
+      .map((id) => {
+        const answered = this.#store.listDecisions({ status: 'answered', chatId: id }).length
+        return `${this.#store.ownerWords(id, 1).at(-1)?.seq ?? 0}/${answered}`
+      })
+      .join()
   }
 
   /** What is so of the pull request by itself that Full access does not mean it, else `null`. */
-  #stands(turn: Turn, { repo, now, isOurs }: PullLook): AccessLook | null {
+  async #stands(turn: Turn, pull: PullLook): Promise<AccessLook | null> {
+    const { repo, now, isOurs } = pull
     if (!isOurs) return { why: OURS }
     if (now.isDraft) return { why: 'It is a draft.' }
     if (now.mergeable === 'CONFLICTING') return { why: CONFLICTS }
@@ -142,18 +177,45 @@ export class AccessMerges {
     const [reviewer] = now.changesAskedBy
     if (reviewer) return { why: `${inLine(reviewer, 80)} asked for changes in a review on GitHub.` }
     const waiting = checksThat('waiting', now)
-    return waiting === null ? null : this.#theirs.first(turn, stillRuns(now.number, repo, namesOf(now)), waiting)
+    if (waiting !== null) return this.#theirs.first(turn, stillRuns(now.number, repo, namesOf(now)), waiting)
+    if (!(await this.#isEarly(pull))) return null
+    return this.#theirs.first(turn, notBegunYet(now.number, repo), 'Its checks on GitHub have not ended yet.')
   }
 
-  /** Another task of the project whose pull request it is, by its branch. */
-  #whose({ chatId }: Turn, { now, isOwn }: PullLook, { id }: Project): Whose | null {
+  /**
+   * Whether checks of it may still come or run of which GitHub does not say what they are: more than Vecdo reads, or none
+   * yet because its newest commit came there just now, in a repository that checks what comes.
+   */
+  async #isEarly({ repo, now }: PullLook): Promise<boolean> {
+    if (now.rollup === 'PENDING' || now.rollup === 'EXPECTED') return true
+    if (now.checks.length > 0) return false
+    const [last] = await this.#github.pushesTo(repo, now.headRefName).catch(() => [])
+    // Where GitHub does not say when that was, it counts from when Vecdo saw it first.
+    const key = `${repo} ${now.headRefOid}`
+    const came = last?.to === now.headRefOid ? last.at : (this.#sawFirst.get(key) ?? this.#now())
+    if (this.#sawFirst.size > MOST_SEEN) this.#sawFirst.clear()
+    this.#sawFirst.set(key, came)
+    return this.#now() - came <= NO_CHECKS_MS && (await this.#github.ci(repo, now.main.tip)).length > 0
+  }
+
+  /**
+   * Another task whose pull request it is, also of another project with the same repository: by its branch, or because that
+   * task made the branch on the server, from wherever its folder stands now.
+   */
+  async #whose({ chatId }: Turn, { repo, now, isOwn }: PullLook, { id }: Project): Promise<Whose | null> {
     if (isOwn) return null
     const { workspaceId } = this.#store.getChat(chatId)
-    const made = this.#store.ownBranches().filter(({ branch }) => branch === now.headRefName)
-    const workspace = this.#store
-      .listWorkspaces(id)
-      .filter((one) => one.id !== workspaceId)
-      .find((one) => one.branch === now.headRefName || made.some((branch) => branch.workspaceId === one.id))
+    const branch = now.headRefName
+    const own = this.#store.ownBranches().filter((one) => one.branch === branch)
+    const isThere = (project: Project) => project.id === id || hasRepository(project, repo)
+    const there = new Set(this.#store.listProjects().flatMap((one) => (isThere(one) ? [one.id] : [])))
+    const others = this.#store.listWorkspaces().filter((one) => one.id !== workspaceId && there.has(one.projectId))
+    const made = async () => {
+      const how = await this.#github.branchMade(repo, branch).catch(() => null)
+      return how && (await this.#branches.whoPushed(others, { repo, branch, at: how.at, commit: how.commit }))
+    }
+    const workspace =
+      others.find((one) => one.branch === branch || own.some((made) => made.workspaceId === one.id)) ?? (await made())
     return workspace ? { workspace, chats: this.#store.listChats(workspace.id) } : null
   }
 
@@ -172,8 +234,8 @@ export class AccessMerges {
         return `It is the pull request of ${name}, which you lead yourself.`
     }
     if (live !== null && live.why === null) return null
-    // A merge that goes live deploys, and into another branch nobody knows whether it does.
-    const kept = staysTheirs(this.#store, turn.chatId, ['deploy'])
+    // A merge that goes live deploys or publishes, and into another branch nobody knows whether it does.
+    const kept = staysTheirs(this.#store, turn.chatId, live?.publishes === false ? ['deploy'] : ['deploy', 'publish'])
     return kept && `${live?.why ?? 'Vecdo does not know what goes live with a merge into that branch.'} ${kept}`
   }
 
@@ -201,19 +263,31 @@ export class AccessMerges {
     return { takes: null, checks }
   }
 
+  /**
+   * The other chats in which a "not yet" counts here: the main chat of the task, and where the pull request is that of
+   * another one, that and its main chat.
+   */
+  #alsoIn(turn: Turn, whose: Whose | null): { chatId: string; as: string | null }[] {
+    const { leadChatId } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
+    return [
+      ...[leadChatId, whose?.workspace.leadChatId].flatMap((id) => (id ? [{ chatId: id, as: null }] : [])),
+      ...(whose?.chats ?? []).map(({ id }) => ({ chatId: id, as: whose?.workspace.name ?? '' })),
+    ]
+  }
+
   /** Whether what the user wrote themselves has nothing against it, by an agent that sees nothing of the task. */
-  async #check(turn: Turn, line: string, facts: readonly string[], whose: Whose | null): Promise<BotCheck> {
+  async #check(
+    turn: Turn,
+    line: string,
+    facts: readonly string[],
+    alsoIn: { chatId: string; as: string | null }[],
+  ): Promise<BotCheck> {
     const { chatId } = this.#store.getBot()
     const ofBot = chatId && this.#store.findChat(chatId)?.lastTurn
     if (!ofBot) return { says: 'unsure', why: 'Vecdo Bot, which has it checked, has not begun yet.' }
-    const { leadChatId } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
     const command = {
       ...{ chatId: turn.chatId, category: 'push' as const, title: MERGE_PULL, also: [], backup: null, detail: line },
-      // A "not yet" that they wrote to the task whose pull request it is, or to the main chat, counts here too.
-      alsoIn: [
-        ...(leadChatId ? [{ chatId: leadChatId, as: null }] : []),
-        ...(whose?.chats ?? []).map(({ id }) => ({ chatId: id, as: whose?.workspace.name ?? '' })),
-      ],
+      alsoIn,
     }
     const why = `You gave this project Full access, with which agents merge in it by themselves. ${facts.join(' ')}`
     const { signal } = new AbortController()
@@ -223,9 +297,18 @@ export class AccessMerges {
 
 /** What the check is told where its checks may say less than they seem to. */
 const changesThem = (file: string): string =>
-  `It changes ${inLine(file, 200)}, which decides how it is checked or goes live, so that its checks passed shows less of it than else.`
+  `It changes “${quotedTo(file, 200)}”, which decides how it is checked or goes live, so that its checks passed shows less of it than else.`
 
-const nameOf = ({ repository }: { repository: string }): string => repository
+/** And of why the engine, whose own rule is stricter, did not merge it: a review may have found something, or others work on it. */
+const notItself = (why: string): string =>
+  `Vecdo merges by itself only what a stricter rule of its own covers, and left this one to Full access: “${quotedTo(why, 400)}” That alone is nothing against it. It speaks against it only where it says that the code is wrong, or that something is in it that is not of this project's own tasks.`
+
+/** Whether a repository on GitHub is that of a project, or one of those that lie right in its folder. */
+function hasRepository({ path }: Project, repo: string): boolean {
+  const name = repositoryNamed(repo)
+  return ownRepository(rootOf(path) ?? path) === name || repositoriesIn(path).some((one) => one.repository === name)
+}
+
 /** The checks that have not ended. */
 const namesOf = ({ checks }: PullLook['now']): string[] => [
   ...new Set(checks.filter(({ state }) => state === 'waiting').map(({ name }) => inLine(name, 80))),
