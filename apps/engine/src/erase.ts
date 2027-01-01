@@ -9,6 +9,7 @@ import { removeTree, renameOver } from './own-files.ts'
 import { endTree, freeOn, isWindows } from './platform.ts'
 import { spawn } from './processes.ts'
 import { isNoted, linesOf, note, notedIn, OBJECT } from './unnamed.ts'
+import { jobbed } from './windows-helper.ts'
 import { LEAVING } from './workspaces.ts'
 
 // What nothing names any more in a repository of the backups goes from the disk, as the owner decided on 2027-01-01: the
@@ -403,7 +404,7 @@ function removeNeedless(folder: string, before: ReadonlySet<string>, pack: Pack 
       const one = pack && packAt(folder, name)
       if (one && everyIn(one, [pack])) removePack(folder, basename(name, '.idx'))
     } else if (UNFINISHED.test(name) || (name.startsWith('pack-') && !lists.has(`${name.replace(/\..*$/, '')}.idx`)))
-      rmSync(join(folder, name), { force: true })
+      rmSync(join(folder, name), { recursive: true, force: true, maxRetries: 5 })
   }
 }
 
@@ -430,15 +431,21 @@ export function gitLines(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted()
-    // In a group of its own, which `endTree` ends as a whole.
-    const child = spawn(gitProgram(), [...unguardedGit(cwd), ...args], { env: gitEnv(), detached: !isWindows })
+    // In a group of its own, which `endTree` ends as a whole, and on Windows in a job, which ends with its helper.
+    const line = [gitProgram(), ...unguardedGit(cwd), ...args]
+    const [file = '', ...words] = isWindows ? jobbed(line) : line
+    const child = spawn(file, words, { env: gitEnv(), detached: !isWindows })
     let ending: Promise<void> | null = null
     let problem: { error: unknown } | null = null
     let enough = false
     let rest = ''
     let said = ''
+    // On Windows by the handle that Node.js has of it, and never by its number as `killTree` does: most of these take only
+    // a moment, and when one has ended by itself meanwhile, Windows may have given its number to another program, which
+    // would be ended in its place. Without the helper only the first git ends, and `close` waits for the other one.
     const end = () => {
-      ending ??= endTree(child)
+      if (isWindows) child.kill()
+      else ending ??= endTree(child)
     }
     const fail = (error: unknown) => {
       problem ??= { error }

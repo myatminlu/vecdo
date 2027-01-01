@@ -267,13 +267,14 @@ test('whoever ends a git waits until all that it started has ended too', async (
   const late = join(repository, 'late')
   const end = new AbortController()
   // A git that starts another program, which does not listen at first, as the git.exe of Windows starts the real one.
-  const slow = `alias.slow=!trap '' TERM; echo begun; sleep 1; echo late > "${late.replaceAll('\\', '/')}"`
+  const isWindows = process.platform === 'win32'
+  const slow = `alias.slow=!trap '' TERM; echo begun; sleep ${isWindows ? 30 : 1}; echo late > "${late.replaceAll('\\', '/')}"`
   const ended = gitLines(repository, ['-c', slow, 'slow'], [], end.signal, (line) => line === 'begun' && end.abort())
   await expect(ended).rejects.toThrow()
-  // Windows ends all of it at once.
-  if (process.platform !== 'win32') expect(existsSync(late)).toBe(true)
+  // Windows ends all of it at once, with its job.
+  expect(existsSync(late)).toBe(!isWindows)
   // And it does not let go of a folder in which a program still works.
-  rmSync(root, { recursive: true })
+  rmSync(root, { recursive: true, maxRetries: 5 })
   expect(existsSync(root)).toBe(false)
 })
 
