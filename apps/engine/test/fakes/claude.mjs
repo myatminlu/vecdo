@@ -327,9 +327,14 @@ async function leaves() {
   void goOn()
 }
 
+/** Called once Vecdo has asked what the conversation has cost so far. */
+let costAsked = () => {}
+
 /**
  * Every step is one answer of the model, and all but the last one use a tool. Like the real one (measured with 2.1.358) it
  * looks after each answer, also the last one, whether this process has spent `--max-budget-usd`, and ends then at once.
+ * With a key Vecdo asks after each tool what was spent, and the next step waits for that. A step of the real one takes
+ * seconds, but here that question came after the next step too once the computer was slow, so two counted as a dear one.
  */
 async function spend(usd, steps) {
   const most = Number(option('--max-budget-usd') ?? Number.POSITIVE_INFINITY)
@@ -346,7 +351,13 @@ async function spend(usd, steps) {
       console.log(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, errors, ...total }))
       process.exit(1)
     }
-    if (step < steps) say({ type: 'user', parent_tool_use_id: null, message: { content: [] } })
+    if (step < steps) {
+      const asked = new Promise((resolve) => {
+        costAsked = resolve
+      })
+      say({ type: 'user', parent_tool_use_id: null, message: { content: [] } })
+      if (key) await asked
+    }
     await new Promise((resolve) => setTimeout(resolve, 150))
   }
   end('ok')
@@ -426,6 +437,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         if (waits) await new Promise((resolve) => setTimeout(resolve, 60_000))
       }
       say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
+      if (subtype === 'get_usage') costAsked()
     }
     continue
   }
