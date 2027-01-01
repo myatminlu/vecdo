@@ -15,8 +15,11 @@ const CHECKS_MS = 6 * 60 * 60_000
 const BEGIN_MS = 10 * 60_000
 /** So long somebody else may take for a review, and GitHub for what it is to merge by itself. */
 const OTHERS_MS = 3 * 24 * 60 * 60_000
-/** So long GitHub may take to have one go elsewhere, after the one into whose branch it went is over. */
-const ELSEWHERE_MS = 60 * 60_000
+/**
+ * So long one may still go into the branch of one that is over. GitHub has it go elsewhere at once where it deletes that
+ * branch, and else nobody does.
+ */
+const ELSEWHERE_MS = 20 * 60_000
 
 export interface Moves {
   /**

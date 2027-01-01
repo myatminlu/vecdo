@@ -27,7 +27,7 @@ import { firstOfMoves, type Moves, PullMoves, pullWords } from './pull-moves.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, endOf, isOver, nameOf, pullWake } from './vecdo-bot-pulls.ts'
-import { against, endedAs, GOES_ON_CHOSEN, readBy, WAITS_AT_LIMIT } from './while-away.ts'
+import { against, endedAs, GOES_ON_CHOSEN, overWith, readBy, STILL_MS, WAITS_AT_LIMIT } from './while-away.ts'
 import { isAllIn, type Left, leftWords, type WorkLeft } from './work-left.ts'
 
 // How each task stands (`TaskState` in the protocol), in one place for all that shows it, as the owner asked on
@@ -39,8 +39,6 @@ import { isAllIn, type Left, leftWords, type WorkLeft } from './work-left.ts'
 // It is worked out from the database each time, and nothing of it is stored: so tasks from before stand where they belong
 // at once. Clients are told of a task again only when its state changed. Nothing that decides a permission reads it.
 
-/** So long nothing may move in a turn before its task counts as stopped by a problem. A test run of an hour is none. */
-const STILL_MS = 2 * 60 * 60_000
 /** What goes on by itself at a time, like when a limit resets, has so long for it, also after the computer woke up. */
 const LATE_MS = 10 * 60_000
 /** So long GitHub may take to say what became of the pull request of a turn that ended. Then what is known counts. */
@@ -634,9 +632,7 @@ class Look {
     const pulls = this.#pullsOf(workspaceId)
     const open = this.#openOf(pulls)
     const [last] = pulls
-    // Who let it in after the turn had ended saw what spoke against it, and who did that before could not.
-    const isLetIn = last && !open && endOf(last) >= at
-    const wrong = isLetIn ? [] : against(this.#ends()(chat), open?.pull ?? last)
+    const wrong = overWith(pulls, at) ? [] : against(this.#ends()(chat), pulls)
     const [first] = wrong.filter(({ isOpen }) => isOpen)
     const said = { ...(open ? asOf(open.pull, this.#github().silent, this.#facts.now) : {}), ...more }
     const ofPull = open && this.#ofPull(chat, turn, at, open, said)
@@ -646,14 +642,16 @@ class Look {
     const planned = this.#planned(chat, turn, more)
     if (planned?.is === 'problem') return planned
     const below = this.#below(chat, at, more)
-    // What they have to do with its own pull request is hidden only by what really goes on below it.
-    if (below && (ofPull?.is !== 'needs' || (below.is === 'watches' && !below.rests))) return below
+    // What they have to do with its own pull request is hidden only while not all of its work is there. Then a task below
+    // it leads them on, or goes on by itself.
+    if (below && (ofPull?.is !== 'needs' || this.#lacksPart(id))) return below
     if (planned) return planned
     if (ofPull) return ofPull
     const [unseen] = wrong
     if (!last) return this.#is('done', at, unseen ? upperFirst(unseen.what) : null, more)
+    // What was asked after that is done: this turn ended well.
     const left = last.state === 'closed' ? this.#leftOf(chat, pulls) : null
-    return this.#is('done', Math.max(at, endOf(last)), leftWords(last, left), more)
+    return this.#is('done', Math.max(at, endOf(last)), leftWords(last, left && { ...left, asked: false }), more)
   }
 
   /**
@@ -668,7 +666,8 @@ class Look {
     said: Partial<TaskState>,
   ): TaskState {
     const { is, what, detail, since, waitsFor, rests } = moves
-    if (is === 'problem') return this.#is('problem', since, what, said)
+    // That it is the trouble of its pull request.
+    if (is === 'problem') return this.#is('problem', since, what, { waitsFor, ...said })
     if (is === 'waits') {
       // While GitHub says nothing for so long, nobody looks any more whether it went on.
       const { silent } = this.#github()
@@ -752,6 +751,22 @@ class Look {
     // Since the last of them stands so, or it has ended its own turn after that.
     const since = Math.max(at, ...(goOn ? open.goOn : all).map((task) => task.at))
     return this.#is(is, since, words, { waitsFor: 'tasks', ...rests, ...more })
+  }
+
+  /**
+   * Whether a part of the work of a main chat is still to come: a task below it, however deep, goes on, asks something or
+   * was stopped by a problem. One whose own pull request is open has done its part, and what is paused leads nobody on.
+   */
+  #lacksPart(chatId: string, seen = new Set<string>()): boolean {
+    seen.add(chatId)
+    return (this.#facts.below.get(chatId) ?? []).some((id) => {
+      const chat = this.#chats.get(id)
+      const state = chat ? this.of(chat) : this.#facts.known.get(id)
+      if (!state || seen.has(id)) return false
+      const { is, waitsFor, rests } = state
+      if (is === 'needs') return waitsFor !== 'pull'
+      return is === 'problem' || is === 'works' || (is === 'watches' && !rests) || this.#lacksPart(id, seen)
+    })
   }
 
   /**

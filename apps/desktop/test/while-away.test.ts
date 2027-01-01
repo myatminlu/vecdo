@@ -83,6 +83,11 @@ test('what nobody was asked about, not even the bot, stands there too, with the 
 test('nothing of it sounds better than it is', () => {
   // Nothing finished: that is said, and not left out.
   expect(rowsOf({ ...NOTHING, working: 2 })).toEqual({ Finished: 'No task', 'Still works': '2 tasks' })
+  // What only waits for the checks at GitHub neither works nor stands still. An engine from before says nothing of it.
+  const waits = { ...NOTHING, working: 1, watched: 2 }
+  expect(rowsOf(waits)).toMatchObject({ 'Still works': '1 task', Watching: '2 tasks, for what comes by itself' })
+  expect(awayWords(waits)).toEqual(['1 task still works', '2 tasks wait for what comes by itself'])
+  expect(rowsOf({ ...NOTHING, watched: undefined })).toEqual({ Finished: 'No task' })
   // Only what can still be put back says Undo.
   const allowed = (all: number, kept: number, undo: number) =>
     rowsOf({ ...NOTHING, allowed: { all, kept, undo } }).Allowed
@@ -349,18 +354,34 @@ test('a thing that they skip in the app leaves the card at once', async () => {
   ]
   data.workspaces.push(task)
   data.chats.push({ ...talk, workspaceId: task.id })
+  // Another one waits until they merge its pull request, which no card in its chat asks.
+  const [other, its] = [
+    { ...task, id: crypto.randomUUID(), name: 'Search' },
+    { ...talk, id: crypto.randomUUID() },
+  ]
+  const merge = { is: 'needs', what: 'Merge #7', detail: 'Its checks passed', at: NOW, waitsFor: 'pull' } as const
+  data.workspaces.push(other)
+  data.chats.push({ ...its, workspaceId: other.id, state: merge })
   const asks = trouble({
     tone: 'yours',
     what: 'Finished, and leaves something for you to decide',
     workspaceId: task.id,
   })
-  const { client } = engine({ 'bot.away': () => withTrouble([asks]) })
+  const pull = trouble({
+    ...{ tone: 'yours', name: 'Search', what: 'Finished, and leaves this to you: merge #7', workspaceId: other.id },
+    detail: null,
+  })
+  const { client } = engine({ 'bot.away': () => withTrouble([asks, pull]) })
   const holder = await draw(pageOf(data, client))
-  expect(card(holder)?.textContent).toContain('1 waits for your decision')
+  expect(card(holder)?.textContent).toContain('2 wait for your decision')
   // As its card in the chat keeps it, once nothing in it was answered.
-  await act(async () => keep(`${talk.id}:9:agent`, { answers: [], sent: true }))
+  await act(async () => {
+    for (const { id } of [talk, its]) keep(`${id}:9:agent`, { answers: [], sent: true })
+  })
   expect(card(holder)?.textContent).toContain('7 tasks')
-  expect(card(holder)?.textContent).not.toContain('decision')
+  expect(card(holder)?.textContent).toContain('1 waits for your decision')
+  expect(card(holder)?.textContent).toContain('merge #7')
+  expect(card(holder)?.textContent).not.toContain('leaves something')
 })
 
 /** Only what the hook gives, at every drawing. */

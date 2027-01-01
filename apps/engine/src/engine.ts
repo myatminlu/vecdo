@@ -669,11 +669,11 @@ export async function startEngine(
     },
     github,
     goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
-    stateBy: (chat, pull) => states.by(chat, pull),
+    ...{ stateBy: (chat, pull) => states.by(chat, pull), left: (chat, pulls) => left.of(chat, pulls) },
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // What did not go in of the work of a task whose pull requests are all over.
-  const left = new WorkLeft({
+  const left: WorkLeft = new WorkLeft({
     ...{ store, read: (id, shas) => pulls.read(() => workspaces.workLeft(id, shas)) },
     ...{ changed: () => states.lookSoon(), now: options.vecdoBot?.now },
   })

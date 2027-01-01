@@ -67,6 +67,8 @@ const QUESTION = 120
 
 /** Why nobody has to look at what does not go on now. */
 const WAITS: readonly StandsIs[] = ['later', 'waits', 'paused']
+/** For what a pull request waits that only GitHub, or somebody there, brings on. */
+const OF_PULL: readonly TaskState['waitsFor'][] = ['checks', 'github']
 
 /** How a step stands by what the bot wrote of it. `isOver`: what it waited for has come. */
 interface Written {
@@ -160,7 +162,7 @@ export class StandsLook {
     // The user stopped it, and is asked once whether it goes on (enough.ts).
     if (is === 'needs' && chat.goOn) return as('needs', `Say whether it goes on: ${lowerFirst(chat.goOn.why)}`)
     // What goes on at a time also without an answer holds nothing up, and a pull request says itself who brings it on.
-    const isOfPull = waitsFor === 'pull' && pull !== undefined
+    const isOfPull = pull !== undefined && (waitsFor === 'pull' || (is === 'problem' && OF_PULL.includes(waitsFor)))
     if (is === 'needs' && state.until === undefined && !isOfPull)
       return as('needs', ...asksOf(state, wrong ? own.what : null))
     // One with conflicts does not go in, whatever its checks still come to.
@@ -254,11 +256,12 @@ export class StandsLook {
   #goesIn(pull: KnownPull, isAsked: boolean): StepStands {
     // Of two that wait for each other, the one goes in first for which the other one is looked at now.
     const moves = this.#moves.of(pull, (other) => this.#waitedFor.get(other.url) === null)
-    const { is, what, since, after, isMerge } = moves
+    const { is, what, since, after, isMerge, waitsFor } = moves
     const as = (now: StandsIs, words: string): StepStands => ({
       ...{ is: now, what: words, detail: null, at: since, until: null, opens: opensPull(pull) },
     })
-    if (is === 'problem') return as('look', what)
+    // What its agent can put right is said there, and all else at GitHub.
+    if (is === 'problem') return { ...as('look', what), ...(waitsFor === 'pull' ? { opens: opensTask(pull) } : {}) }
     if (after) return this.#after(after, what)
     if (is === 'waits') return as('waits', what)
     if (!isMerge) return as('next', what)

@@ -21,7 +21,10 @@ test('a pull request says what it still needs, and only what is ready to go in i
   expect(at('running')).toBe('“The header” waits · checks run on #12')
   expect(at('green')).toBe('Needs you: merge #12')
   expect(opens()).toEqual({ kind: 'pull', number: 12, url })
-  expect(at('none')).toBe('Needs you: merge #12')
+  // GitHub shows the checks of a new one only after a while. One that has none by then gets none.
+  expect(at('none')).toBe('“The header” waits · checks may still begin on #12')
+  pass(10 * MINUTE)
+  expect(line()).toEqual(['Needs you: merge #12'])
   expect(at('green', { draft: true })).toBe('Next: “The header” · #12 is a draft')
   // What stands in its way is no merge that waits for them.
   expect(at('green', { conflicts: true })).toBe('Needs a look: “The header” · #12 has conflicts')
@@ -439,7 +442,7 @@ test('what goes in after another pull request is asked for anew once that one is
     expect([line(), told()]).toEqual([['Needs you: merge #12'], minutes > 50 ? [says(12)] : []])
     pull(one.workspaceId, 12, 'merged', { branch: 'vecdo/header' })
     pass(3 * MINUTE)
-    const still = 'Next: “The footer” · #13 still goes into the branch of #12, which was merged'
+    const still = '“The footer” waits · #13 still goes into the branch of #12, which was merged'
     expect([line(), told()]).toEqual([[still], []])
     // GitHub has it go into the main branch now.
     pull(two.workspaceId, 13, 'green')
@@ -578,7 +581,7 @@ test('one that still goes into the branch of a pull request that is over needs a
   write('# Shop', `- [ ] The footer (${id(two)})`)
   const still = '“The footer” · #13 still goes into the branch of #12, which was merged'
   // GitHub changes that by itself where it deletes the branch.
-  expect(line()).toEqual([`Next: ${still}`])
+  expect(line()).toEqual(['“The footer” waits · #13 still goes into the branch of #12, which was merged'])
   pass(20 * MINUTE)
   expect([line(), opens()]).toEqual([[`Needs a look: ${still}`], { kind: 'pull', number: 13, url }])
   expect(told()).toEqual([])
@@ -592,7 +595,7 @@ test('one that still goes into the branch of a pull request that is over needs a
   const next = pull(one.workspaceId, 14, 'running', { branch: 'vecdo/header' })
   expect(line()).toEqual(['“The footer” waits · #13 goes in after #14'])
   Object.assign(next, { state: 'closed', endedAt: clock.now, since: clock.now })
-  expect(line()).toEqual(['Next: “The footer” · #13 still goes into the branch of #14, which was closed'])
+  expect(line()).toEqual(['“The footer” waits · #13 still goes into the branch of #14, which was closed'])
 
   // A branch that stays takes in others also after that, and one that the engine saw a task make is its own.
   github.list = []
@@ -721,10 +724,10 @@ test('a main chat that cannot hear how its tasks went says so whatever else wait
   pass(51 * MINUTE)
   const draft = 'Needs a look: “All of it” · #14 is a draft, and nothing has gone on since'
   expect(told()).toEqual([`stuck: Nothing has gone on here for 51 min. ${draft}.`])
-  // It waits for one that itself waits for something, like until its limit resets.
+  // It waits for one that itself waits for something, like until its limit resets. The draft goes on no more than before.
   const limit = turn(task('B', { leadChatId: main.chatId }).chatId, failed('limit', 'You have hit your limit'))
   store.append(limit, { type: 'turn.waits', accountId, until: null })
-  expect(line()).toEqual(['“All of it” waits · 2 of its 2 tasks go on'])
+  expect(line()).toEqual(['“All of it” waits · 1 of its 2 tasks goes on, 1 needs you'])
 })
 
 test('an account that the user paused calls nobody, and hides nothing that failed or needs them beside it', () => {
@@ -996,7 +999,7 @@ test('by one pull request of a task is told only what waits for that, and the ta
   const shown = { is: 'problem', what: 'Checks failed on #14' }
   const stands = () => known.stateOf?.(chat(one.chatId))
   const byGreen = known.stateBy?.(chat(one.chatId), green)
-  expect([stands(), byGreen, stands()]).toMatchObject([shown, { is: 'watches', waitsFor: 'pull' }, shown])
+  expect([stands(), byGreen, stands()]).toMatchObject([shown, { is: 'needs', waitsFor: 'pull' }, shown])
 })
 
 test('what was merged counts from when Vecdo saw it, also when the clock of GitHub is ahead of the one here', () => {

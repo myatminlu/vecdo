@@ -1,5 +1,5 @@
 import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, StandsOpens, VecdoBot } from '@vecdo/protocol'
-import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
+import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, stateOf, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -526,8 +526,12 @@ function BotChat({
       void state.earlier(chatId, 'all', { seq: later.seq })
   }, [chatId, read.opened])
   const answers = useAllKept()
+  // What they answered or skipped was asked in words: that they merge a pull request they say at GitHub, and not here.
   const happened = useWhileAway(client, bot, (workspaceId, at) =>
-    chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
+    chats.some(
+      (one) =>
+        one.workspaceId === workspaceId && stateOf(one).waitsFor !== 'pull' && answeredSince(answers, one.id, at),
+    ),
   )
   const card = useRef<HTMLElement>(null)
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })

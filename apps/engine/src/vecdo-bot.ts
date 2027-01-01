@@ -70,6 +70,7 @@ import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWo
 import { withoutSecrets } from './masking.ts'
 import { orderNow } from './order.ts'
 import type { Pauses } from './pauses.ts'
+import { PullMoves } from './pull-moves.ts'
 import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
@@ -125,6 +126,7 @@ import { type BotWakes, botRow, isOfAgent, type Looked, type Ready, type Wakes }
 import { whileAway } from './while-away.ts'
 import { isTheirs } from './whose-goals.ts'
 import { isOwners, mayAsk, phoneOf } from './whose-words.ts'
+import type { Left } from './work-left.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // Vecdo Bot, as the owner decided on 2026-12-19: one chat of This computer that leads tasks in every project and
@@ -218,6 +220,7 @@ export class VecdoBot implements BotWakes {
   readonly #looked: (now: number) => Promise<void>
   readonly #stateOf: (chat: Chat) => TaskState | undefined
   readonly #stateBy: (chat: Chat, pull: KnownPull) => TaskState | undefined
+  readonly #left: (chat: Chat, pulls: readonly KnownPull[]) => Left | null
   /** How the goals of its todo list go on (bot-goals.ts). */
   readonly #goals: BotGoals
   readonly #computer: Pick<Computer, 'looks' | 'now' | 'recent'>
@@ -280,6 +283,8 @@ export class VecdoBot implements BotWakes {
     stateOf?: ((chat: Chat) => TaskState | undefined) | undefined
     /** The same by one of its pull requests, for what waits for that one. */
     stateBy: (chat: Chat, pull: KnownPull) => TaskState | undefined
+    /** What of the work of a task did not go in, once its pull requests are over (work-left.ts). */
+    left: (chat: Chat, pulls: readonly KnownPull[]) => Left | null
     /** What it only reads there of merges, releases and what it waits for. */
     github: Pick<GitHub, 'pullRequestOf' | 'ci' | 'commitOf' | 'releases'>
     /** Whether Vecdo goes on with a task by itself, or still finds out (going-on.ts). */
@@ -300,9 +305,12 @@ export class VecdoBot implements BotWakes {
     this.#looked = parts.looked ?? (async () => {})
     this.#stateOf = parts.stateOf ?? (() => undefined)
     this.#stateBy = parts.stateBy
+    this.#left = parts.left
     this.#goals = new BotGoals(parts.store)
     this.#rounds = new BotRounds(parts.store, () => {
-      return { pulls: this.pulls(), goesOn: parts.goesOn, todo: this.notes.todo }
+      const moves = new PullMoves(parts.store, this.#pulls.known(), this.#now())
+      const how = { moves, stateOf: this.#stateOf, left: this.#left }
+      return { pulls: this.pulls(), goesOn: parts.goesOn, ...how, todo: this.notes.todo }
     })
     const { store, github } = parts
     this.#after = new BotAfter({
@@ -466,7 +474,7 @@ export class VecdoBot implements BotWakes {
     return {
       ...{ pulls: this.#pulls.known(), askedAt: (id) => this.#pulls.askedAt(id), brakes, held, stateOf: this.#stateOf },
       ...{ stands: (turnId) => this.#stands(turnId, now), waitsToCheck: (id) => this.#runner.waitsToCheck(id) },
-      stateBy: this.#stateBy,
+      ...{ stateBy: this.#stateBy, left: this.#left },
       problem:
         problem === null
           ? null
@@ -526,10 +534,8 @@ export class VecdoBot implements BotWakes {
   }
 
   #whileAway(now: number, since?: number): ReturnType<typeof whileAway> {
-    const known = {
-      ...{ pulls: this.#pulls.known(), stands: (turnId: string) => this.#stands(turnId, now) },
-      ...{ stuckMs: this.#delays.stuckMs, problem: this.#noLogin(now) },
-    }
+    const pulls = { pulls: this.#pulls.known(), pullsOf: (id: string) => this.#pulls.of(id) }
+    const known = { ...pulls, stateOf: this.#stateOf, left: this.#left, problem: this.#noLogin(now) }
     return whileAway(this.#store, known, now, since)
   }
 

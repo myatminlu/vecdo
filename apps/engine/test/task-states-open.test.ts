@@ -185,17 +185,40 @@ test('a main chat rests where nothing goes on below it until the user does somet
   expect(line(world, main.chatId)).toBe('watches: 1 of its 3 tasks goes on, 2 need you')
 })
 
-test('its own pull request needs the user also beside tasks that rest, and is hidden only by what goes on', () => {
+test('the pull request of a main chat is asked of the user beside tasks that rest, and not before all of its work is there', () => {
   const world = setup()
-  const { task, turn, pull } = world
+  const { store, task, turn, pull } = world
+  const merge = 'needs: Merge #10 (Its checks passed)'
   const main = task('Main')
-  const below = task('Below', { leadChatId: main.chatId })
-  turn(below.chatId, says([asks('Which one?', 'A', 'B')]), FINISHED)
-  turn(main.chatId, FINISHED)
+  const [one, two] = [task('One', { leadChatId: main.chatId }), task('Two', { leadChatId: main.chatId })]
+  for (const { chatId } of [one, two, main]) turn(chatId, FINISHED)
   pull(main.workspaceId, 10, 'green')
-  expect(line(world, main.chatId)).toBe('needs: Merge #10 (Its checks passed)')
-  turn(below.chatId)
-  expect(line(world, main.chatId)).toBe('watches: 1 of its 1 task goes on')
+  const now = () => line(world, main.chatId)
+  expect(now()).toBe(merge)
+  // Another pull request that waits for somebody, and one that they paused, which would lead nobody to this one.
+  pull(one.workspaceId, 11, 'green', { draft: true })
+  store.pauseTurn(turn(two.chatId), 'user', false)
+  expect(now()).toBe(merge)
+
+  // A part of it goes on, was stopped by a problem, or asks them something: that is first.
+  const works = turn(two.chatId)
+  expect(now()).toBe('watches: 1 of its 2 tasks goes on, 1 needs you')
+  store.append(works, failed('invalid'))
+  expect(now()).toBe('watches: Of its 2 tasks, 1 needs you, 1 stopped by a problem, at rest')
+  turn(two.chatId, says([asks('Which one?', 'A', 'B')]), FINISHED)
+  expect(now()).toBe('watches: Of its 2 tasks, 2 need you, at rest')
+  pull(one.workspaceId, 11, 'merged')
+  expect(now()).toBe('watches: Of its 2 tasks, 1 needs you, at rest')
+  turn(two.chatId, FINISHED)
+  expect(now()).toBe(merge)
+  // However deep that is below it.
+  const deep = task('Deep', { leadChatId: two.chatId })
+  turn(deep.chatId, failed('invalid'))
+  expect(now()).toBe('problem: Of its 2 tasks, 1 stopped by a problem')
+  turn(deep.chatId, says([asks('Which one?', 'A', 'B')]), FINISHED)
+  expect(now()).toBe('watches: Of its 2 tasks, 1 needs you, at rest')
+  turn(deep.chatId, FINISHED)
+  expect(now()).toBe(merge)
 })
 
 test('while GitHub gives no answer a task that pushed something waits for that, for a day at most', () => {
