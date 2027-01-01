@@ -571,7 +571,11 @@ function closedPlaces(): string {
  */
 const SECRET_READS = [
   '.aws/credentials',
+  // What the command line of AWS and its libraries got for a role or a sign-in, which works by itself until it ends.
   '.aws/sso/cache',
+  '.aws/cli/cache',
+  '.aws/login/cache',
+  '.aws/boto/cache',
   '.config/gcloud/credentials.db',
   '.config/gcloud/access_tokens.db',
   '.config/gcloud/application_default_credentials.json',
@@ -595,10 +599,16 @@ const SECRET_READS = [
   'Library/Containers/com.apple.Safari/Data/Library/Cookies',
 ]
 
+/**
+ * The files in which Chromium keeps passwords, cookies and cards, with what it writes beside them, like a journal. Also
+ * those of the account that is signed in to the browser, like `Login Data For Account`, by how their names begin.
+ */
+const CHROMIUM_STORES = '(Login Data|(Account )?Web Data|Cookies)([ -][^/]*)?$'
+
 /** The passwords and cookies of browsers, also of Vecdo's own, by a pattern in the home folder. */
 const SECRET_READ_PATTERNS = [
-  '^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$',
-  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
+  `^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?${CHROMIUM_STORES}`,
+  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins(-backup)?\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
 ]
 
 /** The ssh-add of the system, on Windows the one of its OpenSSH, which talks to the ssh-agent of Windows. */
@@ -728,7 +738,7 @@ const WINDOWS_SECRET_READS = [
   // file in it open, also once the browser ended (`named` in `windowsGuardThrough`).
   ...WINDOWS_CHROMIUM.flatMap((data) => [
     `${data}/Local State`,
-    ...['Login Data*', 'Web Data*', 'Cookies*', 'Network'].flatMap((file) => [
+    ...['Login Data*', 'Web Data*', 'Account Web Data*', 'Cookies*', 'Network'].flatMap((file) => [
       `${data}/${file}`,
       `${data}/*/${file}`,
       `${data}/Partitions/*/${file}`,
@@ -2954,7 +2964,7 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = [], _
     ownFilesKept(logins),
     // The cookies of the app's own browser, with the sign-ins of the user: the other secrets of tools stay open, as in
     // the user's own terminal, where reading them is asked in commands.
-    `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$`)}))`,
+    `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?${CHROMIUM_STORES}`)}))`,
     closedLogins(logins),
     // Nor the folders of the other accounts and the secrets of other tasks, as in the data guard.
     privateFolders([...open, ...readable.flatMap((path) => asFound(path))]),

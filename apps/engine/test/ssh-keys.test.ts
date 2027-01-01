@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { connect } from 'node:net'
+import { connect, createServer } from 'node:net'
+import { userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { macGuard, sshAgent } from '../src/guard.ts'
@@ -45,7 +46,7 @@ async function held(folder: string, user: string | null = null): Promise<SshKeys
 function run(command: string[], more: Record<string, string> = {}): Promise<{ code: number | null; said: string }> {
   const [file = '', ...args] = command
   return new Promise((done) => {
-    const child = spawn(file, args, { env: { ...process.env, SSH_ASKPASS_REQUIRE: 'never', ...more }, timeout: 10_000 })
+    const child = spawn(file, args, { env: { ...process.env, SSH_ASKPASS_REQUIRE: 'never', ...more }, timeout: 30_000 })
     let said = ''
     for (const stream of [child.stdout, child.stderr])
       stream.on('data', (chunk: Buffer) => {
@@ -182,6 +183,8 @@ test('a file is closed only when ssh finds its key in an agent without it', () =
   expect(has({ a: 'A', pem: null, locked: 'L' })).toEqual(['a', 'pem'])
   // With IdentitiesOnly ssh asks the agent only for a key whose public half it knows.
   expect(has({ a: 'A', pem: null }, { identitiesOnly: true })).toEqual(['a'])
+  // Two that ssh could not tell apart, like one for each account on GitHub.
+  expect(has({ a: 'A', work: null, home: null })).toEqual(['a'])
   // The public half of another key beside it.
   expect(has({ a: 'A', wrong: 'W' }, { held: new Set(['A', 'X']) })).toEqual(['a'])
   // More keys than a server lets ssh try: all of them it finds by their halves, and else none is closed.
@@ -254,13 +257,13 @@ unix('where the agent cannot be, all goes on without it', async () => {
   await keys.close()
 })
 
-/** A command in the guard of a Mac, in that home folder. */
-function guarded(folder: string, keys: SshKeys, command: string[]): string[] {
+/** A command in the guard of a Mac, in that home folder. `open`: the folders that it may change. */
+function guarded(folder: string, keys: SshKeys, command: string[], open: string[] = []): string[] {
   const [before, own] = [process.env.HOME, sshAgent.own]
   process.env.HOME = folder
   sshAgent.own = () => keys.now()
   try {
-    return macGuard(command, [])
+    return macGuard(command, open)
   } finally {
     process.env.HOME = before
     sshAgent.own = own
@@ -304,3 +307,75 @@ mac('in the guard a key without a passphrase cannot be read, and still signs', a
   const there = await inGuard('/usr/bin/env', `SSH_AUTH_SOCK=${own}`, '/usr/bin/ssh-add', '-l')
   expect(there.code).toBe(2)
 })
+
+/** A server of ssh of this test alone, for the user who runs it, who signs in with `half`. Its port, `null` without one. */
+async function serverFor(half: string): Promise<number | null> {
+  const folder = temporaryFolder()
+  const host = join(folder, 'host')
+  make(host)
+  copyFileSync(half, join(folder, 'authorized'))
+  const port = await new Promise<number>((done) => {
+    const free = createServer().listen(0, '127.0.0.1', () => {
+      const address = free.address()
+      free.close(() => done(typeof address === 'object' && address ? address.port : 0))
+    })
+  })
+  const settings = [
+    ...[
+      `Port ${port}`,
+      'ListenAddress 127.0.0.1',
+      `HostKey ${host}`,
+      `AuthorizedKeysFile ${join(folder, 'authorized')}`,
+    ],
+    ...['PidFile none', 'UsePAM no', 'StrictModes no', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no'],
+  ]
+  writeFileSync(join(folder, 'config'), settings.join('\n'))
+  const server = spawn('/usr/sbin/sshd', ['-D', '-e', '-f', join(folder, 'config')], { stdio: 'ignore' })
+  server.on('error', () => {})
+  onTestFinished(() => void server.kill())
+  for (const ends = Date.now() + 10_000; Date.now() < ends; await new Promise((again) => setTimeout(again, 100))) {
+    const there = await new Promise<boolean>((done) => {
+      const trial = connect(port, '127.0.0.1', () => done(trial.destroy().destroyed))
+      trial.once('error', () => done(false))
+    })
+    if (there) return port
+  }
+  return null
+}
+
+// The whole way, as git goes it. Only in the CI, because it starts a server of ssh, which no test does on a computer of
+// somebody.
+test.runIf(process.platform === 'darwin' && process.env.CI === 'true')(
+  'in the guard git pushes over ssh with a key whose file it cannot read',
+  async (context) => {
+    const { folder, key } = home(['id_ed25519'])
+    const port = await serverFor(key('id_ed25519.pub'))
+    const [work, bare] = [join(temporaryFolder(), 'work'), join(temporaryFolder(), 'bare.git')]
+    const git = (...args: string[]) => execFileSync('git', args, { stdio: 'pipe' }).toString().trim()
+    git('init', '-q', '--bare', bare)
+    git('init', '-q', '-b', 'main', work)
+    const person = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com']
+    git('-C', work, ...person, 'commit', '-q', '--allow-empty', '-m', 'one')
+    // By the key alone that is named, with nothing of the computer that runs the test.
+    const ssh = ['/usr/bin/ssh', '-F', '/dev/null', '-i', key('id_ed25519'), '-o', 'IdentitiesOnly=yes']
+    for (const option of ['BatchMode=yes', 'StrictHostKeyChecking=no', 'UserKnownHostsFile=/dev/null'])
+      ssh.push('-o', option)
+    const pushes = (branch: string) => [
+      ...['/usr/bin/env', `GIT_SSH_COMMAND=${ssh.join(' ')}`, 'git', '-C', work, 'push', '-q'],
+      ...[`ssh://${userInfo().username}@127.0.0.1:${port}${bare}`, `main:${branch}`],
+    ]
+    // The control: this computer lets a server be tried, and the key opens it where its file can be read.
+    const free = port === null ? { code: 1, said: 'no server' } : await run(pushes('free'))
+    if (free.code !== 0) return context.skip(`No server of ssh could be tried here: ${free.said}`)
+
+    const keys = await held(folder)
+    const pushed = await run(guarded(folder, keys, pushes('guarded'), [work]))
+    expect(pushed.code, pushed.said).toBe(0)
+    expect(git('-C', bare, 'rev-parse', 'guarded')).toBe(git('-C', work, 'rev-parse', 'main'))
+    // Without the agent the file stays closed for a command that began before, and nothing signs in: it was the agent.
+    const command = guarded(folder, keys, pushes('without'), [work])
+    await keys.close()
+    expect((await run(command)).code).not.toBe(0)
+  },
+  60_000,
+)

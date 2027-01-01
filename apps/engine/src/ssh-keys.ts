@@ -270,6 +270,9 @@ export class SshKeys {
  * of the agent, which it does not with `IdentitiesOnly`, nor behind more keys than a server lets it try. Behind so many
  * it would not come to a key any more that is in no agent, like one with a passphrase that it has from the keychain or
  * one of a stick, because it tries those last: then none is closed, and the agent of Vecdo is not asked.
+ *
+ * Of several without a public half none is closed: with one file for each server, ssh would try them in the order of the
+ * agent, and sign in to GitHub with the first that has an account there, which may be another one than was meant.
  */
 export function closable(keys: {
   loaded: string[]
@@ -283,8 +286,9 @@ export function closable(keys: {
   const isLate = (file: string, half: string | null) =>
     half === null ? loaded.includes(file) : !held.has(half) && !users.has(half)
   if (new Set([...held, ...users]).size > TRIES && [...halves].some(([file, half]) => isLate(file, half))) return []
-  if (keys.identitiesOnly) return known
-  return loaded.filter((file) => known.includes(file) || halves.get(file) === null)
+  const alone = loaded.filter((file) => halves.get(file) === null)
+  if (keys.identitiesOnly || alone.length > 1) return known
+  return loaded.filter((file) => known.includes(file) || alone.includes(file))
 }
 
 /** Why ssh in the guard would not ask the socket of Vecdo, in words for the log, `null` when it does. */

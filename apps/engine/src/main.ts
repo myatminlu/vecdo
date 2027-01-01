@@ -45,8 +45,9 @@ const windows =
 // Whether git in the guard can sign with ssh-agent, so that the keys it holds can be closed, asked in the background.
 if (windows) void windowsSshAgentInGuard(windows)
 // On a Mac the keys of ssh without a passphrase are in an agent of Vecdo before the first guard is made, which closes
-// their files then.
-const sshKeys = process.platform === 'darwin' ? new SshKeys({ folder: join(dataDir, 'ssh') }) : null
+// their files then. `VECDO_SSH_AGENT=off` leaves them as they are, like for tests, or where ssh does not get on with it.
+const holdsKeys = process.platform === 'darwin' && process.env.VECDO_SSH_AGENT !== 'off'
+const sshKeys = holdsKeys ? new SshKeys({ folder: join(dataDir, 'ssh') }) : null
 if (sshKeys) {
   await sshKeys.start()
   sshAgent.own = () => sshKeys.now()
