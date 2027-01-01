@@ -373,6 +373,8 @@ export interface EnoughKept {
   /** There was something in the chat that they had not read when they pressed it, as there is when they take it back. */
   unread?: true | undefined
   left: string[]
+  /** How many files of it were in no commit, where there were any. */
+  files?: number | undefined
   /** The follow-ups that it cancelled, which come back when the user takes it back. */
   followUps: string[]
   /** What else comes back then: the steps that waited for their yes, what a pause had kept, and what the bot waited for. */
@@ -3788,7 +3790,7 @@ export class Store {
   #stopFor(chatId: string, status: ChatStatus, turnId: string | undefined): Pick<Chat, 'enough' | 'goOn' | 'answered'> {
     const kept = this.stopOf(chatId)
     if (!kept) return {}
-    const { at, left, how, asks, answered } = kept
+    const { at, left, files, how, asks, answered } = kept
     // Of one that they stopped or paused while it worked its last turn says so.
     const isSaid =
       how !== undefined && (status === 'paused' || status === 'running' || (how === 'stop' && status === 'stopped'))
@@ -3796,7 +3798,7 @@ export class Store {
     // Not while its agent still ends its step: only what rests can go on, and a "Go on" of before that would be lost.
     const isAsked = asks && !settled && status !== 'running' && status !== 'waiting'
     return {
-      ...(isSaid ? {} : { enough: { at, left, ...(how ? { now: true as const } : {}) } }),
+      ...(isSaid ? {} : { enough: { at, left, ...(files ? { files } : {}), ...(how ? { now: true as const } : {}) } }),
       ...(isAsked ? { goOn: goOn as GoOn } : {}),
       ...(status === 'paused' && answered !== undefined && answered === turnId ? { answered: true } : {}),
     }

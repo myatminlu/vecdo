@@ -160,6 +160,8 @@ test('ten tasks that ask something are done with one request: no agent begins, n
   expect((await chatOf(chatIds[0] ?? '')).enough?.left).toEqual([
     ...['its changes are only in its branch', '1 file is not committed', 'its 2 questions are not answered'],
   ])
+  // For the sum of it, which an app says of many at once.
+  expect((await chatOf(chatIds[0] ?? '')).enough).toMatchObject({ files: 1 })
   const git = (path: string, ...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' })
   for (const { path } of all) expect(git(path, 'status', '--short')).toBe('?? shop.txt\n')
   // They are through with these, so nothing in them is news, and what they had not read is when they take it back.

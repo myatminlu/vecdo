@@ -18,6 +18,8 @@ export const Enough = z.object({
   at: z.int(),
   /** What stayed as it was then, each in a few words, like "The review was cut off". Empty when nothing was open. */
   left: z.array(z.string()),
+  /** How many of its files were in no commit, which `left` says too: to count them where many tasks were ended at once. */
+  files: z.int().positive().optional().catch(undefined),
   /** Only for now, as they wrote about work that had ended already: nothing goes on there until they go on with it. */
   now: z.literal(true).optional().catch(undefined),
 })

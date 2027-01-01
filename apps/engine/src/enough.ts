@@ -840,6 +840,7 @@ export class SaidEnough {
       ...(pressed && kept?.is === 'stands' ? { before: kept } : {}),
       ...(pressed && (chat.readSeq ?? chat.lastSeq) < chat.lastSeq ? { unread: true } : {}),
       left: [...(before?.left ?? []), ...left],
+      ...(before?.files ? { files: before.files } : {}),
       followUps: [...(first?.followUps ?? []), ...dropped.followUps],
       ...withSome('steps', [...(first?.steps ?? []), ...dropped.steps]),
       ...withSome('held', [...(first?.held ?? []), ...dropped.held]),
@@ -1001,7 +1002,7 @@ export class SaidEnough {
     const chat = this.#store.findChat(chatId)
     if (!kept?.untold || !chat?.lastTurn) return
     const found = await this.#looks.run(async () => {
-      const nothing = { left: [], serious: null }
+      const nothing = { left: [], serious: null, files: 0 }
       // The next engine writes it then.
       if (this.#closed) return nothing
       return leftAsItIs(this.#left, chat).catch((error) => {
@@ -1022,7 +1023,7 @@ export class SaidEnough {
     const serious = found.serious && now.pressed ? [seriousThere(found.serious)] : []
     const all = new Set([...found.left, ...serious, ...now.left, ...(below ? [goOn] : [])])
     const left = isSaid && said ? said : [...all]
-    this.#store.setEnough(chatId, { ...rest, left })
+    this.#store.setEnough(chatId, { ...rest, left, ...(found.files > 0 ? { files: found.files } : {}) })
     if (more) this.#passesOn(chatId)
     if (isSaid) return
     this.#says(chat.lastTurn, { on: true, left, ...pressedOf(now) })
