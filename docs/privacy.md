@@ -105,6 +105,7 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | What a command took away, and `.env` files as they were before an agent changed them, for Undo | `backups/kept` | 7 days. Branches and commits also stay in the git folder of the row above |
 | Vecdo's own history of a project folder that has no git: a second copy of its files with earlier versions, but not of folders like `node_modules` | `folders` | Until you press **Remove from Vecdo** on the project. **It stays when you delete a task** |
 | Temporary files of Claude Code, like what its commands in the background printed | `claude-tmp` | Vecdo removes those of a task when its engine starts and nothing in them changed for a week. A folder with very many files can stay |
+| Which containers a task started, and when, so that Vecdo can [stop them](../README.md#what-tasks-leave-running) once nobody uses them | `docker/started` | Until Vecdo sees that the container ended |
 | Notes, your rules, what agents learned, pages that they showed | `context` | Those of a task until you delete it. Rules and memory of a project also stay after **Remove from Vecdo** |
 | Files that you add to messages | `attachments` | Until you delete the task |
 | Passwords and keys of a task | `secrets`, readable only by your account | Until you delete the task |
