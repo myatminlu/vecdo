@@ -7,16 +7,16 @@ import { LEARNED_FROM_YOU, LearnedRules } from './learned.ts'
 import { answeredWords, BY_THE_BOT, botSaid, checkWords } from './plan.ts'
 
 /**
- * In a question of a task that Vecdo Bot leads and that waits: that the bot looks at it first, or what it prepared for
- * the user and why it is theirs. The buttons of the card are those of every question: only the user answers it now.
+ * In a question that waits: that Vecdo Bot or the Decider looks at it first, or what the bot prepared for the user and why
+ * it is theirs. The buttons of the card are those of every question: only the user answers it now.
  */
-export function BotSays({ decision }: { decision: Pick<Decision, 'status' | 'bot' | 'suggestion'> }) {
+export function BotSays({ decision }: { decision: Pick<Decision, 'status' | 'deciding' | 'bot' | 'suggestion'> }) {
   const said = botSaid(decision)
   if (!said) return null
   return (
-    <div className={styles.said} data-bot={decision.bot?.did}>
+    <div className={styles.said} data-bot={said.byBot ? decision.bot?.did : undefined}>
       <p className={styles.title}>
-        <BotMark />
+        {said.byBot && <BotMark />}
         {said.title}
       </p>
       {said.rows.length > 0 && (

@@ -12,19 +12,21 @@ import {
   type BoardColumn,
   type BoardGroup,
   type BoardView,
-  COLUMNS,
   type ColumnIs,
   MARK_OF,
   NOTHING_IN,
+  numberOf,
+  withFolded,
 } from './plan.ts'
 import { TakeOut } from './TakeOut.tsx'
 import type { CardActions } from './useCards.tsx'
 
 /** Said where a column has nothing while the filters leave tasks out, which may stand there. */
 const NOTHING_HERE: Record<ColumnIs, string> = {
-  needs: 'Nothing that the filters show needs you.',
+  needs: 'No task that the filters show waits for you.',
   works: 'No agent works on what the filters show.',
-  watches: 'Nothing that the filters show waits.',
+  watches: 'Nothing that the filters show waits for something that comes by itself.',
+  holds: 'Nothing that the filters show is on hold.',
   done: 'Nothing that the filters show is done.',
 }
 
@@ -57,18 +59,13 @@ export function Columns({
   drawCard,
 }: {
   board: Board
-  view: Pick<BoardView, 'folded' | 'beside'>
+  view: Pick<BoardView, 'open' | 'beside'>
   onView: (change: Partial<BoardView>) => void
   onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
 }) {
   const { columns, needs, beyond, out } = board
   const place = usePlace('board')
-  const fold = (is: ColumnIs) => {
-    const next = view.folded.includes(is) ? view.folded.filter((one) => one !== is) : [...view.folded, is]
-    // One always stays open, so the last one that is folded opens the others.
-    onView({ folded: next.length < COLUMNS.length ? next : [] })
-  }
   const [first, ...others] = columns
   const draw = (column: BoardColumn) => (
     <Column
@@ -77,9 +74,9 @@ export function Columns({
       needs={needs}
       beyond={column.is === 'needs' ? beyond : []}
       empty={(out + beyond.length > 0 ? NOTHING_HERE : NOTHING_IN)[column.is]}
-      folded={view.folded.includes(column.is)}
+      folded={!view.open.includes(column.is)}
       beside={view.beside === column.is}
-      onFold={() => fold(column.is)}
+      onFold={() => onView({ open: withFolded(view.open, column.is) })}
       onPutAway={onPutAway}
       drawCard={drawCard}
     />
@@ -131,7 +128,8 @@ function Column({
   drawCard: DrawCard
 }) {
   const { is, name, count, groups, older } = column
-  const problems = groups.find((group) => group.is === 'problem')?.cards.length ?? 0
+  const stopped = groups.find((group) => group.is === 'problem')
+  const problems = (stopped && numberOf(stopped)) ?? 0
   const problemsAt = useRef<HTMLElement>(null)
   const ungrouped = (cards: readonly BoardCard[]) => (
     <div className={styles.group}>
@@ -179,7 +177,8 @@ function Column({
             aria-label={`${problems} stopped by a problem: go there`}
             onClick={() => {
               problemsAt.current?.scrollIntoView({ block: 'start' })
-              problemsAt.current?.querySelector<HTMLElement>('[data-card]')?.focus({ preventScroll: true })
+              // Or the line behind which the older ones stand, where there is no other.
+              problemsAt.current?.querySelector<HTMLElement>('[data-card], button')?.focus({ preventScroll: true })
             }}
           >
             <TaskMark is="problem" colour="var(--status-danger)" says="" />
@@ -188,7 +187,7 @@ function Column({
         )}
       </div>
       <div className={styles.list}>
-        {groups.length === 0 && older.length === 0 && <p className={styles.empty}>{empty}</p>}
+        {count === 0 && <p className={styles.empty}>{empty}</p>}
         {groups.map((group) => (
           <Group
             key={group.is}
@@ -211,7 +210,7 @@ function Column({
 }
 
 function Group({
-  group: { is, name, mark, tip, says, cards },
+  group,
   column,
   ref,
   onPutAway,
@@ -223,6 +222,8 @@ function Group({
   onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
 }) {
+  const { is, name, mark, tip, says, cards, older } = group
+  const number = numberOf(group)
   return (
     <section ref={ref} className={styles.group} data-is={is} aria-label={name ?? undefined}>
       {(name || says) && (
@@ -238,7 +239,7 @@ function Group({
               {name}
             </span>
           )}
-          {name && cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
+          {name && number !== null && <span className={styles.groupCount}>{number}</span>}
           {says && <span className={styles.says}>{says}</span>}
           <TakeOut cards={cards} className={styles.takeOut} onPutAway={onPutAway} />
         </h3>
@@ -250,6 +251,9 @@ function Group({
         // Only Pixel V says who works, by its colour.
         drawCard={(card) => drawCard(card, is === 'works')}
       />
+      <Older count={older.length}>
+        <CardList cards={older} drawCard={(card) => drawCard(card, false)} />
+      </Older>
     </section>
   )
 }

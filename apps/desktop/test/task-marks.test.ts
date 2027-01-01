@@ -72,7 +72,8 @@ function task(title: string, state: TaskState | undefined, fields: Partial<Chat>
 }
 
 const MARKS: MarkIs[] = [
-  ...(['works', 'looks', 'next', 'needs', 'asks', 'later', 'watches', 'problem', 'paused', 'stopped', 'done'] as const),
+  ...(['works', 'looks', 'next', 'needs', 'asks', 'later', 'watches', 'rests'] as const),
+  ...(['problem', 'paused', 'stopped', 'done'] as const),
 ]
 
 test('each mark has a shape of its own and no word on it, and says what it is to the pointer and a screen reader', async () => {
@@ -257,7 +258,8 @@ test('by how they stand, each way has its heading, what went wrong first, and wh
     task('asks', asking('Which?')),
     task('step', stands('needs', { waitsFor: 'step', detail: 'Publish the page' })),
     task('waits', undefined, { status: 'waiting' }),
-    task('watches', stands('watches', { waitsFor: 'pull', what: '#12 is not merged yet' })),
+    task('watches', stands('watches', { waitsFor: 'pull', what: '#12 waits for its review' })),
+    task('rests', stands('watches', { waitsFor: 'tasks', what: 'Of its 3 tasks, 1 needs you', rests: true })),
     // Its turn ended well, and its checks failed on GitHub: that is not done.
     task('red', stands('problem', { what: 'Checks failed on #12' })),
     task('failed', undefined, { status: 'failed' }),
@@ -272,10 +274,9 @@ test('by how they stand, each way has its heading, what went wrong first, and wh
     ['Working', ['works']],
     ['Goes on soon', ['next']],
     ['Watching', ['watches']],
-    ['Paused', ['paused']],
+    // Nothing brings these on by itself: they have one heading, as they have one column on the Board.
+    ['On hold', ['new', 'paused', 'rests', 'stopped']],
     ['Done', ['done']],
-    ['Stopped', ['stopped']],
-    ['Not started', ['new']],
   ])
   const data = { ...NO_DATA, chats: tasks.map(({ chat }) => chat), bot: null }
   expect(boxOf(data, tasks).map(({ task: { chat } }) => chat.title)).toEqual(['waits', 'asks', 'step'])

@@ -251,6 +251,12 @@ test('a deploy that the bot prepared waits for one click of the user, with what 
   expect(looks.textContent).not.toContain('Waiting for your answer')
   expect(shown.textContent).toContain('Waiting for your answer · ')
   expect(button('Allow once', looks).disabled).toBe(false)
+  // The Decider has the same words as the sidebar has, and no mark of the bot.
+  const decides = await draw(card({ ...deploy, id: crypto.randomUUID(), bot: null, deciding: true }))
+  expect(decides.textContent).toContain('The Decider looks first · ')
+  expect(decides.textContent).toContain('The Decider looks at this first. You can answer it too.')
+  expect(decides.textContent).not.toContain('Waiting for your answer')
+  expect(decides.querySelector('[data-bot]')).toBeNull()
 })
 
 test('an answer of the bot stands in the chat by its name with why, and never as words of the user', async () => {

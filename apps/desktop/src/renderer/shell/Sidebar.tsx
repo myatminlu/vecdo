@@ -465,7 +465,7 @@ export const Sidebar = memo(function Sidebar({
             title={
               [
                 box.length > 0 ? `${box.length} ${box.length === 1 ? 'task needs' : 'tasks need'} you` : '',
-                aside > 0 ? `${aside} set aside for you, while their tasks go on` : '',
+                aside > 0 ? `${aside} set aside for you, for which no task waits` : '',
               ]
                 .filter(Boolean)
                 .join('\n') || undefined

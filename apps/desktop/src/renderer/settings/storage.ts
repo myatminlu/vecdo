@@ -142,7 +142,7 @@ export function compactDetail(doubled: number | undefined, working: string[]): s
   // An engine from before does not say it, and its Compact also takes what deleted tasks left.
   if (doubled === undefined) return 'What deleted tasks left in them goes. Undo stays for the others.'
   if (doubled === 0) return 'Nothing in them is kept twice.'
-  const waits = working.length > 0 ? ` Not now in ${inWords(working)}, where a task works or waits for you.` : ''
+  const waits = working.length > 0 ? ` Not now in ${inWords(working)}, where a task is in the middle of its work.` : ''
   return `${formatBytes(doubled)} of them are second copies. Only these go, so Undo and Restore stay.${waits}`
 }
 
@@ -168,7 +168,7 @@ export function cleanedNote(
     const one = workspaceIds.length === 1
     const tasks = inWords(workspaceIds.map((id) => `“${taskName(id)}”`))
     if (why === 'works') {
-      return `${stays}: ${tasks} ${one ? 'works or waits' : 'work or wait'} for you. Press Compact again when ${one ? 'it has' : 'they have'} ended.`
+      return `${stays}: ${tasks} ${one ? 'is in the middle of its work' : 'are in the middle of their work'}. Press Compact again when ${one ? 'it has' : 'they have'} ended.`
     }
     if (why === 'held') return `${stays}: another program has a file of its history open. Try again in a moment.`
     if (why === 'damaged') return `${stays}: git found a damaged file in its history, so Vecdo removed nothing there.`

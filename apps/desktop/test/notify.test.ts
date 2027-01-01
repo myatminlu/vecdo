@@ -12,7 +12,6 @@ import {
 import { expect, test } from 'vitest'
 import {
   answerOf,
-  badgeOf,
   botNotes,
   budgetNotes,
   changesOf,
@@ -470,8 +469,6 @@ test('a button or a written answer answers the decision, a click opens what it i
   expect(placeOf('done:chat-1:turn-1', [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
   expect(placeOf('waiting', [])).toEqual({ kind: 'decisions' })
   expect(placeOf('budget:key:100', [])).toEqual({ kind: 'accounts' })
-  expect(badgeOf(seen({ waiting }), prefs())).toBe(2)
-  expect(badgeOf(seen({ waiting }), prefs({ badge: false }))).toBe(0)
 })
 
 test('that Vecdo Bot or a task that it leads is done is no news: it looks after them. A question and a failure are', () => {
@@ -493,10 +490,6 @@ test('while everything is handed over nothing of it calls the user, but a decisi
   const unasked = { chats: new Set(['chat-1']), projects: new Set(['project-1']) }
   const broken = turn({ status: 'failed', endedAt: 1, failure: { reason: 'invalid', message: 'It broke' } })
   const failed = chat({ status: 'failed', lastTurn: broken })
-  const rests = chat({
-    status: 'finished',
-    rests: { since: 5, todo: { text: 'Sign in', count: 1, at: 5 } },
-  } as Partial<Chat>)
   const automation = { id: 'a-1', projectId: 'project-1', name: 'Nightly', on: true, stopped: null } as Automation
   const off = { ...automation, on: false, stopped: 'It could not start.' }
   const look = { id: 'f-1', chatId: 'chat-1', title: 'Look at the deploy', status: 'waiting', reason: null } as FollowUp
@@ -512,8 +505,6 @@ test('while everything is handed over nothing of it calls the user, but a decisi
   const moved = chat({ lastTurn: turn({ accountId: personal }) })
   expect(told({ chats: [moved] })).toContain('switched')
   expect(told({ chats: [moved], unasked })).toEqual([])
-  // The number on the icon still counts it: that is quiet, and it is so.
-  expect(badgeOf(seen({ chats: [rests], unasked }), prefs())).toBe(badgeOf(seen({ chats: [rests] }), prefs()))
   // Like one of This computer, or of a project that they took back: the engine asks them, so it is told.
   expect(told({ waiting: [decision()], unasked })).toEqual(['decision'])
   // What is not handed over is told as always.

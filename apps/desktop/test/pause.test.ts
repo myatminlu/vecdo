@@ -99,6 +99,10 @@ test('what works can be paused, and what is paused says since when and what is h
   expect(workingWords(pauseView([soon, done], NO_PAUSE))).toEqual({ words: '1 goes on soon', count: 1 })
   expect(workingWords(pauseView([cutOff, done], NO_PAUSE))).toEqual({ words: '', count: 0 })
   expect([build, soon, cutOff, done].map(({ chat }) => canPause(chat))).toEqual([true, true, false, false])
+  // One whose turn has begun while its agent waits for its place in the line works as little, and is paused all the same.
+  const next = { ...build, chat: { ...build.chat, lined: soon.chat.lined } }
+  expect(workingWords(pauseView([build, next, soon], NO_PAUSE))).toEqual({ words: '1 working · 2 soon', count: 3 })
+  expect(workingWords(pauseView([next, done], NO_PAUSE))).toEqual({ words: '1 goes on soon', count: 1 })
 
   // While their agents end the step that runs, they are neither to pause again nor paused yet.
   const pausing = pauseView([build, ask, done], { all: AT, pausing: [build.chat.id], kept: 0 })
@@ -161,13 +165,13 @@ test('what works can be paused, and what is paused says since when and what is h
   expect(pauseView([archived], NO_PAUSE).paused).toEqual([])
 })
 
-test('a paused task has its own mark, heading and words, and the engine says what is paused', () => {
+test('a paused task has its own mark and words, stands with what is on hold, and the engine says what is paused', () => {
   const paused = task('One', 'paused', AT)
   expect([markOf(paused.chat), NAME_OF_MARK.paused]).toEqual(['paused', 'Paused'])
   const groups = taskGroups([paused, task('Two', 'running')], { ...DEFAULT_VIEW, group: 'status' })
   expect(groups.map(({ name, tasks }) => [name, tasks.length])).toEqual([
     ['Working', 1],
-    ['Paused', 1],
+    ['On hold', 1],
   ])
   // The user paused it themselves: it is not done, so it is not among the unread ones, however many were paused.
   const unseen = { lastSeq: 9, readSeq: 4 }

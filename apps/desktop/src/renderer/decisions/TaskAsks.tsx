@@ -1,4 +1,4 @@
-import { ago, atTime, type Decision, stateOf } from '@vecdo/protocol'
+import { ago, atTime, type Decision, needsForPull, stateOf } from '@vecdo/protocol'
 import {
   type ReactNode,
   type RefObject,
@@ -13,6 +13,7 @@ import iconClock from '../assets/icon-clock-12.svg'
 import { readPick } from '../composer/drafts.ts'
 import { adviceForDecision } from '../decider/plan.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
+import { openPull } from '../parts/Pull.tsx'
 import { Button, HiddenMark, Icon } from '../parts/parts.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
@@ -131,10 +132,13 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
   /** The page that the user looks at, like mock-ups to choose from. */
   const [over, setOver] = useState<{ page: ShownPage; of: Task } | null>(null)
 
-  const { goesOn, stays, asks, waitsFor } = stateOf(chat)
+  const stands = stateOf(chat)
+  const { goesOn, stays, asks, waitsFor } = stands
+  /** The pull request that waits for them, like to be merged. */
+  const pull = needsForPull(stands) ? chat.pulls?.[0] : undefined
   // It needs them for something else than an answer, like a step that waits for their yes, or at its limit. What they put
   // away before stays open in its chat, and is asked here no more.
-  const noAnswer = asks === undefined && (waitsFor === 'step' || waitsFor === 'you')
+  const noAnswer = asks === undefined && waitsFor !== undefined && waitsFor !== 'answer'
   // A card that was answered says so where it stood, until the task goes on.
   const [seen] = useState(() => new Set<string>())
   const cards = cardsOf(blocks, seen).filter(({ open, left }) => !(noAnswer && open && left !== null))
@@ -292,6 +296,11 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
                     : null
                 }
               >
+                {pull && (
+                  <Button look="secondary" title="Opens it on GitHub" onClick={() => openPull(pull.url)}>
+                    Open #{pull.number}
+                  </Button>
+                )}
                 {/* Until its chat is read, nobody knows whether it can be answered here. */}
                 {(read.opened || read.problem !== null) &&
                   (waitsFor === 'step' && onAside ? (

@@ -283,8 +283,8 @@ test('the words for what is left in a task', () => {
   )
   expect(reasonOf({ ...finished, unknown: true }, false)).toBe('Vecdo could not read its folder')
   expect(reasonOf({ ...finished, changed: false }, false)).toBe('Nothing changed in it yet')
-  expect(workingText(1)).toBe('1 task works or waits for you and stays')
-  expect(workingText(2)).toBe('2 tasks work or wait for you and stay')
+  expect(workingText(1)).toBe('1 task is in the middle of its work and stays')
+  expect(workingText(2)).toBe('2 tasks are in the middle of their work and stay')
   expect(goesForGood({ onlyHere: ['a', 'b', 'c', 'd'] })).toBe('Only here, goes for good: a, b and 2 more')
 })
 

@@ -139,13 +139,13 @@ test('a restart that waits says that it waits for what is installed or updated t
 
 test('a restart while tasks work asks, and says how they go on, by the setting "Go on after a restart"', () => {
   expect(restartQuestion(2, { move: false, goOnAfterRestart: true })).toEqual({
-    title: '2 tasks are working',
+    title: '2 tasks are in the middle of their work',
     text: 'Restarting now stops them. They go on by themselves where they stopped when Vecdo is back.',
     later: 'When they are done',
     now: 'Restart now',
   })
   expect(restartQuestion(1, { move: false, goOnAfterRestart: false })).toEqual({
-    title: '1 task is working',
+    title: '1 task is in the middle of its work',
     text: 'Restarting now stops it. It goes on where it stopped with Continue.',
     later: 'When it is done',
     now: 'Restart now',

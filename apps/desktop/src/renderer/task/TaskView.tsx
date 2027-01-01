@@ -25,7 +25,7 @@ import { lessMotion } from '../appearance/prefs.ts'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import { BotMark } from '../bot/BotMark.tsx'
-import { BOT_LOOKS, botLooks } from '../bot/plan.ts'
+import { looksFirst } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { keptFile, type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
@@ -424,7 +424,8 @@ export function TaskView({
   const turnRuns = chat.lastTurn?.status === 'running' ? chat.lastTurn : null
   const [turnRunning, runsSince] = [turnRuns?.id ?? null, turnRuns?.createdAt ?? 0]
   const waitsForUser = ownDecisions.length > 0
-  const waitsForBot = waitsForUser && ownDecisions.every(botLooks)
+  const looks = ownDecisions.map(looksFirst)
+  const waitsFor = looks.includes(null) ? null : (looks[0] ?? null)
   const hasTodo = todoOf(chat) !== null
   /** The turn that runs now, for the line at the end of the chat. */
   const turn = useMemo(
@@ -436,11 +437,11 @@ export function TaskView({
             // Until its events have come, since it started.
             worked: worked ?? { ms: 0, since: runsSince },
             waiting: waitsForUser,
-            ...(waitsForBot ? { waitsFor: BOT_LOOKS } : {}),
+            ...(waitsFor ? { waitsFor } : {}),
             colour: workingColour,
             todo: hasTodo,
           },
-    [turnRunning, runsSince, worked, waitsForUser, waitsForBot, workingColour, hasTodo],
+    [turnRunning, runsSince, worked, waitsForUser, waitsFor, workingColour, hasTodo],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end
@@ -1106,8 +1107,8 @@ export function TaskView({
                 {away && shownFile === null && (
                   <LatestTab
                     fresh={shownBlocks.length - 1 - shownBlocks.findLastIndex(({ key }) => key === seen.current)}
-                    working={chat.lastTurn?.status === 'running'}
-                    waiting={ownDecisions.length > 0 || todoOf(chat) !== null}
+                    working={['works', 'needs'].includes(markOf(chat))}
+                    waiting={stateOf(chat).is === 'needs'}
                     colour={workingColour}
                     onClick={toLatest}
                   />

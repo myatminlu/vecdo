@@ -44,7 +44,7 @@ import { artifactEscapeScript } from './page-scripts.ts'
 import { ShownNotes } from './shown-notes.ts'
 import { offerSpelling, serveSpelling } from './spelling.ts'
 import { startAtLogin, startedInBackground, startsAtLogin } from './start-at-login.ts'
-import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
+import { needYou, setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
   closeUpdatedNote,
@@ -642,7 +642,7 @@ ipcMain.on('vecdo:badge', (event, count: number) => {
   // Windows has no badge on its taskbar, but a small picture over the icon: a dot of the colour of waiting.
   if (process.platform === 'win32') {
     const window = BrowserWindow.fromWebContents(event.sender)
-    window?.setOverlayIcon(waiting > 0 ? waitingDot() : null, waiting > 0 ? `${waiting} waiting for you` : '')
+    window?.setOverlayIcon(waiting > 0 ? waitingDot() : null, waiting > 0 ? needYou(waiting) : '')
     setTrayWaiting(waiting)
   } else app.setBadgeCount(waiting)
 })

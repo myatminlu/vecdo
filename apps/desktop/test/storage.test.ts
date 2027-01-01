@@ -57,7 +57,7 @@ test('Compact says before what it frees and where it cannot now, and an older en
     '54 GB of them are second copies. Only these go, so Undo and Restore stay.',
   )
   expect(compactDetail(7_000_000_000, ['Feedback', 'Shop'])).toMatch(
-    / Not now in Feedback and Shop, where a task works or waits for you\.$/,
+    / Not now in Feedback and Shop, where a task is in the middle of its work\.$/,
   )
   expect(compactDetail(7_000_000_000, ['A', 'B', 'C', 'D'])).toContain('in A, B and 2 more, where')
   expect(compactDetail(0, ['Feedback'])).toBe('Nothing in them is kept twice.')
@@ -74,10 +74,10 @@ test('Compact says after what it freed, and of each project that stays why and w
   expect(note(0)).toBe('Nothing was left to free.')
   expect(cleanedNote({ freed: 1_200 }, name, name)).toBe('1.2 KB freed.')
   expect(note(0, left('works', ['film']))).toBe(
-    'Shop stays as it is: “Cut the film” works or waits for you. Press Compact again when it has ended.',
+    'Shop stays as it is: “Cut the film” is in the middle of its work. Press Compact again when it has ended.',
   )
   expect(note(1_200, left('works', ['film', 'logo']))).toBe(
-    '1.2 KB freed. Shop stays as it is: “Cut the film” and “Logo” work or wait for you. Press Compact again when they have ended.',
+    '1.2 KB freed. Shop stays as it is: “Cut the film” and “Logo” are in the middle of their work. Press Compact again when they have ended.',
   )
   expect(note(0, left('held'))).toContain('another program has a file')
   expect(note(0, left('damaged'))).toContain('Vecdo removed nothing there')
