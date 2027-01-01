@@ -696,7 +696,7 @@ function AccountList({
 }) {
   const row = (account: Account) => {
     const left = leftLabel(account, model)
-    const resets = resetOf(account, model)
+    const resets = left.old?.age ?? resetOf(account, model)
     const key = account.kind === 'key'
     const why = whyNot(account)
     return (
@@ -723,12 +723,12 @@ function AccountList({
               className={left.low ? styles.low : styles.soft}
               title={key && resets !== '—' ? `Starts again on ${resets}` : undefined}
             >
-              {left.text}
+              {left.old?.left ?? left.text}
             </span>
           </>
         )}
         {!why && !key && resets !== null && (
-          <span className={styles.resets} title={resets === '—' ? undefined : `Resets ${resets}`}>
+          <span className={styles.resets} title={left.old || resets === '—' ? undefined : `Resets ${resets}`}>
             {resets}
           </span>
         )}
