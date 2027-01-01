@@ -9,7 +9,7 @@ import { HAS_GLASS } from './glass'
 import { Host } from './host'
 import { named, picked } from './named'
 import { switched } from './switched'
-import { written } from './written'
+import { below, written } from './written'
 
 const ANDROID = process.env.EXPO_OS === 'android'
 
@@ -40,12 +40,22 @@ function inRow(text: string, size: number) {
   return { said, heard: said === text ? [] : named(text) }
 }
 
+interface Drawn {
+  size?: number
+  colour?: string
+  /** What stands right above it in the same row. */
+  above?: string
+}
+
 /** Words in a form. Those of Burmese need more room than both systems give them: on the iPhone `Host` sees to that. */
-function words(text: string, look: Look, { size = 16, colour }: { size?: number; colour?: string } = {}): ReactElement {
+function words(text: string, look: Look, { size = 16, colour, above }: Drawn = {}): ReactElement {
   const drawn = { fontSize: size, lineHeight: lineOf(size, text), color: colour ?? look.text, ...fontOf(text) }
   const { said, heard } = inRow(text, size)
   return (
-    <Text textStyle={ANDROID ? drawn : { color: colour }} modifiers={[...written(text), ...heard]}>
+    <Text
+      textStyle={ANDROID ? drawn : { color: colour }}
+      modifiers={[...written(text), ...heard, ...(above === undefined ? [] : below(text, above))]}
+    >
       {said}
     </Text>
   )
@@ -88,7 +98,9 @@ export function row(
       key={key ?? label}
       {...(chosen !== undefined && onPress ? picked(chosen, onPress, many) : { onPress })}
       leading={leading}
-      supportingText={under === undefined ? undefined : words(under, look, { size: 14, colour: look.soft })}
+      supportingText={
+        under === undefined ? undefined : words(under, look, { size: 14, colour: look.soft, above: label })
+      }
       trailing={
         // Android draws nothing that comes into a row later, so the sign is always there, and is only not seen.
         chosen !== undefined ? (
