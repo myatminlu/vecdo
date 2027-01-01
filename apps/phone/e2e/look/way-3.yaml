@@ -1,0 +1,31 @@
+appId: dev.vecdo.phone
+name: Way 3, the strip and the bot
+---
+- runFlow: ../parts/start.yaml
+- tapOn:
+    id: tell-bot
+- inputText: "${WORDS}"
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-17-strip-words
+- tapOn:
+    id: send
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 15000
+- waitForAnimationToEnd:
+    timeout: 7000
+- waitForAnimationToEnd:
+    timeout: 2000
+- takeScreenshot: ${NAME}-18-chat
+- runFlow: ../parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: speak
+    timeout: 15000
+- tapOn:
+    id: speak
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-19-no-voice

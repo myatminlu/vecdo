@@ -1,0 +1,51 @@
+appId: dev.vecdo.phone
+name: An idea with many words
+---
+- runFlow: ../parts/start.yaml
+- runFlow:
+    file: tab.yaml
+    env: { TAB: tab-ideas, AT: '61%, 95%' }
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-ideas
+- inputText: "${LONG}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-ideas-long
+- tapOn:
+    id: send
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-ideas-kept
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-ideas-list
+- tapOn:
+    id: idea
+    index: 0
+- extendedWaitUntil:
+    visible:
+      id: idea-words
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea
+- tapOn:
+    id: idea-words
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea-keyboard
+- inputText: " ${LONG}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea-long
+- tapOn:
+    optional: true
+    point: 50%, 12%
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-4-idea-end

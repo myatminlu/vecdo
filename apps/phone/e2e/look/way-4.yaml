@@ -1,0 +1,74 @@
+appId: dev.vecdo.phone
+name: Way 4, the library, something new, stopping and the settings
+---
+- runFlow: ../parts/start.yaml
+- tapOn:
+    id: tab-library
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-20-library
+- tapOn: Projects.*
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-21-projects
+- tapOn:
+    id: project-shop-web
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-22-project
+- runFlow: ../parts/back.yaml
+- waitForAnimationToEnd:
+    timeout: 1200
+- runFlow: ../parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: tab-home
+    timeout: 15000
+- tapOn:
+    id: tab-home
+- waitForAnimationToEnd:
+    timeout: 1200
+- tapOn: ${NEW}
+- extendedWaitUntil:
+    visible:
+      id: what
+    timeout: 15000
+- waitForAnimationToEnd:
+    timeout: 1500
+- inputText: "${WORDS}"
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-23-new
+- runFlow: ../parts/keyboard-down.yaml
+# Burmese is typed with a keyboard of Maestro's own on Android, which is away by now: then the sheet is closed already.
+- runFlow:
+    when:
+      notVisible:
+        id: tab-home
+    commands:
+      - runFlow:
+          file: ../parts/back.yaml
+          env: { CLOSE: "${CLOSE}" }
+- extendedWaitUntil:
+    visible:
+      id: tab-home
+    timeout: 15000
+- tapOn: ${STOP}
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-24-stop
+- tapOn: ${CANCEL}
+- tapOn:
+    id: tab-library
+- tapOn:
+    id: settings
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-25-settings
+- runFlow: ../parts/back.yaml
+- waitForAnimationToEnd:
+    timeout: 1200
+- tapOn: Mac.*
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-26-mac

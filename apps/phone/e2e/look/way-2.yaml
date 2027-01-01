@@ -1,0 +1,59 @@
+appId: dev.vecdo.phone
+name: Way 2, the board and the ideas
+---
+- runFlow: ../parts/start.yaml
+- tapOn:
+    id: tab-board
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-10-board
+- tapOn:
+    id: filter
+- extendedWaitUntil:
+    visible:
+      id: show
+    timeout: 15000
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-11-filter
+- tapOn: shop-web
+- waitForAnimationToEnd:
+    timeout: 1000
+- tapOn:
+    id: show
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-12-board-filtered
+- tapOn:
+    id: tab-ideas
+- waitForAnimationToEnd:
+    timeout: 2000
+- takeScreenshot: ${NAME}-13-ideas
+- inputText: "${IDEA}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-14-ideas-words
+- tapOn:
+    id: send
+- waitForAnimationToEnd:
+    timeout: 1500
+# Maestro writes Burmese on Android without the keyboard of the phone, so there it is down already.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          point: 50%, 30%
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-15-ideas-list
+- tapOn:
+    id: idea
+    index: 0
+- extendedWaitUntil:
+    visible:
+      id: idea-words
+    timeout: 15000
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-16-idea

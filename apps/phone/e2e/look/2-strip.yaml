@@ -1,0 +1,55 @@
+appId: dev.vecdo.phone
+name: The strip
+---
+- runFlow: ../parts/start.yaml
+- startRecording: ${NAME}-2-strip
+- tapOn:
+    id: speak
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-2-no-voice
+- tapOn:
+    id: tell-bot
+- inputText: "${WORDS}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-2-words
+- inputText: " ${LONG}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-2-long
+- tapOn:
+    id: send
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-2-sent
+- waitForAnimationToEnd:
+    timeout: 7000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-2-answer
+- tapOn:
+    id: say
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-2-chat-keyboard
+- stopRecording
+- tapOn:
+    optional: true
+    text: "Back|${BACK}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-2-back
+- tapOn:
+    id: tell-bot
+- waitForAnimationToEnd:
+    timeout: 1200
+- tapOn:
+    id: add-files
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-2-files
