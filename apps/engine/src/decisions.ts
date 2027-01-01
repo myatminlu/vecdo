@@ -86,6 +86,7 @@ import {
   MERGES,
   onlyTakes,
   PUSH_ELSEWHERE,
+  PUSHES_OWN,
   sinceChat,
   takingDatabases,
   UNREADABLE,
@@ -228,7 +229,7 @@ export class Decisions {
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'runEnded' | 'cancel'> | null = null
-  #words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'goesNot' | 'setBefore'> | null = null
+  #words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'pushOf' | 'goesNot' | 'setBefore'> | null = null
   #order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
@@ -282,7 +283,7 @@ export class Decisions {
 
   /** Finds what the user asked for in their own words, for what only they decide with full permission. */
   useWords(
-    words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'goesNot' | 'setBefore'>,
+    words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'pushOf' | 'goesNot' | 'setBefore'>,
     merges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'>,
   ): void {
     this.#words = words
@@ -1366,7 +1367,13 @@ export class Decisions {
   ): Promise<{ concerns: Concern[]; taken: Taken[]; reached: Reached[] }> {
     const { found: read, reached: inVecdo } = this.#read(turn.chatId, command, workspace, folder, shell, unguarded)
     const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    const { judged, starts, ...databases } = read
+    const { judged: byPolicy, starts, ...databases } = read
+    // Which repositories are of the project, and what is main there, its settings say and no policy for a line.
+    const judged = byPolicy.map((concern) => {
+      const { pushes, ...rest } = concern
+      const is = pushes ? this.#words?.pushOf(turn.chatId, pushes, !unguarded) : null
+      return is === 'own' ? { ...rest, ...PUSHES_OWN } : is === 'apart' ? { ...concern, apart: true as const } : concern
+    })
     const more = this.#more(turn, command, workspace, folder ?? undefined, shell, { unguarded, judged, starts })
     const concerns = [...judged, ...more]
     if (inVecdo) this.#gate?.touched(turn.chatId)

@@ -3,7 +3,15 @@ import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
 import type { Push, WrittenRef } from '../src/pushes.ts'
 import type { Own } from '../src/step-names.ts'
-import { areApart, factsOfPush, type KnownPush, knownPushes, type Naming, whyNotPushed } from '../src/their-pushes.ts'
+import {
+  areApart,
+  factsOfPush,
+  type KnownPush,
+  knownPushes,
+  type Naming,
+  whyNotPushed,
+  workOf,
+} from '../src/their-pushes.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // Whether words of the user name what a push writes, and where it goes (their-pushes.ts): by exactly these names, and
@@ -15,8 +23,8 @@ const APP = 'git@github.com:acme/shop_app.git'
 const EVIL = 'https://github.com/evil/shop_backend'
 const COMMIT = '0123456789abcdef0123456789abcdef01234567'
 
-/** A repository with these branches, whose server takes one of them for its main one. */
-function repository(folder: string, address: string, branches: string[], main = 'main') {
+/** A repository with these branches, whose server takes one of them for its main one, unless it does not say which. */
+function repository(folder: string, address: string, branches: string[], main = 'main', says = true) {
   const put = (name: string, text: string) => {
     const path = join(folder, '.git', name)
     mkdirSync(dirname(path), { recursive: true })
@@ -26,15 +34,15 @@ function repository(folder: string, address: string, branches: string[], main = 
   put('config', `[remote "origin"]\n\turl = ${address}\n`)
   for (const name of [main, ...branches]) put(`refs/heads/${name}`, `${COMMIT}\n`)
   put(`refs/remotes/origin/${main}`, `${COMMIT}\n`)
-  put('refs/remotes/origin/HEAD', `ref: refs/remotes/origin/${main}\n`)
+  if (says) put('refs/remotes/origin/HEAD', `ref: refs/remotes/origin/${main}\n`)
 }
 
 /** A project of two repositories in a folder without git, and the copy of a task, into which its agent cloned one. */
-function project({ main = 'main', more = [] as string[] } = {}) {
+function project({ main = 'main', more = [] as string[], says = true } = {}) {
   const folder = join(temporaryFolder(), 'shop')
   const task = temporaryFolder()
   const clone = join(task, 'shop_backend')
-  repository(join(folder, 'shop_backend'), BACKEND, ['dev', 'feature/server'], main)
+  repository(join(folder, 'shop_backend'), BACKEND, ['dev', 'feature/server'], main, says)
   repository(join(folder, 'shop_app'), APP, [], main)
   repository(clone, join(folder, 'shop_backend'), ['ci/runners', 'fix/progress', 'feature/archive', ...more], main)
   const own: Own = {
@@ -342,4 +350,44 @@ test('only what surely writes nothing but branches of some work is known to merg
     expect(areApart(known(writes)), JSON.stringify(writes)).toBe(false)
   expect(areApart(known(['ci/runners'], { to: null }))).toBe(false)
   expect([areApart([]), areApart(null)]).toEqual([false, false])
+})
+
+const OWN = 'vecdo/checks'
+/** What one push is for a task whose own branch is called so. */
+const isWork = (pushes: KnownPush[] | null, branch = OWN) => (pushes?.[0] ? workOf(pushes[0], branch) : null)
+
+test('of a repository in the folder of a task, what surely goes onto a branch of its work is known as that', () => {
+  const { folder, known } = project({ main: 'next' })
+  expect(isWork(known([OWN]))).toBe('own')
+  expect(isWork(known([{ name: OWN, from: 'ci/runners' }]))).toBe('own')
+  expect(isWork(known(['ci/runners', 'feat/cart']))).toBe('apart')
+  expect(isWork(known([OWN, 'ci/runners']))).toBe('apart')
+  // What others work on too, what may go live or start a release, a tag, and what nobody can tell.
+  const theirs = ['main', 'next', 'dev', 'release/2', 'deploy/eu', 'feat/live', 'v2.1', '2.1.0', 'gh-pages']
+  for (const name of theirs) expect(isWork(known([OWN, name])), name).toBe(null)
+  expect(isWork(known([{ name: OWN, isTag: true }]))).toBe(null)
+  for (const writes of [[], null]) expect(isWork(known(writes))).toBe(null)
+  // Another server, another repository of the project, one that nobody names, and more than the line says.
+  const ways: Partial<Push>[] = [
+    { to: [EVIL] },
+    { to: [BACKEND, EVIL] },
+    { to: [APP], remotes: [BACKEND] },
+    { to: [join(folder, 'shop_backend')] },
+    { to: null },
+    { to: [] },
+    { more: ['push.followtags'] },
+  ]
+  for (const way of ways) expect(isWork(known([OWN], way)), JSON.stringify(way)).toBe(null)
+})
+
+test('which branch is the main one the copy of the user says, and never the one in which an agent writes', () => {
+  // The copy of the task says that it is main, and only the one of the user could say whether that is so.
+  const { known } = project({ says: false })
+  expect(isWork(known(['ci/runners']))).toBe(null)
+  // The branch that Vecdo made for the task is none that a server takes for its main one.
+  expect(isWork(known([OWN]))).toBe('own')
+  expect(isWork(known(['trunk2']), 'trunk2')).toBe(null)
+  // Of a project that has no such repository nothing is known.
+  const none: Own = { folders: [], folder: '/', names: ['Shop'], repositories: [] }
+  expect(isWork(known([OWN], {}, none))).toBe(null)
 })

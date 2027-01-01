@@ -74,6 +74,7 @@ import {
 import { isInside, isWindows, realPath, sameIn, samePath, serverEnv, whatGitSaid } from './platform.ts'
 import { endingIn, execFile, goingOn, spawn } from './processes.ts'
 import type { ProjectFolder } from './project-containers.ts'
+import { isVecdos } from './pushes.ts'
 import type { Store } from './store.ts'
 import { vecdoChanges } from './turn-git.ts'
 import { type Holder, holdersOf } from './windows-helper.ts'
@@ -4419,9 +4420,6 @@ export async function workIn(cwd: string, commit: string, into: string, also?: s
 /** Where a branch is now, `null` when it is gone. */
 const headOfBranch = (cwd: string, branch: string): Promise<string | null> =>
   git(cwd, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).catch(() => null)
-
-/** Whether Vecdo made a branch for a task, by its name. */
-const isVecdos = (branch: string): boolean => branch.startsWith('vecdo/')
 
 type Main = Awaited<ReturnType<typeof mainOf>>
 

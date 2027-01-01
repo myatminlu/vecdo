@@ -92,17 +92,24 @@ export function repositoriesIn(path: string): { folder: string; repository: stri
 }
 
 /**
- * The same as repositories of the project itself, for what a task of it wants: only where no agent of the project can have
- * put one there, because the data guard holds them all (`isHeld`: that of this task too) and its `folders` lie elsewhere.
+ * Whether no agent of a project can have written in its own folder, for what a task of it wants: the data guard holds them
+ * all (`isHeld`: that of this task too), and the `folders` of the task lie elsewhere.
  */
-export function repositoriesOf(
+export function isOnlyTheirs(
   { path, access, computer }: Pick<Project, 'path' | 'access' | 'computer'>,
   folders: readonly string[],
   isHeld: boolean,
-): ReturnType<typeof repositoriesIn> {
+): boolean {
   const isApart = !folders.some((folder) => isInside(folder, path) || isInside(path, folder))
-  return isHeld && access !== 'full' && !computer && isApart ? repositoriesIn(path) : []
+  return isHeld && access !== 'full' && !computer && isApart
 }
+
+/** The same as repositories of the project itself, for what a task of it wants: only where the user put them there. */
+export const repositoriesOf = (
+  project: Parameters<typeof isOnlyTheirs>[0],
+  folders: readonly string[],
+  isHeld: boolean,
+): ReturnType<typeof repositoriesIn> => (isOnlyTheirs(project, folders, isHeld) ? repositoriesIn(project.path) : [])
 
 /** Whether the git of a folder, with its settings, lies in it and nowhere else. */
 function hasOwnGit(folder: string): boolean {

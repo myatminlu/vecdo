@@ -1,4 +1,4 @@
-import { cutAt, DOTTED, folded, isOf, lettersOf, partsBetween, setOf } from './letters.ts'
+import { cutAt, DIGITS, DOTTED, folded, isOf, lettersOf, PLAIN, partsBetween, partsWith, setOf } from './letters.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
 // What a `git push` writes and where it goes, read word by word from its command. An agent that text from outside fooled
@@ -154,6 +154,19 @@ export function isShared(branch: string): boolean {
     (name.includes('/') ? FOLDERS.has(name.split('/')[0] ?? '') : LAST.has(parts.at(-1) ?? ''))
   )
 }
+
+/** With one of these anywhere in the name of a branch something may be released from it, or go live. */
+const LIVE = setOf('main master trunk production prod prd live stable release releases hotfix')
+/** Whether the name of a branch says that, or is the number of a version, which starts a release in many projects. */
+export function mayGoLive(branch: string): boolean {
+  const words = partsWith(folded(branch), PLAIN)
+  const [first = '', second = ''] = folded(branch).split('.')
+  const isNumber = isOf(first.startsWith('v') ? first.slice(1) : first, DIGITS) && DIGITS.has(second[0] ?? '')
+  return isNumber || words.some((word, at) => LIVE.has(word) || (word === 'gh' && words[at + 1] === 'pages'))
+}
+
+/** Whether Vecdo itself made a branch, for a task. */
+export const isVecdos = (branch: string): boolean => branch.startsWith('vecdo/')
 
 const list = (all: readonly string[]): string => all.map((one) => `“${inLine(one, 300)}”`).join(', ')
 

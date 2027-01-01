@@ -15,10 +15,11 @@ import { plainYes } from './plain-yes.ts'
 import { isInside } from './platform.ts'
 import { type Push, unsaidOf } from './pushes.ts'
 import { taskGoesBy } from './references.ts'
-import { ownRepository, remotesOf, repositoriesOf, repositoryNamed } from './remotes.ts'
+import { isOnlyTheirs, ownRepository, remotesOf, repositoriesOf, repositoryNamed } from './remotes.ts'
 import {
   namesFile,
   namesPlace,
+  type Own,
   type Place,
   pathsTo,
   placesAt,
@@ -30,7 +31,7 @@ import {
 import type { OwnerWords, ShownStep, Store } from './store.ts'
 import type { NamedPull } from './their-merges.ts'
 import { lastNo } from './their-no.ts'
-import { areApart, factsOfPush, type KnownPush, knownPushes, whyNotPushed } from './their-pushes.ts'
+import { areApart, factsOfPush, type KnownPush, knownPushes, whyNotPushed, workOf } from './their-pushes.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
@@ -315,6 +316,17 @@ export class TheirWords {
   }
 
   /**
+   * What a push from another repository in the folder of a task is (`workOf`): work of the task itself, by what the user's
+   * own folders say, or `null`. `isHeld`: the data guard holds its agent, else these may be written by it too.
+   */
+  pushOf(chatId: string, push: Push, isHeld: boolean): ReturnType<typeof workOf> {
+    const { workspace, project, folders, own, copies, inside } = this.#ownOf(chatId, null, isHeld)
+    if (push.isOfTask || !isOnlyTheirs(project, folders, isHeld)) return null
+    const [known] = knownPushes([push], withThose(own, inside), [...copies, ...inside]) ?? []
+    return known ? workOf(known, workspace.branch) : null
+  }
+
+  /**
    * Whether the user asked for a step of a task. `why`: they did not, as far as Vecdo can tell, for them. `null`: their
    * words have nothing to say here, so it is left out as always.
    */
@@ -577,33 +589,17 @@ export class TheirWords {
     // What goes out by their order the engine found itself, on the main branch, so no text that was read chose it. What
     // they wrote before such text was read stays older than it, also when that came through the bot and holds no more.
     const outside = isOnMain(step) || step.order ? null : this.#store.outsideOf(chatId, 'ever')
-    const workspace = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const { all: pushes, isAll, isHeld } = step.pushes ?? { all: [], isAll: false, isHeld: false }
+    const { workspace, project, copies, inside, ...of } = this.#ownOf(chatId, step.folder ?? null, isHeld)
     const { projectId } = workspace
-    const project = this.#store.getProject(projectId)
     const target = { projectId, project: project.name, tasks: [chatId, workspace.id], line: step.line }
     const { named, outside: beyond } = step
     const names = (text: string, { chips }: Pick<Said, 'chips'>) => namesIt({ text, chips }, target)
-    const folders = [workspace.path, ...workspace.repositories.map(({ path }) => path)]
-    // As the settings of the projects themselves say it, and never those of a folder that agents write in.
-    const copies = [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap((folder) => {
-      const repository = ownRepository(folder)
-      return repository === null ? [] : [{ folder, repository }]
-    })
-    const own = {
-      folders: [...folders, project.path],
-      folder: resolve(workspace.path, step.folder ?? '.'),
-      names: [project.name],
-      // Which one of those in the folder of the project it is, words have to say with the pull request itself (`only`).
-      repositories: [
-        ...copies.map(({ repository }) => repository),
-        ...(named?.isInFolder && named.repo !== null ? [repositoryNamed(named.repo)] : []),
-      ],
-      remotes: folders.flatMap((path) => remotesOf(path)),
-    }
+    // Which one of those in the folder of the project it is, words have to say with the pull request itself (`only`).
+    const asNamed = named?.isInFolder && named.repo !== null ? [{ repository: repositoryNamed(named.repo) }] : []
+    const own = withThose(of.own, asNamed)
     const places = beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs)
-    const { all: pushes, isAll, isHeld } = step.pushes ?? { all: [], isAll: false, isHeld: false }
-    const inside = repositoriesOf(project, folders, isHeld)
-    const wide = { ...own, repositories: [...own.repositories, ...inside.map(({ repository }) => repository)] }
+    const wide = withThose(own, inside)
     return {
       names,
       namesOnly: ({ chatId: of, own, chips }) =>
@@ -623,6 +619,29 @@ export class TheirWords {
       only: named ? this.#only(named) : null,
       outside: outside && { last: outside.last ?? outside.at, what: outside.lastWhat ?? outside.what },
     }
+  }
+
+  /**
+   * What is of a task and its project, with the repositories on a server that the user has for it: `copies` are those of
+   * the project itself, and `inside` those that lie in its folder. As the settings of the projects themselves say it, and
+   * never those of a folder that agents write in.
+   */
+  #ownOf(chatId: string, folder: string | null, isHeld: boolean) {
+    const workspace = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const project = this.#store.getProject(workspace.projectId)
+    const folders = [workspace.path, ...workspace.repositories.map(({ path }) => path)]
+    const copies = [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap((folder) => {
+      const repository = ownRepository(folder)
+      return repository === null ? [] : [{ folder, repository }]
+    })
+    const own: Own = {
+      folders: [...folders, project.path],
+      folder: resolve(workspace.path, folder ?? '.'),
+      names: [project.name],
+      repositories: copies.map(({ repository }) => repository),
+      remotes: folders.flatMap((path) => remotesOf(path)),
+    }
+    return { workspace, project, folders, own, copies, inside: repositoriesOf(project, folders, isHeld) }
   }
 
   /** How words have to name a pull request that is not the task's own. */
@@ -1182,6 +1201,12 @@ export class TheirWords {
     return { accountId, model }
   }
 }
+
+/** The same with more repositories that are its own too. */
+const withThose = (own: Own, more: readonly { repository: string }[]): Own => ({
+  ...own,
+  repositories: [...own.repositories, ...more.map(({ repository }) => repository)],
+})
 
 const HIDES_MORE =
   'What looks like a password or a key in it is more than one word, so nobody can tell what else that does.'

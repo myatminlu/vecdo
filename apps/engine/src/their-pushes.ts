@@ -17,7 +17,7 @@ import {
   standsBetween,
 } from './letters.ts'
 import { gitFolders } from './policy.ts'
-import { isShared, type Push, unsaidOf, type WrittenRef } from './pushes.ts'
+import { isShared, isVecdos, mayGoLive, type Push, unsaidOf, type WrittenRef } from './pushes.ts'
 import { branchesIn } from './refs.ts'
 import { repositoryNamed } from './remotes.ts'
 import { namesPlace, type Own, type Place, placesTo } from './step-names.ts'
@@ -47,6 +47,8 @@ export interface KnownPush extends Push {
   ends: ReadonlySet<string>
   /** Those of them that a server takes for its main one. */
   mains: ReadonlySet<string>
+  /** The user's own copy of each repository to which it goes says which one that is there. */
+  hasMain: boolean
   /** The letters of which such a name is made. */
   letters: Letters
   /** The addresses to which it goes that are no repository of the project. */
@@ -129,6 +131,7 @@ export function knownPushes(pushes: readonly Push[], own: Own, copies: readonly 
       refs: new Set([...[...names].map((name) => `${HEADS}${name}`), ...writes.map(wholeOf), ...from]),
       ends: new Set([...names].flatMap(endsOf)),
       mains: new Set(all.flatMap((one) => [...one.mains])),
+      hasMain: same.length > 0 && same.every((copy) => branchesOf(copy.folder).mains.size > 0),
       letters: new Set([...DOTTED, '/', ...RARE.filter((letter) => written.includes(letter))]),
       // By a name of its own checkout it goes where the settings of the user say, and the line has that name.
       places: isOfTask && by !== undefined ? [] : placesTo(to ?? [], own),
@@ -218,6 +221,21 @@ export function areApart(pushes: readonly KnownPush[] | null): boolean {
     return writes.every((written) => !written.isTag && !isOfOthers(written, push))
   }
   return pushes !== null && pushes.length > 0 && pushes.every(isApart)
+}
+
+/**
+ * Whether a push from another repository than the checkout of its task, like from the backend that lies in its folder,
+ * surely takes only work of the task to the project: `own` onto the branch that the task has there too, `apart` onto any
+ * other on which nobody else works and from which nothing goes live. An agent writes the settings of such a repository, so
+ * where it goes and what is the main branch there the user's own copy has to say. `null`: Vecdo cannot tell.
+ */
+export function workOf(push: KnownPush, branch: string): 'own' | 'apart' | null {
+  const { to, writes, places, crosses, folders, more = [], hasMain } = push
+  const isOfProject = folders.length > 0 && places.length === 0 && crosses.length === 0
+  if (!isOfProject || to?.some(isAbsolute) !== false || more.length > 0 || !areApart([push])) return null
+  const names = writes?.map(({ name }) => name) ?? []
+  if (names.every((name) => name === branch) && (hasMain || isVecdos(branch))) return 'own'
+  return hasMain && !names.some(mayGoLive) ? 'apart' : null
 }
 
 /** A word that may be the name of a branch. */

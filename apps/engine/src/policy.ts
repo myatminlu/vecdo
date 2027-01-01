@@ -5534,6 +5534,11 @@ export const CHANGED_GIT = 'Run git with hooks or settings that the line changes
 export const UNREADABLE = 'Run a script that Vecdo cannot read first?'
 /** The question about a push of the branch of its task alone, to a server that the repository knew before. */
 export const OWN_PUSH = 'Push its own branch?'
+/** Such a push, and what "Always" allows of it. */
+export const PUSHES_OWN: Concern = {
+  ...{ category: 'push', title: OWN_PUSH, own: true },
+  rule: 'git push of its own branch',
+}
 /** The question about a push that reaches more than the branch of its task, or a server that Vecdo does not know. */
 export const PUSH_ELSEWHERE = 'Push to the server?'
 const PUSH_OVER = 'Push and overwrite what is on the server?'
@@ -11548,8 +11553,7 @@ const ofGit: Rule = (all, start) => {
       // and "Always" allows only this very command, not one to the same branch of another server.
       if (!targets || !toKnownRemote(named, options, settings, at))
         return { ...push(PUSH_ELSEWHERE), pushes: pushOf(rest, options, settings, at) }
-      if (current && targets.every((target) => target === current))
-        return { ...push(OWN_PUSH), own: true, rule: 'git push of its own branch' }
+      if (current && targets.every((target) => target === current)) return { ...PUSHES_OWN }
       return {
         ...push(PUSH_ELSEWHERE),
         rule: `git push to ${targets.join(' ')}`,
