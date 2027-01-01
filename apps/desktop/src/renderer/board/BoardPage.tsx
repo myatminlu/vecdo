@@ -9,7 +9,7 @@ import { recentProjects, type Task } from '../shell/plan.ts'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
 import styles from './BoardPage.module.css'
 import { Columns } from './Columns.tsx'
-import { type BoardGoal, type BoardView, boardOf, goalsOf, shownBy, viewOf } from './plan.ts'
+import { type BoardGoal, type BoardView, boardOf, type ColumnIs, goalsOf, shownBy, viewOf } from './plan.ts'
 import { TaskCard } from './TaskCard.tsx'
 import { type CardActions, useCards } from './useCards.tsx'
 import { setBoardView, useBoardView } from './view.ts'
@@ -93,6 +93,7 @@ export function BoardPage({
   onOpenStep,
   onPutAway,
   onNew,
+  covered,
   ...board
 }: BoardData &
   CardActions & {
@@ -101,6 +102,8 @@ export function BoardPage({
     left?: readonly BotLeft[] | undefined
     /** Starts a conversation, for who has none yet. */
     onNew: () => void
+    /** The columns that the chat of a task lies over. */
+    covered?: readonly ColumnIs[] | undefined
   }) {
   // For words like "2h" and "Goes on at 3:01 pm".
   useEveryMinute()
@@ -140,6 +143,7 @@ export function BoardPage({
         view={view}
         onView={setBoardView}
         onPutAway={onPutAway}
+        covered={covered}
         drawCard={(card, marked) => <TaskCard card={card} marked={marked} {...cards.factsOf(card)} />}
       />
       <FilteredOut

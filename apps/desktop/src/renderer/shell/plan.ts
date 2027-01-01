@@ -328,7 +328,7 @@ export function sidebarProjects(
   tasks: Task[],
   view: SidebarView = DEFAULT_VIEW,
   chats: Chat[] = [],
-  seeingChatId: string | null = null,
+  seeing: readonly string[] = [],
 ): SidebarProject[] {
   const shown = projects.filter(({ id }) => lets(view.projects, id))
   const byLead = membersByLead(tasks, chats)
@@ -349,7 +349,7 @@ export function sidebarProjects(
         .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt),
       members: new Map([...byLead].filter(([lead]) => own.some(({ workspace }) => workspace.id === lead))),
       count: own.length,
-      unread: own.filter(({ chat }) => isUnreadChat(chat, chat.id === seeingChatId)).length,
+      unread: own.filter(({ chat }) => isUnreadChat(chat, seeing.includes(chat.id))).length,
     }
   })
   // Filtered by account or model, `tasks` are only those that match, and a project that has none of them is left out.
@@ -453,13 +453,13 @@ export function canToggleRead(chat: ReadSide): boolean {
 /** Unread completed tasks, ordered by `view` (newest activity first by default), optionally only those of some projects. */
 export function unreadTasksOf(
   tasks: readonly Task[],
-  seeingChatId: string | null = null,
+  seeing: readonly string[] = [],
   projectIds: readonly string[] = [],
   view: Pick<SidebarView, 'sort' | 'reversed'> = DEFAULT_VIEW,
 ): Task[] {
   return tasks
     .filter(
-      ({ workspace, chat }) => lets(projectIds, workspace.projectId) && isUnreadChat(chat, chat.id === seeingChatId),
+      ({ workspace, chat }) => lets(projectIds, workspace.projectId) && isUnreadChat(chat, seeing.includes(chat.id)),
     )
     .toSorted(taskOrder(view))
 }

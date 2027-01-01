@@ -46,7 +46,7 @@ import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { useNames } from '../task/names.ts'
 import { sendingBlocks } from '../task/on-its-way.ts'
 import { Locator } from '../task/paths.ts'
-import { replyToOf, showLater, shownLater } from '../task/replies.ts'
+import { onShowLater, replyToOf, showLater, shownLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import type { SendsYes } from '../task/steps-card.ts'
 import { blocksAfter, knownOf, transcript } from '../task/transcript.ts'
@@ -84,8 +84,9 @@ const openLink = (url: string) => (bridge ? void bridge.open(url) : void window.
 const FOLLOW_PX = 48
 const LATEST_PX = 160
 
-/** How wide the page must be for the tasks beside the chat. */
+/** How wide the page must be for the tasks beside the chat, and beside it where the chat of a task came in as well. */
 const BESIDE_FROM = 760
+export const BESIDE_LEAST = 684
 
 /** How large its character is in the empty chat, and then on the message box. */
 const CHARACTER_PX = 112
@@ -106,6 +107,8 @@ interface PageProps {
   /** Whether the tasks show, and whether there is room for them beside the chat. Else they lie over the chat. */
   board: boolean
   room: boolean
+  /** From which width of the page there is. */
+  roomFrom?: number
   onRoom: (room: boolean) => void
   /** Shows the tasks or puts them away, `null` for as there is room. */
   onBoard?: (board: boolean | null) => void
@@ -141,7 +144,7 @@ interface PageProps {
  * for its question opens beside the chat, as in the chat of the task.
  */
 export function BotPage(props: PageProps) {
-  const { state, bot, board, room, onRoom, data, onOpenTask, onOpenProject, onSettings } = props
+  const { state, bot, board, room, roomFrom = BESIDE_FROM, onRoom, data, onOpenTask, onOpenProject, onSettings } = props
   const { pages = NO_PAGES, onPages, onBoard, whole = false, onWhole = () => {}, news = null } = props
   const { list = null, onOpenBoard, boardHas } = props
   const { client } = state
@@ -188,13 +191,13 @@ export function BotPage(props: PageProps) {
     if (!box) return
     const look = () => {
       setWide(box.clientWidth)
-      told.current(box.clientWidth >= BESIDE_FROM)
+      told.current(box.clientWidth >= roomFrom)
     }
     look()
     const watch = new ResizeObserver(look)
     watch.observe(box)
     return () => watch.disconnect()
-  }, [chatId])
+  }, [chatId, roomFrom])
   // The tabs are as wide as the panel of a task, and the user drags the same edge.
   const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
   const [resizing, setResizing] = useState(false)
@@ -524,9 +527,13 @@ function BotChat({
   // it is before what is read of it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat is there
   useEffect(() => {
-    const later = shownLater()
-    if (read.opened && later?.chatId === chatId && later.seq <= start)
-      void state.earlier(chatId, 'all', { seq: later.seq })
+    const look = () => {
+      const later = shownLater()
+      if (read.opened && later?.chatId === chatId && later.seq <= start)
+        void state.earlier(chatId, 'all', { seq: later.seq })
+    }
+    look()
+    return onShowLater(look)
   }, [chatId, read.opened])
   const answers = useAllKept()
   const happened = useWhileAway(client, bot, (workspaceId, at) =>
@@ -648,9 +655,7 @@ function BotChat({
   })
   /** Reads the chat back to a quoted message that is not read yet, which then shows. */
   const readQuote = useSteady((quote: Quote) => {
-    if (quote.chatId !== chatId || quote.seq > start) return
-    showLater(quote)
-    void state.earlier(chatId, 'all', { seq: quote.seq })
+    if (quote.chatId === chatId && quote.seq <= start) showLater(quote)
   })
   /** Sends the answers given in a card of what was left to the user, as one message with the id of the card. */
   const answerLeft = useSteady((words: string, id: string) => say(id, wordsOnly(words)))
@@ -824,6 +829,7 @@ function BotChat({
               text={text}
               onText={setText}
               draftKey={draftKey}
+              whose="Vecdo Bot"
               placeholder={
                 running
                   ? 'Tell it more while it works'

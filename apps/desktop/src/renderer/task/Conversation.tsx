@@ -129,7 +129,7 @@ import { copyOfPermission, PermissionAnswer } from './Permission.tsx'
 import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
-import { partOf, placeOf, quoteOfBlock, showLater, shownLater } from './replies.ts'
+import { onShowLater, partOf, placeOf, quoteOfBlock, showLater, shownLater } from './replies.ts'
 import { type SecretActions, SecretCard } from './Secret.tsx'
 import { SelectionReply } from './SelectionReply.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
@@ -467,6 +467,15 @@ export const Conversation = memo(function Conversation({
     const later = shownLater()
     if (later?.chatId === chatId && show(later)) showLater(null)
   }, [blocks, chatId])
+  // Also where it is on the screen already, beside the chat in which it is quoted.
+  useEffect(
+    () =>
+      onShowLater(() => {
+        const later = shownLater()
+        if (later?.chatId === now.current.chatId && show(later)) showLater(null)
+      }),
+    [show],
+  )
   const onReplyKey = onReplyTo ? reply : undefined
 
   return (

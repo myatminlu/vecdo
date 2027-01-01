@@ -56,6 +56,23 @@
   background: var(--line-card);
 }
 
+/* To whom these words go, while the chat of another task is on the screen too. */
+.writesTo {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.writesToName {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
 .toNumber {
   composes: code soft from "../type.module.css";
   display: grid;

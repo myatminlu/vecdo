@@ -1036,8 +1036,14 @@ test('a project that came with everything has the mark and the time of it, until
     const { holder } = await open(() =>
       createElement(app.Sidebar, {
         data: listsOf(undefined, data, tasks, sideOf(data, false)).sidebar,
-        ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
-        ...{ onRoute: () => {}, onMarkAllRead: () => {}, onAddProject: () => {}, onSearch: () => {} },
+        ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true, seeing: [] },
+        ...{
+          onRoute: () => {},
+          onOpenBeside: () => {},
+          onMarkAllRead: () => {},
+          onAddProject: () => {},
+          onSearch: () => {},
+        },
         ...{ onKeepIdea: () => {}, onHide: () => {}, taskActions: () => [], projectActions: () => [] },
         onShowProject: () => {},
       } as unknown as ComponentProps<typeof app.Sidebar>),

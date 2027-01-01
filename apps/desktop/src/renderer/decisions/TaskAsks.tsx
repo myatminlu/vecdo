@@ -20,6 +20,7 @@ import { markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
 import { isSecondHalf, useMeant } from '../parts/useMeant.ts'
 import { hiddenWords } from '../shell/hiding.ts'
 import { familyQuestions, type Member, membersOf } from '../shell/lead.ts'
+import { useIsOpen } from '../shell/open-task.ts'
 import type { Task } from '../shell/plan.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
 import type { Read } from '../state/feed.ts'
@@ -124,6 +125,7 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
   const { task, need, left, updatedAt } = entry
   const { workspace, chat } = task
   const section = useRef<HTMLElement>(null)
+  const isOpen = useIsOpen(workspace.id)
   const [changes, setChanges] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const refused = useProblemOf(chat, setProblem, onNote)
@@ -194,6 +196,7 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
             ref={name}
             type="button"
             className={styles.title}
+            aria-current={isOpen || undefined}
             title={[chat.title, project?.name, 'Open its chat'].filter(Boolean).join('\n')}
             onClick={() => onOpen(workspace.id)}
           >

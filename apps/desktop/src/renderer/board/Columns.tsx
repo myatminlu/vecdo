@@ -36,6 +36,8 @@ function outsideWords(beyond: readonly BoardCard[]): string {
   return `${tasks} more outside the filters${besides > 0 ? `, and ${besides} set aside` : ''}`
 }
 
+const NO_COLUMNS: readonly ColumnIs[] = []
+
 /** So many cards of a group show at first. */
 const FIRST = 6
 
@@ -55,15 +57,18 @@ export function Columns({
   onView,
   onPutAway,
   drawCard,
+  covered = NO_COLUMNS,
 }: {
   board: Board
   view: Pick<BoardView, 'folded' | 'beside'>
   onView: (change: Partial<BoardView>) => void
   onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
+  /** Those that the chat of a task lies over. They stay as they are, and nothing in them takes the keys. */
+  covered?: readonly ColumnIs[]
 }) {
   const { columns, needs, beyond, out } = board
-  const place = usePlace('board')
+  const place = usePlace('board', { beside: true })
   const fold = (is: ColumnIs) => {
     const next = view.folded.includes(is) ? view.folded.filter((one) => one !== is) : [...view.folded, is]
     // One always stays open, so the last one that is folded opens the others.
@@ -79,6 +84,7 @@ export function Columns({
       empty={(out + beyond.length > 0 ? NOTHING_HERE : NOTHING_IN)[column.is]}
       folded={view.folded.includes(column.is)}
       beside={view.beside === column.is}
+      covered={covered.includes(column.is)}
       onFold={() => fold(column.is)}
       onPutAway={onPutAway}
       drawCard={drawCard}
@@ -89,7 +95,12 @@ export function Columns({
     <div className={styles.columns} {...place} onKeyDown={onCardKeys}>
       {first && draw(first)}
       {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for a form, and these choose what stands beside "Needs you" */}
-      <div className={styles.tabs} role="group" aria-label="The column beside “Needs you”">
+      <div
+        className={styles.tabs}
+        role="group"
+        aria-label="The column beside “Needs you”"
+        inert={others.every(({ is }) => covered.includes(is))}
+      >
         {others.map(({ is, name, count }) => (
           <button
             key={is}
@@ -114,6 +125,7 @@ function Column({
   empty,
   folded,
   beside,
+  covered,
   onFold,
   onPutAway,
   drawCard,
@@ -126,6 +138,7 @@ function Column({
   folded: boolean
   /** In a narrow window it is the one that stands beside "Needs you". */
   beside: boolean
+  covered: boolean
   onFold: () => void
   onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
@@ -156,6 +169,7 @@ function Column({
       data-folded={folded ? '' : undefined}
       data-beside={beside ? '' : undefined}
       aria-label={name}
+      inert={covered}
     >
       <div className={styles.head}>
         <h2 className={styles.heading}>

@@ -150,7 +150,14 @@ async function sidebar(tasks: Task[], { led = [] as string[] } = {}) {
   const holder = await draw(
     createElement(app.Sidebar, {
       data: { ...NO_DATA, projects: [shop], chats: tasks.map(({ chat }) => chat), bot },
-      ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true, onRoute: route, onPutAway: putAway },
+      ...{
+        tasks,
+        route: { kind: 'new', projectId: null },
+        macOS: true,
+        onRoute: route,
+        onOpenBeside: () => {},
+        onPutAway: putAway,
+      },
       ...{ onAddProject: nothing, onSearch: nothing, onKeepIdea: nothing, onHide: nothing, onShowProject: nothing },
       ...{ taskActions: () => [], projectActions: () => [] },
     }),

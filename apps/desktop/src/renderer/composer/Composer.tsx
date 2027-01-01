@@ -41,6 +41,7 @@ import { AccountTile, Icon, KeyMark, PauseMark, Tile } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { keysOf, shortcutOf } from '../shell/shortcuts.ts'
+import { TwoChats } from '../shell/two-chats.ts'
 import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
 import { useDictate } from '../voice/Dictate.tsx'
@@ -239,6 +240,8 @@ export interface ComposerProps {
    */
   draftKey?: string
   placeholder: string
+  /** Whose chat this is, like the title of a task. It says so while another chat is on the screen too. */
+  whose?: string
   /** The account of the next message, `null` while none can be chosen. */
   account: Account | null
   /** Opens Accounts when there is no usable account for a new conversation. */
@@ -323,6 +326,7 @@ export function Composer({
   onText,
   draftKey,
   placeholder,
+  whose,
   account,
   onOpenAccounts,
   model,
@@ -352,6 +356,7 @@ export function Composer({
   const section = useRef<HTMLElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
   const openPreview = useContext(OpenPreview)
+  const writesTo = useContext(TwoChats) ? whose : undefined
   /** The chip whose menu is open, and the file of the message that the viewer shows. */
   const [chipMenu, setChipMenu] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
   const chipAnchor = useRef<HTMLElement | null>(null)
@@ -829,7 +834,7 @@ export function Composer({
     <section
       ref={section}
       className={dropping ? `${styles.composer} ${styles.dropping}` : styles.composer}
-      aria-label="Message"
+      aria-label={writesTo ? `Message to ${writesTo}` : 'Message'}
       data-takes-files={chips ? '' : undefined}
       {...keepsKeys}
       onDragOver={(event) => {
@@ -902,6 +907,11 @@ export function Composer({
         </div>
       )}
       <ChipPeek hidden={chipMenu !== null} className={styles.input}>
+        {writesTo && !to && (
+          <p className={styles.writesTo} title={writesTo}>
+            To <b className={styles.writesToName}>{writesTo}</b>
+          </p>
+        )}
         {to && (
           <button
             type="button"

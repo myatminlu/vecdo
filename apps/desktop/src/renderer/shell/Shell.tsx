@@ -166,6 +166,7 @@ import {
   withoutTabs,
   withTab,
 } from './plan.ts'
+import { useReads } from './reads.ts'
 import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
@@ -379,6 +380,7 @@ export function Shell({
 
   /** The task on the screen, whose browser the user may see in its panel. */
   const shownTask = route.kind === 'task' ? route.workspaceId : null
+  const openTasks = useSame(shownTask ? [shownTask] : [])
 
   // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
   const browsing = data.workspaces
@@ -520,19 +522,6 @@ export function Shell({
   const shown = project ? (task?.workspace.id ?? activePending?.workspaceId ?? draft?.id ?? null) : null
   /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
   const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
-  // What comes into the chat shown while the window is in front is seen. The engine keeps that, for every app, and the
-  // tab of a chat shows a dot for what the user has not seen yet. When the user manually marks the open chat unread,
-  // hold auto-read until they navigate, explicitly re-open it, or new activity arrives.
-  const [keptUnread, setKeptUnread] = useState<{ chatId: string; seq: number } | null>(null)
-  const currentChatRef = useRef<{ id: string; lastSeq: number } | null>(null)
-  currentChatRef.current = task ? { id: task.chat.id, lastSeq: task.chat.lastSeq } : null
-  useEffect(() => {
-    if (!keptUnread) return
-    if (task?.chat.id !== keptUnread.chatId || task.chat.lastSeq !== keptUnread.seq) setKeptUnread(null)
-  }, [keptUnread, task?.chat.id, task?.chat.lastSeq])
-  const keptOpenUnread =
-    keptUnread !== null && task?.chat.id === keptUnread.chatId && task.chat.lastSeq === keptUnread.seq
-
   const front = useInFront()
   const { bot } = everything
   /** The chat of Vecdo Bot, while its page shows. */
@@ -554,53 +543,17 @@ export function Shell({
   )
   /** The chat on the screen lies under its panel now, so that nothing in it is seen. */
   const covered = wholeNow || (botTabs && !room)
-  const seeing = !front || covered ? null : (botChat ?? (task && !keptOpenUnread ? task.chat : null))
-  const seeingId = seeing?.id ?? null
-  const seeingLast = seeing?.lastSeq ?? 0
-  const seeingRead = seeing?.readSeq
-  useEffect(() => {
-    if (seeingId === null || seeingRead === undefined || seeingLast <= seeingRead) return
-    // An engine of an older version does not know it, and the next change tries again.
-    client.request('chat.read', { id: seeingId, seq: seeingLast }).catch(() => {})
-  }, [client, seeingId, seeingLast, seeingRead])
-
-  const markRead = (target: Chat) => {
-    setKeptUnread((now) => (now?.chatId === target.id ? null : now))
-    void client
-      .request('chat.read', { id: target.id, seq: Number.MAX_SAFE_INTEGER })
-      .catch((error: unknown) => setProblem(messageOf(error)))
-  }
-  const markUnread = (target: Chat) => {
-    const live = currentChatRef.current
-    const onCurrent = live?.id === target.id
-    if (onCurrent) setKeptUnread({ chatId: target.id, seq: live.lastSeq })
-    void client
-      .request('chat.unread', { id: target.id })
-      .then((updated) => {
-        if (currentChatRef.current?.id === updated.id) {
-          setKeptUnread((now) => (now?.chatId === updated.id ? { chatId: updated.id, seq: updated.lastSeq } : now))
-        }
-      })
-      .catch((error: unknown) => {
-        if (onCurrent) setKeptUnread((now) => (now?.chatId === target.id ? null : now))
-        setProblem(messageOf(error))
-      })
-  }
-  const markAllRead = (targets: readonly Task[]) => {
-    if (targets.length === 0) return
-    const ids = new Set(targets.map(({ chat }) => chat.id))
-    setKeptUnread((now) => (now && ids.has(now.chatId) ? null : now))
-    void Promise.allSettled(
-      targets.map(({ chat }) => client.request('chat.read', { id: chat.id, seq: Number.MAX_SAFE_INTEGER })),
-    ).then((results) => {
-      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-      if (failed) setProblem(messageOf(failed.reason))
-    })
-  }
+  const onPage = task?.chat ?? botChat
+  const reads = useReads({
+    client,
+    shown: onPage ? [{ chat: onPage, seen: front && !covered }] : [],
+    onProblem: setProblem,
+  })
+  const { seeing, markRead, markUnread, markAllRead } = reads
   // Only of what the lists show, so that "Mark all read" never says more than the user sees.
   const activeUnread = unreadTasksOf(
     realTasks.filter((task) => task.workspace.archivedAt === null && !isAway(task)),
-    seeingId,
+    seeing,
   )
   // Tasks that leave the sidebar leave the tabs, and are not chosen any more. Of the one that is shown, the page of its
   // project shows where it went. The route is read when the engine has answered, which may be a while after the menu was
@@ -642,7 +595,7 @@ export function Shell({
     projects: data.projects,
     tasks,
     unreadTasks: activeUnread,
-    seeingChatId: seeingId,
+    seeing,
     onMarkRead: markRead,
     onMarkUnread: markUnread,
     onMarkAllRead: markAllRead,
@@ -652,7 +605,7 @@ export function Shell({
     onDelete: (one) => many.askDelete(one, ownOf([one], choosing)),
     onProjectGone: projectGone,
     onCleanUp: (projectId) => setCleaningUp({ projectId }),
-    openId: shownTask,
+    openIds: openTasks,
     onOpen: (workspaceId) => go({ kind: 'task', workspaceId }),
   })
   /** The tasks that Vecdo Bot leads. */
@@ -735,7 +688,7 @@ export function Shell({
     onTaskGone: taskGone,
     onNote: setNote,
     onProblem: setProblem,
-    openId: shownTask,
+    openIds: openTasks,
     onOpen: (workspaceId) => go({ kind: 'task', workspaceId }),
   })
   const rowsOfTask = (item: Task) => [...pausing.taskRows(item), ...bots.taskRows(item), ...manage.taskRows(item)]
@@ -913,7 +866,7 @@ export function Shell({
     if (next.kind === 'settings' && route.kind !== 'settings') setBeforeSettings(route)
     setRoute(next)
     if (next.kind === 'task') {
-      if (next.workspaceId === task?.workspace.id && keptUnread?.chatId === task.chat.id) setKeptUnread(null)
+      if (task && next.workspaceId === task.workspace.id) reads.openedAgain(task.chat.id)
       setTabs((open) => withTab(open, next.workspaceId))
     }
   }
@@ -1200,7 +1153,7 @@ export function Shell({
     const account = turn ? data.allAccounts.find(({ id: other }) => other === turn.accountId) : undefined
     // Pixel V in the colour of the agent of the last turn, like in the sidebar.
     const colour = account ? accountColour(account) : 'var(--status-running)'
-    const mark = tabMark(open.chat, colour, seeing?.id === open.chat.id)
+    const mark = tabMark(open.chat, colour, seeing.includes(open.chat.id))
     return [{ id, title: open.chat.title, account: account ?? null, mark }]
   })
   /** What the chat under the panel has that the user has not seen, on Back to the chat, while the panel is over it. */
@@ -1430,9 +1383,10 @@ export function Shell({
                     tasks={lists.tasks}
                     route={route}
                     macOS={mac}
-                    seeingChatId={seeingId}
+                    seeing={seeing}
                     onMarkAllRead={onMarkAllRead}
                     onRoute={onRoute}
+                    onOpenBeside={onOpenTask}
                     onAddProject={onAddProject}
                     onSearch={onSearch}
                     onKeepIdea={onKeepIdea}

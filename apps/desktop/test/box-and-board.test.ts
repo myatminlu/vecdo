@@ -356,13 +356,14 @@ test('its tasks are chosen with the same boxes as in the list below, and each of
   await press('Select all 2', bar() ?? undefined)
   expect(ticked()[1]?.toSorted()).toEqual(['Icons', 'Sign-in'])
 
-  // What stands beside a row is for what it was, and so is a plain click, while some are chosen.
+  // What stands beside a row is for what it was, while some are chosen. A plain press on the row itself chooses too: its
+  // chat would come in over the others that are chosen.
   await press('Take Letters out of the Decision Box')
   expect(box()).toEqual({ count: '3', tasks: ['Footer', 'Prices', 'Sign-in'] })
   await click(rowIn(decisionBox(), 'Prices'))
   await settle()
-  expect(holder.querySelector('header')?.textContent).toContain('Prices')
-  expect(ticked()[0]).toEqual(['Footer', 'Prices', 'Sign-in'])
+  expect(holder.querySelector('section[aria-label="Message"] [data-chat]')).toBeNull()
+  expect(ticked()[0]).toEqual(['Footer', 'Sign-in'])
 })
 
 /** The same numbers for the same seed, so that a world that fails can be looked at again. */

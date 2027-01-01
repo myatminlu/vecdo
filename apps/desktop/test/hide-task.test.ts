@@ -116,9 +116,9 @@ async function windowWith(tasks: Task[], { losses = {}, refuses = {} }: Engine =
   let manage: Manage | null = null
   const of = {
     ...{ client, projects: [project('shop', 'ဆိုင်'), project('app', 'mobile-app', 5)], tasks, unreadTasks: [] },
-    ...{ seeingChatId: null, onMarkRead: () => {}, onMarkUnread: () => {}, onMarkAllRead: () => {} },
+    ...{ seeing: [], onMarkRead: () => {}, onMarkUnread: () => {}, onMarkAllRead: () => {} },
     ...{ onProblem: (problem: string) => problems.push(problem), onTaskGone: gone, onProjectGone: () => {} },
-    ...{ onCleanUp: () => {}, onDelete: vi.fn(), openId: open?.workspace.id ?? null, onOpen: opened },
+    ...{ onCleanUp: () => {}, onDelete: vi.fn(), openIds: open ? [open.workspace.id] : [], onOpen: opened },
   }
   const hand = (now: Manage) => {
     manage = now

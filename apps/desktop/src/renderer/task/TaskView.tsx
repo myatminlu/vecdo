@@ -13,6 +13,7 @@ import {
   type CSSProperties,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -58,7 +59,7 @@ import {
 } from '../panel/tools.ts'
 import { useWidthOf, useWindowWidth } from '../panel/width.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { isInFront } from '../parts/pane.ts'
+import { isInFront, type Pane } from '../parts/pane.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
@@ -69,6 +70,7 @@ import { PermissionChip } from '../permission/FullPermission.tsx'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
+import { TwoChats } from '../shell/two-chats.ts'
 import { useAnswered } from '../state/answered.ts'
 import { type EngineData, type EngineState, useChat, useLines } from '../state/engine-state.ts'
 import { MESSAGES, NOT_READ, type Shows } from '../state/feed.ts'
@@ -161,6 +163,13 @@ export function taskChoice(task: Task, data: EngineData, picked: Picked | null):
   return activeChoice(picked, data.accounts, fallback) ?? (running ? fallback() : null)
 }
 
+/** Where the chat shows when it is opened once more: what the task asks, or a message that another chat quoted. */
+export interface Nudge {
+  /** Another number for each time. */
+  n: number
+  to: 'question' | 'message'
+}
+
 /** Screen 1: the open tasks as tabs, the chat of one, and its decision and composer at the bottom. */
 export function TaskView({
   state,
@@ -185,6 +194,8 @@ export function TaskView({
   tasksOfBot = false,
   handOver,
   onNote,
+  pane = 'page',
+  nudge = null,
 }: {
   state: EngineState
   data: EngineData
@@ -206,8 +217,11 @@ export function TaskView({
   pages: TaskPages
   onPages: (change: (pages: TaskPages) => TaskPages) => void
   mac: boolean
-  /** Shows another task, like one of the tasks of this main chat, or the main chat of this task. */
-  onOpenTask: (workspaceId: string) => void
+  /**
+   * Shows another task, like one of the tasks of this main chat, or the main chat of this task. `quoted`: for a message of
+   * it that is quoted here (`showLater`).
+   */
+  onOpenTask: (workspaceId: string, quoted?: boolean) => void
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill: (name: string) => void
   /** Goes on with this task after the user paused it, with what it waited for. */
@@ -222,9 +236,14 @@ export function TaskView({
   handOver?: ((task: Task) => MenuRow | undefined) | undefined
   /** Says something over all pages, like what became of an answer here once the user is elsewhere. */
   onNote?: (note: string) => void
+  /** Whether it is the page, or the chat that came in beside one. */
+  pane?: Pane
+  nudge?: Nudge | null
 }) {
   const { client } = state
   const { chat } = task
+  /** The chat of another task is on the screen too. */
+  const twoChats = useContext(TwoChats)
   const mentioned = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
   // Its newest part, and what is before that once the user scrolls up.
   const read = useChat(state, chat.id)
@@ -477,11 +496,22 @@ export function TaskView({
     const later = shownLater()
     if (read.opened && later?.chatId === chat.id && later.seq <= start) void readBackTo(later)
   }, [chat.id, read.opened])
+  // Opened for what it asks, or once more while it is on the screen: there the user sees at once what they came for.
+  const nudged = useRef<Nudge | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for each time, when the chat is there
+  useEffect(() => {
+    if (!nudge || !read.opened || nudged.current === nudge) return
+    nudged.current = nudge
+    const later = shownLater()
+    if (nudge.to === 'question') showQuestion()
+    else if (later?.chatId === chat.id && later.seq <= start) void readBackTo(later)
+  }, [nudge, chat.id, read.opened])
 
-  // A main chat shows its tasks in the panel, once by itself; after that the user decides.
+  // A main chat shows its tasks in the panel, once by itself; after that the user decides. Not in one that came in beside
+  // the page: there is the chat that they opened first.
   // biome-ignore lint/correctness/useExhaustiveDependencies: when it becomes a main chat, or another one is shown
   useEffect(() => {
-    if (members.length === 0) return
+    if (members.length === 0 || pane !== 'page') return
     const shownKey = 'vecdo.tasksShown'
     const shown: unknown = JSON.parse(localStorage.getItem(shownKey) ?? '[]')
     const ids = Array.isArray(shown) ? shown.filter((id): id is string => typeof id === 'string') : []
@@ -787,7 +817,7 @@ export function TaskView({
       if (shownLater()?.seq !== quote.seq) return
     }
     if (from.id === chat.id) return showLater(null)
-    onOpenTask(from.workspaceId)
+    onOpenTask(from.workspaceId, true)
   })
 
   /** Shows what the user wrote in the chat of Vecdo Bot, which that passed on to this task. */
@@ -943,7 +973,7 @@ export function TaskView({
     else await say(CONTINUE)
   }
   // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
-  const openTask = useSteady(onOpenTask)
+  const openTask = useSteady((workspaceId: string) => onOpenTask(workspaceId))
   const openSkill = useSteady(onOpenSkill)
   /** The user goes to answer the question of a line: a folded card opens. */
   const goToQuestion = useSteady((order: number) => {
@@ -953,6 +983,17 @@ export function TaskView({
   const followNoMore = useCallback(() => {
     following.current = false
   }, [])
+  /** Shows what waits for the user here: the card of a question, else what the last answer asks, from its beginning. */
+  function showQuestion() {
+    setShownFile(null)
+    if (decision) return goToQuestion(0)
+    requestAnimationFrame(() => {
+      const card = [...(scroller.current?.querySelectorAll<HTMLElement>('[data-left]') ?? [])].at(-1)
+      if (!card) return
+      followNoMore()
+      card.scrollIntoView?.({ block: 'start' })
+    })
+  }
 
   // An archived task has no folder to look into until it is restored.
   const panelOpen = panel.open && task.workspace.archivedAt === null
@@ -1238,6 +1279,7 @@ export function TaskView({
                       text={text}
                       onText={setText}
                       draftKey={draftKey}
+                      whose={chat.title}
                       placeholder={
                         toMember
                           ? `Tell task ${toMember.number} what to do`
@@ -1271,7 +1313,7 @@ export function TaskView({
                       to={
                         members.length > 0
                           ? {
-                              label: toMember ? toMember.task.chat.title : 'Main chat',
+                              label: toMember?.task.chat.title ?? (twoChats ? chat.title : 'Main chat'),
                               number: toMember?.number ?? null,
                               onChoose: (anchor) => {
                                 toAnchor.current = anchor
@@ -1413,7 +1455,7 @@ export function TaskView({
                           }),
                         ]}
                         doing={doingOf(members, lines)}
-                        onOpen={onOpenTask}
+                        onOpen={openTask}
                         onMessage={(member) => {
                           chooseTo(member.task.workspace.id)
                           inSight(() => toBox(false))

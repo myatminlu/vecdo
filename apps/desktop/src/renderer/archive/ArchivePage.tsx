@@ -130,7 +130,10 @@ export const ArchivePage = memo(function ArchivePage({
   const found = foundPutAway(inFilters, ALL_PUT_AWAY, looked.words, nameOf)
   // "Select all" is about all that was found, and draws the rest of it first.
   const ids = useSame(found.map(({ task }) => task.workspace.id))
-  const place = usePlace('archive', { ids, draw: () => setMost((now) => Math.max(now, ids.length)) })
+  const place = usePlace('archive', {
+    whole: { ids, draw: () => setMost((now) => Math.max(now, ids.length)) },
+    beside: true,
+  })
   const away = hiddenProjectsOf(projects, view, looked.words)
   const clear = () => look({ ...ALL_PUT_AWAY, words: '' })
   const colourOf = ({ chat }: Task) => {
