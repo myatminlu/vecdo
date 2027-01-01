@@ -1,13 +1,10 @@
 import { NativeTabs } from 'expo-router/native-tabs'
 import { useWorld } from '@/data/source'
 import { countsOf } from '@/data/views'
-import { BURMESE } from '@/look/letters'
 import { useLook } from '@/look/look'
-import { useLanguage, useWords } from '@/words'
+import { useWords } from '@/words'
 
 const ANDROID = process.env.EXPO_OS === 'android'
-/** As an iPhone writes the names below the icons itself. It takes the letters of the app only for a font that is named. */
-const OWN = { fontFamily: 'System', fontSize: 10, fontWeight: '500' } as const
 
 /**
  * The four main pages in the bar of the system: Liquid Glass on the iPhone, Material 3 on Android. The bot has no place in
@@ -16,19 +13,17 @@ const OWN = { fontFamily: 'System', fontSize: 10, fontWeight: '500' } as const
 export default function Tabs() {
   const look = useLook()
   const { tabs } = useWords()
-  const isBurmese = useLanguage()[0] === 'my'
   const { turn } = countsOf(useWorld().tasks, Date.now())
   return (
     <NativeTabs
       minimizeBehavior="never"
       tintColor={look.text}
       badgeBackgroundColor={look.ember}
-      labelStyle={!ANDROID && isBurmese ? OWN : undefined}
       {...(ANDROID && {
         ...{ backgroundColor: look.card, indicatorColor: look.chosen, rippleColor: look.line },
         iconColor: { default: look.soft, selected: look.text },
         labelStyle: {
-          default: { color: look.soft, ...(isBurmese && { fontFamily: BURMESE }) },
+          default: { color: look.soft },
           selected: { color: look.text },
         },
         ...{ badgeTextColor: look.onEmber, labelVisibilityMode: 'labeled' as const },

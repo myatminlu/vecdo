@@ -35,7 +35,7 @@ export const my: Words = {
   later: 'နောက်မှ',
   back: 'ပြန်သွားမယ်',
   demo: 'Demo',
-  nothingHere: 'ဘာမှ မရှိသေးဘူး',
+  nothingHere: 'ဘာမှ မရှိဘူး',
   project: 'Project',
   more: (n) => `နောက်ထပ် ${n} ခု`,
   isNew: 'အသစ်',
@@ -75,7 +75,7 @@ export const my: Words = {
   stop: {
     button: 'အကုန် ရပ်မယ်',
     ask: (n) =>
-      n === 0 ? 'Vecdo Bot ရပ်သွားမယ်။ စာပြန်ရေးမှ ဆက်လုပ်မယ်။' : `Vecdo Bot နဲ့ task ${n} ခု ရပ်သွားမယ်။ တစ်ခုချင်းစီကို ဆက်ခိုင်းမှ ပြန်စမယ်။`,
+      n === 0 ? 'Vecdo Bot ရပ်သွားမယ်။ သင် စာရေးမှ ပြန်စမယ်။' : `Vecdo Bot နဲ့ task ${n} ခု ရပ်သွားမယ်။ တစ်ခုချင်းစီကို ဆက်ခိုင်းမှ ပြန်စမယ်။`,
   },
 
   mac: {
@@ -119,7 +119,7 @@ export const my: Words = {
   },
 
   ideas: {
-    title: 'Idea တွေ',
+    title: 'Idea',
     empty: 'မမေ့ခင် ရေးထားပါ။ Task အဖြစ် မစမချင်း agent တွေ မမြင်ရဘူး။',
     waits: 'Mac ကို စောင့်နေတယ်',
     away: 'Mac နဲ့ ချိတ်လို့ မရသေးဘူး။ ရေးထားတာတွေကို ဒီဖုန်းထဲ သိမ်းထားပြီး ချိတ်မိတာနဲ့ Mac ဆီ အလိုလို ပို့ပေးမယ်။',
@@ -148,7 +148,7 @@ export const my: Words = {
     stoppedWhy: 'လုပ်ထားသမျှ မပျောက်ဘူး',
     quick: ['ဘာကျန်သေးလဲ', 'Test ထပ် run ပေး', 'ပုံ ပြပေး'],
     files: (n) => `ဖိုင် ${n} ခု`,
-    openMac: 'Code နဲ့ ပြောင်းထားတာတွေကို Mac မှာ ကြည့်လို့ရတယ်',
+    openMac: 'Code ကို Mac မှာ ကြည့်လို့ရတယ်',
     read: 'Agent ဖတ်ပြီးပြီ',
     sent: 'ပို့ပြီးပြီ',
     minutes: (n) => `${n} မိနစ်`,
@@ -166,7 +166,7 @@ export const my: Words = {
     isFirst: 'Mac မှာ ထိပ်ဆုံး ရောက်နေပြီ',
     dont: 'Merge မလုပ်နဲ့',
     askBot: 'Bot ကို မေးမယ်',
-    goes: (n) => `${n} စက္ကန့်အတွင်း ပို့မယ်`,
+    goes: (n) => `${n} စက္ကန့်နေရင် ပို့မယ်`,
     none: 'ဖြေစရာ မရှိတော့ဘူး',
     noneWhy: (n) => (n === 0 ? 'သင် လုပ်ပေးစရာ ဘာမှ မရှိတော့ဘူး' : `Task ${n} ခု လုပ်နေတယ်`),
     checks: (ok, all) => `Check ${ok}/${all} အောင်တယ်`,
