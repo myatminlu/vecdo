@@ -10,15 +10,13 @@ import UIKit
 enum Letters {
   private static let made = NSCache<NSString, UIFont>()
 
+  /// None of it is taken back: when the app loads anew, an old module may end after the next one has begun.
   static func begin() {
     // React Native asks here for the font of the system, also for the names in the bars.
     RCTSetDefaultFontHandler { size, weight in system(size, weight ?? "regular") }
     ViewModifierRegistry.register("letters") { params, appContext, _ in
       try LettersModifier(from: params, appContext: appContext)
     }
-  }
-  static func end() {
-    ViewModifierRegistry.unregister("letters")
   }
 
   static func with(_ system: UIFont, bold: Bool) -> UIFont {

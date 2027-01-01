@@ -6,6 +6,7 @@ import { Closed, useLock } from '@/lock/lock'
 import { LookGiver } from '@/look/giver'
 import { useLook } from '@/look/look'
 import { Doll } from '@/parts/doll'
+import { HAS_GLASS } from '@/parts/glass'
 import { NO_TITLE, useChatLook, useStackLook } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
@@ -36,8 +37,9 @@ function Pages() {
   const form = IOS && {
     ...{ headerTransparent: false, headerStyle: { backgroundColor: list }, contentStyle: { backgroundColor: list } },
   }
-  // The glass of a sheet lets a bright picture behind it through, and the words on it would not be read there.
-  const sheet = IOS ? { ...SHEET, contentStyle: { backgroundColor: `${card}99` } } : SHEET
+  // The glass of a sheet lets a bright picture behind it through, and the words on it would not be read there. Before iOS
+  // 26 a sheet has no glass, and without a ground of its own all of the page behind it would be seen.
+  const sheet = IOS ? { ...SHEET, contentStyle: { backgroundColor: HAS_GLASS ? `${card}99` : card } } : SHEET
   // A page with a list of things has the large title of the iPhone.
   const large = IOS && { headerLargeTitleEnabled: true }
   return (

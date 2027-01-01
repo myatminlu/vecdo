@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { BAR, type BarIcon } from '@/look/bar-icons'
 import { fontOf, isTall, lineOf, whole } from '@/look/letters'
 import { type Look, useLook } from '@/look/look'
+import { HAS_GLASS } from './glass'
 import { Host } from './host'
 import { named, picked } from './named'
 import { switched } from './switched'
@@ -121,7 +122,7 @@ export function heading(text: string, look: Look): ReactElement {
   }
   return (
     <FieldGroup.SectionHeader key="heading">
-      <Text textStyle={ANDROID ? drawn : undefined} modifiers={written(text, 'headline')}>
+      <Text textStyle={ANDROID ? drawn : undefined} modifiers={written(text, HAS_GLASS ? 'headline' : 'footnote')}>
         {text}
       </Text>
     </FieldGroup.SectionHeader>
