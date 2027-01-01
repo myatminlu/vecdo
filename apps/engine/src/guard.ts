@@ -674,7 +674,9 @@ function keysInAgent(home: string): string[] {
 
 /**
  * The rules of a profile that keep files with secrets from being read. The keys of ssh only those that an agent holds,
- * the user's or that of Vecdo, since git and ssh would read the others; their public halves stay open.
+ * the user's or that of Vecdo, since git and ssh would read the others; their public halves stay open. Of such a key only
+ * what is in the file is closed, and not that it is there: ssh passes over a key that is named to it, as with `-i`, when
+ * it cannot look at its file, and then asks no agent for it either.
  */
 function closedSecrets(home = homedir()): string {
   // Not the real path of what lies in the container of another app, like Safari's: looking there may ask the user.
@@ -697,7 +699,9 @@ function closedSecrets(home = homedir()): string {
   const held = [...keysInAgent(home), ...(sshAgent.own()?.files ?? [])]
   const keys = [...new Set(held.flatMap((key) => [key, real(key)]))]
   if (keys.length > 0)
-    rules.push(`(deny file-read* ${keys.map((key) => `(literal ${JSON.stringify(key)})`).join(' ')})`)
+    rules.push(
+      `(deny file-read-data file-read-xattr ${keys.map((key) => `(literal ${JSON.stringify(key)})`).join(' ')})`,
+    )
   return rules.join('\n')
 }
 

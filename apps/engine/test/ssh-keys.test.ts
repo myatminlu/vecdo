@@ -273,10 +273,15 @@ function guarded(folder: string, keys: SshKeys, command: string[], open: string[
 mac('the guard closes the file of a key that the agent of Vecdo holds, and gives its commands that agent', async () => {
   const { folder, key } = home(['github', 'locked+'])
   const keys = await held(folder)
+  // What is in it, also where the system keeps that beside the file. That it is there ssh has to see.
   const closes = (profile: string, file: string) =>
     profile
       .split('\n')
-      .some((rule) => rule.startsWith('(deny file-read* ') && rule.includes(`(literal ${JSON.stringify(file)})`))
+      .some(
+        (rule) =>
+          rule.startsWith('(deny file-read-data file-read-xattr ') &&
+          rule.includes(`(literal ${JSON.stringify(file)})`),
+      )
   const [, , profile = '', ...rest] = guarded(folder, keys, ['/usr/bin/true'])
   expect(closes(profile, key('github'))).toBe(true)
   expect(closes(profile, key('github.pub'))).toBe(false)
@@ -295,9 +300,27 @@ mac('in the guard a key without a passphrase cannot be read, and still signs', a
   const keys = await held(folder)
   const inGuard = (...command: string[]) => run(guarded(folder, keys, command))
   expect((await inGuard('/bin/cat', key('github.pub'))).code).toBe(0)
-  const read = await inGuard('/bin/cat', key('github'))
-  expect(read.code).not.toBe(0)
-  expect(read.said).not.toContain('PRIVATE KEY')
+  const task = temporaryFolder()
+  const inTask = (line: string) =>
+    run(guarded(folder, keys, ['/bin/sh', '-c', `cd "$1" && ${line}`, 'sh', task, key('github')], [task]))
+  // Itself, as a copy, as a clone, and by another name.
+  for (const line of [
+    'cat "$2"',
+    'cp "$2" copy && cat copy',
+    'cp -c "$2" clone && cat clone',
+    'ln "$2" hard && cat hard',
+    'ln -s "$2" soft && cat soft',
+    'mv "$2" moved && cat moved',
+  ]) {
+    const read = await inTask(line)
+    expect(read.code, line).not.toBe(0)
+    expect(read.said, line).not.toContain('PRIVATE KEY')
+  }
+  // The control: its public half is copied, cloned and linked there, and that the key is there can be seen, as ssh has to.
+  expect(
+    (await inTask('cp "$2.pub" copy && cp -c "$2.pub" clone && ln -s "$2.pub" link && cat copy clone link')).code,
+  ).toBe(0)
+  expect((await inTask('stat "$2"')).code).toBe(0)
   const signed = await inGuard('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key('github.pub'), '-n', 'test')
   expect(signed.said).toContain('-----BEGIN SSH SIGNATURE-----')
   // The agent itself, behind the socket of the guard, is not reached: there a key could be added or taken away.
