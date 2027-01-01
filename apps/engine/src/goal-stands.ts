@@ -13,6 +13,7 @@ import {
 } from '@vecdo/protocol'
 import type { GoalsKnown } from './bot-goals.ts'
 import { LONGEST_MS, type Wait, type WaitFor } from './bot-waits.ts'
+import { same } from './letters.ts'
 import type { KnownPull, KnownStep, Store } from './store.ts'
 import { inLine, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
 import { endOf, isOver, nameOf } from './vecdo-bot-pulls.ts'
@@ -666,8 +667,6 @@ export function cameWords({ for: waited, since }: Wait, what: string, now: numbe
   const it = 'release' in waited ? 'the next release' : `#${waited.pull}`
   return `Has waited a month for ${it} of ${inLine(waited.repo, NAME)}`
 }
-
-const same = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase()
 
 /** What the user has to do, as one phrase with what it is about, for who does not know `stands`. */
 const inWords = ({ is, what, detail }: StepStands): string =>

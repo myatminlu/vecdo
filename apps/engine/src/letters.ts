@@ -109,6 +109,18 @@ export function withDigits(text: string): string {
   return said
 }
 
+/**
+ * A text with its letters in the one order that Unicode has for them, for who compares two. A keyboard for Burmese writes
+ * the two marks of "့်" the other way round than dictation and an agent do, and everybody reads the same word.
+ */
+export const inOneForm = (text: string): string => text.normalize('NFC')
+
+/** Letters and digits alone, so that a quote is found also with other spaces, quotation marks or capitals. */
+export const plainly = (text: string): string => inOneForm(text.toLowerCase().replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, ''))
+
+/** What is the same of two texts that differ only in their spaces and capitals. */
+export const same = (text: string): string => inOneForm(text.replace(/\s+/g, ' ').trim().toLowerCase())
+
 /** Every place where a text has another one. */
 export function* placesWith(text: string, what: string): Generator<number> {
   if (what === '') return

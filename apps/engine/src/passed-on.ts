@@ -1,4 +1,5 @@
 import { type PassedOn, type Turn, wordsSubject } from '@vecdo/protocol'
+import { same } from './letters.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -33,8 +34,6 @@ const SHOWN = 400
 
 type Reads = Pick<Store, 'ownerWords' | 'isGranted' | 'wroteBefore'>
 type Word = ReturnType<Store['ownerWords']>[number]
-
-const sameLetters = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase()
 
 const isTheirs = (store: Pick<Store, 'isGranted'>, { id, text, byVoice, onPhone }: Word): boolean =>
   !byVoice && !onPhone && store.isGranted(wordsSubject(id, text))
@@ -79,10 +78,10 @@ export function messageWith(
   now: number,
   counts: (word: Word) => boolean = () => true,
 ): { at: number; onPhone: boolean; passes: PassedOn | null } | null {
-  const quote = sameLetters(sameLetters(words).replace(/^["“]|["”]$/g, ''))
+  const quote = same(same(words).replace(/^["“]|["”]$/g, ''))
   if (!quote) return null
   const those = store.ownerWords(chatId, LAST).filter((word) => {
-    const said = sameLetters(word.text)
+    const said = same(word.text)
     const has = said === quote || (quote.length >= QUOTE_LETTERS && said.includes(quote))
     return has && now - word.at < STANDS_MS && counts(word)
   })

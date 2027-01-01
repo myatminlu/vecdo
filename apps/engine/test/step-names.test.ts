@@ -745,7 +745,9 @@ test('a name of nothing but signs is only itself, and no name that everything ha
 
 test('only words that speak of the step may still mean it, and none that would fit everything', () => {
   const deploy = { line: 'vercel deploy --prod', kinds: ['deploy'] as const }
-  for (const words of ['production တင်လိုက်', 'Deploy it', 'ship it live', 'vercel ပေါ်တင်'])
+  // Also where a keyboard for Burmese wrote the two marks of "့်" the other way round.
+  const typed = 'server ကို ဖွင့်လိုက်'.replaceAll('\u1037\u103a', '\u103a\u1037').replace('server', 'အဲဒါ')
+  for (const words of ['production တင်လိုက်', 'Deploy it', 'ship it live', 'vercel ပေါ်တင်', typed])
     expect(speaksOf(words, deploy), words).toBe(true)
   for (const words of ['do what is left', 'ကျန်တာ အကုန်လုပ်', 'yes', 'လုပ်ပါ', 'go on'])
     expect(speaksOf(words, deploy), words).toBe(false)

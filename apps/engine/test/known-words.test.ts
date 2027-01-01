@@ -14,6 +14,15 @@ test('a text is read from its first letter to its last by the words of the list,
   expect(madeOf('', known)).toEqual([])
 })
 
+test('the letters of a word may stand in either order that people type them in', () => {
+  const puts = new Set([...setOf('main ထဲ ထည့် လိုက်ပါ'), ' '])
+  const words = ['main', ' ', 'ထဲ', 'ထည့်', 'လိုက်ပါ']
+  // Of the two marks of "့်" a keyboard for Burmese writes the other one first.
+  const typed = 'main ထဲထည့်လိုက်ပါ'.replaceAll('\u1037\u103a', '\u103a\u1037')
+  expect(typed).not.toBe('main ထဲထည့်လိုက်ပါ')
+  for (const text of ['main ထဲထည့်လိုက်ပါ', typed]) expect(madeOf(text, puts)).toEqual(words)
+})
+
 test('with anything else in it, wherever that stands, nobody can tell what it says', () => {
   for (const text of [
     '13 merge?',

@@ -66,6 +66,7 @@ import { cameWords } from './goal-stands.ts'
 import { ownerRepliedTo } from './instructions.ts'
 import { type LeftSteps, stepsForBot } from './left-steps.ts'
 import type { LetDo } from './let-do.ts'
+import { inOneForm } from './letters.ts'
 import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { orderNow } from './order.ts'
@@ -1448,7 +1449,7 @@ export class VecdoBot implements BotWakes {
    * that nothing which it reads now makes a step of its own, under a goal of the user. `null`: there is none.
    */
   stepBefore(turnId: string, words: string): string | null {
-    const same = (text: string) => inLine(text, 400).toLowerCase()
+    const same = (text: string) => inLine(inOneForm(text), 400).toLowerCase()
     const wanted = same(words)
     const { todo, goals } = this.#todoAt?.turnId === turnId ? this.#todoAt : { todo: '', goals: [] }
     const stopped = this.#store.chatsStopped()

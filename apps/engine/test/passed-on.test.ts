@@ -55,6 +55,11 @@ test('only a message that they wrote themselves is found, by words that stand in
   expect(find('“merge #34 and #38, and   deploy BOTH”')).toMatchObject({ chatId: 'bot', seq: 10 })
   expect(find('Merge #34 and #38,')).toMatchObject({ seq: 60 })
   expect(find('ကို deploy လုပ်လိုက်')).toMatchObject({ seq: 0, text: 'Bakery ကို deploy လုပ်လိုက်' })
+  // However a keyboard orders the marks of its letters, and whether it writes "ဦ" as one sign or as two.
+  const said = 'ဦးစွာ PR 7 ကို main ထဲ ထည့်လိုက်ပါ'.normalize('NFC')
+  const theirs = said.replaceAll('\u1037\u103a', '\u103a\u1037').replace('\u1026', '\u1025\u102e')
+  const typed = chatWith([theirs])
+  for (const words of [said, theirs]) expect(typed.find(words), words).toMatchObject({ seq: 0, text: theirs })
   // A short one only as all that they wrote: a few letters stand in anything.
   expect(find('လုပ်ပါ')).toMatchObject({ seq: 50 })
   expect(find('deploy')).toBeNull()

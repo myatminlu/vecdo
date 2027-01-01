@@ -23,13 +23,14 @@ import {
 import { openAsks, stillOpen } from './asks.ts'
 import { plain, reportOf, wordsOf } from './goal-report.ts'
 import { firstOf, isByAccount, isMoving, StandsLook } from './goal-stands.ts'
+import { same } from './letters.ts'
 import { isUnderWay, type Member, membersOf } from './managing.ts'
 import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } from './store.ts'
 import { readStep } from './todo-marks.ts'
 import { readTodo, type WrittenGoal } from './vecdo-bot-board.ts'
 import { count, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
 import { endedAs, hasPassed, notFine, type Stands, standsNow } from './while-away.ts'
-import { type By, keptOf, type Rewritten, same, type WithPhones, withPhones } from './whose-goals.ts'
+import { type By, keptOf, type Rewritten, type WithPhones, withPhones } from './whose-goals.ts'
 
 // How the goals of the user go on that Vecdo Bot works at, as the owner asked on 2026-12-26: they say once what they want,
 // go away, see at a glance where it is, and get what came out of it. The bot writes the steps (its todo list), and the
