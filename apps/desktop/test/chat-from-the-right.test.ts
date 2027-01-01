@@ -321,6 +321,29 @@ test('A double click, a hasty press and a key that is held down answer nothing i
   expect(answers()).toBe(1)
 })
 
+test('With the keyboard alone the keys go into the chat and never onto a button of it, which the next Enter would press', async () => {
+  const passes = stopsClock()
+  const { press, card, key, panel, methods, beside } = await open([waits('colours', 'Colours')])
+  await press('Board')
+  passes(1000)
+  /** Enter on what has the keys, which presses it as the system does. */
+  const enters = async () => {
+    await key('Enter')
+    const has = document.activeElement
+    if (has instanceof HTMLButtonElement) act(() => has.click())
+    await settle(50)
+  }
+  act(() => card('Colours')?.focus())
+  await enters()
+  expect([beside(), document.activeElement === panel()]).toEqual(['Colours', true])
+  passes(2000)
+  await enters()
+  expect(methods()).not.toContain('decision.answer')
+  // From there Tab goes on to what the chat has, and Esc gives the keys back.
+  await key('Escape')
+  expect([beside(), document.activeElement === card('Colours')]).toEqual([null, true])
+})
+
 test('Another card pressed in haste after the first one is no press in the chat, which only becomes the other one', async () => {
   const passes = stopsClock()
   const { press, card, click, beside, methods, button, panel, title } = await open([
