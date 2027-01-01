@@ -143,12 +143,12 @@ function BehindBanner({
 
 /**
  * The panel the line is in. The card stays clear of all of it, also of its edge, which the pointer drags to make the
- * panel wider, like to read the line on one line. And it stays in the part of the window that the panel is in, beside
- * the sidebar: over the chat, never over the sidebar, also when the chat is narrower than the card.
+ * panel wider, like to read the line on one line. And it stays over the chat of the same task, never over the sidebar nor
+ * over the chat of another task beside it, also when the chat is narrower than the card.
  */
 const besideOf = (line: HTMLElement) => {
   const panel = line.closest('aside')
-  return panel && { clear: panel, within: line.closest('main') }
+  return panel && { clear: panel, within: line.closest('[data-view]') ?? line.closest('main') }
 }
 
 /**

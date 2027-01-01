@@ -72,13 +72,14 @@ export function FrameViews({
       data-resizing={resizing || undefined}
       style={{ '--beside-width': `${width.current}px` } as CSSProperties}
     >
-      {viewsOf(frame).map(({ view, is }) => {
+      {viewsOf(frame).map(({ view, is, inPanel }) => {
         const unseen = is === 'under' || is === 'leaves' || (is === 'page' && isOpen && lies.covers)
         return (
           <div
             key={view}
             className={styles.view}
             data-view={is}
+            data-in={inPanel ? 'panel' : undefined}
             data-pane={PANE_OF[is]}
             data-comes={(is === 'beside' && view === came.current) || undefined}
             inert={unseen}

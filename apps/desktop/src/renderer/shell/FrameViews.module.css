@@ -23,9 +23,11 @@
   right: var(--beside-width);
 }
 
-/* Over all that a page has over itself, and under the menus of the page. */
-.view[data-view="beside"],
-.view[data-view="leaves"] {
+/*
+ * Over all that a page has over itself, and under the menus of the page. A chat that waits under another one in the panel is
+ * as wide as that, so that it need not be laid out anew when Back shows it.
+ */
+.view[data-in="panel"] {
   left: auto;
   z-index: 6;
   width: var(--beside-width);
@@ -35,7 +37,7 @@
 }
 
 /* In a narrow window it has all of it, also before the window is measured. */
-.frame[data-beside="covers"] > .view[data-view="beside"] {
+.frame[data-beside="covers"] > .view[data-in="panel"] {
   width: 100%;
   border-left: none;
 }

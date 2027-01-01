@@ -128,14 +128,23 @@ export function without(
 /** What a view is in the frame. `under`: it waits, unseen, as it was. `leaves`: it slides out. */
 export type ViewIs = 'page' | 'beside' | 'under' | 'leaves'
 
+/** A view, and whether it stands in the panel, also where it waits there under another one. */
+export interface View {
+  view: number
+  is: ViewIs
+  inPanel: boolean
+}
+
 /** The views of the frame, always in the order in which they came. */
-export function viewsOf({ page, behind, trail, leaves }: Frame): { view: number; is: ViewIs }[] {
-  const as = (is: ViewIs) => (one: Page | Step) => ({ view: one.view, is })
+export function viewsOf({ page, behind, trail, leaves }: Frame): View[] {
+  const as =
+    (is: ViewIs, inPanel = false) =>
+    ({ view }: Page | Step) => ({ view, is, inPanel })
   return [
     ...behind.map(as('under')),
     as('page')(page),
-    ...trail.slice(0, -1).slice(-MOST_UNDER).map(as('under')),
-    ...trail.slice(-1).map(as('beside')),
-    ...(leaves ? [as('leaves')(leaves)] : []),
+    ...trail.slice(0, -1).slice(-MOST_UNDER).map(as('under', true)),
+    ...trail.slice(-1).map(as('beside', true)),
+    ...(leaves ? [as('leaves', true)(leaves)] : []),
   ].sort((a, b) => a.view - b.view)
 }
